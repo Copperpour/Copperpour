@@ -11,6 +11,7 @@ mod properties;
 mod query;
 mod readback;
 mod transform;
+mod update_fields;
 
 #[cfg(test)]
 mod component_ops_tests;
@@ -556,7 +557,12 @@ pub fn tools() -> Vec<ToolDef> {
                     "schematic": { "type": "string", "description": "Path to .kicad_sch file" },
                     "reference": { "type": "string", "description": "Component reference designator (e.g. 'U1')" },
                     "new_lib_id": { "type": "string", "description": "New Library:Symbol identifier (e.g. 'Device:C')" },
-                    "unit": { "type": "integer", "minimum": 1, "description": "Optional unit number for a single placed unit; rejected as ambiguous when the reference has multiple placements. When omitted, every existing unit number is preserved and validated against the new symbol." }
+                    "unit": { "type": "integer", "minimum": 1, "description": "Optional unit number for a single placed unit; rejected as ambiguous when the reference has multiple placements. When omitted, every existing unit number is preserved and validated against the new symbol." },
+                    "update_fields": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Fields that take the new symbol's text, as KiCad's Change Symbol 'Update field text', e.g. [\"Value\", \"Footprint\", \"Datasheet\", \"Description\", \"MPN\"]. A custom field the part lacks is added from the new symbol, at its library position through the part's rotation and mirror; a field empty in the new symbol, or missing from it, and a power symbol's Value stay as they are. Positions, visibility and style are kept. Not Reference. The text comes from the sheet's embedded copy of new_lib_id when the sheet already has one: run update_symbols_from_library first if the library changed. updated_fields' previous is the first placed unit's text. Omitted: every field keeps its text."
+                    }
                 },
                 "required": ["schematic", "reference", "new_lib_id"]
             }),

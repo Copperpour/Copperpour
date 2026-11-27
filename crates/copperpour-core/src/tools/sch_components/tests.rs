@@ -2949,3 +2949,6 @@ async fn replace_component_refuses_a_repeated_selected_lib_id_without_writing() 
     );
     assert_eq!(std::fs::read_to_string(path).unwrap(), sheet);
 }
+
+#[path = "update_fields_tests.rs"]
+mod update_fields_tests;
