@@ -38,6 +38,9 @@ use std::path::Path;
 const UM_PER_MM: f64 = 1_000.0;
 const DSN_RESOLUTION: f32 = 10.0;
 const DEFAULT_OUTLINE_ARC_ERROR_UM: f64 = 5.0;
+/// KiCad's default board minimum hole clearance, 0.25 mm, used when the
+/// project file or its `min_hole_clearance` is absent, as KiCad does.
+const DEFAULT_HOLE_CLEARANCE_UM: i64 = 250;
 const MAX_OUTLINE_ARC_SEGMENTS: usize = 1_000_000;
 const I64_UPPER_EXCLUSIVE: f64 = 9_223_372_036_854_775_808.0;
 
@@ -133,6 +136,34 @@ struct FootprintModel {
     /// exposed pad. KiCad's Specctra export leaves them out of the image, and
     /// so does this one; the manifest still lists them (#458).
     non_copper_pads: Vec<NonCopperPadModel>,
+    /// Non-plated holes, such as a key switch's locating pegs or a mounting
+    /// hole. KiCad's Specctra export writes each one as a keep-out circle in
+    /// the image, the drill grown by twice the board's hole clearance, and
+    /// so does this one; the manifest lists them with their drill.
+    holes: Vec<HoleModel>,
+}
+
+/// A non-plated hole: a keep-out to the router, part of the footprint the
+/// manifest is checked against.
+#[derive(Debug, Clone, PartialEq)]
+struct HoleModel {
+    /// KiCad's pad number, usually empty for a mechanical hole.
+    number: String,
+    uuid: String,
+    /// Position in the image, in the same frame and units as its pins.
+    x_um: f64,
+    y_um: f64,
+    drill_um: i64,
+}
+
+impl HoleModel {
+    /// The image position in whole nanometres, as the manifest records it.
+    fn position_nm(&self) -> (i64, i64) {
+        (
+            (self.x_um * 1_000.0).round() as i64,
+            (self.y_um * 1_000.0).round() as i64,
+        )
+    }
 }
 
 /// A pad on no copper layer: not routed, but part of the footprint the
@@ -254,7 +285,8 @@ type NetClassNames = BTreeMap<String, String>;
 /// 3 adds the copper-zone inventory, `zones` (#430).
 /// 4 adds each component's pads on no copper layer, `non_copper_pads` (#458).
 /// 5 adds the rule-area keep-out inventory, `rule_areas` (#81).
-pub(crate) const MANIFEST_SCHEMA_VERSION: u32 = 5;
+/// 6 adds each component's non-plated holes, `holes`.
+pub(crate) const MANIFEST_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Manifest {
@@ -341,6 +373,10 @@ struct ManifestComponent {
     /// board on import. Absent before schema 4 (#458).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     non_copper_pads: Vec<ManifestNonCopperPad>,
+    /// Non-plated holes: image keep-outs in the DSN, checked against the
+    /// live board on import. Absent before schema 6.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    holes: Vec<ManifestHole>,
 }
 
 /// A pad on no copper layer, recorded but not routed (#458).
@@ -349,6 +385,19 @@ struct ManifestNonCopperPad {
     pad_number: String,
     pad_uuid: String,
     layers: Vec<String>,
+}
+
+/// A non-plated hole, written as an image keep-out and not routed.
+#[derive(Debug, Deserialize, Serialize)]
+struct ManifestHole {
+    pad_number: String,
+    pad_uuid: String,
+    /// Image position in nanometres, Specctra Y-up, as the DSN places it.
+    x_nm: i64,
+    y_nm: i64,
+    /// The drill, not the keep-out's diameter: what the live board is
+    /// compared by.
+    drill_um: i64,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -401,13 +450,24 @@ pub(crate) struct NonCopperPadIdentity {
     pub layers: Vec<String>,
 }
 
-/// A routed footprint of the live board: the side it sits on, its pins, and
-/// its pads on no copper layer.
+/// A non-plated hole as the manifest records it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct HoleIdentity {
+    pub pad_number: String,
+    pub pad_uuid: String,
+    pub x_nm: i64,
+    pub y_nm: i64,
+    pub drill_um: i64,
+}
+
+/// A routed footprint of the live board: the side it sits on, its pins, its
+/// pads on no copper layer, and its non-plated holes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LiveFootprint {
     pub side: &'static str,
     pub pins: Vec<PinIdentity>,
     pub non_copper_pads: Vec<NonCopperPadIdentity>,
+    pub holes: Vec<HoleIdentity>,
 }
 
 /// Import-owned snapshot model. No Rust boundary is generated or substituted.
@@ -528,6 +588,11 @@ impl RoutingSnapshot {
             &self.tree,
             outline_arc_error_um(&self.board_path, &self.tree)?,
         )?;
+        let hole_clearance_um = if self.footprints.iter().any(|f| !f.holes.is_empty()) {
+            hole_clearance_um(&self.board_path)?
+        } else {
+            0
+        };
         let pcb = build_pcb(
             &self.board_path,
             &self.copper_layers,
@@ -542,6 +607,7 @@ impl RoutingSnapshot {
             &self.locked_routing,
             &self.zones,
             &self.rule_areas,
+            hole_clearance_um,
         )?;
         self.bundle(serialize_and_validate(pcb)?, RUST_OUTLINE)
     }
@@ -589,6 +655,42 @@ impl RoutingSnapshot {
 }
 
 const RUST_OUTLINE: &str = "one closed loop of Edge.Cuts lines and circular arcs, with arcs flattened within board max_error";
+
+/// The board's minimum hole clearance in micrometres, from the project's
+/// `board.design_settings.rules.min_hole_clearance` (KiCad's Board Setup >
+/// Constraints > Copper hole clearance). KiCad's own Specctra export grows
+/// every non-plated hole's keep-out by twice this, so a route kept the
+/// router's clearance from the circle keeps the hole clearance DRC checks.
+/// A missing project file or key is KiCad's default, 0.25 mm; a value that
+/// is present but not a non-negative number refuses the export.
+fn hole_clearance_um(board_path: &Path) -> Result<i64> {
+    let project_path = board_path.with_extension("kicad_pro");
+    let bytes = match std::fs::read(&project_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DEFAULT_HOLE_CLEARANCE_UM);
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("read project {}", project_path.display()));
+        }
+    };
+    let project: serde_json::Value = serde_json::from_slice(&bytes)
+        .with_context(|| format!("parse project {}", project_path.display()))?;
+    let Some(value) = project.pointer("/board/design_settings/rules/min_hole_clearance") else {
+        return Ok(DEFAULT_HOLE_CLEARANCE_UM);
+    };
+    let label = format!(
+        "project {} board.design_settings.rules.min_hole_clearance",
+        project_path.display()
+    );
+    let clearance_mm = value
+        .as_f64()
+        .with_context(|| format!("{label} is not a number"))?;
+    if !clearance_mm.is_finite() || clearance_mm < 0.0 {
+        bail!("{label} must be a non-negative finite number");
+    }
+    non_negative_um(Some(clearance_mm), &label)
+}
 
 /// The DSN name of the `index`th net class, shared with the manifest.
 fn class_name(index: usize) -> String {

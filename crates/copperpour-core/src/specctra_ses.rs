@@ -130,6 +130,9 @@ struct ManifestComponent {
     /// Pads on no copper layer, recorded but not routed; from schema 4 (#458).
     #[serde(default)]
     non_copper_pads: Vec<ManifestNonCopperPad>,
+    /// Non-plated holes, exported as image keep-outs; from schema 6.
+    #[serde(default)]
+    holes: Vec<ManifestHole>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,6 +141,16 @@ struct ManifestNonCopperPad {
     pad_number: String,
     pad_uuid: String,
     layers: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManifestHole {
+    pad_number: String,
+    pad_uuid: String,
+    x_nm: i64,
+    y_nm: i64,
+    drill_um: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -400,6 +413,26 @@ fn validate_pins_against_board(board_source: &str, manifest: &Manifest) -> Resul
                 component.reference
             );
         }
+        // Non-plated holes were keep-outs to the router: the board must
+        // still have each one, where and as large as it was exported.
+        let mut recorded = component
+            .holes
+            .iter()
+            .map(|hole| crate::specctra::HoleIdentity {
+                pad_number: hole.pad_number.clone(),
+                pad_uuid: hole.pad_uuid.clone(),
+                x_nm: hole.x_nm,
+                y_nm: hole.y_nm,
+                drill_um: hole.drill_um,
+            })
+            .collect::<Vec<_>>();
+        recorded.sort();
+        if live.holes != recorded {
+            bail!(
+                "routing manifest non-plated holes of {} do not match the live board",
+                component.reference
+            );
+        }
     }
     Ok(())
 }
@@ -529,6 +562,20 @@ fn validate_manifest_relations(manifest: &Manifest) -> Result<()> {
             {
                 bail!(
                     "manifest contains an invalid pad on no copper layer for {}",
+                    component.reference
+                );
+            }
+        }
+        // A non-plated hole has a UUID of its own and a drill; schemas
+        // before 6 never recorded one.
+        for hole in &component.holes {
+            if manifest.schema_version < 6
+                || hole.pad_uuid.is_empty()
+                || !pad_uuids.insert(hole.pad_uuid.as_str())
+                || hole.drill_um <= 0
+            {
+                bail!(
+                    "manifest contains an invalid non-plated hole for {}",
                     component.reference
                 );
             }
@@ -1415,6 +1462,150 @@ mod tests {
             .iter_mut()
             .find(|pin| pin["dsn_pin"] == dsn_pin)
             .unwrap()
+    }
+
+    /// The KiCad-saved hole board: the two resistors plus a stock MX switch
+    /// on the front (SW1, 90 degrees), one on the back (SW2, 30 degrees) and
+    /// a back-side M3 mounting hole (H1, no pad). Board and project are
+    /// written where the manifest names them; returns the export's manifest.
+    fn holes_fixture() -> (tempfile::TempDir, std::path::PathBuf, String, String) {
+        let source = include_str!("../tests/fixtures/specctra_holes.kicad_pcb").to_string();
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::write(&board, &source).unwrap();
+        std::fs::write(
+            board.with_extension("kicad_pro"),
+            include_str!("../tests/fixtures/specctra_holes.kicad_pro"),
+        )
+        .unwrap();
+        let export = export_dsn(&board, &source, &rules()).unwrap();
+        (dir, board, source, export.manifest)
+    }
+
+    /// `sample_ses` with the hole board's components placed as exported.
+    fn holes_ses() -> String {
+        let r2 = "    (component copperpour_image_R2 (place R2 1100000 -500000 front 0))\n";
+        let ses = sample_ses().replacen(
+            r2,
+            &format!(
+                "{r2}    (component copperpour_image_SW1 (place SW1 910000 -600000 front 90))\n    \
+                 (component copperpour_image_SW2 (place SW2 1190000 -600000 back 330))\n    \
+                 (component copperpour_image_H1 (place H1 1220000 -380000 back 0))\n"
+            ),
+            1,
+        );
+        assert!(ses != sample_ses(), "R2's placement not found");
+        ses
+    }
+
+    /// The manifest entry of one component, for editing.
+    fn component_mut<'a>(
+        manifest: &'a mut serde_json::Value,
+        reference: &str,
+    ) -> &'a mut serde_json::Value {
+        manifest["components"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|component| component["reference"] == reference)
+            .unwrap()
+    }
+
+    /// A session for a board with non-plated holes, including a footprint
+    /// of holes alone, plans as before: the holes are keep-outs, not pins.
+    #[test]
+    fn a_session_for_a_board_with_non_plated_holes_is_accepted() {
+        let (_dir, board, source, manifest) = holes_fixture();
+        let mut parsed: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        assert_eq!(
+            component_mut(&mut parsed, "H1")["pads"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            component_mut(&mut parsed, "H1")["holes"][0]["drill_um"],
+            3200
+        );
+        assert_eq!(
+            component_mut(&mut parsed, "SW2")["holes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        let plan = parse_import_plan(&board, &source, &manifest, &holes_ses()).unwrap();
+        assert_eq!(plan.tracks.len(), 2);
+        assert_eq!(plan.vias.len(), 1);
+    }
+
+    /// A labelled edit of a manifest and the refusal it should cause.
+    type ManifestCase = (&'static str, fn(&mut serde_json::Value), &'static str);
+
+    /// The board must still have each recorded hole, where and as large as
+    /// it was exported; a manifest that records holes needs schema 6, and a
+    /// hole needs a UUID of its own.
+    #[test]
+    fn a_manifest_whose_holes_differ_from_the_live_board_is_refused() {
+        let (_dir, board, source, manifest) = holes_fixture();
+        let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        let check = |edited: &serde_json::Value| {
+            let edited: Manifest = serde_json::from_value(edited.clone()).unwrap();
+            match validate_manifest(&board, &source, &edited) {
+                Ok(()) => "ok".to_string(),
+                Err(error) => format!("{error:#}"),
+            }
+        };
+        assert_eq!(check(&manifest), "ok");
+        let mismatch = "routing manifest non-plated holes of SW2 do not match the live board";
+        let invalid = "manifest contains an invalid non-plated hole for SW2";
+        let cases: [ManifestCase; 6] = [
+            (
+                "drill",
+                |m| component_mut(m, "SW2")["holes"][0]["drill_um"] = 1600.into(),
+                mismatch,
+            ),
+            (
+                "moved",
+                |m| {
+                    let hole = &mut component_mut(m, "SW2")["holes"][0];
+                    let y = hole["y_nm"].as_i64().unwrap();
+                    hole["y_nm"] = (-y).into();
+                },
+                mismatch,
+            ),
+            (
+                "dropped",
+                |m| component_mut(m, "SW2")["holes"] = serde_json::json!([]),
+                mismatch,
+            ),
+            (
+                "hole-only footprint's hole dropped",
+                |m| component_mut(m, "H1")["holes"] = serde_json::json!([]),
+                "routing manifest non-plated holes of H1 do not match the live board",
+            ),
+            (
+                "schema 5",
+                |m| m["schema_version"] = 5.into(),
+                "invalid non-plated hole",
+            ),
+            (
+                "pad uuid",
+                |m| {
+                    let component = component_mut(m, "SW2");
+                    let uuid = component["pads"][0]["pad_uuid"].clone();
+                    component["holes"][0]["pad_uuid"] = uuid;
+                },
+                invalid,
+            ),
+        ];
+        for (label, edit, expected) in cases {
+            let mut edited = manifest.clone();
+            edit(&mut edited);
+            assert!(
+                check(&edited).contains(expected),
+                "{label}: {}",
+                check(&edited)
+            );
+        }
     }
 
     /// Every manifest pin must be the live board's pad with that UUID,
