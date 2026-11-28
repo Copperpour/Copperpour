@@ -1,0 +1,168 @@
+(pcb board.dsn
+  (parser
+    (string_quote ")
+    (space_in_quoted_tokens on)
+    (host_cad "KiCad's Pcbnew")
+    (host_version "10.0.8")
+  )
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu
+      (type signal)
+      (property
+        (index 0)
+      )
+    )
+    (layer B.Cu
+      (type signal)
+      (property
+        (index 1)
+      )
+    )
+    (boundary
+      (path pcb 0  130000 -70000  80000 -70000  80000 -30000  130000 -30000
+            130000 -70000)
+    )
+    (via "Via[0-1]_600:300_um")
+    (rule
+      (width 200)
+      (clearance 200)
+      (clearance 50 (type smd_smd))
+    )
+  )
+  (placement
+    (component Resistor_SMD:R_0402
+      (place R1 100000 -50000 front 0 (PN 10k))
+      (place R2 110000 -50000 front 0 (PN 4.7k))
+    )
+    (component SW_Cherry_MX_1.00u_PCB
+      (place SW1 91000 -60000 front 90 (PN SW_Cherry_MX_1.00u_PCB))
+    )
+    (component MountingHole_3.2mm_M3
+      (place H1 122000 -38000 back 0 (PN MountingHole_3.2mm_M3))
+    )
+    (component SW_Cherry_MX_1.00u_PCB::1
+      (place SW2 119000 -60000 back 330 (PN SW_Cherry_MX_1.00u_PCB))
+    )
+  )
+  (library
+    (image Resistor_SMD:R_0402
+      (pin Rect[T]Pad_600.000000x500.000000_um 1 -500 0)
+      (pin Rect[T]Pad_600.000000x500.000000_um 2 500 0)
+    )
+    (image SW_Cherry_MX_1.00u_PCB
+      (outline (polygon signal 0  -9135 -11675  -9135 1515  4055 1515  4055 -11675))
+      (outline (path signal 120  4445 1905  4445 -12065))
+      (outline (path signal 120  -9525 1905  4445 1905))
+      (outline (path signal 120  4445 -12065  -9525 -12065))
+      (outline (path signal 120  -9525 -12065  -9525 1905))
+      (outline (path signal 150  6985 4445  6985 -14605))
+      (outline (path signal 150  -12065 4445  6985 4445))
+      (outline (path signal 150  6985 -14605  -12065 -14605))
+      (outline (path signal 150  -12065 -14605  -12065 4445))
+      (outline (path signal 100  3810 1270  3810 -11430))
+      (outline (path signal 100  -8890 1270  3810 1270))
+      (outline (path signal 100  3810 -11430  -8890 -11430))
+      (outline (path signal 100  -8890 -11430  -8890 1270))
+      (pin Round[A]Pad_2200.000000_um 1 0 0)
+      (pin Round[A]Pad_2200.000000_um 2 -6350 -2540)
+      (keepout "" (circle F.Cu 2300 -7620 -5080))
+      (keepout "" (circle B.Cu 2300 -7620 -5080))
+      (keepout "" (circle F.Cu 4600 -2540 -5080))
+      (keepout "" (circle B.Cu 4600 -2540 -5080))
+      (keepout "" (circle F.Cu 2300 2540 -5080))
+      (keepout "" (circle B.Cu 2300 2540 -5080))
+    )
+    (image MountingHole_3.2mm_M3
+      (outline (polygon signal 0  -372.747 -3427.32  -741.112 -3366.93  -1100.8 -3267.06
+            -1447.58 -3128.89  -1777.39 -2954.03  -2086.35 -2744.55  -2370.86 -2502.89
+            -2627.57 -2231.88  -2853.48 -1934.71  -3045.93 -1614.85  -3202.67 -1276.06
+            -3321.86 -922.312  -3402.11 -557.752  -3442.47 -186.613  -3445 0
+            -3442.47 186.612  -3402.11 557.751  -3321.86 922.311  -3202.67 1276.06
+            -3045.93 1614.85  -2853.48 1934.71  -2627.57 2231.88  -2370.86 2502.89
+            -2086.35 2744.55  -1777.39 2954.03  -1447.58 3128.89  -1100.8 3267.06
+            -741.112 3366.93  -372.747 3427.32  0 3447.53  372.748 3427.32
+            741.113 3366.93  1100.8 3267.06  1447.58 3128.89  1777.39 2954.03
+            2086.35 2744.55  2370.86 2502.89  2627.57 2231.88  2853.48 1934.71
+            3045.93 1614.85  3202.67 1276.06  3321.86 922.311  3402.11 557.751
+            3442.47 186.641  3442.47 -186.642  3402.11 -557.752  3321.86 -922.312
+            3202.67 -1276.06  3045.93 -1614.85  2853.48 -1934.71  2627.57 -2231.88
+            2370.86 -2502.89  2086.35 -2744.55  1777.39 -2954.03  1447.58 -3128.89
+            1100.8 -3267.06  741.113 -3366.93  372.748 -3427.32  0 -3447.53))
+      (outline (path signal 150  -3200 0  -3180.58 352.026  -3122.55 699.779  -3026.61 1039.04
+            -2893.94 1365.68  -2726.14 1675.75  -2525.25 1965.48  -2293.7 2231.35
+            -2034.32 2470.13  -1750.23 2678.93  -1444.91 2855.21  -1122.04 2996.84
+            -785.554 3102.08  -439.531 3169.67  -88.174 3198.78  264.254 3189.07
+            613.474 3140.64  955.247 3054.1  1285.42 2930.47  1600 2771.28
+            1895.15 2578.45  2167.3 2354.32  2413.14 2101.61  2629.69 1823.39
+            2814.32 1523.03  2964.78 1204.19  3079.26 870.731  3156.36 526.703
+            3195.14 176.281  3195.14 -176.281  3156.36 -526.703  3079.26 -870.731
+            2964.78 -1204.19  2814.32 -1523.03  2629.69 -1823.39  2413.14 -2101.61
+            2167.3 -2354.32  1895.15 -2578.45  1600 -2771.28  1285.42 -2930.47
+            955.247 -3054.1  613.474 -3140.64  264.254 -3189.07  -88.174 -3198.78
+            -439.531 -3169.67  -785.554 -3102.08  -1122.04 -2996.84  -1444.91 -2855.21
+            -1750.23 -2678.93  -2034.32 -2470.13  -2293.7 -2231.35  -2525.25 -1965.48
+            -2726.14 -1675.75  -2893.94 -1365.68  -3026.61 -1039.04  -3122.55 -699.779
+            -3180.58 -352.026  -3200 0))
+      (keepout "" (circle F.Cu 3800))
+      (keepout "" (circle B.Cu 3800))
+    )
+    (image SW_Cherry_MX_1.00u_PCB::1
+      (outline (polygon signal 0  -9135 1515  4055 1515  4055 -11675  -9135 -11675))
+      (outline (path signal 120  4445 -12065  -9525 -12065))
+      (outline (path signal 120  4445 1905  4445 -12065))
+      (outline (path signal 120  -9525 -12065  -9525 1905))
+      (outline (path signal 120  -9525 1905  4445 1905))
+      (outline (path signal 150  6985 -14605  -12065 -14605))
+      (outline (path signal 150  6985 4445  6985 -14605))
+      (outline (path signal 150  -12065 -14605  -12065 4445))
+      (outline (path signal 150  -12065 4445  6985 4445))
+      (outline (path signal 100  3810 -11430  -8890 -11430))
+      (outline (path signal 100  3810 1270  3810 -11430))
+      (outline (path signal 100  -8890 -11430  -8890 1270))
+      (outline (path signal 100  -8890 1270  3810 1270))
+      (pin Round[A]Pad_2200.000000_um 1 0 0)
+      (pin Round[A]Pad_2200.000000_um 2 -6350 -2540)
+      (keepout "" (circle F.Cu 2300 -7620 -5080))
+      (keepout "" (circle B.Cu 2300 -7620 -5080))
+      (keepout "" (circle F.Cu 4600 -2540 -5080))
+      (keepout "" (circle B.Cu 4600 -2540 -5080))
+      (keepout "" (circle F.Cu 2300 2540 -5080))
+      (keepout "" (circle B.Cu 2300 2540 -5080))
+    )
+    (padstack Round[A]Pad_2200.000000_um
+      (shape (circle F.Cu 2200))
+      (shape (circle B.Cu 2200))
+      (attach off)
+    )
+    (padstack Rect[T]Pad_600.000000x500.000000_um
+      (shape (rect F.Cu -300 -250 300 250))
+      (attach off)
+    )
+    (padstack "Via[0-1]_600:300_um"
+      (shape (circle F.Cu 600))
+      (shape (circle B.Cu 600))
+      (attach off)
+    )
+  )
+  (network
+    (net VCC
+      (pins R1-1 R2-2)
+    )
+    (net GND
+      (pins R1-2 R2-1)
+    )
+    (class kicad_default GND VCC
+      (circuit
+        (use_via "Via[0-1]_600:300_um")
+      )
+      (rule
+        (width 200)
+        (clearance 200)
+      )
+    )
+  )
+  (wiring
+  )
+)

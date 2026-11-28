@@ -327,7 +327,8 @@ pub fn tools() -> Vec<ToolDef> {
             "Export a revision-bound Specctra DSN plus reverse manifest from the exact live \
              KiCad PCB editor revision. Requires the named board open with IPC enabled. Shared \
              import-safety checks run first in every mode: an even 2-32-layer copper stack, \
-             representable SMD and all-copper through-hole pads on either side, complete \
+             representable SMD and all-copper through-hole pads on either side (non-plated \
+             holes become image keep-outs), complete \
              effective routing rules, no custom DRC rules, only representable routing rule \
              areas (straight, whole-micrometre vertices, no placement or cutouts), and no unlocked \
              tracks/vias or routed arcs. Supported netted copper zones become planes, and \

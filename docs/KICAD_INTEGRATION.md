@@ -231,7 +231,9 @@ file is consumed and deleted.
 
 Shared import-safety checks run first in every mode: the supported copper stack,
 representable SMD and all-copper through-hole pads, routing rules, locked-routing
-inventory and zone representation. They retain main’s multilayer, both-side and
+inventory and zone representation. Non-plated holes are written as keep-out circles
+in their footprint's image, grown by twice the board's minimum hole clearance as
+KiCad's exporter grows them, and recorded in the manifest with their drill. They retain main’s multilayer, both-side and
 copper-plane support. Rule areas, custom `.kicad_dru` files, nonuniform per-layer
 pad geometry and other unsupported manifest features remain refused. A native
 exporter cannot bypass those checks. Custom rules are refused because neither

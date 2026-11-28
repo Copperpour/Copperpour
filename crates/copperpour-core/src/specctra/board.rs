@@ -2,9 +2,10 @@
 
 use super::{
     finite_number, finite_um, finite_um_f64, point_um, positive_um, snap_nm_um, CopperZoneModel,
-    FootprintModel, LiveFootprint, LockedRouting, LockedTrackModel, LockedViaModel,
-    ManifestPointUm, ManifestRuleArea, ManifestZoneCount, NonCopperPadIdentity, NonCopperPadModel,
-    PadModel, PadShape, PadstackKey, PinIdentity, RuleAreaKind, RuleAreaModel, Side, UM_PER_MM,
+    FootprintModel, HoleIdentity, HoleModel, LiveFootprint, LockedRouting, LockedTrackModel,
+    LockedViaModel, ManifestPointUm, ManifestRuleArea, ManifestZoneCount, NonCopperPadIdentity,
+    NonCopperPadModel, PadModel, PadShape, PadstackKey, PinIdentity, RuleAreaKind, RuleAreaModel,
+    Side, UM_PER_MM,
 };
 use anyhow::{bail, Context, Result};
 use copperpour_sexp::{parse_sexp, SexpNode};
@@ -512,7 +513,22 @@ pub(super) fn footprints(
 
         let mut pads = Vec::new();
         let mut non_copper_pads = Vec::new();
+        let mut holes = Vec::new();
         for pad in footprint.find_all("pad") {
+            // A non-plated hole carries no net and is not routed: KiCad's
+            // export writes it as a keep-out circle in the image, and so does
+            // this one. It is usually unnumbered.
+            if pad.get(2).and_then(SexpNode::as_str) == Some("np_thru_hole") {
+                let hole = hole_model(pad, &reference, side)?;
+                if !pad_uuids.insert(hole.uuid.clone()) {
+                    bail!(
+                        "non-plated hole of {reference} repeats the UUID {} of another pad",
+                        hole.uuid
+                    );
+                }
+                holes.push(hole);
+                continue;
+            }
             // An SMD pad on no copper layer (a paste aperture) is not routed:
             // KiCad's export skips it, and this one only records it (#458).
             let pad_layers = pad
@@ -709,12 +725,15 @@ pub(super) fn footprints(
                 },
             });
         }
-        if pads.is_empty() {
+        // A mounting hole is a footprint of holes alone; anything else
+        // needs a pad to route to.
+        if pads.is_empty() && holes.is_empty() {
             bail!("footprint '{reference}' has no pads");
         }
         dsn_pin_names(&reference, &mut pads)?;
         pads.sort_by(|left, right| left.pin.cmp(&right.pin));
         non_copper_pads.sort();
+        holes.sort_by(|left, right| left.uuid.cmp(&right.uuid));
         output.push(FootprintModel {
             reference,
             kiid,
@@ -725,10 +744,89 @@ pub(super) fn footprints(
             side,
             pads,
             non_copper_pads,
+            holes,
         });
     }
     output.sort_by(|left, right| left.reference.cmp(&right.reference));
     Ok(output)
+}
+
+/// One non-plated hole of a footprint, in its image's frame, where KiCad's
+/// Specctra export places the keep-out: pin coordinates. The keep-out's
+/// diameter (the drill plus twice the board's hole clearance) is the
+/// writer's. Refused when the router would need more than a round hole: an
+/// oval drill, a drill or shape offset, or copper around the hole.
+fn hole_model(pad: &SexpNode, reference: &str, side: Side) -> Result<HoleModel> {
+    let number = pad
+        .get(1)
+        .and_then(SexpNode::as_str)
+        .unwrap_or("")
+        .to_string();
+    let label = if number.is_empty() {
+        format!("non-plated hole of {reference}")
+    } else {
+        format!("non-plated hole {reference}-{number}")
+    };
+    let uuid = pad
+        .find_str("uuid")
+        .filter(|uuid| !uuid.is_empty())
+        .with_context(|| format!("{label} has no UUID"))?
+        .to_string();
+    refuse_per_layer_padstack(pad, &label)?;
+    let drill = pad
+        .find("drill")
+        .with_context(|| format!("{label} has no drill"))?;
+    if drill.get(1).and_then(SexpNode::as_str) == Some("oval") {
+        bail!("unsupported first routing profile: {label} has an oval drill");
+    }
+    if drill.find("offset").is_some() {
+        bail!("unsupported first routing profile: {label} has a drill offset");
+    }
+    let drill_um = positive_um(drill.get_f64(1), "hole drill")?;
+    // A copper ring around a non-plated hole is copper on no net, which the
+    // DSN cannot carry; KiCad only keeps copper there when the pad is larger
+    // than its hole.
+    let size = pad
+        .find("size")
+        .with_context(|| format!("{label} has no size"))?;
+    let size_x_um = positive_um(size.get_f64(1), "hole size x")?;
+    let size_y_um = positive_um(size.get_f64(2), "hole size y")?;
+    let has_copper_layer = pad
+        .find("layers")
+        .and_then(SexpNode::children)
+        .unwrap_or(&[])
+        .iter()
+        .skip(1)
+        .filter_map(SexpNode::as_str)
+        .any(|layer| layer.ends_with(".Cu"));
+    if has_copper_layer && size_x_um.max(size_y_um) > drill_um {
+        bail!("unsupported first routing profile: {label} has copper around its hole");
+    }
+    if let Some(offset) = pad.find("offset") {
+        if finite_um(offset.get_f64(1), "hole offset x")? != 0
+            || finite_um(offset.get_f64(2), "hole offset y")? != 0
+        {
+            bail!("unsupported first routing profile: {label} has a non-zero shape offset");
+        }
+    }
+    let at = pad
+        .find("at")
+        .with_context(|| format!("{label} has no position"))?;
+    let x_um = snap_nm_um(finite_um_f64(at.get_f64(1), "hole x")?);
+    let file_y_um = finite_um_f64(at.get_f64(2), "hole y")?;
+    // A round hole needs no rotation; only its position follows the pad
+    // frame, unflipped for a bottom footprint as its pins are.
+    let y_um = match side {
+        Side::Front => snap_nm_um(-file_y_um),
+        Side::Back => snap_nm_um(file_y_um),
+    };
+    Ok(HoleModel {
+        number,
+        uuid,
+        x_um,
+        y_um,
+        drill_um,
+    })
 }
 
 /// Every routed footprint's side and pins, by footprint UUID, named as
@@ -765,6 +863,24 @@ pub(crate) fn board_pin_identities(board_source: &str) -> Result<BTreeMap<String
                             layers: pad.layers,
                         })
                         .collect(),
+                    holes: {
+                        let mut holes = footprint
+                            .holes
+                            .into_iter()
+                            .map(|hole| {
+                                let (x_nm, y_nm) = hole.position_nm();
+                                HoleIdentity {
+                                    pad_number: hole.number,
+                                    pad_uuid: hole.uuid,
+                                    x_nm,
+                                    y_nm,
+                                    drill_um: hole.drill_um,
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        holes.sort();
+                        holes
+                    },
                 },
             )
         })
