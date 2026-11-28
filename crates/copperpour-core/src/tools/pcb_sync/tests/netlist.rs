@@ -957,3 +957,183 @@ fn rooted_skipped_and_renamed_unassigned_footprints_match_by_normalized_path() {
     assert_eq!(plan.unassigned[0].board_state, UnassignedBoardState::Kept);
     assert_eq!(plan.counts.board_only_preserved.planned, 1);
 }
+
+/// Excluded symbols whose `(instances)` carry a foreign project ahead of — or
+/// instead of — this project must resolve to this hierarchy's paths and
+/// references so footprints linked to them are labelled `excluded_from_board`
+/// rather than `symbol_removed` (#879).
+#[test]
+fn excluded_symbols_with_foreign_instances_resolve_to_this_hierarchy() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/pcb_sync_foreign_instances_kicad10");
+    let root = fixture.join("project.kicad_sch");
+    let netlist = std::fs::read_to_string(fixture.join("project.net")).unwrap();
+
+    let hierarchy = saved_hierarchy_files(&root).unwrap();
+    let mut design = parse_exported_netlist(&netlist).unwrap();
+    apply_saved_symbol_flags(&hierarchy, &mut design).unwrap();
+
+    assert_eq!(
+        design.root_sheet_uuid.as_deref(),
+        Some("8631f762-28ca-4b46-9a77-580c49a715b8")
+    );
+    let skipped = design
+        .skipped
+        .iter()
+        .map(|s| (s.reference.as_str(), s.symbol_path.as_str()))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        skipped,
+        BTreeMap::from([
+            (
+                "R2",
+                "/8631f762-28ca-4b46-9a77-580c49a715b8/564f8de9-7101-4413-aa04-9c4146998ec0"
+            ),
+            (
+                "R3",
+                "/8631f762-28ca-4b46-9a77-580c49a715b8/d1a57d40-4f0f-47c4-b115-df592005a20b"
+            ),
+            (
+                "R4",
+                "/8631f762-28ca-4b46-9a77-580c49a715b8/6fdcbd51-c009-4892-813a-cd643e2b2f7a/bc8b0001-33da-4719-a210-a76cec91947d"
+            ),
+        ]),
+        "skipped components must carry this hierarchy's paths and references"
+    );
+
+    let board = board_with(vec![
+        board_resistor("R1", Some("/cb73633d-0588-4c05-8386-c6f9a836d1b8")),
+        board_resistor("R2", Some("/564f8de9-7101-4413-aa04-9c4146998ec0")),
+        board_resistor("R3", Some("/d1a57d40-4f0f-47c4-b115-df592005a20b")),
+        board_resistor(
+            "R4",
+            Some("/8631f762-28ca-4b46-9a77-580c49a715b8/6fdcbd51-c009-4892-813a-cd643e2b2f7a/bc8b0001-33da-4719-a210-a76cec91947d"),
+        ),
+    ]);
+    let plan = plan_sync(&netlist, &design, &board);
+    assert_ne!(plan.status, PlanStatus::Conflict, "{:?}", plan.diagnostics);
+    let reasons = plan
+        .without_symbols
+        .iter()
+        .map(|f| (f.reference.as_str(), f.reason))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        reasons,
+        BTreeMap::from([
+            ("R2", WithoutSymbolReason::ExcludedFromBoard),
+            ("R3", WithoutSymbolReason::ExcludedFromBoard),
+            ("R4", WithoutSymbolReason::ExcludedFromBoard),
+        ])
+    );
+}
+
+/// When two `(project …)` blocks carry this hierarchy's path, the one matching
+/// this project's name wins; when only a renamed project carries this path, it
+/// still matches by path; and a foreign project's colliding reference (`R1`)
+/// does not falsely trip the multi-unit flag consistency check (#879).
+#[test]
+fn saved_symbol_flags_prefer_matching_project_and_ignore_foreign_ref_collisions() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/pcb_sync_foreign_instances_kicad10");
+    let root_src = std::fs::read_to_string(fixture.join("project.kicad_sch")).unwrap();
+    let sub_src = std::fs::read_to_string(fixture.join("sub.kicad_sch")).unwrap();
+    let netlist = std::fs::read_to_string(fixture.join("project.net")).unwrap();
+
+    // Case 1: two projects share this root's path; foreign "other" appears first
+    // with reference "R1" (which collides with fitted R1), while "project"
+    // appears second with "R2".
+    let dir = tempfile::tempdir().unwrap();
+    let modified_root = root_src.replace(
+        "(project \"foreign\"\n\t\t\t\t(path \"/701ab0b3-499b-4a08-9573-b9c925e9f72f/021eab14-9a79-4688-8da8-1f44fdf246e6\"\n\t\t\t\t\t(reference \"R2\")",
+        "(project \"other\"\n\t\t\t\t(path \"/8631f762-28ca-4b46-9a77-580c49a715b8\"\n\t\t\t\t\t(reference \"R1\")",
+    );
+    assert_ne!(modified_root, root_src, "fixture pattern must match");
+    let root_path = dir.path().join("project.kicad_sch");
+    std::fs::write(&root_path, &modified_root).unwrap();
+    std::fs::write(dir.path().join("sub.kicad_sch"), &sub_src).unwrap();
+
+    let hierarchy = saved_hierarchy_files(&root_path).unwrap();
+    let mut design = parse_exported_netlist(&netlist).unwrap();
+    apply_saved_symbol_flags(&hierarchy, &mut design).unwrap();
+    let r2 = design
+        .skipped
+        .iter()
+        .find(|s| {
+            s.symbol_path
+                .ends_with("/564f8de9-7101-4413-aa04-9c4146998ec0")
+        })
+        .expect("R2 must be skipped");
+    assert_eq!(r2.reference, "R2");
+
+    // Case 2: renamed project — file is named `renamed.kicad_sch` while the
+    // instance record still names `(project "project")` at this hierarchy's path.
+    let renamed_dir = tempfile::tempdir().unwrap();
+    let renamed_root = renamed_dir.path().join("renamed.kicad_sch");
+    std::fs::write(&renamed_root, &root_src).unwrap();
+    std::fs::write(renamed_dir.path().join("sub.kicad_sch"), &sub_src).unwrap();
+
+    let hierarchy = saved_hierarchy_files(&renamed_root).unwrap();
+    let mut design = parse_exported_netlist(&netlist).unwrap();
+    apply_saved_symbol_flags(&hierarchy, &mut design).unwrap();
+    let r4 = design
+        .skipped
+        .iter()
+        .find(|s| {
+            s.symbol_path
+                .ends_with("/bc8b0001-33da-4719-a210-a76cec91947d")
+        })
+        .expect("R4 must be skipped");
+    assert_eq!(
+        r4.reference, "R4",
+        "path-matching entry must still win over foreign entry after project rename"
+    );
+}
+
+/// A reused child sheet placed twice in one hierarchy (`StageA` and `StageB` in
+/// `pcb_sync_root_prefix_kicad10`) must be visited at both placements so each
+/// placement resolves its own reference and hierarchy path while ignoring a
+/// foreign `(project …)` block listed first (#879).
+#[test]
+fn reused_child_sheet_resolves_both_placements_with_foreign_instances_first() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/pcb_sync_root_prefix_kicad10");
+    let dir = tempfile::tempdir().unwrap();
+    for file in ["root.kicad_pro", "root.kicad_sch", "leaf.kicad_sch"] {
+        std::fs::copy(fixture.join(file), dir.path().join(file)).unwrap();
+    }
+    let stage_src = std::fs::read_to_string(fixture.join("stage.kicad_sch")).unwrap();
+    let stage_mod = stage_src
+        .replacen("\t\t(on_board yes)\n\t\t(in_pos_files yes)", "\t\t(on_board no)\n\t\t(in_pos_files yes)", 1)
+        .replacen(
+            "\t\t(instances\n\t\t\t(project \"root\"",
+            "\t\t(instances\n\t\t\t(project \"foreign\"\n\t\t\t\t(path \"/701ab0b3-499b-4a08-9573-b9c925e9f72f/021eab14-9a79-4688-8da8-1f44fdf246e6\"\n\t\t\t\t\t(reference \"R99\")\n\t\t\t\t\t(unit 1)\n\t\t\t\t)\n\t\t\t)\n\t\t\t(project \"root\"",
+            1,
+        );
+    assert_ne!(stage_mod, stage_src, "fixture pattern must match");
+    std::fs::write(dir.path().join("stage.kicad_sch"), &stage_mod).unwrap();
+
+    let netlist = std::fs::read_to_string(fixture.join("root.net")).unwrap();
+    let hierarchy = saved_hierarchy_files(&dir.path().join("root.kicad_sch")).unwrap();
+    let mut design = parse_exported_netlist(&netlist).unwrap();
+    apply_saved_symbol_flags(&hierarchy, &mut design).unwrap();
+
+    let skipped = design
+        .skipped
+        .iter()
+        .map(|s| (s.reference.as_str(), s.symbol_path.as_str()))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        skipped,
+        BTreeMap::from([
+            (
+                "R3",
+                "/8631f762-28ca-4b46-9a77-580c49a715b8/6fdcbd51-c009-4892-813a-cd643e2b2f7a/bc8b0001-33da-4719-a210-a76cec91947d"
+            ),
+            (
+                "R4",
+                "/8631f762-28ca-4b46-9a77-580c49a715b8/c311205d-f32d-47da-97d6-904ff928174e/bc8b0001-33da-4719-a210-a76cec91947d"
+            ),
+        ]),
+        "both placements of reused stage.kicad_sch must resolve to their own hierarchy paths"
+    );
+}
