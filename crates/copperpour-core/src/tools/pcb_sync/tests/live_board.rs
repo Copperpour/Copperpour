@@ -644,3 +644,166 @@ async fn delete_footprints_without_symbols_false_deletes_nothing() {
     assert_eq!(plan["coverage"]["footprints_deleted"]["planned"], 0);
     assert_eq!(named_without_symbols(&plan), r3_named(false));
 }
+
+/// Through the served `update_pcb_from_schematic` tool, footprints linked to
+/// excluded symbols whose `(instances)` list a foreign project first — or only
+/// a foreign project — are labelled `excluded_from_board` in both dry run and
+/// delete-mode plan/apply (#879).
+#[tokio::test]
+async fn excluded_symbols_with_foreign_instances_label_linked_footprints_as_excluded() {
+    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::gen::kiapi::common::types::LockedState;
+
+    let linked_footprint = |kiid: &str, reference: &str, path: &str| {
+        let mut fp = board_only_instance(kiid, reference);
+        fp.locked = LockedState::LsUnlocked as i32;
+        fp.symbol_path = Some(kiapi::common::types::SheetPath {
+            path: path
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(|s| kiapi::common::types::Kiid {
+                    value: s.to_string(),
+                })
+                .collect(),
+            path_human_readable: String::new(),
+        });
+        copperpour_ipc::builders::pack_any(&fp, "kiapi.board.types.FootprintInstance")
+    };
+
+    let mut r1 = kiapi::board::types::FootprintInstance::decode(
+        schematic_backed_resistor().value.as_slice(),
+    )
+    .unwrap();
+    r1.symbol_path = Some(kiapi::common::types::SheetPath {
+        path: vec![kiapi::common::types::Kiid {
+            value: "cb73633d-0588-4c05-8386-c6f9a836d1b8".to_string(),
+        }],
+        path_human_readable: String::new(),
+    });
+
+    let held = HeldBoard {
+        footprints: vec![
+            copperpour_ipc::builders::pack_any(&r1, "kiapi.board.types.FootprintInstance"),
+            linked_footprint(
+                "r2-kiid",
+                "R2",
+                "/564f8de9-7101-4413-aa04-9c4146998ec0",
+            ),
+            linked_footprint(
+                "r3-kiid",
+                "R3",
+                "/d1a57d40-4f0f-47c4-b115-df592005a20b",
+            ),
+            linked_footprint(
+                "r4-kiid",
+                "R4",
+                "/8631f762-28ca-4b46-9a77-580c49a715b8/6fdcbd51-c009-4892-813a-cd643e2b2f7a/bc8b0001-33da-4719-a210-a76cec91947d",
+            ),
+        ],
+        zones: Vec::new(),
+        nets: Vec::new(),
+    };
+
+    let served = ServedSync::holding(held).await;
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/pcb_sync_foreign_instances_kicad10");
+    let dir = served.schematic.parent().unwrap();
+    let project_sch = dir.join("project.kicad_sch");
+    std::fs::copy(
+        fixture.join("project.kicad_pro"),
+        dir.join("project.kicad_pro"),
+    )
+    .unwrap();
+    std::fs::copy(fixture.join("project.kicad_sch"), &project_sch).unwrap();
+    std::fs::copy(fixture.join("sub.kicad_sch"), dir.join("sub.kicad_sch")).unwrap();
+    let netlist = std::fs::read_to_string(fixture.join("project.net"))
+        .unwrap()
+        .replace("Resistor_SMD:R_0603_1608Metric", STOCK_0603);
+    std::fs::write(&served.exported, &netlist).unwrap();
+
+    // Dry run without delete_footprints_without_symbols: all three excluded
+    // footprints are reported as `excluded_from_board`, not `symbol_removed`.
+    let (is_error, plan) = served
+        .call(serde_json::json!({
+            "schematic": project_sch.display().to_string(),
+            "board": served.board.display().to_string(),
+        }))
+        .await;
+    assert!(!is_error, "{plan:#}");
+    assert_ne!(plan["status"], "conflict", "{plan:#}");
+    let reasons = plan["footprints_without_symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|fp| {
+            (
+                fp["reference"].as_str().unwrap().to_string(),
+                fp["reason"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        reasons,
+        BTreeMap::from([
+            ("R2".to_string(), "excluded_from_board".to_string()),
+            ("R3".to_string(), "excluded_from_board".to_string()),
+            ("R4".to_string(), "excluded_from_board".to_string()),
+        ]),
+        "{plan:#}"
+    );
+
+    // With delete_footprints_without_symbols: planned deletions carry
+    // `excluded_from_board` and apply deletes R2, R3, R4 while keeping R1.
+    let (is_error, delete_plan) = served
+        .call(serde_json::json!({
+            "schematic": project_sch.display().to_string(),
+            "board": served.board.display().to_string(),
+            "delete_footprints_without_symbols": true,
+        }))
+        .await;
+    assert!(!is_error, "{delete_plan:#}");
+    let deletion_reasons = delete_plan["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|change| change["kind"] == "delete")
+        .map(|change| {
+            (
+                change["reference"].as_str().unwrap().to_string(),
+                change["reason"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        deletion_reasons,
+        BTreeMap::from([
+            ("R2".to_string(), "excluded_from_board".to_string()),
+            ("R3".to_string(), "excluded_from_board".to_string()),
+            ("R4".to_string(), "excluded_from_board".to_string()),
+        ]),
+        "{delete_plan:#}"
+    );
+    assert_eq!(
+        delete_plan["coverage"]["skipped_by_flag"]["planned"], 3,
+        "{delete_plan:#}"
+    );
+    assert_eq!(delete_plan["status"], "ready", "{delete_plan:#}");
+
+    let (is_error, applied) = served
+        .call(serde_json::json!({
+            "schematic": project_sch.display().to_string(),
+            "board": served.board.display().to_string(),
+            "delete_footprints_without_symbols": true,
+            "dry_run": false,
+            "expected_plan_revision": delete_plan["plan_revision"],
+        }))
+        .await;
+    assert!(!is_error, "{applied:#}");
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    assert_eq!(
+        applied["coverage"]["footprints_deleted"]["applied"], 3,
+        "{applied:#}"
+    );
+    assert_eq!(served.sent("DeleteItems"), 1);
+    assert_eq!(held_references(&served), ["R1"]);
+}

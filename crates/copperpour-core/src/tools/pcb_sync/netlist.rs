@@ -420,6 +420,69 @@ pub(super) fn saved_hierarchy_files(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+fn canonical_or_raw(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn sheet_path_matches(instance_path: &str, sheet_path: &str, is_root: bool) -> bool {
+    (is_root && instance_path == "/")
+        || instance_path.trim_end_matches('/') == sheet_path.trim_end_matches('/')
+}
+
+fn sexp_property<'a>(node: &'a SexpNode, name: &str) -> Option<&'a str> {
+    node.find_all("property")
+        .into_iter()
+        .find(|property| property.get(1).and_then(SexpNode::as_str) == Some(name))
+        .and_then(|property| property.get(2))
+        .and_then(SexpNode::as_str)
+}
+
+/// Resolve a placed symbol's reference for one sheet placement in this
+/// hierarchy, matching KiCad's instance lookup order:
+/// 1. an `(instances)` entry matching both this project name and this sheet path;
+/// 2. any `(instances)` entry matching this sheet path (e.g. a renamed project);
+/// 3. fallback to the first `(instances)` entry's reference when no entry names
+///    this hierarchy, else the symbol's `Reference` property.
+fn resolve_symbol_reference<'a>(
+    symbol: &'a SexpNode,
+    sheet_path: &str,
+    is_root: bool,
+    project_name: &str,
+) -> Option<&'a str> {
+    let mut exact_project_match = None;
+    let mut any_project_match = None;
+    let mut first_instance_ref = None;
+    if let Some(instances) = symbol.find("instances") {
+        for project in instances.find_all("project") {
+            let proj_name = project.get(1).and_then(SexpNode::as_str).unwrap_or("");
+            for path in project.find_all("path") {
+                let Some(reference) = path.find_str("reference") else {
+                    continue;
+                };
+                if first_instance_ref.is_none() {
+                    first_instance_ref = Some(reference);
+                }
+                let instance = path.get(1).and_then(SexpNode::as_str).unwrap_or("/");
+                if sheet_path_matches(instance, sheet_path, is_root) {
+                    if any_project_match.is_none() {
+                        any_project_match = Some(reference);
+                    }
+                    if !project_name.is_empty()
+                        && proj_name == project_name
+                        && exact_project_match.is_none()
+                    {
+                        exact_project_match = Some(reference);
+                    }
+                }
+            }
+        }
+    }
+    exact_project_match
+        .or(any_project_match)
+        .or(first_instance_ref)
+        .or_else(|| sexp_property(symbol, "Reference"))
+}
+
 pub(super) fn apply_saved_symbol_flags(
     files: &[PathBuf],
     design: &mut ExportedDesign,
@@ -433,47 +496,92 @@ pub(super) fn apply_saved_symbol_flags(
         dnp: bool,
     }
 
-    let mut flags = Vec::new();
-    for (index, file) in files.iter().enumerate() {
+    if files.is_empty() {
+        return Ok(());
+    }
+
+    let mut trees = HashMap::with_capacity(files.len());
+    for file in files {
         let source = std::fs::read_to_string(file)?;
         let tree = copperpour_sexp::parse_sexp(&source)?;
-        let file_uuid = tree.find_str("uuid").unwrap_or("");
-        if index == 0 && !file_uuid.is_empty() {
-            design.root_sheet_uuid = Some(file_uuid.to_string());
-        }
-        for symbol in tree.find_all("symbol") {
-            let Some(uuid) = symbol.find_str("uuid") else {
-                continue;
+        trees.insert(canonical_or_raw(file), tree);
+    }
+
+    let root_key = canonical_or_raw(&files[0]);
+    let project_name = files[0]
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("");
+    let root_uuid = trees[&root_key].find_str("uuid").unwrap_or("");
+    if !root_uuid.is_empty() {
+        design.root_sheet_uuid = Some(root_uuid.to_string());
+    }
+    let root_sheet_path = if root_uuid.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{root_uuid}")
+    };
+
+    struct Collector<'a> {
+        project_name: &'a str,
+        trees: &'a HashMap<PathBuf, SexpNode>,
+        active: HashSet<PathBuf>,
+        flags: Vec<Flags>,
+    }
+
+    impl Collector<'_> {
+        fn visit(&mut self, file_key: &Path, sheet_path: &str, is_root: bool) {
+            let Some(tree) = self.trees.get(file_key) else {
+                return;
             };
-            let in_bom = symbol.find_str("in_bom") != Some("no");
-            let on_board = symbol.find_str("on_board") != Some("no");
-            let dnp = symbol.find_str("dnp") == Some("yes");
-            let projects = symbol
-                .find("instances")
-                .map(|instances| instances.find_all("project"))
-                .unwrap_or_default();
-            for project in projects {
-                for path in project.find_all("path") {
-                    let Some(reference) = path.find_str("reference") else {
-                        continue;
-                    };
-                    let instance = path.get(1).and_then(SexpNode::as_str).unwrap_or("/");
-                    let base = if instance == "/" && !file_uuid.is_empty() {
-                        format!("/{file_uuid}")
-                    } else {
-                        instance.trim_end_matches('/').to_string()
-                    };
-                    flags.push(Flags {
-                        reference: reference.to_string(),
-                        symbol_path: format!("{base}/{uuid}").replace("//", "/"),
-                        in_bom,
-                        on_board,
-                        dnp,
-                    });
+            for symbol in tree.find_all("symbol") {
+                let Some(uuid) = symbol.find_str("uuid").filter(|uuid| !uuid.is_empty()) else {
+                    continue;
+                };
+                let Some(reference) =
+                    resolve_symbol_reference(symbol, sheet_path, is_root, self.project_name)
+                else {
+                    continue;
+                };
+                let in_bom = symbol.find_str("in_bom") != Some("no");
+                let on_board = symbol.find_str("on_board") != Some("no");
+                let dnp = symbol.find_str("dnp") == Some("yes");
+                self.flags.push(Flags {
+                    reference: reference.to_string(),
+                    symbol_path: format!("{sheet_path}/{uuid}").replace("//", "/"),
+                    in_bom,
+                    on_board,
+                    dnp,
+                });
+            }
+            let parent = file_key.parent().unwrap_or_else(|| Path::new("."));
+            for sheet in tree.find_all("sheet") {
+                let Some(sheet_uuid) = sheet.find_str("uuid").filter(|uuid| !uuid.is_empty())
+                else {
+                    continue;
+                };
+                let Some(sheet_file) = sexp_property(sheet, "Sheetfile") else {
+                    continue;
+                };
+                let child_key = canonical_or_raw(&parent.join(sheet_file));
+                if !self.trees.contains_key(&child_key) || !self.active.insert(child_key.clone()) {
+                    continue;
                 }
+                let child_sheet_path = format!("{sheet_path}/{sheet_uuid}").replace("//", "/");
+                self.visit(&child_key, &child_sheet_path, false);
+                self.active.remove(&child_key);
             }
         }
     }
+
+    let mut collector = Collector {
+        project_name,
+        trees: &trees,
+        active: HashSet::from([root_key.clone()]),
+        flags: Vec::new(),
+    };
+    collector.visit(&root_key, &root_sheet_path, true);
+    let flags = collector.flags;
 
     for reference in flags
         .iter()
