@@ -643,19 +643,25 @@ pub(super) fn footprints(
                 .map(str::to_string)
                 .collect::<Vec<_>>();
             let (layers, drill_um) = if pad_type == "smd" {
-                // An SMD pad is on its footprint's side; the front image
-                // carries it on F.Cu, as KiCad's export writes it.
-                let own = match side {
-                    Side::Front => "F.Cu",
-                    Side::Back => "B.Cu",
+                // An SMD pad is on one outer layer. On its footprint's own
+                // side the front image carries it on F.Cu, as KiCad's export
+                // writes it. On the other side, such as the anchor pads of a
+                // connector stitched through the board, the image carries it
+                // on B.Cu, and placing the image on the back flips it back.
+                let (own, other) = match side {
+                    Side::Front => ("F.Cu", "B.Cu"),
+                    Side::Back => ("B.Cu", "F.Cu"),
                 };
-                if layers != [own.to_string()] {
+                if layers == [own.to_string()] {
+                    (vec!["F.Cu".to_string()], None)
+                } else if layers == [other.to_string()] {
+                    (vec!["B.Cu".to_string()], None)
+                } else {
                     bail!(
                         "unsupported SMD pad {reference}-{number}: copper layers are [{}]",
                         layers.join(", ")
                     );
                 }
-                (vec!["F.Cu".to_string()], None)
             } else {
                 // Every copper layer, as a wildcard or each listed once. KiCad
                 // saves a pad on every layer as `*.Cu`; a list written by hand

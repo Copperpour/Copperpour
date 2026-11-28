@@ -2269,41 +2269,56 @@ fn a_bottom_footprints_image_is_the_unflipped_front_one() {
     );
 }
 
-/// An SMD pad of a bottom footprint is on B.Cu; one on F.Cu, the other
-/// side's copper, is refused rather than moved.
+/// An SMD pad of a bottom footprint on F.Cu, the far side's copper, is not
+/// moved: the front image carries it on B.Cu, which the back placement flips
+/// onto F.Cu, as it flips the footprint's own pads from F.Cu onto B.Cu. A
+/// front footprint's SMD pad on B.Cu is carried on B.Cu likewise. An SMD
+/// pad on an inner layer has no such place and is still refused.
 #[test]
-fn a_bottom_footprints_smd_pad_must_be_on_b_cu() {
-    let wrong_side = BOTTOM_SIDE.replacen(
+fn a_far_side_smd_pad_is_carried_on_the_image_back_layer() {
+    let far_side = BOTTOM_SIDE.replacen(
         r#"(layers "B.Cu" "B.Mask" "B.Paste")"#,
         r#"(layers "F.Cu" "B.Mask" "B.Paste")"#,
         1,
     );
-    assert_ne!(wrong_side, BOTTOM_SIDE);
-    let error = export_dsn(
+    assert_ne!(far_side, BOTTOM_SIDE);
+    let export = export_dsn(
         Path::new("board.kicad_pcb"),
-        &wrong_side,
+        &far_side,
         &native_fixture_rules(),
     )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        error.contains("unsupported SMD pad") && error.contains("copper layers are [F.Cu]"),
-        "{error}"
-    );
-    // A front footprint's SMD pad on B.Cu is still refused.
+    .unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(&export.manifest).unwrap();
+    assert!(manifest["padstacks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|padstack| padstack["layers"] == serde_json::json!(["B.Cu"])));
     let front_on_back = FOUR_LAYERS.replacen(
         r#"(layers "F.Cu" "F.Mask" "F.Paste")"#,
         r#"(layers "B.Cu" "F.Mask" "F.Paste")"#,
         1,
     );
-    let error = export_dsn(
+    export_dsn(
         Path::new("board.kicad_pcb"),
         &front_on_back,
         &native_fixture_rules(),
     )
+    .unwrap();
+    let inner = FOUR_LAYERS.replacen(
+        r#"(layers "F.Cu" "F.Mask" "F.Paste")"#,
+        r#"(layers "In1.Cu" "F.Mask" "F.Paste")"#,
+        1,
+    );
+    assert_ne!(inner, FOUR_LAYERS);
+    let error = export_dsn(
+        Path::new("board.kicad_pcb"),
+        &inner,
+        &native_fixture_rules(),
+    )
     .unwrap_err()
     .to_string();
-    assert!(error.contains("copper layers are [B.Cu]"), "{error}");
+    assert!(error.contains("copper layers are [In1.Cu]"), "{error}");
 }
 
 /// Freerouting 2.3.0 keeps every bottom placement and routes the bottom
@@ -3071,5 +3086,50 @@ fn rule_areas_that_keepouts_cannot_describe_are_refused() {
     assert_eq!(
         wire["layers"],
         serde_json::json!(["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"])
+    );
+}
+
+/// An SMD pad on the other side from its footprint, such as a connector's
+/// anchor pad under the board, is carried on B.Cu in the front image, so
+/// placing the footprint flips it onto the right layer; a pad on both outer
+/// layers is still refused.
+#[test]
+fn an_smd_pad_on_the_far_side_is_carried_on_the_image_back_layer() {
+    let base =
+        include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb").replace("\r\n", "\n");
+    // R1's last pad, after which the anchor pad goes.
+    let last_pad = "(uuid \"80cbeaee-444b-4a13-95c2-2c277db1ac17\")\n\t\t)";
+    let anchor = "\n\t\t(pad \"3\" smd rect\n\t\t\t(at 0 0.8)\n\t\t\t(size 0.6 0.5)\n\t\t\t(layers \"B.Cu\")\n\t\t\t(net \"GND\")\n\t\t\t(uuid \"6b1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f\")\n\t\t)";
+    let source = base.replacen(last_pad, &format!("{last_pad}{anchor}"), 1);
+    assert!(source != base, "R1's last pad not found");
+    let export = export_dsn(Path::new("board.kicad_pcb"), &source, &rules()).unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(&export.manifest).unwrap();
+    let padstack_name = manifest["components"][0]["pads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pin| pin["pad_number"] == "3")
+        .unwrap()["padstack_name"]
+        .clone();
+    let padstack = manifest["padstacks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|padstack| padstack["name"] == padstack_name)
+        .unwrap();
+    assert_eq!(
+        padstack["layers"],
+        serde_json::json!(["B.Cu"]),
+        "{padstack}"
+    );
+
+    let both = source.replacen("(layers \"B.Cu\")", "(layers \"F.Cu\" \"B.Cu\")", 1);
+    assert!(both != source, "anchor layers not found");
+    let error = export_dsn(Path::new("board.kicad_pcb"), &both, &rules())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("unsupported SMD pad R1-3: copper layers are [F.Cu, B.Cu]"),
+        "{error}"
     );
 }
