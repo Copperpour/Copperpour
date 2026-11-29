@@ -2269,6 +2269,26 @@ fn a_bottom_footprints_image_is_the_unflipped_front_one() {
     );
 }
 
+/// The layers of the padstack the manifest names for `dsn_pin`.
+fn pin_padstack_layers(manifest: &str, dsn_pin: &str) -> serde_json::Value {
+    let manifest: serde_json::Value = serde_json::from_str(manifest).unwrap();
+    let padstack_name = manifest["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|component| component["pads"].as_array().unwrap())
+        .find(|pin| pin["dsn_pin"] == dsn_pin)
+        .unwrap_or_else(|| panic!("no pin {dsn_pin} in {manifest}"))["padstack_name"]
+        .clone();
+    manifest["padstacks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|padstack| padstack["name"] == padstack_name)
+        .unwrap_or_else(|| panic!("no padstack {padstack_name} in {manifest}"))["layers"]
+        .clone()
+}
+
 /// An SMD pad of a bottom footprint on F.Cu, the far side's copper, is not
 /// moved: the front image carries it on B.Cu, which the back placement flips
 /// onto F.Cu, as it flips the footprint's own pads from F.Cu onto B.Cu. A
@@ -2288,23 +2308,37 @@ fn a_far_side_smd_pad_is_carried_on_the_image_back_layer() {
         &native_fixture_rules(),
     )
     .unwrap();
-    let manifest: serde_json::Value = serde_json::from_str(&export.manifest).unwrap();
-    assert!(manifest["padstacks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|padstack| padstack["layers"] == serde_json::json!(["B.Cu"])));
+    // R2 is on B.Cu: its far-side pad 1 is on the image's back layer and its
+    // own pad 2 on the image's front layer.
+    assert_eq!(
+        pin_padstack_layers(&export.manifest, "R2-1"),
+        serde_json::json!(["B.Cu"])
+    );
+    assert_eq!(
+        pin_padstack_layers(&export.manifest, "R2-2"),
+        serde_json::json!(["F.Cu"])
+    );
     let front_on_back = FOUR_LAYERS.replacen(
         r#"(layers "F.Cu" "F.Mask" "F.Paste")"#,
         r#"(layers "B.Cu" "F.Mask" "F.Paste")"#,
         1,
     );
-    export_dsn(
+    assert_ne!(front_on_back, FOUR_LAYERS);
+    let export = export_dsn(
         Path::new("board.kicad_pcb"),
         &front_on_back,
         &native_fixture_rules(),
     )
     .unwrap();
+    // R1 is on F.Cu: its far-side pad 1 is on B.Cu, its own pad 2 on F.Cu.
+    assert_eq!(
+        pin_padstack_layers(&export.manifest, "R1-1"),
+        serde_json::json!(["B.Cu"])
+    );
+    assert_eq!(
+        pin_padstack_layers(&export.manifest, "R1-2"),
+        serde_json::json!(["F.Cu"])
+    );
     let inner = FOUR_LAYERS.replacen(
         r#"(layers "F.Cu" "F.Mask" "F.Paste")"#,
         r#"(layers "In1.Cu" "F.Mask" "F.Paste")"#,

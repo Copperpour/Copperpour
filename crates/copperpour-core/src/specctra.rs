@@ -656,6 +656,37 @@ impl RoutingSnapshot {
 
 const RUST_OUTLINE: &str = "one closed loop of Edge.Cuts lines and circular arcs, with arcs flattened within board max_error";
 
+/// A board design rule in millimetres from the saved project file beside the
+/// board, at `board.design_settings.rules.<key>`, with the label its
+/// validation messages name. A missing project file or key is `None`, so the
+/// caller can use KiCad's default; an unreadable or unparseable project, or a
+/// value that is not a number, refuses the export. The saved `.kicad_pro` is
+/// read, not the live editor, so a Board Setup change in KiCad applies only
+/// after the project is saved.
+fn project_rule_mm(board_path: &Path, key: &str) -> Result<Option<(f64, String)>> {
+    let project_path = board_path.with_extension("kicad_pro");
+    let bytes = match std::fs::read(&project_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error).with_context(|| format!("read project {}", project_path.display()));
+        }
+    };
+    let project: serde_json::Value = serde_json::from_slice(&bytes)
+        .with_context(|| format!("parse project {}", project_path.display()))?;
+    let Some(value) = project.pointer(&format!("/board/design_settings/rules/{key}")) else {
+        return Ok(None);
+    };
+    let label = format!(
+        "project {} board.design_settings.rules.{key}",
+        project_path.display()
+    );
+    let mm = value
+        .as_f64()
+        .with_context(|| format!("{label} is not a number"))?;
+    Ok(Some((mm, label)))
+}
+
 /// The board's minimum hole clearance in micrometres, from the project's
 /// `board.design_settings.rules.min_hole_clearance` (KiCad's Board Setup >
 /// Constraints > Copper hole clearance). KiCad's own Specctra export grows
@@ -664,28 +695,9 @@ const RUST_OUTLINE: &str = "one closed loop of Edge.Cuts lines and circular arcs
 /// A missing project file or key is KiCad's default, 0.25 mm; a value that
 /// is present but not a non-negative number refuses the export.
 fn hole_clearance_um(board_path: &Path) -> Result<i64> {
-    let project_path = board_path.with_extension("kicad_pro");
-    let bytes = match std::fs::read(&project_path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(DEFAULT_HOLE_CLEARANCE_UM);
-        }
-        Err(error) => {
-            return Err(error).with_context(|| format!("read project {}", project_path.display()));
-        }
-    };
-    let project: serde_json::Value = serde_json::from_slice(&bytes)
-        .with_context(|| format!("parse project {}", project_path.display()))?;
-    let Some(value) = project.pointer("/board/design_settings/rules/min_hole_clearance") else {
+    let Some((clearance_mm, label)) = project_rule_mm(board_path, "min_hole_clearance")? else {
         return Ok(DEFAULT_HOLE_CLEARANCE_UM);
     };
-    let label = format!(
-        "project {} board.design_settings.rules.min_hole_clearance",
-        project_path.display()
-    );
-    let clearance_mm = value
-        .as_f64()
-        .with_context(|| format!("{label} is not a number"))?;
     if !clearance_mm.is_finite() || clearance_mm < 0.0 {
         bail!("{label} must be a non-negative finite number");
     }

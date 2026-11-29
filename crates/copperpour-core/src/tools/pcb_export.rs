@@ -340,7 +340,9 @@ pub fn tools() -> Vec<ToolDef> {
              such an area is removed and counted in `native_keepouts_dropped`. Locked \
              straight tracks and through vias are preserved. The default 'disable' uses only the \
              Rust writer, requiring one closed Edge.Cuts loop of lines/circular arcs (flattened \
-             within board max_error). On KiCad 10, 'prefer'/'require' first try the \
+             within board max_error). The Rust writer reads max_error and the minimum hole \
+             clearance from the saved .kicad_pro, so save the project after a Board Setup \
+             change. On KiCad 10, 'prefer'/'require' first try the \
              authenticated ActionPlugin native exporter and validate its identities against the \
              snapshot model, without running Rust outline checks. Native boundaries may contain \
              circular cutouts. 'prefer' falls back to Rust only if native is unavailable or fails \
