@@ -1,0 +1,1107 @@
+//! Safe closed-board / headless S-expression placement, movement, rotation, and flip.
+
+use super::edit::ambiguous_footprint_result;
+use super::footprint_data::{
+    apply_rotation_to_children, format_at, normalize_root_angle, quote_sexp_string,
+};
+use crate::mcp::protocol::CallToolResult;
+use crate::tools::pcb_board::NoLiveBoard;
+use crate::tools::pcb_copper_check;
+use anyhow::Context;
+use copperpour_sexp::layers::{flip_layer, CopperStack, FlipLayerError};
+use copperpour_sexp::writer::{
+    apply_edits, find_balanced_block, find_direct_child_blocks, read_consistent,
+    write_atomic_if_unchanged,
+};
+use copperpour_sexp::SexpEdit;
+use serde_json::json;
+use std::collections::HashSet;
+use std::path::Path;
+
+pub(super) fn footprint_references(content: &str) -> anyhow::Result<HashSet<String>> {
+    let root = copperpour_sexp::parse_sexp(content)?;
+    let footprints: Vec<&copperpour_sexp::SexpNode> = if root.head() == Some("footprint") {
+        vec![&root]
+    } else if root.head() == Some("kicad_pcb") {
+        root.find_all("footprint")
+    } else {
+        anyhow::bail!("expected a footprint or kicad_pcb root");
+    };
+
+    Ok(footprints
+        .into_iter()
+        .filter_map(footprint_reference)
+        .collect())
+}
+
+pub(super) fn board_contains_reference(board_path: &Path, reference: &str) -> anyhow::Result<bool> {
+    let content = read_consistent(board_path)?;
+    if let Err(reason) = check_single_board_form(&content) {
+        anyhow::bail!(
+            "Refusing to read {}: {}. The board file is not balanced and was left untouched.",
+            board_path.display(),
+            reason
+        );
+    }
+    Ok(footprint_references(&content)?.contains(reference))
+}
+
+pub(crate) fn footprint_reference(footprint: &copperpour_sexp::SexpNode) -> Option<String> {
+    footprint
+        .find_all("property")
+        .into_iter()
+        .find(|property| {
+            property.get(1).and_then(copperpour_sexp::SexpNode::as_str) == Some("Reference")
+        })
+        .and_then(|property| property.get(2))
+        .and_then(copperpour_sexp::SexpNode::as_str)
+        .or_else(|| {
+            footprint
+                .find_all("fp_text")
+                .into_iter()
+                .find(|text| {
+                    text.get(1).and_then(copperpour_sexp::SexpNode::as_str) == Some("reference")
+                })
+                .and_then(|text| text.get(2))
+                .and_then(copperpour_sexp::SexpNode::as_str)
+        })
+        .map(str::to_string)
+}
+
+pub(super) fn persist_board_replacement(
+    board_path: &Path,
+    expected: &str,
+    replacement: &str,
+) -> Result<(), copperpour_sexp::SexpError> {
+    #[cfg(test)]
+    crate::tools::write_hook::run(board_path);
+    write_atomic_if_unchanged(board_path, expected, replacement)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum FootprintPlacementUpdate {
+    Move { x: f64, y: f64 },
+    Rotate { rotation: f64 },
+    Set { x: f64, y: f64, rotation: f64 },
+}
+
+/// Why a closed-board placement update could not be applied.
+///
+/// The handlers have to tell a caller's mistake — a reference that is not on
+/// this board — from a board Copperpour declines to edit, from a genuine I/O
+/// failure, and report each differently. Deciding that by matching on the
+/// error's message text is exactly what [`with_board_ipc_classified`]'s contract
+/// forbids two screens up, and it left every case except the missing
+/// reference surfacing as an unstructured `handler_error` (#194's class).
+#[derive(Debug)]
+pub(crate) enum ClosedBoardError {
+    /// No footprint on this board carries that reference.
+    ReferenceNotFound(String),
+    /// More than one does, so "the" footprint is ambiguous.
+    ReferenceAmbiguous(String),
+    /// More than one does, and the tool takes a `kiid` to choose: the
+    /// footprints' UUIDs, sorted, and the reason naming each one's position.
+    AmbiguousTarget {
+        reference: String,
+        candidates: Vec<String>,
+        reason: String,
+    },
+    /// The caller's `kiid` names no footprint, or one with another reference.
+    StaleTarget { target: String, reason: String },
+    /// The board is not a shape this tool will edit, before or after.
+    Unusable(String),
+    /// The board's copper stack gives the footprint's inner copper no
+    /// mirror on the other side.
+    FlipBlocked(String),
+    /// Reading or writing failed, or the file changed under us.
+    Io(anyhow::Error),
+}
+
+impl ClosedBoardError {
+    /// The result to hand back: something the caller can act on, with the
+    /// board untouched. Read, parse, writer and I/O errors return `Err` so dispatch
+    /// classifies readback mismatches, revision conflicts, KiCad editor locks,
+    /// and remaining I/O failures the same way as for other board writers.
+    pub(crate) fn into_result(self, board_path: &Path) -> anyhow::Result<CallToolResult> {
+        Ok(match self {
+            Self::ReferenceNotFound(reference) => CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::InvalidArgument {
+                    field: "reference".to_string(),
+                    reason: format!("no footprint '{reference}' on this board"),
+                },
+                format!(
+                    "Footprint '{reference}' is not on this board, so there was nothing to \
+                     update. The board file was not modified."
+                ),
+            ),
+            Self::ReferenceAmbiguous(reference) => CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::InvalidArgument {
+                    field: "reference".to_string(),
+                    reason: format!("'{reference}' appears more than once on this board"),
+                },
+                format!(
+                    "Footprint reference '{reference}' appears more than once on the board, so \
+                     it does not identify one footprint. The board file was not modified — \
+                     give the duplicates distinct references first."
+                ),
+            ),
+            Self::AmbiguousTarget {
+                reference,
+                candidates,
+                reason,
+            } => ambiguous_footprint_result(
+                reference,
+                candidates,
+                format!("{reason}. The board file was not modified."),
+            ),
+            Self::StaleTarget { target, reason } => CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::StaleTarget {
+                    target,
+                    reason: reason.clone(),
+                },
+                format!("{reason}. The board file was not modified."),
+            ),
+            Self::Unusable(reason) => CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::MalformedFile {
+                    path: board_path.display().to_string(),
+                    reason: reason.clone(),
+                },
+                format!("Refusing to edit the board: {reason}. The board file was not modified."),
+            ),
+            Self::FlipBlocked(reason) => CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::PlanBlocked {
+                    operation: "flip_component".to_string(),
+                    reasons: vec![reason.clone()],
+                },
+                format!("Refusing to flip: {reason}. The board file was not modified."),
+            ),
+            // Writer and I/O errors go back to dispatch so it classifies
+            // readback mismatches, revision conflicts, KiCad editor locks, and
+            // remaining I/O failures uniformly (#418, #419).
+            Self::Io(error) => return Err(error),
+        })
+    }
+}
+
+pub(super) fn update_closed_board_footprint(
+    board_path: &Path,
+    reference: &str,
+    update: FootprintPlacementUpdate,
+) -> Result<(), ClosedBoardError> {
+    let content = read_consistent(board_path).map_err(|e| ClosedBoardError::Io(e.into()))?;
+    let updated = prepare_closed_board_footprint_update(&content, reference, update)?;
+    persist_board_replacement(board_path, &content, &updated)
+        .map_err(|e| ClosedBoardError::Io(e.into()))?;
+    Ok(())
+}
+
+pub(crate) fn update_closed_board_footprints(
+    board_path: &Path,
+    placements: &[copperpour_ipc::types::IpcFootprintPlacement],
+) -> Result<Vec<copperpour_ipc::types::IpcFootprintPlacement>, ClosedBoardError> {
+    let content =
+        read_consistent(board_path).map_err(|error| ClosedBoardError::Io(error.into()))?;
+    let (updated, applied) = place_closed_board_footprints(&content, placements)?;
+    persist_board_replacement(board_path, &content, &updated)
+        .map_err(|error| ClosedBoardError::Io(error.into()))?;
+    Ok(applied)
+}
+
+/// The board text `content` with each footprint set to its placement, and
+/// the placements as that text holds them. Nothing is read or written.
+pub(crate) fn place_closed_board_footprints(
+    content: &str,
+    placements: &[copperpour_ipc::types::IpcFootprintPlacement],
+) -> Result<(String, Vec<copperpour_ipc::types::IpcFootprintPlacement>), ClosedBoardError> {
+    let mut updated = content.to_string();
+    for placement in placements {
+        updated = prepare_closed_board_footprint_update(
+            &updated,
+            &placement.reference,
+            FootprintPlacementUpdate::Set {
+                x: placement.x,
+                y: placement.y,
+                rotation: placement.rotation,
+            },
+        )?;
+    }
+    // Report what was written, not what was asked: the file path normalizes
+    // the root angle to KiCad's (-180, 180] (a requested 270 is stored as
+    // -90), and the response has to say the number the file now holds.
+    let mut applied = Vec::with_capacity(placements.len());
+    for placement in placements {
+        let root_at = footprint_root_at(&updated, &placement.reference).ok_or_else(|| {
+            ClosedBoardError::Unusable(format!(
+                "footprint '{}' was updated but cannot be read back from the updated board",
+                placement.reference
+            ))
+        })?;
+        applied.push(copperpour_ipc::types::IpcFootprintPlacement {
+            reference: placement.reference.clone(),
+            x: root_at.0,
+            y: root_at.1,
+            rotation: root_at.2,
+        });
+    }
+    Ok((updated, applied))
+}
+
+/// The root `(at x y angle)` of the footprint `reference` in a board's text.
+pub(super) fn footprint_root_at(content: &str, reference: &str) -> Option<(f64, f64, f64)> {
+    find_direct_child_blocks(content, "kicad_pcb")
+        .into_iter()
+        .filter_map(|(start, end)| copperpour_sexp::parse_sexp(&content[start..end]).ok())
+        .filter(|node| node.head() == Some("footprint"))
+        .find(|node| footprint_reference(node).as_deref() == Some(reference))
+        .and_then(|node| {
+            let at = node.find("at")?;
+            Some((at.get_f64(1)?, at.get_f64(2)?, at.get_f64(3).unwrap_or(0.0)))
+        })
+}
+
+/// A dry run on the closed-file path: the updates are prepared exactly as an
+/// apply prepares them, so the same references and board shapes are refused,
+/// and each footprint's current and target pose is read from the board text
+/// before and after. Nothing is written, and the copper check, which needs a
+/// live KiCad, is reported as not run.
+pub(super) fn closed_board_dry_run(
+    board_path: &Path,
+    updates: &[(String, FootprintPlacementUpdate)],
+    reason: &NoLiveBoard,
+) -> anyhow::Result<CallToolResult> {
+    let planned = read_consistent(board_path)
+        .map_err(|error| ClosedBoardError::Io(error.into()))
+        .and_then(|content| {
+            let mut updated = content.clone();
+            for (reference, update) in updates {
+                updated = prepare_closed_board_footprint_update(&updated, reference, *update)?;
+            }
+            updates
+                .iter()
+                .map(|(reference, _)| {
+                    let pose = |text: &str| {
+                        footprint_root_at(text, reference)
+                            .map(|(x, y, rotation)| json!({ "x": x, "y": y, "rotation": rotation }))
+                    };
+                    match (pose(&content), pose(&updated)) {
+                        (Some(current), Some(target)) => Ok(json!({
+                            "reference": reference,
+                            "current": current,
+                            "target": target,
+                        })),
+                        _ => Err(ClosedBoardError::Unusable(format!(
+                            "footprint '{reference}' has no readable root placement"
+                        ))),
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()
+        });
+    match planned {
+        Ok(placements) => Ok(CallToolResult::json(&json!({
+            "dry_run": true,
+            "count": placements.len(),
+            "placements": placements,
+            "source": "file",
+            "fallback_reason": reason.evidence(),
+            "copper_check": pcb_copper_check::not_run_on_closed_board()
+        }))),
+        Err(error) => error.into_result(board_path),
+    }
+}
+
+pub(super) fn prepare_closed_board_footprint_update(
+    content: &str,
+    reference: &str,
+    update: FootprintPlacementUpdate,
+) -> Result<String, ClosedBoardError> {
+    if let Err(reason) = check_single_board_form(content) {
+        return Err(ClosedBoardError::Unusable(reason.to_string()));
+    }
+
+    let mut matched = None;
+    for (start, end) in find_direct_child_blocks(content, "kicad_pcb") {
+        let block = &content[start..end];
+        let footprint = match copperpour_sexp::parse_sexp(block) {
+            Ok(node) if node.head() == Some("footprint") => node,
+            _ => continue,
+        };
+        if footprint_reference(&footprint).as_deref() == Some(reference)
+            && matched.replace((start, end)).is_some()
+        {
+            return Err(ClosedBoardError::ReferenceAmbiguous(reference.to_string()));
+        }
+    }
+
+    let (start, end) =
+        matched.ok_or_else(|| ClosedBoardError::ReferenceNotFound(reference.to_string()))?;
+    let replacement = update_footprint_placement(&content[start..end], update)
+        .map_err(|error| ClosedBoardError::Unusable(format!("{error:#}")))?;
+    let updated = apply_edits(
+        content.to_string(),
+        vec![SexpEdit::replace(start, end, replacement)],
+    );
+    // Defensive, and deliberately kept despite having no reachable trigger:
+    // `update_footprint_placement` already refuses anything whose root is not
+    // a `footprint`, and `apply_edits` swaps one balanced block for another,
+    // so there is no input that reaches here with a broken board. Neutering it
+    // changes no test, which is the honest state of affairs — it exists to
+    // make "we never write a board we did not just re-validate" true by
+    // construction rather than by tracing every caller.
+    if let Err(reason) = check_single_board_form(&updated) {
+        return Err(ClosedBoardError::Unusable(format!(
+            "updating '{reference}' would have produced {reason}"
+        )));
+    }
+    Ok(updated)
+}
+
+pub(super) fn update_footprint_placement(
+    footprint: &str,
+    update: FootprintPlacementUpdate,
+) -> anyhow::Result<String> {
+    let at_ranges: Vec<_> = find_direct_child_blocks(footprint, "footprint")
+        .into_iter()
+        .filter(|(start, end)| {
+            copperpour_sexp::parse_sexp(&footprint[*start..*end])
+                .ok()
+                .is_some_and(|node| node.head() == Some("at"))
+        })
+        .collect();
+    let [(at_start, at_end)] = at_ranges.as_slice() else {
+        anyhow::bail!("footprint must contain exactly one root placement (at ...) block");
+    };
+    let at = copperpour_sexp::parse_sexp(&footprint[*at_start..*at_end])?;
+    let old_x = at
+        .get_f64(1)
+        .context("footprint root placement has an invalid X position")?;
+    let old_y = at
+        .get_f64(2)
+        .context("footprint root placement has an invalid Y position")?;
+    let old_rotation = at.get_f64(3).unwrap_or(0.0);
+
+    // A move preserves the existing orientation *exactly as spelled* — it is
+    // not this tool's business to renormalise an angle the caller did not ask
+    // to change. A rotation writes KiCad's spelling of the new one.
+    let (x, y, rotation) = match update {
+        FootprintPlacementUpdate::Move { x, y } => (x, y, old_rotation),
+        FootprintPlacementUpdate::Rotate { rotation } => {
+            (old_x, old_y, normalize_root_angle(rotation))
+        }
+        FootprintPlacementUpdate::Set { x, y, rotation } => (x, y, normalize_root_angle(rotation)),
+    };
+
+    // Replace the root `(at …)` FIRST, while `at_start`/`at_end` still index
+    // the string they were measured against.
+    //
+    // `apply_rotation_to_children` rewrites the `(at …)` inside every pad,
+    // property and fp_text, and those replacements change length — an angle
+    // can gain digits, or reach zero and be dropped entirely. Rotating first
+    // and splicing after left the root offsets stale by that delta whenever a
+    // child `(at …)` preceded the root one, which is legal S-expression even
+    // though KiCad's own writer does not emit it. A −45° property angle
+    // rotating to 0 shortens by four bytes and lands the splice inside the
+    // preceding block: `(at (at 10 20 75) (pad "1" …`.
+    //
+    // The two passes are safe in this order because they touch disjoint
+    // blocks: the root `(at …)` is a direct child of `footprint`, and
+    // `apply_rotation_to_children` only rewrites the first `(at …)` *inside* a
+    // pad/property/fp_text — and it recomputes its own offsets against the
+    // string it is given.
+    let updated = apply_edits(
+        footprint.to_string(),
+        vec![SexpEdit::replace(
+            *at_start,
+            *at_end,
+            format_at(x, y, rotation),
+        )],
+    );
+    let updated = match update {
+        FootprintPlacementUpdate::Move { .. } => updated,
+        FootprintPlacementUpdate::Rotate { rotation }
+        | FootprintPlacementUpdate::Set { rotation, .. } => {
+            apply_rotation_to_children(&updated, rotation - old_rotation)
+        }
+    };
+    let parsed = copperpour_sexp::parse_sexp(&updated)?;
+    if parsed.head() != Some("footprint") {
+        anyhow::bail!("placement update changed the footprint root");
+    }
+    Ok(updated)
+}
+
+pub(super) fn direct_children_with_tags(
+    source: &str,
+    parent_tag: &str,
+) -> anyhow::Result<Vec<(usize, usize, String)>> {
+    find_direct_child_blocks(source, parent_tag)
+        .into_iter()
+        .map(|(start, end)| {
+            let node = copperpour_sexp::parse_sexp(&source[start..end])?;
+            let tag = node
+                .head()
+                .context("direct child has no S-expression tag")?
+                .to_string();
+            Ok((start, end, tag))
+        })
+        .collect()
+}
+
+/// Whether `source` has at least one direct `(child_tag …)`, without caring
+/// how many or failing on a block that has none.
+fn has_direct_child(source: &str, parent_tag: &str, child_tag: &str) -> bool {
+    direct_children_with_tags(source, parent_tag)
+        .map(|children| children.iter().any(|(_, _, tag)| tag == child_tag))
+        .unwrap_or(false)
+}
+
+fn exactly_one_direct_child(
+    source: &str,
+    parent_tag: &str,
+    child_tag: &str,
+) -> anyhow::Result<(usize, usize)> {
+    let matches: Vec<_> = direct_children_with_tags(source, parent_tag)?
+        .into_iter()
+        .filter_map(|(start, end, tag)| (tag == child_tag).then_some((start, end)))
+        .collect();
+    let [(start, end)] = matches.as_slice() else {
+        anyhow::bail!("{parent_tag} must contain exactly one direct ({child_tag} ...) block");
+    };
+    Ok((*start, *end))
+}
+
+fn at_components(block: &str) -> anyhow::Result<(f64, f64, f64, Vec<String>)> {
+    let at = copperpour_sexp::parse_sexp(block)?;
+    if at.head() != Some("at") {
+        anyhow::bail!("expected an (at ...) block");
+    }
+    let x = at
+        .get_f64(1)
+        .context("(at ...) has an invalid X position")?;
+    let y = at
+        .get_f64(2)
+        .context("(at ...) has an invalid Y position")?;
+    let children = at.children().unwrap_or_default();
+    let angle = at.get_f64(3).unwrap_or(0.0);
+    let suffix_start = if at.get_f64(3).is_some() { 4 } else { 3 };
+    let suffix = children
+        .iter()
+        .skip(suffix_start)
+        .map(|child| {
+            child
+                .as_str()
+                .map(str::to_string)
+                .context("(at ...) contains a non-atomic suffix")
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok((x, y, angle, suffix))
+}
+
+fn format_at_with_suffix(x: f64, y: f64, angle: f64, suffix: &[String]) -> String {
+    let mut formatted = format_at(x, y, angle);
+    if !suffix.is_empty() {
+        formatted.insert_str(formatted.len() - 1, &format!(" {}", suffix.join(" ")));
+    }
+    formatted
+}
+
+fn format_xy(tag: &str, x: f64, y: f64) -> String {
+    let at = format_at(x, y, 0.0);
+    format!("({tag}{})", &at["(at".len()..at.len() - 1])
+}
+
+fn normalize_angle(angle: f64) -> f64 {
+    angle.rem_euclid(360.0)
+}
+
+fn normalize_angle_180(angle: f64) -> f64 {
+    let normalized = normalize_angle(angle);
+    if normalized > 180.0 {
+        normalized - 360.0
+    } else {
+        normalized
+    }
+}
+
+fn flip_layer_block(block: &str, stack: CopperStack) -> anyhow::Result<String> {
+    let layer = copperpour_sexp::parse_sexp(block)?;
+    let name = layer
+        .get(1)
+        .and_then(copperpour_sexp::SexpNode::as_str)
+        .context("(layer ...) has no layer name")?;
+    Ok(format!(
+        "(layer {})",
+        quote_sexp_string(&flip_layer(name, stack)?)
+    ))
+}
+
+fn flip_layers_block(block: &str, stack: CopperStack) -> anyhow::Result<String> {
+    let layers = copperpour_sexp::parse_sexp(block)?;
+    let names = layers
+        .children()
+        .unwrap_or_default()
+        .iter()
+        .skip(1)
+        .map(|child| {
+            let name = child
+                .as_str()
+                .context("(layers ...) contains a non-atomic layer name")?;
+            Ok(quote_sexp_string(&flip_layer(name, stack)?))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(format!("(layers {})", names.join(" ")))
+}
+
+fn toggle_text_mirror(effects: &str) -> anyhow::Result<String> {
+    let justify = direct_children_with_tags(effects, "effects")?
+        .into_iter()
+        .filter_map(|(start, end, tag)| (tag == "justify").then_some((start, end)))
+        .collect::<Vec<_>>();
+    match justify.as_slice() {
+        [] => Ok(apply_edits(
+            effects.to_string(),
+            vec![SexpEdit::insert(effects.len() - 1, " (justify mirror)")],
+        )),
+        [(start, end)] => {
+            let node = copperpour_sexp::parse_sexp(&effects[*start..*end])?;
+            let mut values = node
+                .children()
+                .unwrap_or_default()
+                .iter()
+                .skip(1)
+                .map(|child| {
+                    child
+                        .as_str()
+                        .map(str::to_string)
+                        .context("(justify ...) contains a non-atomic value")
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            if let Some(index) = values.iter().position(|value| value == "mirror") {
+                values.remove(index);
+            } else {
+                values.push("mirror".to_string());
+            }
+            let replacement = if values.is_empty() {
+                String::new()
+            } else {
+                format!("(justify {})", values.join(" "))
+            };
+            Ok(apply_edits(
+                effects.to_string(),
+                vec![SexpEdit::replace(*start, *end, replacement)],
+            ))
+        }
+        _ => anyhow::bail!("text effects contain duplicate (justify ...) blocks"),
+    }
+}
+
+fn flip_text_block(block: &str, tag: &str, stack: CopperStack) -> anyhow::Result<String> {
+    let (at_start, at_end) = exactly_one_direct_child(block, tag, "at")?;
+    let (x, y, angle, suffix) = at_components(&block[at_start..at_end])?;
+    let (layer_start, layer_end) = exactly_one_direct_child(block, tag, "layer")?;
+    let layer_block = &block[layer_start..layer_end];
+    let layer = copperpour_sexp::parse_sexp(layer_block)?;
+    let layer_name = layer
+        .get(1)
+        .and_then(copperpour_sexp::SexpNode::as_str)
+        .context("(layer ...) has no layer name")?;
+    let flipped_layer_name = flip_layer(layer_name, stack)?;
+    let (effects_start, effects_end) = exactly_one_direct_child(block, tag, "effects")?;
+    let effects = if flipped_layer_name == layer_name {
+        block[effects_start..effects_end].to_string()
+    } else {
+        toggle_text_mirror(&block[effects_start..effects_end])?
+    };
+    Ok(apply_edits(
+        block.to_string(),
+        vec![
+            SexpEdit::replace(
+                at_start,
+                at_end,
+                format_at_with_suffix(x, -y, normalize_angle(180.0 - angle), &suffix),
+            ),
+            SexpEdit::replace(
+                layer_start,
+                layer_end,
+                format!("(layer {})", quote_sexp_string(&flipped_layer_name)),
+            ),
+            SexpEdit::replace(effects_start, effects_end, effects),
+        ],
+    ))
+}
+
+fn flip_graphic_block(block: &str, tag: &str, stack: CopperStack) -> anyhow::Result<String> {
+    let point_tags: &[&str] = match tag {
+        "fp_line" | "fp_rect" => &["start", "end"],
+        "fp_circle" => &["center", "end"],
+        "fp_arc" => &["start", "mid", "end"],
+        _ => anyhow::bail!("unsupported footprint graphic '{tag}'"),
+    };
+    let mut edits = Vec::new();
+    let mut points = Vec::new();
+    for point_tag in point_tags {
+        let (start, end) = exactly_one_direct_child(block, tag, point_tag)?;
+        let point = copperpour_sexp::parse_sexp(&block[start..end])?;
+        points.push((
+            start,
+            end,
+            point
+                .get_f64(1)
+                .with_context(|| format!("({point_tag} ...) has an invalid X position"))?,
+            -point
+                .get_f64(2)
+                .with_context(|| format!("({point_tag} ...) has an invalid Y position"))?,
+        ));
+    }
+    let source_order: Vec<usize> = if tag == "fp_arc" {
+        vec![2, 1, 0]
+    } else {
+        (0..points.len()).collect()
+    };
+    for (target_index, point_tag) in point_tags.iter().enumerate() {
+        let (target_start, target_end, _, _) = points[target_index];
+        let (_, _, x, y) = points[source_order[target_index]];
+        edits.push(SexpEdit::replace(
+            target_start,
+            target_end,
+            format_xy(point_tag, x, y),
+        ));
+    }
+    let (layer_start, layer_end) = exactly_one_direct_child(block, tag, "layer")?;
+    edits.push(SexpEdit::replace(
+        layer_start,
+        layer_end,
+        flip_layer_block(&block[layer_start..layer_end], stack)?,
+    ));
+    Ok(apply_edits(block.to_string(), edits))
+}
+
+fn flip_poly_block(block: &str, stack: CopperStack) -> anyhow::Result<String> {
+    let (pts_start, pts_end) = exactly_one_direct_child(block, "fp_poly", "pts")?;
+    let pts = &block[pts_start..pts_end];
+    let mut point_edits = Vec::new();
+    for (start, end, tag) in direct_children_with_tags(pts, "pts")? {
+        if tag != "xy" {
+            anyhow::bail!("fp_poly contains unsupported point block '{tag}'");
+        }
+        let point = copperpour_sexp::parse_sexp(&pts[start..end])?;
+        let x = point.get_f64(1).context("(xy ...) has an invalid X")?;
+        let y = point.get_f64(2).context("(xy ...) has an invalid Y")?;
+        point_edits.push(SexpEdit::replace(start, end, format_xy("xy", x, -y)));
+    }
+    let mirrored_pts = apply_edits(pts.to_string(), point_edits);
+    let (layer_start, layer_end) = exactly_one_direct_child(block, "fp_poly", "layer")?;
+    Ok(apply_edits(
+        block.to_string(),
+        vec![
+            SexpEdit::replace(pts_start, pts_end, mirrored_pts),
+            SexpEdit::replace(
+                layer_start,
+                layer_end,
+                flip_layer_block(&block[layer_start..layer_end], stack)?,
+            ),
+        ],
+    ))
+}
+
+fn contains_descendant_tag(node: &copperpour_sexp::SexpNode, tag: &str) -> bool {
+    node.children().is_some_and(|children| {
+        children
+            .iter()
+            .any(|child| child.head() == Some(tag) || contains_descendant_tag(child, tag))
+    })
+}
+
+fn flip_pad_block(block: &str, stack: CopperStack) -> anyhow::Result<String> {
+    let pad = copperpour_sexp::parse_sexp(block)?;
+    if pad.get(3).and_then(copperpour_sexp::SexpNode::as_str) == Some("custom") {
+        anyhow::bail!("custom pads are not supported by closed-board footprint flipping");
+    }
+    // KiCad mirrors a per-layer padstack's copper entries; this does not.
+    if contains_descendant_tag(&pad, "padstack") {
+        anyhow::bail!("per-layer padstacks are not supported by closed-board footprint flipping");
+    }
+    for unsupported in ["offset", "rect_delta", "chamfer_ratio", "primitives"] {
+        if contains_descendant_tag(&pad, unsupported) {
+            anyhow::bail!(
+                "pad geometry containing ({unsupported} ...) is not supported by closed-board footprint flipping"
+            );
+        }
+    }
+    let (at_start, at_end) = exactly_one_direct_child(block, "pad", "at")?;
+    let (x, y, angle, suffix) = at_components(&block[at_start..at_end])?;
+    let (layers_start, layers_end) = exactly_one_direct_child(block, "pad", "layers")?;
+    Ok(apply_edits(
+        block.to_string(),
+        vec![
+            SexpEdit::replace(
+                at_start,
+                at_end,
+                format_at_with_suffix(x, -y, normalize_angle(-angle), &suffix),
+            ),
+            SexpEdit::replace(
+                layers_start,
+                layers_end,
+                flip_layers_block(&block[layers_start..layers_end], stack)?,
+            ),
+        ],
+    ))
+}
+
+/// Refuse a `(model …)` whose placement a flip would have to move.
+///
+/// This guard applies only to the closed-board file-fallback path. An open
+/// board flips through KiCad's own native `FlipItems` IPC command (10.0.6+),
+/// which transforms a model's Y offset and X/Y rotation correctly, so that
+/// path never reaches this function. The closed-board path directly edits
+/// the `.kicad_pcb` file and leaves `(model …)` untouched, which is silently
+/// wrong for any model where those are non-zero. Rather than guess the
+/// transform — reproducing KiCad's own `FOOTPRINT::Flip` 3D-model math is out
+/// of scope for the file fallback (issue #604) — this refuses, consistent
+/// with how the rest of this path treats geometry it cannot mirror.
+///
+/// The cost of refusing is close to nothing. Across all **14,818** footprints
+/// in KiCad 10's standard libraries that carry a `(model …)`: `offset.y` is
+/// non-zero in **3**, and `rotate.x`/`rotate.y` in **none**. The three are
+/// `RaspberryPi_Pico_Common_THT` (-24.13 mm, badly wrong if ignored) and two
+/// sub-0.04 mm cases. The 84 footprints with a non-zero `rotate.z` are
+/// unaffected either way, since a flip does not touch Z.
+pub(super) fn refuse_model_a_flip_would_move(block: &str) -> anyhow::Result<()> {
+    let model = copperpour_sexp::parse_sexp(block)?;
+    for (tag, fields) in [("offset", ["x", "y", "z"]), ("rotate", ["x", "y", "z"])] {
+        let Some(node) = model.find_all(tag).into_iter().next() else {
+            continue;
+        };
+        let Some(xyz) = node.find_all("xyz").into_iter().next() else {
+            continue;
+        };
+        // A flip negates offset.y, rotate.x and rotate.y; Z and offset.x ride
+        // along unchanged, so a non-zero value there is not a problem.
+        let moved: &[usize] = if tag == "offset" { &[2] } else { &[1, 2] };
+        for &index in moved {
+            let value = xyz.get_f64(index).unwrap_or(0.0);
+            if value != 0.0 {
+                anyhow::bail!(
+                    "the 3D model's {tag}.{} is {value}, and a flip would have to move it; \
+                     flipping this footprint would leave the model where it was",
+                    fields[index - 1]
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn flip_footprint_block(footprint: &str, stack: CopperStack) -> anyhow::Result<String> {
+    let root = copperpour_sexp::parse_sexp(footprint)?;
+    if root.head() != Some("footprint") {
+        anyhow::bail!("expected a footprint root");
+    }
+    let (root_at_start, root_at_end) = exactly_one_direct_child(footprint, "footprint", "at")?;
+    let (x, y, angle, suffix) = at_components(&footprint[root_at_start..root_at_end])?;
+    let (root_layer_start, root_layer_end) =
+        exactly_one_direct_child(footprint, "footprint", "layer")?;
+    let mut edits = vec![
+        SexpEdit::replace(
+            root_at_start,
+            root_at_end,
+            format_at_with_suffix(x, y, normalize_angle_180(-angle), &suffix),
+        ),
+        SexpEdit::replace(
+            root_layer_start,
+            root_layer_end,
+            flip_layer_block(&footprint[root_layer_start..root_layer_end], stack)?,
+        ),
+    ];
+
+    for (start, end, tag) in direct_children_with_tags(footprint, "footprint")? {
+        let block = &footprint[start..end];
+        let replacement = match tag.as_str() {
+            // A property with no `(at …)` carries no geometry, so there is
+            // nothing to mirror and it passes through untouched.
+            //
+            // This is not an edge case. KiCad writes
+            // `(property ki_fp_filters "R_* Resistor_*")` — a bare token, no
+            // position, no layer — into every footprint it places from a
+            // library: 779 of them across the 19 boards shipped in
+            // `share/kicad/demos`. Requiring exactly one `(at …)` on every
+            // property therefore refused practically every real board with
+            // "property must contain exactly one direct (at ...) block",
+            // which is what the first live run of this tool hit. The
+            // synthetic fixture has only positioned properties, so nothing
+            // offline could have caught it.
+            "property" if !has_direct_child(block, "property", "at") => None,
+            "property" | "fp_text" => Some(flip_text_block(block, &tag, stack)?),
+            "fp_line" | "fp_rect" | "fp_circle" | "fp_arc" => {
+                Some(flip_graphic_block(block, &tag, stack)?)
+            }
+            "fp_poly" => Some(flip_poly_block(block, stack)?),
+            "pad" => Some(flip_pad_block(block, stack)?),
+            "model" => {
+                refuse_model_a_flip_would_move(block)?;
+                None
+            }
+            unsupported if unsupported.starts_with("fp_") || unsupported == "zone" => {
+                anyhow::bail!(
+                    "unsupported footprint child '{unsupported}' prevents a safe closed-board flip"
+                )
+            }
+            _ => None,
+        };
+        if let Some(replacement) = replacement {
+            edits.push(SexpEdit::replace(start, end, replacement));
+        }
+    }
+
+    let flipped = apply_edits(footprint.to_string(), edits);
+    let parsed = copperpour_sexp::parse_sexp(&flipped)?;
+    if parsed.head() != Some("footprint") {
+        anyhow::bail!("flip changed the footprint root");
+    }
+    Ok(flipped)
+}
+
+fn footprint_layer(footprint: &str) -> anyhow::Result<String> {
+    let (start, end) = exactly_one_direct_child(footprint, "footprint", "layer")?;
+    let layer = copperpour_sexp::parse_sexp(&footprint[start..end])?;
+    layer
+        .get(1)
+        .and_then(copperpour_sexp::SexpNode::as_str)
+        .map(str::to_string)
+        .context("footprint layer has no name")
+}
+
+/// A footprint the closed-board flip may mean: its span, UUID, reference and
+/// position in millimetres.
+struct ClosedBoardTarget {
+    span: (usize, usize),
+    uuid: String,
+    reference: Option<String>,
+    at: (f64, f64),
+}
+
+/// The span of the footprint to flip, chosen as the live flip chooses it
+/// (`select_footprint_target` in copperpour-ipc): the one with UUID `kiid`
+/// when given, so long as it still carries `reference`, otherwise the one
+/// footprint carrying `reference`. `targets` are the footprints carrying
+/// `reference`, or with `kiid` the ones with that UUID.
+fn select_closed_board_target(
+    mut targets: Vec<ClosedBoardTarget>,
+    reference: &str,
+    kiid: Option<&str>,
+) -> Result<(usize, usize), ClosedBoardError> {
+    if let Some(kiid) = kiid {
+        return match targets.len() {
+            0 => Err(ClosedBoardError::StaleTarget {
+                target: kiid.to_string(),
+                reason: format!(
+                    "No placed footprint on the board has KIID '{kiid}' (expected reference \
+                     '{reference}')"
+                ),
+            }),
+            1 => match targets[0].reference.as_deref() {
+                Some(observed) if observed == reference => Ok(targets[0].span),
+                observed => Err(ClosedBoardError::StaleTarget {
+                    target: kiid.to_string(),
+                    reason: format!(
+                        "Footprint KIID '{kiid}' currently has reference '{}', not \
+                         '{reference}'",
+                        observed.unwrap_or_default()
+                    ),
+                }),
+            },
+            n => Err(ClosedBoardError::Unusable(format!(
+                "the board lists {n} footprints with UUID '{kiid}'"
+            ))),
+        };
+    }
+    match targets.len() {
+        0 => Err(ClosedBoardError::ReferenceNotFound(reference.to_string())),
+        1 => Ok(targets[0].span),
+        count => {
+            // Distinct UUIDs let the caller pick one with `kiid`; a UUID
+            // missing or listed twice leaves nothing to pick by.
+            targets.sort_by(|a, b| a.uuid.cmp(&b.uuid));
+            let distinct = targets.windows(2).all(|pair| pair[0].uuid != pair[1].uuid);
+            if !distinct || targets.iter().any(|target| target.uuid.is_empty()) {
+                return Err(ClosedBoardError::ReferenceAmbiguous(reference.to_string()));
+            }
+            let listed: Vec<_> = targets
+                .iter()
+                .map(|target| {
+                    format!(
+                        "{} at ({:.3}, {:.3}) mm",
+                        target.uuid, target.at.0, target.at.1
+                    )
+                })
+                .collect();
+            Err(ClosedBoardError::AmbiguousTarget {
+                reference: reference.to_string(),
+                candidates: targets.into_iter().map(|target| target.uuid).collect(),
+                reason: format!(
+                    "Footprint reference '{reference}' matches {count} placed footprints; pass \
+                     kiid to choose one: {}",
+                    listed.join(", ")
+                ),
+            })
+        }
+    }
+}
+
+pub(super) fn prepare_closed_board_footprint_side(
+    content: &str,
+    reference: &str,
+    kiid: Option<&str>,
+    target_layer: &str,
+) -> Result<(String, bool), ClosedBoardError> {
+    if let Err(reason) = check_single_board_form(content) {
+        return Err(ClosedBoardError::Unusable(reason.to_string()));
+    }
+    let mut targets = Vec::new();
+    let mut layer_table = None;
+    for (start, end, tag) in
+        direct_children_with_tags(content, "kicad_pcb").map_err(ClosedBoardError::Io)?
+    {
+        if tag == "layers" && layer_table.replace(&content[start..end]).is_some() {
+            return Err(ClosedBoardError::Unusable(
+                "the board has more than one (layers ...) table".to_string(),
+            ));
+        }
+        if tag != "footprint" {
+            continue;
+        }
+        let footprint = copperpour_sexp::parse_sexp(&content[start..end])
+            .map_err(|e| ClosedBoardError::Io(e.into()))?;
+        // KiCad reads a footprint's `tstamp`, in older files, as its KIID too.
+        let uuid = footprint
+            .find_str("uuid")
+            .or_else(|| footprint.find_str("tstamp"))
+            .unwrap_or_default()
+            .to_string();
+        let footprint_ref = footprint_reference(&footprint);
+        let named = match kiid {
+            Some(kiid) => uuid == kiid,
+            None => footprint_ref.as_deref() == Some(reference),
+        };
+        if named {
+            let at = footprint.find("at");
+            targets.push(ClosedBoardTarget {
+                span: (start, end),
+                uuid,
+                reference: footprint_ref,
+                at: (
+                    at.and_then(|at| at.get_f64(1)).unwrap_or_default(),
+                    at.and_then(|at| at.get_f64(2)).unwrap_or_default(),
+                ),
+            });
+        }
+    }
+    let (start, end) = select_closed_board_target(targets, reference, kiid)?;
+    let block = &content[start..end];
+    let current_layer = footprint_layer(block).map_err(ClosedBoardError::Io)?;
+    if !matches!(current_layer.as_str(), "F.Cu" | "B.Cu") {
+        return Err(ClosedBoardError::Unusable(format!(
+            "footprint '{reference}' sits on root layer '{current_layer}', which is neither \
+             side of the board"
+        )));
+    }
+    if current_layer == target_layer {
+        return Ok((content.to_string(), false));
+    }
+    // With no table, KiCad's default board has two copper layers.
+    let stack = match layer_table {
+        Some(table) => {
+            let table =
+                copperpour_sexp::parse_sexp(table).map_err(|e| ClosedBoardError::Io(e.into()))?;
+            let layers = copperpour_sexp::layers::table_layers(&table);
+            CopperStack::from_layer_names(layers.iter().map(|layer| layer.name.as_str()))
+        }
+        None => CopperStack::new(2),
+    }
+    .map_err(|error| ClosedBoardError::FlipBlocked(error.to_string()))?;
+    let flipped = flip_footprint_block(block, stack).map_err(|error| {
+        match error.downcast_ref::<FlipLayerError>() {
+            Some(FlipLayerError::InnerLayerNotOnBoard { .. }) => {
+                ClosedBoardError::FlipBlocked(format!("footprint '{reference}': {error:#}"))
+            }
+            _ => ClosedBoardError::Unusable(format!("{error:#}")),
+        }
+    })?;
+    if footprint_layer(&flipped).map_err(ClosedBoardError::Io)? != target_layer {
+        return Err(ClosedBoardError::Unusable(format!(
+            "flipping '{reference}' did not produce target layer '{target_layer}'"
+        )));
+    }
+    let updated = apply_edits(
+        content.to_string(),
+        vec![SexpEdit::replace(start, end, flipped)],
+    );
+    if let Err(reason) = check_single_board_form(&updated) {
+        return Err(ClosedBoardError::Unusable(format!(
+            "flipping '{reference}' would have produced {reason}"
+        )));
+    }
+    Ok((updated, true))
+}
+
+pub(super) fn set_closed_board_footprint_side(
+    board_path: &Path,
+    reference: &str,
+    kiid: Option<&str>,
+    target_layer: &str,
+) -> Result<bool, ClosedBoardError> {
+    let content = read_consistent(board_path).map_err(|e| ClosedBoardError::Io(e.into()))?;
+    let (updated, changed) =
+        prepare_closed_board_footprint_side(&content, reference, kiid, target_layer)?;
+    if changed {
+        persist_board_replacement(board_path, &content, &updated)
+            .map_err(|e| ClosedBoardError::Io(e.into()))?;
+    }
+    Ok(changed)
+}
+
+/// Verify `content` is exactly one `(kicad_pcb …)` form and nothing else.
+///
+/// Checking only that *a* balanced block exists is too weak to back the promise
+/// above: `find_balanced_block` skips whatever precedes the first paren, so
+/// leading garbage would pass, as would a well-formed form that is not a board
+/// at all.
+pub(crate) fn check_single_board_form(content: &str) -> Result<(), String> {
+    let trimmed = content.trim();
+    let (start, end) = find_balanced_block(trimmed, 0)
+        .ok_or_else(|| "the result is not a balanced S-expression".to_string())?;
+
+    if start != 0 {
+        return Err(format!(
+            "{} bytes of content precede the opening paren",
+            start
+        ));
+    }
+    if end != trimmed.len() {
+        return Err(format!(
+            "{} bytes of content follow the closing paren",
+            trimmed.len() - end
+        ));
+    }
+    if !trimmed[1..].trim_start().starts_with("kicad_pcb") {
+        return Err("the root expression is not (kicad_pcb …)".to_string());
+    }
+    Ok(())
+}
+
+/// Prefix every non-empty line with `indent`, joining them with `eol`.
+pub(super) fn indent_block(block: &str, indent: &str, eol: &str) -> String {
+    // `lines()` strips a trailing \r along with the \n, so rejoining with `eol`
+    // re-imposes one convention on a block that may have arrived with another —
+    // a CRLF library footprint going into an LF board, or the reverse.
+    block
+        .lines()
+        .map(|l| {
+            if l.trim().is_empty() {
+                String::new()
+            } else {
+                format!("{indent}{l}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(eol)
+}

@@ -150,8 +150,8 @@ fn read_models(
 /// KiCad's own flip transform: negate offset.y and rotate.x/rotate.y (Z and
 /// offset.x ride along unchanged). Mirrors the closed-board fallback's
 /// documented transform (`refuse_model_a_flip_would_move` in
-/// copperpour-core/src/tools/pcb_components.rs) so the mock exercises the same
-/// semantic KiCad's native FlipItems performs.
+/// copperpour-core/src/tools/pcb_components/closed_board.rs) so the mock
+/// exercises the same semantic KiCad's native FlipItems performs.
 fn flip_model_in_place(fp: &mut kiapi::board::types::FootprintInstance) {
     let Some(definition) = fp.definition.as_mut() else {
         return;

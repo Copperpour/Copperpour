@@ -1,0 +1,657 @@
+//! Corrupted footprint repair (`repair_corrupted_footprints`, issue #244).
+
+use super::footprint_data::{
+    extract_field_placement, extract_graphic_definitions, extract_pad_definitions,
+    resolve_footprint_source,
+};
+use crate::hex::encode_hex;
+use crate::mcp::protocol::CallToolResult;
+use crate::tools::pcb_board::{attempt_ipc_write, BoardWrite};
+use crate::tools::{get_path, require_array, ToolContext};
+use anyhow::Context;
+use copperpour_ipc::client::KiCadIpcClient;
+use prost::Message;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::Path;
+
+pub(super) fn footprint_instance_reference(
+    footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+) -> String {
+    footprint
+        .reference_field
+        .as_ref()
+        .and_then(|field| field.text.as_ref())
+        .and_then(|text| text.text.as_ref())
+        .map(|text| text.text.clone())
+        .unwrap_or_default()
+}
+
+pub(super) fn issue_244_phantom_pad(pad: &copperpour_ipc::gen::kiapi::board::types::Pad) -> bool {
+    use copperpour_ipc::gen::kiapi;
+
+    let layerless = pad
+        .pad_stack
+        .as_ref()
+        .is_none_or(|stack| stack.layers.is_empty());
+    // Once an affected board is saved, KiCad can materialise proto3's empty
+    // pad defaults as a PTH pad on *.Cu with a 1 nm drill. That is still #244,
+    // not a real hole. The plan additionally requires a one-for-one missing
+    // library graphic and an exact match of every legitimate library pad, so
+    // a genuine unnumbered mechanical pad cannot be removed by this test.
+    let normalised_zero_drill = pad.r#type == kiapi::board::types::PadType::PtPth as i32
+        && pad
+            .pad_stack
+            .as_ref()
+            .and_then(|stack| stack.drill.as_ref())
+            .and_then(|drill| drill.diameter.as_ref())
+            .is_some_and(|diameter| {
+                diameter.x_nm.unsigned_abs() <= 1_000 && diameter.y_nm.unsigned_abs() <= 1_000
+            });
+    pad.number.is_empty()
+        // KiCad may normalise an absent proto net into an empty Net message
+        // when the board is saved and reloaded. Neither form names copper.
+        && pad.net.as_ref().is_none_or(|net| net.name.is_empty())
+        && (layerless || normalised_zero_drill)
+}
+
+pub(super) fn issue_244_counts(
+    footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+) -> anyhow::Result<(usize, usize, BTreeMap<String, usize>)> {
+    use copperpour_ipc::gen::kiapi;
+
+    let definition = footprint
+        .definition
+        .as_ref()
+        .context("board footprint has no library definition")?;
+    let mut phantom_pads = 0usize;
+    let mut graphic_shapes = 0usize;
+    let mut legitimate_pad_numbers = BTreeMap::new();
+    for child in &definition.items {
+        if copperpour_ipc::builders::any_is(child, "kiapi.board.types.Pad") {
+            let pad = kiapi::board::types::Pad::decode(child.value.as_slice())
+                .context("footprint declares a pad that cannot be decoded")?;
+            if issue_244_phantom_pad(&pad) {
+                phantom_pads += 1;
+            } else {
+                *legitimate_pad_numbers.entry(pad.number).or_insert(0) += 1;
+            }
+        } else if copperpour_ipc::builders::any_is(child, "kiapi.board.types.BoardGraphicShape") {
+            graphic_shapes += 1;
+        }
+    }
+    Ok((phantom_pads, graphic_shapes, legitimate_pad_numbers))
+}
+
+/// Replace only a footprint definition's mixed child list with a clean copy
+/// built from its library. Everything owned by the placed instance — KIID,
+/// placement, symbol path, flags and fields — stays on the original message.
+/// Named/legitimate pads keep their live KIID, net and lock state by number;
+/// only #244's anonymous, layerless pads disappear.
+pub(super) fn merge_clean_footprint_children(
+    current: &prost_types::Any,
+    clean: &prost_types::Any,
+) -> anyhow::Result<prost_types::Any> {
+    use copperpour_ipc::gen::kiapi;
+
+    let mut current = kiapi::board::types::FootprintInstance::decode(current.value.as_slice())
+        .context("KiCad returned an invalid current footprint")?;
+    let mut clean = kiapi::board::types::FootprintInstance::decode(clean.value.as_slice())
+        .context("the library produced an invalid clean footprint")?;
+    let current_definition = current
+        .definition
+        .as_mut()
+        .context("current footprint has no library definition")?;
+    let clean_definition = clean
+        .definition
+        .as_mut()
+        .context("clean footprint has no library definition")?;
+
+    // #244 changed only BoardGraphicShape children into Pad children. BoardText
+    // and any future non-shape child types survived and may contain deliberate
+    // per-board customisation, so retain those exact live messages rather than
+    // replacing the whole mixed child list from the library.
+    let preserved_non_shapes = current_definition
+        .items
+        .iter()
+        .filter(|child| {
+            !copperpour_ipc::builders::any_is(child, "kiapi.board.types.Pad")
+                && !copperpour_ipc::builders::any_is(child, "kiapi.board.types.BoardGraphicShape")
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+
+    let mut current_pads: BTreeMap<String, VecDeque<kiapi::board::types::Pad>> = BTreeMap::new();
+    for child in &current_definition.items {
+        if !copperpour_ipc::builders::any_is(child, "kiapi.board.types.Pad") {
+            continue;
+        }
+        let pad = kiapi::board::types::Pad::decode(child.value.as_slice())
+            .context("current footprint declares a pad that cannot be decoded")?;
+        if !issue_244_phantom_pad(&pad) {
+            current_pads
+                .entry(pad.number.clone())
+                .or_default()
+                .push_back(pad);
+        }
+    }
+
+    let mut clean_items = Vec::new();
+    for mut child in std::mem::take(&mut clean_definition.items) {
+        if !copperpour_ipc::builders::any_is(&child, "kiapi.board.types.Pad") {
+            if copperpour_ipc::builders::any_is(&child, "kiapi.board.types.BoardGraphicShape") {
+                clean_items.push(child);
+            }
+            continue;
+        }
+        let mut pad = kiapi::board::types::Pad::decode(child.value.as_slice())
+            .context("clean footprint declares a pad that cannot be decoded")?;
+        let preserved = current_pads
+            .get_mut(&pad.number)
+            .and_then(VecDeque::pop_front)
+            .with_context(|| {
+                format!(
+                    "clean library footprint has pad '{}' that the board footprint does not",
+                    pad.number
+                )
+            })?;
+        pad.id = preserved.id;
+        pad.net = preserved.net;
+        pad.locked = preserved.locked;
+        child = copperpour_ipc::builders::pack_any(&pad, "kiapi.board.types.Pad");
+        clean_items.push(child);
+    }
+    let leftovers = current_pads
+        .iter()
+        .filter(|(_, pads)| !pads.is_empty())
+        .map(|(number, pads)| format!("'{number}' x{}", pads.len()))
+        .collect::<Vec<_>>();
+    if !leftovers.is_empty() {
+        anyhow::bail!(
+            "board footprint has legitimate pads absent from the library: {}",
+            leftovers.join(", ")
+        );
+    }
+
+    clean_items.extend(preserved_non_shapes);
+    current_definition.items = clean_items;
+    Ok(copperpour_ipc::builders::pack_any(
+        &current,
+        "kiapi.board.types.FootprintInstance",
+    ))
+}
+
+pub(super) fn merge_corrupted_footprint_candidate(
+    reference: &str,
+    current: &prost_types::Any,
+    clean: &prost_types::Any,
+    diagnostics: &mut Vec<serde_json::Value>,
+) -> Option<prost_types::Any> {
+    match merge_clean_footprint_children(current, clean) {
+        Ok(repaired) => Some(repaired),
+        Err(error) => {
+            diagnostics.push(json!({
+                "reference": reference,
+                "code": "repair_merge_failed",
+                "message": format!("{error:#}")
+            }));
+            None
+        }
+    }
+}
+
+pub(super) struct CorruptedFootprintRepair {
+    reference: String,
+    footprint: String,
+    phantom_pads: usize,
+    restored_graphics: usize,
+    expected_graphics: usize,
+    repaired_item: prost_types::Any,
+}
+
+pub(super) fn repair_plan_revision(
+    board: &Path,
+    repairs: &[CorruptedFootprintRepair],
+    source_digests: &[(String, Vec<u8>)],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(board.as_os_str().as_encoded_bytes());
+    for repair in repairs {
+        hasher.update(repair.reference.as_bytes());
+        hasher.update(repair.footprint.as_bytes());
+        hasher.update(&repair.repaired_item.value);
+    }
+    for (reference, source) in source_digests {
+        hasher.update(reference.as_bytes());
+        hasher.update(source);
+    }
+    encode_hex(&hasher.finalize())
+}
+
+pub(super) async fn handle_repair_corrupted_footprints(
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    use copperpour_ipc::gen::kiapi;
+
+    let board = get_path(args, "board")?;
+    let dry_run = args["dry_run"].as_bool().unwrap_or(true);
+    let expected_revision = args["expected_plan_revision"].as_str().map(str::to_string);
+    if !dry_run && expected_revision.is_none() {
+        return Ok(CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::InvalidArgument {
+                field: "expected_plan_revision".to_string(),
+                reason: "required when dry_run is false".to_string(),
+            },
+            "Apply requires the plan revision returned by a current dry run.",
+        ));
+    }
+
+    let selected = if args
+        .get("references")
+        .is_none_or(serde_json::Value::is_null)
+    {
+        None
+    } else {
+        let values = match require_array(args, "references") {
+            Ok(values) => values,
+            Err(error) => return Ok(error),
+        };
+        let mut selected = HashSet::new();
+        for (index, value) in values.iter().enumerate() {
+            let Some(reference) = value.as_str().filter(|reference| !reference.is_empty()) else {
+                return Ok(CallToolResult::error_kind(
+                    crate::mcp::error::ToolErrorKind::InvalidArgument {
+                        field: "references".to_string(),
+                        reason: format!("item {index} must be a non-empty string"),
+                    },
+                    format!("Argument 'references' item {index} must be a non-empty string"),
+                ));
+            };
+            if !selected.insert(reference.to_string()) {
+                return Ok(CallToolResult::error_kind(
+                    crate::mcp::error::ToolErrorKind::InvalidArgument {
+                        field: "references".to_string(),
+                        reason: format!("duplicate reference '{reference}'"),
+                    },
+                    format!("Argument 'references' contains duplicate '{reference}'"),
+                ));
+            }
+        }
+        Some(selected)
+    };
+
+    let board_for_ipc = board.clone();
+    let expected_for_ipc = expected_revision.clone();
+    let outcome = attempt_ipc_write(
+        ctx,
+        &board,
+        "legacy footprint repair",
+        move |client| {
+            let document = client.find_open_board(&board_for_ipc)?;
+            let summaries = client
+                .list_footprints_in(document.clone())?
+                .into_iter()
+                .map(|footprint| (footprint.reference.clone(), footprint))
+                .collect::<HashMap<_, _>>();
+            let items = client.get_items_in(
+                document.clone(),
+                kiapi::common::types::KiCadObjectType::KotPcbFootprint,
+            )?;
+            let mut seen = HashSet::new();
+            let mut repairs = Vec::new();
+            let mut source_digests = Vec::new();
+            let mut diagnostics = Vec::new();
+            let mut not_carried = Vec::new();
+            let mut not_carried_seen = HashSet::new();
+            let mut kicad_version: Option<copperpour_ipc::IpcKiCadVersion> = None;
+
+            for item in items {
+                let footprint = kiapi::board::types::FootprintInstance::decode(
+                    item.value.as_slice(),
+                )
+                .context("KiCad returned an invalid footprint instance")?;
+                let reference = footprint_instance_reference(&footprint);
+                if reference.is_empty()
+                    || selected
+                        .as_ref()
+                        .is_some_and(|selected| !selected.contains(&reference))
+                {
+                    continue;
+                }
+                seen.insert(reference.clone());
+                let (phantom_pads, current_graphics, board_pad_numbers) =
+                    issue_244_counts(&footprint)?;
+                if phantom_pads == 0 {
+                    continue;
+                }
+
+                let Some(summary) = summaries.get(&reference) else {
+                    diagnostics.push(json!({
+                        "reference": reference,
+                        "code": "live_summary_missing",
+                        "message": "KiCad returned the footprint item but not its summary"
+                    }));
+                    continue;
+                };
+                let source = match resolve_footprint_source(&summary.footprint, &board_for_ipc) {
+                    Ok(source) => source,
+                    Err(error) => {
+                        diagnostics.push(json!({
+                            "reference": reference,
+                            "code": "library_resolution_failed",
+                            "message": format!("{error:#}")
+                        }));
+                        continue;
+                    }
+                };
+                let pads = match extract_pad_definitions(&source) {
+                    Ok(pads) => pads,
+                    Err(error) => {
+                        diagnostics.push(json!({
+                            "reference": reference,
+                            "code": "library_pad_parse_failed",
+                            "message": format!("{error:#}")
+                        }));
+                        continue;
+                    }
+                };
+                let graphics = match extract_graphic_definitions(&source) {
+                    Ok(graphics) => graphics,
+                    Err(error) => {
+                        diagnostics.push(json!({
+                            "reference": reference,
+                            "code": "library_graphic_parse_failed",
+                            "message": format!("{error:#}")
+                        }));
+                        continue;
+                    }
+                };
+                let expected_graphics = graphics
+                    .iter()
+                    .filter(|graphic| {
+                        !matches!(graphic, copperpour_ipc::IpcGraphicDefinition::Text { .. })
+                    })
+                    .count();
+                let restored_graphics = expected_graphics.saturating_sub(current_graphics);
+                let library_pad_numbers = pads.iter().fold(BTreeMap::new(), |mut counts, pad| {
+                    *counts.entry(pad.number.clone()).or_insert(0) += 1;
+                    counts
+                });
+                if phantom_pads != restored_graphics || board_pad_numbers != library_pad_numbers {
+                    diagnostics.push(json!({
+                        "reference": reference,
+                        "code": "signature_mismatch",
+                        "message": format!(
+                            "found {phantom_pads} anonymous layerless pads but the library is missing {restored_graphics} drawing shapes; legitimate board pads and library pads must also match exactly"
+                        )
+                    }));
+                    continue;
+                }
+
+                let root = copperpour_sexp::parse_sexp(&source)
+                    .context("invalid footprint S-expression")?;
+                let pad_nodes = root.find_all("pad");
+                let pad_properties =
+                    crate::tools::library_footprint::pad_properties(&pad_nodes, pads.len())?;
+                let pad_zones = crate::tools::library_footprint::pad_zones(&pad_nodes)?;
+                let pad_margins = crate::tools::library_footprint::pad_margins(&root, &pad_nodes)?;
+                let has_fab_props = pad_properties
+                    .iter()
+                    .any(|p| *p != crate::tools::library::PadFabricationProperty::None);
+                let carry_10_0_7 = if has_fab_props {
+                    let kicad = match &kicad_version {
+                        Some(v) => v,
+                        None => {
+                            let v = client.get_kicad_version()?;
+                            kicad_version.insert(v)
+                        }
+                    };
+                    let carries = crate::tools::library_footprint::carries_kicad_10_0_7_fields(kicad);
+                    if !carries {
+                        for reason in crate::tools::library_footprint::not_carried_10_0_7_reasons(
+                            &pad_properties,
+                            &pads,
+                            &[],
+                            kicad,
+                        ) {
+                            let entry = format!("{reference} ({}): {reason}", summary.footprint);
+                            if not_carried_seen.insert(entry.clone()) {
+                                not_carried.push(entry);
+                            }
+                        }
+                    }
+                    carries
+                } else {
+                    false
+                };
+                for reason in crate::tools::library_footprint::unsupported_features(&root)? {
+                    let entry = format!("{reference} ({}): {reason}", summary.footprint);
+                    if not_carried_seen.insert(entry.clone()) {
+                        not_carried.push(entry);
+                    }
+                }
+
+                if summary.layer == "B.Cu"
+                    && pads.iter().any(|pad| pad.metadata != Default::default())
+                {
+                    diagnostics.push(json!({
+                        "reference": reference,
+                        "code": "unsupported_library_footprint",
+                        "message": "repair cannot rebuild this back-side footprint's library pad metadata losslessly"
+                    }));
+                    continue;
+                }
+                let mut clean = KiCadIpcClient::build_footprint_item(
+                    &summary.footprint,
+                    &summary.reference,
+                    &summary.value,
+                    &pads,
+                    &graphics,
+                    &extract_field_placement(&source),
+                    summary.position.x,
+                    summary.position.y,
+                    summary.rotation,
+                    &summary.layer,
+                )?;
+                let mut clean_fp = kiapi::board::types::FootprintInstance::decode(
+                    clean.value.as_slice(),
+                )?;
+                if let Some(definition) = clean_fp.definition.as_mut() {
+                    crate::tools::library_footprint::apply_pad_settings(
+                        definition,
+                        &pad_properties,
+                        &pad_zones,
+                        &pad_margins,
+                        carry_10_0_7,
+                    )?;
+                }
+                clean = copperpour_ipc::builders::pack_any(
+                    &clean_fp,
+                    "kiapi.board.types.FootprintInstance",
+                );
+                let Some(repaired_item) = merge_corrupted_footprint_candidate(
+                    &reference,
+                    &item,
+                    &clean,
+                    &mut diagnostics,
+                ) else {
+                    continue;
+                };
+                source_digests.push((reference.clone(), source.into_bytes()));
+                repairs.push(CorruptedFootprintRepair {
+                    reference,
+                    footprint: summary.footprint.clone(),
+                    phantom_pads,
+                    restored_graphics,
+                    expected_graphics,
+                    repaired_item,
+                });
+            }
+
+            if let Some(selected) = &selected {
+                for reference in selected.difference(&seen) {
+                    diagnostics.push(json!({
+                        "reference": reference,
+                        "code": "reference_not_found",
+                        "message": "the requested footprint reference is not present on the open board"
+                    }));
+                }
+            }
+            // A repair sends the whole footprint back, which drops its groups
+            // (#701). Read at the dry run and again at apply.
+            if !repairs.is_empty() {
+                let targets: Vec<&str> =
+                    repairs.iter().map(|repair| repair.reference.as_str()).collect();
+                for found in crate::tools::pcb_footprint_update::owned_group_reasons(
+                    client,
+                    &document,
+                    "update",
+                    Some(&targets),
+                )? {
+                    diagnostics.push(json!({
+                        "reference": found.reference,
+                        "code": "footprint_children_not_carried",
+                        "message": found.reason,
+                    }));
+                }
+            }
+            repairs.sort_by(|left, right| left.reference.cmp(&right.reference));
+            source_digests.sort_by(|left, right| left.0.cmp(&right.0));
+            let plan_revision = repair_plan_revision(&board_for_ipc, &repairs, &source_digests);
+            let candidates = repairs
+                .iter()
+                .map(|repair| json!({
+                    "reference": repair.reference,
+                    "footprint": repair.footprint,
+                    "phantom_pads_removed": repair.phantom_pads,
+                    "drawing_shapes_restored": repair.restored_graphics,
+                    "expected_drawing_shapes": repair.expected_graphics
+                }))
+                .collect::<Vec<_>>();
+
+            if !diagnostics.is_empty() {
+                return Ok(json!({
+                    "status": "conflict",
+                    "plan_revision": plan_revision,
+                    "candidate_count": repairs.len(),
+                    "candidates": candidates,
+                    "diagnostics": diagnostics,
+                    "applied": false
+                }));
+            }
+            if repairs.is_empty() {
+                return Ok(json!({
+                    "status": "noop",
+                    "plan_revision": plan_revision,
+                    "candidate_count": 0,
+                    "candidates": [],
+                    "diagnostics": [],
+                    "applied": false
+                }));
+            }
+            if dry_run {
+                let mut response = json!({
+                    "status": "ready",
+                    "plan_revision": plan_revision,
+                    "candidate_count": repairs.len(),
+                    "candidates": candidates,
+                    "diagnostics": [],
+                    "applied": false
+                });
+                if !not_carried.is_empty() {
+                    response["not_carried"] = json!(not_carried);
+                }
+                return Ok(response);
+            }
+            if expected_for_ipc.as_deref() != Some(plan_revision.as_str()) {
+                return Ok(json!({
+                    "status": "conflict",
+                    "plan_revision": plan_revision,
+                    "candidate_count": repairs.len(),
+                    "candidates": candidates,
+                    "diagnostics": [{
+                        "code": "stale_plan_revision",
+                        "message": "The live board or footprint library changed; rerun dry run and apply its new plan revision."
+                    }],
+                    "applied": false
+                }));
+            }
+
+            let repaired_items = repairs
+                .iter()
+                .map(|repair| repair.repaired_item.clone())
+                .collect::<Vec<_>>();
+            client.run_commit("Repair legacy-corrupted footprint graphics", |client| {
+                client.update_items_in(document.clone(), repaired_items)
+            })?;
+
+            let updated = client.get_items_in(
+                document,
+                kiapi::common::types::KiCadObjectType::KotPcbFootprint,
+            )?;
+            let expected = repairs
+                .iter()
+                .map(|repair| (repair.reference.as_str(), repair.expected_graphics))
+                .collect::<HashMap<_, _>>();
+            let mut verified = HashSet::new();
+            for item in updated {
+                let footprint = kiapi::board::types::FootprintInstance::decode(
+                    item.value.as_slice(),
+                )
+                .context("KiCad returned an invalid repaired footprint")?;
+                let reference = footprint_instance_reference(&footprint);
+                let Some(expected_graphics) = expected.get(reference.as_str()) else {
+                    continue;
+                };
+                let (phantom_pads, graphic_shapes, _) = issue_244_counts(&footprint)?;
+                if phantom_pads != 0 || graphic_shapes != *expected_graphics {
+                    anyhow::bail!(
+                        "KiCad accepted the repair for {reference} but read-back found {phantom_pads} phantom pads and {graphic_shapes}/{expected_graphics} drawing shapes; use Ctrl-Z and inspect the footprint"
+                    );
+                }
+                verified.insert(reference);
+            }
+            if verified.len() != repairs.len() {
+                anyhow::bail!(
+                    "KiCad accepted {} repairs but only {} repaired footprints were found on read-back; use Ctrl-Z and inspect the board",
+                    repairs.len(),
+                    verified.len()
+                );
+            }
+
+            let mut response = json!({
+                "status": "applied",
+                "plan_revision": plan_revision,
+                "candidate_count": repairs.len(),
+                "repaired_count": repairs.len(),
+                "candidates": candidates,
+                "diagnostics": [],
+                "applied": true,
+                "undo": "Ctrl-Z reverses the complete repair."
+            });
+            if !not_carried.is_empty() {
+                response["not_carried"] = json!(not_carried);
+            }
+            Ok(response)
+        },
+    )
+    .await?;
+
+    Ok(match outcome {
+        BoardWrite::Ipc(value) => CallToolResult::json(&value),
+        BoardWrite::Refused(result) => result,
+        BoardWrite::File(reason) => CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::EditorUnavailable {
+                editor: "pcb".to_string(),
+                reason: reason.premise().to_string(),
+            },
+            format!(
+                "{} repair_corrupted_footprints is live-IPC-only and never edits the board file \
+                 directly. Open the requested board in KiCad and retry.",
+                reason.premise()
+            ),
+        ),
+    })
+}

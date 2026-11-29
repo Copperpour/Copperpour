@@ -42,9 +42,9 @@ The three board-write gates are:
 - `refuse_if_board_open_in_kicad` in the same module protects file-only tools
   from edits KiCad would discard on its next save.
 
-Closed-board move, rotate, and flip in `tools/pcb_components.rs` are narrowly
-scoped exceptions with explicit geometry checks. They are not a general license
-to edit a live board file.
+Closed-board move, rotate, and flip in `tools/pcb_components/closed_board.rs`
+are narrowly scoped exceptions with explicit geometry checks. They are not a
+general license to edit a live board file.
 
 `flip_component` on an *open* board no longer falls into that closed-board
 exception: KiCad 10.0.6 added a native `FlipItems` IPC command, so

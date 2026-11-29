@@ -36,7 +36,9 @@ that field. Reference cases include:
   `tools/manufacturing.rs`;
 - footprint-type discrimination in `copperpour-ipc/src/builders.rs` and
   post-commit read-back in `tools/pcb_sync/live_board.rs`;
-- closed-board placement and flip refusal cases in `tools/pcb_components.rs`.
+- closed-board placement and flip refusal cases in
+  `tools/pcb_components/closed_board.rs` (tested in
+  `tools/pcb_components/tests/`).
 
 Use real KiCad-generated fixtures for formats KiCad owns. For an IPC path, unit
 tests should prove request construction and failure classification; an ignored

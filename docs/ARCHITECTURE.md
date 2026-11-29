@@ -189,8 +189,9 @@ Board writes use three distinct patterns:
    `tools/pcb_board.rs` so KiCad cannot later overwrite an invisible file edit.
 
 Closed-board move, rotate, and flip behavior is implemented in
-`tools/pcb_components.rs`. These paths preserve rigid-body footprint geometry
-and refuse inputs whose geometry cannot be transformed safely.
+`tools/pcb_components/closed_board.rs`. These paths preserve rigid-body
+footprint geometry and refuse inputs whose geometry cannot be transformed
+safely.
 
 `update_pcb_from_schematic` is a special live-only path in `tools/pcb_sync.rs`.
 It exports the saved schematic hierarchy through the CLI wrapper, creates a dry
