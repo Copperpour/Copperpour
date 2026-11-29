@@ -148,11 +148,13 @@ fn real_kicad_workflow_remains_reusable_and_opt_in_for_pull_requests() {
         serde_json::json!(["labeled"]),
         "the pull-request entry point must react only to label events"
     );
-    assert_eq!(
-        e2e["jobs"]["e2e"]["if"],
-        "github.event_name != 'pull_request' || github.event.label.name == 'run:e2e-kicad'",
-        "pull requests must run real-KiCad acceptance only through the run:e2e-kicad label"
-    );
+    for job in ["e2e", "e2e-macos", "live-ipc"] {
+        assert_eq!(
+            e2e["jobs"][job]["if"],
+            "github.event_name != 'pull_request' || github.event.label.name == 'run:e2e-kicad'",
+            "pull requests must run real-KiCad job {job} only through the run:e2e-kicad label"
+        );
+    }
     assert!(
         triggers.get("schedule").is_some() && triggers.get("workflow_dispatch").is_some(),
         "weekly and manual real-KiCad entry points must remain available"

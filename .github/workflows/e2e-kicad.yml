@@ -5,6 +5,7 @@ name: E2E (real KiCAD)
 #     create → place → wire → ERC → Gerber export → DRC using real kicad-cli
 #   - the conformance suite round-trips every schematic in KiCAD's demo corpus
 #   - the PCM package is assembled and schema-validated
+#   - the live IPC tests drive a running PCB Editor on Linux (live-ipc job)
 #
 # Runs weekly, on demand, as the reusable release gate, and for a PR only when
 # a maintainer applies `run:e2e-kicad`. Installing KiCAD costs several minutes,
@@ -154,3 +155,49 @@ jobs:
 
       - name: macOS live open_board E2E (#23)
         run: cargo test -p copperpour --test e2e_kicad e2e_macos_open_board_live_kicad -- --ignored --nocapture
+
+  # The #[ignore]d tests that drive a running PCB Editor over IPC (#1012).
+  # Each test gets a fresh pcbnew on a fresh fixture copy, with a private
+  # seeded KiCad profile (scripts/live-ipc-tests.sh).
+  live-ipc:
+    name: Live IPC on ubuntu-24.04
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run:e2e-kicad'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: protoc@3.23.4
+          fallback: none
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: e2e-kicad-live-ipc
+
+      # Pinned to the same 10.0.8 release as the Windows and macOS jobs above.
+      - name: Install KiCAD 10.0.8
+        run: |
+          set -euo pipefail
+          # Ubuntu's mirrors sometimes answer 503; retry each download.
+          echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries
+          sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends --fix-missing \
+            kicad=10.0.8~ubuntu24.04.1 kicad-footprints=10.0.8~ubuntu24.04.1 xvfb xauth
+          echo "KICAD_CLI=$(command -v kicad-cli)" >> "$GITHUB_ENV"
+          kicad-cli version
+
+      - name: Live IPC tests
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/live-ipc-tests.sh
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: live-ipc-logs
+          path: target/live-ipc/run/
+          if-no-files-found: ignore
