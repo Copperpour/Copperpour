@@ -737,11 +737,12 @@ reported it yet.
 | Zed | Same session: Zed 1.29.3, stdio ([#53](https://github.com/Copperpour/Copperpour/issues/53#issuecomment-7068905279)). Never on Zed 1.14.2, which also ran other tools in place of the missing ones (Konnect 0.10.1 and 0.11.1, [#53](https://github.com/Copperpour/Copperpour/issues/53)). | Callable over stdio, Zed version not stated ([#53](https://github.com/Copperpour/Copperpour/issues/53#issuecomment-6875990140)). | Default (observed on 1.29.3). `eager_toolsets` on a build that rejects new tools. |
 | Muse (Meta) | Never: Muse reads `tools/list` once per session (Konnect v0.11.0, Windows, Muse version not recorded, [#131](https://github.com/Copperpour/Copperpour/issues/131)). | Callable from the next session, no tool cap seen ([#131](https://github.com/Copperpour/Copperpour/issues/131)). | `eager_toolsets`; see [Muse](#muse-meta-never-sees-tools-loaded-after-startup). |
 | Reasonix | Never: Reasonix 1.19.7, Konnect v0.2.2 ([Konnect#134](https://github.com/mixelpixx/Konnect/issues/134)). | Not observed. | `eager_toolsets` (not verified). |
-| Codex, Gemini CLI, Cursor, Antigravity | Not observed. | Not observed. | Default; `eager_toolsets` if new tools stay unknown. |
+| Codex CLI / app-server | With refresh off: the initial catalogue stays cached after the notification. With `mcp_tool_list_changed` enabled: new tools appear in the same thread. Verified with Codex 0.172.0 and Copperpour 0.18.0 over stdio on Linux ([#1027](https://github.com/Copperpour/Copperpour/issues/1027)). | Full catalogue in the first listing and direct DRC verified on the same setup. | [Enable tool-list refresh in Codex](#codex-keeps-the-initial-tool-list), or use `eager_toolsets`. |
+| Gemini CLI, Cursor, Antigravity | Not observed. | Not observed. | Default; `eager_toolsets` if new tools stay unknown. |
 
 Still to observe, so none of it is claimed above:
 
-- `call_tool` and `find_tools` in a client application.
+- `find_tools` and successful `call_tool` dispatch in a client application.
   [#450](https://github.com/Copperpour/Copperpour/pull/450) drove `call_tool`
   from a script over stdio.
 - Claude Code in the Code tab after `load_toolset`, and the cause of the two
@@ -750,8 +751,7 @@ Still to observe, so none of it is claimed above:
   response to it.
 - A reconnect that keeps the server process, in any client.
 - Claude Desktop's two connections on macOS and Windows with a current release.
-- Reasonix with `eager_toolsets`, and Codex, Gemini CLI, Cursor and Antigravity
-  at all.
+- Reasonix with `eager_toolsets`, Gemini CLI, Cursor and Antigravity.
 
 To add a result, open an issue with the client and its version, the Copperpour
 version, the transport, and the `MCP client: …` line the server logs to stderr
@@ -810,8 +810,36 @@ Without a restart, `call_tool` can reach a tool the client never listed, since
 `call_tool` itself is in every first listing; `find_tools` finds the tool's
 name. By default `call_tool` runs only read-only tools; see
 [`call_tool`](TOOL_SYSTEM.md#call_tool) for `call_tool_allow_writes` and what
-allowing it means for client approvals. Neither has been observed in a client
-application yet.
+allowing it means for client approvals.
+
+### Codex keeps the initial tool list
+
+On Codex 0.172.0 over stdio, Copperpour sends
+`notifications/tools/list_changed` after `load_toolset` succeeds. With the
+default Codex settings, Codex keeps the initial list. Enable the experimental
+refresh feature in the existing `[features]` table in Codex's
+`~/.codex/config.toml`:
+
+```toml
+[features]
+mcp_tool_list_changed = true
+```
+
+Restart Codex and call `load_toolset` in the new session. With this setting,
+Codex requests `tools/list` again and exposes the new tools in the same thread.
+This was verified with Copperpour 0.18.0 for `pcb_routing`, `pcb_copper`, and
+`verification` in [#1027](https://github.com/Copperpour/Copperpour/issues/1027).
+The feature is off by default in
+[Codex 0.172.0](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/features/src/lib.rs#L1777-L1782).
+
+If your Codex build lacks that feature, set `eager_toolsets = true` in
+[Copperpour's server configuration](CONFIGURATION.md) and restart Codex. The
+first listing will include the verification and routing tools.
+
+If `call_tool` returns `writes_not_enabled` for `run_drc`, call `run_drc`
+directly after it appears in the catalogue. The wrapper's default policy
+requires opt-in for wrapping `run_drc` because it can write a report or
+synchronize the live board.
 
 ## VS Code Copilot says a tool is "currently disabled by the user"
 
