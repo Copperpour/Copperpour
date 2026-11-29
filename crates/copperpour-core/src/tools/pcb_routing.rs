@@ -713,13 +713,13 @@ async fn handle_route_pad_to_pad(
             return Ok(Err(refusal));
         }
         let [(ref1, pad1), (ref2, pad2)] = &ends;
-        let (x1, y1) = match get_live_pad(c, &document, ref1, pad1)? {
+        let (x1, y1) = match get_live_pad(c, &document, ref1, pad1, "ref1", "pad1")? {
             Ok(at) => at,
-            Err(message) => return Ok(Err(CallToolResult::error(message))),
+            Err(refusal) => return Ok(Err(refusal)),
         };
-        let (x2, y2) = match get_live_pad(c, &document, ref2, pad2)? {
+        let (x2, y2) = match get_live_pad(c, &document, ref2, pad2, "ref2", "pad2")? {
             Ok(at) => at,
-            Err(message) => return Ok(Err(CallToolResult::error(message))),
+            Err(refusal) => return Ok(Err(refusal)),
         };
         let segments: &[_] = if (x1 - x2).abs() < 0.01 || (y1 - y2).abs() < 0.01 {
             // Already axis-aligned: single segment
@@ -746,6 +746,26 @@ async fn handle_route_pad_to_pad(
     })))
 }
 
+fn stale_routing_target(target: String, message: String) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::StaleTarget {
+            target,
+            reason: message.clone(),
+        },
+        message,
+    )
+}
+
+fn invalid_routing_endpoint(field: &str, message: String) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::InvalidArgument {
+            field: field.to_string(),
+            reason: message.clone(),
+        },
+        message,
+    )
+}
+
 /// A pad's board position on the live board, or the tool error naming what
 /// is missing from it.
 fn get_live_pad(
@@ -753,17 +773,22 @@ fn get_live_pad(
     document: &copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
     reference: &str,
     pad: &str,
-) -> anyhow::Result<Result<(f64, f64), String>> {
+    ref_field: &str,
+    pad_field: &str,
+) -> anyhow::Result<Result<(f64, f64), CallToolResult>> {
     let Some(pads) = c.get_footprint_pads_in(document.clone(), reference)? else {
-        return Ok(Err(format!(
-            "Footprint '{reference}' not found on the board open in KiCad"
+        return Ok(Err(invalid_routing_endpoint(
+            ref_field,
+            format!("Footprint '{reference}' not found on the board open in KiCad"),
         )));
     };
     Ok(pads
         .iter()
         .find(|p| p.number == pad)
         .map(|p| (p.x, p.y))
-        .ok_or_else(|| format!("Pad '{pad}' not found on '{reference}'")))
+        .ok_or_else(|| {
+            invalid_routing_endpoint(pad_field, format!("Pad '{pad}' not found on '{reference}'"))
+        }))
 }
 
 async fn handle_add_via(
@@ -2370,12 +2395,15 @@ fn load_project_settings(
 ) -> anyhow::Result<Result<(std::path::PathBuf, String, serde_json::Value), CallToolResult>> {
     let pro = project_settings_path(board_path);
     if !pro.exists() {
-        return Ok(Err(CallToolResult::error(format!(
-            "No project file at {} — net classes live in the .kicad_pro since KiCad 7, \
+        return Ok(Err(CallToolResult::error_kind(
+            ToolErrorKind::file_not_found(&pro),
+            format!(
+                "No project file at {} — net classes live in the .kicad_pro since KiCad 7, \
              and a class written anywhere else is never read. Create the project \
              (KiCad: File > Save a Copy, or place the board inside a project) and retry.",
-            pro.display()
-        ))));
+                pro.display()
+            ),
+        )));
     }
     let text = std::fs::read_to_string(&pro)?;
     let settings: serde_json::Value = serde_json::from_str(&text)
@@ -2922,16 +2950,16 @@ async fn handle_assign_net_to_class(
 
     // The class must exist — a pattern naming an unknown class silently does
     // nothing in KiCad, which is exactly the failure shape #190 removed.
-    let known: Vec<String> = settings["net_settings"]["classes"]
+    let net_settings = &settings["net_settings"];
+    let classes = &net_settings["classes"];
+    let known: Vec<&str> = classes
         .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|c| c["name"].as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    if !known.iter().any(|n| n == &netclass) {
-        return Ok(CallToolResult::error(format!(
+        .into_iter()
+        .flatten()
+        .filter_map(|class| class["name"].as_str())
+        .collect();
+    if !known.contains(&netclass.as_str()) {
+        let message = format!(
             "Netclass '{}' not found in {} — available: {}. Create it with create_netclass.",
             netclass,
             pro.display(),
@@ -2940,7 +2968,24 @@ async fn handle_assign_net_to_class(
             } else {
                 known.join(", ")
             }
-        )));
+        );
+        use serde_json::Value::{Array, Null, Object};
+        if matches!(
+            (&settings, net_settings, classes),
+            (Object(_), Object(_) | Null, Array(_) | Null)
+        ) {
+            return Ok(stale_routing_target(
+                format!("netclass {netclass}"),
+                message,
+            ));
+        }
+        // With an unexpected project shape, an empty list does not prove the class is absent.
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::HandlerError {
+                reason: message.clone(),
+            },
+            message,
+        ));
     }
 
     // Membership is a netclass_patterns entry; the exact net name is a valid
@@ -3101,7 +3146,7 @@ fn delete_class(
         };
         if !classes.iter().any(|c| c["name"] == json!(name)) {
             let known: Vec<&str> = classes.iter().filter_map(|c| c["name"].as_str()).collect();
-            return Ok(Err(CallToolResult::error(format!(
+            let message = format!(
                 "Netclass '{}' not found in {} — available: {}.",
                 name,
                 pro.display(),
@@ -3110,7 +3155,11 @@ fn delete_class(
                 } else {
                     known.join(", ")
                 }
-            ))));
+            );
+            return Ok(Err(stale_routing_target(
+                format!("netclass {name}"),
+                message,
+            )));
         }
         classes.retain(|c| c["name"] != json!(name));
     }
@@ -3202,7 +3251,7 @@ fn delete_pattern(
             .collect();
         held.sort();
         held.dedup();
-        return Ok(Err(CallToolResult::error(format!(
+        let message = format!(
             "Pattern '{}' not found in {} — patterns: {}.",
             pattern,
             pro.display(),
@@ -3211,18 +3260,26 @@ fn delete_pattern(
             } else {
                 held.join(", ")
             }
-        ))));
+        );
+        return Ok(Err(stale_routing_target(
+            format!("pattern {pattern}"),
+            message,
+        )));
     }
     let class = match netclass {
         Some(class) if holders.iter().any(|h| h == class) => class.to_string(),
         Some(class) => {
-            return Ok(Err(CallToolResult::error(format!(
+            let message = format!(
                 "Pattern '{}' is not assigned to '{}' in {} — it is assigned to: {}.",
                 pattern,
                 class,
                 pro.display(),
                 holders.join(", ")
-            ))))
+            );
+            return Ok(Err(stale_routing_target(
+                format!("pattern {pattern} on netclass {class}"),
+                message,
+            )));
         }
         None if holders.len() > 1 => {
             let message = format!(
@@ -3349,9 +3406,15 @@ async fn handle_route_diff_pair(
     let routed = match outcome {
         Ok(BoardBinding::Bound(routed)) => routed,
         Ok(BoardBinding::Unserved { message, .. }) => {
-            return Ok(CallToolResult::error(format!(
-                "KiCAD must be running with the board loaded (IPC error: {message})"
-            )))
+            let refusal =
+                format!("KiCAD must be running with the board loaded (IPC error: {message})");
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::EditorUnavailable {
+                    editor: "pcb".to_string(),
+                    reason: message,
+                },
+                refusal,
+            ));
         }
         // A commit whose drop KiCad did not confirm is ipc_outcome_unknown.
         Err(failure) => return Ok(crate::tools::ipc_failure_result(failure)),
@@ -4883,6 +4946,138 @@ mod netclass_tests {
             "{}",
             text_of(&result)
         );
+    }
+
+    #[tokio::test]
+    async fn netclass_tools_report_missing_project_through_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("demo.kicad_pcb");
+        let original = include_bytes!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
+        std::fs::write(&board, original).unwrap();
+        let project = board.with_extension("kicad_pro");
+        let handler = served_handler().await;
+        for (tool, args) in [
+            ("create_netclass", json!({"name":"HV"})),
+            ("get_netclasses", json!({"board_source":"saved"})),
+            (
+                "assign_net_to_class",
+                json!({"net_name":"GND","netclass":"HV"}),
+            ),
+            ("delete_netclass", json!({"name":"HV"})),
+        ] {
+            let result = served(&handler, tool, &board, args).await;
+            assert!(result.is_error, "{tool}");
+            let text = text_of(&result);
+            let body: serde_json::Value =
+                serde_json::from_str(&text).unwrap_or_else(|_| panic!("{tool}: {text}"));
+            assert_eq!(body["error"]["kind"], "file_not_found", "{tool}: {body}");
+            let expected_path = copperpour_sexp::paths::display_path(&project);
+            assert_eq!(body["error"]["path"], expected_path, "{tool}");
+            assert_eq!(body["error"]["absolute_path"], expected_path, "{tool}");
+            assert_eq!(
+                body["message"],
+                format!(
+                    "No project file at {} — net classes live in the .kicad_pro since KiCad 7, \
+                 and a class written anywhere else is never read. Create the project \
+                 (KiCad: File > Save a Copy, or place the board inside a project) and retry.",
+                    project.display()
+                ),
+                "{tool}"
+            );
+            assert_eq!(std::fs::read(&board).unwrap(), original);
+            assert!(!project.exists(), "{tool}");
+        }
+    }
+
+    #[tokio::test]
+    async fn netclass_tools_report_stale_targets_through_dispatch() {
+        let (_dir, board) = kicad_fixture();
+        let original = std::fs::read(&board).unwrap();
+        let project = board.with_extension("kicad_pro");
+        let before = std::fs::read(&project).unwrap();
+        let handler = served_handler().await;
+        for (tool, args, target, message) in [
+            (
+                "assign_net_to_class",
+                json!({"net_name":"GND","netclass":"NOPE"}),
+                "netclass NOPE",
+                format!("Netclass 'NOPE' not found in {} — available: Default, Power, USB. Create it with create_netclass.", project.display()),
+            ),
+            (
+                "delete_netclass",
+                json!({"name":"NOPE"}),
+                "netclass NOPE",
+                format!("Netclass 'NOPE' not found in {} — available: Default, Power, USB.", project.display()),
+            ),
+            (
+                "delete_netclass",
+                json!({"pattern":"VCC"}),
+                "pattern VCC",
+                format!("Pattern 'VCC' not found in {} — patterns: USB_DP.", project.display()),
+            ),
+            (
+                "delete_netclass",
+                json!({"pattern":"USB_DP","netclass":"Power"}),
+                "pattern USB_DP on netclass Power",
+                format!("Pattern 'USB_DP' is not assigned to 'Power' in {} — it is assigned to: USB.", project.display()),
+            ),
+        ] {
+            let result = served(&handler, tool, &board, args).await;
+            assert!(result.is_error, "{target}");
+            let text = text_of(&result);
+            let body: serde_json::Value =
+                serde_json::from_str(&text).unwrap_or_else(|_| panic!("{tool}: {text}"));
+            assert_eq!(body, json!({
+                "message": message,
+                "error":{"kind":"stale_target","target":target,"reason":message}
+            }), "{tool}");
+            assert_eq!(std::fs::read(&project).unwrap(), before, "{target}");
+            assert_eq!(std::fs::read(&board).unwrap(), original, "{target}");
+        }
+    }
+
+    #[tokio::test]
+    async fn assign_netclass_preserves_kind_for_unreadable_class_inventory() {
+        let (_dir, board) = kicad_fixture();
+        let original = std::fs::read(&board).unwrap();
+        let project = board.with_extension("kicad_pro");
+        let mut invalid_settings = project_json(&board);
+        invalid_settings["net_settings"] = json!([]);
+        let mut invalid_classes = project_json(&board);
+        invalid_classes["net_settings"]["classes"] = json!({});
+        let handler = served_handler().await;
+        for (settings, kind) in [
+            (json!([]), "handler_error"),
+            (invalid_settings, "handler_error"),
+            (invalid_classes, "handler_error"),
+            (json!({}), "stale_target"),
+            (json!({"net_settings":null}), "stale_target"),
+            (json!({"net_settings":{"classes":null}}), "stale_target"),
+        ] {
+            let before = serde_json::to_vec(&settings).unwrap();
+            std::fs::write(&project, &before).unwrap();
+            let result = served(
+                &handler,
+                "assign_net_to_class",
+                &board,
+                json!({"net_name":"GND","netclass":"NOPE"}),
+            )
+            .await;
+            assert!(result.is_error, "{settings}");
+            let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+            assert_eq!(body["error"]["kind"], kind, "{settings}: {body}");
+            let message = format!(
+                "Netclass 'NOPE' not found in {} — available: (none). Create it with create_netclass.",
+                project.display()
+            );
+            assert_eq!(body["message"], message);
+            assert_eq!(body["error"]["reason"], message);
+            if kind == "stale_target" {
+                assert_eq!(body["error"]["target"], "netclass NOPE");
+            }
+            assert_eq!(std::fs::read(&project).unwrap(), before);
+            assert_eq!(std::fs::read(&board).unwrap(), original);
+        }
     }
 
     /// A project with no net_settings at all is a normal new project, not an

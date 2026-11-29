@@ -874,3 +874,79 @@ fn via_geometry_schema_advertises_positive_sizes_and_defaults() {
         assert_eq!(property["default"], default);
     }
 }
+
+#[tokio::test]
+async fn route_pad_to_pad_names_invalid_endpoints_through_dispatch() {
+    let scene = Scene::new().await;
+    let before = std::fs::read(&scene.board).unwrap();
+    let items = scene.store.lock().unwrap().items.clone();
+    for (changes, field, message) in [
+        (
+            json!({"ref1":"R99"}),
+            "ref1",
+            "Footprint 'R99' not found on the board open in KiCad",
+        ),
+        (json!({"pad1":"9"}), "pad1", "Pad '9' not found on 'R1'"),
+        (
+            json!({"ref2":"R99"}),
+            "ref2",
+            "Footprint 'R99' not found on the board open in KiCad",
+        ),
+        (json!({"pad2":"9"}), "pad2", "Pad '9' not found on 'R2'"),
+    ] {
+        let (body, is_error) = scene.call_with_status("route_pad_to_pad", changes).await;
+        assert!(is_error, "{body}");
+        assert_eq!(
+            body,
+            json!({
+                "message": message,
+                "error":{"kind":"invalid_argument","field":field,"reason":message}
+            })
+        );
+        let store = scene.store.lock().unwrap();
+        assert_eq!((store.creates, store.updates, store.deletes), (0, 0, 0));
+        assert_eq!(store.items, items);
+        assert_eq!(std::fs::read(&scene.board).unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn differential_pair_reports_unserved_editor_through_dispatch() {
+    use copperpour_ipc::gen::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
+    let mut scene = Scene::new().await;
+    let before = std::fs::read(&scene.board).unwrap();
+    for status in [ApiStatusCode::AsUnhandled, ApiStatusCode::AsUnimplemented] {
+        let server =
+            crate::test_support::MockIpcServer::spawn("diff-pair-unserved", move |request| {
+                let command = request.message.unwrap().type_url;
+                assert!(command.ends_with("GetOpenDocuments"), "{command}");
+                ApiResponse {
+                    status: Some(ApiResponseStatus {
+                        status: status as i32,
+                        error_message: "board discovery unavailable".into(),
+                    }),
+                    ..Default::default()
+                }
+            });
+        scene.handler = McpHandler::new(crate::tools::ServerConfig {
+            ipc_address: server.address().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (body, is_error) = scene
+            .call_with_status("route_differential_pair", json!({}))
+            .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "editor_unavailable", "{body}");
+        assert_eq!(body["error"]["editor"], "pcb", "{body}");
+        let reason = body["error"]["reason"].as_str().unwrap();
+        assert!(reason.contains("board discovery unavailable"), "{body}");
+        assert_eq!(
+            body["message"],
+            format!("KiCAD must be running with the board loaded (IPC error: {reason})")
+        );
+        assert_eq!(std::fs::read(&scene.board).unwrap(), before);
+    }
+}
