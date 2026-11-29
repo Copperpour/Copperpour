@@ -14,14 +14,14 @@ Compatibility notes for removed or narrowed arguments are recorded in
 ## Overview
 
 - **27 toolsets** organized into 10 categories
-- **281 registered tools** + **9 always-visible meta-tools** = **290 total**
+- **297 registered tools** + **12 always-visible meta-tools** = **309 total**
 - **Discovery pattern**: the server pre-loads only the **starter kit** (`project`, `config`) so baseline `tools/list` costs ~2K tokens instead of ~23K. The LLM reads `list_toolboxes` → calls `load_toolset(name)` to expose additional tools on demand; `unload_toolset(name)` prunes them. `tools/list_changed` is notified on every mutation. If the LLM calls a tool whose toolset isn't loaded, the error names the owning toolset so recovery is a single `load_toolset` hop. `load_toolset` also accepts an array of names to load several toolsets with a single `tools/list` refresh.
 - **Observability**: every `tools/call` is recorded — ring buffer of the last 100 calls + per-tool counters + JSONL at `<copperpour dir>/logs/calls.jsonl`. The LLM self-diagnoses via `get_recent_calls` and `server_stats`.
 
 ## Meta-tools (always visible)
 
-Seven cross-platform tools, grouped into *discovery/routing*, *observability*,
-and *runtime diagnostics*. The standalone Unix executable running exclusively
+Twelve cross-platform tools, grouped into *guidance*, *discovery/routing*, *observability*,
+*runtime diagnostics* and *issue reporting*. The standalone Unix executable running exclusively
 over stdio also advertises `reload_server`; embedded, HTTP, mixed-transport,
 and Windows servers do not.
 
@@ -166,7 +166,7 @@ and Windows servers do not.
 | `add_bus_entry` | Add the 45° tick that connects a wire to a bus. Required — a wire and bus that merely touch are *not* connected. `x`/`y` are the wire-side end; `direction` picks which corner the tick runs to (`down_right` default, `down_left`, `up_right`, `up_left`). |
 | `connect_pins_to_bus` | Fan a set of pins onto a bus: wire stub + bus entry + member label per pin. Bus membership is by name, so the label is part of the connection, not decoration. |
 
-### `sch_analysis` · 15 tools
+### `sch_analysis` · 14 tools
 **Purpose:** Net connectivity, pin queries, trace paths, and orphan detection.
 **Source:** [`crates/copperpour-core/src/tools/sch_analysis.rs`](crates/copperpour-core/src/tools/sch_analysis.rs)
 
@@ -187,7 +187,7 @@ and Windows servers do not.
 | `find_single_pin_nets` | Find nets that reach at most one pin — often a missing counterpart, an orphan label, or a stub left by a deleted component. Component pins and hierarchical sheet pins count; a power symbol's own pin names the rail rather than consuming it and does not. Reports the pin and label counts, and every label kind that named the net. Read per sheet: a net a global, hierarchical or power label can carry off this one is flagged cross_sheet_unverified. |
 | `get_connected_items` | Get wires, attached labels, and other components on the given component's nets. Reports the primary names separately from the attached labels. A nearby label that KiCad leaves detached is not attached by proximity. |
 
-### `sch_readability` · 4 tools
+### `sch_readability` · 12 tools
 **Purpose:** Drawing and layout checks and preview-first edits of saved schematic sheets.
 **Source:** [`crates/copperpour-core/src/tools/sch_readability.rs`](crates/copperpour-core/src/tools/sch_readability.rs)
 
@@ -206,7 +206,7 @@ and Windows servers do not.
 | `plan_schematic_split` | Report which nets an explicit block of placed symbol UUIDs and units would hide or expose on one saved sheet. Suggest a sheet interface and flag supporting parts left behind. Read-only advice, not a transfer plan. |
 | `preview_block_placement` | Preview placement and wiring for explicitly selected supporting parts around a fixed IC on one saved sheet. Does not write or run KiCad. |
 
-### `sch_batch` · 19 tools
+### `sch_batch` · 20 tools
 **Purpose:** Bulk add, edit, delete, and move schematic elements in one call; add, list, edit and delete free text items; add and list graphic shapes.
 **Source:** [`crates/copperpour-core/src/tools/sch_batch.rs`](crates/copperpour-core/src/tools/sch_batch.rs)
 
@@ -386,7 +386,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 | `delete_netclass` | Delete a netclass, or one `netclass_patterns` entry by its exact text, in the `.kicad_pro`, as Board Setup does: a deleted class's patterns move to `Default`, and `Default` cannot be deleted. Schematic netclass labels are reported, not edited. |
 | `route_differential_pair` | Route a differential pair (two parallel traces with a specified gap). Reports `zone_refill` guidance after success. |
 
-### `pcb_copper` · 4 tools
+### `pcb_copper` · 5 tools
 **Purpose:** Copper edits on the board open in KiCad: create tracks and vias, batch-move existing vias, move or turn board items and groups as one rigid block, and read or set native pad and via teardrops.
 **Source:** [`crates/copperpour-core/src/tools/pcb_copper.rs`](crates/copperpour-core/src/tools/pcb_copper.rs)
 
@@ -469,7 +469,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 
 ---
 
-### `library_maintenance` · 3 tools
+### `library_maintenance` · 6 tools
 **Purpose:** Maintain library files as a whole: upgrade their file format with content checked, rename library symbols and footprints, change several pins of a library symbol in one write, remove one pin of a library symbol, and edit a library symbol's graphics.
 **Source:** [`crates/copperpour-core/src/tools/library_upgrade.rs`](crates/copperpour-core/src/tools/library_upgrade.rs), [`crates/copperpour-core/src/tools/footprint_rename.rs`](crates/copperpour-core/src/tools/footprint_rename.rs), [`crates/copperpour-core/src/tools/symbol_rename.rs`](crates/copperpour-core/src/tools/symbol_rename.rs), [`crates/copperpour-core/src/tools/symbol_pins.rs`](crates/copperpour-core/src/tools/symbol_pins.rs), [`crates/copperpour-core/src/tools/symbol_graphics.rs`](crates/copperpour-core/src/tools/symbol_graphics.rs)
 
