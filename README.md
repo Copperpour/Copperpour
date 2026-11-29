@@ -167,6 +167,9 @@ and restart Claude Desktop:
 codex mcp add copperpour -- /path/to/copperpour --client codex
 ```
 
+To make toolsets loaded during a Codex session available for direct calls, enable
+[MCP tool-list refresh](docs/TROUBLESHOOTING.md#codex-keeps-the-initial-tool-list).
+
 **Other MCP clients**: register a stdio server with the binary as the command and
 no arguments. Most clients take the same shape as Claude Desktop:
 

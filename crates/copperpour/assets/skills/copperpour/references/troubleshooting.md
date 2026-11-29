@@ -143,6 +143,8 @@ uncertain outcome, or behaves unexpectedly in the client or KiCad.
    example from `initialize` `clientInfo` or user context). Setting
    `eager_toolsets: true` helps clients that cache the initial `tools/list`,
    but it is not a universal fix for clients with hard tool-count limits.
+   For Codex, see "Codex keeps the initial tool list" in
+   `docs/TROUBLESHOOTING.md` for the client setting that enables refresh.
 
 ### Configuration, Locks, and Uncertain Mutations
 
