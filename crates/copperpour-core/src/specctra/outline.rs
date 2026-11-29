@@ -1,7 +1,7 @@
 //! Build the Rust DSN boundary from the board outline and arc tolerance.
 
 use super::{
-    point_um, point_um_f64, DEFAULT_OUTLINE_ARC_ERROR_UM, I64_UPPER_EXCLUSIVE,
+    point_um, point_um_f64, project_rule_mm, DEFAULT_OUTLINE_ARC_ERROR_UM, I64_UPPER_EXCLUSIVE,
     MAX_OUTLINE_ARC_SEGMENTS, UM_PER_MM,
 };
 use anyhow::{bail, Context, Result};
@@ -18,33 +18,12 @@ pub(super) fn outline_arc_error_um(board_path: &Path, tree: &SexpNode) -> Result
     {
         return Ok(DEFAULT_OUTLINE_ARC_ERROR_UM);
     }
-    let project_path = board_path.with_extension("kicad_pro");
-    let bytes = match std::fs::read(&project_path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(DEFAULT_OUTLINE_ARC_ERROR_UM);
-        }
-        Err(error) => {
-            return Err(error).with_context(|| format!("read project {}", project_path.display()));
-        }
-    };
-    let project: serde_json::Value = serde_json::from_slice(&bytes)
-        .with_context(|| format!("parse project {}", project_path.display()))?;
-    let Some(value) = project.pointer("/board/design_settings/rules/max_error") else {
+    let Some((error_mm, label)) = project_rule_mm(board_path, "max_error")? else {
         return Ok(DEFAULT_OUTLINE_ARC_ERROR_UM);
     };
-    let error_mm = value.as_f64().with_context(|| {
-        format!(
-            "project {} board.design_settings.rules.max_error is not a number",
-            project_path.display()
-        )
-    })?;
     let error_um = error_mm * UM_PER_MM;
     if !error_um.is_finite() || error_um <= 0.0 {
-        bail!(
-            "project {} board.design_settings.rules.max_error must be a positive finite number",
-            project_path.display()
-        );
+        bail!("{label} must be a positive finite number");
     }
     Ok(error_um)
 }

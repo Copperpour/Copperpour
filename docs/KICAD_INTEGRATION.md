@@ -254,6 +254,9 @@ correlated against the same snapshot’s components, pad shapes, nets, layer typ
 classes/vias and planes; the live revision must remain unchanged after export.
 The native manifest labels its boundary as KiCad-native, rather than claiming it
 was flattened by Rust. SES parsing and apply retain their source/hash binding.
+The Rust writer reads `max_error` and `min_hole_clearance` from the saved
+`.kicad_pro`, not the live editor, so a Board Setup change reaches its export
+only after the project is saved.
 
 Native export is disabled in the plugin settings by default. This bridge is a
 KiCad 10 compatibility path, not a substitute for the executable IPC plugin or
