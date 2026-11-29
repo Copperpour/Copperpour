@@ -158,8 +158,12 @@ workflow merges the three PCM zips with `packaging/merge-pcm.py`, runs
 has one version entry for all three platforms, because the repository rejects
 a version number listed twice, and says `"license": "open-source"`, because the
 repository also checks against the v1 schema, which has no AGPL entry. To list a
-release, copy its `versions` entries into `packages/<identifier>/metadata.json`
-in a merge request to <https://gitlab.com/kicad/addons/metadata>.
+release, copy its `versions` entry and top-level `keep_on_update` rule into
+`packages/<identifier>/metadata.json` in a merge request to
+<https://gitlab.com/kicad/addons/metadata>. The keep rule preserves the existing
+plugin `settings.json` across the upgrade. The macOS and Windows PR checks run
+`packaging/smoke-pcm-settings.py` to verify the installed launcher and a settings
+save against a simulated upgrade.
 
 ## Browser viewer
 

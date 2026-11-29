@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copperpour Settings</title>
+<link rel="icon" type="image/png" href="/icon.png">
+<script src="/settings.js" defer></script>
+<style>
+  :root {
+    --bg: #0f1620;
+    --bg-raised: #17212d;
+    --line: #26323f;
+    --control-line: #637283;
+    --text: #e6e9ee;
+    --muted: #9aa5b1;
+    --copper: #e0a264;
+    --copper-deep: #b87333;
+    --code-bg: #0b1119;
+    --error: #ffb0ac;
+    --radius: 10px;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  }
+  main { max-width: 960px; margin: 0 auto; padding: clamp(28px, 6vw, 56px) 24px 36px; }
+  header { padding-bottom: 20px; border-bottom: 1px solid var(--line); }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand img { width: clamp(2rem, 5vw, 2.75rem); height: clamp(2rem, 5vw, 2.75rem); flex: none; }
+  h1 { font-size: clamp(2rem, 5vw, 2.75rem); line-height: 1.15; margin: 0; letter-spacing: -.01em; }
+  #path {
+    margin: 10px 0 0;
+    color: var(--muted);
+    font: .85rem/1.6 ui-monospace, "Cascadia Code", "Fira Code", Menlo, Consolas, monospace;
+    overflow-wrap: anywhere;
+  }
+  #status { margin: 0; color: var(--copper); }
+  #status:not(:empty) { margin-top: 16px; }
+  #status[data-error] { color: var(--error); }
+  .settings-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 16px;
+    margin-top: 20px;
+  }
+  .settings-column { display: grid; gap: 16px; min-width: 0; container-type: inline-size; }
+  fieldset {
+    position: relative;
+    min-inline-size: 0;
+    margin: 0;
+    padding: 52px 20px 18px;
+    background: var(--bg-raised);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+  }
+  legend {
+    position: absolute;
+    inset: 16px 20px auto;
+    padding: 0;
+    color: var(--copper);
+    font-size: 1.05rem;
+    font-weight: 700;
+  }
+  label { display: block; margin: 0 0 12px; font-size: .95rem; }
+  label:last-child { margin-bottom: 0; }
+  input, select, button { font: inherit; }
+  input[type=text], select {
+    display: block;
+    width: 100%;
+    min-height: 42px;
+    margin-top: 5px;
+    padding: 7px 10px;
+    border: 1px solid var(--control-line);
+    border-radius: 8px;
+    background: var(--code-bg);
+    color: var(--text);
+  }
+  input::placeholder { color: var(--muted); opacity: 1; }
+  .check { display: flex; align-items: baseline; gap: 10px; }
+  input[type=checkbox] { flex: none; margin: 0; accent-color: var(--copper); }
+  label:has(input:disabled) { color: var(--muted); }
+  :focus-visible { outline: 2px solid var(--copper); outline-offset: 3px; }
+  small { display: block; margin-top: 10px; color: var(--muted); font-size: .86rem; }
+  .two { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 12px; }
+  .two label { margin-bottom: 0; }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 20px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+  }
+  button {
+    padding: 8px 16px;
+    border: 1px solid var(--control-line);
+    border-radius: 8px;
+    background: var(--bg-raised);
+    color: var(--text);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:not(:disabled):hover { border-color: var(--copper); }
+  button[type=submit] { background: var(--copper-deep); border-color: var(--copper-deep); color: var(--code-bg); }
+  button[type=submit]:not(:disabled):hover { background: var(--copper); }
+  button:disabled { opacity: .55; cursor: default; }
+  @media (max-width: 700px) { .settings-grid { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 440px) { main { padding-inline: 16px; } }
+  @container (max-width: 460px) { .two { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <img src="/icon.png" alt="" width="44" height="44">
+      <h1>Copperpour Settings</h1>
+    </div>
+    <p id="path"></p>
+  </header>
+  <p id="status" role="status">Loading settings…</p>
+  <form hidden>
+    <div class="settings-grid">
+      <div class="settings-column">
+        <fieldset>
+          <legend>Local paths</legend>
+          <label>KiCad command-line executable
+            <input type="text" name="kicad_cli" spellcheck="false" placeholder="Detect kicad-cli automatically">
+          </label>
+          <label>KiCad IPC socket
+            <input type="text" name="ipc_address" spellcheck="false" placeholder="Detect the socket automatically">
+          </label>
+          <label>JLCPCB database
+            <input type="text" name="jlcpcb_db_path" spellcheck="false" placeholder="Use the default database path">
+          </label>
+        </fieldset>
+        <fieldset>
+          <legend>MCP server</legend>
+          <div class="two">
+            <label>Transport
+              <select name="transport">
+                <option value="stdio">Standard input/output</option>
+                <option value="http">HTTP</option>
+                <option value="both">Standard input/output and HTTP</option>
+              </select>
+            </label>
+            <label>Log level
+              <select name="log_level">
+                <option value="error">Error</option>
+                <option value="warn">Warning</option>
+                <option value="info">Info</option>
+                <option value="debug">Debug</option>
+                <option value="trace">Trace</option>
+              </select>
+            </label>
+          </div>
+          <small>Server changes take effect the next time your MCP client starts Copperpour.</small>
+        </fieldset>
+      </div>
+      <div class="settings-column">
+        <fieldset>
+          <legend>Native Specctra export</legend>
+          <label class="check"><input type="checkbox" name="native_specctra_bridge" aria-describedby="bridge-note">
+            Enable the KiCad 10 native Specctra bridge
+          </label>
+          <small id="bridge-note">Quit KiCad and reopen PCB Editor after saving to apply this change.</small>
+        </fieldset>
+        <fieldset>
+          <legend>Issue reporting</legend>
+          <label class="check"><input type="checkbox" name="issue_reporting.enabled"> Enable issue reporting to Sentry</label>
+          <label class="check"><input type="checkbox" name="issue_reporting.capture"> Capture crashes and errors locally</label>
+          <label class="check"><input type="checkbox" name="issue_reporting.automatic"> Send captured reports automatically</label>
+        </fieldset>
+      </div>
+    </div>
+    <div class="actions">
+      <button type="submit" disabled>Save changes</button>
+      <button type="button" id="close">End settings session</button>
+    </div>
+  </form>
+</main>
+</body>
+</html>

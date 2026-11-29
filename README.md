@@ -105,7 +105,7 @@ Requires **KiCad 10** on Windows, macOS or Linux.
 3. Enable the IPC API: **Preferences → Plugins → Enable KiCad API**. Most PCB tools
    need KiCad running with the board open.
 
-Verify: **PCB Editor → Tools → External Plugins** lists **Copperpour**.
+In PCB Editor, find **Copperpour Settings** on the toolbar.
 
 <a id="macos"></a>
 Copperpour finds KiCad executables on `PATH` and in standard install locations,
@@ -114,7 +114,8 @@ including the macOS app bundle. Normal installations need no manual path setting
 ### Step 2: Register the MCP server
 
 For the stdio setup below, your AI client starts and manages Copperpour automatically.
-The KiCad plugin opens settings, including the optional native Specctra bridge.
+Open **Copperpour Settings** in PCB Editor or run `copperpour settings`. The page
+includes the optional KiCad 10 native Specctra bridge.
 
 The PCM install puts the server binary at:
 
@@ -358,8 +359,8 @@ export as keep-outs with whole-micrometre vertices. Routed arcs, unlocked routin
 and unsupported zone/rule-area forms are refused before export.
 
 Optionally, KiCad 10 can export the board itself instead of Copperpour's own
-exporter: enable the **native Specctra bridge** in Copperpour's settings dialog and
-set `native_bridge_mode` to `"prefer"` (fall back to Copperpour's exporter) or
+exporter: enable the **native Specctra bridge** in Copperpour Settings, restart KiCad,
+and set `native_bridge_mode` to `"prefer"` (fall back to Copperpour's exporter) or
 `"require"` (fail if native export is unavailable or invalid). Native export is
 attempted before Rust-only outline checks; shared import-safety limits still apply.
 See [the mode contract](docs/KICAD_INTEGRATION.md).

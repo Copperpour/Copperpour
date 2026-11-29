@@ -175,7 +175,7 @@ binary's bundle:
 A `different` hook carries a reason: `legacy_handler` is the pre-hook-JSON
 `… skill <name>` form, which Claude ignores; `alias_handler` is a hook for the
 `konnect` alias that v0.15 and v0.16 shipped beside this binary, or, in
-the all-platforms PCM package, for the server behind the `bin/copperpour`
+the Unix PCM packages, for the server behind the `bin/copperpour`
 launcher; both are this install's own, and
 `init` replaces them; `duplicate_handler` is the current hook with another handler of
 ours beside it, or a second entry for it, which `init` removes;
@@ -610,7 +610,7 @@ per-session bearer token. Registration and temporary DSN files live under the
 per-user local-data directory (`%LOCALAPPDATA%\copperpour\native-bridge` on
 Windows); `COPPERPOUR_BRIDGE_DIR`, an absolute path, overrides it for diagnostics
 and tests. With no absolute directory (a relative `HOME`, `LOCALAPPDATA` or
-override) the settings dialog shows the bridge as unavailable; set `HOME` or
+override) the native bridge stays off; set `HOME` or
 `COPPERPOUR_BRIDGE_DIR` to an absolute path. A clean plugin shutdown removes its own registration and temporary files.
 Stale registrations left by a hard KiCad crash are ignored because Copperpour probes and
 authenticates each candidate before use.

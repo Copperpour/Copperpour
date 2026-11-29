@@ -112,14 +112,16 @@ class Runtime(unittest.TestCase):
 
 
 class IpcAction(unittest.TestCase):
-    def test_actions_hide_their_toolbar_button(self):
-        # The IPC action has no icon and runs a stdio server that exits on EOF,
-        # so its button does nothing (Copperpour/Copperpour#277). Show it once
-        # Copperpour/Copperpour#24 fixes both.
+    def test_settings_action_shows_button_with_python_launcher(self):
         plugin = plugin_manifest()
-        self.assertTrue(plugin["actions"])
-        for action in plugin["actions"]:
-            self.assertIs(action.get("show-button"), False, action["identifier"])
+        self.assertEqual(plugin["runtime"]["type"], "python")
+        action, = [a for a in plugin["actions"] if a["identifier"] == "settings"]
+        self.assertEqual(action["name"], "Copperpour Settings")
+        self.assertEqual(action["entrypoint"], "settings_launcher.py")
+        self.assertEqual(action["scopes"], ["pcb"])
+        self.assertIs(action.get("show-button"), True)
+        self.assertTrue(action.get("icons-light"))
+        self.assertTrue(action.get("icons-dark"))
 
 
 def package_metadata(install_size) -> dict:
@@ -143,7 +145,7 @@ class InstallSize(unittest.TestCase):
     FILES = {
         "plugins/__init__.py": b"# launcher\n",
         "plugins/plugin.json": json.dumps({"actions": []}).encode(),
-        "plugins/settings_dialog.py": b"# dialog\n",
+        "plugins/settings_launcher.py": b"# launcher\n",
         "plugins/native_bridge.py": b"# bridge\n",
         "plugins/resources/icon.png": b"\x89PNG" + b"\0" * 64,
         "resources/icon.png": b"\x89PNG" + b"\0" * 64,

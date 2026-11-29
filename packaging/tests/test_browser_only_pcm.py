@@ -51,7 +51,8 @@ class BrowserOnlyPackages(unittest.TestCase):
                 binaries = [n for n in archive.namelist() if n.startswith("plugins/bin/") and not n.endswith("/")]
                 self.assertEqual(binaries, ["plugins/bin/copperpour"])
                 manifest = json.loads(archive.read("plugins/plugin.json"))
-                self.assertEqual(manifest["actions"][0]["entrypoint"], "bin/copperpour")
+                self.assertEqual(manifest["runtime"]["type"], "python")
+                self.assertEqual(manifest["actions"][0]["entrypoint"], "settings_launcher.py")
 
     @unittest.skipUnless(shutil.which("pwsh"), "needs PowerShell")
     def test_powershell_builder_stages_only_server_and_refuses_retired_flag_before_output(self):

@@ -40,3 +40,13 @@ jobs:
         run: cargo test --workspace --locked --lib --tests
       - name: Doctests
         run: cargo test --workspace --locked --doc
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Smoke-test PCM settings
+        shell: pwsh
+        run: |
+          $pcmDir = Join-Path $env:RUNNER_TEMP "pcm-settings"
+          ./packaging/build-pcm.ps1 -Version 0.0.0 -Platform windows `
+            -BinaryPath target/debug/copperpour.exe -OutDir $pcmDir
+          python packaging/smoke-pcm-settings.py (Join-Path $pcmDir "copperpour-pcm-v0.0.0-windows.zip")

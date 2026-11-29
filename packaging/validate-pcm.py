@@ -38,7 +38,7 @@ REQUIRED_ZIP_ENTRIES = [
     "metadata.json",
     "plugins/__init__.py",
     "plugins/plugin.json",
-    "plugins/settings_dialog.py",
+    "plugins/settings_launcher.py",
     "plugins/native_bridge.py",
     "plugins/resources/icon.png",
     "resources/icon.png",
@@ -138,7 +138,7 @@ def validate_zip(zip_path: Path) -> list[str]:
         plugin = json.loads(z.read("plugins/plugin.json"))
         for action in plugin.get("actions", []):
             ep = action.get("entrypoint", "")
-            if ep.startswith("bin/") and f"plugins/{ep}" not in names:
+            if ep and f"plugins/{ep}" not in names:
                 errors.append(
                     f"{zip_path.name}: plugin.json entrypoint '{ep}' "
                     f"not present in the zip"
@@ -257,14 +257,16 @@ def validate_binaries(z, dirs: dict, declared: set, version, label: str) -> list
                 errors.append(f"{label}: {name} is not stored executable")
 
     if multi and declared & {"linux", "macos"}:
-        # KiCad runs the entrypoint on every platform, so it must be the launcher.
+        # An exec-runtime multi-platform zip must point at the POSIX launcher;
+        # a python-runtime zip dispatches to the native binary in Python.
         plugin = json.loads(z.read("plugins/plugin.json")) if "plugins/plugin.json" in infos else {}
-        for action in plugin.get("actions", []):
-            if action.get("entrypoint") != LAUNCHER.removeprefix("plugins/"):
-                errors.append(
-                    f"{label}: plugin.json entrypoint {action.get('entrypoint')!r} is not "
-                    f"the launcher {LAUNCHER.removeprefix('plugins/')!r}"
-                )
+        if plugin.get("runtime", {}).get("type") == "exec":
+            for action in plugin.get("actions", []):
+                if action.get("entrypoint") != LAUNCHER.removeprefix("plugins/"):
+                    errors.append(
+                        f"{label}: plugin.json entrypoint {action.get('entrypoint')!r} is not "
+                        f"the launcher {LAUNCHER.removeprefix('plugins/')!r}"
+                    )
         launcher = infos.get(LAUNCHER)
         if launcher is None:
             errors.append(f"{label}: version {version} declares POSIX platforms but has no {LAUNCHER}")
