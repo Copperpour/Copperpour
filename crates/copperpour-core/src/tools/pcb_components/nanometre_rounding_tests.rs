@@ -1,0 +1,1529 @@
+//! #84: a millimetre value reaches KiCad on the nanometre it names. Each test
+//! drives served `tools/call` against the item-holding KiCad double and
+//! decodes the protobuf KiCad would store. The expected nanometres are
+//! literals, never `mm_to_nm`, so truncation inside the conversion fails them.
+
+use crate::tools::library_footprint::test_margins::{
+    expected_margins, placed_margins, NO_MARGINS, SOLDER_MARGIN_FOOTPRINTS,
+};
+use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
+use copperpour_ipc::builders::{any_is, pack_any};
+use copperpour_ipc::gen::kiapi;
+use kiapi::board::types::{FootprintInstance, Pad};
+use prost::Message;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+/// `tool` called through served dispatch on a KiCad holding `board` and
+/// the items in `store`.
+async fn served(
+    board: &Path,
+    store: Arc<Mutex<ItemStore>>,
+    tool: &str,
+    arguments: Value,
+) -> (bool, String) {
+    let server = spawn_kicad_holding_items(board, vec![], store, |_| {}, |_, _| None);
+    let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        ipc_address: server.address().to_string(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let response = handler
+        .handle_message(json!({
+            "jsonrpc": "2.0", "id": 84, "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments }
+        }))
+        .await
+        .unwrap();
+    let result = response.result.unwrap();
+    (
+        result["isError"] == json!(true),
+        result["content"][0]["text"].as_str().unwrap().to_string(),
+    )
+}
+
+fn held_footprint(store: &Mutex<ItemStore>) -> FootprintInstance {
+    let held = store.lock().unwrap();
+    assert_eq!(held.items.len(), 1, "KiCad holds one footprint");
+    FootprintInstance::decode(held.items[0].value.as_slice()).unwrap()
+}
+
+/// R1 anchored at (100, 100) mm, as KiCad lists it.
+fn r1_at_100_100() -> prost_types::Any {
+    pack_any(
+        &FootprintInstance {
+            id: Some(kiapi::common::types::Kiid {
+                value: "r1".to_string(),
+            }),
+            position: Some(kiapi::common::types::Vector2 {
+                x_nm: 100_000_000,
+                y_nm: 100_000_000,
+            }),
+            reference_field: Some(kiapi::board::types::Field {
+                text: Some(kiapi::board::types::BoardText {
+                    text: Some(kiapi::common::types::Text {
+                        text: "R1".to_string(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            definition: Some(kiapi::board::types::Footprint::default()),
+            ..Default::default()
+        },
+        "kiapi.board.types.FootprintInstance",
+    )
+}
+
+/// The issue's coordinate reached by arithmetic, `128.2 - 5.9`
+/// (122.29999999999998), and `-4.1` (−4099999.9999999995 nm) arrive as
+/// 122.3 and −4.1 mm exactly, through both tools that move a footprint.
+/// Truncation sent 122299999 and −4099999.
+#[tokio::test]
+async fn a_moved_footprint_reaches_kicad_on_the_nanometre_asked_for() {
+    let x = 128.2 - 5.9;
+    let y = -4.1;
+    for (tool, arguments) in [
+        (
+            "move_component",
+            json!({ "reference": "R1", "x": x, "y": y }),
+        ),
+        (
+            "set_component_placements",
+            json!({ "placements": [{ "reference": "R1", "x": x, "y": y, "rotation": 0.0 }] }),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("target.kicad_pcb");
+        std::fs::write(&board, "(kicad_pcb (version 20260206))").unwrap();
+        let store = Arc::new(Mutex::new(ItemStore {
+            items: vec![r1_at_100_100()],
+            ..Default::default()
+        }));
+        let mut arguments = arguments;
+        arguments["board"] = json!(board.to_string_lossy());
+
+        let (is_error, text) = served(&board, store.clone(), tool, arguments).await;
+
+        assert!(!is_error, "{tool}: {text}");
+        assert_eq!(store.lock().unwrap().updates, 1, "{tool}");
+        let position = held_footprint(&store).position.unwrap();
+        assert_eq!(
+            (position.x_nm, position.y_nm),
+            (122_300_000, -4_100_000),
+            "{tool}"
+        );
+    }
+}
+
+/// #238: placing `Resistor_SMD:R_0805_2012Metric`, whose pad is
+/// `(at -0.9125 0) (size 1.025 1.4)`, at x = 25.4 mm. KiCad must receive
+/// the library's 1.025 mm as 1025000 nm (truncation sent 1024999, which
+/// DRC reports as `lib_footprint_mismatch`), and the pad at 25.4 − 0.9125
+/// = 24.4875 mm (24.487499999999997 in f64) as 24487500 nm.
+#[tokio::test]
+async fn a_placed_library_pad_reaches_kicad_at_the_library_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = super::tests::fallback_fixture(dir.path());
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+
+    let (is_error, text) = served(
+        &board,
+        store.clone(),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": "Resistor_SMD:R_0805_2012Metric",
+            "reference": "R1",
+            "x": 25.4,
+            "y": 20.0,
+        }),
+    )
+    .await;
+
+    assert!(!is_error, "{text}");
+    assert_eq!(store.lock().unwrap().creates, 1);
+    let footprint = held_footprint(&store);
+    let anchor = footprint.position.unwrap();
+    assert_eq!((anchor.x_nm, anchor.y_nm), (25_400_000, 20_000_000));
+    let pads: Vec<Pad> = footprint
+        .definition
+        .unwrap()
+        .items
+        .iter()
+        .filter(|item| any_is(item, "kiapi.board.types.Pad"))
+        .map(|item| Pad::decode(item.value.as_slice()).unwrap())
+        .collect();
+    assert_eq!(pads.len(), 1, "the fixture's one pad");
+    let size = pads[0].pad_stack.as_ref().unwrap().copper_layers[0]
+        .size
+        .unwrap();
+    assert_eq!((size.x_nm, size.y_nm), (1_025_000, 1_400_000));
+    let position = pads[0].position.unwrap();
+    assert_eq!((position.x_nm, position.y_nm), (24_487_500, 20_000_000));
+}
+
+/// Helper: write a single-footprint `.pretty` library + `fp-lib-table` + empty
+/// `.kicad_pcb` in `dir`, returning `(board_path, lib_id)`.
+fn issue_318_fixture(
+    dir: &std::path::Path,
+    nickname: &str,
+    entry: &str,
+    mod_source: &str,
+) -> (std::path::PathBuf, String) {
+    let pretty = dir.join(format!("{nickname}.pretty"));
+    std::fs::create_dir_all(&pretty).unwrap();
+    std::fs::write(pretty.join(format!("{entry}.kicad_mod")), mod_source).unwrap();
+    std::fs::write(
+        dir.join("fp-lib-table"),
+        format!(
+            "(fp_lib_table\n  (version 7)\n  (lib (name \"{nickname}\")(type \"KiCad\")(uri \"${{KIPRJMOD}}/{nickname}.pretty\")(options \"\")(descr \"\")))\n"
+        ),
+    )
+    .unwrap();
+    let board = dir.join("board.kicad_pcb");
+    std::fs::write(
+        &board,
+        "(kicad_pcb (version 20241229) (generator \"pcbnew\"))\n",
+    )
+    .unwrap();
+    (board, format!("{nickname}:{entry}"))
+}
+
+fn kicad_version_responder(
+    major: u32,
+    minor: u32,
+    patch: u32,
+) -> impl Fn(
+    &prost_types::Any,
+    &mut crate::tools::pcb_board::board_mock::ItemStore,
+) -> Option<prost_types::Any>
+       + Send
+       + 'static {
+    use copperpour_ipc::builders::{any_is, pack_any};
+    use copperpour_ipc::gen::kiapi::common::{commands, types::KiCadVersion};
+    move |cmd, _| {
+        if any_is(cmd, "kiapi.common.commands.GetVersion") {
+            Some(pack_any(
+                &commands::GetVersionResponse {
+                    version: Some(KiCadVersion {
+                        major,
+                        minor,
+                        patch,
+                        full_version: format!("{major}.{minor}.{patch}"),
+                    }),
+                },
+                "kiapi.common.commands.GetVersionResponse",
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+async fn served_with_version(
+    board: &std::path::Path,
+    store: std::sync::Arc<std::sync::Mutex<crate::tools::pcb_board::board_mock::ItemStore>>,
+    version: (u32, u32, u32),
+    tool: &str,
+    arguments: serde_json::Value,
+) -> (bool, String) {
+    use crate::tools::pcb_board::board_mock::spawn_kicad_holding_items;
+    let server = spawn_kicad_holding_items(
+        board,
+        vec![],
+        store,
+        |_| {},
+        kicad_version_responder(version.0, version.1, version.2),
+    );
+    let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        ipc_address: server.address().to_string(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let response = handler
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments }
+        }))
+        .await
+        .unwrap();
+    let result = response.result.as_ref().unwrap();
+    (
+        result["isError"].as_bool().unwrap_or(false),
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string(),
+    )
+}
+
+/// Oracle test (#318): placing stock WSON-6 through `place_component` on
+/// KiCad 10.0.8 carries the exact `fab_property` and `zone_settings`
+/// recorded in `issue_300_u4.ipc.bin`.
+#[tokio::test]
+async fn place_component_carries_pad_properties_and_zone_settings_matching_kicad_oracle() {
+    use crate::tools::pcb_board::board_mock::ItemStore;
+    use copperpour_ipc::builders::any_is;
+    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(
+        dir.path(),
+        "Package_SON",
+        "WSON-6-1EP_2x2mm_P0.65mm_EP1x1.6mm_ThermalVias",
+        include_str!("../../../tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"),
+    );
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 8),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "U4",
+            "x": 20.0,
+            "y": 30.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let out: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(out.get("not_carried").is_none(), "{out}");
+
+    let oracle = FootprintInstance::decode(
+        include_bytes!("../../../tests/fixtures/issue_300_u2.ipc.bin").as_slice(),
+    )
+    .unwrap();
+    let placed = held_footprint(&store);
+
+    let pad_summary = |fp: &FootprintInstance| {
+        let mut v: Vec<(String, i32, Option<i32>)> = fp
+            .definition
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .filter(|item| any_is(item, "kiapi.board.types.Pad"))
+            .map(|item| {
+                let pad = Pad::decode(item.value.as_slice()).unwrap();
+                let zone = pad
+                    .pad_stack
+                    .as_ref()
+                    .and_then(|s| s.zone_settings.as_ref())
+                    .map(|z| z.zone_connection);
+                (pad.number, pad.fab_property, zone)
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(pad_summary(&placed), pad_summary(&oracle));
+}
+
+/// Oracle test (#318): placing stock DIP-8 through `place_component` on
+/// KiCad 10.0.8 carries the `ReferencePoint` recorded in `issue_283_u2.ipc.bin`.
+#[tokio::test]
+async fn place_component_carries_reference_point_matching_kicad_oracle() {
+    use crate::tools::pcb_board::board_mock::ItemStore;
+    use copperpour_ipc::builders::any_is;
+    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, ReferencePoint};
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(
+        dir.path(),
+        "Package_DIP",
+        "DIP-8_W7.62mm",
+        include_str!("../../../tests/fixtures/issue_283_dip8_kicad10.kicad_mod"),
+    );
+    let oracle = FootprintInstance::decode(
+        include_bytes!("../../../tests/fixtures/issue_283_u2.ipc.bin").as_slice(),
+    )
+    .unwrap();
+    let oracle_pos = oracle.position.unwrap();
+    let x = copperpour_ipc::builders::nm_to_mm(oracle_pos.x_nm);
+    let y = copperpour_ipc::builders::nm_to_mm(oracle_pos.y_nm);
+
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 8),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "U5",
+            "x": x,
+            "y": y,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let out: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(out.get("not_carried").is_none(), "{out}");
+
+    let placed = held_footprint(&store);
+    let ref_points = |fp: &FootprintInstance| {
+        fp.definition
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .filter(|item| any_is(item, "kiapi.board.types.ReferencePoint"))
+            .map(|item| {
+                let rp = ReferencePoint::decode(item.value.as_slice()).unwrap();
+                (rp.layer, rp.position, rp.size)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ref_points(&placed).len(), 1);
+    assert_eq!(ref_points(&placed), ref_points(&oracle));
+}
+
+/// On KiCad before 10.0.7, `place_component` still places the footprint
+/// (with `zone_settings` carried) and names pad properties / reference
+/// points in `not_carried` with `isError: false`.
+#[tokio::test]
+async fn place_component_before_10_0_7_places_and_reports_not_carried() {
+    use crate::tools::pcb_board::board_mock::ItemStore;
+    use copperpour_ipc::builders::any_is;
+    use copperpour_ipc::gen::kiapi::board::types::{Pad, ZoneConnectionStyle};
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(
+        dir.path(),
+        "Package_SON",
+        "WSON-6-1EP_2x2mm_P0.65mm_EP1x1.6mm_ThermalVias",
+        include_str!("../../../tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"),
+    );
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 6),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "U4",
+            "x": 10.0,
+            "y": 15.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let out: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let not_carried = out["not_carried"].as_array().unwrap();
+    assert_eq!(not_carried.len(), 1, "{out}");
+    let msg = not_carried[0].as_str().unwrap();
+    assert!(msg.contains("10.0.7") && msg.contains("10.0.6"), "{msg}");
+
+    let placed = held_footprint(&store);
+    let pads: Vec<Pad> = placed
+        .definition
+        .unwrap()
+        .items
+        .iter()
+        .filter(|item| any_is(item, "kiapi.board.types.Pad"))
+        .map(|item| Pad::decode(item.value.as_slice()).unwrap())
+        .collect();
+    // Fab properties are omitted on 10.0.6 (`PfpUnknown` = 0), but
+    // zone_settings are still carried.
+    assert!(pads.iter().all(|p| p.fab_property == 0));
+    assert!(pads.iter().any(|p| p
+        .pad_stack
+        .as_ref()
+        .and_then(|s| s.zone_settings.as_ref())
+        .is_some_and(|z| z.zone_connection == ZoneConnectionStyle::ZcsFull as i32)));
+}
+
+/// A footprint with features typed placement cannot carry (footprint zone,
+/// `fp_text user` with a font face) is still placed (`isError: false`) and
+/// every uncarried feature is listed in `not_carried`.
+#[tokio::test]
+async fn place_component_with_unsupported_clauses_places_and_reports_not_carried() {
+    use crate::tools::pcb_board::board_mock::ItemStore;
+    use std::sync::{Arc, Mutex};
+
+    let source = r#"(footprint "Test_Part"
+  (version 20241229)
+  (generator "pcbnew")
+  (layer "F.Cu")
+  (property "Reference" "REF**" (at 0 -2 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+  (property "Value" "Test_Part" (at 0 2 0) (layer "F.Fab") (effects (font (size 1 1) (thickness 0.15))))
+  (fp_text user "NOTE" (at 0 0 0) (layer "F.SilkS") (effects (font (face "Arial") (size 1 1) (thickness 0.15)) (justify left)))
+  (pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu" "F.Mask"))
+  (zone (net 0) (net_name "") (layer "F.Cu"))
+)"#;
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(dir.path(), "Test", "Test_Part", source);
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 8),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "U1",
+            "x": 5.0,
+            "y": 5.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let out: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let not_carried: Vec<&str> = out["not_carried"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    let joined = not_carried.join(" | ");
+    assert!(joined.contains("font clause 'face'"), "{joined}");
+    assert!(!joined.contains("justify"), "{joined}");
+    assert!(joined.contains("zone"), "{joined}");
+}
+
+/// `place_component` gives the footprint the library's own solder mask
+/// and paste margins, and each pad its own on both outer layers, as
+/// KiCad's parser sets them; a margin of 0 is an override, and a pad
+/// without one gets none. KiCad reads both since 10.0.0, unlike pad
+/// fabrication properties, so the margins go to 10.0.6 too.
+#[tokio::test]
+async fn place_component_carries_pad_and_footprint_solder_margins() {
+    for version in [(10, 0, 6), (10, 0, 8)] {
+        for (name, source, own, pad_9) in SOLDER_MARGIN_FOOTPRINTS {
+            let name = format!("{name} on {version:?}");
+            let dir = tempfile::tempdir().unwrap();
+            let (board, lib_id) = issue_318_fixture(dir.path(), "Margins", "Margins", source);
+            let store = Arc::new(Mutex::new(ItemStore::default()));
+            let (is_error, text) = served_with_version(
+                &board,
+                store.clone(),
+                version,
+                "place_component",
+                json!({
+                    "board": board.to_string_lossy(),
+                    "footprint": lib_id,
+                    "reference": "U1",
+                    "x": 10.0,
+                    "y": 10.0,
+                }),
+            )
+            .await;
+            assert!(!is_error, "{name}: {text}");
+            let out: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert!(
+                !out["not_carried"].to_string().contains("solder"),
+                "{name}: {out}"
+            );
+            // On 10.0.6, pad 9's heatsink property, which needs 10.0.7,
+            // is listed.
+            if version == (10, 0, 8) {
+                assert!(out.get("not_carried").is_none(), "{name}: {out}");
+            }
+            assert_eq!(
+                placed_margins(&held_footprint(&store)),
+                expected_margins(own, pad_9),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// `place_component_array` and `duplicate_component` build their
+/// footprints as `place_component` does, margins included.
+#[tokio::test]
+async fn array_and_duplicate_carry_solder_margins() {
+    for (name, source, own, pad_9) in SOLDER_MARGIN_FOOTPRINTS {
+        let dir = tempfile::tempdir().unwrap();
+        let (board, lib_id) = issue_318_fixture(dir.path(), "Margins", "Margins", source);
+        let store = Arc::new(Mutex::new(ItemStore::default()));
+        for (tool, arguments) in [
+            (
+                "place_component_array",
+                json!({
+                    "board": board.to_string_lossy(),
+                    "footprint": lib_id,
+                    "start_x": 10.0,
+                    "start_y": 10.0,
+                    "count_x": 2,
+                    "count_y": 1,
+                    "spacing_x": 5.0,
+                    "ref_prefix": "U",
+                    "ref_start": 1,
+                }),
+            ),
+            (
+                "duplicate_component",
+                json!({
+                    "board": board.to_string_lossy(),
+                    "reference": "U1",
+                    "new_reference": "U9",
+                    "x": 30.0,
+                    "y": 10.0,
+                }),
+            ),
+        ] {
+            let (is_error, text) =
+                served_with_version(&board, store.clone(), (10, 0, 8), tool, arguments).await;
+            assert!(!is_error, "{name} {tool}: {text}");
+            let out: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert!(out.get("not_carried").is_none(), "{name} {tool}: {out}");
+        }
+        let items = store.lock().unwrap().items.clone();
+        assert_eq!(items.len(), 3, "{name}");
+        for item in &items {
+            let footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
+            assert_eq!(
+                placed_margins(&footprint),
+                expected_margins(own, pad_9),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// A part for B.Cu is built on F.Cu with the library's margins and then
+/// turned over by KiCad's own `FlipItems`. The stand-in flip changes only
+/// the side, so what this shows is that the margins are built before the
+/// flip and nothing after it replaces them.
+#[tokio::test]
+async fn place_component_on_b_cu_carries_solder_margins() {
+    for (name, source, own, pad_9) in SOLDER_MARGIN_FOOTPRINTS {
+        let dir = tempfile::tempdir().unwrap();
+        let (board, lib_id) = issue_318_fixture(dir.path(), "Margins", "Margins", source);
+        let store = Arc::new(Mutex::new(ItemStore::default()));
+        let flips = Arc::new(Mutex::new(0usize));
+        let flips_in_mock = flips.clone();
+        let version = kicad_version_responder(10, 0, 8);
+        // KiCad's flip reduced to the side, which is all this checks.
+        let server = spawn_kicad_holding_items(
+            &board,
+            vec![],
+            store.clone(),
+            |_| {},
+            move |command, held| {
+                if let Some(reply) = version(command, held) {
+                    return Some(reply);
+                }
+                if !command.type_url.ends_with("kiapi.board.commands.FlipItems") {
+                    return None;
+                }
+                *flips_in_mock.lock().unwrap() += 1;
+                let request =
+                    kiapi::board::commands::FlipItems::decode(command.value.as_slice()).unwrap();
+                let mut flipped_items = Vec::new();
+                for id in request.items {
+                    let slot = held
+                        .items
+                        .iter_mut()
+                        .find(|item| {
+                            crate::tools::pcb_board::board_mock::item_kiid(item).as_deref()
+                                == Some(id.value.as_str())
+                        })
+                        .unwrap();
+                    let mut footprint = FootprintInstance::decode(slot.value.as_slice()).unwrap();
+                    footprint.layer = kiapi::board::types::BoardLayer::BlBCu as i32;
+                    *slot = pack_any(&footprint, "kiapi.board.types.FootprintInstance");
+                    flipped_items.push(kiapi::board::commands::ItemFlipResult {
+                        status: Some(kiapi::common::commands::ItemStatus {
+                            code: kiapi::common::commands::ItemStatusCode::IscOk as i32,
+                            error_message: String::new(),
+                        }),
+                        item: Some(slot.clone()),
+                    });
+                }
+                Some(pack_any(
+                    &kiapi::board::commands::FlipItemsResponse {
+                        header: None,
+                        status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                        flipped_items,
+                    },
+                    "kiapi.board.commands.FlipItemsResponse",
+                ))
+            },
+        );
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            ipc_address: server.address().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "place_component",
+                    "arguments": {
+                        "board": board.to_string_lossy(),
+                        "footprint": lib_id,
+                        "reference": "U1",
+                        "x": 10.0,
+                        "y": 10.0,
+                        "rotation": 90.0,
+                        "layer": "B.Cu"
+                    }
+                }
+            }))
+            .await
+            .unwrap();
+        let result = response.result.unwrap();
+        assert!(
+            !result["isError"].as_bool().unwrap_or(false),
+            "{name}: {result}"
+        );
+        assert_eq!(*flips.lock().unwrap(), 1, "{name}");
+        let placed = held_footprint(&store);
+        assert_eq!(
+            placed.layer,
+            kiapi::board::types::BoardLayer::BlBCu as i32,
+            "{name}"
+        );
+        assert_eq!(
+            placed_margins(&placed),
+            expected_margins(own, pad_9),
+            "{name}"
+        );
+    }
+}
+
+/// A footprint with no margins of its own or on its pads is sent as
+/// before: no overrides, and no pad outer layers.
+#[tokio::test]
+async fn a_footprint_without_solder_margins_is_placed_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(
+        dir.path(),
+        "Margins",
+        "Margins",
+        include_str!("../../../tests/fixtures/solder_margins_none_kicad10.kicad_mod"),
+    );
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 8),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "U1",
+            "x": 10.0,
+            "y": 10.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let placed = held_footprint(&store);
+    assert_eq!(placed.overrides, None);
+    for item in &placed.definition.unwrap().items {
+        if any_is(item, "kiapi.board.types.Pad") {
+            let pad = Pad::decode(item.value.as_slice()).unwrap();
+            let stack = pad.pad_stack.unwrap();
+            assert_eq!(stack.front_outer_layers, None, "pad '{}'", pad.number);
+            assert_eq!(stack.back_outer_layers, None, "pad '{}'", pad.number);
+        }
+    }
+}
+
+/// Inline because KiCad writes no such clause: a pad's or a footprint's
+/// margin that is not one number refuses the footprint, named, before
+/// anything is sent to KiCad.
+#[tokio::test]
+async fn place_component_refuses_a_malformed_solder_margin() {
+    for (owner, source, clause) in [
+        (
+            "pad",
+            SOLDER_MARGIN_FOOTPRINTS[0].1,
+            "(solder_mask_margin -0.05)",
+        ),
+        (
+            "footprint",
+            SOLDER_MARGIN_FOOTPRINTS[2].1,
+            "(solder_mask_margin 0.05)",
+        ),
+    ] {
+        assert_eq!(source.matches(clause).count(), 1, "{owner}");
+        let source = source.replace(clause, "(solder_mask_margin x)");
+        let dir = tempfile::tempdir().unwrap();
+        let (board, lib_id) = issue_318_fixture(dir.path(), "Margins", "Margins", &source);
+        let store = Arc::new(Mutex::new(ItemStore::default()));
+        let (is_error, text) = served_with_version(
+            &board,
+            store.clone(),
+            (10, 0, 8),
+            "place_component",
+            json!({
+                "board": board.to_string_lossy(),
+                "footprint": lib_id,
+                "reference": "U1",
+                "x": 10.0,
+                "y": 10.0,
+            }),
+        )
+        .await;
+        assert!(is_error, "{owner}: {text}");
+        assert!(
+            text.contains(&format!(
+                "{owner} clause 'solder_mask_margin' has an invalid value 'x'"
+            )),
+            "{owner}: {text}"
+        );
+        let held = store.lock().unwrap();
+        assert_eq!((held.creates, held.items.len()), (0, 0), "{owner}");
+    }
+}
+
+/// Sibling routes (#318): `place_component_array` and `duplicate_component`
+/// carry pad properties, zone settings and reference points, and report
+/// `not_carried` when connected to KiCad < 10.0.7.
+#[tokio::test]
+async fn array_and_duplicate_carry_pad_properties_and_zone_settings() {
+    use crate::tools::pcb_board::board_mock::ItemStore;
+    use copperpour_ipc::builders::any_is;
+    use copperpour_ipc::gen::kiapi::board::types::{
+        FootprintInstance, Pad, PadFabricationProperty, ZoneConnectionStyle,
+    };
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(
+        dir.path(),
+        "Package_SON",
+        "WSON-6-1EP_2x2mm_P0.65mm_EP1x1.6mm_ThermalVias",
+        include_str!("../../../tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"),
+    );
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 8),
+        "place_component_array",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "start_x": 10.0,
+            "start_y": 10.0,
+            "count_x": 2,
+            "count_y": 1,
+            "spacing_x": 5.0,
+            "ref_prefix": "U",
+            "ref_start": 1,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let out: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(out["placed_count"], 2);
+    assert!(out.get("not_carried").is_none(), "{out}");
+
+    // Now duplicate U1 as U9.
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 8),
+        "duplicate_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "reference": "U1",
+            "new_reference": "U9",
+            "x": 30.0,
+            "y": 10.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let out: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(out.get("not_carried").is_none(), "{out}");
+
+    let items = store.lock().unwrap().items.clone();
+    assert_eq!(items.len(), 3);
+    for item in &items {
+        let fp = FootprintInstance::decode(item.value.as_slice()).unwrap();
+        let pads: Vec<Pad> = fp
+            .definition
+            .unwrap()
+            .items
+            .iter()
+            .filter(|child| any_is(child, "kiapi.board.types.Pad"))
+            .map(|child| Pad::decode(child.value.as_slice()).unwrap())
+            .collect();
+        assert_eq!(
+            pads.iter()
+                .filter(|p| p.fab_property == PadFabricationProperty::PfpHeatsink as i32)
+                .count(),
+            4
+        );
+        assert_eq!(
+            pads.iter()
+                .filter(|p| p
+                    .pad_stack
+                    .as_ref()
+                    .and_then(|s| s.zone_settings.as_ref())
+                    .is_some_and(|z| z.zone_connection == ZoneConnectionStyle::ZcsFull as i32))
+                .count(),
+            2
+        );
+    }
+}
+
+/// Sibling route (#318): `repair_corrupted_footprints` preserves/restores
+/// pad fabrication properties and pad zone settings from the library.
+/// A KiCad holding a WSON-6 footprint with issue #244's corruption, and
+/// the handler talking to it. `saved` builds, from the footprint's
+/// reference, the board KiCad answers `SaveDocumentToString` with.
+async fn corrupted_footprint_kicad(
+    saved: Option<fn(&str) -> String>,
+    fixture: Option<(&str, &[u8])>,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::sync::Arc<std::sync::Mutex<crate::tools::pcb_board::board_mock::ItemStore>>,
+    crate::test_support::MockIpcServer,
+    crate::mcp::handler::McpHandler,
+) {
+    use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
+    use copperpour_ipc::builders::{any_is, pack_any};
+    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    use std::sync::{Arc, Mutex};
+
+    let (source, capture) = fixture.unwrap_or((
+        include_str!("../../../tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"),
+        include_bytes!("../../../tests/fixtures/issue_300_u2.ipc.bin").as_slice(),
+    ));
+    // Introduce issue #244's corruption into the native footprint capture.
+    let mut corrupted = FootprintInstance::decode(capture).unwrap();
+    let id = corrupted.definition.as_ref().unwrap().id.as_ref().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (board, _) = issue_318_fixture(dir.path(), &id.library_nickname, &id.entry_name, source);
+    corrupted.id = Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+        value: "fp-u4".to_string(),
+    });
+    let def = corrupted.definition.as_mut().unwrap();
+    let shape_idx = def
+        .items
+        .iter()
+        .position(|item| any_is(item, "kiapi.board.types.BoardGraphicShape"))
+        .unwrap();
+    def.items.remove(shape_idx);
+    let phantom = Pad {
+        id: Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+            value: "phantom-1".to_string(),
+        }),
+        number: String::new(),
+        pad_stack: Some(copperpour_ipc::gen::kiapi::board::types::PadStack {
+            copper_layers: vec![],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    def.items.push(pack_any(&phantom, "kiapi.board.types.Pad"));
+
+    let store = Arc::new(Mutex::new(ItemStore {
+        items: vec![pack_any(&corrupted, "kiapi.board.types.FootprintInstance")],
+        ..Default::default()
+    }));
+    let server = spawn_kicad_holding_items(&board, vec![], store.clone(), |_| {}, {
+        let version = kicad_version_responder(10, 0, 8);
+        let saved = saved.map(|saved| saved(&super::footprint_instance_reference(&corrupted)));
+        move |command: &prost_types::Any, store: &mut ItemStore| {
+            version(command, store).or_else(|| {
+                let saved = saved
+                    .as_ref()
+                    .filter(|_| command.type_url.ends_with("SaveDocumentToString"))?;
+                let request =
+                    kiapi::common::commands::SaveDocumentToString::decode(command.value.as_slice())
+                        .unwrap();
+                Some(pack_any(
+                    &kiapi::common::commands::SavedDocumentResponse {
+                        document: request.document,
+                        contents: saved.clone(),
+                    },
+                    "kiapi.common.commands.SavedDocumentResponse",
+                ))
+            })
+        }
+    });
+    let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        ipc_address: server.address().to_string(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    (dir, board, store, server, handler)
+}
+
+#[tokio::test]
+async fn c2_pad_metadata_back_side_repair_refuses_before_mutation() {
+    let fixture = include_str!("../../../tests/fixtures/issue_85_pad_offset.kicad_mod");
+    for (capture, expected_status) in [
+        (
+            include_bytes!("../../../tests/fixtures/issue_85_pad_Q1.ipc.bin").as_slice(),
+            "ready",
+        ),
+        (
+            include_bytes!("../../../tests/fixtures/issue_85_pad_Q10.ipc.bin").as_slice(),
+            "conflict",
+        ),
+    ] {
+        let (_dir, board, store, _server, handler) =
+            corrupted_footprint_kicad(None, Some((fixture, capture))).await;
+        let before = store.lock().unwrap().items.clone();
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "repair_corrupted_footprints",
+                    "arguments": { "board": board, "dry_run": true }
+                }
+            }))
+            .await
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_str(
+            response.result.unwrap()["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["status"], expected_status, "{result}");
+        if expected_status == "conflict" {
+            assert_eq!(
+                result["diagnostics"][0]["code"],
+                "unsupported_library_footprint"
+            );
+        }
+        assert_eq!(store.lock().unwrap().items, before);
+    }
+}
+
+#[tokio::test]
+async fn repair_corrupted_footprints_carries_pad_properties_and_zone_settings() {
+    use copperpour_ipc::builders::any_is;
+    use copperpour_ipc::gen::kiapi::board::types::{
+        Pad, PadFabricationProperty, ZoneConnectionStyle,
+    };
+
+    let (_dir, board, store, _server, handler) = corrupted_footprint_kicad(None, None).await;
+    let dry = handler
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "repair_corrupted_footprints",
+                "arguments": { "board": board.to_string_lossy(), "dry_run": true }
+            }
+        }))
+        .await
+        .unwrap();
+    let dry_out: serde_json::Value = serde_json::from_str(
+        dry.result.as_ref().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(dry_out["status"], "ready", "{dry_out}");
+    let rev = dry_out["plan_revision"].as_str().unwrap();
+
+    let applied = handler
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "repair_corrupted_footprints",
+                "arguments": {
+                    "board": board.to_string_lossy(),
+                    "dry_run": false,
+                    "expected_plan_revision": rev
+                }
+            }
+        }))
+        .await
+        .unwrap();
+    let applied_out: serde_json::Value = serde_json::from_str(
+        applied.result.as_ref().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(applied_out["status"], "applied", "{applied_out}");
+
+    let repaired = held_footprint(&store);
+    let pads: Vec<Pad> = repaired
+        .definition
+        .unwrap()
+        .items
+        .iter()
+        .filter(|child| any_is(child, "kiapi.board.types.Pad"))
+        .map(|child| Pad::decode(child.value.as_slice()).unwrap())
+        .collect();
+    assert_eq!(
+        pads.iter()
+            .filter(|p| p.fab_property == PadFabricationProperty::PfpHeatsink as i32)
+            .count(),
+        4
+    );
+    assert_eq!(
+        pads.iter()
+            .filter(|p| p
+                .pad_stack
+                .as_ref()
+                .and_then(|s| s.zone_settings.as_ref())
+                .is_some_and(|z| z.zone_connection == ZoneConnectionStyle::ZcsFull as i32))
+            .count(),
+        2
+    );
+}
+
+/// `repair_corrupted_footprints` gives the pads it rebuilds their
+/// library's solder margins: the stock PQFN-8's paste margin on pads 1 to
+/// 4, on both outer layers (`issue_300_ipc.README.md`), on KiCad 10.0.6
+/// and 10.0.8. The board's pads are stripped of theirs first, so the
+/// margins can only come from the library. Inline because KiCad writes no
+/// such clause: a malformed margin in the library ends the call before
+/// anything is sent, as a malformed `zone_connect` does.
+#[tokio::test]
+async fn repair_corrupted_footprints_carries_pad_solder_margins() {
+    use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
+    use copperpour_ipc::builders::{any_is, pack_any};
+    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad, PadStack};
+    use copperpour_ipc::gen::kiapi::common::types::Kiid;
+    use std::sync::{Arc, Mutex};
+
+    const PQFN8: &str = include_str!("../../../tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod");
+
+    /// The repair's dry run and, when it is ready, its apply, against
+    /// `library`, on KiCad `version` holding its own U6 with the #244
+    /// signature, as the test above builds U4, and its pads' margins
+    /// removed.
+    async fn repair(
+        library: &str,
+        version: (u32, u32, u32),
+    ) -> (Arc<Mutex<ItemStore>>, Vec<(bool, String)>) {
+        let dir = tempfile::tempdir().unwrap();
+        let (board, _) = issue_318_fixture(
+            dir.path(),
+            "Package_DFN_QFN",
+            "PQFN-8-EP_6x5mm_P1.27mm_Generic",
+            library,
+        );
+        let mut corrupted = FootprintInstance::decode(
+            include_bytes!("../../../tests/fixtures/issue_300_u6.ipc.bin").as_slice(),
+        )
+        .unwrap();
+        let definition = corrupted.definition.as_mut().unwrap();
+        for item in &mut definition.items {
+            if any_is(item, "kiapi.board.types.Pad") {
+                let mut pad = Pad::decode(item.value.as_slice()).unwrap();
+                let stack = pad.pad_stack.as_mut().unwrap();
+                stack.front_outer_layers = None;
+                stack.back_outer_layers = None;
+                *item = pack_any(&pad, "kiapi.board.types.Pad");
+            }
+        }
+        let shape = definition
+            .items
+            .iter()
+            .position(|item| any_is(item, "kiapi.board.types.BoardGraphicShape"))
+            .unwrap();
+        definition.items.remove(shape);
+        let phantom = Pad {
+            id: Some(Kiid {
+                value: "phantom-1".to_string(),
+            }),
+            pad_stack: Some(PadStack::default()),
+            ..Default::default()
+        };
+        definition
+            .items
+            .push(pack_any(&phantom, "kiapi.board.types.Pad"));
+
+        let store = Arc::new(Mutex::new(ItemStore {
+            items: vec![pack_any(&corrupted, "kiapi.board.types.FootprintInstance")],
+            ..Default::default()
+        }));
+        let server = spawn_kicad_holding_items(
+            &board,
+            vec![],
+            store.clone(),
+            |_| {},
+            kicad_version_responder(version.0, version.1, version.2),
+        );
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            ipc_address: server.address().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let mut replies = Vec::new();
+        let mut revision = None;
+        for id in [1, 2] {
+            let mut arguments = json!({ "board": board.to_string_lossy(), "dry_run": id == 1 });
+            if let Some(revision) = &revision {
+                arguments["expected_plan_revision"] = json!(revision);
+            }
+            let response = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": { "name": "repair_corrupted_footprints", "arguments": arguments }
+                }))
+                .await
+                .unwrap();
+            let result = response.result.unwrap();
+            let is_error = result["isError"].as_bool().unwrap_or(false);
+            let text = result["content"][0]["text"].as_str().unwrap().to_string();
+            replies.push((is_error, text.clone()));
+            if is_error {
+                break;
+            }
+            let out: serde_json::Value = serde_json::from_str(&text).unwrap();
+            revision = out["plan_revision"].as_str().map(str::to_string);
+        }
+        (store, replies)
+    }
+
+    for version in [(10, 0, 6), (10, 0, 8)] {
+        let (store, replies) = repair(PQFN8, version).await;
+        assert_eq!(replies.len(), 2, "{version:?}: {replies:?}");
+        for ((is_error, text), status) in replies.iter().zip(["ready", "applied"]) {
+            assert!(!is_error, "{version:?}: {text}");
+            let out: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert_eq!(out["status"], status, "{version:?}: {out}");
+            assert!(
+                !out["not_carried"].to_string().contains("solder"),
+                "{version:?}: {out}"
+            );
+        }
+        assert_eq!(
+            placed_margins(&held_footprint(&store)),
+            (
+                NO_MARGINS,
+                ["1", "2", "3", "4"]
+                    .map(|number| (number.to_string(), (None, Some(-50_000), None)))
+                    .to_vec()
+            ),
+            "{version:?}"
+        );
+    }
+
+    let clause = "(solder_paste_margin -0.05)";
+    assert_eq!(PQFN8.matches(clause).count(), 4);
+    let malformed = PQFN8.replacen(clause, "(solder_paste_margin x)", 1);
+    let (store, replies) = repair(&malformed, (10, 0, 8)).await;
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    let (is_error, text) = &replies[0];
+    assert!(is_error, "{text}");
+    assert!(
+        text.contains("pad clause 'solder_paste_margin' has an invalid value 'x'"),
+        "{text}"
+    );
+    assert_eq!(store.lock().unwrap().updates, 0);
+}
+
+/// #701: a footprint to repair that owns a group is a conflict, at the dry
+/// run, and nothing is sent: the repair sends the whole footprint back,
+/// which KiCad 10.0.8 rebuilds without its groups.
+#[tokio::test]
+async fn repair_corrupted_footprints_refuses_a_footprint_that_owns_a_group() {
+    fn grouped(reference: &str) -> String {
+        format!(
+            "(kicad_pcb\n\t(version 20260206)\n\t(generator \"pcbnew\")\n\t(footprint \
+             \"Package_SON:WSON-6\"\n\t\t(layer \"F.Cu\")\n\t\t(uuid \"fp-u4\")\n\t\t\
+             (property \"Reference\" \"{reference}\")\n\t\t(group \"\" (uuid \"g-701\") \
+             (members))\n\t)\n)\n"
+        )
+    }
+    let (_dir, board, store, _server, handler) =
+        corrupted_footprint_kicad(Some(grouped), None).await;
+    let dry = handler
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "repair_corrupted_footprints",
+                "arguments": { "board": board.to_string_lossy(), "dry_run": true }
+            }
+        }))
+        .await
+        .unwrap();
+    let dry_out: serde_json::Value = serde_json::from_str(
+        dry.result.as_ref().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(dry_out["status"], "conflict", "{dry_out}");
+    let diagnostic = &dry_out["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "footprint_children_not_carried");
+    let reference = diagnostic["reference"].as_str().unwrap();
+    assert_eq!(
+        diagnostic["message"],
+        format!(
+            "{reference} owns 1 group, which KiCad drops when its API updates a footprint; \
+             update {reference} in KiCad's PCB editor instead"
+        )
+    );
+    let store = store.lock().unwrap();
+    assert_eq!((store.updates, store.creates, store.deletes), (0, 0, 0));
+}
+
+// ─── #85: net-tie pad groups ────────────────────────────────────────────
+
+/// KiCad 10.0.8's stock net ties (`net_tie_kicad10.README.md`): each one's
+/// library name, text and one group.
+const NET_TIE_FOOTPRINTS: [(&str, &str, &[&str]); 3] = [
+    (
+        "NetTie-2_SMD_Pad0.5mm",
+        include_str!("../../../tests/fixtures/net_tie_2_smd_pad0.5mm_kicad10.kicad_mod"),
+        &["1", "2"],
+    ),
+    (
+        "NetTie-3_THT_Pad0.3mm",
+        include_str!("../../../tests/fixtures/net_tie_3_tht_pad0.3mm_kicad10.kicad_mod"),
+        &["1", "2", "3"],
+    ),
+    (
+        "NetTie-4_SMD_Pad0.5mm",
+        include_str!("../../../tests/fixtures/net_tie_4_smd_pad0.5mm_kicad10.kicad_mod"),
+        &["1", "2", "3", "4"],
+    ),
+];
+
+/// Each net-tie group `footprint` holds, as pad numbers.
+fn tie_groups(footprint: &FootprintInstance) -> Vec<Vec<String>> {
+    footprint
+        .definition
+        .as_ref()
+        .unwrap()
+        .net_ties
+        .iter()
+        .map(|group| group.pad_number.clone())
+        .collect()
+}
+
+/// `place_component` gives each stock net tie its library group on KiCad
+/// 10.0.1 and later, and lists nothing as not carried.
+#[tokio::test]
+async fn place_component_carries_net_tie_pad_groups() {
+    for version in [(10, 0, 1), (10, 0, 8)] {
+        for (entry, source, group) in NET_TIE_FOOTPRINTS {
+            let dir = tempfile::tempdir().unwrap();
+            let (board, lib_id) = issue_318_fixture(dir.path(), "NetTie", entry, source);
+            let store = Arc::new(Mutex::new(ItemStore::default()));
+            let (is_error, text) = served_with_version(
+                &board,
+                store.clone(),
+                version,
+                "place_component",
+                json!({
+                    "board": board.to_string_lossy(),
+                    "footprint": lib_id,
+                    "reference": "NT1",
+                    "x": 10.0,
+                    "y": 10.0,
+                }),
+            )
+            .await;
+            assert!(!is_error, "{entry} on {version:?}: {text}");
+            let out: Value = serde_json::from_str(&text).unwrap();
+            assert!(
+                out.get("not_carried").is_none(),
+                "{entry} on {version:?}: {out}"
+            );
+            assert_eq!(
+                tie_groups(&held_footprint(&store)),
+                [group.to_vec()],
+                "{entry} on {version:?}"
+            );
+        }
+    }
+}
+
+/// Oracle test (#85): placing the stock Antenova antenna on KiCad 10.0.8
+/// sends the net-tie group KiCad reported for it in `issue_300_u8.ipc.bin`.
+/// Its keepout zone is still left out, and listed; its group is not.
+#[tokio::test]
+async fn place_component_carries_the_net_tie_kicad_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(
+        dir.path(),
+        "RF_Antenna",
+        "Antenova_SR4G013_GPS",
+        include_str!("../../../tests/fixtures/issue_300_antenova_sr4g013_kicad10.kicad_mod"),
+    );
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 8),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "U8",
+            "x": 170.0,
+            "y": 115.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let out: Value = serde_json::from_str(&text).unwrap();
+    assert!(out["not_carried"].to_string().contains("zone"), "{out}");
+    assert!(!out["not_carried"].to_string().contains("net_tie"), "{out}");
+    let oracle = FootprintInstance::decode(
+        include_bytes!("../../../tests/fixtures/issue_300_u8.ipc.bin").as_slice(),
+    )
+    .unwrap();
+    assert_eq!(
+        held_footprint(&store).definition.unwrap().net_ties,
+        oracle.definition.unwrap().net_ties
+    );
+}
+
+/// On KiCad 10.0.0, which would keep each group as one pad,
+/// `place_component` places a net tie without its group and names the
+/// group in `not_carried`, as it does pad properties before 10.0.7.
+#[tokio::test]
+async fn place_component_on_kicad_10_0_0_reports_net_ties_not_carried() {
+    let (entry, source, _) = NET_TIE_FOOTPRINTS[1];
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(dir.path(), "NetTie", entry, source);
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 0),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "NT1",
+            "x": 10.0,
+            "y": 10.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let out: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        out["not_carried"],
+        json!([
+            "net-tie pad groups (\"1, 2, 3\") require KiCad 10.0.1 or newer (connected KiCad \
+             is 10.0.0)"
+        ]),
+        "{out}"
+    );
+    assert!(tie_groups(&held_footprint(&store)).is_empty());
+}
+
+/// `place_component_array` and `duplicate_component` build their
+/// footprints as `place_component` does, net ties included.
+#[tokio::test]
+async fn array_and_duplicate_carry_net_tie_pad_groups() {
+    let (entry, source, group) = NET_TIE_FOOTPRINTS[1];
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(dir.path(), "NetTie", entry, source);
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    for (tool, arguments) in [
+        (
+            "place_component_array",
+            json!({
+                "board": board.to_string_lossy(),
+                "footprint": lib_id,
+                "start_x": 10.0,
+                "start_y": 10.0,
+                "count_x": 2,
+                "count_y": 1,
+                "spacing_x": 5.0,
+                "ref_prefix": "NT",
+                "ref_start": 1,
+            }),
+        ),
+        (
+            "duplicate_component",
+            json!({
+                "board": board.to_string_lossy(),
+                "reference": "NT1",
+                "new_reference": "NT9",
+                "x": 30.0,
+                "y": 10.0,
+            }),
+        ),
+    ] {
+        let (is_error, text) =
+            served_with_version(&board, store.clone(), (10, 0, 8), tool, arguments).await;
+        assert!(!is_error, "{tool}: {text}");
+        let out: Value = serde_json::from_str(&text).unwrap();
+        assert!(out.get("not_carried").is_none(), "{tool}: {out}");
+    }
+    let items = store.lock().unwrap().items.clone();
+    assert_eq!(items.len(), 3);
+    for item in &items {
+        let footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
+        assert_eq!(tie_groups(&footprint), [group.to_vec()]);
+    }
+}
+
+/// A net-tie group placement could not send as the library writes it
+/// refuses the part before anything reaches KiCad, naming why.
+#[tokio::test]
+async fn place_component_refuses_a_malformed_net_tie_group() {
+    let (entry, source, _) = NET_TIE_FOOTPRINTS[1];
+    let malformed = source.replace(
+        "(net_tie_pad_groups \"1, 2, 3\")",
+        "(net_tie_pad_groups \"1, 4\")",
+    );
+    assert_ne!(malformed, source, "the edit must land");
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(dir.path(), "NetTie", entry, &malformed);
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 8),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "NT1",
+            "x": 10.0,
+            "y": 10.0,
+        }),
+    )
+    .await;
+    assert!(is_error, "{text}");
+    assert!(
+        text.contains("names pad '4', which the footprint does not have"),
+        "{text}"
+    );
+    assert!(store.lock().unwrap().items.is_empty());
+}

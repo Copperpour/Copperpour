@@ -1,0 +1,1231 @@
+//! Live IPC and closed-board fallback handlers for placing, moving, rotating,
+//! flipping, deleting, arraying, aligning, and duplicating PCB footprints.
+
+use super::closed_board::{
+    board_contains_reference, closed_board_dry_run, set_closed_board_footprint_side,
+    update_closed_board_footprint, update_closed_board_footprints, FootprintPlacementUpdate,
+};
+use super::edit::{ambiguous_footprint_result, optional_kiid};
+use super::footprint_data::{
+    is_legacy_module_footprint, read_footprint_source_or_error, PreparedFootprintPlacement,
+};
+use crate::mcp::protocol::CallToolResult;
+use crate::tools::pcb_board::{attempt_ipc_write, attempt_ipc_write_naming, BoardWrite};
+use crate::tools::pcb_copper_check::{self, CheckOptions, Checked, PoseRequest};
+use crate::tools::{
+    get_path, require_array, require_f64, require_str, require_u64, with_board_ipc_classified,
+    with_bound_board_ipc_classified, BoardBinding, ToolContext,
+};
+use anyhow::Context;
+use copperpour_ipc::client::KiCadIpcClient;
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+
+/// Read a `[{x, y}, …]` argument into footprint-local millimetre pairs.
+///
+/// Each rejection names the offending index, because "each point needs a
+/// numeric 'x'" on a twelve-vertex courtyard tells the caller nothing about
+/// which vertex to fix.
+pub(super) fn parse_points(value: &serde_json::Value) -> Result<Vec<(f64, f64)>, CallToolResult> {
+    let invalid = |field: &str, reason: String| {
+        CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::InvalidArgument {
+                field: field.to_string(),
+                reason: reason.clone(),
+            },
+            format!("Argument '{field}' is invalid: {reason}"),
+        )
+    };
+
+    let array = value
+        .as_array()
+        .ok_or_else(|| invalid("points", "missing or not an array of {x, y}".to_string()))?;
+
+    let mut points = Vec::with_capacity(array.len());
+    for (i, p) in array.iter().enumerate() {
+        let x = p["x"]
+            .as_f64()
+            .ok_or_else(|| invalid("points", format!("point {i} has no numeric 'x'")))?;
+        let y = p["y"]
+            .as_f64()
+            .ok_or_else(|| invalid("points", format!("point {i} has no numeric 'y'")))?;
+        points.push((x, y));
+    }
+    Ok(points)
+}
+
+/// Structured rejection for any back-side (`B.*`) placement layer.
+///
+/// Placing on the back is not a layer rename: KiCAD's flip mirrors the
+/// footprint's geometry (pad X positions negate, every front layer swaps with
+/// its back counterpart per item). Until Copperpour implements that mirror,
+/// pretending to support `B.Cu` silently produces wrong copper, so the layer
+/// is refused up front — before anything is resolved, sent, or written.
+pub(super) fn back_side_layer_error(layer: &str) -> Option<CallToolResult> {
+    if !layer.starts_with("B.") {
+        return None;
+    }
+    Some(CallToolResult::error_kind(
+        crate::mcp::error::ToolErrorKind::InvalidArgument {
+            field: "layer".to_string(),
+            reason: format!("back-side placement on '{layer}' is not yet supported"),
+        },
+        format!(
+            "Cannot place on '{layer}': back-side placement is not yet supported, \
+             because a correct flip must mirror the footprint geometry rather than \
+             just rename its layers. Place the footprint on F.Cu and flip it to the \
+             back in KiCAD (select it and press F)."
+        ),
+    ))
+}
+
+/// Flip a footprint `place_component` has just created on F.Cu over to B.Cu
+/// with KiCad's native `FlipItems` — the transform the GUI's F key performs,
+/// 3D models included.
+///
+/// The flip keeps the anchor and negates the orientation, which is why the
+/// footprint was built at the negated rotation. When the flip cannot be made
+/// the new footprint is deleted again, so a refusal does not leave a part on
+/// the wrong side of the board; `Ok(Err(…))` carries that refusal.
+pub(super) fn flip_new_footprint_to_back(
+    client: &KiCadIpcClient,
+    reference: &str,
+) -> anyhow::Result<Result<copperpour_ipc::IpcFootprint, CallToolResult>> {
+    use copperpour_ipc::IpcFlipOutcome;
+    let removal_note = |removed: bool| {
+        if removed {
+            "The footprint created on F.Cu was removed again."
+        } else {
+            "Removing the footprint created on F.Cu could not be confirmed; inspect the board."
+        }
+    };
+    let outcome = match client.flip_footprint(reference, None, "B.Cu") {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let removed = client.delete_footprint(reference).is_ok();
+            return Err(error.context(format!(
+                "flipping new footprint '{reference}' to B.Cu failed. {}",
+                removal_note(removed)
+            )));
+        }
+    };
+    match outcome {
+        IpcFlipOutcome::Flipped { .. } => {
+            let placed = client.get_footprint(reference)?.with_context(|| {
+                format!("footprint '{reference}' is missing from the read-back after its flip")
+            })?;
+            if placed.layer != "B.Cu" {
+                return Ok(Err(crate::tools::ipc_uncertain_result(&format!(
+                    "footprint '{reference}' reads back on {} after KiCad reported flipping it \
+                     to B.Cu",
+                    placed.layer
+                ))));
+            }
+            Ok(Ok(placed))
+        }
+        IpcFlipOutcome::Unsupported { kicad_version } => {
+            let removed = client.delete_footprint(reference).is_ok();
+            Ok(Err(CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::UnsupportedCapability {
+                    capability: "place_component on B.Cu".to_string(),
+                    kicad_version: kicad_version.map(|version| version.full_version),
+                },
+                format!(
+                    "Placing on B.Cu over IPC uses KiCad's native footprint flip, which needs \
+                     KiCad {FLIP_ITEMS_MIN_KICAD_VERSION} or newer. {}",
+                    removal_note(removed)
+                ),
+            )))
+        }
+        IpcFlipOutcome::StaleTarget { reason, .. }
+        | IpcFlipOutcome::AmbiguousTarget { reason, .. } => {
+            let removed = client.delete_footprint(reference).is_ok();
+            Err(anyhow::anyhow!(
+                "flipping new footprint '{reference}' to B.Cu was refused: {reason}. {}",
+                removal_note(removed)
+            ))
+        }
+        uncertain @ IpcFlipOutcome::Uncertain { .. } => Ok(Err(flip_outcome_result(uncertain))),
+    }
+}
+
+pub(super) async fn handle_place_component(
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    let board = get_path(args, "board")?;
+    let footprint = match require_str(args, "footprint") {
+        Ok(v) => v.to_string(),
+        Err(e) => return Ok(e),
+    };
+    let reference = match require_str(args, "reference") {
+        Ok(v) => v.to_string(),
+        Err(e) => return Ok(e),
+    };
+    let x = match require_f64(args, "x") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+    let y = match require_f64(args, "y") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+    let rotation = args["rotation"].as_f64().unwrap_or(0.0);
+    let layer = args["layer"].as_str().unwrap_or("F.Cu").to_string();
+    let on_back = match layer.as_str() {
+        "F.Cu" => false,
+        "B.Cu" => true,
+        other => {
+            return Ok(crate::tools::invalid_arg(
+                "layer",
+                &format!("footprints are placed on F.Cu or B.Cu, got '{other}'"),
+            ))
+        }
+    };
+    let (library_path, source) =
+        match read_footprint_source_or_error(&footprint, &board, Some("footprint")) {
+            Ok(loaded) => loaded,
+            Err(refusal) => return Ok(refusal),
+        };
+    // A pre-6.0 `(module …)` file — what easyeda2kicad and many vendor
+    // downloads still write — is modernised by KiCad's own converter in a
+    // private copy, so the library on disk is left exactly as it was.
+    let source = if is_legacy_module_footprint(&source) {
+        let entry = footprint
+            .split_once(':')
+            .map_or(footprint.as_str(), |(_, entry)| entry);
+        match crate::tools::cli::upgrade_legacy_footprint(&ctx.config.kicad_cli, &source, entry)
+            .await
+        {
+            Ok(upgraded) => upgraded,
+            Err(error) => {
+                let message = format!(
+                    "{} is a pre-6.0 (module …) footprint and kicad-cli could not upgrade a \
+                     copy of it: {error:#}. Convert the library with `kicad-cli fp upgrade \
+                     <dir-or-file>`, then retry.",
+                    library_path.display()
+                );
+                return Ok(CallToolResult::error_kind(
+                    crate::mcp::error::ToolErrorKind::MalformedFile {
+                        path: library_path.display().to_string(),
+                        reason: format!("pre-6.0 (module …) footprint upgrade failed: {error:#}"),
+                    },
+                    message,
+                ));
+            }
+        }
+    } else {
+        source
+    };
+    let prepared = match PreparedFootprintPlacement::from_library(
+        &source,
+        &footprint,
+        &reference,
+        None,
+        x,
+        y,
+        rotation,
+        &layer,
+        board.parent(),
+    ) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            let message = error.to_string();
+            return Ok(CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::MalformedFile {
+                    path: library_path.display().to_string(),
+                    reason: message.clone(),
+                },
+                message,
+            ));
+        }
+    };
+
+    // Try IPC first. The fallback gate is the typed transport classification:
+    // only when the transport is unreachable and this server has never
+    // observed the requested board live is the guarded file path available.
+    // A KiCad that answered — even with an error — fails closed.
+    let footprint_ipc = footprint.clone();
+    let reference_ipc = reference.clone();
+    let requested_board = board.clone();
+    let prepared_ipc = prepared.clone();
+    let attempt = attempt_ipc_write(ctx, &board, "placement", move |c| {
+        let (carried, older_kicad) = prepared_ipc.resolve_kicad_carried(c)?;
+        let item = prepared_ipc.ipc_item(&footprint_ipc, &reference_ipc, x, y, carried)?;
+        let placed = c.place_footprint_item(&requested_board, &reference_ipc, item)?;
+        let placed = if on_back {
+            match flip_new_footprint_to_back(c, &reference_ipc)? {
+                Ok(placed) => placed,
+                Err(refusal) => return Ok(Err(refusal)),
+            }
+        } else {
+            placed
+        };
+        let document = c.find_open_board(&requested_board)?;
+        let models = c.footprint_3d_model_snapshot_in(document, &reference_ipc)?;
+        Ok(Ok((placed, models.models, older_kicad)))
+    })
+    .await?;
+
+    match attempt {
+        BoardWrite::Ipc(Ok((fp, models, older_kicad))) => {
+            let mut response = json!({
+                "placed": fp.reference,
+                "footprint": fp.footprint,
+                "x": fp.position.x, "y": fp.position.y,
+                "rotation": fp.rotation, "layer": fp.layer,
+                "models": models,
+                "source": "ipc",
+                "undo": if on_back {
+                    "Two KiCad undo steps: the placement on F.Cu, then KiCad's native flip to B.Cu."
+                } else {
+                    "One KiCad undo step reverses the placement."
+                }
+            });
+            if let Some(warning) = prepared.library_fields_not_carried(&footprint, &reference) {
+                response["warning"] = json!(warning);
+            }
+            let not_carried = prepared.not_carried(older_kicad.as_ref());
+            if !not_carried.is_empty() {
+                response["not_carried"] = json!(not_carried);
+            }
+            Ok(CallToolResult::json(&response))
+        }
+        BoardWrite::Ipc(Err(refusal)) => Ok(refusal),
+        BoardWrite::Refused(result) => Ok(result),
+        BoardWrite::File(reason) => {
+            // No live KiCad on the other end of this transport: fall back to
+            // editing the board file directly.
+            if board_contains_reference(&board, &reference)? {
+                return Ok(CallToolResult::error_kind(
+                    crate::mcp::error::ToolErrorKind::InvalidArgument {
+                        field: "reference".to_string(),
+                        reason: format!(
+                            "footprint reference '{reference}' already exists on the board"
+                        ),
+                    },
+                    format!("Footprint reference '{reference}' already exists on the board"),
+                ));
+            }
+            if let Err(error) = prepared.file_block() {
+                let reason = format!("{error:#}");
+                return Ok(CallToolResult::error_kind(
+                    crate::mcp::error::ToolErrorKind::PlanBlocked {
+                        operation: "place_component".to_string(),
+                        reasons: vec![reason.clone()],
+                    },
+                    format!("{reason}. The board file was not modified."),
+                ));
+            }
+            prepared.insert_into_board(&board)?;
+            Ok(CallToolResult::json(&json!({
+                "placed": reference,
+                "footprint": footprint,
+                "x": x, "y": y, "rotation": rotation, "layer": layer,
+                "source": "file",
+                "fallback_reason": reason.evidence(),
+                "warning": reason.warning()
+            })))
+        }
+    }
+}
+
+pub(super) async fn handle_move_component(
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    let board = get_path(args, "board")?;
+    let reference = match require_str(args, "reference") {
+        Ok(v) => v.to_string(),
+        Err(e) => return Ok(e),
+    };
+    let x = match require_f64(args, "x") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+    let y = match require_f64(args, "y") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+
+    let options = match CheckOptions::from_args(args) {
+        Ok(options) => options,
+        Err(e) => return Ok(e),
+    };
+
+    let ref_ipc = reference.clone();
+    let requests = vec![PoseRequest::Move {
+        reference: reference.clone(),
+        x_mm: x,
+        y_mm: y,
+    }];
+    let named = requests.clone();
+    match attempt_ipc_write_naming(
+        ctx,
+        &board,
+        "move",
+        move |refusal| pcb_copper_check::refusal_kind("move_component", &named, refusal),
+        move |c, document| {
+            pcb_copper_check::check_then_apply(
+                c,
+                document.clone(),
+                "move_component",
+                &requests,
+                options,
+                |c| c.move_footprint_verified_in(document, &ref_ipc, x, y),
+            )
+        },
+    )
+    .await?
+    {
+        BoardWrite::Ipc(Checked::Applied { check, applied }) => Ok(check.applied_result(
+            json!({ "moved": reference, "x": applied.x, "y": applied.y, "source": "ipc" }),
+        )),
+        BoardWrite::Ipc(Checked::Blocked(check)) => Ok(check.blocked_result("move_component")),
+        BoardWrite::Ipc(Checked::DryRun(check)) => Ok(check.dry_run_result()),
+        BoardWrite::Ipc(Checked::Refused(refused)) => Ok(refused),
+        BoardWrite::Refused(result) => Ok(result),
+        BoardWrite::File(reason) if options.dry_run => closed_board_dry_run(
+            &board,
+            &[(reference, FootprintPlacementUpdate::Move { x, y })],
+            &reason,
+        ),
+        BoardWrite::File(reason) => {
+            match update_closed_board_footprint(
+                &board,
+                &reference,
+                FootprintPlacementUpdate::Move { x, y },
+            ) {
+                Ok(()) => Ok(CallToolResult::json(&json!({
+                    "moved": reference,
+                    "x": x,
+                    "y": y,
+                    "source": "file",
+                    "fallback_reason": reason.evidence(),
+                    "warning": reason.warning(),
+                    "copper_check": pcb_copper_check::not_run_on_closed_board()
+                }))),
+                Err(error) => error.into_result(&board),
+            }
+        }
+    }
+}
+
+pub(super) async fn handle_list_board_footprint_graphics(
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    let reference = match require_str(args, "reference") {
+        Ok(v) => v.to_string(),
+        Err(e) => return Ok(e),
+    };
+    let layer_filter = args["layer"].as_str().map(|s| s.to_string());
+
+    let ref_ipc = reference.clone();
+    let graphics: Vec<copperpour_ipc::types::IpcFootprintGraphic> =
+        ipc!(ctx, args, |c| c.list_footprint_graphics(&ref_ipc));
+
+    let graphics: Vec<_> = graphics
+        .into_iter()
+        .filter(|g| layer_filter.as_deref().is_none_or(|l| g.layer == l))
+        .collect();
+
+    Ok(CallToolResult::json(&json!({
+        "count": graphics.len(),
+        "reference": reference,
+        "graphics": graphics,
+    })))
+}
+
+pub(super) async fn handle_edit_board_footprint_graphic(
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    let reference = match require_str(args, "reference") {
+        Ok(v) => v.to_string(),
+        Err(e) => return Ok(e),
+    };
+    let uuid = match require_str(args, "uuid") {
+        Ok(v) => v.to_string(),
+        Err(e) => return Ok(e),
+    };
+    // A malformed `points` is the caller's mistake, so it gets the structured
+    // `invalid_argument` the rest of this file returns — bubbling `anyhow`
+    // here would surface it as a handler error with the offending field
+    // flattened into prose, which is the class #194 is open against.
+    let points = match parse_points(&args["points"]) {
+        Ok(p) => p,
+        Err(e) => return Ok(e),
+    };
+
+    let (ref_ipc, uuid_ipc, pts) = (reference.clone(), uuid.clone(), points.clone());
+    let kind: Result<String, CallToolResult> = ipc!(ctx, args, |c, document| {
+        match crate::tools::pcb_footprint_update::refuse_owned_groups(
+            c,
+            &document,
+            "edit_board_footprint_graphic",
+            "edit the graphic of",
+            Some(&[ref_ipc.as_str()]),
+        )? {
+            Some(refused) => Ok(Err(refused)),
+            None => c
+                .set_footprint_graphic_points(&ref_ipc, &uuid_ipc, &pts)
+                .map(Ok),
+        }
+    });
+    let kind = match kind {
+        Ok(kind) => kind,
+        Err(refused) => return Ok(refused),
+    };
+
+    Ok(CallToolResult::json(&json!({
+        "edited": reference,
+        "uuid": uuid,
+        "kind": kind,
+        "points": points.len(),
+    })))
+}
+
+pub(super) async fn handle_rotate_component(
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    let board = get_path(args, "board")?;
+    let reference = match require_str(args, "reference") {
+        Ok(v) => v.to_string(),
+        Err(e) => return Ok(e),
+    };
+    let rotation = match require_f64(args, "rotation") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+
+    let options = match CheckOptions::from_args(args) {
+        Ok(options) => options,
+        Err(e) => return Ok(e),
+    };
+
+    let ref_ipc = reference.clone();
+    let requests = vec![PoseRequest::Rotate {
+        reference: reference.clone(),
+        rotation_deg: rotation,
+    }];
+    let named = requests.clone();
+    match attempt_ipc_write_naming(
+        ctx,
+        &board,
+        "rotation",
+        move |refusal| pcb_copper_check::refusal_kind("rotate_component", &named, refusal),
+        move |c, document| {
+            pcb_copper_check::check_then_apply(
+                c,
+                document,
+                "rotate_component",
+                &requests,
+                options,
+                |c| c.rotate_footprint(&ref_ipc, rotation),
+            )
+        },
+    )
+    .await?
+    {
+        BoardWrite::Ipc(Checked::Applied { check, .. }) => Ok(check.applied_result(json!({
+            "rotated": reference,
+            "rotation": rotation,
+            "source": "ipc"
+        }))),
+        BoardWrite::Ipc(Checked::Blocked(check)) => Ok(check.blocked_result("rotate_component")),
+        BoardWrite::Ipc(Checked::DryRun(check)) => Ok(check.dry_run_result()),
+        BoardWrite::Ipc(Checked::Refused(refused)) => Ok(refused),
+        BoardWrite::Refused(result) => Ok(result),
+        BoardWrite::File(reason) if options.dry_run => closed_board_dry_run(
+            &board,
+            &[(reference, FootprintPlacementUpdate::Rotate { rotation })],
+            &reason,
+        ),
+        BoardWrite::File(reason) => {
+            match update_closed_board_footprint(
+                &board,
+                &reference,
+                FootprintPlacementUpdate::Rotate { rotation },
+            ) {
+                Ok(()) => Ok(CallToolResult::json(&json!({
+                    "rotated": reference,
+                    "rotation": rotation,
+                    "source": "file",
+                    "fallback_reason": reason.evidence(),
+                    "warning": reason.warning(),
+                    "copper_check": pcb_copper_check::not_run_on_closed_board()
+                }))),
+                Err(error) => error.into_result(&board),
+            }
+        }
+    }
+}
+
+fn invalid_placement(field: String, reason: impl Into<String>) -> CallToolResult {
+    let reason = reason.into();
+    CallToolResult::error_kind(
+        crate::mcp::error::ToolErrorKind::InvalidArgument {
+            field: field.clone(),
+            reason: reason.clone(),
+        },
+        format!("Argument '{field}' is invalid: {reason}"),
+    )
+}
+
+fn parse_component_placements(
+    args: &serde_json::Value,
+) -> Result<Vec<copperpour_ipc::types::IpcFootprintPlacement>, CallToolResult> {
+    let values = require_array(args, "placements")?;
+    if values.is_empty() {
+        return Err(invalid_placement(
+            "placements".to_string(),
+            "must contain at least one placement",
+        ));
+    }
+
+    let mut references = HashSet::new();
+    let mut placements = Vec::with_capacity(values.len());
+    for (index, value) in values.iter().enumerate() {
+        let field = |name: &str| format!("placements[{index}].{name}");
+        let Some(object) = value.as_object() else {
+            return Err(invalid_placement(
+                format!("placements[{index}]"),
+                "must be an object",
+            ));
+        };
+        let reference = object
+            .get("reference")
+            .and_then(serde_json::Value::as_str)
+            .filter(|reference| !reference.is_empty())
+            .ok_or_else(|| invalid_placement(field("reference"), "missing or empty"))?
+            .to_string();
+        if !references.insert(reference.clone()) {
+            return Err(invalid_placement(
+                field("reference"),
+                format!("duplicate footprint reference '{reference}'"),
+            ));
+        }
+        let number = |name: &str| {
+            object
+                .get(name)
+                .and_then(serde_json::Value::as_f64)
+                .ok_or_else(|| invalid_placement(field(name), "missing or not a number"))
+        };
+        placements.push(copperpour_ipc::types::IpcFootprintPlacement {
+            reference,
+            x: number("x")?,
+            y: number("y")?,
+            rotation: number("rotation")?,
+        });
+    }
+    Ok(placements)
+}
+
+pub(super) async fn handle_set_component_placements(
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    let board = get_path(args, "board")?;
+    let placements = match parse_component_placements(args) {
+        Ok(placements) => placements,
+        Err(error) => return Ok(error),
+    };
+
+    let options = match CheckOptions::from_args(args) {
+        Ok(options) => options,
+        Err(error) => return Ok(error),
+    };
+
+    let placements_ipc = placements.clone();
+    let requests: Vec<_> = placements.iter().cloned().map(PoseRequest::Set).collect();
+    let named = requests.clone();
+    match attempt_ipc_write_naming(
+        ctx,
+        &board,
+        "component placement batch",
+        move |refusal| pcb_copper_check::refusal_kind("set_component_placements", &named, refusal),
+        move |client, document| {
+            pcb_copper_check::check_then_apply(
+                client,
+                document,
+                "set_component_placements",
+                &requests,
+                options,
+                |client| client.set_footprint_placements(&placements_ipc),
+            )
+        },
+    )
+    .await?
+    {
+        BoardWrite::Ipc(Checked::Applied { applied, check }) => Ok(check.applied_result(json!({
+            "count": applied.len(),
+            "placements": applied,
+            "source": "ipc",
+            "undo": "One KiCad undo step reverses the whole placement batch."
+        }))),
+        BoardWrite::Ipc(Checked::Blocked(check)) => {
+            Ok(check.blocked_result("set_component_placements"))
+        }
+        BoardWrite::Ipc(Checked::DryRun(check)) => Ok(check.dry_run_result()),
+        BoardWrite::Ipc(Checked::Refused(refused)) => Ok(refused),
+        BoardWrite::Refused(result) => Ok(result),
+        BoardWrite::File(reason) if options.dry_run => {
+            let updates: Vec<_> = placements
+                .iter()
+                .map(|placement| {
+                    (
+                        placement.reference.clone(),
+                        FootprintPlacementUpdate::Set {
+                            x: placement.x,
+                            y: placement.y,
+                            rotation: placement.rotation,
+                        },
+                    )
+                })
+                .collect();
+            closed_board_dry_run(&board, &updates, &reason)
+        }
+        BoardWrite::File(reason) => match update_closed_board_footprints(&board, &placements) {
+            Ok(applied) => Ok(CallToolResult::json(&json!({
+                "count": applied.len(),
+                "placements": applied,
+                "source": "file",
+                "fallback_reason": reason.evidence(),
+                "warning": reason.warning(),
+                "copper_check": pcb_copper_check::not_run_on_closed_board()
+            }))),
+            Err(error) => error.into_result(&board),
+        },
+    }
+}
+
+/// Minimum KiCad version whose native `FlipItems` command Copperpour drives over
+/// IPC (issue #604). Older reachable KiCad answers `AS_UNHANDLED`, which this
+/// handler treats as authoritative capability evidence, never inferred from a
+/// version string on its own.
+pub(super) const FLIP_ITEMS_MIN_KICAD_VERSION: &str = "10.0.6";
+
+pub(super) async fn handle_flip_component(
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    let board = get_path(args, "board")?;
+    let reference = match require_str(args, "reference") {
+        Ok(value) => value.to_string(),
+        Err(error) => return Ok(error),
+    };
+    let layer = match require_str(args, "layer") {
+        Ok(value) if matches!(value, "F.Cu" | "B.Cu") => value.to_string(),
+        Ok(value) => {
+            return Ok(CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::InvalidArgument {
+                    field: "layer".to_string(),
+                    reason: format!("must be F.Cu or B.Cu, got '{value}'"),
+                },
+                format!("Footprints can only be flipped between F.Cu and B.Cu, got '{value}'"),
+            ))
+        }
+        Err(error) => return Ok(error),
+    };
+    let kiid = match optional_kiid(args) {
+        Ok(kiid) => kiid,
+        Err(error) => return Ok(error),
+    };
+
+    // KiCad 10.0.6 added a native FlipItems IPC command, so an open board now
+    // flips through the same live-IPC-preferred-with-fallback shape as
+    // set_component_placements, rather than refusing outright whenever KiCad
+    // is reachable. The closed-board file fallback is unchanged (issue #604).
+    let reference_ipc = reference.clone();
+    let kiid_ipc = kiid.clone();
+    let layer_ipc = layer.clone();
+    match attempt_ipc_write(ctx, &board, "footprint flip", move |client| {
+        client.flip_footprint(&reference_ipc, kiid_ipc.as_deref(), &layer_ipc)
+    })
+    .await?
+    {
+        BoardWrite::Ipc(outcome) => Ok(flip_outcome_result(outcome)),
+        BoardWrite::Refused(result) => Ok(result),
+        BoardWrite::File(reason) => {
+            match set_closed_board_footprint_side(&board, &reference, kiid.as_deref(), &layer) {
+                Ok(changed) => Ok(CallToolResult::json(&json!({
+                    "flipped": reference,
+                    "layer": layer,
+                    "changed": changed,
+                    "source": "file",
+                    "fallback_reason": reason.evidence(),
+                    "warning": reason.warning()
+                }))),
+                Err(error) => error.into_result(&board),
+            }
+        }
+    }
+}
+
+/// Turn a [`copperpour_ipc::IpcFlipOutcome`] into the tool's `CallToolResult`.
+///
+/// `Flipped` is the only case reported as a plain success. `Unsupported` and
+/// `Uncertain` are both IPC-observed states — the board is open and
+/// reachable — so neither one may fall back to the file path; each gets its
+/// own structured result naming what the caller should do next.
+pub(super) fn flip_outcome_result(outcome: copperpour_ipc::IpcFlipOutcome) -> CallToolResult {
+    use copperpour_ipc::IpcFlipOutcome;
+    match outcome {
+        IpcFlipOutcome::Flipped {
+            reference,
+            kiid,
+            previous_layer,
+            layer,
+            already_on_layer,
+            models,
+        } => CallToolResult::json(&json!({
+            "flipped": reference,
+            "kiid": kiid,
+            "previous_layer": previous_layer,
+            "layer": layer,
+            "already_on_layer": already_on_layer,
+            "models": models,
+            "source": "ipc",
+            "undo": "One KiCad undo step reverses the flip."
+        })),
+        IpcFlipOutcome::Unsupported { kicad_version } => CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::UnsupportedCapability {
+                capability: "flip_component".to_string(),
+                kicad_version: kicad_version.map(|v| v.full_version),
+            },
+            format!(
+                "The running KiCad endpoint answered AS_UNHANDLED for the native footprint-flip \
+                 command. Copperpour requires KiCad {FLIP_ITEMS_MIN_KICAD_VERSION} or newer to flip \
+                 a footprint on an open board over IPC. The board file was not modified."
+            ),
+        ),
+        IpcFlipOutcome::StaleTarget { target, reason } => CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::StaleTarget {
+                target,
+                reason: reason.clone(),
+            },
+            format!("flip_component refused: {reason}. Nothing was written."),
+        ),
+        IpcFlipOutcome::AmbiguousTarget {
+            target,
+            candidates,
+            reason,
+        } => ambiguous_footprint_result(
+            target,
+            candidates,
+            format!("flip_component refused: {reason}. Nothing was written."),
+        ),
+        IpcFlipOutcome::Uncertain {
+            reference,
+            kiid,
+            requested_layer,
+            reason,
+        } => CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::MutationOutcomeUncertain {
+                operation: "flip_component".to_string(),
+                path: format!("{reference} ({kiid})"),
+                reason: reason.clone(),
+            },
+            format!(
+                "KiCad's footprint-flip mutation for '{reference}' toward {requested_layer} may \
+                 or may not have taken effect: {reason}. Inspect the board in KiCad and reconcile \
+                 before retrying — this may not be a no-op."
+            ),
+        ),
+    }
+}
+
+pub(super) async fn handle_delete_component(
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    let reference = match require_str(args, "reference") {
+        Ok(v) => v.to_string(),
+        Err(e) => return Ok(e),
+    };
+    if reference.is_empty() {
+        return Ok(crate::tools::invalid_arg("reference", "must not be empty"));
+    }
+
+    let ref_ipc = reference.clone();
+    ipc!(ctx, args, |c, document| c
+        .delete_footprint_in(document, &ref_ipc));
+    Ok(CallToolResult::json(&json!({ "deleted": reference })))
+}
+
+pub(super) async fn handle_place_array(
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    let board = get_path(args, "board")?;
+    let footprint = match require_str(args, "footprint") {
+        Ok(v) => v.to_string(),
+        Err(e) => return Ok(e),
+    };
+    let start_x = match require_f64(args, "start_x") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+    let start_y = match require_f64(args, "start_y") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+    // `count_x` is schema-required and defaulted to 1, so a caller who meant a
+    // 10x10 grid and mistyped the key got a single column of real footprints
+    // committed to the live board, and `{"placed_count": N}` back. The zero
+    // guard below could never fire on that path either — 1 is not 0 — so it
+    // only ever caught an explicit zero, which it still does (#218).
+    let count_x = match require_u64(args, "count_x") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+    let count_y = args["count_y"].as_u64().unwrap_or(1);
+    let Some(total_count) = count_x.checked_mul(count_y) else {
+        let message = "Array dimensions overflow.".to_string();
+        return Ok(CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::InvalidArgument {
+                field: "count_x".to_string(),
+                reason: message.clone(),
+            },
+            message,
+        ));
+    };
+    if count_x == 0 || count_y == 0 || total_count > 10_000 {
+        let field = if count_x == 0 {
+            "count_x"
+        } else if count_y == 0 {
+            "count_y"
+        } else {
+            "count_x"
+        };
+        let message =
+            "Array dimensions must be non-zero and contain at most 10,000 components.".to_string();
+        return Ok(CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::InvalidArgument {
+                field: field.to_string(),
+                reason: message.clone(),
+            },
+            message,
+        ));
+    }
+    let count_x = count_x as usize;
+    let count_y = count_y as usize;
+    let spacing_x = match require_f64(args, "spacing_x") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+    let spacing_y = args["spacing_y"].as_f64().unwrap_or(spacing_x);
+    let prefix = args["ref_prefix"].as_str().unwrap_or("U").to_string();
+    let ref_start = args["ref_start"].as_u64().unwrap_or(1);
+    if ref_start.checked_add(total_count - 1).is_none() {
+        let message = "Reference number overflow.".to_string();
+        return Ok(CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::InvalidArgument {
+                field: "ref_start".to_string(),
+                reason: message.clone(),
+            },
+            message,
+        ));
+    }
+    let (library_path, source) =
+        match read_footprint_source_or_error(&footprint, &board, Some("footprint")) {
+            Ok(loaded) => loaded,
+            Err(refusal) => return Ok(refusal),
+        };
+    let mut planned = Vec::with_capacity(total_count as usize);
+    for row in 0..count_y {
+        for col in 0..count_x {
+            let x = start_x + col as f64 * spacing_x;
+            let y = start_y + row as f64 * spacing_y;
+            let reference = format!("{prefix}{}", ref_start + planned.len() as u64);
+            let prepared = match PreparedFootprintPlacement::from_library_for_ipc(
+                &source, &footprint, &reference, None, x, y, 0.0, "F.Cu",
+            ) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    let message = error.to_string();
+                    return Ok(CallToolResult::error_kind(
+                        crate::mcp::error::ToolErrorKind::MalformedFile {
+                            path: library_path.display().to_string(),
+                            reason: message.clone(),
+                        },
+                        message,
+                    ));
+                }
+            };
+            planned.push((reference, prepared, x, y));
+        }
+    }
+
+    let footprint_id = footprint.clone();
+    let (placed, not_carried) = match with_board_ipc_classified(ctx, &board, move |c, _| {
+        let existing = c
+            .list_footprints()?
+            .into_iter()
+            .map(|footprint| footprint.reference)
+            .collect::<HashSet<_>>();
+        let conflicts = planned
+            .iter()
+            .filter(|(reference, _, _, _)| existing.contains(reference))
+            .map(|(reference, _, _, _)| reference.as_str())
+            .collect::<Vec<_>>();
+        if !conflicts.is_empty() {
+            let message = format!(
+                "footprint references already exist on the board: {}",
+                conflicts.join(", ")
+            );
+            return Ok(Err(CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::InvalidArgument {
+                    field: "ref_start".to_string(),
+                    reason: message.clone(),
+                },
+                message,
+            )));
+        }
+
+        let (carried, older_kicad) = match planned.first() {
+            Some((_, first, _, _)) => first.resolve_kicad_carried(c)?,
+            None => (Default::default(), None),
+        };
+        let not_carried = planned
+            .first()
+            .map(|(_, first, _, _)| first.not_carried(older_kicad.as_ref()))
+            .unwrap_or_default();
+
+        let items = planned
+            .iter()
+            .map(|(reference, prepared, x, y)| {
+                prepared
+                    .ipc_item(&footprint_id, reference, *x, *y, carried)
+                    .with_context(|| format!("failed to prepare {reference}"))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        c.run_commit("Place footprint array", |c| c.create_items(items))?;
+
+        let mut created = c
+            .list_footprints()?
+            .into_iter()
+            .map(|footprint| (footprint.reference.clone(), footprint))
+            .collect::<HashMap<_, _>>();
+        let components = planned
+            .into_iter()
+            .map(|(reference, _, _, _)| {
+                let footprint = created.remove(&reference).with_context(|| {
+                    format!("committed footprint '{reference}' was not found on the board")
+                })?;
+                Ok(json!({
+                    "reference": reference,
+                    "x": footprint.position.x,
+                    "y": footprint.position.y
+                }))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(Ok((components, not_carried)))
+    })
+    .await?
+    {
+        Ok(Ok(result)) => result,
+        Ok(Err(refusal)) => return Ok(refusal),
+        Err(failure) => return Ok(crate::tools::ipc_failure_result(failure)),
+    };
+    let mut response = json!({ "placed_count": placed.len(), "components": placed });
+    if !not_carried.is_empty() {
+        response["not_carried"] = json!(not_carried);
+    }
+    Ok(CallToolResult::json(&response))
+}
+
+pub(super) async fn handle_align_components(
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    let board = get_path(args, "board")?;
+    let refs = match args["references"].as_array() {
+        Some(references) if !references.is_empty() => references,
+        _ => {
+            let message = "'references' must be a non-empty array.".to_string();
+            return Ok(CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::InvalidArgument {
+                    field: "references".to_string(),
+                    reason: message.clone(),
+                },
+                message,
+            ));
+        }
+    };
+    let references = match refs
+        .iter()
+        .map(|reference| reference.as_str().map(String::from))
+        .collect::<Option<Vec<_>>>()
+    {
+        Some(references) => references,
+        None => {
+            let message = "Every reference must be a string.".to_string();
+            return Ok(CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::InvalidArgument {
+                    field: "references".to_string(),
+                    reason: message.clone(),
+                },
+                message,
+            ));
+        }
+    };
+    let axis = args["axis"].as_str().unwrap_or("x").to_string();
+    if axis != "x" && axis != "y" {
+        let message = "'axis' must be either 'x' or 'y'.".to_string();
+        return Ok(CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::InvalidArgument {
+                field: "axis".to_string(),
+                reason: message.clone(),
+            },
+            message,
+        ));
+    }
+    let value = match require_f64(args, "value") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+
+    let named = references.clone();
+    let aligned = match with_board_ipc_classified(ctx, &board, move |c, document| {
+        let targets: Vec<&str> = references.iter().map(String::as_str).collect();
+        if let Some(refused) = crate::tools::pcb_footprint_update::refuse_owned_groups(
+            c,
+            &document,
+            "align_components",
+            "move",
+            Some(&targets),
+        )? {
+            return Ok(Err(refused));
+        }
+        c.run_commit("Align footprints", |c| {
+            references
+                .iter()
+                .map(|reference| {
+                    let footprint = c.get_footprint(reference)?.ok_or_else(|| {
+                        copperpour_ipc::PreflightRefusal::new(
+                            copperpour_ipc::PreflightCause::MissingReferences {
+                                references: vec![reference.clone()],
+                            },
+                            format!("footprint '{reference}' not found"),
+                        )
+                    })?;
+                    let (x, y) = if axis == "y" {
+                        (footprint.position.x, value)
+                    } else {
+                        (value, footprint.position.y)
+                    };
+                    c.move_footprint(reference, x, y)?;
+                    Ok(json!({ "reference": reference, "x": x, "y": y }))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()
+        })
+        .map(Ok)
+    })
+    .await?
+    {
+        Ok(Ok(aligned)) => aligned,
+        Ok(Err(refused)) => return Ok(refused),
+        // Copperpour's own refusal, inside the commit it then dropped (#240).
+        Err(copperpour_ipc::IpcFailure::Preflight(refusal)) => {
+            let kind = crate::tools::pcb_board::preflight_refusal_kind(
+                "align_components",
+                &refusal,
+                |reference, _| match named.iter().position(|named| named == reference) {
+                    Some(index) => format!("references[{index}]"),
+                    None => "references".to_string(),
+                },
+            );
+            return Ok(crate::tools::pcb_board::preflight_refusal_result(
+                "alignment",
+                &refusal,
+                Some(kind),
+            ));
+        }
+        Err(failure) => return Ok(crate::tools::ipc_failure_result(failure)),
+    };
+    Ok(CallToolResult::json(
+        &json!({ "aligned_count": aligned.len(), "components": aligned }),
+    ))
+}
+
+pub(super) async fn handle_duplicate_component(
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    let board = get_path(args, "board")?;
+    let reference = match require_str(args, "reference") {
+        Ok(v) => v.to_string(),
+        Err(e) => return Ok(e),
+    };
+    let new_reference = match require_str(args, "new_reference") {
+        Ok(v) => v.to_string(),
+        Err(e) => return Ok(e),
+    };
+    let x = match require_f64(args, "x") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+    let y = match require_f64(args, "y") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+
+    // Get the source footprint's footprint ID and rotation
+    let ref_ipc = reference.clone();
+    let src = ipc!(ctx, args, |c| {
+        c.get_footprint(&ref_ipc)?
+            .ok_or_else(|| copperpour_ipc::PreflightRefusal::missing_footprint(&ref_ipc).into())
+    });
+    if let Some(rejection) = back_side_layer_error(&src.layer) {
+        return Ok(rejection);
+    }
+    let (library_path, source) = match read_footprint_source_or_error(&src.footprint, &board, None)
+    {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
+    let prepared = match PreparedFootprintPlacement::from_library_for_ipc(
+        &source,
+        &src.footprint,
+        &new_reference,
+        Some(&src.value),
+        x,
+        y,
+        src.rotation,
+        &src.layer,
+    ) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            let message = error.to_string();
+            return Ok(CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::MalformedFile {
+                    path: library_path.display().to_string(),
+                    reason: message.clone(),
+                },
+                message,
+            ));
+        }
+    };
+    let ipc_reference = new_reference.clone();
+    let fp_id = src.footprint.clone();
+    let dup_board = board.clone();
+    let (fp, not_carried) = ipc!(ctx, args, |c| {
+        let (carried, older_kicad) = prepared.resolve_kicad_carried(c)?;
+        let item = prepared.ipc_item(&fp_id, &ipc_reference, x, y, carried)?;
+        let fp = c.place_footprint_item(&dup_board, &ipc_reference, item)?;
+        let not_carried = prepared.not_carried(older_kicad.as_ref());
+        Ok((fp, not_carried))
+    });
+    let mut response = json!({
+        "duplicated_from": reference,
+        "new_reference": fp.reference,
+        "x": fp.position.x, "y": fp.position.y
+    });
+    if !not_carried.is_empty() {
+        response["not_carried"] = json!(not_carried);
+    }
+    Ok(CallToolResult::json(&response))
+}
