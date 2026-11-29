@@ -169,12 +169,10 @@
       <ol class="steps" id="install-steps" aria-live="polite">
         <li data-client-only="desktop">
           <h3>Install the Claude Desktop extension<span class="nojs-only"> (Claude Desktop)</span></h3>
-          <p>Download the extension for your system from the
-            <a href="https://github.com/Copperpour/Copperpour/releases/latest">latest release</a>:</p>
-          <p data-os-only="windows"><span class="panel-label">Windows: </span><code>copperpour-v&lt;version&gt;-windows-x86_64.mcpb</code></p>
-          <p data-os-only="macos"><span class="panel-label">macOS: </span><code>copperpour-v&lt;version&gt;-macos-universal.mcpb</code>,
-            a universal build for Apple Silicon and Intel Macs.</p>
-          <p data-os-only="linux"><span class="panel-label">Linux: </span><code>copperpour-v&lt;version&gt;-linux-x86_64.mcpb</code>.
+          <p data-os-only="windows"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-windows-x86_64.mcpb">Download the Windows extension (.mcpb)</a></p>
+          <p data-os-only="macos"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-macos-universal.mcpb">Download the macOS extension (.mcpb)</a>
+            for Apple Silicon and Intel Macs.</p>
+          <p data-os-only="linux"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-@release-tag@-linux-x86_64.mcpb">Download the Linux extension (.mcpb)</a> for x86_64.
             Claude Desktop for Linux is a beta or community build; see the
             <a href="https://github.com/Copperpour/Copperpour/blob/main/docs/CLAUDE_DESKTOP_EXTENSION.md#linux-notes">Linux
             notes</a>.</p>
@@ -197,14 +195,11 @@
 
         <li data-client-only="code codex other">
           <h3>Install the plugin into KiCad<span class="nojs-only"> (other clients)</span></h3>
-          <p>Download the KiCad package for your system from the
-            <a href="https://github.com/Copperpour/Copperpour/releases/latest">latest release</a>:</p>
-          <p data-os-only="windows"><span class="panel-label">Windows: </span><code>copperpour-pcm-v&lt;version&gt;-windows.zip</code></p>
-          <p data-os-only="macos"><span class="panel-label">macOS: </span><code>copperpour-pcm-v&lt;version&gt;-macos.zip</code>,
-            a universal build for Apple Silicon and Intel Macs.</p>
-          <p data-os-only="linux"><span class="panel-label">Linux: </span><code>copperpour-pcm-v&lt;version&gt;-linux.zip</code>, for x86_64.</p>
-          <p class="note"><code>copperpour-pcm-v&lt;version&gt;.zip</code>, without an OS in its name,
-            carries all three systems.</p>
+          <p data-os-only="windows"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-windows.zip">Download the Windows KiCad package (.zip)</a></p>
+          <p data-os-only="macos"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-macos.zip">Download the macOS KiCad package (.zip)</a>
+            for Apple Silicon and Intel Macs.</p>
+          <p data-os-only="linux"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@-linux.zip">Download the Linux KiCad package (.zip)</a> for x86_64.</p>
+          <p class="note"><a href="https://github.com/Copperpour/Copperpour/releases/download/@release-tag@/copperpour-pcm-@release-tag@.zip">Download the KiCad package for all three systems (.zip)</a>.</p>
           <p>In KiCad, open <strong>Plugin and Content Manager → Install from File</strong>, choose
             the zip and restart KiCad. Then turn on <strong>Preferences → Plugins → Enable KiCad
             API</strong>, which the PCB tools need.</p>

@@ -9,6 +9,8 @@ on:
       - 'site/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
+  release:
+    types: [published]
 
 permissions: {}
 
@@ -17,7 +19,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  refresh-downloads:
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # Release events run on a tag. Dispatch from main for the Pages environment.
+      - run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   deploy:
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -32,6 +47,32 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/configure-pages@v6
+      - name: Resolve package downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/site-release.json"
+          python3 - "$RUNNER_TEMP/site-release.json" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          release = json.loads(Path(sys.argv[1]).read_text())
+          tag = release["tag_name"]
+          if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+              sys.exit(f"Unexpected Copperpour release tag: {tag}")
+
+          page = Path("site/index.html")
+          template = page.read_text(encoding="utf-8")
+          placeholders = re.findall(r'href="([^"]*@release-tag@[^"]*)"', template)
+          downloads = {url.replace("@release-tag@", tag) for url in placeholders}
+          published = {asset["browser_download_url"] for asset in release["assets"]}
+          if missing := downloads - published:
+              sys.exit("Missing release assets:\n" + "\n".join(sorted(missing)))
+
+          page.write_text(template.replace("@release-tag@", tag), encoding="utf-8")
+          PY
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
