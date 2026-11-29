@@ -11,6 +11,2346 @@ a release is cut.
 Changes from Konnect, up to its last release, v0.13.0, are in
 [Konnect's copy of this file](https://github.com/mixelpixx/Konnect/blob/v0.13.0/docs/API_MIGRATIONS.md).
 
+## v0.18.0
+
+### Add `apply_schematic_cleanup` (minor release)
+
+Preview one saved sheet with `plan_schematic_cleanup` from `sch_readability`. Load
+`sch_batch` and pass `apply_schematic_cleanup` the same `schematic`, region and
+`movable` arguments plus the preview's `revision`. Do not send a plan object.
+
+The tool replans from the saved sheet, checks connectivity and writes at most once.
+It checks the saved anchors, wires, junctions and pin nets, and verifies that
+the saved file matches the written bytes.
+It returns the applied `steps` in preview format, with wire and junction UUIDs, and
+the saved `revision`. An empty plan returns `unchanged: true` and does not write.
+
+On `conflict`, close any editor holding the sheet, then preview the current file
+before applying again. `plan_blocked` lists the checks that failed before writing.
+On `mutation_outcome_uncertain`, inspect the saved sheet before retrying: the file
+may have changed.
+
+Use a regular schematic file, not a symbolic link or directory.
+Copperpour's lock coordinates its own writers. Close the editor and stop
+other writers before applying: a process that ignores the lock can still
+save between the last check and the rename.
+
+### Wire deletion prunes redundant junctions consistently (patch release)
+
+When `batch_delete` deletes wires by UUID, it now checks the junctions those wires
+touched against the sheet after the requested deletions. The same rules as
+`batch_delete_schematic_wire` apply: redundant junctions are removed, while needed
+and unrelated junctions stay.
+
+All three wire-delete tools now find touched junctions using saved coordinates
+on horizontal and vertical wires and at diagonal wire ends. A mixed component
+and wire deletion leaves dots merely near a removed wire or pin alone and
+does not add dots. Wire deletion keeps dots that connect surviving items
+mid-span, even close to a wire end, and conservatively keeps dots inside
+surviving diagonal wires.
+
+The wire and junction deletions are saved together. No arguments or response keys
+changed. The existing `junctions_pruned_count` and `junctions_pruned_uuids` now also
+include junctions pruned because of wire deletion. `deleted_item_uuids` still lists
+only explicitly selected items. Callers no longer need a second call to remove
+junctions the wire deletion made redundant.
+
+### `get_board_extents` and `update_pcb_from_schematic` measure live board tables on KiCad 10.0.7+ (patch release)
+
+KiCad 10.0.7 added `kiapi.board.types.Table` and began listing board tables via
+`GetItems`. `get_board_extents` and `update_pcb_from_schematic`'s live staging
+bounds now decode and measure listed tables instead of reporting them as
+`undecodable` in `unavailable_item_classes` ([#757](https://github.com/Copperpour/Copperpour/issues/757)).
+
+On KiCad 10.0.7+, live `get_board_extents` answers include tables in
+`measured_item_counts.tables` and in the returned bounding box, and omit
+`"tables"` from `unavailable_item_classes` (leaving only `"generators"` on
+KiCad 10.0.8). On KiCad releases before 10.0.7, where KiCad refuses `GetItems`
+for tables with `AS_BAD_REQUEST`, `"tables"` is still reported as `refused` in
+`unavailable_item_classes`. Saved-file reads are unchanged and still report
+tables in `unmeasured_item_counts`.
+
+### `check_connector_pin_signals` reports unnamed connector signals (minor release)
+
+Load `sch_readability` and pass `schematic`, the path to one saved `.kicad_sch` file.
+Evidence comes from that sheet alone. The tool does not read unsaved editor state or
+modify the sheet.
+The check refuses if any placed symbol on the sheet has unresolved pin geometry, even
+if that symbol was not selected. Its pins could affect the reported connections.
+It checks symbols whose reference prefix is exactly `J` by default. An explicit
+`references` array replaces that rule. An empty array selects nothing. Power symbols
+are excluded even when requested; references that select nothing appear in
+`unmatched_references`.
+
+`connectors` lists the selected symbols with their units, selection rule, and pins,
+in natural reference and pin-number order. Each pin has a `status`, `evidence`, and
+`context`. Only `unidentified` pins appear in `findings` and `unidentified_count`.
+`no_connect` and `unconnected` are reported separately; use `find_orphan_items` or
+ERC to look for bare pins.
+
+Evidence can include `label`, `power_symbol`, `sheet_pin`, and the connector's own
+meaningful, visible `pin_name`. The `context` includes the nearest label or power
+symbol on the pin's own wire run, if present, with a straight-line `distance_mm`.
+An evidence source elsewhere on the merged net has no nearest item on this run,
+so its `nearest_label` or `nearest_power_symbol` is `null`.
+The tool applies no distance threshold. For an unidentified pin, `context` and the
+finding include the net name when available and `other_pin_names` on that net.
+These names explain what is connected, but do not identify the connector pin on
+the drawing. A wire stub with no other pin can be `unidentified` even when KiCad
+names its net `unconnected-(…)`.
+
+To spell net names derived from pins, the tool looks up the owning project's unit
+notation. `unit_notation_source` is `project` when project settings are available,
+or `kicad_defaults` otherwise. Project lookup does not add evidence from other sheets.
+
+Existing connectivity tools and their responses are unchanged.
+
+### `check_freerouting` runs the JAR with `-help` and reports `freerouting_version` (patch release)
+
+`check_freerouting` proved that the JAR runs with `java -jar <jar> --version`.
+Freerouting has no `--version` option: every release rejects it and exits 1,
+so `available` was always `false` and `note` said the JAR did not run, even
+when routing worked. The probe now runs `-help`, which every release since 1.9
+accepts and exits 0 on. `available`, `version_checked` and `version_output`
+keep their names and meaning; `version_output` now holds the `-help` output.
+
+The response adds `freerouting_version`, the version Freerouting logs when it
+starts (`2.6.0`), or `null` when the output does not show one. Callers that
+treated `available: false` as a broken install can trust it again.
+
+### Add `check_placement` (minor release)
+
+Load `sch_readability` and call `check_placement` with `schematic` to check one
+saved sheet's placement. `overlaps`, `overlap_count`, `bounds_resolved` and
+`bounds_unresolved` are the same as `check_schematic_overlaps` returns for that sheet at
+its default tolerance. `off_grid_pins` lists each placed symbol pin tip whose X or Y is
+not a multiple of 1.27 mm, the nominal KiCad schematic grid, with its reference, symbol
+UUID, unit, pin number and position. One KiCad internal unit (0.0001 mm) of drift
+counts as off the grid. The project's own connection-grid setting is not read.
+
+To check an expected alignment, pass `alignment_pairs`, an array of
+`{a, b, alignment}` records. Each `a` and `b` is a distinct
+`{symbol_uuid, pin_number}` selector using the saved placed symbol UUID, not its
+reference or a library UUID. `row` compares pin-tip Y; `column` compares pin-tip
+X. The check uses the resolved coordinates rounded to six decimal places in mm,
+with no extra alignment tolerance. It does not infer pairs from wires or nets.
+An omitted, null, or empty list checks zero pairs.
+
+`alignment_pair_count` counts the pairs checked. `misaligned_pairs` lists only
+mismatches in request order, with a zero-based `pair_index`, the expected
+`alignment`, the absolute perpendicular `offset_mm`, and both resolved pins.
+An omitted or malformed required selector field, an unknown pin number on a
+resolved symbol, or identical selectors return `invalid_argument` with the indexed
+field. A valid UUID that names no placed symbol returns `stale_target`. A
+duplicate symbol UUID or a pin number with multiple placed endpoints returns `ambiguous_target` with
+the matching identities and positions. Target errors name the indexed selector
+in `target`. The entire call is refused without choosing a match.
+
+Pins come from the placed unit and body style; stacked pins with one number and
+position are listed once. A sheet whose symbol pins cannot all be resolved, or whose
+wire endpoints or label anchors cannot be read, returns `malformed_file` with its `path`
+and `reason` instead of a partial report. A missing file returns `file_not_found`.
+The tool does not write, open KiCad, run ERC or follow child sheets.
+
+### `check_schematic_overlaps` moves to `sch_readability` (minor release)
+
+Load `sch_readability` instead of `sch_analysis` before calling
+`check_schematic_overlaps` directly. If the toolset is unloaded, a direct call returns
+`toolset_not_loaded` naming `sch_readability`. The tool name, arguments and results are
+unchanged. Read-only calls through `call_tool` still work without loading the toolset.
+
+### `check_schematic_overlaps` reports wires crossing symbol field text (minor release)
+
+The read-only check now returns `wire_field_overlap` for each wire segment that enters
+the text run of a visible Reference or Value on an ordinary symbol. Touching an edge
+does not count. Ending at a field anchor does count if the wire enters the run: the
+anchor is not an electrical attachment point. Power symbol Values are still reported
+only as `wire_label_overlap`. Custom fields and free text are not checked for wire
+crossings.
+
+A wire through both a symbol body and one of its fields can report both `wire_overlap`
+and `wire_field_overlap`.
+
+Power classification uses the embedded `(power)` marker, not the library ID or
+reference. A symbol with unresolved body and pin geometry is listed in
+`bounds_unresolved`. If its definition is missing, a surviving visible Reference or
+Value can still report as `wire_field_overlap`. If the definition still has the
+`(power)` marker, a crossed Value remains a `wire_label_overlap`.
+
+`a` gives the wire UUID and endpoints, `b` identifies the field in the same form as
+`text_overlap`, and `bounds_b` gives the text run's bounds in millimetres. Existing
+arguments and finding types are unchanged. Callers that group findings by type should
+handle `wire_field_overlap`. Previously clean sheets can now report findings, which
+are included in `overlap_count`.
+
+### `check_schematic_overlaps` reports wires crossing label text (minor release)
+
+The read-only check now returns `wire_label_overlap` when a wire segment enters the text
+bounds of a local, global, or hierarchical label or the visible Value of a power symbol.
+The check uses the text run, not a label's outline or flag. A wire that attaches at a
+label's anchor without entering the run does not count. For a local label, a wire along
+the baseline or meeting it from the side opposite the text does not count.
+
+`a` contains the wire UUID and endpoints, `b` identifies the label or power symbol field
+in the same form as `text_overlap`, and `bounds_b` gives the text bounds in millimetres.
+Existing arguments and finding types are unchanged. Callers that group findings by type
+should handle the new type. A previously clean sheet may now have findings, and
+`overlap_count` includes them.
+
+### `check_schematic_overlaps` reports wires crossing pin names and numbers (minor release)
+
+The read-only check now returns `wire_pin_text_overlap` for each wire segment that
+enters the run of a drawn pin name or number. Touching an edge does not count. A wire
+ending on a pin's tip does not count unless it runs on into the text. A wire can report
+`wire_overlap` for a body and `wire_pin_text_overlap` for the same symbol's pin text.
+
+`a` gives the wire UUID and endpoints. `b` has `kind: "pin_text"`, the placed symbol's
+`reference`, `unit` and `symbol_uuid`, the `pin_number`, `role` (`name` or `number`), the
+drawn `text`, and the pin's tip in `tip_x` and `tip_y`. `pin_uuid` is the saved pin's
+UUID when no other drawn pin shares its number, otherwise `null`. `bounds_b` gives the
+text run's bounds in millimetres. A selected alternate's name replaces the library
+name. Hidden pins, hidden names or numbers and empty text are not checked.
+
+The response has a new key, `pin_text_unresolved`. It lists each symbol whose pin text
+could not all be measured, with `reference`, `unit`, `symbol_uuid` and `reasons`, for
+example `unsupported_stacked_pin_number` or `undefined_pin_alternate`. Such text is not
+reported as clear. `bounds_unresolved` is unchanged and still covers body bounds only.
+
+`compare_schematic_layout` counts the new type as `wire_pin_text_overlap` in the text
+and pin visibility tier. It reports `pin_text_unresolved` as a diagnostic. If any pin
+text is unresolved, that term is `null` and in `not_compared`. The other terms are
+not affected.
+
+Existing arguments and finding types are unchanged. Callers that group findings by type
+should handle `wire_pin_text_overlap`. Previously clean sheets can now report findings,
+which are included in `overlap_count`. The authoring tools' clearance reports do not
+include the new type.
+
+`check_schematic_page_fit` now places pin names inside at KiCad's default 0.508 mm when
+a library symbol gives no `(pin_names (offset …))`, as KiCad does. It used to place them
+outside, so its answer can change for such symbols.
+
+### `check_schematic_wire_runs` measures drawn wire runs (minor release)
+
+Pass `schematic` for one saved sheet. The `sch_readability` tool flags runs at least 100 mm
+long or with at least 10 mm of extra wire over the direct orthogonal distance. This
+includes a wire that doubles back along the same line without a bend. Both thresholds
+are positive, absolute millimetres. Override them with `long_run_mm` and `detour_mm`;
+they do not scale with paper size.
+
+Findings list ordered segments with their saved wire UUIDs, endpoint status and the
+sheet's net name if known, including pin-derived names. A bare crossing does not split
+a run, and a near miss does not count as an attachment. Use `pin_geometry_resolved` to
+check whether open ends could be established.
+Pin-derived names use the owning project's symbol-unit notation when available and
+KiCad's default notation otherwise.
+Buses, diagonal and zero-length wires, and other sheets are not scored. A run that
+returns to its start is skipped. If attachments divide a loop into runs with distinct
+ends, each run is measured as usual.
+A missing `schematic` returns `file_not_found` with its `path`. A file that does not
+parse as a KiCad schematic returns `malformed_file` with its `path` and `reason`.
+Unreadable wire segments count as skipped. Unreadable positions on labels, junctions,
+no-connect markers or sheet pins return `malformed_file`.
+The tool does not edit the sheet or establish that a shorter route would be safe.
+
+### Schematic connection tools no longer draw zero-length wires (minor release)
+
+When two verified, electrically connectable pins touch on the saved schematic,
+`connect_pins` succeeds without writing. Check for `already_connected: true`
+with `x` and `y` in millimetres instead of `connected` and `path`. If either pin
+is electrically unconnected or cannot be verified, the tool refuses
+with `plan_blocked`. Save any changes in KiCad before relying on this result.
+
+`batch_connect_pins` reports those successes in `already_connected`, with
+`pair`, `x` and `y` for each. `connected_count` still counts only drawn routes.
+Read `errors` even on success: a batch can report an existing contact alongside
+refusals. With no drawn routes, the batch writes nothing.
+
+`add_schematic_connection` refuses a route if KiCad would read any leg as a
+zero-length segment. Coincident coordinates alone do not prove a connection.
+
+Separately, named-pin routes now refuse if the selected body style does not place
+a requested pin at the resolved position, or if KiCad would read the proposed wire
+end away from that pin. The latter can happen when the symbol origin and local pin
+offset round differently from the final wire coordinate. The router does not move
+either endpoint to compensate. Save the sheet in KiCad and inspect the pin positions
+before retrying. Existing zero-length wires are not removed.
+
+### Add `compare_schematic_layout` (minor release)
+
+Load `sch_readability` to score a saved `schematic` sheet. Pass `baseline` to compare
+two saved copies of the same sheet. The tool reads neither unsaved editor changes
+nor other sheets. It writes nothing and does not run KiCad.
+
+A missing or unreadable sheet returns `file_not_found` with its path. Invalid
+schematic content returns `malformed_file` with the path and reason.
+
+`score` is a vector, not a weighted total. With a baseline, `baseline_score`
+reports the same fields and `delta` gives current minus baseline for each scored
+term. `bounds_unresolved`, `wire_segments` and `power_symbols` are diagnostics,
+not ranking terms. Unavailable terms are `null` and appear in `not_compared`.
+`pin_contact` and `short_pin_wire` follow `find_pin_contacts` with its default
+2.54 mm minimum. Without a baseline, `baseline_score`, `delta` and `verdict`
+are `null`.
+
+`blocked` means the comparison could not establish that the two sheets preserve
+pin nets, symbol identity, saved PCB and BOM properties, or the embedded symbol
+metadata described below. Use `verdict` for decisions and `reasons` for
+human-readable details. For an intentional power-symbol
+removal, pass its placed UUID in `removed_power_symbol_uuids`. Remaining pins
+must keep their nets, and each named net must retain its name and scoped aliases.
+The comparison does not check the ERC effect of removing a power symbol.
+
+The comparison checks saved fields and export flags, including per-project and
+per-path variant overrides and settings on child-sheet placements. It does not
+open child sheets or project files. Moving field text on a placement with a
+literal variant override is allowed when no unresolved inputs can affect exports.
+When the saved root instance supplies an unambiguous reference, changing only
+the superseded placed Reference does not itself change symbol identity.
+The comparison uses saved rule-area outlines and placement bounds to compare
+effective export flags and Component Classes. If it cannot prove a placement's
+membership, it refuses the change. It also refuses edits when an attached
+directive may assign a Netclass, since the comparison cannot prove those
+assignments are unchanged.
+For exported text, the comparison checks saved field, title, page and
+same-sheet cross-reference inputs. It checks pin inputs without resolving the
+exact pin name or alternate, and refuses a `NET_CLASS` expression if saved
+connection inputs differ. A field move can pass with an expression whose
+inputs stay equal. If expression equality cannot be proved, the comparison
+refuses edits to possible saved inputs. It does not establish the value of
+project variables or expressions in other sheets.
+
+For each retained symbol, the comparison checks `lib_name`, the embedded
+definition's jumper flag and groups, included library fields, and unit or
+body-style records and names, including units not placed on the sheet. It checks
+pin numbers, names, electrical types, positions, and saved order. It ignores
+symbol drawings and pin-text formatting and does not read external libraries.
+It does not compare embedded Description, `ki_keywords`, or `ki_fp_filters`;
+see [#938](https://github.com/Copperpour/Copperpour/issues/938).
+
+Use snapshots with the same schematic format version. KiCad can read identical
+saved tokens differently across versions. When a symbol is retained, the
+comparison refuses differing versions and reports both versions once. The exact
+comparison can also block library-only edits that do not change an export, such
+as spelling out a default unit name. Review deliberate library edits separately
+before choosing a new baseline. See [#942](https://github.com/Copperpour/Copperpour/issues/942).
+
+Otherwise `improved` means the first tier with a different sum went down and
+no individual term in the first two tiers went up. The tiers, in order, are
+connectivity-related findings, text and pin visibility, wire and power-symbol
+clutter, then wire length in mm. `wire_field_overlap` counts the same crossings as
+`check_schematic_overlaps` in the text and pin visibility tier. Moving a field clear
+of a wire can improve the score without changing connectivity. `unchanged` means
+every compared term tied; other comparisons are `not_improved`. The wire clutter
+terms count simple bends, straight splits, diagonals, stacked wire pairs, and excess
+supply symbols for the same rail on one drawn node, not across separate islands
+joined by name.
+`PWR_FLAG` does not count toward that redundancy term.
+
+Compare alternative results of one authoring call, not the input with the new
+connectivity. For idempotence, also check that the operation under test wrote no
+bytes. An `unchanged` score alone does not prove that.
+
+For clearance, check the actual items a call adds or moves. They must add no
+`check_schematic_overlaps` finding (including `wire_label_overlap`), collinear
+wire overlap or pin contact. A better sheet-wide score does not establish
+clearance for an individual item. Wire-label overlaps and the wire-run measures
+from #768 are not ranking terms in this version.
+
+### `connect_to_net` tries to keep its stub and label clear (minor release)
+
+The tool tries 2.54, 5.08 and 7.62 mm when `stub_length` is omitted. With
+`direction: "auto"` (or no `direction`), it tries the allowed lengths outward before
+turning across. An explicit direction or length stays fixed. A clear outward 2.54 mm
+stub stays where it was. With `stub_length: 0`, the label stays on the pin and no wire
+is drawn. If the permitted directions give different label orientations, `auto` can
+turn the label to clear nearby items.
+
+Use `label` and `wire` in the reply instead of assuming a 2.54 mm stub. The new
+`stub_length` gives the length used in mm, and `text_overlaps` lists clearance findings
+introduced by this call. It can include `collinear_overlap` beyond the kinds
+`check_schematic_overlaps` reports. The shared clearance rule also checks `pin_contact`
+when symbol pins change; `connect_to_net` does not move or add symbol pins.
+An empty list means no measured findings. Like `check_schematic_overlaps`,
+`bounds_unresolved` lists references whose symbol bounds could not be checked.
+Missing bounds do not by themselves prevent a write. As before, `wire.x1` and
+`wire.y1` retain the input precision for coordinate calls. `stub_length` measures
+the saved wire at KiCad's precision.
+
+If every candidate has a finding, the tool writes the first electrically safe
+candidate and reports its findings. If none is electrically safe, it still returns
+`plan_blocked` without writing.
+
+`batch_connect_to_net` and `connect_passthrough` are unchanged.
+
+### `create_footprint` writes the KiCad 10 format, and its outlines follow the body (minor release)
+
+[#711](https://github.com/Copperpour/Copperpour/issues/711), as agreed on #704.
+
+#### Format
+
+`create_footprint` writes the format KiCad 10's footprint writer writes, the one
+`upgrade_library` produces, so `kicad-cli fp upgrade --force` gives the file
+back unchanged, UUIDs and the generator aside:
+
+- `(version 20260206)` and `(generator_version "10.0")`, tab-indented as
+  KiCad lays files out; `(generator "copperpour")` stays.
+- Reference and Value as `(property …)` fields instead of KiCad 7's
+  `(fp_text reference|value …)`, beside hidden, empty Datasheet and
+  Description properties, as KiCad adds them.
+- `(duplicate_pad_numbers_are_jumpers no)`, `(embedded_fonts no)`, a UUID on
+  every item, `(fill no|yes)` instead of `(fill none|solid)`.
+- Graphics and pads in the order KiCad sorts them, pad layers in KiCad's order
+  (`"F.Cu" "F.Mask" "F.Paste"`), `(remove_unused_layers no)` on a plated hole,
+  a pad rotation in [0, 360) (-90 is written as 270), lengths in whole
+  nanometres without trailing zeros (`1.85`, not `1.8500`).
+- No `(descr "")` when the description is empty.
+
+A caller that read the file as text, for example looking for `fp_text`, reads
+the properties instead. KiCad reads both, and an older KiCad cannot open the
+new file; Copperpour targets KiCad 10 only.
+
+#### Outlines
+
+With `body_width` and `body_height`:
+
+- the courtyard goes around the pads **and** the body, plus the clearance
+  (it went around the pads only, so a wider body stuck out of it);
+- the silk runs 0.11 mm outside the body, as line segments broken where they
+  would come within 0.2 mm of a pad (it was a rectangle 0.15 mm outside the
+  pads, under a wider body).
+
+Without a body, both follow the pads as before. Pad rotation now counts in the
+pad envelope: a pad rotated by 90° spans its height along X.
+
+#### `body_height`
+
+`body_height` was described as the body's height, but it has always been the
+body's size along Y, seen from above, and it still is. Its description now says
+so. Pass the 3D height to the model, not here.
+
+### `create_footprint` supports silkscreen modes and side-specific courtyards (minor release)
+
+Set `silkscreen` to `outline` (the default) for the generated front silk outline
+and pin-1 dot, `pin1_only` for the dot alone, or `none` for neither. The
+Reference stays on `F.SilkS`, and the fab chamfer is still generated. The
+`pin1_marked` result reports whether a silk dot was written. It is false when
+the mode suppresses the dot or no tested position fits inside the outline
+with clearance from the pad extents.
+
+Front copper gets an `F.CrtYd` and back copper gets a `B.CrtYd`. Through-hole
+pads and pads on both copper sides get both. Footprints with only technical
+pad layers retain the front courtyard. Each generated courtyard encloses the
+pad envelope and the supplied body when present.
+
+Footprints generated by `import_jlcpcb_part` use the same courtyard and
+pin-1 placement rules with the default silkscreen mode.
+
+### Atomic PCB updates for `move_schematic_objects_between_sheets` (minor release)
+
+Moving schematic objects now also updates matching footprint paths, their saved sheet
+names and filenames, and renamed nets on the project's same-named `.kicad_pcb`.
+The board and sheets change in one transaction. Footprint UUIDs, placement, and routing
+stay the same.
+
+A PCB net rename must keep differential-pair membership and polarity. It must also
+keep the project's explicit net assignments and match the same netclass patterns.
+The tool refuses patterns it cannot compare reliably unless the wildcard matches
+both net names.
+Without a PCB, the existing restriction on netclass patterns other than `*` still
+applies to schematic net renames.
+
+Run a new dry run before applying. Review `affected_files`, `pcb_path_mapping`, and
+`pcb_net_name_mapping`. If a board exists but `kicad-cli` is unavailable, the net mapping
+is `null`. Make `kicad-cli` available and plan again; you cannot apply an unchecked plan.
+
+The tool never rewrites the same-named `.kicad_dru`. It requires the file to stay
+unchanged, or to stay absent if it does not exist. Use a regular file for custom rules;
+the tool refuses symlinks and directories. Before renaming PCB nets, it checks
+conditions and assertions for net-name dependencies. Before relinking a footprint
+to another sheet, it checks them for sheet dependencies, even if no PCB net changes
+names. That includes rules that use component classes when Board Setup can assign
+them. If the tool cannot rule out the relevant dependency, it refuses the move and
+names the rules file. With no PCB, custom rules do not block a schematic net rename.
+
+### The library refresh and Update PCB's replacement take footprints with custom pads (minor release)
+
+As agreed on [#679](https://github.com/Copperpour/Copperpour/issues/679), part 2:
+`update_footprints_from_library` and Update PCB's footprint replacement take
+footprints with custom pads too. A refresh compares each custom pad's anchor,
+size and primitives with the library's, so a footprint placed from its library
+plans no change, and a changed pad plans `pads`. Before, both refused them
+("pad shape 'custom' is not supported by typed library refresh").
+
+A custom pad with `(clearance convexhull)`, or a primitive the shared model
+does not read, is still refused, as in live placement.
+
+### New tool `delete_symbol_pin` (minor release)
+
+[#716](https://github.com/Copperpour/Copperpour/issues/716). No tool could remove
+one pin of a library symbol: a duplicate pin, as KiCad's symbol checker reports
+it, could only be fixed by deleting the whole symbol and re-entering it, losing
+its graphics, field positions and UUIDs.
+
+`delete_symbol_pin` (toolset `library_maintenance`, as `library` is at its
+size cap) removes one pin, chosen as
+`edit_symbol_pin` chooses one: `pin_number`; `unit` and `body_style` when the
+number is in more than one unit or body style; `pin_name`, or `pin_x` and
+`pin_y`, when pins share a number in one unit and body style. The pin's block
+and its line go; everything else in the library stays as written.
+
+- **Answer:** `removed` gives the pin's number, name, type, style, unit, body
+  style, position, angle, length and visibility. `derived_symbols` names the
+  symbols that extend the symbol, directly or through other derived symbols:
+  their pins are its, so they lose the pin too.
+- **Refused before writing:** a choice that fits more than one pin
+  (`ambiguous_target`, naming the candidates), a number the symbol does not have,
+  a selector that matches none, and a derived symbol (`invalid_argument` on
+  `symbol_name`, naming its root, whose pins it shows).
+
+`add_symbol_pin` follows in a separate change, as agreed on #716.
+
+### Wire deletion reads the wire's own UUID (patch release)
+
+`delete_schematic_wire` and `batch_delete_schematic_wire` now find a wire by its
+own UUID even if the saved UUID is unquoted or an earlier non-wire item shares
+it. A UUID shared by multiple wires is not deleted. When nothing can be deleted
+because of a duplicate wire UUID, these tools return `plan_blocked`. A batch
+still applies its unambiguous requests and lists the blocked UUIDs in `errors`.
+Repair duplicate UUIDs in the sheet before retrying those requests.
+
+### Diagonal label and junction attachment (patch release)
+
+Labels and junctions can also attach mid-span to diagonal wires. Junctions must be
+exact; labels use KiCad's segment hit rule. The existing routing refusals for
+near-axis diagonals are unchanged.
+
+### `edit_component` renames board-owned footprints in place with `new_reference` and optional `kiid` (minor release)
+
+`edit_component` now accepts optional `new_reference` and `kiid` arguments and reports `kiid` at the top level of its response, with `reference` now included in `before`, and in `changed` when it changes.
+
+- `new_reference` renames a placed footprint in place in one KiCad undo step and proves the committed reference from a fresh readback by KIID.
+- Renaming a footprint linked to a schematic symbol (non-empty `symbol_path`) is refused with `plan_blocked` so the board and schematic do not silently diverge; rename schematic-owned footprints via `edit_schematic_component` and `update_pcb_from_schematic`.
+- A renamed footprint with no symbol link that takes a reference the schematic uses is adopted by the next `update_pcb_from_schematic`, which matches it by reference, as KiCad's Update PCB does.
+- Renaming to a reference already carried by another footprint on the board is refused with `plan_blocked`.
+- Optional `kiid` pins the exact footprint instance (and disambiguates duplicate board-only references such as `REF**`), refusing with `stale_target` if that KIID is absent or no longer carries `reference`.
+- A `reference` several footprints carry, given without `kiid`, is refused with `ambiguous_target`; its `candidates` are their KIIDs and the message gives each one's position. It was a `handler_error` preflight refusal before.
+- Existing callers that omit `new_reference` and `kiid` keep the same inputs and edit behavior.
+
+### `edit_footprint_pad` changes a pad's layers (minor release)
+
+`edit_footprint_pad` takes `layers`, the pad's new layers
+([#710](https://github.com/Copperpour/Copperpour/issues/710)), for example to
+give an SMD pad on `F.Cu F.Mask` back its `F.Paste` stencil opening. Before,
+the only way was to rebuild the footprint with `create_footprint`, which gave
+every item a new UUID.
+
+- **Names:** the ones `create_footprint` accepts for a pad (`F.Cu`, `B.Cu`,
+  `F.Paste`, `B.Paste`, `F.Mask`, `B.Mask`, `*.Cu`, `*.Mask`), checked by the
+  same code.
+- **Write:** the pad's `(layers …)` is replaced in place, so the pad keeps its
+  UUID and every other child, and written as KiCad's footprint writer orders
+  it: `*.Cu` for front and back copper, `*.Paste` and `*.Mask` for both sides,
+  then the rest as `F.Cu`, `F.Mask`, `B.Cu`, `B.Mask`, `F.Paste`, `B.Paste`. A
+  name given twice is written once. With `match_all`, every pad with the number
+  changes.
+- **Answer:** `layers` gives the previous and current layers as written; one
+  object when every edited pad agrees, a list of the distinct changes otherwise.
+- **Refused** as `invalid_argument` on `layers`: an empty list, a value that is
+  not a list of strings, and any other layer name.
+
+### New tool `edit_symbol_pins` (minor release)
+
+[#868](https://github.com/Copperpour/Copperpour/issues/868). `edit_symbol_pin`
+changes one pin per call, each call a revision-checked read and write of the
+whole library, so a change to many pins of a symbol was many writes, and a
+failure halfway left the symbol with some pins changed. A new length also kept
+the connection point, so a longer pin grew into the body unless the caller
+moved it outward by the difference, computed per pin from its angle.
+
+`edit_symbol_pins` (toolset `library_maintenance`) takes `library_path`,
+`symbol_name` and `pins`, a list of entries each with `edit_symbol_pin`'s
+arguments for one pin: its selectors and the parts to set.
+
+- **All or nothing:** every entry is checked before anything is written, in one
+  read and one revision-checked write; a refused entry writes nothing, and the
+  refusal names it (`pins[1].new_number`, or a message starting `pins[1]: `).
+  Two entries choosing the same pin are refused.
+- **As read before the call:** entries choose pins as the library reads before
+  the call, so two pins can swap numbers. A new number is refused when another
+  pin stands for it once the whole call is applied.
+- **`keep`:** `"connection_point"`, the default, as `edit_symbol_pin` does, or
+  `"body"`, with `length`: the connection point moves along the pin by the old
+  length less the new one, so the end at the body stays where it is. It cannot
+  go with `x`, `y` or `angle`.
+- **Answer:** `pins`, in entry order, each with the pin's number as asked, name,
+  unit, body style and `changes`, as `edit_symbol_pin` reports them; off-grid
+  warnings in `warnings`.
+
+`edit_symbol_pin` is unchanged.
+
+### Embedded symbol definitions on replacement and library refresh (patch release)
+
+`replace_component` removes the old embedded definition from the edited sheet when the
+last placement stops using it. The successful response adds `removed_lib_symbol` with
+the removed definition's name, or `null` when the call removed no definition. A
+placement that draws from the old definition through a sheet-local `lib_name` keeps it
+in use. Existing definitions are kept on sheets with multiple `lib_symbols` sections.
+
+`replace_component` and `update_symbols_from_library` write new or refreshed embedded
+definitions with KiCad-style nested layout. For callers inspecting the file, match
+definitions structurally so files written by older releases still work. An unchanged
+definition can retain its previous layout.
+
+### Add `find_pin_contacts` (minor release)
+
+Load `sch_readability` and call `find_pin_contacts` with `schematic` to examine one saved
+sheet without KiCad. `contacts` lists coincident visible pins of distinct placed symbols
+and the wires, junctions and labels at each contact. These wires are geometric
+witnesses, not a statement that the net graph joins them to the pins.
+`short_wires` lists unbranched
+pin-to-pin runs shorter than `min_wire_mm` (default `2.54` mm when omitted or `null`;
+`0` reports contacts only). Each run includes its endpoints, total length and wire UUIDs.
+The check compares the length rounded to six decimal places in millimetres to the
+supplied minimum.
+
+Each contact is centered on a pin tip. All its members are within 0.01 mm of that
+tip in each axis; a chain of nearby tips does not extend the group beyond that
+tolerance. Wire joints and pin-to-wire attachments use the net graph's endpoint
+identity, not the contact tolerance. A zero-length wire only counts as a run if its
+position is shared by visible tips of different symbols. Hidden pins, including
+hidden pins on older power symbols, do not make contacts or affect runs.
+The response also includes `contact_count` and `short_wire_count`.
+
+These are drawing-style findings, not overlap or electrical errors. No file changes;
+other checks and tool calls are unchanged.
+
+### `find_tools` searches the registered tool catalogue (minor release)
+
+Call the always-visible `find_tools` with a non-blank `query` of up to 200
+characters and an optional `limit` from 1 to 50 (default 20). It searches
+registered KiCad tools by name and description, including tools from unloaded
+toolsets. Each match includes `tool`, `toolset`, `description`, and `loaded`.
+Call `load_toolset` with the reported toolset to expose its tools in `tools/list`.
+
+Search is case-insensitive. It ranks exact names first, then names containing
+all query words, then name substrings, then descriptions containing all query
+words, then partial description matches by number of matched words. Ties follow
+toolset registration order and then tool name. An empty `matches` array is a
+successful search. `truncated` reports whether additional matches exist.
+Searching leaves toolset load state and `tools/list` unchanged.
+
+### `set_footprint_metadata` sets a footprint's Value (minor release)
+
+`set_footprint_metadata` takes `value`, the new text of the footprint's Value
+field ([#713](https://github.com/Copperpour/Copperpour/issues/713)). No library
+tool could change it before: `rename_footprint` changes it only when it equals
+the old name, so a footprint renamed in KiCad or by hand kept its old Value.
+
+- **Write:** only the text changes, as KiCad's `FOOTPRINT::SetValue` changes
+  it; the field's position, layer, effects and UUID stay. Both forms are read:
+  `(property "Value" …)` and an older file's `(fp_text value …)`.
+- **Answer:** `changes.value` gives the previous and current text when it
+  changed.
+- **Refused** as `invalid_argument` on `value`: a footprint without a Value
+  field (the field is never created), and a `value` that is not a string.
+
+### `set_footprint_models` keeps a model's visibility and opacity, and writes KiCad's layout (minor release)
+
+[#715](https://github.com/Copperpour/Copperpour/issues/715). `set_footprint_models`
+had no field for a model's `(hide yes)` or `(opacity …)`, and `replace` rewrote
+every model of the footprint, so it dropped both without saying so.
+
+- **Arguments:** each model takes `visible` (default true) and `opacity` (0 to 1,
+  default 1), named as `set_placed_footprint_models` names them. They are written
+  as KiCad writes them: `(hide yes)` only when hidden, `(opacity …)` with four
+  decimals only when not 1, both before `(offset …)`.
+- **`replace`:** a new model with the path of a replaced one that omits
+  `visible` or `opacity` keeps that model's value (each replaced model lends its
+  values once). A replaced model that was hidden or transparent and whose path
+  no new model has is reported in the new `warnings`.
+- **Layout:** the block is written as KiCad lays it out, each transform and its
+  `(xyz …)` on its own line, in the file's own indentation, so a KiCad save no
+  longer rewrites it. `kicad-cli fp upgrade --force` of a KiCad 10 file the tool
+  changed gives it back unchanged.
+- **Answer:** `warnings`, always present, lists what `replace` dropped.
+- **Refused** as `invalid_argument` on `models`: an `opacity` outside 0 to 1 or
+  not a number, a `visible` that is not a boolean.
+
+`get_footprint_info` now lists `models`: each model's `path`, `offset`, `scale`,
+`rotate`, `visible` and `opacity`, read as KiCad reads them (a bare `hide`, and
+a legacy `(at (xyz …))` offset in inches, included).
+
+### `update_footprints_from_library` verifies target identity, `parent` KIIDs, and preserved state from post-commit readback (patch release)
+
+[#85](https://github.com/Copperpour/Copperpour/issues/85), part B:
+
+- **Always reads back after apply:** `update_footprints_from_library` with
+  `dry_run: false` now performs a fresh `GetItems(KOT_PCB_FOOTPRINT)` readback after
+  every commit (not only when resetting text effects or changing net-tie pad groups) and
+  derives each applied change's `preserved` flags from that observed readback rather than
+  the request payload.
+- **Parent-field compatibility (KiCad 10.0.6+):** observed on KiCad 10.0.8 (KiCad 10.0.6
+  and 10.0.7 follow `board_types.proto` `Since: 10.0.6` and remain unobserved validation
+  debt), KiCad preserves `FootprintInstance.parent` (the board KIID) and regenerates
+  every rebuilt child's read-only `parent` KIID to the parent footprint's KIID. Apply
+  verifies that every updated footprint is present by its exact KIID, kept its
+  `FootprintInstance.parent`, has all child `parent` KIIDs pointing to it (and present on
+  KiCad 10.0.6+ or whenever pre-update readback carried child parents), and preserved its
+  planned instance state; any mismatch or failed readback returns
+  `mutation_outcome_uncertain` instead of `status: "applied"`. On KiCad `< 10.0.6` when
+  pre-update readback has no child parents, absent `parent` fields remain accepted while
+  wrong non-empty child `parent` KIIDs are still flagged.
+- **Pre-write refusal:** a board footprint missing its KIID is refused with
+  `status: "conflict"` (`footprint_update_conflict`) before any IPC write.
+
+### Placement and `update_footprints_from_library` carry user-text justification, mirror, bold, italic, line spacing and non-square sizes (minor release)
+
+[#85](https://github.com/Copperpour/Copperpour/issues/85), part C:
+
+- **Now refreshed:** `update_footprints_from_library`, and Update PCB's
+  footprint replacement, take a library footprint whose `fp_text user` has
+  `(justify …)` (`left`, `right`, `top`, `bottom`, `mirror`), `(bold …)`,
+  `(italic …)`, `(line_spacing …)` or a font `(size height width)` whose
+  height and width differ. Before, they refused it by name ("fp_text user
+  effects clause 'justify' is not supported losslessly", "fp_text user font
+  clause 'bold' …", "fp_text user non-square font size …"). In KiCad 10.0.8's
+  stock library that unblocks 89 footprints. A placed text that has lost one of
+  these effects plans `graphics`; one placed from an unchanged library plans
+  `noop`.
+- **Now carried by placement:** `place_component` and the other live placement
+  tools give such a text the library's effects, and no longer list those
+  clauses in `not_carried`. Before, the text was placed centred, regular and
+  square.
+- **Back side:** a library text with `(justify mirror)` reads unmirrored on a
+  back-side footprint, as KiCad's flip leaves it.
+- **Kept upright:** KiCad turns a keep-upright text that a rotation or a flip
+  leaves at 180° or more back by 180° and swaps its justification, so `right
+  bottom` at 270° is held as `left top` at 90°. The refresh now compares the
+  two as the same text, for user texts and for justified fields alike, where it
+  used to plan `graphics`, `metadata` or `text_effects` for them.
+- **Still refused:** a font `(face …)`, any other `effects` clause, and a
+  `justify` that names a side twice, two sides of one axis, or a value KiCad
+  does not write (such as `center`).
+
+### Freerouting discovery takes the highest JAR version in a directory (patch release)
+
+When `route_specctra_dsn` or `check_freerouting` is called without `jar_path`
+and one searched directory holds several Freerouting JARs, Copperpour now uses
+the one with the highest version in its file name (`freerouting-2.6.0.jar`
+over `freerouting-2.5.0.jar`, `2.10.0` over `2.9.0`, a release over a
+`-SNAPSHOT` of the same version). It used to take the first in name order,
+which kept an old JAR in use after a newer one was installed next to it. The
+order in which locations are searched is unchanged. Pass `jar_path` to pin a
+specific JAR.
+
+### `get_installation_info` reports cached KiCad prerequisite health (minor release)
+
+The result adds `prerequisite_health` with `source`, `checked_at_unix_ms`, and
+observations for the KiCad CLI and IPC. The server records the startup
+assessment in the background. Pass `{"refresh_prerequisite_health": true}`
+to take a fresh sample with the current server configuration and cache it.
+
+The existing `kicad` block now reports cached CLI evidence. With a blank
+`kicad_cli` setting, that block keeps the viewer's installation discovery.
+The health finding reports `disabled` for CLI-backed tools that honor the
+blank value.
+The existing `ipc` block reports an explicit endpoint, a single discovered
+candidate, or recent routing evidence from live tools. Multiple automatic
+candidates without routing evidence report `ambiguous` and may leave
+`configured` false at startup. Live operations keep their endpoint
+disambiguation and target checks. For communication and PCB readiness,
+read `prerequisite_health.ipc`. Endpoints continue to be redacted.
+
+### `get_symbol_info` lists every pin and counts pins as KiCad does (minor release)
+
+[#712](https://github.com/Copperpour/Copperpour/issues/712), as agreed there.
+`get_symbol_info` dropped every pin whose number another pin of the symbol had
+already used, so a duplicate was hidden and `pin_count` was the number of
+distinct pin numbers.
+
+- **Pins:** every pin is listed, each with `unit` and `body_style` (the values
+  `edit_symbol_pin` takes; `null` for a unit whose name KiCad would not read). A
+  De Morgan symbol lists each pin once per body style.
+- **Derived symbols:** a symbol that `extends` another shows its root's pins,
+  as KiCad does; pins written on the derived symbol itself are not shown.
+- **`pin_count`:** KiCad's count (`LIB_SYMBOL::GetPinCount`): the pins of every
+  unit in body style 1, a pin of body style 0 included, a stacked number such
+  as `[2,3,6,7]` counting once per pin; a run like `[1-1000000000]` is counted,
+  never expanded. Correct symbols with one drawing per
+  pin keep their count. It changes for:
+  - stacked numbers, which counted once (`TL431D` 3 → 6): a fix;
+  - a pin drawn in two units under one number, such as a shared clock or
+    clear, which KiCad counts twice (`74LS78` 14 → 16), as its chooser and
+    footprint filter do;
+  - real duplicates, which were hidden (two pins 8 in one unit: 17 → 18).
+
+  Of KiCad 10.0.8's 22,911 stock symbols, 72 change.
+- **`warnings`:** new, present only when there is one: each pair of pins KiCad's
+  symbol checker reports as duplicates (same number, unless both body styles
+  are set and differ), with both pins' names, positions, units and body styles.
+  Where stacked runs overlap, a pair is reported once for the overlapping range
+  (`duplicate pin numbers 500-1000000000: …`), not once per number.
+
+Callers that compared `pin_count` with a footprint's pad count see the
+difference for shared pins; the warning names them.
+
+### Pin routing recognizes hidden pin-tip contact (patch release)
+
+`connect_pins` now returns `already_connected: true` with `x` and `y` when
+verified hidden pins already connect by contact on the saved schematic. It
+does not write a wire. `batch_connect_pins` lists these pairs in
+`already_connected`; `connected_count` still counts only drawn routes.
+
+No caller changes are needed. Both tools still refuse coincident `no_connect`
+and `unconnected` pins, including selected alternates. For visible and hidden
+pins alike, they now refuse coincident contact when a saved placement angle is
+missing, nonnumeric or unsupported, or when a placement or library pin has
+multiple position records. Saved instance paths must have a reference and a
+unit, and their units must match the placed unit. If references differ, both
+requested references must match the same applicable sheet path. In that case
+the tools refuse noncanonical path spellings rather than risk confusing
+two records for the same path. KiCad annotates each reuse of a sheet separately.
+
+### `report_issue` and `discard_pending_reports` meta-tools and `[issue_reporting]` config (minor release)
+
+Added optional Sentry issue reporting behind the default-on `issue-reporting` Cargo feature (omitted from `--no-default-features` offline builds):
+
+- New meta-tools `report_issue` and `discard_pending_reports` (available via `call_tool` only when `call_tool_allow_writes = true`).
+- New `[issue_reporting]` config keys (`enabled`, `capture`, `automatic`) and env overrides `COPPERPOUR_ISSUE_REPORTING=0` and `DO_NOT_TRACK=1`.
+- Automatic sending is off by default; panics, `handler_error`, and `mutation_outcome_uncertain` results are scrubbed and stored locally as pending reports and surfaced via `pending_reports` in tool results and `initialize` instructions.
+
+### Library footprint pad metadata is carried through live placement and refresh (patch release)
+
+`update_footprints_from_library`, `place_component`, `place_component_array`,
+`duplicate_component` and `update_pcb_from_schematic` now carry the
+library's pad-local drill offsets, pad copper clearance, chamfered roundrects,
+trapezoid deltas and unconnected annular-ring modes through KiCad's typed
+footprint API. Explicit zero pad clearance follows the source KiCad file
+version. Rerun a previous refresh dry run to obtain a new plan revision.
+
+`repair_corrupted_footprints` carries this metadata on front-side repairs.
+A legacy back-side repair that would rebuild this metadata returns `conflict`.
+
+A refresh still reports `conflict` for unsupported library padstack clauses,
+including per-layer padstacks, nested drill clauses other than `offset`, and
+annular-ring removal on pads that KiCad cannot save with that mode.
+If fresh post-commit readback cannot confirm the planned pads of a footprint
+with this metadata, refresh reports `mutation_outcome_uncertain`.
+
+### Library tool refusals carry structured `error.kind` envelopes (minor release)
+
+Refusals from `list_library_footprints`, `get_footprint_info`,
+`get_symbol_info`, `create_symbol`, `list_footprint_libraries`,
+`list_symbol_libraries`, `register_footprint_library`, and
+`register_symbol_library` now return structured JSON error bodies
+(`{"message": ..., "error": {"kind": ...}}`) instead of plain-text
+`handler_error` messages (#741).
+
+The existing human-readable refusal text is preserved verbatim in `message`:
+
+- `invalid_argument`: non-directory existing paths passed to
+  `list_library_footprints`, malformed `lib_id` syntax or missing symbols in a
+  resolved library (`get_symbol_info`), invalid `graphics` / `units[].graphics`
+  / `pins` / `units[].pins` / `power_pins` arguments in `create_symbol`, and
+  missing or unusable `project` paths in `register_footprint_library` and
+  `register_symbol_library`.
+- `file_not_found`: absent `library_path` directories
+  (`list_library_footprints`), unresolved footprint paths or
+  `Library:Footprint` identifiers (`get_footprint_info`), unresolved
+  `Library:Symbol` libraries (`get_symbol_info`), and unreadable global or
+  project `fp-lib-table` / `sym-lib-table` files (`list_footprint_libraries`,
+  `list_symbol_libraries`). Unresolved `Library:Footprint` and
+  `Library:Symbol` identifiers leave `absolute_path` empty (`""`).
+- `malformed_file`: pads with missing or non-numeric `(at ...)` positions or
+  unreadable definitions when `get_footprint_info` is called with
+  `include_pads: true`.
+- `conflict` and `stale_target`: `FootprintGraphicsError::Conflict` and
+  `FootprintGraphicsError::StaleTarget` errors surfaced by `get_footprint_info`
+  when `include_graphics: true` or `graphics_layer` is supplied.
+
+Callers inspecting tool error text should read the `message` field of the JSON
+error body or branch on `error.kind`.
+
+### Live footprint edits refuse a footprint that owns groups (patch release)
+
+KiCad 10.0.8 rebuilds a footprint from the message a tool sends when it
+updates the footprint over the API, and that message carries no groups, so
+every group the footprint owned was dropped while the tool reported success.
+On a board open in KiCad, these tools now refuse instead, before anything is
+written, when a footprint they would change owns a group:
+
+- `move_component`, `rotate_component`, `set_component_placements`,
+  `repeat_layout` (also with `dry_run: true`) and `align_components`;
+- `edit_component` with an edit, `set_footprint_field`, `edit_footprint_field`
+  and `set_footprint_field_style` (every footprint when `references` is
+  omitted);
+- `edit_board_footprint_graphic`, `set_pad_net`, and
+  `set_placed_footprint_models` with `append`, `replace` or `remove`.
+
+The refusal is `plan_blocked`, with one reason per footprint naming it, how
+many groups it owns, and the KiCad PCB editor action that keeps them. A batch
+is refused whole, naming every such footprint. `repair_corrupted_footprints`
+reports a `footprint_children_not_carried` diagnostic per such footprint, so
+its plan is a `conflict`. Membership of a board-level group is not ownership
+and is not refused.
+
+Each of these calls now reads the board once with `SaveDocumentToString`
+before it writes. `flip_component`, which uses KiCad's own flip, and the
+closed-board paths, which edit the board file, are unchanged. Make such edits
+in KiCad's PCB editor, or ungroup the footprint's items first.
+
+### Named net labels refuse anchors that miss pin tips (minor release)
+
+`connect_to_net` and `batch_connect_to_net` no longer place a label or stub
+at a named pin if KiCad would read its anchor away from the pin tip. This
+can happen with a legacy saved symbol angle such as `90.5`. The single tool
+returns `plan_blocked` without writing. The batch lists each skipped pin in
+`errors` and saves any successful siblings. If it applies nothing and rejects
+an anchor, it also returns `plan_blocked`. Correct or resave the symbol's
+orientation in KiCad and retry only the skipped pins. Explicit coordinate
+placement in `connect_to_net` is unchanged.
+
+Nearby labels and wires no longer count as duplicates in the batch. If an
+older call left an item off the tip, retrying after correcting the angle
+puts the new connection on the pin and leaves the old item for you to remove.
+
+### Named-pin routes reject repeated symbol positions (patch release)
+
+`connect_pins` and `batch_connect_pins` refuse to draw a route if any placed
+symbol on the saved sheet has more than one direct `(at ...)` record. KiCad
+rejects a malformed second record and uses the last record when both are
+valid; Copperpour's pin lookups use the first.
+
+The refusal names the symbol in `plan_blocked` or the batch `errors` list
+and does not write. Restore a loadable sheet or verify the position in KiCad
+and resave it before retrying.
+
+### Placement, Update PCB and `update_footprints_from_library` carry net-tie pad groups (minor release)
+
+[#85](https://github.com/Copperpour/Copperpour/issues/85), part A:
+
+- **Now carried by placement:** a library footprint's `(net_tie_pad_groups …)`, by `place_component`, `place_component_array`, `duplicate_component` and `add_mounting_hole` while the board is open in KiCad, and by `update_pcb_from_schematic` when it adds or replaces a part. Before, placement left the groups out and listed "footprint child 'net_tie_pad_groups' is not carried by typed placement" in `not_carried`, so a net tie reached the board as a footprint whose copper shorts its nets.
+- **Now refreshed:** `update_footprints_from_library` takes such a footprint, which it refused by name ("footprint child 'net_tie_pad_groups' is not supported by typed library refresh"), and gives the placed footprint the library's groups, as KiCad's Update Footprints from Library does. A footprint whose groups differ from the library's, in their pads or their order, plans the new `changed_domains` value `net_ties`; one placed from an unchanged library plans `noop`. The apply reads the groups back from the board, and a board that does not hold them makes the result `mutation_outcome_uncertain`.
+- **Older files:** a library footprint of format 20220815 or older whose keywords start with "net tie" has one group of every pad, as KiCad reads it.
+- **KiCad 10.0.0:** its API stores a group's pad numbers joined with a space, which KiCad then reads as one pad, and its readback cannot show that. On 10.0.0, placement leaves the groups out and lists them in `not_carried` (Update PCB in a `not_carried` diagnostic), and the refresh and Update PCB's replacement refuse such a footprint as `unsupported_library_footprint` before writing.
+- **Now refused:** a group KiCad's API would not give back as the library writes it refuses the footprint in each of these tools, naming the group, on the closed-board placement path too: a clause holding anything but quoted strings, a group that names no pad or has an empty pad number, a pad number with a backslash or whitespace in it, a group not written as its pad numbers joined with `", "` (such as `"1,2"`), a pad the footprint does not have, or a pad named twice. Before, placement listed the clause in `not_carried` and the refresh refused it by name.
+- **Unchanged:** `repair_corrupted_footprints` keeps the board footprint's own groups, as it keeps the rest of its definition, and no longer lists the clause in `not_carried`. An Update PCB update of a part already on the board keeps its groups.
+
+### New schematic wires are written with a stroke (patch release)
+
+`add_wire`, `batch_add_wire`, and the stubs `add_power_symbol`,
+`batch_add_power_symbol`, `connect_to_net` and `batch_connect_to_net` draw, wrote
+each new wire without `(stroke …)`. KiCad reads such a wire, but tools that expect
+every wire to have one, such as KiBot, fail on it
+([#899](https://github.com/Copperpour/Copperpour/issues/899)). Each new wire now
+gets `(stroke (width 0) (type default))`, the stroke KiCad 10.0.8 gives a new wire
+and writes for it. Arguments and responses are unchanged. Wires already in a file
+keep what they have: re-save a sheet with KiCad, or run `kicad-cli sch upgrade
+--force`, to add the stroke to older stroke-less wires.
+
+### IPC recovery steps and PCB guidance now recommend `open_board` (patch release)
+
+When a live PCB tool fails because no PCB editor is listening at the endpoint
+(`no_pcb_editor_at_endpoint`), no PCB documents are open (`no_open_documents`),
+a different board is open (`wrong_document`), or the previously bound board is
+no longer uniquely open (`stale_document`), `recovery.next_steps` now includes
+an `agent` step recommending `open_board` (in the `verification` toolset)
+ahead of the manual `user` fallback, instead of `open_project`.
+`UnreachableReason::NoListener` also notes `open_board` alongside
+`check_kicad_ui` and `launch_kicad_ui`. Error kinds, causes, `retry_safe`, and
+non-target recovery branches are unchanged.
+
+The bundled `kicad-pcb` skill and `copperpour` operating/troubleshooting
+guidance likewise direct agents to call `open_board` before live PCB work when
+the target board is not yet open.
+
+### PCB board, zone, outline, and live-gate refusals carry structured `error.kind` envelopes (minor release)
+
+Refusals from PCB board tools (`set_board_size`, `get_board_extents`,
+`get_layer_list`, `add_layer`, `add_mounting_hole`, `add_zone`,
+`add_copper_pour`, `import_svg_logo`), zone tools (`list_zones`,
+`delete_zone`), `replace_board_outline`, file-only board writers guarded
+against live KiCad (`set_board_stackup`, `set_design_rules`,
+`set_predefined_sizes`, `copy_routing_pattern`, `place_decoupling_caps`,
+`refine_placement_force_directed`, and netclass writers), and live-IPC board
+writers (such as `set_component_placements`, `place_component`,
+`flip_component`, `set_title_block`, and footprint/graphic writers) now return
+structured JSON error bodies (`{"message": ..., "error": {"kind": ...}}`)
+instead of plain-text `handler_error` messages (#741).
+
+The existing human-readable refusal text is preserved verbatim in `message`:
+
+- `invalid_argument`: non-canonical `layer_name` in `add_layer`, invalid
+  `pad_connection`, missing or under-length `points`, and undeclared `net_name`
+  on legacy boards in `add_zone` / `add_copper_pour`, SVGs without fillable
+  `<path>` elements in `import_svg_logo`, missing/non-string `board` paths in
+  `list_zones` / `delete_zone`, and live preflight argument refusals (missing
+  or duplicate references, invalid rotation).
+- `file_not_found`: missing board files in `get_board_extents`,
+  `get_layer_list`, `add_mounting_hole` (file path), `list_zones`, and
+  `delete_zone`.
+- `malformed_file`: malformed board S-expressions in `get_board_extents`,
+  `get_layer_list`, `add_layer` (missing or unbalanced `(layers)` block), and
+  `add_mounting_hole` (file path or malformed resolved `.kicad_mod` library
+  footprint).
+- `plan_blocked`: non-segment `Edge.Cuts` outlines in `set_board_size`,
+  exhausted inner copper layer IDs `1..=30` in `add_layer`, live `Edge.Cuts`
+  shapes lacking UUIDs in `replace_board_outline`, and incomplete live
+  preflight checks.
+- `unsupported_capability`: live preflight refusals for unsupported footprint
+  or board item types.
+- `conflict`: file-only PCB writers (`set_board_stackup`, `set_design_rules`,
+  `set_predefined_sizes`, `copy_routing_pattern`, `place_decoupling_caps`,
+  `refine_placement_force_directed`, and netclass writers) refused when KiCad
+  currently holds the exact board open, and concurrent revision conflicts in
+  `add_mounting_hole`.
+- `editor_unavailable`: live-IPC write refusals when KiCad's endpoint has no
+  PCB editor open or does not implement `GetOpenDocuments`, with structured
+  `recovery` guidance.
+- `mutation_outcome_uncertain`: post-commit readback failures, missing
+  footprints, or ambiguous references in `add_mounting_hole` (file path).
+- `handler_error` with structured `recovery` guidance: live-IPC write
+  rejections when KiCad answered with an error status or failed the live write
+  (writers keep `handler_error` rather than `editor_unavailable`, matching
+  other IPC write paths, because the editor was reachable and the mutation
+  outcome is unknown).
+
+Callers inspecting tool error text should read the `message` field of the JSON
+error body or branch on `error.kind`.
+
+### PCB component tool refusals carry structured `error.kind` envelopes (minor release)
+
+Refusals from `place_component`, `move_component`, `rotate_component`,
+`batch_place_components`, `flip_component`, `repair_corrupted_footprints`,
+`get_component_pads`, `get_pad_position`, `place_component_array`, `align_components`,
+`duplicate_component` (and sibling closed-board callers `place_decoupling_caps`,
+`refine_placement_force_directed`, and `repeat_layout`) now return structured
+JSON error bodies (`{"message": ..., "error": {"kind": ...}}`) instead of
+plain-text `handler_error` messages (#741).
+
+The existing human-readable refusal text is preserved verbatim in `message`
+(except IPC-wrapped failures in `place_component_array` and `align_components`,
+which now drop the `"IPC array error: "` / `"IPC align error: "` prefix and
+route through structured envelopes with recovery guidance where applicable):
+
+- `invalid_argument`: malformed `Library:Footprint` identifiers, missing
+  footprints or pads (`get_component_pads`, `get_pad_position`), invalid or
+  overflowing array dimensions and reference ranges (`place_component_array`),
+  duplicate array target references (`place_component_array`), and invalid
+  `references`/`axis` arguments (`align_components`).
+- `file_not_found`: unresolved or unreadable library footprint files in
+  `place_component`, `place_component_array`, and `duplicate_component`,
+  including a source footprint whose saved id names no library
+  (`duplicate_component`).
+- `malformed_file`: unusable closed-board S-expressions (`ClosedBoardError::Unusable`),
+  malformed library footprint files (`place_component`, `place_component_array`,
+  `duplicate_component`), failed pre-6.0 `(module …)` upgrades
+  (`place_component`), and pads with missing/invalid positions or unreadable
+  definitions in saved boards (`get_component_pads`).
+- `plan_blocked`: closed-board back-side (`B.Cu`) placement when the footprint
+  cannot be mirrored without live KiCad (`place_component`).
+- `editor_unavailable`: live-IPC-only refusals when KiCad is unreachable or
+  does not hold the requested board (`repair_corrupted_footprints`,
+  `place_component_array`, `align_components`).
+- `conflict`: live KiCad reporting zero pads for a footprint when the saved
+  board file has pads (`get_component_pads`).
+- `wrong_document`, `wrong_project`, `ambiguous_open_board`,
+  `ipc_outcome_unknown`, `ipc_batch_recovered`, and structured `handler_error`
+  with recovery guidance: IPC target, rejection, and uncertain-outcome
+  classifications in `place_component_array` and `align_components` via
+  `ipc_failure_result`.
+
+Callers inspecting tool error text should read the `message` field of the JSON
+error body or branch on `error.kind`.
+
+### Labels on pins no longer join lone passing wires (patch release)
+
+A label on a pin or a no-connect flag does not name a lone passing wire. A label over
+multiple wires can still join them. `add_schematic_connection` refuses a route into
+the unrelated net before writing if joining it would short the nets.
+
+### Add `plan_schematic_cleanup` (minor release)
+
+Load `sch_readability` and call `plan_schematic_cleanup` with `schematic` and opposite
+region corners `x1`, `y1`, `x2`, `y2` in millimetres. The optional `movable` list
+defaults to empty. The tool considers branch-free pin-to-pin runs. It may move a
+listed symbol along with power symbols and no-connect markers on its pin tips, or
+move a listed power symbol onto a short stub. It can remove a listed redundant
+power symbol only if the same rail is already driven on the drawn node.
+An isolated power lead can also be rerouted without moving its power symbol,
+including a `PWR_FLAG`. For a listed power symbol, the stub competes with the reroutes.
+The region selects runs wholly inside the box and power contacts inside it. After
+each step, the planner selects again with the same box on the in-memory sheet.
+A carried power contact that enters the box can get a stub in the same preview.
+A checked edit can extend beyond the box; those steps have
+`extends_outside_region: true` and report the proposed positions.
+
+The response is a preview of the saved sheet, not unsaved editor state. It returns
+the same `revision` token as `list_schematic_texts`. Steps are ordered and include
+the wire UUIDs to remove, old and new symbol and no-connect positions, the proposed
+route, junction changes, any removed power symbol UUID, and the run length before
+and after. `skipped` explains why eligible runs or listed power symbols stayed put.
+Replay the steps in order. A later step can replace a wire introduced by an
+earlier step, which lists the wire's ID in `wire_uuids_added`.
+The preview stops when no further step qualifies. If more cleanup is possible
+after 256 steps, it returns `plan_blocked` without a partial plan. Select a smaller
+region and try again.
+
+A new pin-to-pin run must be at least 2.54 mm long. Moving a power symbol onto a
+stub uses the by-pin `add_power_symbol` rotation rule. If facing away from the
+connected symbol would take a quarter turn, cleanup keeps the library direction
+when it clears the surrounding drawing and pin corridors. It turns the power
+symbol away when the library direction is blocked or would face back across the
+connected symbol.
+
+Each step must earn `improved` from `compare_schematic_layout` and pass its
+preservation gate. Better score tiers take priority over shorter wire length.
+
+The preview writes nothing and needs no KiCad process. It does not rename nets,
+add labels or add sheets. Applying a plan is separate.
+
+### `plan_schematic_split` measures a block's sheet interface (minor release)
+
+Load `sch_readability` to call `plan_schematic_split` directly, or use `call_tool`.
+Pass the saved `schematic` path and `symbols`, an array of `{"uuid": "...", "unit": 1}`
+selectors for placed parts. Include every placed unit of a selected part. The reply
+identifies the saved sheet instance and its file `revision`, excluding unsaved edits.
+Unrelated unannotated references such as `R?` do not block a plan, but a selected
+reference with multiple placements of the same unit still does.
+
+The report counts each net in the saved sheet's graph once. A sheet pin, hierarchical
+label or global name marks a declared exit or scope, not a verified connection through
+another sheet. The report lists internal nets, boundary pins and scoped aliases, and
+separates signal ports, rails and project-wide labels. A pin's `ordinal` is its
+zero-based index in the resolved pin list for that placed unit, so stacked pins
+with the same pin number can be distinguished. Confirm every suggested pin name
+and direction. Suggested names preserve KiCad's active-low overbar (e.g. `~{SRCLR}`).
+Keep existing global scope or stop; do not promote
+a local signal to a global label. `recommendation` is `keep` when the block hides no
+nets or exposes more signals than it hides. `split` is readability advice only.
+
+`supporting_parts` lists two-terminal passive parts outside the selection that share
+drawn wiring with it. `stranded_parts` identifies those without a nearby retained peer
+or sheet port on their drawn islands. Distance is measured between pin endpoints.
+A shared name alone never makes a part a candidate. Review `boundary_wires`,
+`boundary_labels` and `boundary_power_symbols` before splitting. Wires include
+the whole crossing island, not just the segments you might cut. Power symbols
+on that island are listed separately from block-only power symbols.
+
+The tool refuses reused or ambiguous sheet instances, even when different
+placements share one path. It also refuses unresolved geometry or scopes,
+buses, and conflicting port names. Pin names and direction use the saved active
+alternate. The tool refuses a power name that requires text-variable expansion.
+It does not run KiCad, resolve project-wide connectivity, or read the PCB.
+No project files are written. Compare the finished design separately if you proceed.
+
+### `kicad_plugin_init` and `--config` refuse invalid startup configuration (patch release)
+
+`kicad_plugin_init` in the embedded `copperpour_plugin` library previously
+returned `1` and silently substituted built-in defaults when an explicit
+configuration path was empty or invalid UTF-8, when an explicit configuration
+file was missing, unreadable, or malformed, or when a selected search-path file
+was malformed. It now loads configuration synchronously before creating the
+Tokio runtime or starting any transport:
+
+- On failure, `kicad_plugin_init` returns `-1`, writes a structured JSON
+  refusal line (`kicad_plugin_init: {...}` with `outcome: "failed"`,
+  `started: false`, `defaults_substituted: false`, `origin`, and `error`) to
+  `stderr`, records it in `copperpour_plugin::last_startup_refusal()`, leaves
+  the plugin uninitialized so a later valid call can succeed, and starts no
+  server.
+- Passing `NULL` continues to use the default search path and falls back to
+  built-in defaults only when no configuration file exists.
+- The standalone `copperpour` binary now refuses a trailing `--config` with no
+  value or a repeated `--config` flag instead of silently falling back to
+  search-path discovery or ignoring the second path.
+
+Callers that previously ignored the `kicad_plugin_init` return code or relied
+on silent fallback from a broken configuration path must pass a valid file path
+or `NULL` (Part of #741).
+
+### Named-pin power symbols get a wire stub by default (minor release)
+
+`add_power_symbol` with `reference` and `pin_number` now adds a straight 2.54 mm stub and
+puts the power symbol at its end. Set `stub_length` to a multiple of 1.27 mm to change
+the length, or to `0` to keep the old placement and automatic rotation on the pin tip.
+An explicit `rotation` still wins. Coordinate placement with `x` and `y` is unchanged.
+Only named pins accept a nonzero `stub_length`.
+
+Without `rotation`, the symbol keeps its library direction where clear and faces away
+from the pin's body when it would otherwise collide or point back at the symbol.
+Successful by-pin placements report `wire` (or `null` at zero length), `orientation`
+and `text_overlaps`. The overlap list includes collisions involving the new power value
+or stub, and any neighbouring pin's stub corridor the symbol crosses. An automatic
+fallback or a remaining corridor crossing comes with an `orientation_reason`. An empty
+`text_overlaps` means no findings among the geometry that could be checked.
+`bounds_unresolved` lists symbols whose drawing bounds could not be checked. Missing
+drawing bounds do not block a stub when all pin positions are known. A pin already
+connected to a net-naming power symbol still returns `already_connected` without writing.
+
+`batch_add_power_symbol` keeps the shape and orientation of accepted bars. Pin tips
+must line up exactly for a bar; a nearly aligned row uses separate stubs so none of its
+pins are left disconnected. The obstacle check also catches undotted crossings and
+directive labels. An unjoined pin gets its own
+stub and the same automatic rotation as `add_power_symbol`. Its clearance reports
+are in `groups[].symbol.text_overlaps` and `groups[].symbol.bounds_unresolved`.
+An optional `rotation` in each `pins` entry applies to its own stub. Joined bars list
+pins whose overrides were ignored in `groups[].ignored_rotations`. Look for
+`wire_uuids` even when `joined` is false; that still means
+the pin does not share a bar. `stub_length` must still be positive for a batch.
+
+A blocked stub returns `plan_blocked` before writing that stub. In a batch, check
+`errors` for blocked pins: other pins may have been placed. If no new stub can be
+placed, the batch returns an error without writing. Inspect the reported obstacle and
+change the layout or stub length before retrying only the blocked pins.
+To place a single power symbol on an already-wired tip without adding another wire, use
+`stub_length: 0`.
+
+If any symbol on the sheet has no usable pin geometry, no new stub can be checked.
+`plan_blocked` names the unresolved symbol. A batch lists each affected pin in `errors`
+and writes nothing if all are blocked. Restore the embedded definition or explicitly
+use `add_power_symbol` with `stub_length: 0` on a pin that can be resolved.
+
+### Add `preview_block_placement` (minor release)
+
+Load `sch_readability` to preview supporting-part placement around an anchor on one saved
+schematic. Select the anchor and movable members by placed UUID and unit, assign bypass
+capacitors to a specific anchor supply pin, and identify fixed objects by UUID. Membership
+suggestions report the matching and competing pins separately from the proposed edits.
+
+The tool reads one saved revision. It does not write, read unsaved editor state, or run
+KiCad. The result gives the saved revision, score comparison, blockers, and any plan.
+A missing placed UUID returns `stale_target`; duplicate placed UUIDs return
+`ambiguous_target`. A wrong unit or unknown pin returns `invalid_argument` with the
+argument path. `blocked` is a successful preview of a valid request that cannot meet
+placement or routing constraints.
+
+The preview's `wire_length_mm` is a ranking length and excludes verified mandatory
+supply stubs. `comparison.excluded_supply_stubs` reports `baseline` and `candidate`,
+each with the excluded `segments` as endpoint pairs and their total `length_mm`.
+`compare_schematic_layout` still reports the full drawn length.
+
+A `grouping_adds_wire` plan is a wiring tradeoff, not a cleanup. A `null` plan means no
+edits are proposed. Recheck the revision and actual result before accepting changes.
+
+The anchor's symbol pose is fixed. Its visible Reference and Value may be moved when
+they interfere with the layout, unless the anchor UUID is explicitly fixed. A note can
+move only if selected by UUID. Paired connectors are supported on the left or right only.
+A connector must have a drawn path to its paired port; a shared rail name alone does not
+establish a drawn path.
+
+Plan poses and field positions are absolute, in millimetres and degrees. Replay field
+moves as explicit placements rather than leaving KiCad's field autoplace enabled.
+The plan identifies removals by UUID and specifies new wires and junctions by coordinates;
+a caller that constructs a new sheet must allocate their UUIDs.
+
+### The KiCad plugin drops manual MCP server controls (minor release)
+
+The Copperpour action opens the settings dialog. Existing settings and the
+optional native Specctra bridge continue to work. Claude Code, Codex, and
+other clients configured with a stdio launch command start Copperpour
+automatically.
+
+If you previously used the plugin to launch an HTTP server, copy the plugin's
+`settings.json`, set `"transport": "http"` in the copy so the server stays up with
+stdin redirected from the null device, and pass the copy with `--config`. For
+example, on macOS or Linux run
+`copperpour --config /path/to/http-settings.json </dev/null`. Point your client
+at the configured endpoint, which defaults to `http://127.0.0.1:3000/mcp`. Don't
+set `"http"` in the plugin's own file if a client launches the installed binary
+over stdio: that launch reads the same file and would no longer answer on stdio.
+
+The plugin no longer reads or removes the legacy `server.pid` file or stages
+binary and config copies on Windows. Stop any legacy plugin-launched process
+still running before starting HTTP on the same address.
+
+### `replace_component` switches sheet-local placements to the requested symbol (patch release)
+
+`replace_component` now removes `lib_name` from each replaced placement. KiCad
+uses the requested embedded definition instead of the previous sheet-local
+copy. Other placements keep their own aliases. `removed_lib_symbol` can now
+name the former sheet-local definition when it had no remaining users.
+For sheets already affected by this bug, rerun the replacement on the affected
+reference to clear the stale alias.
+
+A selected placement with repeated `lib_id` fields returns `malformed_file`
+without changing the sheet. Resave it in KiCad to normalize the fields before
+retrying.
+
+### Recheck revision-checked writes before replacement (patch release)
+
+Tools that use the shared revision-checked file writer now compare the target's
+bytes again after staging and just before replacement. An intervening save or
+deletion detected by that check stops the write. The writer returns a conflict
+for changed bytes, a missing file, or a target that becomes non-regular before
+replacement. Tools keep their respective conflict response kinds.
+
+A target that is not a regular file at the first check fails before staging
+with a message naming the cause, not a conflict. Use the actual file path
+rather than a symbolic link to the file; reloading will not fix the path.
+Shared dispatch reports `invalid_write_target`. Configuration saves report
+`invalid_configuration` and leave the link and its target untouched.
+A case-only `rename_footprint` also checks its target before renaming.
+
+A directory sync failure after replacement leaves the outcome uncertain.
+Inspect the saved file before retrying. A no-write conflict and an uncertain
+outcome after replacement require different recovery.
+
+This does not change the guarantees of other write modes. A writer that ignores
+Copperpour's lock can still save between the last check and the rename.
+
+### Rigid moves preserve named nets without local pins (patch release)
+
+`move_region` with `include: "all"` now returns `plan_blocked` before
+writing if the move changes a named net, even when no pin on the moved
+sheet witnesses the change. For example, moving a global label onto a
+different named wire may join pins on other sheets. Move the label and
+wire together, or keep their anchors separate if the nets should stay
+independent. Arguments and result keys are unchanged.
+
+### Label rotation refuses ambiguous positions (patch release)
+
+`rotate_schematic_label` and `batch_rotate_labels` now return `ambiguous_target`
+when several labels of the requested name share the requested position.
+Nothing is written, including earlier entries in a batch. Choose the intended
+UUID from `error.candidates` and retry with `uuid` instead of `net`, `x` and `y`.
+
+### Copper routing edits report zone-refill guidance (minor release)
+
+Successful `route_trace`, `route_pad_to_pad`, `add_via`, `delete_trace`,
+`modify_trace`, and `route_differential_pair` responses add a `zone_refill`
+object to the existing JSON body. It contains only a `remedy` string. The
+tools neither inspect nor refill zones, so the field does not say whether
+the board has zones or whether any fill is stale. Refusals and errors do
+not include this field. All existing response fields are unchanged.
+
+If the edited board has copper zones, await the edit and then run `run_drc`
+on that board with `refill_zones: true` and `sync_live_board: true`. Or call
+`refill_zones` on the live board first and await it, then save the board
+before running DRC against the saved file. `refill_zones` does not save
+the board itself.
+
+The Specctra plan and apply responses keep their inventory-based
+`zone_refill` fields (`required`, `zones`, `remedy`) unchanged.
+
+### Schematic component tool refusals carry structured `error.kind` envelopes (minor release)
+
+Refusals from `add_schematic_component`, `edit_schematic_component`,
+`get_schematic_component`, `get_schematic_pin_locations`,
+`add_component_annotation`, `group_components`, `update_symbols_from_library`,
+`replace_component`, and `move_connected` now return structured JSON error
+bodies (`{"message": ..., "error": {"kind": ...}}`) instead of plain-text
+`handler_error` messages (#741). In `batch_place_components`, out-of-range
+`unit` failures now report `"invalid_argument"` in `failures[i].kind` instead
+of `"handler_error"`.
+
+The existing human-readable refusal text is preserved verbatim in `message`:
+
+- `invalid_argument`: out-of-range `unit` in `add_schematic_component`,
+  `batch_place_components`, and `replace_component`; built-in property names
+  passed to `add_component_annotation`; empty `references` in
+  `group_components`; `unit` overrides on multi-unit components in
+  `replace_component`; and invalid `fields`, `field_placements`, or missing
+  multi-unit `unit` arguments in `edit_schematic_component`.
+- `stale_target`: missing component references in `get_schematic_component`,
+  `get_schematic_pin_locations`, `update_symbols_from_library`, and
+  `replace_component`, plus missing target fields or units in
+  `edit_schematic_component`.
+- `malformed_file`: missing embedded `lib_symbols` definitions or unflattened
+  `(extends ...)` stubs in `get_schematic_pin_locations`; malformed or missing
+  `lib_id` blocks or inconsistent unit `lib_id`s in `replace_component`; and
+  malformed symbol, property, or `(instances ...)` blocks in
+  `add_component_annotation` and `edit_schematic_component`.
+- `plan_blocked`: replacing a multi-unit component with a symbol that lacks one
+  of its placed units in `replace_component`, adding a custom property to
+  missing units when existing units mix private and public copies in
+  `add_component_annotation` or `edit_schematic_component`, and zero-effect
+  field edits in `edit_schematic_component`.
+- `unsupported_capability`: calling unimplemented `move_connected`.
+
+Callers inspecting tool error text should read the `message` field of the JSON
+error body or branch on `error.kind`.
+
+### Schematic hierarchy tool refusals carry structured `error.kind` envelopes (minor release)
+
+Refusals from `add_hierarchical_sheet`, `edit_sheet`, `move_sheet`,
+`delete_sheet`, `duplicate_sheet`, `get_sheet_hierarchy`,
+`renumber_sheet_pages`, `import_sheet_pins`, `add_sheet_pin`,
+`edit_sheet_pin`, `delete_sheet_pin`, and `validate_sheet_pins` now return
+structured JSON error bodies (`{"message": ..., "error": {"kind": ...}}`)
+instead of plain-text `handler_error` messages (#741).
+
+The existing human-readable refusal text is preserved verbatim in `message`
+(and in `error.reason` for `invalid_argument` refusals):
+
+- `invalid_argument`: missing or duplicate sheet/pin names, invalid `pin_type`
+  or relative `sheet_file`/`new_file` paths, parent-referencing or cyclic
+  sheet placements, and empty field-change requests (`field: "fields"`).
+- `file_not_found`: missing root, source, or child `.kicad_sch` files on disk.
+- `conflict`: existing target files in `duplicate_sheet`, unreadable or
+  over-depth descendant files during hierarchy relinking, and exhausted page
+  numbers.
+- `malformed_file`: a sheet missing its required `Sheetname` or `Sheetfile`
+  property during `edit_sheet`.
+- `plan_blocked`: `import_sheet_pins` when an edge cannot fit all pins without
+  placing one past a sheet corner.
+
+Callers inspecting tool error text should read the `message` field of the JSON
+error body or branch on `error.kind`.
+
+### Net label rename refusals carry structured `error.kind` envelopes (minor release)
+
+`rename_schematic_net_label` refusals that were plain-text `handler_error` messages
+now return structured JSON error bodies (`{"message": ..., "error": {"kind": ...}}`)
+(#741). The human-readable text is unchanged in `message`.
+
+- `stale_target`: the sheet holds no label the call names. `reason` repeats
+  `message`. `target` names what the call asked for:
+  - `label <uuid>` for a `uuid` selection;
+  - `label '<net>' at (x, y)` for a `net` with `x` and `y`, whether no label has
+    the name or none of them stands there;
+  - `label '<net>'` for a `scope` selection.
+- `malformed_file`:
+  - a sheet of the hierarchy has a label or sheet pin with no readable name or
+    position. `path` is that sheet and `reason` the defect;
+  - the project's `.kicad_pro` could not be read or parsed for its bus aliases.
+    `path` is the project file.
+- `conflict`: the sheet's saved hierarchy does not place the given schematic,
+  although its project's ownership check did. `paths` holds the schematic and
+  the root. The ownership check already refuses an unplaced sheet as `conflict`.
+- `file_not_found`: the schematic could not be resolved to a canonical path.
+
+Callers matching tool error text should read `message` or branch on `error.kind`.
+
+### Schematic wiring tool refusals carry structured `error.kind` envelopes (minor release)
+
+Refusals from `delete_schematic_wire`, `batch_delete_schematic_wire`,
+`split_wire_at_point`, `delete_schematic_net_label`, `rotate_schematic_label`,
+`batch_rotate_labels`, `move_labels_by_offset`, `delete_no_connect`,
+`batch_delete_no_connect`, `batch_add_no_connect` and `connect_to_net` now
+return structured JSON error bodies (`{"message": ..., "error": {"kind": ...}}`)
+instead of plain-text `handler_error` messages (#741). The human-readable text
+is unchanged in `message`, except that `batch_add_no_connect` called without a
+`positions` array now says `Argument 'positions' is invalid: missing or not an
+array`, as other tools do.
+
+- `stale_target`: the sheet holds no wire, label or no-connect the call names.
+  `reason` repeats `message`. `target` names what the call asked for:
+  - `wire <uuid>`, `wire (x1, y1)-(x2, y2)` or `wire through (x, y)`;
+  - `label <uuid>`, `label '<net>' at (x, y)`, or `label '<net>'` for
+    `move_labels_by_offset`, which takes no position;
+  - `no_connect at (x, y)`;
+  - `uuids` or `positions` when no item of a batch delete was found.
+- `plan_blocked` (`operation: "delete_schematic_net_label"`): several labels of
+  the name share the position. The tool takes no `uuid`, so remove the
+  duplicates in Eeschema.
+- `invalid_argument`:
+  - `delete_schematic_wire` given neither `uuid` nor all four coordinates.
+    `field` is `uuid` when no coordinate is given, else the first missing one.
+  - `connect_to_net` given `reference` without `pin_number`, or the reverse.
+    `field` names the missing one.
+  - `batch_add_no_connect` without a `positions` array.
+  - `batch_delete_no_connect` that deleted nothing while an item lacks numeric
+    `x` and `y`: `field` is `positions[i]` for the first such item.
+- `malformed_file`: `split_wire_at_point` parsed the wire but could not find
+  its block in the text.
+
+`split_wire_at_point` now finds a wire by its endpoints when the text search
+for its uuid misses: an unquoted uuid, as KiCad wrote before version 8, or a
+uuid an earlier item repeats. It used to refuse those wires.
+
+Callers matching tool error text should read `message` or branch on
+`error.kind`.
+
+### Add `autoplace_schematic_fields` and opt-in `autoplace_fields` (minor release)
+
+Load `sch_readability`, then call `autoplace_schematic_fields` on a saved `.kicad_sch`.
+Pass only `schematic` to preview. Each symbol is identified by UUID, reference and unit.
+The response lists old positions, proposed positions and skip reasons for its Reference
+and Value fields. Review the proposals individually. To apply, pass the returned
+`revision` and the selected fields' `approval` strings as `approvals`. A changed sheet
+requires another preview. Only approved positions are written, in one revision-checked
+write. Some proposed stacks need both fields to move. If an unapproved field would
+obstruct an approved placement, the tool refuses the request without writing.
+
+The preview reports whether a field matches the transformed library default or carries
+KiCad's existing `fields_autoplaced` marker. Neither is consent to move a saved field.
+A `do_not_autoplace` field is never offered for placement. An approved write clears
+the symbol's autoplacement marker; Copperpour adds no marker of its own. The apply
+response lists in `withdrawn_offers` any unapproved field of that symbol whose only
+evidence was the marker; a new preview reports it as `positioned`.
+
+The tool does not move wires or symbols. An eligible dedicated power lead can get a
+`move_power_to_pin` suggestion instead. The proposed stub must also be clear of other
+wires. Bus or tap contact on either route, unreadable bus or tap geometry, and new
+field collisions block the advice. Unrelated readable buses and taps do not.
+This is a drawing check, not an electrical bus membership check. Field
+clearance covers wires, net labels, measured Reference and Value text, symbol bodies
+and pins. It does not check other drawing objects, including free-text notes, sheet
+boxes and pins, bus strokes and taps, or pin names and numbers.
+
+An unreadable or non-quarter-turn saved symbol angle prevents field offers and power
+advice on the sheet. The preview reports unmeasurable fields as `cannot_measure`.
+
+`add_schematic_component` and `batch_place_components` (per component) accept
+`autoplace_fields: true` to place newly created fields in the same write.
+Their `autoplaced_fields` reports show saved positions and why a field moved or stayed.
+Fields moved away from their library defaults are reported as `positioned` on later previews.
+In a batch, the field readback follows request order. Opt-in single placement
+uses the same junction checks as batch placement, so it does not join separate
+wires at an undotted tee.
+An unmeasurable saved angle leaves new fields at their defaults. The new symbol can
+still be placed.
+With `rotate_schematic_component`, that option first previews the prospective turn.
+Repeat the same turn with its `revision`, `turn` token and `approvals` to write both
+together. Pass an empty list to approve only the turn. The preview shows each unit's
+old and proposed orientation. The apply response reports saved symbol positions
+in `placements` and approved field positions in `approved_field_placements`. The
+turn refuses newly introduced collisions
+involving measured Reference or Value text, including those caused by carrying
+unapproved fields, even if the layout score did not worsen. It also refuses a
+new component overlap even when another overlap disappears. The layout and
+electrical gate still applies. An unmeasurable saved angle blocks an opt-in turn
+before writing.
+Both apply paths report a conflict if the saved bytes changed since the preview,
+even if they no longer parse as a sheet. An unsafe plan returns `plan_blocked`;
+invalid approval IDs or turn tokens still return `invalid_argument`. On an uncertain
+turn, inspect the saved sheet before retrying. `observed_before_uncertainty` lists
+the turn and marker changes that could be verified.
+Without the option, placement and rotation behave as before.
+Explicit positioning through
+`field_placements` clears the symbol's saved autoplacement marker; changing visibility
+alone does not clear it.
+
+### Schematic connectivity uses saved coordinates (minor release)
+
+The shared schematic net graph no longer uses the 0.01 mm tolerance for
+drawn labels on horizontal or vertical wires. It checks the wire and label
+after rounding to KiCad's saved schematic coordinates (0.0001 mm units),
+including KiCad's one-unit allowance for label attachment. For example, a
+label at `y = 88.901` does not name a horizontal wire at `y = 88.9`, but a
+label at `y = 88.9001` still attaches.
+Labels on separate drawn islands can still join those islands by name.
+
+Junctions must land exactly on a horizontal or vertical wire in saved
+coordinates.
+
+Wire endpoints, pins, and query points now use 0.1 µm node identity rather
+than 1 µm. `trace_from_point` can return `net: null` one saved unit past a
+wire end even when it lists the nearby wire. `compare_schematic_layout` can
+now block a candidate that leaves a pin just short of a wire endpoint.
+
+`trace_from_point` can still list a nearby label in `labels_here` within the
+requested proximity tolerance. That list does not mean the label names the
+wire. `get_connected_items` and the other net queries may now omit that label,
+its name, or pins and wires formerly attributed to it. Net audits, the built-in
+netlist summary, and schematic readability checks use the corrected membership
+too. An unnamed net may be reported by its pin-derived name by tools that
+already supply one. `check_schematic_wire_runs` uses the electrical net name
+without adding a drawn cut at an off-wire label.
+
+Routing, region moves, layout comparisons, label renames, and template wiring
+verification use the corrected graph for their electrical checks.
+When connection routing chooses a straight wire, it refuses endpoints that would
+save as a diagonal. Align the endpoints before retrying. Route guards also refuse to
+clear routes on sheets containing an almost horizontal or vertical diagonal wire,
+because the saved-coordinate graph cannot verify those joins.
+Pin-targeted power placement uses the saved pin tip to check for an existing
+rail connection and to place a new symbol or stub.
+Review a refusal before retrying: an edit that moves an off-wire label onto a
+wire can change the net. To restore an intended connection, snap the label's
+anchor onto the wire, save the schematic, and re-run the check. No arguments
+or result keys change. Proximity-only checks keep their existing tolerance.
+
+### `get_schematic_layout` can report note bounds (minor release)
+
+Pass `include_notes: true` to get `notes` and `note_count` for the saved sheet. Each entry
+identifies a top-level note by UUID and kind. Supported stroke-font notes at 0° and 90°
+return estimated ink bounds in millimetres. Blank notes return `no_ink`. Text boxes,
+other rotations, and unsupported styles or content (including text variables and
+expressions) return `unmeasured` with a reason.
+Both `no_ink` and `unmeasured` have `bounds: null`.
+
+Omit `include_notes` or pass `false` to keep the previous response. Other values,
+including `null`, are rejected. `bounding_box` still covers symbols and their pins only.
+The estimate uses KiCad's default stroke font and plot settings. It does not account
+for project-specific font or pen settings. Small rounding differences can accumulate
+on long lines. The bounds are not a page-fit verdict.
+
+### Check schematic page fit (minor release)
+
+Load `sch_readability` and call `check_schematic_page_fit` with `schematic`, a path to
+one saved `.kicad_sch`. It does not read unsaved editor changes, move items, or
+resize the page.
+
+- `drawing_sheet` identifies the built-in or project-configured worksheet. Custom
+  worksheet names can be relative to the project or start with `${KIPRJMOD}/`.
+  An unresolved setting never falls back to the built-in worksheet.
+- `drawing_area` gives the inner frame and title-block rectangles in millimetres.
+  For a custom sheet, Copperpour needs the conventional repeated frame and a
+  rectangle marked `rect around the title block`. If the area cannot be established,
+  `drawing_area_unavailable` explains why. Neither rectangle is used for findings
+  unless both can be recognized.
+- `findings` gives each conflicting item's UUID, kind, bounds, `frame_overflow_mm`
+  by side, and `title_block_intrusion`. The frame is measured at the stroke
+  centreline. Wires and buses use centrelines; other items use saved geometry
+  and stroke-font bounds. An enclosing box can prove that a curve or symbol
+  shape clears the title block. If the box overlaps but the check cannot
+  establish whether the ink does, the item is reported as unmeasured.
+- `fits` is `false` when any finding exists, `true` only after a complete check
+  with no findings, and `null` otherwise. See `coverage_complete`, `measured_count`,
+  and `unmeasured` for missing coverage. A partly measured item can appear in
+  both `findings` and `unmeasured`. Its reported bounds cover the parts that
+  were measured.
+
+This is not a KiCad renderer. It does not resolve intersheet references, wrapped
+text boxes, library-symbol graphic text, decorated pins, pin alternates, stacked
+pin numbers, local-power icons or DNP overlays. Text estimates do not cover all
+project fonts, pen widths, label or overbar ratios, or custom multi-unit
+suffixes. Where netclasses have differing wire widths, a junction or bus-entry
+stroke may need connectivity information to determine its plotted width.
+Custom paper sizes, images and unsupported text styles, variables and glyphs
+also prevent a full check. A reused sheet is not rendered separately for each
+placement; differing References and units are flagged as unmeasured.
+
+`get_schematic_layout`, `check_schematic_overlaps` and `set_schematic_page` are
+unchanged.
+
+### Schematic net names prefer global over local power drivers (patch release)
+
+When a saved net carries both a global and a local power symbol, schematic tools now
+report the global power name even if the local name sorts first. A global label still
+outranks both power drivers. Arguments, response keys, pin membership and authored
+aliases are unchanged. Use the reported name for display, not as an electrical identity.
+You can still look up a net by either authored alias.
+
+This affects `get_pin_net_name`, `get_pin_connections`, `get_component_nets`,
+`trace_from_point`, `get_connected_items`, `check_schematic_wire_runs`, and the per-pin
+names in `export_netlist_summary`. The export's top-level `nets` list and
+`list_schematic_nets` still list authored names. `audit_decoupling`, `audit_connections`,
+`audit_power_rails`, and `run_design_review` use the corrected name in affected findings.
+
+`compare_schematic_layout` still blocks changes to a local alias and reports which alias
+changed. It no longer also reports a primary rename or a change to the retained global
+alias when that global power driver remains the winner. Existing routing refusals may
+name the conflicting net differently; the rule for what a route may join is unchanged.
+
+Hierarchy reports from `audit_power_rails` and `run_design_review` pool only globally
+named rails across sheets. A power pin crossing a wire without a junction does not name
+the wire, and a power symbol's selected passive pin alternate is not a power driver.
+
+Where hidden `power_in` pins on ordinary symbols already name nets, they now outrank
+local power symbols, matching KiCad's `SCH_PIN::IsGlobalPower`; this affects
+`compare_schematic_layout`, `plan_schematic_cleanup`, `preview_block_placement`, and
+`check_connector_pin_signals`, plus the per-sheet decoupling checks in
+`audit_decoupling` and `run_design_review`.
+
+### Automatic schematic routing prefers the clearer elbow (minor release)
+
+`connect_pins`, `add_schematic_connection`, and `batch_connect_pins` now prefer the
+elbow that crosses fewer symbol bodies, then fewer label and field text runs. A tie
+still favors horizontal-first. An elbow that would join another net is never used,
+and straight routes are unchanged.
+
+The same endpoints can now produce a vertical-first elbow even when horizontal-first
+is electrically safe. Read `path` in `connect_pins` and `add_schematic_connection`
+results instead of assuming the corner. `batch_connect_pins` still reports counts
+and errors; inspect the sheet if you need the drawn paths.
+
+### Automatic schematic routing allows local label baselines (patch release)
+
+`connect_pins`, `add_schematic_connection`, and `batch_connect_pins` no longer
+count a wire along a local label's baseline as a text crossing. These tools may
+choose a different elbow for the same endpoints. Read the returned `path` on
+single connections, or inspect the saved schematic after a batch.
+
+### Schematic symbol writers require quarter turns (minor release)
+
+Use an exact multiple of 90 degrees for `rotation` in `add_schematic_component`,
+`batch_place_components`, `rotate_schematic_component`, and `add_power_symbol`
+with either selector. Values such as `90.5` and `45` no longer write a symbol.
+Equivalent turns such as `-90` and `450` still work. The response reports what was
+saved, including the canonical angle and mirror pair for a reflected symbol.
+Field text angles are separate and unchanged.
+
+- The `x` + `y` handler for `add_power_symbol` now returns `invalid_argument`
+  on `rotation` for non-numeric values it previously ignored on direct calls.
+  The MCP schema already refused those values.
+- `batch_place_components` lists rejected entries as `invalid_argument` in `failures`
+  and can save the valid entries. Correct and retry only the failed entries.
+- `batch_add_power_symbol` refuses the call with `invalid_argument` naming
+  `pins[i].rotation` if it would use an invalid override to place a symbol. Joined
+  bars still list unused overrides in `ignored_rotations`. When stacked pins share
+  an individual stub, their overrides must be valid and agree.
+- `connect_pins` and `batch_connect_pins` also refuse a route that would join an
+  unrelated pin at the position KiCad reads from a legacy saved orientation.
+  They still try the other elbow when only one is blocked. If the saved sheet
+  contains a symbol angle KiCad cannot load, repair the sheet before routing.
+  Verified pin contact on a loadable sheet still returns `already_connected`
+  without writing.
+- `rotate_schematic_component` and `mirror_schematic_component` return
+  `plan_blocked` without writing if a selected unit already has a non-quarter-turn
+  angle. Open the sheet in KiCad and correct or resave its orientation before retrying.
+  If KiCad cannot open the sheet, restore a loadable copy first.
+
+### Opt-in labels-versus-wires advice and exchange (minor release)
+
+`check_schematic_wire_runs` accepts an optional `label_advice` object. Existing
+calls still return the same fields. Pass a positive `label_advice.long_run_mm`;
+there is no default for advice. Supply either:
+
+- `region: {"min": [x1, y1], "max": [x2, y2]}` to select runs whose drawing
+  touches the rectangle, including runs that pass through it; or
+- `wire_uuids: [...]` with the complete set of saved wire UUIDs for one run.
+  UUIDs shared by more than one measured run do not select either one.
+
+Coordinates are in millimetres. Optional `blocks` entries pair a `name` with
+a `bounds` rectangle in the same format. The advisor doesn't infer blocks from
+drawn outlines.
+
+The opt-in `label_advice` response includes the selected runs' geometry, pin and
+label endpoints, and crossings of foreign nets and caller-supplied blocks. The
+label choice distinguishes reusing an ordinary local label from asking the
+caller for a name. Choosing a name for an unnamed net changes its netlist name.
+`consider_labels` requires a qualifying length and either a foreign crossing
+or a passage through a supplied block. Detours at or above the check's
+`detour_mm` threshold (10 mm by default) recommend rerouting first.
+The advisor reports run endpoint distance separately. When it suggests labels,
+it estimates the spacing using reusable anchors and default stubs without
+checking placement clearance. The tool reads the saved schematic; it never
+adds a label, renames a net, or writes a file.
+Both tools report unreadable schematic paths as `file_not_found`, with the
+path. Invalid schematic contents still report `malformed_file`.
+
+Load `sch_readability` to use `exchange_schematic_wires_and_labels`. Omit
+`revision` to preview one edit on a standalone sheet. For `direction: "wire_to_labels"`,
+pass the exact `wire_uuids` of the run and use `local_name` only if the net is
+unnamed. Optional `anchors` supplies the two final label positions in measured
+start/end order. Explicit anchors must be exactly representable in KiCad's 0.0001 mm
+schematic units. If a chosen stub cannot clear, the edit refuses rather than
+moving that anchor. For `direction: "labels_to_wire"`, pass two `label_uuids`;
+the first is kept if removing both would split the net or change its name.
+To apply, send the same edit with the preview's `revision`. If the preview
+reports a `rename`, pass its exact `from` and `to` as `acknowledge_rename`.
+Symbolic links and other non-regular schematic targets report
+`invalid_write_target` before the tool opens them. After `conflict`, preview again. After `mutation_outcome_uncertain`, re-read
+the saved sheet before retrying: the edit may already be on disk.
+Unknown selectors and invalid arguments report `invalid_argument`. If the
+requested edit can be built but cannot be verified safe, the tool reports
+`plan_blocked` with the reasons.
+The exchange refuses when variable-expanded labels prevent it from proving
+net names. A reverse bridge joins labels on wire ends or bare pin tips. It
+cannot add a leg to a junction, a pin with a wire already attached, or an
+existing through-run. New stubs and bridges stay outside the bounding
+rectangles of buses and bus entries. The exchange refuses when KiCad
+rounding leaves pin connectivity unproven.
+New stubs and bridges use KiCad's default wire stroke. Retained wires are unchanged.
+Electrical label taps use KiCad's saved-coordinate attachment rules; anchor reuse
+still requires exact contact.
+The forward edit refuses a cut that would strand a junction away from a pin,
+or leave a label or wire end dangling. It removes a pin junction only when the
+retained wiring no longer needs that dot.
+
+The preview includes before and after measurements from
+`compare_schematic_layout`. A better score does not authorize an edit.
+
+The preview revision binds the saved schematic and its project-file input.
+Apply rereads both, then replaces only the schematic with the same
+revision-checked writer as `apply_schematic_cleanup`. The writer's final recheck
+covers only the schematic. A concurrent project edit after the reread can
+affect generated names, not the bytes written.
+
+### New tool `set_symbol_graphics`; `get_symbol_info` lists graphics (minor release)
+
+[#867](https://github.com/Copperpour/Copperpour/issues/867). No tool could change
+the drawing of an existing library symbol: a body rectangle that had to grow with
+its pins could only be redrawn in KiCad's symbol editor, and `get_symbol_info`
+did not list a symbol's graphics.
+
+**`get_symbol_info`** answers two new keys:
+
+- `graphics`: each item the symbol draws, unit block by unit block in file order,
+  with its `unit`, `body_style`, `index` within them and `item` in
+  `create_symbol`'s vocabulary (`rect`, `line`, `poly`, `arc`, `circle`; also
+  `bezier`, `text` and `text_box`, which that vocabulary cannot write). Beside the
+  item, `private`, `stroke_type` (other than `default`), `stroke_color`,
+  `fill_color`, the `fill` of a line or arc, and a `fill` the vocabulary cannot
+  write (`color`, `hatch`, `reverse_hatch`, `cross_hatch`; the item's own `fill`
+  then reads `none`), only when the file has them. So a listed `rect`, `line`,
+  `poly`, `arc` or `circle` can always be written back. A derived symbol lists
+  its root's graphics.
+- `revision`: the library file's revision.
+
+**`set_symbol_graphics`** (toolset `library_maintenance`) takes `library_path`,
+`symbol_name`, `revision`, `unit`, `body_style` and `mode`:
+
+- `append` with `graphics` writes the items after the unit's last shape, and
+  writes the unit block when the symbol has none for that unit and body style
+  (a unit the symbol has, or 0; body style 1 or one it has).
+- `replace` with `index` and one item writes that item in place of the graphic.
+- `delete` with `index` removes the graphic.
+
+Items are written in KiCad 10's layout, and every other byte of the file stays as
+it was. KiCad's next save may order a unit's items by position.
+
+- **Answer:** `added`, or `previous` and `current`, or `removed`; `graphics`, the
+  unit's list after the edit; the new `revision`; `derived_symbols`, the symbols
+  that show the change; `warnings` for a point off the 1.27 mm grid (rectangle
+  corners, line and polygon points, arc ends, circle centres) and for what a
+  replaced graphic had that the new item does not carry.
+- **Refused before writing:** a revision the file no longer has
+  (`stale_target`), a derived symbol (`invalid_argument` on `symbol_name`, naming
+  its root), an index the unit does not have, a unit or body style the symbol
+  does not have (for `append`: a unit beyond its units, a body style it lacks),
+  an item outside the vocabulary, and arguments the mode does not take.
+
+### `set_symbol_properties` reorders custom fields (minor release)
+
+[#717](https://github.com/Copperpour/Copperpour/issues/717). No tool could move a
+field: putting `Manufacturer` before `Manufacturer Number` took three calls of
+renames, and only worked when both fields looked alike.
+
+`set_symbol_properties` takes `field_order`, a list of custom field names. The
+named fields go first among the custom fields, in that order; the others keep
+their order after them. Each field moves whole, with its value, position,
+visibility and text effects, as KiCad's Symbol Properties dialog moves fields;
+KiCad keeps the order a file gives (fields take ordinals in read order).
+
+- **Same call:** the order applies to the fields as the call leaves them, so a
+  field set in `fields` or renamed in `rename_fields` can be named.
+- **Answer:** `field_order` gives the custom fields' order before and after.
+  An order already in place writes nothing.
+- **Refused** as `invalid_argument` on `field_order`, before writing: an empty
+  list or not a list, an empty name, a name given twice, a mandatory field
+  (KiCad always writes them first), a `ki_*` name (written after the custom
+  fields), a name also in `remove_fields`, and a name the symbol does not carry
+  after the call's other changes.
+
+### `set_symbol_properties` places library fields (minor release)
+
+[#867](https://github.com/Copperpour/Copperpour/issues/867). No tool could move a
+library symbol's field: when a body grew, its Reference and Value overlapped it
+until they were moved by hand in KiCad's symbol editor.
+
+`set_symbol_properties` takes `field_placements`, keyed by field name, as
+`edit_schematic_component` does for placed symbols. Each entry may set `x`, `y`,
+`rotation` and `hide`; an omitted part stays as the file has it.
+
+- **Coordinates** are the symbol's own, as the library file and
+  `create_symbol` use them: millimetres from its origin, with y up.
+  They are rounded to KiCad's 0.0001 mm. `rotation` is written in
+  [0, 360), rounded as KiCad keeps an angle (six significant digits: three
+  decimals from 100 degrees, four below), so `33.3333333` is written as
+  `33.3333`.
+- **Hiding** writes `(hide yes)` before the field's `(effects …)`, as KiCad 10
+  writes it. **Showing** takes out every flag that hid the field, the KiCad 6
+  to 8 `hide` inside `(effects …)` included.
+- **Same call:** fields are named as the call leaves them, so a field set in
+  `fields` or renamed in `rename_fields` can be placed (by its new name).
+- **Answer:** `field_placements` gives each named field's placement before and
+  after. A placement already in place writes nothing.
+- **Refused** as `invalid_argument` before writing: an empty object, an entry
+  that sets nothing or an unknown key, a non-numeric coordinate, a non-boolean
+  `hide`, a `ki_*` name, a name in `remove_fields`, a name `rename_fields`
+  renames away, and a name the symbol does not carry after the call's other
+  changes.
+
+### `flip_component` and `find_component` refuse a reference several footprints share, and take `kiid` (minor release)
+
+A reference two or more placed footprints carry, such as two `REF**` logos or
+mounting holes, no longer flips or finds whichever footprint KiCad lists first.
+
+- `flip_component` and `find_component` take an optional `kiid`, as
+  `edit_component` does. Without it, a shared reference is refused with
+  `ambiguous_target`; its `candidates` are the footprints' KIIDs, sorted, and
+  the message gives each one's position. A `kiid` no footprint carries, or one
+  carried under another reference, is refused with `stale_target`. Both are
+  refused before anything is written.
+- With KiCad closed, `flip_component` reads `kiid` as the footprint's `uuid`
+  (or `tstamp`) in the board file and refuses a shared reference the same way;
+  that was an `invalid_argument` refusal before, and still is where the
+  footprints' UUIDs are missing or repeated.
+- `find_component` also returns the footprint's `kiid`.
+
+Pass one of the `candidates` as `kiid`, or give the footprints distinct
+references.
+
+### The Specctra custom-rules refusal states its reason (patch release)
+
+`export_specctra_dsn` still refuses a board with a sibling `.kicad_dru`, and
+`apply_specctra_ses` and `plan_specctra_ses_import` still refuse a reverse
+manifest that records `custom_rules`. Their messages now say why: custom DRC rules
+are not carried to the router, so Copperpour cannot vouch for routes against them.
+Freerouting routes only to what the DSN carries, whichever exporter wrote it.
+
+The import refusal no longer reads "manifest does not describe the supported
+first routing profile"; that message remains for the manifest's other profile
+fields. Error kinds, arguments and response keys are unchanged. Callers that
+matched the old message text should match the new one (#75). The v0.17.0 note on
+native Specctra export order said the export refusal named an SES-import reason;
+that reason is superseded by this one.
+
+Import still refuses on the manifest's record, not on the rules file. When a
+`.kicad_dru` appears only after export, `apply_specctra_ses` applies the session,
+as before; when `drc.project_rules_applied` is `true`, its candidate DRC reports
+violations of the project's current rules.
+
+### The Specctra round trip accepts SMD pads on the far side of their footprint (minor release)
+
+`export_specctra_dsn` used to refuse an SMD pad on the outer copper layer
+opposite its footprint with `unsupported SMD pad <ref>-<number>: copper
+layers are [F.Cu]`. An example is the anchor pad under a bottom-side
+connector, which reinforced connector footprints stitch through the board.
+Such a pad is now exported:
+
+- **The pad itself:** it goes on `B.Cu` in the footprint's front image.
+- **Bottom footprints:** placing the image on the back flips the pad onto
+  `F.Cu`, just as it flips the footprint's own pads from `F.Cu` onto `B.Cu`.
+- **Front footprints:** a pad on `B.Cu` stays on `B.Cu`.
+
+The padstack in the manifest lists `"layers": ["B.Cu"]`. An SMD pad on an
+inner layer, or on more than one copper layer, is still refused. The manifest
+schema is unchanged by this.
+
+### `export_specctra_dsn` accepts fill-only rule areas (minor release)
+
+`export_specctra_dsn` no longer refuses a board with a rule area that allows both
+tracks and vias, where only `copperpour`, `pads` and/or `footprints` are
+`not_allowed` (part of [#81](https://github.com/Copperpour/Copperpour/issues/81)).
+Such an area puts no constraint on routing: a router places no copper fill, and
+pads and footprints are placement and DRC rules. It is not written to the DSN.
+The omission is explicit:
+
+- The schema-5 manifest records it in `rule_areas` with the new `kind`
+  `fill_only`, its `layers` and `outline_um`, like the other kinds. The manifest
+  schema version does not change. `plan_specctra_ses_import` and
+  `apply_specctra_ses` still refuse a manifest whose inventory differs from the
+  live board, and accept SES copper across a `fill_only` area.
+- The `export_specctra_dsn` response has two new fields: `rule_areas_not_exported`,
+  one `{label, layers, reason}` per fill-only area, and `native_keepouts_dropped`.
+  `capabilities.rule_areas` still counts every rule area, fill-only ones included.
+- With `native_bridge_mode` `prefer` or `require`, KiCad 10.0.8 and older write each
+  fill-only area as a full `keepout` per layer (KiCad#25959). Adoption removes
+  exactly those keep-outs (same layer and outline) from the native DSN before
+  correlation and counts them in `native_keepouts_dropped`. Any other keep-out
+  difference is still refused.
+
+Refill and DRC enforce the area after apply: refill keeps copper fills out of it,
+and DRC checks the pad and footprint flags. Rule areas with room `placement`
+enabled, a net, a cutout or non-straight edge, or off-grid vertices remain
+refused.
+
+### The Specctra round trip accepts non-plated holes (minor release)
+
+`export_specctra_dsn` no longer refuses a footprint with a non-plated hole
+(`np_thru_hole`), such as the centre and locating-peg holes of a key switch,
+a stabilizer's holes, or a stock mounting hole. These used to fail with
+`footprint contains an unnumbered pad` or `pad <ref>-<number> has type
+'np_thru_hole'`. Each hole is written in its footprint's image as
+`(keepout "" (circle signal <diameter> <x> <y>))`: a keep-out on every signal
+layer. As in KiCad's own exporter, the diameter is the drill plus twice the
+board's minimum hole clearance (`min_hole_clearance` in the project file,
+KiCad's 0.25 mm default when the file or key is absent). The router keeps its
+own clearance from the circle, so its routes keep the hole clearance KiCad's DRC
+checks. A `min_hole_clearance` that is not a non-negative number refuses the
+export. A footprint made only of holes,
+such as `MountingHole_3.2mm_M3`, now exports as an image with no pins instead
+of failing with `footprint '<reference>' has no pads`.
+
+A hole is still refused when it is not a plain round keep-out:
+- an oval drill;
+- a drill offset or shape offset;
+- copper around a non-plated hole (a pad larger than its drill on a copper
+  layer).
+
+The reverse manifest moves to schema 6. Each component lists its holes in the
+new `holes` array (`{"pad_number", "pad_uuid", "x_nm", "y_nm", "drill_um"}`).
+`pad_number` may be empty. The position is the hole's place in the image, in
+nanometres with Specctra's Y-up axis. A component without holes omits the
+array. `apply_specctra_ses` and `plan_specctra_ses_import` compare that list
+with the live board's and refuse the session when a hole was added, removed,
+moved or resized since the export. They still read a schema 1 to 5 manifest,
+which never records a hole.
+
+### `score_placement`, `get_placement_overview`, `check_clearance`, `get_component_pads`, and `get_pad_position` adopt the shared `board_source` contract and provenance (minor release)
+
+`score_placement`, `get_placement_overview`, `check_clearance`, `get_component_pads`, and `get_pad_position` now resolve their board state through the shared `board_source` seam ([#58](https://github.com/Copperpour/Copperpour/issues/58)):
+
+- **New argument:** Each tool accepts optional `board_source` (`"auto"` default, `"live"`, `"saved"`). `"auto"` prefers the exact board open in KiCad and falls back to the saved `.kicad_pcb` file only when no live board was positively identified and the board was not previously observed live during the current server session; `"live"` requires the exact board open in a reachable KiCad; `"saved"` intentionally inspects the last-saved file without consulting KiCad and discloses that unsaved editor state is excluded.
+- **Refusal and staleness policy:** Once the exact board has been identified in KiCad, a failed live query returns `editor_unavailable` with recovery guidance instead of an untyped error or a silent saved-file answer. If a board was observed live earlier in the session and KiCad is later lost or closed, `board_source: "auto"` refuses with `unsafe_file_fallback` rather than reporting the saved file as current; pass `board_source: "saved"` to inspect the saved snapshot explicitly. When reading from disk, `check_clearance` now shares `read_consistent` with `score_placement` and `get_placement_overview` and returns structured `file_not_found` if the board file does not exist.
+- **Provenance fields:** Every successful response retains its existing `source` field (`"ipc"` or `"saved_file"` on `score_placement`, `get_placement_overview`, and `check_clearance`; `"ipc"` or `"file"` on `get_component_pads` and `get_pad_position`) and adds `sources` and `source_evidence`:
+  - `score_placement`: `sources: { "placement": "ipc" | "saved_board" }`
+  - `get_placement_overview`: `sources: { "placement": "ipc" | "saved_board", "net_groups": "project_file" | "argument" | "unavailable", "groups": "derived" }`
+  - `check_clearance`: `sources: { "clearance": "ipc" | "saved_board" }`
+  - `get_component_pads`: `sources: { "pads": "ipc" | "saved_board" }`
+  - `get_pad_position`: `sources: { "pad": "ipc" | "saved_board" }`
+
+### Saved-snapshot provenance disclosure on Stage 4b analysis and rule-inspection tools (minor release)
+
+`audit_manufacturing`, `validate_for_manufacturing`, `estimate_cost`, `check_3d_models`, `run_design_review`, `get_design_rules`, `get_predefined_sizes`, and `list_custom_rules` now report observed `sources` and `source_evidence` fields disclosing their saved-snapshot boundary ([#58](https://github.com/Copperpour/Copperpour/issues/58)):
+
+- **No selector or refusal change:** These tools continue to read saved files on disk (and, where applicable, run `kicad-cli` against the saved `.kicad_pcb`) without consulting KiCad IPC. Existing response fields and error shapes are unchanged.
+- **Additive `source_evidence`:** Every successful response adds `source_evidence` with `board_state` (`"saved_board"`, `"project_file"`, `"unavailable"` when `run_design_review` was given an unreadable board and DRC could not run, or `null` when `run_design_review` is called without `board`), `excludes_unsaved_editor_state: true`, `reason` (`"saved_snapshot_only"`, `"saved_snapshot_only_with_editor_lock"`, `"saved_snapshot_only_with_uninspectable_lock"`, `"saved_snapshot_only_after_live_observation"`, or `"no_board_supplied"`), and `detail`.
+- **Additive per-domain `sources`:**
+  - `audit_manufacturing`: `{ "board": "saved_board" }`
+  - `check_3d_models`: `{ "footprints": "saved_board" }`
+  - `estimate_cost`: `{ "board": "saved_board", "copper_layers": "saved_board" | "argument" | "unavailable", "cost_estimate": "derived" }`
+  - `get_design_rules`: `{ "rules": "project_file" }`
+  - `get_predefined_sizes`: `{ "track_widths": "project_file", "via_dimensions": "project_file" }`
+  - `list_custom_rules`: `{ "rules": "custom_rules_file" | "unavailable", "user_layers": "saved_board" }`
+  - `validate_for_manufacturing`: `{ "board": "saved_board", "drc": "kicad_cli" | "unavailable" }` (included in both the tool response and any `output` report file)
+  - `run_design_review`: `{ "schematic": "saved_schematic" }` when `board` is omitted, or `{ "schematic": "saved_schematic", "board": "saved_board" | "unavailable", "drc": "kicad_cli" | "unavailable" }` when `board` is supplied
+
+### Saved-snapshot and mixed-source provenance on Stage 5 CLI, render, and export tools (minor release)
+
+`export_gerber`, `export_pdf`, `export_svg`, `export_3d`, `export_netlist`, `export_position_file`, `export_dxf`, `export_gencad`, `export_ipc2581`, `export_odb`, `get_board_2d_view`, `export_manufacturing_package`, and `generate_jlcpcb_order_link` now report observed `sources` and `source_evidence` fields disclosing their saved-snapshot or mixed-source boundaries ([#58](https://github.com/Copperpour/Copperpour/issues/58)):
+
+- **No selector or refusal change:** CLI export and render tools continue to run `kicad-cli` against saved files on disk without implicit KiCad saves or IPC queries; `export_manufacturing_package` keeps its existing `board_source` and `project_settings_source` fields and `generate_jlcpcb_order_link` keeps its existing `board_source` field alongside the canonical `sources` and `source_evidence` keys.
+- **`get_board_2d_view` metadata text block:** `get_board_2d_view` now returns a JSON text content block (`board`, `width`, `height`, `sources`, `source_evidence`) followed by the existing PNG image content block, the form `render_schematic_png` (`inline: true`) and `get_placement_overview` use. Read the image from the second block.
+- **Additive per-domain `sources`:**
+  - `export_gerber`: `{ "board": "saved_board", "layers": "argument" | "saved_board", "gerbers": "kicad_cli" }` (plus `"drill": "kicad_cli"` when `drill_file` is true)
+  - `export_pdf`: `{ "board": "saved_board", "layers": "argument" | "saved_board", "pdf": "kicad_cli" }`
+  - `export_svg`: `{ "board": "saved_board", "layers": "argument" | "saved_board", "svg": "kicad_cli" }`
+  - `export_3d`: `{ "board": "saved_board", "model_3d": "kicad_cli" }`
+  - `export_netlist`: `{ "board": "saved_board", "netlist": "kicad_cli" }` for IPC-D-356, or `{ "schematic": "saved_schematic", "netlist": "kicad_cli" }` for schematic netlist formats
+  - `export_position_file`: `{ "board": "saved_board", "positions": "kicad_cli" }`
+  - `export_dxf`: `{ "board": "saved_board", "dxf": "kicad_cli" }`
+  - `export_gencad`: `{ "board": "saved_board", "gencad": "kicad_cli" }`
+  - `export_ipc2581`: `{ "board": "saved_board", "ipc2581": "kicad_cli" }`
+  - `export_odb`: `{ "board": "saved_board", "odb": "kicad_cli" }`
+  - `get_board_2d_view`: `{ "board": "saved_board", "render": "kicad_cli" }`
+  - `export_manufacturing_package`: `{ "board": "ipc" | "saved_board", "project_settings": "project_file" | "unavailable", "gerber_layers": "argument" | "ipc" | "saved_board", "gerbers": "kicad_cli" | "unavailable", "drill": "kicad_cli" | "unavailable" }` (plus `"positions": "derived" | "kicad_cli" | "unavailable"`, `"schematic": "saved_schematic" | "unavailable"`, and `"bom": "kicad_cli" | "unavailable"` when `include_assembly` is true)
+  - `generate_jlcpcb_order_link`: `{ "board": "ipc" | "saved_board", "project_settings": "project_file" | "unavailable", "gerbers": "kicad_cli", "drill": "kicad_cli", "drc": "kicad_cli" | "unavailable" }` (plus `"schematic": "saved_schematic"`, `"bom": "kicad_cli"`, `"positions": "derived"` when `include_assembly` is true)
+
+### Per-domain saved-schematic provenance on manufacturing packages and design review (minor release)
+
+`export_manufacturing_package`, `generate_jlcpcb_order_link`, and `run_design_review` now attach an additive `source_evidence.schematic` object whenever they read a saved `.kicad_sch` file ([#58](https://github.com/Copperpour/Copperpour/issues/58)):
+
+- **Shape:** `source_evidence.schematic` carries `schematic_state: "saved_schematic"`, `excludes_unsaved_editor_state: true`, `reason` (`"saved_snapshot_only"`, `"saved_snapshot_only_with_editor_lock"`, or `"saved_snapshot_only_with_uninspectable_lock"`), and `detail`.
+- **Manufacturing packages (`export_manufacturing_package`, `generate_jlcpcb_order_link`):** Attached whenever `include_assembly` is true and a `schematic` path was supplied, including on the live JLCPCB IPC snapshot path where the top-level `source_evidence.board_state` is `"ipc"`. `generate_jlcpcb_order_link` carries forward the schematic evidence observed when the package exported the BOM. Omitted for fabrication-only exports or when no `schematic` was supplied.
+- **Design review (`run_design_review`):** Attached on both board-supplied and schematic-only calls so a KiCad editor lock on the saved schematic is disclosed alongside the board evidence.
+- **Backwards compatibility:** Existing top-level `source_evidence` fields (`board_state`, `excludes_unsaved_editor_state`, `reason`, `detail`), `sources`, and error kinds are unchanged.
+
+### A stale IPC selection no longer implies a board is closed (patch release)
+
+When discovery sees several possible editors, a Ping response does not prove which
+one holds the requested board. If the selected listener disappears, Copperpour
+checks the other candidates for that board. If a candidate's state remains unknown,
+Copperpour refuses the operation rather than using the saved file or an unverified
+editor. Close extra editors or restore IPC before retrying.
+
+When several candidate paths stay the same, discovery can reuse a route for 250 ms
+even if that editor stops listening. It does not cache the boards open in each
+editor. An explicit `ipc_address` or `KICAD_API_SOCKET` still takes precedence.
+
+Without an `open_board` selection, each board call checks multiple candidates in
+parallel, even if discovery found a route. This avoids treating one editor's reply
+as evidence about the others. A slow or inaccessible sibling can delay the answer
+or cause an `ambiguous_open_board` refusal. A selected editor that cannot answer
+the board query may also produce that refusal instead of an endpoint-only error.
+
+During multi-candidate recovery, if Copperpour cannot access the selected endpoint,
+it reports that transport failure and does not fall back to the saved board. A
+Project Manager reply does not override a board lock or an unresolved live-board
+observation.
+
+### `update_pcb_from_schematic` treats the footprint of a symbol excluded from the board as one with no symbol (minor release)
+
+A symbol marked **Exclude from board** (`on_board no`) whose footprint was
+still on the board made the sync refuse everything as
+`on_board_exclusion_conflict`. The sync no longer returns that code. As
+KiCad's Update PCB does, it treats that footprint like one whose symbol was
+removed, and syncs the rest of the schematic:
+
+- It is kept, counted in `coverage.board_only_preserved` and listed in
+  `footprints_without_symbols`.
+- With `delete_footprints_without_symbols: true` it is deleted, under the same
+  rules as any other footprint without a symbol: never a board-only one, and a
+  locked one kept with a `footprint_locked_not_deleted` note.
+- Its link to the schematic is left as it is, as for a footprint whose symbol
+  was removed.
+
+The excluded symbol claims a footprint by its identity, or by reference only
+when the footprint has no identity, as a symbol on the board does.
+
+Each `footprints_without_symbols` entry and each `delete` change has a new
+`reason` field: `symbol_removed` or `excluded_from_board`. Callers that
+handled `on_board_exclusion_conflict` by deleting the footprint with
+`delete_component` can drop that step, or pass
+`delete_footprints_without_symbols: true`.
+
+### `update_pcb_from_schematic` names the footprints without a symbol and deletes them on request (minor release)
+
+A board footprint that no schematic symbol matches is still kept and counted in
+`coverage.board_only_preserved`. The dry run and the apply now also list those
+without the board-only attribute (KiCad's "Not in schematic") under
+`footprints_without_symbols`, each with its `reference`, `kiid`,
+`footprint_id` and `locked`. Callers that read the response need no change.
+
+The new argument `delete_footprints_without_symbols` (default `false`)
+deletes those footprints in the sync's commit, as KiCad's **Delete footprints
+with no symbols** does:
+
+- Each deletion is a change with `kind: "delete"` (`kiid`, `reference`,
+  `footprint_id`), part of the plan and its revision, and counted in the new
+  `coverage.footprints_deleted`. A plan with only deletions is `ready`, not
+  `noop`. Deleted footprints are no longer counted in `board_only_preserved`.
+- A footprint with the board-only attribute is never deleted.
+- A locked footprint is kept and listed, with a `footprint_locked_not_deleted`
+  note that refuses nothing.
+- A plan with a conflict deletes nothing.
+- The apply reads the board back and reports a footprint KiCad did not delete
+  as `board_readback_differs`; it is counted in `board_only_preserved.applied`
+  rather than `footprints_deleted.applied` and listed in
+  `footprints_without_symbols`.
+
+Pass the same value to the dry run and the apply. An apply that sets it
+without the dry run having set it is refused as `stale_plan_revision` when the
+plan would delete something.
+
+A readback after the commit that cannot finish, of the footprints the sync
+sent or of those it deleted, no longer fails the call with a handler error:
+the commit stands, so the apply answers `applied` with an
+`apply_readback_unchecked` note for each, and the result is an error. Do not
+apply the plan again; check the board instead.
+
+### `update_pcb_from_schematic` moves the vias and zones of a net that leaves the schematic (minor release)
+
+An acknowledged routed pad net change (`acknowledged_net_changes`) used to
+move only the pads and the tracks KiCad's commit carried with them. Vias and
+copper zones that reach the pads only through a zone stayed on the old net,
+even when that net was no longer in the schematic.
+
+The plan now moves each via and copper zone whose net no schematic pin
+carries, as KiCad's Update PCB does (`updateCopperZoneNets`):
+
+- A zone takes the new net of a pad connected to it before the update. If no
+  such pad changes net, it takes the net its old net's pads move to. The pads
+  connected to a zone are read from KiCad 10.0.1+; with an older KiCad the
+  second rule alone applies and a `zone_pads_not_read` note says so.
+- A via takes the net its old net's pads move to.
+- Each move is listed in the new `copper_net_changes`
+  (`kind`: `via` or `zone`, `kiid`, `name` for a named zone, `from`, `to`),
+  counted in `coverage.copper_net_changes`, and part of the plan revision. The
+  apply sends the moves in the sync's commit, reads the board back, and
+  reports one KiCad left elsewhere as `board_readback_differs` with its
+  `kiid`, not counted in `coverage.copper_net_changes.applied`. A readback
+  that cannot finish is an `apply_readback_unchecked` note on the `applied`
+  response, which is then an error.
+- A via or zone on such a net that no planned pad leads off stays, with a
+  `via_net_not_in_schematic` or `zone_net_not_in_schematic` note naming it
+  (`kiid`). These notes refuse nothing and can appear on any plan. An item
+  on no net is left alone without a note.
+
+No second acknowledgement is needed: the moves follow from the acknowledged
+pad changes, and the dry run shows them. Per-net `routed_copper` counts are
+unchanged; with the vias and zones following their net, a complete move
+shows in them again. Diagnostics gain an optional `kiid`, present only on the
+notes above.
+
+### `update_pcb_from_schematic` matches every unit of a multi-unit symbol and syncs keyed footprints (minor release)
+
+Three cases that made the dry run a `conflict` with `changes_count: 0`, so that
+nothing else was synced, are handled as KiCad's Update PCB handles them:
+
+- **A footprint linked to a unit other than the first.** A multi-unit symbol has
+  one UUID per placed unit, and KiCad links a footprint to any of them. Only the
+  first was read, so the footprint looked like another symbol's
+  (`reference_identity_conflict`). It is matched now, and keeps its link. Two
+  footprints linked to two units of one symbol are a `duplicate_board_identity`
+  conflict that names both.
+- **A pin KiCad left unconnected, on a footprint that has no pad for it**, such as
+  a keyed header whose pin at the key has a no-connect flag. Such a pin is alone on
+  KiCad's `unconnected-…` net, or has a no-connect pin type, and connects nothing.
+  It no longer counts as a missing pad (`footprint_pad_missing`), for a footprint
+  on the board, an added one or a replacement, and the change's `pad_nets` name
+  only the pads the footprint has.
+- **A footprint on the board without a pad a connected pin needs.** It is skipped
+  and listed in `skipped_footprints` with its `footprint_pad_missing` diagnostic,
+  as an added part that lacks a pad already was, and every other part is synced.
+  With nothing else to apply, the dry run is still a conflict with that
+  diagnostic.
+
+Callers that relinked such footprints in KiCad, or synced with KiCad's Update PCB
+(F8) instead, can sync with the tool. A caller that read a `footprint_pad_missing`
+diagnostic for a footprint on the board finds it under `skipped_footprints` now.
+
+### `update_pcb_from_schematic` sets each footprint's symbol-unit mapping (patch release)
+
+The sync now gives each footprint it adds or updates its symbol's unit
+mapping, the `(units …)` block that records which pins belong to each unit,
+from the exported netlist, as KiCad's Update PCB does
+([#682](https://github.com/Copperpour/Copperpour/issues/682)). KiCad's API
+carries the mapping from 10.0.8.
+
+- A footprint whose mapping is missing or differs from the netlist's is
+  planned as an update. Footprints an earlier sync placed have none, so the
+  next sync of such a board plans an update for each of them.
+- Each planned `add` and `update` change has a `symbol_units` list, one
+  `{name, pin_numbers}` per unit in the netlist's order.
+- A footprint that owns groups, reference points or variants and differs only
+  in its mapping is left out with a `footprint_sheet_not_updated` note, as one
+  that differs only in its sheet is.
+
+On KiCad before 10.0.8 the sync is as before: it neither compares nor sets the
+mapping, `symbol_units` is empty, and each footprint it adds or updates gets a
+`symbol_units_not_carried` note in `diagnostics`, which refuses nothing.
+KiCad's Update PCB from Schematic sets the mapping there.
+
+### `transform_pcb_items` moves or turns board items and groups together (minor release)
+
+Load `pcb_copper` for the new live-only `transform_pcb_items` tool. Give
+`references` (footprints) and/or `uuids`, each entry nonempty and given once,
+and either `offset: {x, y}` in millimetres or `rotation` in degrees
+(counterclockwise as KiCad shows it) with `origin: {x, y}`.
+
+It moves footprints, vias, straight and arc tracks, board texts, text boxes,
+graphics, zones and rule areas as one rigid block, as KiCad's own move or turn
+would. A group's UUID stands for every member, through the groups inside it;
+groups need KiCad 10.0.7 or newer, which sends a group's lock. A footprint's
+own pad or field given with its footprint moves with it. Nothing is stretched
+or rerouted.
+
+Refused before anything is written, every reason in one `plan_blocked`:
+dimensions, barcodes, reference images, tables and other types, by name; a
+footprint's child given without its footprint; a group moved only in part, a
+locked group, and a group holding nothing or an item that is not moved; a
+teardrop zone, which KiCad rebuilds; a tuning pattern and its tracks; a
+graphic's hatch fill and a zone's hatch smoothing, which KiCad's API would
+drop; a text box or rounded rectangle, or a footprint holding one, turned by
+an angle that is not a multiple of 90°; missing, ambiguous, duplicate and
+locked targets; a destination outside KiCad's coordinate range.
+
+`dry_run` defaults to `true` and returns `footprints`, `vias`, `tracks`,
+`arcs`, `texts`, `text_boxes`, `graphics`, `zones` and `groups`, each with its
+count; `boundary_connections`, the unselected copper and pads the move leaves
+behind on the same net (`boundary_connection_count` counts all, at most 100
+rows); and `copper_check`, which refuses a pad landing on another net's via,
+track or arc, whichever moved. Apply with `dry_run: false` and the dry run's
+`plan_revision` as `expected_plan_revision`.
+
+Apply uses one KiCad commit and undo step. Every target and touched group is
+read back whole; the nets of tracks, vias and arcs are compared across the
+board, and a net KiCad changed is put back by a second commit, reported as
+`plan_blocked`; the board text is compared with the plan's. Anything else
+unconfirmed is `mutation_outcome_uncertain` with `uuids` to inspect. Responses
+carry the shared `outcome` metadata.
+
+No board is saved, no zone refilled and no DRC run; a zone's fill is carried
+as it was and is stale until refilled. Footprint children turned by an odd
+multiple of 45° can land 1 nm from where earlier releases of the placement
+tools put them, now where KiCad puts them. On KiCad before 10.0.8 a live
+footprint update can drop the footprint's
+[unit metadata](TROUBLESHOOTING.md#footprint-unit-metadata-disappears-after-a-live-pcb-edit).
+
+### Unexpected tool arguments include schema hints (patch release)
+
+A schema refusal for an unexpected property can append a suggested field name
+or list the fields declared at that point in the input schema. This applies to
+direct calls and calls through `call_tool`. The structured error retains
+`error.kind: invalid_argument` and identifies the rejected property in
+`error.field`. Use those fields for programmatic handling and display
+`error.reason` or `message` as diagnostic text.
+
+For `create_footprint`, provide the destination in `output` and the footprint
+name in `name`. For `delete_schematic_net_label`, provide the label name in
+`net` and its position in `x` and `y`. For `add_component_annotation`, provide
+one custom property as `key` and `value`.
+
+### `update_pcb_from_schematic` resolves excluded-symbol instances from this hierarchy (patch release)
+
+When a symbol marked Exclude from board (`on_board no`) has `(instances)` entries for
+another project ahead of — or instead of — this project, `update_pcb_from_schematic` now
+resolves the symbol's path and reference from this schematic hierarchy rather than every
+`(project …)` block in `(instances)`. Footprints linked to those symbols are now labelled
+with `reason: "excluded_from_board"` instead of `"symbol_removed"`, and
+`coverage.skipped_by_flag` no longer double-counts foreign-project instance records. No
+caller changes are required.
+
+### `update_symbols_from_library` embeds a definition the sheet lacks (minor release)
+
+A placed symbol repointed at another library symbol has no copy of the new
+definition in `lib_symbols`, and `update_symbols_from_library` refused it with
+"has no embedded definition to update"
+([#46](https://github.com/Copperpour/Copperpour/issues/46)). It now embeds the
+library's definition and lists the lib_id in a new `added` array, with
+`added_count`. `dry_run` reports it without writing. Arguments are unchanged.
+
+These cases are still listed in `errors`, and nothing is embedded for them:
+
+- a lib_id that no library resolves. The error includes the lookup message and
+  suggestions `add_schematic_component` gives;
+- a library symbol that lacks a unit placed on the sheet by any part drawn
+  from it, selected or not, as `replace_component` refuses;
+- a lib_id the selected parts draw only from sheet-local copies named by
+  `(lib_name …)`, which this tool does not refresh. Its error text changed.
+
+The pin-move check compares an embedded copy with the library, so it does not
+apply to an added definition. KiCad draws a symbol whose definition is missing
+without pins, so embedding one orphans nothing, but its pins may land on wires
+drawn for the previous symbol. A response with a non-empty `added` carries a
+`hint` to check those connections, for example with ERC.
+
+The step that embeds a definition, shared with `replace_component`, found
+`lib_symbols` by its text, so a title or property quoting "(lib_symbols" before
+the section received the definition instead. It now finds the section itself,
+and reports a definition as embedded only when the sheet holds it, leaving the
+sheet unchanged otherwise. `update_symbols_from_library` lists a symbol it
+resolves but cannot place in `errors` as such.
+
+### Verification tool refusals carry structured `error.kind` envelopes (minor release)
+
+Refusals from `set_predefined_sizes`, `get_predefined_sizes`, `launch_kicad_ui`,
+`open_board`, `copy_routing_pattern` and `check_clearance` now return structured
+JSON error bodies (`{"message": ..., "error": {"kind": ...}}`) instead of
+plain-text `handler_error` messages (#741). Every refusal keeps its
+human-readable text verbatim in `message`.
+
+- `file_not_found`: `set_predefined_sizes` and `get_predefined_sizes` when the
+  sibling `.kicad_pro` does not exist. `path` and `absolute_path` name the
+  missing project file.
+- `invalid_argument`:
+  - `set_predefined_sizes` when neither `track_widths` nor `via_dimensions` is
+    given (`field: "track_widths"`), when either list is not an array, when an
+    entry has the wrong type or is non-positive/non-finite (`track_widths[i]`,
+    `via_dimensions[i]`, `via_dimensions[i].diameter`,
+    `via_dimensions[i].drill`), or when a via's diameter is not greater than
+    its drill (`via_dimensions[i]`).
+  - `check_clearance` when `mode` is neither `"anchor"` nor `"courtyard"`
+    (`field: "mode"`).
+- `editor_unavailable`:
+  - `launch_kicad_ui` (`editor: "kicad"`) when spawning KiCad fails or the
+    launched process exits during startup or IPC polling.
+  - `open_board` (`editor: "pcb"`) when spawning KiCad's PCB editor fails or
+    the launched editor exits before reporting the board.
+- `malformed_file`: `copy_routing_pattern` when the board has an unbalanced or
+  unparseable S-expression, or a top-level segment, arc or via lacks a UUID or
+  readable defining coordinates. `path` names the board file and `reason`
+  describes the structural defect.
+
+Callers matching tool error text should read `message` or branch on
+`error.kind`.
+
+### Windows IPC discovery includes `api-<pid>.sock` pipes and case-insensitive `open_board` path matching (minor release)
+
+Windows IPC endpoint detection (`detect_ipc_endpoint` / `candidate_endpoints`)
+now enumerates sibling `api-<pid>.sock` named pipes in `\\.\pipe` alongside
+the default `api.sock`, matching Linux and macOS behavior. If two answering PCB
+editors bind separate pipes on Windows, detection now reports ambiguity rather
+than silently picking `api.sock`.
+
+In `open_board` on Windows:
+
+- A configured `ipc_address` matching KiCad's default socket path is recognized
+  case-insensitively and across `/` and `\` separator spellings instead of
+  refusing with `editor_unavailable`.
+- When `open_board` times out while another responsive endpoint (`api.sock`,
+  such as the KiCad Project Manager) answers without the requested board, the
+  `note` explains that KiCad 10 on Windows does not bind a fallback
+  `api-<pid>.sock` pipe beside `api.sock` and advises opening the board from
+  the running Project Manager or closing the other KiCad instance and retrying.
+
 ## v0.17.0
 
 ### New `search_3d_models` and `check_3d_models` tools (minor release)
