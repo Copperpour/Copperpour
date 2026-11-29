@@ -1,0 +1,10 @@
+(version 1)
+# Oracle rules only: make KiCad's DRC report the actual distance of every
+# pad pair, hole pair and hole-to-edge web under these limits.
+(rule "pad_gap"
+  (constraint clearance (min 1mm))
+  (condition "A.Type == 'Pad' && B.Type == 'Pad'"))
+(rule "hole_gap"
+  (constraint hole_to_hole (min 1mm)))
+(rule "edge_gap"
+  (constraint edge_clearance (min 2mm)))

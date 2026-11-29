@@ -4,6 +4,7 @@ pub mod design_review;
 #[cfg(feature = "jlcpcb")]
 pub mod easyeda;
 pub mod editor_navigation;
+mod fab_profile_jlcpcb;
 #[cfg(feature = "jlcpcb")]
 pub mod integration;
 mod navigation_target;
