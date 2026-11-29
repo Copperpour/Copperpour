@@ -181,6 +181,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "add_component_annotation",
     "add_copper_pour",
     "add_design_rule",
+    "add_fastener_keepouts",
     "add_hierarchical_sheet",
     "add_junction",
     "add_layer",

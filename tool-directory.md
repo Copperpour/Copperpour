@@ -324,12 +324,13 @@ import/add/edit/delete sheet pins, net label renames and moves, pin/label sync v
 | `set_footprint_field_style` | Set the glyph size, stroke thickness, layer, visibility or mirror flag of the reference or value field on the named footprints, or on every footprint: the repair for fields below a minimum text thickness, or every Reference onto its side's Fab layer at once. `layer` is named as on a front-side footprint; a back-side footprint gets the flipped layer. Live in one undo step when KiCad holds the board, otherwise (size and thickness only) a revision-checked edit of the saved file (`source` says which). Lists each field's values before and after from a fresh readback. |
 
 ### `pcb_rule_areas` · 1 tool
-**Purpose:** Create and manage KiCad rule areas (keep-out zones) on live boards.
+**Purpose:** Create and manage KiCad rule areas (keep-out zones), and keep-outs round fastener holes.
 **Source:** [`crates/copperpour-core/src/tools/pcb_board_rule_area.rs`](crates/copperpour-core/src/tools/pcb_board_rule_area.rs)
 
 | Tool | Description |
 |------|-------------|
 | `add_rule_area` | Add a KiCad rule area (keep-out zone) on one or more enabled copper layers (`F.Cu`, `B.Cu`, `In1.Cu`..`In30.Cu`, or `*.Cu`) from `points` or `rect`, with keepout flags (`keepout_tracks`, `keepout_vias`, `keepout_pads`, `keepout_copper_pours`, `keepout_footprints`). Live only: creates a typed `ZT_RULE_AREA` in one KiCad commit, verifies readback by KIID, and refills copper zones afterward. Explains the Freerouting subset: straight, netless rule areas on copper layers with whole-micrometre vertices; pour/pad/footprint-only areas are left out of the DSN and enforced by refill and DRC; enabled placement, cutouts and arc edges remain unsupported. |
+| `add_fastener_keepouts` | Add keep-out rule areas round fastener holes or points: one regular polygon per centre in `centers`, round a circle of `diameter_mm` or of a named `fastener` (ISO 7045 pan head, ISO 4762 socket head or ISO 7089 washer, M2 to M4, at the standard's maximum) plus `clearance_mm`. Vertices and edges never fall inside the circle; the vertex count is the smallest within `max_error_mm` (default 0.005 mm), on whole micrometres. Caller-chosen `layers` and `keepout_*` flags (default: tracks, vias and pours disallowed). The default dry run returns the polygons and a `plan_revision`; apply takes it as `expected_plan_revision`. One KiCad commit on a live board, read back by KIID and refilled; else one write of a saved KiCad 10 board, read back. Refuses names already on the board. |
 
 ### `pcb_components` · 20 tools
 **Purpose:** Place, refresh, move, rotate, flip, align, duplicate and repair PCB footprints; inspect pads; inspect and edit a placed footprint's graphics and 3D models.

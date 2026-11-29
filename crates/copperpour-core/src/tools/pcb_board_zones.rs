@@ -649,6 +649,14 @@ fn saved_inventory(board_path: &Path) -> anyhow::Result<ZoneInventory> {
     })
 }
 
+/// The name of every zone in a board's text, saved or as KiCad serialises it.
+pub(super) fn zone_names(content: &str) -> anyhow::Result<Vec<String>> {
+    Ok(parse_file_zones(content)?
+        .into_iter()
+        .map(|zone| zone.name)
+        .collect())
+}
+
 fn parse_file_zones(content: &str) -> anyhow::Result<Vec<ZoneRecord>> {
     let root = parse_sexp(content)
         .map_err(|error| anyhow::anyhow!("board S-expression is malformed: {error}"))?;

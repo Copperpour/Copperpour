@@ -82,7 +82,7 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "pcb_rule_areas",
-        description: "Create and manage KiCad rule areas (keep-out zones) on live boards",
+        description: "Create and manage KiCad rule areas (keep-out zones), and keep-outs round fastener holes",
         category: "pcb",
     },
     ToolsetMeta {
