@@ -599,6 +599,10 @@ pub(super) async fn handle_replace_component(
         Ok(unit) => unit,
         Err(error) => return Ok(error),
     };
+    let update_fields = match super::update_fields::parse_update_fields(args) {
+        Ok(names) => names,
+        Err(error) => return Ok(error),
+    };
 
     let mut content = read_consistent(&sch_path)?;
     let expected = content.clone();
@@ -757,6 +761,23 @@ pub(super) async fn handle_replace_component(
     if !crate::tools::ensure_lib_symbol_in_schematic(&mut content, &new_lib_id, &src) {
         return Ok(crate::tools::lib_symbol_not_found_error(&new_lib_id, &src));
     }
+    // The listed fields take the new symbol's text (#994).
+    let field_updates = match super::update_fields::apply_update_fields(
+        &mut content,
+        &reference,
+        &new_lib_id,
+        &update_fields,
+    ) {
+        Ok(updates) => updates,
+        Err(reason) => {
+            return Ok(malformed_schematic_error(
+                &sch_path,
+                format!(
+                    "Cannot update the fields of '{reference}': {reason}. Nothing was written."
+                ),
+            ))
+        }
+    };
 
     let after_tree = parse_sexp(&content)?;
     // A repeated cache section makes it ambiguous which saved block is the
@@ -791,6 +812,7 @@ pub(super) async fn handle_replace_component(
         Ok(moved) => moved,
         Err(error) => return Ok(error),
     };
+    target = target.with_fields(&field_updates.expected);
     for unit in &mut target.units {
         unit.lib_id.clone_from(&new_lib_id);
         if let Some(new_unit) = new_unit {
@@ -846,6 +868,21 @@ pub(super) async fn handle_replace_component(
         "no_connects_moved_count": moved_markers.len(),
         "no_connects_moved": moved_markers
     });
+    if !update_fields.is_empty() {
+        result["updated_fields"] = field_updates
+            .updated
+            .iter()
+            .map(|(name, (previous, current))| {
+                (
+                    name.clone(),
+                    json!({ "previous": previous, "current": current }),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        result["added_fields"] = json!(field_updates.added);
+        result["kept_fields"] = json!(field_updates.kept);
+    }
     copy_component_observation(&mut result, &observed);
     Ok(CallToolResult::json(&result))
 }
