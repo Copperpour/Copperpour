@@ -1226,6 +1226,37 @@ pub(super) fn result_text(res: &CallToolResult) -> String {
     }
 }
 
+/// A served `tools/call` round trip, shared by the modules that drive tools
+/// through dispatch (`structured_error_kind_tests`, `unregister_tests`), so
+/// schema, router and handler are all under test the same way.
+pub(super) async fn served_call(
+    name: &str,
+    arguments: serde_json::Value,
+) -> (bool, serde_json::Value) {
+    let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        ipc_address: "ipc:///nonexistent-copperpour-test-lib.sock".to_string(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let reply = handler
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        }))
+        .await
+        .unwrap();
+    let result = reply.result.expect("tools/call returned a JSON-RPC result");
+    let is_error = result["isError"].as_bool().unwrap_or(false);
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    let parsed = serde_json::from_str::<serde_json::Value>(text)
+        .unwrap_or_else(|_| panic!("{name} returned non-JSON body: {text}"));
+    (is_error, parsed)
+}
+
 /// Build a temp "project dir" containing a `sym-lib-table` that references a
 /// single `.kicad_sym` library, returning the project dir path. The URI is
 /// absolute (not `${KICAD_*}`) so it resolves without KiCad env vars.
@@ -1891,6 +1922,30 @@ mod symbol_source_tests {
         assert!(!uri.contains('\\'), "uri must be slash-separated: {uri}");
     }
 
+    /// Global scope must keep its portable URI even when the caller passes
+    /// `project` (which the unregister preflight accepts): the refactor that
+    /// shared the resolution with `unregister_*` once relativized the URI
+    /// there, and KiCad does not expand `${KIPRJMOD}` in a global table.
+    #[test]
+    fn global_scope_keeps_a_portable_uri_even_with_a_project_argument() {
+        let proj = tempfile::tempdir().unwrap();
+        let file = proj.path().join("parts.kicad_sym");
+        std::fs::write(&file, "(kicad_symbol_lib)\n").unwrap();
+        let project = proj.path().join("board.kicad_pro");
+
+        let (table, uri) = lib_table_target(
+            "global",
+            project.to_str(),
+            &file,
+            Some(PathBuf::from("/cfg/sym-lib-table")),
+            "sym-lib-table",
+        )
+        .expect("global scope ignores the project for the URI");
+
+        assert_eq!(table, PathBuf::from("/cfg/sym-lib-table"));
+        assert_eq!(uri, portable_uri(&file), "global is never relative: {uri}");
+    }
+
     /// Registering a library before it exists on disk is normal — the file is
     /// often created by the very next call. `canonicalize` fails for a path
     /// that is not there yet, so without a lexical fallback the URI silently
@@ -2131,34 +2186,6 @@ mod symbol_source_tests {
 mod structured_error_kind_tests {
     use super::*;
     use crate::tools::library::symbol_ops::handle_create_symbol;
-
-    async fn served_call(name: &str, arguments: serde_json::Value) -> (bool, serde_json::Value) {
-        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
-            ipc_address: "ipc:///nonexistent-copperpour-test-741-lib.sock".to_string(),
-            eager_toolsets: true,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-        let reply = handler
-            .handle_message(json!({
-                "jsonrpc": "2.0",
-                "id": 741,
-                "method": "tools/call",
-                "params": {
-                    "name": name,
-                    "arguments": arguments
-                }
-            }))
-            .await
-            .unwrap();
-        let result = reply.result.expect("tools/call returned a JSON-RPC result");
-        let is_error = result["isError"].as_bool().unwrap_or(false);
-        let text = result["content"][0]["text"].as_str().unwrap_or_default();
-        let parsed = serde_json::from_str::<serde_json::Value>(text)
-            .unwrap_or_else(|_| panic!("{name} returned non-JSON body: {text}"));
-        (is_error, parsed)
-    }
 
     #[tokio::test]
     async fn list_library_footprints_types_missing_and_non_directory_paths() {
@@ -2553,5 +2580,533 @@ mod structured_error_kind_tests {
             assert_eq!(body["error"]["kind"], "invalid_argument", "{tool}: {body}");
             assert_eq!(body["error"]["field"], "project", "{tool}: {body}");
         }
+    }
+}
+
+mod unregister_tests {
+    //! `unregister_footprint_library` / `unregister_symbol_library` (#73): the
+    //! inverse of the registrars. A removal distinguishes `removed` from
+    //! `unchanged`, refuses before writing while the project's saved schematic
+    //! or board still references the nickname, and writes through the same
+    //! revision-checked path as registration.
+
+    use super::*;
+
+    /// The KiCad-written placement fixture project (schematic + board +
+    /// project file), copied into a temp dir so tests never touch the
+    /// fixture. Its symbols and footprints carry the stock nicknames the
+    /// reference preflight has to catch.
+    struct PlacementProject {
+        _dir: tempfile::TempDir,
+        project: PathBuf,
+        board: PathBuf,
+    }
+
+    impl PlacementProject {
+        fn copy() -> Self {
+            const FIXTURE_DIR: &str = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../copperpour-sexp/tests/fixtures/placement"
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let mut project = PlacementProject {
+                _dir: dir,
+                project: PathBuf::new(),
+                board: PathBuf::new(),
+            };
+            for (field, extension) in [
+                ("project", "kicad_pro"),
+                ("board", "kicad_pcb"),
+                ("schematic", "kicad_sch"),
+            ] {
+                let destination = project
+                    ._dir
+                    .path()
+                    .join(format!("placement_fixture.{extension}"));
+                std::fs::copy(
+                    Path::new(FIXTURE_DIR).join(format!("placement_fixture.{extension}")),
+                    &destination,
+                )
+                .unwrap();
+                match field {
+                    "project" => project.project = destination,
+                    "board" => project.board = destination,
+                    _ => {}
+                }
+            }
+            project
+        }
+
+        fn write_sym_table(&self, nickname: &str) -> PathBuf {
+            let table = self.project.parent().unwrap().join("sym-lib-table");
+            std::fs::write(
+                &table,
+                format!(
+                    "(sym_lib_table\n  (version 7)\n  (lib (name \"{nickname}\") (type \"KiCad\") (uri \"/tmp/{nickname}.kicad_sym\") (options \"\") (descr \"\"))\n)\n"
+                ),
+            )
+            .unwrap();
+            table
+        }
+
+        fn write_fp_table(&self, nickname: &str) -> PathBuf {
+            let table = self.project.parent().unwrap().join("fp-lib-table");
+            std::fs::write(
+                &table,
+                format!(
+                    "(fp_lib_table\n  (version 7)\n  (lib (name \"{nickname}\") (type \"KiCad\") (uri \"/tmp/{nickname}.pretty\") (options \"\") (descr \"\"))\n)\n"
+                ),
+            )
+            .unwrap();
+            table
+        }
+    }
+
+    #[tokio::test]
+    async fn unregister_removes_an_entry_and_leaves_the_rest_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let table = tmp.path().join("fp-lib-table");
+        std::fs::write(
+            &table,
+            kicad_style_table(
+                "fp_lib_table",
+                &[
+                    ("One", "KiCad", "/one"),
+                    ("Two", "KiCad", "/two"),
+                    ("Three", "KiCad", "/three"),
+                ],
+            ),
+        )
+        .unwrap();
+
+        let result = handle_unregister_footprint_library(
+            &json!({ "nickname": "Two", "scope": "project", "project": tmp.path() }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+
+        assert!(!result.is_error, "{:?}", result.content);
+        let out: serde_json::Value = serde_json::from_str(&result_text(&result)).unwrap();
+        assert_eq!(out["state"], "removed", "{out}");
+        assert_eq!(out["nickname"], "Two");
+
+        let written = std::fs::read_to_string(&table).unwrap();
+        assert_eq!(
+            parse_lib_table(&written)
+                .iter()
+                .filter_map(|l| l["nickname"].as_str())
+                .collect::<Vec<_>>(),
+            vec!["One", "Three"],
+            "the other entries must survive in order:\n{written}"
+        );
+        assert!(
+            !written.contains("\r\n\r\n") && !written.contains("\n\n"),
+            "removing the middle entry must not leave a blank line:\n{written:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unregister_reports_unchanged_for_an_absent_nickname() {
+        let tmp = tempfile::tempdir().unwrap();
+        let table = tmp.path().join("sym-lib-table");
+        let original = kicad_style_table("sym_lib_table", &[("Kept", "KiCad", "/kept.kicad_sym")]);
+        std::fs::write(&table, &original).unwrap();
+
+        let result = handle_unregister_symbol_library(
+            &json!({ "nickname": "Absent", "scope": "project", "project": tmp.path() }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+
+        assert!(!result.is_error, "{:?}", result.content);
+        let out: serde_json::Value = serde_json::from_str(&result_text(&result)).unwrap();
+        assert_eq!(out["state"], "unchanged", "{out}");
+        assert_eq!(
+            std::fs::read_to_string(&table).unwrap(),
+            original,
+            "an absent nickname must not rewrite the table"
+        );
+    }
+
+    #[tokio::test]
+    async fn unregister_writes_nothing_when_the_table_is_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let table = tmp.path().join("fp-lib-table");
+
+        let result = handle_unregister_footprint_library(
+            &json!({ "nickname": "Parts", "scope": "project", "project": tmp.path() }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+
+        assert!(!result.is_error, "{:?}", result.content);
+        let out: serde_json::Value = serde_json::from_str(&result_text(&result)).unwrap();
+        assert_eq!(out["state"], "unchanged", "{out}");
+        assert!(
+            !table.exists(),
+            "unregistering from a missing table must not create it"
+        );
+    }
+
+    #[tokio::test]
+    async fn unregister_rejects_duplicate_nicknames_without_writing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let table = tmp.path().join("fp-lib-table");
+        let duplicate = "(fp_lib_table\n  (version 7)\n  (lib (name \"Parts\") (type \"KiCad\") (uri \"/one\") (options \"\") (descr \"\"))\n  (lib (name \"Parts\") (type \"KiCad\") (uri \"/two\") (options \"\") (descr \"\"))\n)\n";
+        std::fs::write(&table, duplicate).unwrap();
+
+        let result = handle_unregister_footprint_library(
+            &json!({ "nickname": "Parts", "scope": "project", "project": tmp.path() }),
+            &test_ctx(),
+        )
+        .await
+        .expect("a malformed table is a tool error, not a transport error");
+
+        assert!(result.is_error);
+        let out: serde_json::Value = serde_json::from_str(&result_text(&result)).unwrap();
+        assert_eq!(out["error"]["kind"], "invalid_argument", "{out}");
+        assert_eq!(out["error"]["field"], "nickname", "{out}");
+        assert_eq!(std::fs::read_to_string(&table).unwrap(), duplicate);
+    }
+
+    #[tokio::test]
+    async fn unregister_rejects_a_malformed_table_without_writing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let table = tmp.path().join("sym-lib-table");
+        let malformed = "(sym_lib_table\n  (version 7)\n  (lib (name \"Parts\")\n";
+        std::fs::write(&table, malformed).unwrap();
+
+        let result = handle_unregister_symbol_library(
+            &json!({ "nickname": "Parts", "scope": "project", "project": tmp.path() }),
+            &test_ctx(),
+        )
+        .await
+        .expect("a malformed table is a tool error, not a transport error");
+
+        assert!(result.is_error);
+        let out: serde_json::Value = serde_json::from_str(&result_text(&result)).unwrap();
+        assert_eq!(out["error"]["kind"], "invalid_argument", "{out}");
+        assert_eq!(out["error"]["field"], "table", "{out}");
+        assert_eq!(std::fs::read_to_string(&table).unwrap(), malformed);
+    }
+
+    #[tokio::test]
+    async fn unregister_repairs_a_wrong_root_while_removing() {
+        // A sym-lib-table an older build wrote with an fp_lib_table root is
+        // skipped by KiCad wholesale; the removal repairs the root the same
+        // way registration does, so the surviving table becomes readable.
+        let tmp = tempfile::tempdir().unwrap();
+        let table = tmp.path().join("sym-lib-table");
+        std::fs::write(
+            &table,
+            "(fp_lib_table\n  (version 7)\n  (lib (name \"Parts\") (type \"KiCad\") (uri \"/parts.kicad_sym\") (options \"\") (descr \"\"))\n  (lib (name \"Kept\") (type \"KiCad\") (uri \"/kept.kicad_sym\") (options \"\") (descr \"\"))\n)\n",
+        )
+        .unwrap();
+
+        let result = handle_unregister_symbol_library(
+            &json!({ "nickname": "Parts", "scope": "project", "project": tmp.path() }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+
+        assert!(!result.is_error, "{:?}", result.content);
+        let out: serde_json::Value = serde_json::from_str(&result_text(&result)).unwrap();
+        assert_eq!(out["state"], "removed", "{out}");
+        assert_eq!(out["repaired_table_root"], true, "{out}");
+        let written = std::fs::read_to_string(&table).unwrap();
+        assert!(written.starts_with("(sym_lib_table"), "{written}");
+        assert_eq!(
+            parse_lib_table(&written)
+                .iter()
+                .filter_map(|l| l["nickname"].as_str())
+                .collect::<Vec<_>>(),
+            vec!["Kept"],
+            "{written}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unregister_symbol_library_refuses_while_the_schematic_places_it() {
+        // The issue's safety check, against a KiCad-resaved schematic: the
+        // placement fixture places Device:C, Device:R and friends, so a
+        // project table entry named "Device" must be refused with the
+        // affected references, and nothing may be written.
+        let project = PlacementProject::copy();
+        let table = project.write_sym_table("Device");
+        let table_before = std::fs::read_to_string(&table).unwrap();
+
+        let (is_err, body) = served_call(
+            "unregister_symbol_library",
+            json!({
+                "nickname": "Device",
+                "scope": "project",
+                "project": project.project.to_str().unwrap()
+            }),
+        )
+        .await;
+
+        assert!(is_err, "{body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(
+            body["error"]["operation"], "unregister_symbol_library",
+            "{body}"
+        );
+        let reasons: Vec<&str> = body["error"]["reasons"]
+            .as_array()
+            .expect("reasons list")
+            .iter()
+            .filter_map(|r| r.as_str())
+            .collect();
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("placement_fixture.kicad_sch") && r.contains("Device:C")),
+            "the schematic's references must be named: {reasons:?}"
+        );
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("Device:R") && r.contains("Device:C")),
+            "every affected lib id is listed: {reasons:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&table).unwrap(),
+            table_before,
+            "a refused removal must not touch the table"
+        );
+    }
+
+    #[tokio::test]
+    async fn unregister_footprint_library_refuses_while_the_board_places_it() {
+        let project = PlacementProject::copy();
+        let table = project.write_fp_table("Capacitor_SMD");
+        let table_before = std::fs::read_to_string(&table).unwrap();
+        let board_before = std::fs::read_to_string(&project.board).unwrap();
+
+        let result = handle_unregister_footprint_library(
+            &json!({
+                "nickname": "Capacitor_SMD",
+                "scope": "project",
+                "project": project.project.to_str().unwrap()
+            }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+
+        assert!(result.is_error, "{:?}", result.content);
+        let out: serde_json::Value = serde_json::from_str(&result_text(&result)).unwrap();
+        assert_eq!(out["error"]["kind"], "plan_blocked", "{out}");
+        let reasons = out["error"]["reasons"].as_array().unwrap();
+        assert!(
+            reasons.iter().any(
+                |r| r.as_str().unwrap().contains("placement_fixture.kicad_pcb")
+                    && r.as_str()
+                        .unwrap()
+                        .contains("Capacitor_SMD:C_0402_1005Metric")
+            ),
+            "the board's references must be named: {reasons:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&table).unwrap(),
+            table_before,
+            "a refused removal must not touch the table"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&project.board).unwrap(),
+            board_before,
+            "a refused removal must not touch the board"
+        );
+    }
+
+    #[tokio::test]
+    async fn unregister_round_trips_through_served_dispatch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("board.kicad_pro");
+        std::fs::write(&project, "{}\n").unwrap();
+
+        let (is_err, body) = served_call(
+            "register_symbol_library",
+            json!({
+                "library_path": tmp.path().join("Parts.kicad_sym").to_str().unwrap(),
+                "nickname": "Parts",
+                "scope": "project",
+                "project": project.to_str().unwrap()
+            }),
+        )
+        .await;
+        assert!(!is_err, "{body}");
+
+        let (is_err, body) = served_call(
+            "unregister_symbol_library",
+            json!({ "nickname": "Parts", "scope": "project", "project": project.to_str().unwrap() }),
+        )
+        .await;
+        assert!(!is_err, "{body}");
+        assert_eq!(body["state"], "removed", "{body}");
+        assert_eq!(body["scope"], "project", "{body}");
+
+        let (is_err, body) = served_call(
+            "unregister_symbol_library",
+            json!({ "nickname": "Parts", "scope": "project", "project": project.to_str().unwrap() }),
+        )
+        .await;
+        assert!(!is_err, "{body}");
+        assert_eq!(body["state"], "unchanged", "{body}");
+
+        let (is_err, body) = served_call(
+            "list_symbol_libraries",
+            json!({ "scope": "project", "project": project.to_str().unwrap() }),
+        )
+        .await;
+        assert!(!is_err, "{body}");
+        assert_eq!(body["count"], 0, "{body}");
+    }
+
+    #[tokio::test]
+    async fn stale_table_source_is_rejected_by_a_removal_too() {
+        // The removal write is the registrars' revision-checked persist: a
+        // table changed between the read and the write must conflict and
+        // keep the newer content, never the plan's stale replacement.
+        let tmp = tempfile::tempdir().unwrap();
+        let table = tmp.path().join("fp-lib-table");
+        let original = "(fp_lib_table\n  (version 7)\n  (lib (name \"Parts\") (type \"KiCad\") (uri \"/parts\") (options \"\") (descr \"\"))\n)\n";
+        std::fs::write(&table, original).unwrap();
+        let plan = plan_lib_table_removal(&table, "Parts")
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("the entry exists in the table the plan read");
+
+        let newer = "(fp_lib_table\n  (version 7)\n  (lib (name \"Other\") (type \"KiCad\") (uri \"/other\") (options \"\") (descr \"\"))\n)\n";
+        std::fs::write(&table, newer).unwrap();
+
+        let error = persist_lib_table_removal(plan, &table)
+            .expect_err("a stale expected table must conflict");
+        assert!(matches!(error, copperpour_sexp::SexpError::Conflict { .. }));
+        assert_eq!(std::fs::read_to_string(&table).unwrap(), newer);
+    }
+
+    #[tokio::test]
+    async fn unregister_refuses_a_missing_project_for_project_scope() {
+        let footprint = handle_unregister_footprint_library(
+            &json!({ "nickname": "Parts", "scope": "project" }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(footprint.is_error, "{footprint:?}");
+        let out: serde_json::Value = serde_json::from_str(&result_text(&footprint)).unwrap();
+        assert_eq!(out["error"]["kind"], "invalid_argument", "{out}");
+        assert_eq!(out["error"]["field"], "project", "{out}");
+
+        let symbol = handle_unregister_symbol_library(
+            &json!({ "nickname": "Parts", "scope": "project" }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(symbol.is_error, "{symbol:?}");
+        let out: serde_json::Value = serde_json::from_str(&result_text(&symbol)).unwrap();
+        assert_eq!(out["error"]["kind"], "invalid_argument", "{out}");
+        assert_eq!(out["error"]["field"], "project", "{out}");
+    }
+
+    #[test]
+    fn lib_table_target_path_resolves_global_scope_with_an_optional_project() {
+        // Global scope is unit-tested against a stand-in table path: the
+        // handler resolves the user's real KiCad config, which no test may
+        // write. The resolution, not the real path, is what is under test.
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_global = tmp.path().join("global").join("sym-lib-table");
+        let project = tmp.path().join("board.kicad_pro");
+        std::fs::write(&project, "{}\n").unwrap();
+
+        let (table, check_dir) =
+            lib_table_target_path("global", None, Some(fake_global.clone()), "sym-lib-table")
+                .unwrap();
+        assert_eq!(table, fake_global);
+        assert_eq!(check_dir, None, "no project, no reference check");
+
+        let (table, check_dir) = lib_table_target_path(
+            "global",
+            Some(project.to_str().unwrap()),
+            Some(fake_global.clone()),
+            "sym-lib-table",
+        )
+        .unwrap();
+        assert_eq!(table, fake_global);
+        assert_eq!(
+            check_dir,
+            Some(tmp.path().to_path_buf()),
+            "global scope with a project preflights that project"
+        );
+
+        let (table, check_dir) = lib_table_target_path(
+            "project",
+            Some(project.to_str().unwrap()),
+            Some(fake_global),
+            "sym-lib-table",
+        )
+        .unwrap();
+        assert_eq!(table, tmp.path().join("sym-lib-table"));
+        assert_eq!(check_dir, Some(tmp.path().to_path_buf()));
+    }
+
+    #[tokio::test]
+    async fn unregister_for_global_scope_reports_unchanged_without_touching_anything() {
+        // A nickname the real global table cannot hold, so the removal is a
+        // no-op whatever the developer's KiCad config contains, and the
+        // global resolution path is exercised end to end without writing it.
+        let project = PlacementProject::copy();
+        let (is_err, body) = served_call(
+            "unregister_symbol_library",
+            json!({
+                "nickname": "CopperpourUnreg73Test",
+                "scope": "global",
+                "project": project.project.to_str().unwrap()
+            }),
+        )
+        .await;
+        assert!(!is_err, "{body}");
+        assert_eq!(body["state"], "unchanged", "{body}");
+        assert!(
+            body["table"]
+                .as_str()
+                .unwrap_or("")
+                .contains("sym-lib-table"),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unregister_reports_unchanged_when_only_references_remain() {
+        // The entry is already gone but the schematic still names it: the
+        // caller must be able to retire the nickname, so the preflight does
+        // not run for an absent entry — `unchanged`, not a permanent
+        // plan_blocked.
+        let project = PlacementProject::copy();
+        let table = project.write_sym_table("Device");
+
+        let (is_err, body) = served_call(
+            "unregister_symbol_library",
+            json!({ "nickname": "Device", "scope": "project", "project": project.project.to_str().unwrap() }),
+        )
+        .await;
+        assert!(is_err, "first removal must be refused: {body}");
+
+        // Remove the entry out from under the tool, then retry.
+        std::fs::write(&table, "(sym_lib_table\n  (version 7)\n)\n").unwrap();
+        let (is_err, body) = served_call(
+            "unregister_symbol_library",
+            json!({ "nickname": "Device", "scope": "project", "project": project.project.to_str().unwrap() }),
+        )
+        .await;
+        assert!(!is_err, "{body}");
+        assert_eq!(body["state"], "unchanged", "{body}");
     }
 }

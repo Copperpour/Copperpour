@@ -28,7 +28,8 @@ pub(crate) use footprint_ops::{handle_create_footprint, skip_sexp_token, PadFabr
 use footprint_ops::{handle_edit_footprint_pad, PAD_LAYER_NAMES};
 pub(crate) use lib_tables::{
     expand_lib_uri, footprint_lib_nickname_for_dir, handle_register_footprint_library,
-    handle_register_symbol_library, is_lib_id, resolve_footprint_path, KiCadSymbolSource,
+    handle_register_symbol_library, handle_unregister_footprint_library,
+    handle_unregister_symbol_library, is_lib_id, resolve_footprint_path, KiCadSymbolSource,
 };
 use lib_tables::{handle_list_footprint_libraries, handle_list_symbol_libraries};
 #[cfg(test)]
@@ -73,7 +74,8 @@ use lib_table_tests::{result_text, test_ctx};
 #[cfg(test)]
 use lib_tables::{
     flatten_lib_table, global_fp_lib_table, global_sym_lib_table, lib_table_target,
-    parse_lib_table, persist_lib_table_registration, portable_uri, project_relative_uri,
+    lib_table_target_path, parse_lib_table, persist_lib_table_registration,
+    persist_lib_table_removal, plan_lib_table_removal, portable_uri, project_relative_uri,
     project_root_for_from, read_lib_table_checked, register_in_lib_table, repair_table_root,
     table_root_element,
 };
@@ -650,4 +652,55 @@ pub fn tools() -> Vec<ToolDef> {
         tools.insert(after_create_footprint + offset, tool);
     }
     tools
+}
+
+/// The two `unregister_*` tools, which live in the `library_maintenance`
+/// toolset, not `library`: that toolset sits at the 20-tool soft cap
+/// (`MAX_TOOLS_PER_TOOLSET`), and retiring a table entry maintains the
+/// library tables as a whole rather than authoring symbols or footprints.
+pub(crate) fn unregister_tools() -> Vec<ToolDef> {
+    vec![
+        tool!(
+            "unregister_footprint_library",
+            "Remove a footprint library entry from the KiCAD global or project library table. \
+             Reports whether the entry was removed or the nickname was absent. Refuses, \
+             writing nothing, while the given project's saved schematic or board still \
+             references the nickname.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "nickname": { "type": "string", "description": "Library nickname to remove" },
+                    "scope": {
+                        "type": "string",
+                        "description": "Scope: 'global' or 'project'",
+                        "default": "project"
+                    },
+                    "project": { "type": "string", "description": "Path to the .kicad_pro file, or to the project directory that holds it (required for project scope). When an entry would be removed, the removal is refused while that project's saved schematic or board still references the nickname; pass it for global scope too to get the same check." }
+                },
+                "required": ["nickname"]
+            }),
+            |args, ctx| async move { handle_unregister_footprint_library(args, ctx).await }
+        ),
+        tool!(
+            "unregister_symbol_library",
+            "Remove a .kicad_sym library entry from the KiCAD global or project symbol table. \
+             Reports whether the entry was removed or the nickname was absent. Refuses, \
+             writing nothing, while the given project's saved schematic or board still \
+             references the nickname.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "nickname": { "type": "string", "description": "Library nickname to remove" },
+                    "scope": {
+                        "type": "string",
+                        "description": "Scope: 'global' or 'project'",
+                        "default": "project"
+                    },
+                    "project": { "type": "string", "description": "Path to the .kicad_pro file, or to the project directory that holds it (required for project scope). When an entry would be removed, the removal is refused while that project's saved schematic or board still references the nickname; pass it for global scope too to get the same check." }
+                },
+                "required": ["nickname"]
+            }),
+            |args, ctx| async move { handle_unregister_symbol_library(args, ctx).await }
+        ),
+    ]
 }
