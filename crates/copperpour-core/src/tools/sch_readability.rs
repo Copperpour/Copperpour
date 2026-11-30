@@ -64,9 +64,9 @@ pub(super) fn compare_tool_def() -> ToolDef {
          and wires crossing drawn pin names or numbers. \
          Before ranking layout changes, check pin connectivity, primary net names, \
          scoped aliases, symbol identity, saved PCB/BOM fields and flags (including \
-         variants and child-sheet instances), and embedded library identity, jumpers, \
-         fields, units, and pins. Embedded Description, ki_keywords, and ki_fp_filters \
-         are not compared (https://github.com/Copperpour/Copperpour/issues/938). \
+         variants and child-sheet instances), embedded library identity, jumpers, \
+         fields (including Description, ki_keywords, and ki_fp_filters), units, and \
+         pins, and selected pin functions and electrical types. \
          Refuse different schematic format versions when symbols are retained. \
          Compare saved rule-area flags, Component Classes, and inputs to exported text \
          expressions. Refuse changes that could affect unresolved exports or Netclass assignments. \
