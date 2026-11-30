@@ -1517,6 +1517,27 @@ struct BoundBoardTarget {
     document: kiapi::common::types::DocumentSpecifier,
 }
 
+/// Connect through NNG and bound its protocol negotiation. Closing the socket
+/// cancels a dial still in progress.
+fn dial_nng_within(
+    socket: &nng::Socket,
+    url: String,
+    timeout: std::time::Duration,
+) -> nng::Result<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let dial_socket = socket.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(dial_socket.dial(&url));
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(_) => {
+            socket.close();
+            Err(nng::Error::TimedOut)
+        }
+    }
+}
+
 impl KiCadIpcClient {
     /// Create a client connecting to the given IPC socket path.
     /// If empty, tries KICAD_API_SOCKET environment variable.
@@ -1566,6 +1587,33 @@ impl KiCadIpcClient {
         let mut client = Self::new(socket_path);
         client.kicad_token = token.into();
         client
+    }
+
+    fn dial_url(&self) -> String {
+        // inproc:// is same-process only and lets mock editors avoid TCP port races.
+        if self.socket_path.starts_with("ipc://")
+            || self.socket_path.starts_with("tcp://")
+            || self.socket_path.starts_with("inproc://")
+        {
+            self.socket_path.clone()
+        } else {
+            format!("ipc://{}", self.socket_path)
+        }
+    }
+
+    /// A fresh NNG dial can establish that the old peer is gone while a
+    /// request on another connection is still waiting for its reply. Only
+    /// an explicit refusal or missing listener is evidence of absence.
+    pub fn no_listener_within(&self, timeout: std::time::Duration) -> bool {
+        if self.socket_path.is_empty() {
+            return false;
+        }
+        let Ok(socket) = nng::Socket::new(nng::Protocol::Req0) else {
+            return false;
+        };
+        dial_nng_within(&socket, self.dial_url(), timeout).is_err_and(|error| {
+            UnreachableReason::from_dial_error(error) == UnreachableReason::NoListener
+        })
     }
 
     /// Send a protobuf command and return the response Any.
@@ -1684,17 +1732,7 @@ impl KiCadIpcClient {
             .set_opt::<nng::options::RecvTimeout>(Some(recv_timeout))
             .context("Failed to set NNG receive timeout")?;
 
-        // Build the dial URL. inproc:// is same-process only — used by the
-        // mock-KiCAD test servers, where it avoids TCP port races entirely.
-        let dial_url = if self.socket_path.starts_with("ipc://")
-            || self.socket_path.starts_with("tcp://")
-            || self.socket_path.starts_with("inproc://")
-        {
-            self.socket_path.clone()
-        } else {
-            format!("ipc://{}", self.socket_path)
-        };
-
+        let dial_url = self.dial_url();
         let diagnostic_dial_url = crate::redact_endpoint(&dial_url);
         let dial_error = |error: nng::Error| {
             let reason = UnreachableReason::from_dial_error(error);
@@ -1711,20 +1749,7 @@ impl KiCadIpcClient {
             // A synchronous NNG dial can wait ten seconds for negotiation on a
             // silent listener (#531). Bound the dial and handshake by the
             // caller's deadline while still returning a refused dial at once.
-            let dial_timeout = send_bound();
-            let (tx, rx) = std::sync::mpsc::channel();
-            let dial_socket = socket.clone();
-            let url = dial_url.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(dial_socket.dial(&url));
-            });
-            match rx.recv_timeout(dial_timeout) {
-                Ok(result) => result.map_err(dial_error)?,
-                Err(_) => {
-                    socket.close();
-                    return Err(dial_error(nng::Error::TimedOut));
-                }
-            }
+            dial_nng_within(&socket, dial_url, send_bound()).map_err(dial_error)?;
         } else {
             socket.dial(&dial_url).map_err(dial_error)?;
         }
@@ -7980,6 +8005,24 @@ mod diagnostic_tests {
         assert!(diagnostic.contains("[redacted]"), "{diagnostic}");
         assert!(!diagnostic.contains("secret"), "{diagnostic}");
         assert!(!diagnostic.contains("hidden"), "{diagnostic}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_listener_probe_keeps_a_silent_listener_distinct_from_a_stale_socket() {
+        use std::os::unix::net::UnixListener;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("api.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let client = KiCadIpcClient::new(path.to_str().unwrap());
+        // A process that accepts connections but never negotiates NNG is
+        // ambiguous. The same socket pathname after it closes is stale.
+        assert!(!client.no_listener_within(Duration::from_millis(100)));
+        drop(listener);
+        assert!(path.exists());
+        assert!(client.no_listener_within(Duration::from_secs(2)));
     }
 
     #[test]

@@ -1408,6 +1408,43 @@ fn look_for_board(board: &Path, address: &str) -> EndpointSeen {
     }
 }
 
+/// An NNG request can keep waiting after its peer exits. Keep the original
+/// board probe running for a busy editor, but check whether a fresh dial still
+/// finds a listener. An inconclusive dial leaves the board probe in charge.
+async fn look_for_board_or_disconnect(board: PathBuf, address: String) -> Option<EndpointSeen> {
+    let probe = task::spawn_blocking({
+        let address = address.clone();
+        move || look_for_board(&board, &address)
+    });
+    let disconnected = async {
+        loop {
+            tokio::time::sleep(KICAD_IPC_POLL).await;
+            let address = address.clone();
+            let absent = task::spawn_blocking(move || {
+                copperpour_ipc::KiCadIpcClient::new(address).no_listener_within(KICAD_IPC_POLL)
+            })
+            .await;
+            if absent.unwrap_or(false) {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        seen = probe => seen.ok(),
+        () = disconnected => Some(EndpointSeen {
+            address,
+            holds_board: false,
+            listed: false,
+            responsive: false,
+            not_ready: false,
+            unsure: false,
+            answered: true,
+            error: Some("no IPC listener on recheck".to_string()),
+        })
+    }
+}
+
 /// Look at every endpoint at once, so one that takes its whole reply timeout
 /// holds up none of the others. Once one holds the board, the rest get a
 /// poll's time more, to find a second holder; one with no answer by then, or
@@ -1420,24 +1457,23 @@ async fn look_for_board_at(
     let mut looks = tokio::task::JoinSet::new();
     for (index, address) in addresses.iter().cloned().enumerate() {
         let board = board.to_path_buf();
-        looks.spawn_blocking(move || (index, look_for_board(&board, &address)));
+        looks.spawn(async move { (index, look_for_board_or_disconnect(board, address).await) });
     }
     let mut seen: Vec<Option<EndpointSeen>> = addresses.iter().map(|_| None).collect();
     let mut until = tokio::time::Instant::from_std(until);
     loop {
         match tokio::time::timeout_at(until, looks.join_next()).await {
-            Ok(Some(Ok((index, one)))) => {
+            Ok(Some(Ok((index, Some(one))))) => {
                 if one.holds_board {
                     until = until.min(tokio::time::Instant::now() + KICAD_IPC_POLL);
                 }
                 seen[index] = Some(one);
             }
             // A look that panicked leaves its endpoint pending.
-            Ok(Some(Err(_))) => {}
+            Ok(Some(Ok((_, None)) | Err(_))) => {}
             Ok(None) | Err(_) => break,
         }
     }
-    looks.detach_all();
     addresses
         .into_iter()
         .zip(seen)
@@ -1446,20 +1482,20 @@ async fn look_for_board_at(
 }
 
 /// Where `open_board` looks for the board.
-struct Looking {
-    endpoints: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+struct Looking<'a> {
+    endpoints: Box<dyn Fn() -> Vec<String> + Send + Sync + 'a>,
     /// Why a PCB editor started now could not be found there, if it could not.
     unreachable_editor: Option<String>,
 }
 
-impl Looking {
+impl<'a> Looking<'a> {
     /// Every candidate detection chooses among, or the configured endpoint
     /// alone. KiCad binds its socket in its own temporary directory, so an
     /// editor started now can serve a configured endpoint only if it is that.
-    fn for_context(ctx: &ToolContext) -> Self {
+    fn for_context(ctx: &'a ToolContext) -> Self {
         if ctx.rediscovers_ipc() {
             return Looking {
-                endpoints: Box::new(copperpour_ipc::candidate_endpoints),
+                endpoints: Box::new(|| ctx.ipc_candidates()),
                 unreachable_editor: None,
             };
         }
@@ -1652,7 +1688,7 @@ async fn handle_open_board(
 async fn open_board(
     args: &serde_json::Value,
     ctx: &ToolContext,
-    looking: Looking,
+    looking: Looking<'_>,
 ) -> anyhow::Result<CallToolResult> {
     let requested = match require_str(args, "board") {
         Ok(board) => PathBuf::from(board),
@@ -3634,6 +3670,7 @@ mod open_board_tests {
     use super::{
         handle_open_board, look_for_board, open_board, EndpointSeen, Looking, OpenBoardCall,
     };
+    use crate::mcp::handler::McpHandler;
     use crate::router::ToolRouter;
     use crate::test_support::{resolved_dir, MockIpcServer};
     use crate::tools::pcb_board::board_mock::{
@@ -4104,6 +4141,59 @@ mod open_board_tests {
         assert_eq!(answer["timed_out"], true, "{answer}");
         assert!(answer["note"].as_str().unwrap().contains("api-<pid>.sock"));
         assert!(fixture.editor_started());
+    }
+
+    #[tokio::test]
+    async fn open_board_launches_after_a_previous_editor_disconnects_during_a_probe() {
+        let fixture = Fixture::new(EDITOR);
+        let kicad_dir = fixture.board.parent().unwrap().join("kicad");
+        std::fs::create_dir(&kicad_dir).unwrap();
+        let address = format!("ipc://{}", kicad_dir.join("api.sock").display());
+        let _previous = MockIpcServer::spawn_at_with_optional_reply(address.clone(), |request| {
+            assert!(request.message.unwrap().type_url.ends_with(".Ping"));
+            None
+        });
+        let handler = McpHandler::new(ServerConfig {
+            kicad_binary: fixture.kicad.display().to_string(),
+            eager_toolsets: true,
+            ..ServerConfig::default()
+        })
+        .await
+        .unwrap();
+        handler.enable_ipc_rediscovery();
+        handler.set_ipc_kicad_dir_for_test(kicad_dir);
+        let started = fixture.marker("started");
+        let board = fixture.board.clone();
+        let editor = std::thread::spawn({
+            let address = address.clone();
+            move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(6);
+                while !started.exists() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                started.exists().then(|| editor_at(address, &board))
+            }
+        });
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "open_board",
+                    "arguments": { "board": fixture.board, "timeout_seconds": 5 }
+                }
+            }))
+            .await
+            .unwrap();
+        let replacement = editor.join().unwrap();
+        let result = response.result.unwrap();
+        assert_eq!(result["isError"], false, "{result}");
+        let answer = body(result["content"][0]["text"].as_str().unwrap());
+        assert_eq!(answer["launched"], true, "{answer}");
+        assert_eq!(answer["requested_open"], true, "{answer}");
+        assert_eq!(answer["ipc_address"], address, "{answer}");
+        assert_eq!(answer["timed_out"], false, "{answer}");
+        assert_eq!(fixture.editors_started(), 1);
+        assert!(replacement.is_some());
     }
 
     /// A KiCad slower than the deadline may hold the board, so no editor is

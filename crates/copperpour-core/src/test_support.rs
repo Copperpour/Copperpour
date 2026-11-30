@@ -97,6 +97,16 @@ impl MockIpcServer {
         address: String,
         respond: impl Fn(kiapi::common::ApiRequest) -> kiapi::common::ApiResponse + Send + 'static,
     ) -> Self {
+        Self::spawn_at_with_optional_reply(address, move |request| Some(respond(request)))
+    }
+
+    /// As [`Self::spawn_at`], with `None` closing the listening socket without a reply.
+    pub(crate) fn spawn_at_with_optional_reply(
+        address: String,
+        respond: impl Fn(kiapi::common::ApiRequest) -> Option<kiapi::common::ApiResponse>
+            + Send
+            + 'static,
+    ) -> Self {
         let socket = nng::Socket::new(nng::Protocol::Rep0).expect("mock rep socket");
         socket.listen(&address).expect("mock listen");
 
@@ -106,7 +116,10 @@ impl MockIpcServer {
                 let Ok(request) = kiapi::common::ApiRequest::decode(message.as_slice()) else {
                     break;
                 };
-                let response = respond(request);
+                let Some(response) = respond(request) else {
+                    socket.close();
+                    break;
+                };
                 let output = nng::Message::from(response.encode_to_vec().as_slice());
                 if socket.send(output).is_err() {
                     break;
