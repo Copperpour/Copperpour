@@ -9,6 +9,7 @@
 #     __init__.py                 KiCad 10 native bridge bootstrap
 #     plugin.json                 KiCAD 10 IPC plugin manifest
 #     settings_launcher.py        IPC launcher for Copperpour Settings
+#     requirements.txt            dependency manifest for KiCad's Python loader
 #     native_bridge.py            authenticated KiCad 10 native Specctra bridge
 #     resources/icon.png          toolbar icon (referenced by plugin.json)
 #     bin/copperpour              the MCP server binary
@@ -92,6 +93,7 @@ mkdir -p "$staging/plugins/bin" "$staging/plugins/resources" "$staging/resources
 cp "$repo_root/plugin/__init__.py"          "$staging/plugins/"
 cp "$repo_root/plugin/plugin.json"          "$staging/plugins/"
 cp "$repo_root/plugin/settings_launcher.py" "$staging/plugins/"
+cp "$repo_root/plugin/requirements.txt"     "$staging/plugins/"
 cp "$repo_root/plugin/native_bridge.py"     "$staging/plugins/"
 cp "$binary"                                "$staging/plugins/bin/$bin_name"
 chmod +x "$staging/plugins/bin/$bin_name"

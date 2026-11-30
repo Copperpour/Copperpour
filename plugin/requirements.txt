@@ -1,0 +1,1 @@
+# KiCad's Python plugin loader requires this file. Copperpour uses the standard library.
