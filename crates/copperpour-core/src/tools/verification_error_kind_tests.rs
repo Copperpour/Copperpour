@@ -2,7 +2,7 @@
 //! (#741), and leave board/project files untouched. Board fixtures are KiCad 10
 //! resaves (`specctra_two_resistors.kicad_pcb`, `specctra_two_resistors_locked.kicad_pcb`).
 
-use super::{handle_check_clearance, handle_set_predefined_sizes, open_board, Looking};
+use super::{handle_check_clearance, handle_set_predefined_sizes};
 use crate::mcp::handler::McpHandler;
 use crate::tools::project_file_writer_tests::{body_of, served_call};
 use crate::tools::{ServerConfig, ToolContext, ToolRouter};
@@ -247,6 +247,7 @@ async fn launch_kicad_ui_spawn_failure_returns_editor_unavailable() {
 #[cfg(unix)]
 #[tokio::test]
 async fn open_board_spawn_failure_returns_editor_unavailable() {
+    use super::{open_board, Looking};
     use std::os::unix::fs::PermissionsExt;
 
     let (_dir, board, _) = copy_fixture(TWO_RESISTORS_BOARD);

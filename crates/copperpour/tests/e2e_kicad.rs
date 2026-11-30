@@ -1186,7 +1186,7 @@ while ($true) {
 /// 2. Already-open reuse (`launched: false`).
 /// 3. Lock-file refusal (`conflict`).
 /// 4. Project Manager (`KiCad.app/Contents/MacOS/kicad` on `/tmp/kicad/api.sock`)
-///    + `open_board` launching `pcbnew` beside it on `/tmp/kicad/api-<pid>.sock`
+///    and `open_board` launching `pcbnew` beside it on `/tmp/kicad/api-<pid>.sock`
 ///    → discovers and selects the editor socket and subsequent `get_board_info`
 ///    reaches live IPC.
 ///
