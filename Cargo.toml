@@ -33,7 +33,7 @@ jsonschema = { version = "0.61", default-features = false }
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
-notify = "8"
+notify = "9"
 roxmltree = "0.21"
 
 # HTTP/SSE transport
