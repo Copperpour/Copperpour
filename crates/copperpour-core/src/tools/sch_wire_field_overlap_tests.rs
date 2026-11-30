@@ -1,4 +1,4 @@
-use super::{cse, served_overlaps};
+use super::{cse, legacy_overlaps, served_overlaps};
 use serde_json::{json, Value};
 
 const DIRECT_LANES: &str =
@@ -75,7 +75,7 @@ async fn straight_lanes_cross_the_rotated_reference_once_and_the_value_twice() {
 #[tokio::test]
 async fn only_the_regulator_value_and_mcu_reference_are_crossed_on_the_field_fixture() {
     let body = served_overlaps(FIELD_PLACEMENT.as_bytes()).await;
-    assert_eq!(body["overlap_count"], 2, "{body}");
+    assert_eq!(legacy_overlaps(&body).len(), 2, "{body}");
     let findings = body["overlaps"].as_array().unwrap();
     assert_field_crossing(
         findings,

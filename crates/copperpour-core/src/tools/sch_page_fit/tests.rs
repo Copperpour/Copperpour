@@ -2,6 +2,7 @@ use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::tools::{
     project_file_writer_tests::{body_of, served_call},
+    sch_analysis::legacy_overlaps,
     ServerConfig,
 };
 use std::{collections::BTreeMap, fs, path::PathBuf};
@@ -322,11 +323,16 @@ async fn the_coverage_fixture_retains_its_legacy_answers() {
     assert_eq!(layout["bounds_resolved"], 1);
     assert_eq!(layout["bounds_unresolved"], json!([]));
     assert_box(&layout["bounding_box"], [100.584, 85.09, 102.616, 92.71]);
-    assert_eq!(
-        sheet.setup("check_schematic_overlaps", json!({})).await,
-        json!({"overlap_count": 0, "overlaps": [], "bounds_resolved": 1, "bounds_unresolved": [],
-               "pin_text_unresolved": []})
-    );
+    let overlaps = sheet.setup("check_schematic_overlaps", json!({})).await;
+    assert!(legacy_overlaps(&overlaps).is_empty(), "{overlaps}");
+    assert_eq!(overlaps["overlap_count"], 1, "{overlaps}");
+    assert_eq!(overlaps["overlaps"][0]["type"], "field_own_body_overlap");
+    assert_eq!(overlaps["overlaps"][0]["a"]["reference"], "R1");
+    assert_eq!(overlaps["overlaps"][0]["a"]["field"], "Value");
+    assert_eq!(overlaps["bounds_resolved"], 1);
+    assert_eq!(overlaps["bounds_unresolved"], json!([]));
+    assert_eq!(overlaps["pin_text_unresolved"], json!([]));
+    assert_eq!(overlaps["field_own_overlap_unresolved"], json!([]));
 
     // Add positive witnesses for the legacy text and shape readers. Neither
     // crossing wire touches a pin or joins the named net.
@@ -339,8 +345,8 @@ async fn the_coverage_fixture_retains_its_legacy_answers() {
             .await;
     }
     let overlaps = sheet.setup("check_schematic_overlaps", json!({})).await;
-    assert_eq!(overlaps["overlap_count"], 2, "{overlaps}");
-    let rows = overlaps["overlaps"].as_array().unwrap();
+    let rows = legacy_overlaps(&overlaps);
+    assert_eq!(rows.len(), 2, "{overlaps}");
     let field = rows
         .iter()
         .find(|row| row["type"] == "wire_field_overlap")

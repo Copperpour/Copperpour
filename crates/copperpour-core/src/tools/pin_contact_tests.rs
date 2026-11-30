@@ -1,5 +1,6 @@
 use crate::mcp::handler::McpHandler;
 use crate::tools::project_file_writer_tests::{served_call, text_of};
+use crate::tools::sch_analysis::legacy_overlaps;
 use crate::tools::ServerConfig;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -163,10 +164,8 @@ async fn pin_contacts_are_separate_from_overlaps_and_connectivity() {
         "6541e473-1d7d-47a5-882b-ef983629261d"
     );
     assert_eq!(flag["labels"], json!([]), "a power symbol is not a label");
-    assert_eq!(
-        sheet.ok("check_schematic_overlaps", json!({})).await["overlap_count"],
-        0
-    );
+    let overlaps = sheet.ok("check_schematic_overlaps", json!({})).await;
+    assert!(legacy_overlaps(&overlaps).is_empty(), "{overlaps}");
     let j = sheet
         .ok(
             "get_pin_connections",

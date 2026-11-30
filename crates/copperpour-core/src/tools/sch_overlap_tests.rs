@@ -1,4 +1,5 @@
 use super::request;
+use crate::tools::sch_analysis::legacy_overlaps;
 use crate::{mcp::handler::McpHandler, tools::ServerConfig};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
@@ -22,6 +23,14 @@ async fn served_overlaps(source: &[u8]) -> serde_json::Value {
 }
 
 async fn call_overlap(source: &[u8], mut arguments: serde_json::Value) -> serde_json::Value {
+    call_saved_sheet_tool("check_schematic_overlaps", source, &mut arguments).await
+}
+
+async fn call_saved_sheet_tool(
+    name: &str,
+    source: &[u8],
+    arguments: &mut serde_json::Value,
+) -> serde_json::Value {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sheet.kicad_sch");
     std::fs::write(&path, source).unwrap();
@@ -37,12 +46,15 @@ async fn call_overlap(source: &[u8], mut arguments: serde_json::Value) -> serde_
     let result = request(
         &handler,
         "tools/call",
-        json!({"name": "check_schematic_overlaps", "arguments": arguments}),
+        json!({"name": name, "arguments": arguments}),
     )
     .await;
     assert_eq!(std::fs::read(path).unwrap(), source);
     result
 }
+
+#[path = "sch_own_field_overlap_tests.rs"]
+mod own_field_overlaps;
 
 #[cfg(test)]
 mod placement_overlap_tests {
@@ -187,7 +199,7 @@ mod placement_overlap_tests {
         ]
         .map(|pair| pair.map(String::from));
         assert_eq!(texts, expected, "{body}");
-        assert_eq!(body["overlap_count"], 12, "{body}");
+        assert_eq!(legacy_overlaps(&body).len(), 12, "{body}");
     }
 
     /// #747 on KiCad's own `multichannel` demo sheet, where C12 shifted over
@@ -502,8 +514,7 @@ mod text_overlap_tests {
     }
 
     /// The fixture's README names each case. Its controls stay clean: the
-    /// same pair of labels a gap apart, stock resistors whose Value sits
-    /// inside their own body, at each rotation and mirrored `x`, a row of
+    /// same pair of labels a gap apart, a row of
     /// each label shape, two global labels stacked on the grid, an outline
     /// whose corner meets a body's, two labels end to end whose ink does not
     /// meet, strings with spaces, markup and the micro and ohm signs, and
@@ -523,9 +534,11 @@ mod text_overlap_tests {
             ),
             _ => format!("{} body", s["reference"].as_str().unwrap()),
         };
-        let overlaps = body["overlaps"].as_array().unwrap();
-        let (coincident, texts): (Vec<_>, Vec<_>) =
-            overlaps.iter().partition(|o| o["type"] == "label_overlap");
+        let overlaps = legacy_overlaps(&body);
+        let (coincident, texts): (Vec<_>, Vec<_>) = overlaps
+            .iter()
+            .copied()
+            .partition(|o| o["type"] == "label_overlap");
         let mut coincident = coincident
             .iter()
             .map(|o| {
@@ -563,7 +576,7 @@ mod text_overlap_tests {
         ]
         .map(|pair| pair.map(String::from));
         assert_eq!(pairs, expected, "{body}");
-        assert_eq!(body["overlap_count"], 11);
+        assert_eq!(overlaps.len(), 11);
 
         let power = texts
             .iter()
@@ -961,7 +974,7 @@ mod wire_overlap_tests {
             .count();
         assert_eq!(pin_texts, 1, "{body}");
         assert_eq!(
-            body["overlap_count"],
+            legacy_overlaps(&body).len(),
             found.len() + fields.len() + pin_texts,
             "{body}"
         );

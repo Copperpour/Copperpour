@@ -638,14 +638,7 @@ fn collect_direct_symbol_geometry(node: &SexpNode, geometry: &mut SymbolGeometry
         let Some(pin) = parse_lib_pin(pin) else {
             continue;
         };
-        let angle = pin.rotation.to_radians();
-        geometry.pins.push(PinSegment {
-            tip: (pin.local_x, pin.local_y),
-            root: (
-                pin.local_x + pin.length * angle.cos(),
-                pin.local_y + pin.length * angle.sin(),
-            ),
-        });
+        geometry.pins.push(pin.local_segment());
     }
 }
 
@@ -741,6 +734,14 @@ pub struct PinSegment {
 }
 
 impl PinSegment {
+    fn placed(self, transform: PinTransform) -> Self {
+        let place = |(x, y)| transform_pin(x, y, transform);
+        Self {
+            tip: place(self.tip),
+            root: place(self.root),
+        }
+    }
+
     fn bounds(self) -> SymbolBounds {
         SymbolBounds::spanning(self.tip, self.root)
     }
@@ -847,16 +848,12 @@ pub fn symbol_geometry_for_instance(
         return None;
     }
     let transform = instance.pin_transform();
-    let place = |(x, y)| transform_pin(x, y, transform);
     Some(SymbolGeometry {
         body: local.body.map(|body| place_bounds(body, transform)),
         pins: local
             .pins
             .into_iter()
-            .map(|pin| PinSegment {
-                tip: place(pin.tip),
-                root: place(pin.root),
-            })
+            .map(|pin| pin.placed(transform))
             .collect(),
     })
 }
@@ -1324,6 +1321,24 @@ pub struct LibPin {
     pub hidden: bool,
 }
 
+impl LibPin {
+    fn local_segment(&self) -> PinSegment {
+        let angle = self.rotation.to_radians();
+        PinSegment {
+            tip: (self.local_x, self.local_y),
+            root: (
+                self.local_x + self.length * angle.cos(),
+                self.local_y + self.length * angle.sin(),
+            ),
+        }
+    }
+
+    /// Centre line from the saved connection point toward the body.
+    pub fn placed_segment(&self, transform: PinTransform) -> PinSegment {
+        self.local_segment().placed(transform)
+    }
+}
+
 /// Parse pins from a library symbol definition node.
 /// Extract every pin of a library symbol, including pins nested inside unit
 /// sub-symbols. KiCAD stores pins under children like `(symbol "Device:R_1_1"
@@ -1473,6 +1488,17 @@ pub fn placed_pin_electrical_type<'a>(
     let alternate = selected_pin_alternate(placed, lib_pin, &pin.number)
         .and_then(|alternate| alternate.get(2)?.as_str());
     alternate.unwrap_or(&pin.electrical_type)
+}
+
+/// Graphic style of the selected placed pin function, or the base style.
+pub fn placed_pin_graphic_style<'a>(
+    placed: &SexpNode,
+    lib_pin: &'a SexpNode,
+    number: &str,
+) -> Option<&'a str> {
+    selected_pin_alternate(placed, lib_pin, number)
+        .map_or_else(|| lib_pin.get(2), |alt| alt.get(3))?
+        .as_str()
 }
 
 fn selected_pin_alternate<'a>(

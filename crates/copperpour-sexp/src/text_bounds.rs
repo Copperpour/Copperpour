@@ -843,11 +843,7 @@ pub fn symbol_field_extent(
     instance: &crate::schematic::SymbolInstance,
     lib_symbol: Option<&SexpNode>,
 ) -> Result<Option<TextExtent>, &'static str> {
-    // eeschema draws private properties only in the symbol editor.
-    if matches!(property.get(1), Some(SexpNode::Atom(a)) if a == "private")
-        || flag(property, "hide")
-        || property.find("effects").is_some_and(|e| flag(e, "hide"))
-    {
+    if symbol_field_is_hidden(property) {
         return Ok(None);
     }
     let name = property
@@ -884,6 +880,13 @@ pub fn symbol_field_extent(
         is_power_symbol: lib_symbol.is_some_and(|symbol| symbol.find("power").is_some()),
     };
     Ok(Some(TextExtent::new(owner, text, run, run, run)))
+}
+
+pub fn symbol_field_is_hidden(property: &SexpNode) -> bool {
+    // eeschema draws private properties only in the symbol editor.
+    matches!(property.get(1), Some(SexpNode::Atom(a)) if a == "private")
+        || flag(property, "hide")
+        || property.find("effects").is_some_and(|e| flag(e, "hide"))
 }
 
 /// A field's run as `SCH_FIELD::Plot` draws it: centred on the centre of the
