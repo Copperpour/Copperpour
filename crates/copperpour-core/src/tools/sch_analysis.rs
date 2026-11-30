@@ -1175,12 +1175,15 @@ pub(super) async fn handle_check_overlaps(
     let (mut all, bounds_resolved, bounds_unresolved) = overlap_findings(&tree, &wires, tol);
     let pin_text = pin_text_findings(&tree, &wires);
     all.extend(pin_text.findings);
+    let own_fields = own_field_findings(&tree);
+    all.extend(own_fields.findings);
     Ok(CallToolResult::json(&json!({
         "overlap_count": all.len(),
         "overlaps": all,
         "bounds_resolved": bounds_resolved,
         "bounds_unresolved": bounds_unresolved,
-        "pin_text_unresolved": pin_text.unresolved
+        "pin_text_unresolved": pin_text.unresolved,
+        "field_own_overlap_unresolved": own_fields.unresolved,
     })))
 }
 
@@ -1224,12 +1227,260 @@ pub(super) fn component_overlap_pairs(
 /// and label text this check measures; the project file is not read.
 const PIN_TEXT_PEN_MM: f64 = 0.1524;
 const PIN_TEXT_OFFSET_RATIO: f64 = 0.15;
+/// Default KiCad pin symbol diameter (twice the 25 mil decoration radius).
+const PIN_SYMBOL_DIAMETER_MM: f64 = 1.27;
 
 /// Wires entering a drawn pin name or number (#842), and the symbols whose
 /// pin text could not all be measured, with why.
 pub(super) struct PinTextFindings {
     pub findings: Vec<serde_json::Value>,
     pub unresolved: Vec<serde_json::Value>,
+}
+
+pub(super) struct OwnFieldFindings {
+    pub findings: Vec<serde_json::Value>,
+    pub unresolved: Vec<serde_json::Value>,
+}
+
+#[cfg(test)]
+pub(super) fn legacy_overlaps(body: &serde_json::Value) -> Vec<&serde_json::Value> {
+    body["overlaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|overlap| {
+            !matches!(
+                overlap["type"].as_str(),
+                Some("field_own_body_overlap" | "field_own_pin_overlap")
+            )
+        })
+        .collect()
+}
+
+/// Drawing diagnostics only. Layout scoring and field placement keep their
+/// existing answers.
+pub(super) fn own_field_findings(tree: &copperpour_sexp::SexpNode) -> OwnFieldFindings {
+    use copperpour_sexp::schematic::symbol_instance;
+    use copperpour_sexp::text_bounds::{symbol_field_extent, symbol_field_is_hidden};
+
+    let libraries = tree
+        .find("lib_symbols")
+        .map(|node| node.find_all("symbol"))
+        .unwrap_or_default();
+    let mut result = OwnFieldFindings {
+        findings: Vec::new(),
+        unresolved: Vec::new(),
+    };
+    for node in tree.find_all("symbol") {
+        let instance = symbol_instance(node);
+        let style = super::symbol_body_style(node);
+        let geometry = instance.as_ref().and_then(|instance| {
+            quarter_turn_at(node)?;
+            let lib = find_lib_symbol(&libraries, instance)?;
+            let (body, mut complete) = own_field_body(lib, instance, style);
+            let pins = own_field_pins(node, lib, instance, style, &mut complete);
+            Some((instance, lib, body, pins, complete))
+        });
+        for field in node.find_all("property") {
+            let Some(name @ ("Reference" | "Value")) = field.get(1).and_then(|n| n.as_str()) else {
+                continue;
+            };
+            if symbol_field_is_hidden(field) {
+                continue;
+            }
+            let mut unresolved = |reason: &str| {
+                result.unresolved.push(json!({
+                    "symbol_uuid": node.find_str("uuid"),
+                    "unit": instance.as_ref().map(|i| i.unit),
+                    "field": name,
+                    "reason": reason,
+                }));
+            };
+            if node.find_str("uuid").is_none() {
+                unresolved("missing_symbol_uuid");
+                continue;
+            }
+            let Some((instance, lib, body, pins, complete)) = &geometry else {
+                unresolved("unmeasured_symbol_geometry");
+                continue;
+            };
+            let extent = match symbol_field_extent(field, instance, Some(lib)) {
+                Ok(Some(extent)) => extent,
+                Ok(None) => continue,
+                Err(_) => {
+                    unresolved("unmeasured_field_geometry");
+                    continue;
+                }
+            };
+            if extent.text.trim().is_empty() {
+                continue;
+            }
+            if !own_field_text_measurable(field, name, lib, &extent) {
+                unresolved("unmeasured_field_geometry");
+                continue;
+            }
+            if !complete {
+                unresolved("unmeasured_symbol_geometry");
+            }
+            let mut push = |kind: &str, obstacle: serde_json::Value, bounds: SymbolBounds| {
+                result.findings.push(json!({
+                    "type": kind,
+                    "a": text_json(&extent),
+                    "b": obstacle,
+                    "bounds_a": bounds_json(extent.reported_run()),
+                    "bounds_b": bounds_json(bounds),
+                }));
+            };
+            let hit_body = body
+                .iter()
+                .filter(|shape| shape.intersects(extent.run))
+                .map(|shape| shape.bounds)
+                .reduce(|mut merged, bounds| {
+                    merged.include(bounds.min_x, bounds.min_y);
+                    merged.include(bounds.max_x, bounds.max_y);
+                    merged
+                });
+            if let Some(body) = hit_body {
+                push(
+                    "field_own_body_overlap",
+                    json!({"kind": "symbol_body"}),
+                    body,
+                );
+            }
+            for (number, pin) in pins {
+                if super::sch_page_fit::stroked_segment_intersects(
+                    extent.run,
+                    pin.tip,
+                    pin.root,
+                    PIN_TEXT_PEN_MM / 2.0,
+                ) {
+                    push(
+                        "field_own_pin_overlap",
+                        json!({"kind": "pin", "pin_number": number}),
+                        SymbolBounds::spanning(pin.tip, pin.root),
+                    );
+                }
+            }
+        }
+    }
+    result
+}
+
+fn quarter_turn_at(node: &copperpour_sexp::SexpNode) -> Option<()> {
+    let (_, _, angle) = super::sch_field_autoplace::finite_field_at(node)?;
+    super::is_symbol_quarter_turn(angle).then_some(())
+}
+
+fn own_field_text_measurable(
+    field: &copperpour_sexp::SexpNode,
+    name: &str,
+    library: &copperpour_sexp::SexpNode,
+    extent: &TextExtent,
+) -> bool {
+    use copperpour_sexp::text_bounds::{check_text_extent, unit_count};
+
+    quarter_turn_at(field).is_some()
+        && field
+            .find("effects")
+            .and_then(|effects| effects.find("font"))
+            .and_then(|font| font.find("size"))
+            .is_none_or(|size| {
+                (1..=2).all(|axis| size.get_f64(axis).is_some_and(|n| n.is_finite() && n > 0.0))
+            })
+        && check_text_extent(field, extent).is_ok()
+        && !(name == "Reference"
+            && unit_count(library) > 1
+            && (library.find("unit_name").is_some()
+                || library
+                    .find_all("symbol")
+                    .iter()
+                    .any(|unit| unit.find("unit_name").is_some())))
+}
+
+fn own_field_pins(
+    placed: &copperpour_sexp::SexpNode,
+    library: &copperpour_sexp::SexpNode,
+    instance: &SymbolInstance,
+    style: u32,
+    complete: &mut bool,
+) -> Vec<(String, copperpour_sexp::schematic::PinSegment)> {
+    use copperpour_sexp::schematic::{
+        lib_pin_is_hidden, lib_pin_nodes_for_body_style, parse_lib_pin, placed_pin_graphic_style,
+    };
+
+    let mut pins = Vec::new();
+    for saved in lib_pin_nodes_for_body_style(library, instance.unit, style) {
+        if lib_pin_is_hidden(saved) {
+            continue;
+        }
+        let measured = (|| {
+            let mut pin = parse_lib_pin(saved)?;
+            quarter_turn_at(saved)?;
+            saved
+                .find_f64("length")
+                .filter(|length| length.is_finite() && *length >= 0.0)?;
+            if pin.number.is_empty() {
+                return None;
+            }
+            if matches!(
+                placed_pin_graphic_style(placed, saved, &pin.number)?,
+                "inverted" | "inverted_clock" | "edge_clock_high"
+            ) {
+                // SCH_PIN::PlotPinType stops the stem at the far side of the
+                // decoration. Use the default project pin symbol size.
+                pin.length -= PIN_SYMBOL_DIAMETER_MM;
+            }
+            Some(pin)
+        })();
+        match measured {
+            Some(pin) if pin.length != 0.0 => {
+                let segment = pin.placed_segment(instance.pin_transform());
+                pins.push((pin.number, segment));
+            }
+            Some(_) => {} // A zero-length pin has no stem to cross.
+            None => *complete = false,
+        }
+    }
+    pins
+}
+
+fn own_field_body(
+    lib: &copperpour_sexp::SexpNode,
+    instance: &SymbolInstance,
+    style: u32,
+) -> (Vec<super::sch_shapes::SavedBodyShape>, bool) {
+    use copperpour_sexp::schematic::symbol_parts_for_body_style;
+
+    let mut complete = true;
+    let transform = instance.pin_transform();
+    let body = symbol_parts_for_body_style(lib, instance.unit, style)
+        .into_iter()
+        .flat_map(|part| part.children().into_iter().flatten())
+        .filter(|item| item.get(1).and_then(|value| value.as_str()) != Some("private"))
+        .filter_map(|item| match item.head() {
+            Some("rectangle" | "polyline" | "arc" | "circle" | "bezier") => {
+                let shape =
+                    super::sch_shapes::SavedBodyShape::read(item, transform, PIN_TEXT_PEN_MM);
+                complete &= shape.is_some();
+                shape
+            }
+            Some("text" | "text_box") => {
+                complete = false;
+                None
+            }
+            _ => None,
+        })
+        .collect();
+    (body, complete)
+}
+
+fn bounds_json(bounds: SymbolBounds) -> serde_json::Value {
+    json!({
+        "x_min": bounds.min_x,
+        "y_min": bounds.min_y,
+        "x_max": bounds.max_x,
+        "y_max": bounds.max_y
+    })
 }
 
 /// `wire_pin_text_overlap` findings: a wire segment whose interior enters
@@ -1406,14 +1657,6 @@ fn schematic_overlaps(
         })
         .collect::<Vec<_>>();
     let mut comp_overlaps: Vec<serde_json::Value> = Vec::new();
-    let bounds_json = |bounds: SymbolBounds| {
-        json!({
-            "x_min": bounds.min_x,
-            "y_min": bounds.min_y,
-            "x_max": bounds.max_x,
-            "y_max": bounds.max_y
-        })
-    };
     let changed = |uuid: Option<&str>| uuid.is_some_and(|id| changed_uuids.contains(&id));
     let symbol_matches = |instance: &SymbolInstance| changed(instance.uuid.as_deref());
     let text_matches = |text: &TextExtent| match &text.owner {
@@ -1514,9 +1757,8 @@ fn schematic_overlaps(
     // Label and field text against other text and other symbols' bodies
     // (#111): text at its ink, and outlines and flags at their drawn line as
     // bodies are, so that outlines which only meet do not overlap. A symbol's
-    // own fields may sit on its own body: stock Device:R puts its Value inside
-    // it. Two labels of different nets at one anchor are already a
-    // label_overlap.
+    // own fields are checked separately by the reporting tools. Two labels of
+    // different nets at one anchor are already a label_overlap.
     let texts = text_extents(tree);
     let mut text_overlaps: Vec<serde_json::Value> = Vec::new();
     let mut push_text = |a: serde_json::Value, a_box: SymbolBounds, b: serde_json::Value, b_box| {

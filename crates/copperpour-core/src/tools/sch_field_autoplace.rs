@@ -103,15 +103,7 @@ struct Position {
 
 impl Position {
     fn read(field: &SexpNode) -> Option<Self> {
-        let at = field.find("at")?;
-        let (x_mm, y_mm, rotation_degrees) = parse_at(field)?;
-        if ![x_mm, y_mm, rotation_degrees]
-            .into_iter()
-            .all(f64::is_finite)
-            || at.get(3).is_some_and(|_| at.get_f64(3).is_none())
-        {
-            return None;
-        }
+        let (x_mm, y_mm, rotation_degrees) = finite_field_at(field)?;
         Some(Self {
             x_mm,
             y_mm,
@@ -138,6 +130,17 @@ impl Position {
             fmt(self.rotation_degrees)
         )
     }
+}
+
+pub(super) fn finite_field_at(field: &SexpNode) -> Option<(f64, f64, f64)> {
+    let at = field.find("at")?;
+    let (x, y, angle) = parse_at(field)?;
+    if ![x, y, angle].into_iter().all(f64::is_finite)
+        || at.get(3).is_some_and(|_| at.get_f64(3).is_none())
+    {
+        return None;
+    }
+    Some((x, y, angle))
 }
 
 fn property_name(node: &SexpNode) -> Option<&str> {

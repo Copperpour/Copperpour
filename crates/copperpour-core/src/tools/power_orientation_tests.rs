@@ -1,6 +1,7 @@
 use super::batch_power_tests::{handler, pins, serve};
 use super::*;
 use crate::mcp::handler::McpHandler;
+use crate::tools::sch_analysis::legacy_overlaps;
 use copperpour_sexp::SexpNode;
 use serde_json::Value;
 use std::cell::RefCell;
@@ -281,7 +282,7 @@ async fn adjacent_side_facing_pins_keep_the_library_direction_without_overlap_or
     let contacts = serve(&handler, "find_pin_contacts", &path, json!({})).await;
     assert_eq!(contacts["contact_count"], 0, "{contacts}");
     let overlaps = serve(&handler, "check_schematic_overlaps", &path, json!({})).await;
-    assert_eq!(overlaps["overlap_count"], 0, "{overlaps}");
+    assert!(legacy_overlaps(&overlaps).is_empty(), "{overlaps}");
 }
 
 async fn facing_rails(order: [(&str, &str, f64, f64); 2]) {

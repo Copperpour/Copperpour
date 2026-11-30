@@ -296,8 +296,10 @@ fn check_placement(path: &Path, pairs: &[AlignmentPair]) -> Result<Value, CallTo
             }));
         }
     }
-    let (overlaps, bounds_resolved, bounds_unresolved) =
+    let (mut overlaps, bounds_resolved, bounds_unresolved) =
         overlap_findings(&tree, &wires, OVERLAP_TOLERANCE);
+    let own_fields = super::sch_analysis::own_field_findings(&tree);
+    overlaps.extend(own_fields.findings);
     Ok(json!({
         "schematic": path,
         "source": "saved",
@@ -311,6 +313,7 @@ fn check_placement(path: &Path, pairs: &[AlignmentPair]) -> Result<Value, CallTo
         "overlaps": overlaps,
         "bounds_resolved": bounds_resolved,
         "bounds_unresolved": bounds_unresolved,
+        "field_own_overlap_unresolved": own_fields.unresolved,
     }))
 }
 

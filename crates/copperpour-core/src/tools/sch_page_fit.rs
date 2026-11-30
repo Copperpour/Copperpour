@@ -387,26 +387,10 @@ impl Measurement {
         radius: f64,
         title: SymbolBounds,
     ) {
-        let closest = |(x, y): Point| {
-            (
-                x.clamp(title.min_x, title.max_x),
-                y.clamp(title.min_y, title.max_y),
-            )
-        };
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let length2 = dx * dx + dy * dy;
-        let distance = |(x, y): Point, (u, v): Point| (x - u).hypot(y - v);
-        let intrudes = title.segment_enters(a, b)
-            || [a, b].into_iter().any(|p| distance(p, closest(p)) < radius)
-            || corners(title).into_iter().any(|p| {
-                let at = if length2 == 0.0 {
-                    0.0
-                } else {
-                    (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
-                };
-                distance(p, (a.0 + at * dx, a.1 + at * dy)) < radius
-            });
-        self.include(grow(SymbolBounds::spanning(a, b), radius), intrudes);
+        self.include(
+            grow(SymbolBounds::spanning(a, b), radius),
+            stroked_segment_intersects(title, a, b, radius),
+        );
     }
 
     fn include_circle(&mut self, (x, y): Point, inner: f64, outer: f64, title: SymbolBounds) {
@@ -436,6 +420,33 @@ impl Measurement {
             self.include(bounds, false);
         }
     }
+}
+
+pub(super) fn stroked_segment_intersects(
+    bounds: SymbolBounds,
+    a: Point,
+    b: Point,
+    radius: f64,
+) -> bool {
+    let closest = |(x, y): Point| {
+        (
+            x.clamp(bounds.min_x, bounds.max_x),
+            y.clamp(bounds.min_y, bounds.max_y),
+        )
+    };
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length2 = dx * dx + dy * dy;
+    let distance = |(x, y): Point, (u, v): Point| (x - u).hypot(y - v);
+    bounds.segment_enters(a, b)
+        || [a, b].into_iter().any(|p| distance(p, closest(p)) < radius)
+        || corners(bounds).into_iter().any(|p| {
+            let at = if length2 == 0.0 {
+                0.0
+            } else {
+                (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+            };
+            distance(p, (a.0 + at * dx, a.1 + at * dy)) < radius
+        })
 }
 
 fn corners(b: SymbolBounds) -> [Point; 4] {
@@ -898,13 +909,13 @@ fn measure_item(
     measured.include_box(bounds, title)
 }
 
-fn patterned_stroke(node: &SexpNode) -> bool {
+pub(super) fn patterned_stroke(node: &SexpNode) -> bool {
     node.find("stroke")
         .and_then(|stroke| stroke.find_str("type"))
         .is_some_and(|kind| !matches!(kind, "default" | "solid"))
 }
 
-fn patterned_fill(node: &SexpNode) -> bool {
+pub(super) fn patterned_fill(node: &SexpNode) -> bool {
     node.find("fill")
         .and_then(|fill| fill.find_str("type"))
         .is_some_and(|kind| !matches!(kind, "none" | "outline" | "background" | "color" | "solid"))
@@ -980,14 +991,18 @@ fn width(node: &SexpNode) -> Result<f64, &'static str> {
 }
 
 fn pen_radius(node: &SexpNode, plot: &PlotSettings) -> Result<f64, &'static str> {
+    shape_pen_radius(node, plot.pen)
+}
+
+pub(super) fn shape_pen_radius(node: &SexpNode, default_pen: f64) -> Result<f64, &'static str> {
     Ok(match width(node)? {
-        0.0 => plot.pen,
+        0.0 => default_pen,
         positive @ 0.0.. => positive.max(0.0847),
         _ => 0.0, // KiCad uses a negative pen width to suppress the outline.
     } / 2.0)
 }
 
-fn grow(bounds: SymbolBounds, radius: f64) -> SymbolBounds {
+pub(super) fn grow(bounds: SymbolBounds, radius: f64) -> SymbolBounds {
     SymbolBounds {
         min_x: bounds.min_x - radius,
         min_y: bounds.min_y - radius,

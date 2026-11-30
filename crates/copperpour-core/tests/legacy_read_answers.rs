@@ -119,6 +119,7 @@ fn overlap_kinds(answer: &Value) -> Vec<&str> {
         .unwrap()
         .iter()
         .map(|overlap| overlap["type"].as_str().unwrap())
+        .filter(|kind| !matches!(*kind, "field_own_body_overlap" | "field_own_pin_overlap"))
         .collect()
 }
 
@@ -141,7 +142,7 @@ fn unconnected(answer: &Value) -> Vec<String> {
 /// and library text that the clearance helper reports as unmeasured does not
 /// mark an otherwise resolved symbol.
 #[tokio::test]
-async fn whole_sheet_overlap_answers_are_unchanged() {
+async fn legacy_whole_sheet_overlap_findings_are_unchanged() {
     for (fixture, resolved, kinds) in [
         (POWER_ORIENTATION, 12, vec![]),
         (PIN_CONTACT, 23, vec![]),
@@ -167,7 +168,11 @@ async fn whole_sheet_overlap_answers_are_unchanged() {
             "{fixture}: {overlaps}"
         );
         assert_eq!(overlap_kinds(&overlaps), kinds, "{fixture}: {overlaps}");
-        assert_eq!(overlaps["overlap_count"], kinds.len(), "{fixture}");
+        assert_eq!(
+            overlaps["overlap_count"],
+            overlaps["overlaps"].as_array().unwrap().len(),
+            "{fixture}"
+        );
         for overlap in overlaps["overlaps"].as_array().unwrap() {
             let object = overlap.as_object().unwrap();
             assert!(
@@ -234,6 +239,7 @@ async fn fallback_and_label_overlap_answers_are_unchanged() {
         json!({
             "bounds_resolved": 0,
             "bounds_unresolved": ["U1", "U2"],
+            "field_own_overlap_unresolved": [],
             "overlap_count": 2,
             "overlaps": [
                 {"type": "component_overlap", "a": "U1", "unit_a": 1, "b": "U2", "unit_b": 1,

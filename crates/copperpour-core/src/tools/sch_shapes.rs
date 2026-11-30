@@ -20,6 +20,8 @@ use crate::tools::sch_batch::schematic_text_color;
 use crate::tools::sch_texts::{commit_checked, read_parsed};
 use crate::tools::sch_wiring::find_first_symbol_instance;
 use crate::tools::{get_path, invalid_arg, ToolContext, ToolDef};
+use copperpour_sexp::geometry::{transform_pin, PinTransform};
+use copperpour_sexp::schematic::SymbolBounds;
 use copperpour_sexp::writer::{find_direct_child_blocks, new_uuid};
 use copperpour_sexp::{
     parse_sexp, DocumentRevision, ItemAnchor, ItemChange, ItemId, SchematicCommand, SexpNode,
@@ -729,34 +731,215 @@ impl SavedGeometry {
             }
         }
     }
+
+    fn bounds(&self) -> Option<SymbolBounds> {
+        use copperpour_sexp::schematic::arc_bounds;
+        let finite = |(x, y): Point| x.is_finite() && y.is_finite();
+        let points = |vertices: &[Point]| {
+            let (&first, rest) = vertices.split_first()?;
+            vertices.iter().copied().all(finite).then(|| {
+                let mut bounds = SymbolBounds::spanning(first, first);
+                for &(x, y) in rest {
+                    bounds.include(x, y);
+                }
+                bounds
+            })
+        };
+        match *self {
+            Self::Polyline(ref vertices) => points(vertices),
+            // The curve stays within the control points' envelope.
+            Self::Bezier(vertices) => points(&vertices),
+            Self::Rectangle(a, b) => points(&[a, b]),
+            Self::Circle((x, y), radius) if radius >= 0.0 => {
+                points(&[(x - radius, y - radius), (x + radius, y + radius)])
+            }
+            Self::Arc(a, m, b) if [a, m, b].into_iter().all(finite) => arc_bounds(a, m, b),
+            _ => None,
+        }
+    }
 }
 
-pub(super) fn saved_shape_bounds(
-    node: &SexpNode,
-) -> Option<copperpour_sexp::schematic::SymbolBounds> {
-    use copperpour_sexp::schematic::{arc_bounds, SymbolBounds};
-    let finite = |(x, y): Point| x.is_finite() && y.is_finite();
-    let points = |vertices: &[Point]| {
-        let (&first, rest) = vertices.split_first()?;
-        vertices.iter().copied().all(finite).then(|| {
-            let mut bounds = SymbolBounds::spanning(first, first);
-            for &(x, y) in rest {
-                bounds.include(x, y);
-            }
-            bounds
-        })
-    };
-    match SavedGeometry::read(node).ok()? {
-        SavedGeometry::Polyline(vertices) => points(&vertices),
-        // The curve stays within the control points' envelope.
-        SavedGeometry::Bezier(vertices) => points(&vertices),
-        SavedGeometry::Rectangle(a, b) => points(&[a, b]),
-        SavedGeometry::Circle((x, y), radius) if radius >= 0.0 => {
-            points(&[(x - radius, y - radius), (x + radius, y + radius)])
+pub(super) fn saved_shape_bounds(node: &SexpNode) -> Option<SymbolBounds> {
+    SavedGeometry::read(node).ok()?.bounds()
+}
+
+enum BodyRegion {
+    RoundedBox {
+        core: SymbolBounds,
+        radius: f64,
+    },
+    Path {
+        vertices: Vec<Point>,
+        stroke_len: usize,
+        area: bool,
+    },
+}
+
+pub(super) struct SavedBodyShape {
+    pub bounds: SymbolBounds,
+    region: BodyRegion,
+    pen: f64,
+}
+
+impl SavedBodyShape {
+    pub(super) fn read(node: &SexpNode, transform: PinTransform, default_pen: f64) -> Option<Self> {
+        use super::sch_page_fit::{grow, patterned_fill, patterned_stroke, shape_pen_radius};
+
+        let geometry = SavedGeometry::read(node).ok()?;
+        let mut bounds = geometry.bounds()?;
+        let pen = shape_pen_radius(node, default_pen).ok()?;
+        if patterned_stroke(node) || patterned_fill(node) {
+            return None;
         }
-        SavedGeometry::Arc(a, m, b) if [a, m, b].into_iter().all(finite) => arc_bounds(a, m, b),
-        _ => None,
+        let filled = node
+            .find("fill")
+            .and_then(|fill| fill.find_str("type"))
+            .is_some_and(|kind| kind != "none");
+        let place = |(x, y)| transform_pin(x, y, transform);
+        let region = match geometry {
+            SavedGeometry::Circle(center, radius) => {
+                let center = place(center);
+                BodyRegion::RoundedBox {
+                    core: SymbolBounds::spanning(center, center),
+                    radius,
+                }
+            }
+            SavedGeometry::Rectangle(..) => {
+                let radius = match node.find("radius") {
+                    Some(radius) => radius.get_f64(1).filter(|r| r.is_finite())?,
+                    None => 0.0,
+                };
+                let radius = radius.clamp(0.0, bounds.width().min(bounds.height()) / 2.0);
+                BodyRegion::RoundedBox {
+                    core: grow(bounds, -radius).placed(transform),
+                    radius,
+                }
+            }
+            geometry => {
+                let (vertices, fill_center) = match geometry {
+                    SavedGeometry::Polyline(vertices) => (vertices, None),
+                    SavedGeometry::Arc(a, m, b) => {
+                        let (vertices, center) = body_arc(a, m, b)?;
+                        (vertices, filled.then_some(center))
+                    }
+                    SavedGeometry::Bezier([a, b, c, d]) => {
+                        use super::svg_import::{cubic_bezier_points, Point2};
+                        let point = |(x, y)| Point2::new(x, y);
+                        let vertices = std::iter::once(a)
+                            .chain(
+                                cubic_bezier_points(point(a), point(b), point(c), point(d))
+                                    .into_iter()
+                                    .map(|p| (p.x, p.y)),
+                            )
+                            .collect();
+                        (vertices, None)
+                    }
+                    SavedGeometry::Circle(..) | SavedGeometry::Rectangle(..) => unreachable!(),
+                };
+                // Closed shapes enclose body area even with an unfilled outline,
+                // as on Device:R. KiCad fills an arc to its center and strokes
+                // only the curve, so append the center after the stroked points.
+                let area = filled || vertices.first() == vertices.last();
+                let stroke_len = vertices.len();
+                let vertices = vertices
+                    .into_iter()
+                    .chain(fill_center)
+                    .map(|(x, y)| {
+                        bounds.include(x, y);
+                        place((x, y))
+                    })
+                    .collect();
+                BodyRegion::Path {
+                    vertices,
+                    stroke_len,
+                    area,
+                }
+            }
+        };
+        Some(Self {
+            bounds: grow(bounds, pen).placed(transform),
+            region,
+            pen,
+        })
     }
+
+    pub(super) fn intersects(&self, field: SymbolBounds) -> bool {
+        self.bounds.interiors_intersect(field)
+            && match &self.region {
+                BodyRegion::RoundedBox { core, radius } => {
+                    let dx = (core.min_x - field.max_x).max(field.min_x - core.max_x);
+                    let dy = (core.min_y - field.max_y).max(field.min_y - core.max_y);
+                    core.interiors_intersect(field)
+                        || dx.max(0.0).hypot(dy.max(0.0)) < radius + self.pen
+                }
+                BodyRegion::Path {
+                    vertices,
+                    stroke_len,
+                    area,
+                } => {
+                    (self.pen > 0.0
+                        && vertices[..*stroke_len].windows(2).any(|edge| {
+                            super::sch_page_fit::stroked_segment_intersects(
+                                field, edge[0], edge[1], self.pen,
+                            )
+                        }))
+                        || (*area && polygon_intersects(vertices, field))
+                }
+            }
+    }
+}
+
+/// Chords within 2 µm of the saved arc, and its center for a possible fill.
+fn body_arc(a: Point, m: Point, b: Point) -> Option<(Vec<Point>, Point)> {
+    use std::f64::consts::{FRAC_PI_2, TAU};
+
+    let (mx, my) = (m.0 - a.0, m.1 - a.1);
+    let (bx, by) = (b.0 - a.0, b.1 - a.1);
+    let divisor = 2.0 * (mx * by - my * bx);
+    let mid_sq = mx * mx + my * my;
+    let end_sq = bx * bx + by * by;
+    let cx = (by * mid_sq - my * end_sq) / divisor;
+    let cy = (mx * end_sq - bx * mid_sq) / divisor;
+    let radius = cx.hypot(cy);
+    if !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    let start = (-cy).atan2(-cx);
+    let end = ((by - cy).atan2(bx - cx) - start).rem_euclid(TAU);
+    let sweep = if divisor > 0.0 { end } else { end - TAU };
+    // Sagitta = 2r sin²(step/4). Limit sampling for malformed or huge arcs.
+    let step = (4.0 * (0.001 / radius).sqrt().min(1.0).asin()).min(FRAC_PI_2);
+    let count = (sweep.abs() / step).ceil().max(1.0) as usize;
+    if count > 32_768 {
+        return None;
+    }
+    let center = (a.0 + cx, a.1 + cy);
+    let mut vertices = Vec::with_capacity(count + 1);
+    vertices.push(a);
+    vertices.extend((1..count).map(|index| {
+        let angle = start + sweep * index as f64 / count as f64;
+        (
+            center.0 + radius * angle.cos(),
+            center.1 + radius * angle.sin(),
+        )
+    }));
+    vertices.push(b);
+    Some((vertices, center))
+}
+
+fn polygon_intersects(vertices: &[Point], field: SymbolBounds) -> bool {
+    let x = (field.min_x + field.max_x) / 2.0;
+    let y = (field.min_y + field.max_y) / 2.0;
+    let mut inside = false;
+    for (&a, &b) in vertices.iter().zip(vertices.iter().cycle().skip(1)) {
+        if field.segment_enters(a, b) {
+            return true;
+        }
+        if (a.1 > y) != (b.1 > y) && x < a.0 + (y - a.1) * (b.0 - a.0) / (b.1 - a.1) {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 /// A listed shape in `add_schematic_shapes`'s vocabulary, or the part it lacks.
@@ -940,6 +1123,76 @@ mod tests {
     use crate::tools::ServerConfig;
     use std::path::PathBuf;
     use std::sync::Arc;
+
+    fn body_shape(source: &str) -> Option<SavedBodyShape> {
+        SavedBodyShape::read(
+            &parse_sexp(source).unwrap(),
+            PinTransform {
+                comp_x: 0.0,
+                comp_y: 0.0,
+                rotation_deg: 0.0,
+                mirror_x: false,
+                mirror_y: false,
+            },
+            0.1524,
+        )
+    }
+
+    #[test]
+    fn own_field_body_uses_a_filled_arc_sector_and_strokes_only_the_curve() {
+        let source = "(arc (start 10 0) (mid 6 8) (end 0 10) (stroke (width 0.254))
+                            (fill (type background)))";
+        let wedge = body_shape(source).unwrap();
+        let field_inside = SymbolBounds::spanning((1.9, -2.1), (2.1, -1.9));
+        assert!(wedge.intersects(field_inside));
+        for radial_edge in [
+            SymbolBounds::spanning((3.9, 0.05), (4.1, 0.1)),
+            SymbolBounds::spanning((-0.1, -4.1), (-0.05, -3.9)),
+        ] {
+            assert!(!wedge.intersects(radial_edge));
+        }
+
+        let curve = body_shape(&source.replace("background", "none")).unwrap();
+        assert!(!curve.intersects(field_inside));
+        assert!(curve.intersects(SymbolBounds::spanning((5.9, -8.1), (6.1, -7.9))));
+    }
+
+    #[test]
+    fn own_field_body_preserves_clear_corners_on_rounded_rectangles_and_circles() {
+        let corner = SymbolBounds::spanning((0.1, -1.0), (1.0, -0.1));
+        let interior = SymbolBounds::spanning((4.9, -5.1), (5.1, -4.9));
+        let rounded = "(rectangle (start 0 0) (end 10 10) (radius 4) (stroke (width 0.254)))";
+        for source in [rounded, "(circle (center 5 5) (radius 5))"] {
+            let shape = body_shape(source).unwrap();
+            assert!(!shape.intersects(corner));
+            assert!(shape.intersects(interior));
+        }
+        let square = body_shape(&rounded.replace("(radius 4)", "")).unwrap();
+        assert!(square.intersects(corner));
+    }
+
+    #[test]
+    fn own_field_body_distinguishes_stroked_and_filled_open_shapes() {
+        let corner = SymbolBounds::spanning((0.9, -1.1), (1.1, -0.9));
+        let stroke = SymbolBounds::spanning((0.9, -0.1), (1.1, 0.1));
+        let open = "(polyline (pts (xy 0 4) (xy 0 0) (xy 4 0)) (stroke (width 0.254))
+                                (fill (type none)))";
+        let outline = body_shape(open).unwrap();
+        assert!(!outline.intersects(corner));
+        assert!(outline.intersects(stroke));
+        assert!(body_shape(&open.replace("none", "background"))
+            .unwrap()
+            .intersects(corner));
+        assert!(!body_shape(&open.replace("0.254", "-1"))
+            .unwrap()
+            .intersects(stroke));
+        assert!(body_shape(&open.replace("(width 0.254)", "(width 0.254) (type dash)")).is_none());
+        assert!(body_shape(&open.replace("none", "hatch")).is_none());
+
+        let curve = body_shape("(bezier (pts (xy 0 0) (xy 0 4) (xy 4 4) (xy 4 0)))").unwrap();
+        assert!(curve.intersects(SymbolBounds::spanning((1.9, -3.1), (2.1, -2.9))));
+        assert!(!curve.intersects(corner));
+    }
 
     /// KiCad 10.0.8's sheet of ten shapes: see its README.
     const SHAPES: &str = "schematic_shapes_kicad10.kicad_sch";

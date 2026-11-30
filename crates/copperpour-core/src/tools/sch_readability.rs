@@ -37,11 +37,13 @@ fn overlap_tool_def() -> ToolDef {
              (`text_overlap`), wires drawn through a symbol's body (`wire_overlap`), \
              wires crossing label text or visible power symbol Value text (`wire_label_overlap`), \
              wires crossing visible Reference or Value text on ordinary symbols \
-             (`wire_field_overlap`), and wires crossing a drawn pin name or number \
-             (`wire_pin_text_overlap`). \
+             (`wire_field_overlap`), wires crossing a drawn pin name or number \
+             (`wire_pin_text_overlap`), and visible Reference/Value text overlapping its own \
+             body (`field_own_body_overlap`) or pin stroke (`field_own_pin_overlap`). \
              Reports any symbol whose embedded \
              geometry could not be resolved and used the origin fallback instead, and in \
-             `pin_text_unresolved` any symbol whose pin text could not be measured.",
+             `pin_text_unresolved` any symbol whose pin text could not be measured. \
+             `field_own_overlap_unresolved` identifies incomplete own-field checks.",
         json!({ "type": "object",
                 "properties": {
                     "schematic": { "type": "string" },
