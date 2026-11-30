@@ -1787,13 +1787,14 @@ fn feedback_search_reserves_trials_for_both_sides_of_the_anchor() {
 }
 
 #[tokio::test]
-async fn feedback_can_use_the_other_side_when_a_fixed_note_blocks_its_lane() {
+async fn feedback_does_not_trade_a_fixed_note_for_new_wire_hazards() {
     let sheet = Sheet::fixture("opamp_stage");
     let report = sheet.serve(sheet.opamp()).await;
     assert_eq!(report["status"], "improved", "{report}");
     let mut tree = sheet.replay(&report["plan"]);
-    // Give the original lower lane a detour so a clear upper lane can
-    // improve the score as well as clear the fixed note.
+    // Give the lower lane a detour so the upper lane would save wire.
+    // The fixed note rules out the original lane, but the upper lane
+    // adds a crossing and runs too close to a symbol body.
     let inventory = Inventory::new(&tree).unwrap();
     let resistor = inventory
         .parts
@@ -1825,24 +1826,20 @@ async fn feedback_can_use_the_other_side_when_a_fixed_note_blocks_its_lane() {
         .unwrap(),
     );
     let sheet = sheet.with_tree(tree);
-    let feedback = sheet.id("R2");
     let result = sheet
         .serve(json!({
             "schematic": sheet.path,
             "anchor": sheet.id("U1"),
-            "members": [feedback],
+            "members": [sheet.id("R2")],
             "fixed_uuids": [uuid]
         }))
         .await;
-    assert_eq!(result["status"], "improved", "{result}");
-    let poses = result["plan"]["poses"].as_array().unwrap();
-    assert!(
-        poses
-            .iter()
-            .any(|pose| pose["uuid"] == feedback["uuid"]
-                && pose["y"].as_f64().is_some_and(|y| y < 88.9)),
-        "{result}"
-    );
+    assert_eq!(result["status"], "not_improved", "{result}");
+    assert!(result["plan"].is_null(), "{result}");
+    let delta = &result["comparison"]["delta"];
+    assert_eq!(delta["wire_length_mm"], -33.02, "{result}");
+    assert_eq!(delta["undotted_wire_crossings"], 1, "{result}");
+    assert_eq!(delta["wire_symbol_clearance"], 1, "{result}");
 }
 
 #[tokio::test]

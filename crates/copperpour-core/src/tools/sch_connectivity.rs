@@ -215,7 +215,7 @@ fn schematic_coordinate(mm: f64) -> i64 {
     (mm * DRAWN_UNITS_PER_MM).clamp(-LIMIT, LIMIT).round() as i64
 }
 
-fn schematic_mm((x, y): (i64, i64)) -> (f64, f64) {
+pub(super) fn schematic_mm((x, y): (i64, i64)) -> (f64, f64) {
     (x as f64 / DRAWN_UNITS_PER_MM, y as f64 / DRAWN_UNITS_PER_MM)
 }
 

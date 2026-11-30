@@ -22,6 +22,9 @@ use std::path::Path;
 mod library;
 #[path = "sch_layout_properties.rs"]
 mod properties;
+#[path = "sch_layout_wire_hazards.rs"]
+mod wire_hazards;
+use wire_hazards::{WireHazards, CLEARANCE, CROSSINGS};
 
 #[cfg(test)]
 #[path = "sch_layout_score_tests.rs"]
@@ -43,6 +46,8 @@ const TIERS: [&[&str]; 4] = [
         "wire_pin_text_overlap",
         "pin_contact",
         "short_pin_wire",
+        CROSSINGS,
+        CLEARANCE,
     ],
     &[
         "diagonal_wires",
@@ -72,6 +77,7 @@ fn term_json(key: &str, number: Option<i64>) -> Value {
 
 pub(super) struct Score {
     terms: Terms,
+    wire_hazards: WireHazards,
     bounds_unresolved: Vec<String>,
     pin_text_unresolved: Vec<Value>,
     wire_segments: usize,
@@ -79,6 +85,10 @@ pub(super) struct Score {
 }
 
 impl Score {
+    pub(super) fn added_wire_hazard(&self, baseline: &Self) -> Option<&'static str> {
+        self.wire_hazards.added_since(&baseline.wire_hazards)
+    }
+
     pub(super) fn json(&self) -> Value {
         let mut result = json!({
             "bounds_unresolved": self.bounds_unresolved,
@@ -114,6 +124,10 @@ fn measure_with_stub_exclusions(tree: &SexpNode, required_stubs: &BTreeSet<Strin
     overlaps.extend(pin_text.findings);
 
     let mut score: Terms = terms().map(|key| (key, Some(0))).collect();
+    let wire_hazards = WireHazards::measure(tree, &wires);
+    for (key, count) in wire_hazards.counts() {
+        score.insert(key, Some(count));
+    }
     let contact_counts = default_contact_counts(tree, &wires);
     score.insert(
         "pin_contact",
@@ -124,7 +138,12 @@ fn measure_with_stub_exclusions(tree: &SexpNode, required_stubs: &BTreeSet<Strin
         contact_counts.map(|(_, short)| short as i64),
     );
     if !bounds_unresolved.is_empty() {
-        for key in ["component_overlap", "wire_overlap", "text_overlap_body"] {
+        for key in [
+            "component_overlap",
+            "wire_overlap",
+            "text_overlap_body",
+            CLEARANCE,
+        ] {
             score.insert(key, None);
         }
     }
@@ -206,6 +225,7 @@ fn measure_with_stub_exclusions(tree: &SexpNode, required_stubs: &BTreeSet<Strin
     });
     Score {
         terms: score,
+        wire_hazards,
         bounds_unresolved,
         pin_text_unresolved: pin_text.unresolved,
         wire_segments: wires.len(),
@@ -443,8 +463,8 @@ fn verdict(delta: &Terms, reasons: &[String]) -> &'static str {
     }
 }
 
-pub(super) fn cleanup_rank(baseline: &Score, tree: &SexpNode) -> Option<[i64; TIERS.len()]> {
-    let delta = measure(tree).delta_from(baseline);
+pub(super) fn cleanup_rank(baseline: &Score, candidate: &Score) -> Option<[i64; TIERS.len()]> {
+    let delta = candidate.delta_from(baseline);
     (verdict(&delta, &[]) == "improved")
         .then(|| TIERS.map(|tier| tier.iter().filter_map(|key| delta[key]).sum()))
 }

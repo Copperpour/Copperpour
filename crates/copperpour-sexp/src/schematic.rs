@@ -446,6 +446,22 @@ impl SymbolBounds {
     /// the midpoint of the clipped run lies strictly inside, so a segment along
     /// an edge, or touching one or a corner, is contact, not a crossing.
     pub fn segment_enters(self, (x1, y1): (f64, f64), (x2, y2): (f64, f64)) -> bool {
+        let Some((enter, leave)) = self.clip_segment((x1, y1), (x2, y2)) else {
+            return false;
+        };
+        if leave <= enter {
+            return false;
+        }
+        let middle = (enter + leave) / 2.0;
+        let (x, y) = (x1 + middle * (x2 - x1), y1 + middle * (y2 - y1));
+        self.min_x + GEOMETRY_EPSILON < x
+            && x < self.max_x - GEOMETRY_EPSILON
+            && self.min_y + GEOMETRY_EPSILON < y
+            && y < self.max_y - GEOMETRY_EPSILON
+    }
+
+    /// Parameters of the segment clipped to the closed box, including its edges.
+    pub fn clip_segment(self, (x1, y1): (f64, f64), (x2, y2): (f64, f64)) -> Option<(f64, f64)> {
         let (dx, dy) = (x2 - x1, y2 - y1);
         let (mut enter, mut leave) = (0.0f64, 1.0f64);
         for (direction, room) in [
@@ -456,32 +472,24 @@ impl SymbolBounds {
         ] {
             if direction.abs() <= GEOMETRY_EPSILON {
                 if room < 0.0 {
-                    return false;
+                    return None;
                 }
                 continue;
             }
             let at = room / direction;
             if direction < 0.0 {
                 if at > leave {
-                    return false;
+                    return None;
                 }
                 enter = enter.max(at);
             } else {
                 if at < enter {
-                    return false;
+                    return None;
                 }
                 leave = leave.min(at);
             }
         }
-        if leave <= enter {
-            return false;
-        }
-        let middle = (enter + leave) / 2.0;
-        let (x, y) = (x1 + middle * dx, y1 + middle * dy);
-        self.min_x + GEOMETRY_EPSILON < x
-            && x < self.max_x - GEOMETRY_EPSILON
-            && self.min_y + GEOMETRY_EPSILON < y
-            && y < self.max_y - GEOMETRY_EPSILON
+        Some((enter, leave))
     }
 
     /// Whether the boxes are apart, with not even an edge or corner shared.
@@ -843,7 +851,23 @@ pub fn symbol_geometry_for_instance(
     sym_node: &SexpNode,
     instance: &SymbolInstance,
 ) -> Option<SymbolGeometry> {
-    let local = local_geometry_for_unit(sym_node, instance.unit);
+    place_geometry(local_geometry_for_unit(sym_node, instance.unit), instance)
+}
+
+/// Place only the drawings and pins from the active unit and body style.
+pub fn symbol_geometry_for_body_style(
+    sym_node: &SexpNode,
+    instance: &SymbolInstance,
+    body_style: u32,
+) -> Option<SymbolGeometry> {
+    let mut local = SymbolGeometry::default();
+    for part in symbol_parts_for_body_style(sym_node, instance.unit, body_style) {
+        collect_direct_symbol_geometry(part, &mut local);
+    }
+    place_geometry(local, instance)
+}
+
+fn place_geometry(local: SymbolGeometry, instance: &SymbolInstance) -> Option<SymbolGeometry> {
     if local.body.is_none() && local.pins.is_empty() {
         return None;
     }
