@@ -546,9 +546,9 @@ pub(crate) async fn handle_batch_connect_to_net(
         Ok(v) => v,
         Err(e) => return Ok(e),
     };
-    let pins = match args["pins"].as_array() {
-        Some(a) => a.clone(),
-        None => return Ok(CallToolResult::error("Missing 'pins' array")),
+    let pins = match require_array(args, "pins") {
+        Ok(values) => values.clone(),
+        Err(error) => return Ok(error),
     };
     // Defaults are the batch tool's own output from before these options:
     // a local label on the pin endpoint and no wire (#701).
@@ -759,9 +759,9 @@ async fn handle_batch_place_components(
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let verbose = super::sch_components::wants_verbose(args);
-    let components = match args["components"].as_array() {
-        Some(a) => a.clone(),
-        None => return Ok(CallToolResult::error("Missing 'components' array")),
+    let components = match require_array(args, "components") {
+        Ok(values) => values.clone(),
+        Err(error) => return Ok(error),
     };
 
     let before_source = read_consistent(&sch_path)?;
@@ -1073,9 +1073,9 @@ async fn handle_batch_connect_pins(
     _ctx: &crate::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    let connections = match args["connections"].as_array() {
-        Some(a) => a.clone(),
-        None => return Ok(CallToolResult::error("Missing 'connections' array")),
+    let connections = match require_array(args, "connections") {
+        Ok(values) => values.clone(),
+        Err(error) => return Ok(error),
     };
 
     let (content, tree) = read_schematic(&sch_path)?;
@@ -1412,9 +1412,9 @@ async fn handle_batch_edit(
     _ctx: &crate::tools::ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    let edits_arr = match args["edits"].as_array() {
-        Some(a) => a.clone(),
-        None => return Ok(CallToolResult::error("Missing 'edits' array")),
+    let edits_arr = match require_array(args, "edits") {
+        Ok(values) => values.clone(),
+        Err(error) => return Ok(error),
     };
 
     let create_missing = match args.get("create_missing") {
@@ -1811,10 +1811,10 @@ async fn handle_structural_batch_delete(
     allow_uuids: bool,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    let refs = match args["references"].as_array() {
-        Some(a) => a.clone(),
-        None if allow_uuids => Vec::new(),
-        None => return Ok(CallToolResult::error("Missing 'references' array")),
+    let refs = match require_array(args, "references") {
+        Ok(values) => values.clone(),
+        Err(_) if allow_uuids => Vec::new(),
+        Err(error) => return Ok(error),
     };
 
     let content = read_consistent(&sch_path)?;
@@ -2045,16 +2045,17 @@ async fn handle_connect_passthrough(
 /// Measured against KiCad 10's bundled demos — of 949 `(text …)` blocks, 362
 /// carry `(bold yes)`, 145 a `(thickness …)`, 77 a `(color …)` and 10
 /// `(italic yes)`. All of them sit inside `(font …)`, not beside it.
-fn schematic_text_font(args: &serde_json::Value, size: f64) -> Result<String, String> {
+fn schematic_text_font(args: &serde_json::Value, size: f64) -> Result<String, CallToolResult> {
     let mut font = format!("(size {size} {size})");
 
     if let Some(thickness) = args.get("thickness") {
         let thickness = thickness
             .as_f64()
-            .ok_or_else(|| "thickness must be a number".to_string())?;
+            .ok_or_else(|| invalid_arg("thickness", "must be a number"))?;
         if !(thickness.is_finite() && thickness > 0.0) {
-            return Err(format!(
-                "thickness must be a positive number, got {thickness}"
+            return Err(invalid_arg(
+                "thickness",
+                &format!("must be a positive number, got {thickness}"),
             ));
         }
         font.push_str(&format!(" (thickness {thickness})"));
@@ -2067,7 +2068,8 @@ fn schematic_text_font(args: &serde_json::Value, size: f64) -> Result<String, St
         font.push_str(" (italic yes)");
     }
     if let Some(color) = args.get("color") {
-        font.push_str(&format!(" {}", schematic_text_color(color)?));
+        let color = schematic_text_color(color).map_err(|reason| invalid_arg("color", &reason))?;
+        font.push_str(&format!(" {color}"));
     }
 
     Ok(format!("(font {font})"))
@@ -2202,11 +2204,11 @@ async fn handle_add_schematic_text(
     // .kicad_sch still looks complete.
     let justify_sexp = match schematic_text_justify(justify) {
         Ok(v) => v,
-        Err(e) => return Ok(CallToolResult::error(e)),
+        Err(reason) => return Ok(invalid_arg("justify", &reason)),
     };
     let font_sexp = match schematic_text_font(args, size) {
         Ok(v) => v,
-        Err(e) => return Ok(CallToolResult::error(e)),
+        Err(error) => return Ok(error),
     };
     let uuid = new_uuid();
     let escaped = escaped_text(&text);
@@ -6301,3 +6303,106 @@ mod batch_field_placement_tests {
 
 #[cfg(test)]
 mod note_bounds_tests;
+
+#[cfg(test)]
+mod structured_refusal_tests {
+    use super::*;
+    use crate::mcp::{handler::McpHandler, protocol::ToolContent};
+    use crate::tools::{ServerConfig, ToolContext};
+    use serde_json::Value;
+    use std::sync::Arc;
+
+    fn assert_invalid_argument(text: &str, field: &str, reason: &str) {
+        let body: Value = serde_json::from_str(text)
+            .unwrap_or_else(|error| panic!("{field} returned unstructured text ({error}): {text}"));
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], field, "{body}");
+        assert!(
+            body["error"]["reason"].as_str().unwrap().contains(reason),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn required_batch_arrays_report_structured_errors_from_handlers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.kicad_sch");
+        let ctx = Arc::new(ToolContext::new(
+            ServerConfig::default(),
+            Arc::new(crate::router::ToolRouter::new()),
+        ));
+        let definitions = tools();
+        for (tool, field) in [
+            ("batch_connect_to_net", "pins"),
+            ("batch_place_components", "components"),
+            ("batch_connect_pins", "connections"),
+            ("batch_edit_schematic_components", "edits"),
+            ("batch_delete_schematic_components", "references"),
+        ] {
+            let definition = definitions.iter().find(|def| def.name == tool).unwrap();
+            let mut args = json!({"schematic": path});
+            if tool == "batch_connect_to_net" {
+                args["net"] = json!("N");
+            }
+            for invalid in [None, Some(json!("not an array"))] {
+                if let Some(value) = invalid {
+                    args[field] = value;
+                }
+                let result = (definition.handler)(&args, ctx.clone()).await.unwrap();
+                assert!(result.is_error, "{tool}: {result:?}");
+                let ToolContent::Text { text } = &result.content[0] else {
+                    panic!("{tool} returned non-text error content");
+                };
+                assert_invalid_argument(text, field, "missing or not an array");
+            }
+        }
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn non_numeric_text_thickness_reports_a_structured_error() {
+        let error = schematic_text_font(&json!({"thickness": "wide"}), 1.27).unwrap_err();
+        assert!(error.is_error);
+        assert_invalid_argument(&error_text(&error), "thickness", "must be a number");
+    }
+
+    #[tokio::test]
+    async fn served_text_style_refusals_name_the_invalid_field_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sheet.kicad_sch");
+        let before = include_bytes!("../../tests/fixtures/batch_connect_kicad10.kicad_sch");
+        std::fs::write(&path, before).unwrap();
+        let handler = McpHandler::new(ServerConfig {
+            auto_load_toolsets: true,
+            ..ServerConfig::default()
+        })
+        .await
+        .unwrap();
+        for (field, value, reason) in [
+            ("justify", json!("left right"), "same axis"),
+            ("justify", json!("diagonal"), "unknown justify token"),
+            ("thickness", json!(0), "must be a positive number"),
+            ("color", json!([1.5, 0, 0]), "whole numbers"),
+            ("color", json!([255, 0, 0, 2]), "alpha runs from 0 to 1"),
+        ] {
+            let mut args = json!({"schematic": path, "text": "note", "x": 30, "y": 114.3});
+            args[field] = value;
+            let result = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0", "id": 741, "method": "tools/call",
+                    "params": {"name": "add_schematic_text", "arguments": args}
+                }))
+                .await
+                .unwrap()
+                .result
+                .unwrap();
+            assert_eq!(result["isError"], true, "{result}");
+            assert_invalid_argument(
+                result["content"][0]["text"].as_str().unwrap(),
+                field,
+                reason,
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+}
