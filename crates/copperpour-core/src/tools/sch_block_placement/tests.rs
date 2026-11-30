@@ -2,7 +2,7 @@ use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::tools::ServerConfig;
 use copperpour_sexp::parse_sexp;
-use copperpour_sexp::schematic::{format_junction, format_wire, Wire};
+use copperpour_sexp::schematic::{extract_junctions, format_junction, format_wire, Wire};
 use std::path::Path;
 
 #[test]
@@ -77,25 +77,29 @@ impl Sheet {
 
     async fn call(&self, args: Value) -> (Value, Value) {
         let saved = self.saved();
+        let reply = Self::dispatch("preview_block_placement", args).await;
+        assert_eq!(self.saved(), saved);
+        let body: Value =
+            serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+        (reply, body)
+    }
+
+    async fn dispatch(name: &str, args: Value) -> Value {
         let handler = McpHandler::new(ServerConfig {
             eager_toolsets: true,
             ..Default::default()
         })
         .await
         .unwrap();
-        let reply = handler
+        handler
             .handle_message(json!({
                 "jsonrpc": "2.0", "id": 776, "method": "tools/call",
-                "params": { "name": "preview_block_placement", "arguments": args }
+                "params": { "name": name, "arguments": args }
             }))
             .await
             .unwrap()
             .result
-            .unwrap();
-        assert_eq!(self.saved(), saved);
-        let body: Value =
-            serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
-        (reply, body)
+            .unwrap()
     }
 
     async fn serve(&self, args: Value) -> Value {
@@ -729,6 +733,194 @@ async fn shared_rail_is_not_membership_evidence() {
             "{report}"
         );
     }
+}
+
+fn labelled_bypass_request(sheet: &Sheet, pin: &str) -> Value {
+    json!({
+        "schematic": sheet.path,
+        "anchor": sheet.id("U1"),
+        "members": [sheet.id("C2")],
+        "assignments": [{"member": sheet.id("C2"), "anchor_pin": pin}],
+    })
+}
+
+#[tokio::test]
+async fn labelled_bypass_wires_the_assigned_supply_without_writing() {
+    let sheet = Sheet::fixture("labelled_bypass");
+    let request = labelled_bypass_request(&sheet, "5");
+    let preview = sheet.serve(request.clone()).await;
+    assert!(
+        matches!(
+            preview["status"].as_str(),
+            Some("improved" | "grouping_adds_wire")
+        ),
+        "{preview}"
+    );
+    let plan = &preview["plan"];
+    assert_eq!(plan["removed_power_symbol_uuids"], json!([]));
+    assert_eq!(plan["poses"].as_array().unwrap().len(), 1, "{plan}");
+    assert_eq!(plan["poses"][0]["uuid"], request["members"][0]["uuid"]);
+    let replay = sheet.replay(plan);
+    sheet.export_fixture_pair(&replay);
+    let inventory = Inventory::new(&replay).unwrap();
+    let anchor = by_reference(&inventory, "U1");
+    let member = by_reference(&inventory, "C2");
+    assert_eq!(
+        member.pin("1").unwrap().drawn,
+        anchor.pin("5").unwrap().drawn
+    );
+    assert_ne!(
+        member.pin("1").unwrap().drawn,
+        anchor.pin("3").unwrap().drawn
+    );
+    assert_eq!(replay.find_all("label"), sheet.tree.find_all("label"));
+    let tap = extract_junctions(&replay)
+        .into_iter()
+        .find(|&(x, y)| x == 124.46 && (81.28 - y).abs() <= 20.32)
+        .expect("a junction near U1.5");
+    let wires = extract_wires(&replay);
+    assert_eq!(
+        wires
+            .iter()
+            .filter(|wire| endpoints(wire).contains(&tap))
+            .count(),
+        3
+    );
+    for pin in &member.pins {
+        let lead = pin.lib.placed_segment(Pose::of(member).transform(member));
+        let lead = Wire {
+            x1: lead.tip.0,
+            y1: lead.tip.1,
+            x2: lead.root.0,
+            y2: lead.root.1,
+            uuid: None,
+        };
+        assert!(
+            !wires
+                .iter()
+                .any(|wire| super::super::sch_layout_score::collinear_overlap(wire, &lead)),
+            "replayed wire overlaps C2.{}'s pin lead",
+            pin.lib.number
+        );
+    }
+    let sheet = sheet.with_tree(replay);
+    let mut membership = request;
+    membership["members"] = json!([]);
+    membership.as_object_mut().unwrap().remove("assignments");
+    let preview = sheet.serve(membership).await;
+    assert_eq!(preview["suggestions"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["suggestions"][0]["reference"], "C2");
+    assert_eq!(preview["suggestions"][0]["suggested"], false);
+    let anchor_pins = preview["suggestions"][0]["anchor_pins"].as_array().unwrap();
+    assert_eq!(anchor_pins.len(), 1);
+    assert_eq!(anchor_pins[0]["pin"], "5");
+    assert_eq!(preview["suggestions"][0]["competing_pins"], json!([]));
+}
+
+#[tokio::test]
+async fn labelled_bypass_requires_an_explicit_supply_input() {
+    let sheet = Sheet::fixture("labelled_bypass");
+    let mut unassigned = labelled_bypass_request(&sheet, "5");
+    unassigned.as_object_mut().unwrap().remove("assignments");
+    let assert_blocked = |preview: Value, reason| {
+        assert_eq!(preview["status"], "blocked", "{preview}");
+        assert!(preview["plan"].is_null(), "{preview}");
+        assert_eq!(preview["blockers"], json!([format!("C2: {reason}")]));
+    };
+    assert_blocked(
+        sheet.serve(labelled_bypass_request(&sheet, "3")).await,
+        "the assigned anchor pin is not a supply pin",
+    );
+
+    // Remove the other supply connection so the usual unique-owner rule
+    // cannot satisfy the explicit-assignment requirement by accident.
+    let signal = extract_labels(&sheet.tree)
+        .into_iter()
+        .find(|label| (label.x, label.y) == (116.84, 86.36))
+        .unwrap();
+    let result = Sheet::dispatch(
+        "batch_delete",
+        json!({"schematic": sheet.path, "uuids": [signal.uuid.unwrap()]}),
+    )
+    .await;
+    assert_ne!(result["isError"], true, "{result}");
+    assert_blocked(
+        sheet.serve(unassigned).await,
+        "assign the supply pin served by this capacitor",
+    );
+}
+
+#[tokio::test]
+async fn labelled_bypass_requires_a_power_input_on_the_return() {
+    let sheet = Sheet::fixture("labelled_bypass");
+    let request = labelled_bypass_request(&sheet, "5");
+    let signal = extract_labels(&sheet.tree)
+        .into_iter()
+        .find(|label| (label.x, label.y) == (116.84, 86.36))
+        .unwrap();
+    let old_return = extract_labels(&sheet.tree)
+        .into_iter()
+        .find(|label| label.net == "MB_GND" && label.x == 124.46)
+        .unwrap();
+    let result = Sheet::dispatch(
+        "batch_delete",
+        json!({"schematic": sheet.path, "uuids": [signal.uuid.unwrap(), old_return.uuid.unwrap()]}),
+    )
+    .await;
+    assert_ne!(result["isError"], true, "{result}");
+    let result = Sheet::dispatch(
+        "batch_add_schematic_net_label",
+        json!({
+            "schematic": sheet.path,
+            "labels": [{"net": "MB_GND", "x": signal.x, "y": signal.y, "rotation": 180}]
+        }),
+    )
+    .await;
+    assert_ne!(result["isError"], true, "{result}");
+    let (_, saved) = read_saved_sheet(&sheet.path).unwrap();
+    let inventory = Inventory::new(&saved).unwrap();
+    assert_eq!(
+        by_reference(&inventory, "C2").pin("2").unwrap().net,
+        by_reference(&inventory, "U1").pin("3").unwrap().net,
+    );
+    let preview = sheet.serve(request).await;
+    assert_eq!(preview["status"], "blocked", "{preview}");
+    assert!(preview["plan"].is_null(), "{preview}");
+    assert_eq!(
+        preview["blockers"],
+        json!(["C2: the bypass needs a labelled ground net reaching an anchor power input"])
+    );
+}
+
+#[tokio::test]
+async fn labelled_bypass_does_not_guess_which_power_input_is_the_return() {
+    let sheet = Sheet::fixture("labelled_bypass");
+    let request = labelled_bypass_request(&sheet, "5");
+    // Both power inputs still reach the capacitor electrically.
+    let result = Sheet::dispatch(
+        "rename_schematic_net_label",
+        json!({
+            "schematic": sheet.path,
+            "net": "MB_GND",
+            "scope": "sheet",
+            "new_name": "GND_BIAS",
+        }),
+    )
+    .await;
+    assert_ne!(result["isError"], true, "{result}");
+    let (_, saved) = read_saved_sheet(&sheet.path).unwrap();
+    let inventory = Inventory::new(&saved).unwrap();
+    assert_eq!(
+        by_reference(&inventory, "C2").pin("2").unwrap().net,
+        by_reference(&inventory, "U1").pin("2").unwrap().net,
+    );
+    let preview = sheet.serve(request).await;
+    assert_eq!(preview["status"], "blocked", "{preview}");
+    assert!(preview["plan"].is_null(), "{preview}");
+    assert_eq!(
+        preview["blockers"],
+        json!(["C2: the bypass needs a labelled ground net reaching an anchor power input"])
+    );
 }
 
 #[tokio::test]

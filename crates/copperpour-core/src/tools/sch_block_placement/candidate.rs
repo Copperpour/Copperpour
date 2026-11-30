@@ -2,9 +2,9 @@ use super::inventory::{Inventory, Part, Point};
 use super::poses::{set_at, span, Pose, MIN_WIRE};
 use super::topology::{coincides, endpoints, on_wire, Terminal, Topology};
 use crate::tools::sch_analysis::{overlap_findings, OVERLAP_TOLERANCE};
-use crate::tools::sch_wiring::{insert_wire_with_junctions, route_between, RouteGuard};
+use crate::tools::sch_wiring::{insert_wire_with_junctions, route_between_where, RouteGuard};
 use copperpour_schematic_editor::sexp::{writer, SexpNode as Editable};
-use copperpour_sexp::schematic::{extract_junctions, extract_wires, parse_at};
+use copperpour_sexp::schematic::{extract_junctions, extract_wires, format_wire, parse_at};
 use copperpour_sexp::{parse_sexp, SexpNode};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,6 +20,7 @@ pub(super) struct Changes<'a> {
     pub groups: BTreeMap<(i64, i64), BTreeSet<(i64, i64)>>,
     pub rail_routes: BTreeMap<(i64, i64), Vec<[Point; 2]>>,
     pub rail_taps: BTreeMap<(i64, i64), Point>,
+    pub split_taps: BTreeSet<(i64, i64)>,
 }
 
 pub(super) fn to_source(node: &SexpNode) -> String {
@@ -52,6 +53,18 @@ pub(super) fn build(
         affected.extend(grouped);
     }
     let mut removed_wires = BTreeSet::new();
+    let mut tap_segments = Vec::new();
+    for &island in &changes.split_taps {
+        let tap = changes.rail_taps[&island];
+        for wire in &topology.islands[&island].wires {
+            let [a, b] = endpoints(wire);
+            if on_wire(tap, [a, b]) && !coincides(tap, a) && !coincides(tap, b) {
+                let id = wire.uuid.as_deref().ok_or("the tapped wire has no UUID")?;
+                removed_wires.insert(id);
+                tap_segments.extend([[a, tap], [tap, b]]);
+            }
+        }
+    }
     let mut removed_junctions = Vec::new();
     let mut routes: BTreeMap<_, Vec<(Point, Point, bool)>> = BTreeMap::new();
     let mut marker_moves = Vec::new();
@@ -140,6 +153,11 @@ pub(super) fn build(
             _ => true,
         }
     });
+    // KiCad needs segment ends at an interior tap. A dot on a through wire
+    // can connect in the exported netlist and still leave a dangling end in ERC.
+    for [(x1, y1), (x2, y2)] in tap_segments {
+        children.push(parse_sexp(&format_wire(x1, y1, x2, y2)).map_err(|e| e.to_string())?);
+    }
     for item in children.iter_mut() {
         let id = item.find_str("uuid").unwrap_or_default().to_owned();
         match item.head() {
@@ -209,7 +227,21 @@ pub(super) fn build(
             let mut selected = None;
             let mut blocker = "no drawn connection between moved terminals".to_owned();
             for (_, i, from, to) in options {
-                match route_between(&content, from.0, from.1, to.0, to.1)
+                let allows_path = |path: &[Point]| {
+                    if !changes.split_taps.contains(&group) || !coincides(to, seed) {
+                        return true;
+                    }
+                    let elbow = path[path.len() - 2];
+                    // Routing along the retained branch into the tee would
+                    // stack two wires and leave a dangling branch endpoint.
+                    let fraction = (MIN_WIRE / 2.0 / span(to, elbow)).min(1.0);
+                    let on_path =
+                        super::poses::step(to, (elbow.0 - to.0, elbow.1 - to.1), fraction);
+                    !topology.islands[&group].wires.iter().any(|wire| {
+                        on_wire(to, endpoints(wire)) && on_wire(on_path, endpoints(wire))
+                    })
+                };
+                match route_between_where(&content, from, to, allows_path)
                     .map_err(|e| e.to_string())?
                 {
                     Ok(route)

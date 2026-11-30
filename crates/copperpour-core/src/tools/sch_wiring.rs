@@ -1037,7 +1037,7 @@ pub(crate) fn route_between_pins<'a>(
     if saved_wire_point(from_raw) != from_tip || saved_wire_point(to_raw) != to_tip {
         return Ok(Err(ConnectionRefusal::MissedPin));
     }
-    Ok(route_on_sheet(content, tree, from_raw, to_raw, true)?.map(PinRoute::Drawn))
+    Ok(route_on_sheet(content, tree, from_raw, to_raw, true, |_| true)?.map(PinRoute::Drawn))
 }
 
 /// Route a straight wire when aligned, otherwise try the two elbows in order
@@ -1053,7 +1053,16 @@ pub(super) fn route_between(
     x2: f64,
     y2: f64,
 ) -> anyhow::Result<Result<Routed, ConnectionRefusal>> {
-    route_on_sheet(content, &parse_sexp(content)?, (x1, y1), (x2, y2), false)
+    route_between_where(content, (x1, y1), (x2, y2), |_| true)
+}
+
+pub(super) fn route_between_where(
+    content: &str,
+    from: (f64, f64),
+    to: (f64, f64),
+    allows_path: impl Fn(&[(f64, f64)]) -> bool,
+) -> anyhow::Result<Result<Routed, ConnectionRefusal>> {
+    route_on_sheet(content, &parse_sexp(content)?, from, to, false, allows_path)
 }
 
 fn route_on_sheet(
@@ -1062,6 +1071,7 @@ fn route_on_sheet(
     from: (f64, f64),
     to: (f64, f64),
     verify_saved_pins: bool,
+    allows_path: impl Fn(&[(f64, f64)]) -> bool,
 ) -> anyhow::Result<Result<Routed, ConnectionRefusal>> {
     let (start, end) = (saved_wire_point(from), saved_wire_point(to));
     let same_x = start.0 == end.0;
@@ -1091,6 +1101,10 @@ fn route_on_sheet(
     let (bends, prefer_vertical) = ordered_route_paths(before, from, to);
     let mut refused = Vec::new();
     for (bend, points) in bends {
+        if !allows_path(&points) {
+            refused.push(format!("{bend} route overlaps a retained wire"));
+            continue;
+        }
         let routed = draw_route(content, &points);
         let after = parse_sexp(&routed)?;
         let name = format!("{bend} route");

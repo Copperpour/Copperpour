@@ -204,7 +204,7 @@ and Windows servers do not.
 | `find_pin_contacts` | Report visible pins touching on distinct symbols and branch-free pin-to-pin runs shorter than `min_wire_mm` (default 2.54 mm). Read-only drawing check on one saved sheet. |
 | `plan_schematic_cleanup` | Preview net-preserving reroutes and permitted symbol moves on one saved schematic. Returns a revision, ordered steps and skip reasons without writing. |
 | `plan_schematic_split` | Report which nets an explicit block of placed symbol UUIDs and units would hide or expose on one saved sheet. Suggest a sheet interface and flag supporting parts left behind. Read-only advice, not a transfer plan. |
-| `preview_block_placement` | Preview placement and wiring for explicitly selected supporting parts around a fixed IC on one saved sheet. Does not write or run KiCad. |
+| `preview_block_placement` | Preview placement and wiring for explicitly selected supporting parts around a fixed IC on one saved sheet. Label-named bypass rails require an explicit supply-pin assignment and saved connections to anchor power-input pins. Does not write or run KiCad. |
 
 ### `sch_batch` · 20 tools
 **Purpose:** Bulk add, edit, delete, and move schematic elements in one call; add, list, edit and delete free text items; add and list graphic shapes.

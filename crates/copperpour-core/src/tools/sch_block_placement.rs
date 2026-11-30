@@ -38,7 +38,8 @@ pub(super) fn definition() -> ToolDef {
         "preview_block_placement",
         "Preview clearer placement and wiring around a fixed IC on one saved schematic sheet. \
          Select movable members by UUID and unit. Assign bypass capacitors explicitly to anchor \
-         supply pins. Pairs connectors on the left or right only. Missing targets, duplicate \
+         supply pins. Label-named rails require saved connections to anchor power-input pins. \
+         Pairs connectors on the left or right only. Missing targets, duplicate \
          UUIDs and invalid units or pins are tool errors; geometry and routing can block a valid \
          request. Wire-length scores exclude verified supply stubs, reported with the comparison. \
          Returns membership evidence, a revision, a checked plan, scores and blockers. Does not \
@@ -543,14 +544,26 @@ fn place<'a>(
     for (index, &(part, role)) in members.iter().enumerate() {
         let mut tap = None;
         let old = Pose::of(part);
-        if let Role::Bypass { supply, serves } = role {
+        if let Role::Bypass {
+            supply,
+            serves,
+            labelled,
+        } = role
+        {
             let p = part.pin(supply).ok_or("missing bypass supply pin")?;
             let a = anchor.pin(serves).ok_or("missing anchor supply pin")?;
-            if bypass_is_placed(topology, part, p, a) {
+            if bypass_is_placed(topology, part, p, a, labelled) {
                 continue;
             }
             if a.drawn != p.drawn {
-                group_rail(topology, request, &mut changes, a, p)?;
+                if labelled {
+                    let at = labelled_supply_tap(&topology.islands[&a.drawn], a, trial);
+                    changes.rail_taps.insert(a.drawn, at);
+                    changes.split_taps.insert(a.drawn);
+                    changes.groups.entry(a.drawn).or_default().insert(p.drawn);
+                } else {
+                    group_rail(topology, request, &mut changes, a, p)?;
+                }
                 tap = changes.rail_taps.get(&a.drawn).copied();
             }
         }
@@ -772,11 +785,41 @@ fn series_lane(topology: &topology::Topology<'_, '_>, pin: &Pin, served: &Pin) -
         )
 }
 
+fn labelled_supply_tap(
+    island: &topology::Island<'_, '_>,
+    pin: &Pin,
+    trial: usize,
+) -> inventory::Point {
+    // The label may be far from the pin. Prefer a nearby tee without
+    // shortening either part of a split wire below the minimum length.
+    let distance = [2.0, 4.0, 6.0, 8.0][trial / (MAX_TRIALS / 4)] * MIN_WIRE;
+    let tap = step(pin.tip, direction(pin.outward), distance);
+    if island.wires.iter().any(|wire| {
+        let segment = endpoints(wire);
+        topology::on_wire(tap, segment)
+            && segment
+                .iter()
+                .all(|&end| topology::coincides(tap, end) || span(tap, end) >= MIN_WIRE - 1e-6)
+    }) {
+        return tap;
+    }
+    island
+        .terminals
+        .iter()
+        .filter_map(|end| match end {
+            topology::Terminal::Label(_) => Some(end.tip()),
+            _ => None,
+        })
+        .min_by(|&a, &b| span(a, pin.tip).total_cmp(&span(b, pin.tip)))
+        .unwrap_or(pin.tip)
+}
+
 fn bypass_is_placed(
     topology: &topology::Topology<'_, '_>,
     part: &Part<'_>,
     supply: &Pin,
     served: &Pin,
+    labelled: bool,
 ) -> bool {
     let Some(ground) = part
         .pins
@@ -807,12 +850,17 @@ fn bypass_is_placed(
             };
             other.0 == ground.tip.0 && other.1 - ground.tip.1 >= MIN_WIRE - 1e-6
         })
-        && ground_island.terminals.iter().any(|terminal| {
-            matches!(terminal, topology::Terminal::Pin(part, marker)
-                if part.lib.find("power").is_some()
-                    && marker.lib.electrical_type == "power_in"
-                    && marker.tip.1 > ground.tip.1)
-        })
+        && ground_island
+            .terminals
+            .iter()
+            .any(|terminal| match terminal {
+                topology::Terminal::Label(_) => labelled,
+                topology::Terminal::Pin(part, marker) => {
+                    part.lib.find("power").is_some()
+                        && marker.lib.electrical_type == "power_in"
+                        && marker.tip.1 > ground.tip.1
+                }
+            })
 }
 
 fn check_connector_runs(tree: &SexpNode, request: &Request<'_>) -> Result<(), String> {
@@ -880,12 +928,16 @@ fn check_signal_lanes(
                     ));
                 }
             }
-            Role::Bypass { supply, serves } => {
+            Role::Bypass {
+                supply,
+                serves,
+                labelled,
+            } => {
                 let pin = part.pin(supply).ok_or("missing bypass supply pin")?;
                 let served = observed_anchor
                     .pin(serves)
                     .ok_or("missing anchor supply pin")?;
-                if !bypass_is_placed(&topology, part, pin, served) {
+                if !bypass_is_placed(&topology, part, pin, served, labelled) {
                     return Err(format!(
                         "{} needs a nearby drawn supply path and a ground lead below it",
                         part.inst.reference
