@@ -19,7 +19,7 @@ use copperpour_schematic_editor as cse;
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::{
     geometry::{round6, snap_point},
-    parser::parse_sexp,
+    parser::{parse_sexp, SexpNode},
     schematic::{
         extract_symbol_instances, extract_wires, find_lib_symbol, find_t_junctions,
         format_junction, format_wire, parse_at, pin_endpoint, read_schematic,
@@ -3465,6 +3465,188 @@ fn turn_label(
     }))
 }
 
+pub(super) async fn handle_move_schematic_label(
+    args: &serde_json::Value,
+    _ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    let sch_path = get_path(args, "schematic")?;
+    let coordinate = |key| {
+        let raw = require_f64(args, key)?;
+        // Like KiCad, write zero without a sign when rounding crosses zero.
+        let rounded = (raw * 10_000.0).round() / 10_000.0 + 0.0;
+        if rounded.abs() > MAX_LABEL_COORDINATE_MM {
+            return Err(crate::tools::invalid_arg(
+                key,
+                "position is outside KiCad's schematic coordinate range",
+            ));
+        }
+        Ok(rounded)
+    };
+    let plan = || {
+        Ok((
+            require_str(args, "uuid")?,
+            coordinate("x")?,
+            coordinate("y")?,
+        ))
+    };
+    let (uuid, x, y) = match plan() {
+        Ok(plan) => plan,
+        Err(error) => return Ok(error),
+    };
+    let (source, tree) = read_schematic(&sch_path)?;
+    let target = format!("label {uuid}");
+    let stale = || {
+        stale_item(
+            &target,
+            format!("No usable label with UUID '{uuid}' in this schematic"),
+        )
+    };
+    if tree.head() != Some("kicad_sch") {
+        return Ok(stale());
+    }
+    // KiCad's UUID registry includes nested items such as symbol pins.
+    let mut candidates = Vec::new();
+    label_uuid_owners(&tree, uuid, &mut candidates);
+    if candidates.len() > 1 {
+        return Ok(LabelRefusal {
+            target,
+            message: format!("UUID '{uuid}' is shared by multiple schematic items"),
+            candidates: Some(candidates),
+        }
+        .into_result(None));
+    }
+    let Some((node, kind, (start, end))) = find_direct_child_blocks(&source, "kicad_sch")
+        .into_iter()
+        .find_map(|range @ (start, end)| {
+            let node = parse_sexp(&source[start..end]).ok()?;
+            let kind = LABEL_TAGS
+                .into_iter()
+                .find(|&tag| node.head() == Some(tag))?;
+            node.find_str("uuid")
+                .is_some_and(|saved| same_label_uuid(saved, uuid))
+                .then_some((node, kind, range))
+        })
+    else {
+        return Ok(stale());
+    };
+    if node.find_all("uuid").len() != 1 {
+        return Ok(stale_item(
+            &target,
+            "The saved label has more than one UUID record",
+        ));
+    }
+    if node.find_all("at").len() != 1 {
+        return Ok(stale_item(
+            &target,
+            "The saved label does not have exactly one anchor",
+        ));
+    }
+    let Some((old_x, old_y, _)) = parse_at(&node) else {
+        return Ok(stale());
+    };
+    let moved = (old_x, old_y) != (x, y);
+    let (saved_x, saved_y) = if moved {
+        let (dx, dy) = (x - old_x, y - old_y);
+        let block = &source[start..end];
+        let mut edits = label_offset_edits(block, (0, block.len()), kind, dx, dy)?;
+        // Legacy global labels store their intersheet reference as (iref X Y).
+        for (start, end) in direct_children_with_tag(block, kind, "iref") {
+            edits.push(offset_position(&block[start..end], "iref", start, dx, dy)?);
+        }
+        // The first edit is the separately checked anchor. A field can still
+        // leave KiCad's range when the anchor is in range.
+        for edit in edits.iter().skip(1) {
+            let at = parse_sexp(&edit.replacement)?;
+            for (index, axis) in [(1, "x"), (2, "y")] {
+                if !at
+                    .get_f64(index)
+                    .is_some_and(|value| value.abs() <= MAX_LABEL_COORDINATE_MM)
+                {
+                    return Ok(crate::tools::invalid_arg(
+                        axis,
+                        "the destination would move a label field outside KiCad's coordinate range",
+                    ));
+                }
+            }
+        }
+        let changed_count = edits.len();
+        let changed = apply_edits(block.to_owned(), edits);
+        let written = parse_sexp(&changed)?;
+        let Some((saved_x, saved_y, _)) = parse_at(&written).filter(|p| (p.0, p.1) == (x, y))
+        else {
+            return Ok(stale_item(
+                &target,
+                "Cannot place the saved label at the requested position",
+            ));
+        };
+        let field_positions: usize = node
+            .find_all("property")
+            .iter()
+            .map(|p| p.find_all("at").len())
+            .sum();
+        let positions = 1 + node.find_all("iref").len() + field_positions;
+        if changed_count != positions {
+            return Ok(stale_item(
+                &target,
+                "Cannot carry all saved label field positions",
+            ));
+        }
+        let next = apply_edits(source.clone(), vec![SexpEdit::replace(start, end, changed)]);
+        // The writer verifies these exact bytes under the document lock.
+        write_atomic_if_unchanged(&sch_path, &source, &next)?;
+        (saved_x, saved_y)
+    } else {
+        (old_x, old_y)
+    };
+    Ok(CallToolResult::json(&json!({
+        "uuid": node.find_str("uuid"),
+        "moved": moved,
+        "x": saved_x,
+        "y": saved_y,
+    })))
+}
+
+// `parseInternalUnits` in KiCad clamps to INT_MAX * 0.7071 before rounding
+// to the nearest 0.0001 mm.
+const MAX_LABEL_COORDINATE_MM: f64 = 151_848.568_7;
+
+fn same_label_uuid(left: &str, right: &str) -> bool {
+    fn kiid(id: &str) -> Option<uuid::Uuid> {
+        // KiCad's KIID constructor zero-extends legacy hex timestamps.
+        if id.len() <= 8 {
+            return u32::from_str_radix(id, 16)
+                .ok()
+                .filter(|_| id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .map(|stamp| uuid::Uuid::from_u128(stamp.into()));
+        }
+        // Boost also accepts braces around the simple (unhyphenated) form.
+        let bare = id.strip_prefix('{').and_then(|id| id.strip_suffix('}'));
+        let digits = bare.unwrap_or(id);
+        match digits.len() {
+            32 | 36 => uuid::Uuid::parse_str(digits).ok(),
+            _ => None,
+        }
+    }
+    match (kiid(left), kiid(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+fn label_uuid_owners(node: &SexpNode, uuid: &str, owners: &mut Vec<String>) {
+    for child in node.children().unwrap_or_default() {
+        if child.head() == Some("uuid")
+            && child
+                .get(1)
+                .and_then(SexpNode::as_str)
+                .is_some_and(|saved| same_label_uuid(saved, uuid))
+        {
+            owners.push(node.head().unwrap_or("item").to_owned());
+        }
+        label_uuid_owners(child, uuid, owners);
+    }
+}
+
 async fn handle_move_labels_by_offset(
     args: &serde_json::Value,
     _ctx: &ToolContext,
@@ -3496,7 +3678,13 @@ async fn handle_move_labels_by_offset(
 
     let mut edits = Vec::new();
     for label in &matching {
-        edits.extend(label_offset_edits(label, &content, dx, dy)?);
+        edits.extend(label_offset_edits(
+            &content,
+            (label.start, label.end),
+            label.kind,
+            dx,
+            dy,
+        )?);
     }
 
     let targets: Vec<(f64, f64)> = matching
@@ -3538,28 +3726,36 @@ fn labels_landed(content: &str, net: &str, targets: &[(f64, f64)]) -> bool {
 /// position, as KiCad's own move does. Only direct children are edited, so a
 /// label or field value that reads `(at …)` is left alone (#803).
 fn label_offset_edits(
-    label: &LabelBlock,
     content: &str,
+    (block_start, block_end): (usize, usize),
+    kind: &str,
     dx: f64,
     dy: f64,
 ) -> anyhow::Result<Vec<SexpEdit>> {
-    let block = &content[label.start..label.end];
-    let mut ats = direct_children_with_tag(block, label.kind, "at");
-    for (start, end) in direct_children_with_tag(block, label.kind, "property") {
+    let block = &content[block_start..block_end];
+    let mut ats = direct_children_with_tag(block, kind, "at");
+    for (start, end) in direct_children_with_tag(block, kind, "property") {
         let fields = direct_children_with_tag(&block[start..end], "property", "at");
         ats.extend(fields.into_iter().map(|(s, e)| (start + s, start + e)));
     }
     ats.into_iter()
-        .map(|(start, end)| offset_at(&block[start..end], label.start + start, dx, dy))
+        .map(|(start, end)| offset_position(&block[start..end], "at", block_start + start, dx, dy))
         .collect()
 }
 
-/// Move the `(at X Y …)` block `at`, found at byte `offset` of the file, by
+/// Move a coordinate block, found at byte `offset` of the file, by
 /// `(dx, dy)`, keeping any rotation after the coordinates.
-fn offset_at(at: &str, offset: usize, dx: f64, dy: f64) -> anyhow::Result<SexpEdit> {
+fn offset_position(
+    at: &str,
+    tag: &str,
+    offset: usize,
+    dx: f64,
+    dy: f64,
+) -> anyhow::Result<SexpEdit> {
     let malformed = || anyhow::anyhow!("Malformed {at}");
     let body = at
-        .strip_prefix("(at")
+        .strip_prefix('(')
+        .and_then(|s| s.strip_prefix(tag))
         .and_then(|s| s.strip_suffix(')'))
         .ok_or_else(malformed)?;
     let mut parts = body.split_whitespace();
@@ -3569,7 +3765,7 @@ fn offset_at(at: &str, offset: usize, dx: f64, dy: f64) -> anyhow::Result<SexpEd
     };
     let mut tokens = vec![round6(x + dx).to_string(), round6(y + dy).to_string()];
     tokens.extend(parts.map(str::to_owned));
-    let moved = format!("(at {})", tokens.join(" "));
+    let moved = format!("({tag} {})", tokens.join(" "));
     Ok(SexpEdit::replace(offset, offset + at.len(), moved))
 }
 
@@ -7555,6 +7751,372 @@ mod label_tests {
     const AT_LABEL: &str = "3031ddf4-4f23-44fc-bceb-58bba2ec8575";
     const PWR_LABEL: &str = "c6653f40-dca2-48f0-85fa-e9e371c6a1b0";
     const AT_WIRE: &str = "1f044f87-1a20-43d1-a365-bf361a33fb02";
+
+    const MOVE_UUID_SHEET: &str =
+        include_str!("../../tests/fixtures/move_label_by_uuid_kicad10.kicad_sch");
+    const MOVE_INPUT: &str = "b731831b-6493-4eb9-8e60-2f1b77956bad";
+    const MOVE_OUTPUT: &str = "14c0db89-d736-4b8a-a4d8-814f740c0e39";
+    const MOVE_WIRE: &str = "41fce114-f799-42d8-9776-598e6fdd61dd";
+    const MOVE_SYMBOL: &str = "609ed07f-803c-4c15-a3d6-db85e832a334";
+    const MOVE_PIN: &str = "5191f314-c251-428c-bb18-c4bc355b3bec";
+    const MOVE_HIER: &str = "98961eb2-0a93-4e64-806c-d44fca7754f5";
+    const MOVE_LOCAL: &str = "298e36da-38fa-46b8-9de3-68d3353e0e42";
+
+    fn move_uuid_sheet(source: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("move-label-by-uuid.kicad_sch");
+        std::fs::write(&path, source).unwrap();
+        (directory, path)
+    }
+
+    async fn move_label_by_uuid(
+        handler: &crate::mcp::handler::McpHandler,
+        path: &std::path::Path,
+        uuid: &str,
+        x: f64,
+        y: f64,
+    ) -> CallToolResult {
+        served_call(
+            handler,
+            "move_schematic_label",
+            json!({ "schematic": path, "uuid": uuid, "x": x, "y": y }),
+        )
+        .await
+    }
+
+    fn move_reply(result: CallToolResult, is_error: bool) -> serde_json::Value {
+        assert_eq!(result.is_error, is_error, "{}", text_of(&result));
+        serde_json::from_str(text_of(&result)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn list_schematic_labels_reports_each_saved_shape() {
+        let handler = handler().await;
+        let (_d, path) = move_uuid_sheet(MOVE_UUID_SHEET);
+        let list = move_reply(
+            served_call(
+                &handler,
+                "list_schematic_labels",
+                json!({ "schematic": path }),
+            )
+            .await,
+            false,
+        );
+        assert_eq!(list["count"], 4);
+        let shapes: Vec<_> = list["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["uuid"].as_str().unwrap(),
+                    row["type"].as_str().unwrap(),
+                    row.get("shape").map(|s| s.as_str().unwrap()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shapes,
+            [
+                (MOVE_LOCAL, "NetLabel", None),
+                (MOVE_OUTPUT, "GlobalLabel", Some("output")),
+                (MOVE_INPUT, "GlobalLabel", Some("input")),
+                (MOVE_HIER, "HierarchicalLabel", Some("bidirectional")),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn move_schematic_label_keeps_the_peer_and_carries_fields() {
+        let handler = handler().await;
+        let (_d, path) = move_uuid_sheet(MOVE_UUID_SHEET);
+        let result = move_label_by_uuid(&handler, &path, MOVE_INPUT, 63.5, 50.8).await;
+        assert_eq!(
+            move_reply(result, false),
+            json!({
+                "uuid": MOVE_INPUT, "moved": true, "x": 63.5, "y": 50.8
+            })
+        );
+        let expected = MOVE_UUID_SHEET
+            .replace("(at 50.8 50.8 180)", "(at 63.5 50.8 180)")
+            .replace("(at 50.8 50.8 0)", "(at 63.5 50.8 0)");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn move_schematic_label_does_not_write_at_the_same_position() {
+        let handler = handler().await;
+        let (_d, path) = move_uuid_sheet(MOVE_UUID_SHEET);
+        let result = move_label_by_uuid(&handler, &path, MOVE_INPUT, 63.5, 50.8).await;
+        assert_eq!(move_reply(result, false)["moved"], true);
+        let before = std::fs::read_to_string(&path).unwrap();
+        // A byte comparison alone would miss publishing identical bytes.
+        copperpour_sexp::writer::test_hooks::save_before_compare(&path, MOVE_UUID_SHEET);
+        assert_eq!(
+            move_reply(
+                move_label_by_uuid(&handler, &path, MOVE_INPUT, 63.50001, 50.8).await,
+                false
+            ),
+            json!({ "uuid": MOVE_INPUT, "moved": false, "x": 63.5, "y": 50.8 })
+        );
+        assert!(copperpour_sexp::writer::test_hooks::armed(&path));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn move_schematic_label_keeps_a_fields_offset_from_the_anchor() {
+        let handler = handler().await;
+        let (_d, path) = move_uuid_sheet(LABEL_MOVE);
+        let result = move_label_by_uuid(&handler, &path, PWR_LABEL, 116.84, 106.68).await;
+        assert_eq!(move_reply(result, false)["moved"], true);
+        let expected = LABEL_MOVE
+            .replace("(at 114.3 105.41 0)", "(at 116.84 106.68 0)")
+            .replace("(at 124.46 101.6 0)", "(at 127 102.87 0)");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn move_schematic_label_handles_local_and_hierarchical_labels() {
+        let handler = handler().await;
+        for (uuid, x) in [(MOVE_LOCAL, 76.2), (MOVE_HIER, 50.8)] {
+            let (_d, path) = move_uuid_sheet(MOVE_UUID_SHEET);
+            let result = move_label_by_uuid(&handler, &path, uuid, x, 66.04).await;
+            assert_eq!(
+                move_reply(result, false),
+                json!({
+                    "uuid": uuid, "moved": true, "x": x, "y": 66.04
+                })
+            );
+            let expected =
+                MOVE_UUID_SHEET.replace(&format!("(at {x} 63.5 0)"), &format!("(at {x} 66.04 0)"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn move_schematic_label_refuses_unknown_and_wrong_kind_uuids() {
+        let handler = handler().await;
+        for uuid in ["deadbeef-0000-0000-0000-000000000000", MOVE_SYMBOL] {
+            let (_d, path) = move_uuid_sheet(MOVE_UUID_SHEET);
+            let result = move_label_by_uuid(&handler, &path, uuid, 63.5, 50.8).await;
+            let error = move_reply(result, true);
+            assert_eq!(error["error"]["kind"], "stale_target", "{error}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), MOVE_UUID_SHEET);
+        }
+    }
+
+    #[tokio::test]
+    async fn move_schematic_label_refuses_duplicate_uuids() {
+        let handler = handler().await;
+        for (peer, replacement) in [
+            (MOVE_OUTPUT, MOVE_INPUT.to_owned()),
+            (MOVE_OUTPUT, format!("{{{MOVE_INPUT}}}")),
+            (MOVE_OUTPUT, format!("{{{}}}", MOVE_INPUT.replace('-', ""))),
+            (MOVE_WIRE, MOVE_INPUT.to_owned()),
+            (MOVE_PIN, MOVE_INPUT.to_ascii_uppercase()),
+        ] {
+            let source = MOVE_UUID_SHEET.replace(peer, &replacement);
+            let (_d, path) = move_uuid_sheet(&source);
+            let result = move_label_by_uuid(&handler, &path, MOVE_INPUT, 63.5, 50.8).await;
+            let error = move_reply(result, true);
+            assert_eq!(error["error"]["kind"], "ambiguous_target", "{error}");
+            assert_eq!(error["error"]["candidates"].as_array().unwrap().len(), 2);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        }
+        let canonical = "00000000-0000-0000-0000-000000000abc";
+        let source = MOVE_UUID_SHEET
+            .replace(MOVE_INPUT, canonical)
+            .replace(MOVE_OUTPUT, "aBc");
+        let (_d, path) = move_uuid_sheet(&source);
+        let result = move_label_by_uuid(&handler, &path, canonical, 63.5, 50.8).await;
+        let error = move_reply(result, true);
+        assert_eq!(error["error"]["kind"], "ambiguous_target", "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    }
+
+    #[tokio::test]
+    async fn move_schematic_label_accepts_kicads_braced_simple_uuid() {
+        let handler = handler().await;
+        let braced = format!("{{{}}}", MOVE_INPUT.replace('-', ""));
+        let source = MOVE_UUID_SHEET.replace(MOVE_INPUT, &braced);
+        let (_d, path) = move_uuid_sheet(&source);
+        let result = move_label_by_uuid(&handler, &path, MOVE_INPUT, 63.5, 50.8).await;
+        assert_eq!(
+            move_reply(result, false),
+            json!({ "uuid": braced, "moved": true, "x": 63.5, "y": 50.8 })
+        );
+        let (_d, path) = move_uuid_sheet(MOVE_UUID_SHEET);
+        let result = move_label_by_uuid(&handler, &path, &braced, 63.5, 50.8).await;
+        assert_eq!(
+            move_reply(result, false),
+            json!({ "uuid": MOVE_INPUT, "moved": true, "x": 63.5, "y": 50.8 })
+        );
+    }
+
+    #[tokio::test]
+    async fn move_schematic_label_refuses_repeated_identity_or_anchor_records() {
+        let handler = handler().await;
+        let uuid = format!(r#"(uuid "{MOVE_INPUT}")"#);
+        for (before, after) in [
+            (
+                "(at 50.8 50.8 180)",
+                "(at 50.8 50.8 180) (at 52.07 50.8 0)".to_owned(),
+            ),
+            ("(at 50.8 50.8 180)", "(at 50.8)".to_owned()),
+            (
+                uuid.as_str(),
+                format!("{uuid} (uuid \"deadbeef-0000-0000-0000-000000000000\")"),
+            ),
+        ] {
+            let source = MOVE_UUID_SHEET.replace(before, &after);
+            let (_d, path) = move_uuid_sheet(&source);
+            for x in [63.5, 50.8] {
+                let error = move_reply(
+                    move_label_by_uuid(&handler, &path, MOVE_INPUT, x, 50.8).await,
+                    true,
+                );
+                assert_eq!(error["error"]["kind"], "stale_target", "{error}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn move_schematic_label_refuses_a_non_schematic_document() {
+        let source = format!("(other {MOVE_UUID_SHEET})");
+        let handler = handler().await;
+        let (_d, path) = move_uuid_sheet(&source);
+        let error = move_reply(
+            move_label_by_uuid(&handler, &path, MOVE_INPUT, 63.5, 50.8).await,
+            true,
+        );
+        assert_eq!(error["error"]["kind"], "stale_target", "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    }
+
+    #[tokio::test]
+    async fn move_schematic_label_refuses_a_destination_or_field_out_of_range() {
+        let handler = handler().await;
+        for (source, uuid, x, y, axis) in [
+            (MOVE_UUID_SHEET, MOVE_LOCAL, 200000.0, 63.5, "x"),
+            (MOVE_UUID_SHEET, MOVE_LOCAL, 76.2, 200000.0, "y"),
+            // In this KiCad-saved sheet the field is 10.16 mm right of the
+            // anchor and 3.81 mm above it. Only the field goes out of range.
+            (LABEL_MOVE, PWR_LABEL, 151848.0, 105.41, "x"),
+            (LABEL_MOVE, PWR_LABEL, 114.3, -151848.0, "y"),
+        ] {
+            let (_d, path) = move_uuid_sheet(source);
+            let error = move_reply(move_label_by_uuid(&handler, &path, uuid, x, y).await, true);
+            assert_eq!(error["error"]["kind"], "invalid_argument", "{error}");
+            assert_eq!(error["error"]["field"], axis, "{error}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        }
+    }
+
+    #[tokio::test]
+    async fn move_schematic_label_refuses_when_an_anchor_or_field_cannot_be_edited() {
+        let handler = handler().await;
+        for (source, reason) in [
+            (
+                MOVE_UUID_SHEET
+                    .replace("(global_label \"SIG_TEST\"", "( global_label \"SIG_TEST\""),
+                "Cannot place the saved label at the requested position",
+            ),
+            (
+                MOVE_UUID_SHEET.replace(
+                    "(property \"Intersheetrefs\"",
+                    "( property \"Intersheetrefs\"",
+                ),
+                "Cannot carry all saved label field positions",
+            ),
+        ] {
+            let (_d, path) = move_uuid_sheet(&source);
+            let error = move_reply(
+                move_label_by_uuid(&handler, &path, MOVE_INPUT, 63.5, 50.8).await,
+                true,
+            );
+            assert_eq!(error["error"]["kind"], "stale_target", "{error}");
+            assert_eq!(error["error"]["reason"], reason);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        }
+    }
+
+    #[tokio::test]
+    async fn move_schematic_label_carries_a_legacy_intersheet_reference() {
+        // Switch only the field's encoding in the saved label. KiCad still
+        // reads this form, though current KiCad writes the property form.
+        let (before, field) = LABEL_MOVE
+            .split_once("\t\t(property \"Intersheetrefs\"")
+            .unwrap();
+        let (_, after) = field.split_once("\n\t\t)\n").unwrap();
+        let source = format!("{before}\t\t(iref 124.46 101.6)\n{after}");
+        let handler = handler().await;
+        let (_d, path) = move_uuid_sheet(&source);
+        let result = move_label_by_uuid(&handler, &path, PWR_LABEL, 116.84, 106.68).await;
+        assert_eq!(move_reply(result, false)["moved"], true);
+        let expected = source
+            .replace("(at 114.3 105.41 0)", "(at 116.84 106.68 0)")
+            .replace("(iref 124.46 101.6)", "(iref 127 102.87)");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn move_schematic_label_reports_an_unverified_write_as_uncertain() {
+        let handler = handler().await;
+        let (_d, path) = move_uuid_sheet(MOVE_UUID_SHEET);
+        copperpour_sexp::writer::test_hooks::save_after_replace(&path, MOVE_UUID_SHEET);
+        let result = move_label_by_uuid(&handler, &path, MOVE_INPUT, 63.5, 50.8).await;
+        let error = move_reply(result, true);
+        assert_eq!(
+            error["error"]["kind"], "mutation_outcome_uncertain",
+            "{error}"
+        );
+        assert_eq!(
+            error["error"]["operation"], "move_schematic_label",
+            "{error}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), MOVE_UUID_SHEET);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires KiCad CLI; run with TEST_KICAD_CLI if not on PATH"]
+    async fn move_schematic_label_keeps_kicad_netlist() {
+        use std::{path::Path, process::Command};
+
+        let netlist = |path: &Path| {
+            let cli =
+                crate::app_dirs::env_var("TEST_KICAD_CLI").unwrap_or_else(|| "kicad-cli".into());
+            let output = path.with_extension("net");
+            let run = Command::new(cli)
+                .args(["sch", "export", "netlist", "-o"])
+                .arg(&output)
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(
+                run.status.success(),
+                "{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            let tree = parse_sexp(&std::fs::read_to_string(output).unwrap()).unwrap();
+            let nets = tree.find("nets").unwrap();
+            let net = nets.find("net").unwrap();
+            assert_eq!(net.find_str("name"), Some("SIG_TEST"));
+            let pin = net.find("node").unwrap();
+            assert_eq!(
+                (pin.find_str("ref"), pin.find_str("pin")),
+                (Some("J1"), Some("1"))
+            );
+            (tree.find("components").unwrap().clone(), nets.clone())
+        };
+
+        let handler = handler().await;
+        let (_d, path) = move_uuid_sheet(MOVE_UUID_SHEET);
+        let before = netlist(&path);
+        let result = move_label_by_uuid(&handler, &path, MOVE_INPUT, 63.5, 50.8).await;
+        assert_eq!(move_reply(result, false)["moved"], true);
+        assert_eq!(netlist(&path), before);
+    }
 
     async fn rotate_label(
         handler: &crate::mcp::handler::McpHandler,

@@ -174,7 +174,7 @@ and Windows servers do not.
 |------|-------------|
 | `list_schematic_wires` | List all wire segments with start/end coordinates and UUIDs. |
 | `list_schematic_nets` | List all distinct net names from net labels, global labels, and power symbols. |
-| `list_schematic_labels` | List all net, global, and hierarchical labels with positions, net names, types, and UUIDs (usable with `batch_delete`). |
+| `list_schematic_labels` | List all net, global, and hierarchical labels with positions, net names, types, and UUIDs. Includes saved shapes for global and hierarchical labels. |
 | `get_net_connections` | Get all pins and labels on a named net. Drawn label attachment uses saved schematic coordinates and KiCad's one-unit allowance. |
 | `get_net_connectivity` | Return wires, labels, and T-junction locations for a named net. A nearby label that KiCad leaves detached does not put the wire on that net. |
 | `get_pin_connections` | Get the primary net name at a specific pin using saved-coordinate label attachment. Global power takes precedence over local power. |
@@ -255,7 +255,7 @@ and Windows servers do not.
 **Purpose:** Sheet files and hierarchical sheets: create a schematic file and set its page
 size and title block, add/edit/move/delete/duplicate a sheet, hierarchy and page-numbering
 queries, stale symbol instance record repair, moving circuit objects between sheets,
-import/add/edit/delete sheet pins, net label renames, pin/label sync validation.
+import/add/edit/delete sheet pins, net label renames and moves, pin/label sync validation.
 **Source:** [`crates/copperpour-core/src/tools/sch_hierarchy.rs`](crates/copperpour-core/src/tools/sch_hierarchy.rs)
 
 | Tool | Description |
@@ -276,6 +276,7 @@ import/add/edit/delete sheet pins, net label renames, pin/label sync validation.
 | `add_sheet_pin` | Manually add a single pin to an existing sheet block. Optional `side` (`right`, `left`, `top`, `bottom`) selects the edge by writing the rotation KiCad reads it from, and makes the call validate `x`/`y` against that edge on both axes, corners included — an off-edge position is refused rather than written and then relocated by KiCad on load. Omitting `side` keeps the previous behavior: rotation `0` and no position check. `x`, `y`, and `side` in the response are read back off the saved pin. |
 | `edit_sheet_pin` | Rename a pin, change its electrical type, reposition it along the sheet border, or move it to another edge with the optional `side` (`right`, `left`, `top`, `bottom`). `side` is judged against the position the pin ends up with, so `side` and `x`+`y` in one call are checked together. Without `side`, `x`+`y` on another edge turns the pin to that edge (`changed_fields` includes `side`); on its own edge or a corner of it the pin keeps its side; on a corner of two other edges it takes the first of `right`, `left`, `top`, `bottom`. `changed_fields` names only what actually differs — restating the side a pin already has is an honest no-op that writes nothing — alongside `requested_fields` and the `pin` read back off the file. |
 | `rename_schematic_net_label` | Rename a net label in place, by uuid or position, or every label of a net on a sheet or down the hierarchy with its sheet pins; refuses a rename that joins or splits nets unless allowed. |
+| `move_schematic_label` | Move one saved KiCad label by UUID to an absolute position in mm, carrying its fields without moving wires or changing the label's settings. |
 | `delete_sheet_pin` | Remove a single pin without touching the rest of the sheet. |
 | `validate_sheet_pins` | Read-only. Walk the sheet tree and report unmatched hierarchical labels/pins and stored pin positions inconsistent with their rotation-selected edge or its span. Geometry findings identify the pin, stored position, expected edge and recovery action; no pins are repaired. |
 
