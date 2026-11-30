@@ -220,6 +220,37 @@ async fn a_variant_qualified_lookup_checks_the_override_context() {
 }
 
 #[tokio::test]
+async fn removing_an_equal_variant_override_names_the_reading_field() {
+    let handler = handler().await;
+    let was = native_sheet("variant-value");
+    let now = native_sheet("base");
+    // R1's placed Value is 10k in both fixtures. Make the override equal
+    // to it so the direct property check sees the same effective value.
+    replace_once(&was, r#"(value "1")"#, r#"(value "10k")"#);
+    for sheet in [&was, &now] {
+        ok(
+            &handler,
+            sheet,
+            "edit_schematic_component",
+            json!({"reference":"R2","fields":{"BOM Comments":"${R1:Value:Lite}"}}),
+        )
+        .await;
+    }
+
+    let result = compare(&handler, &was, &now, &[]).await;
+    assert_verdict(&result, "blocked");
+    assert_eq!(
+        result["reasons"],
+        json!([format!(
+            r#"symbol {} (R2) changed field "BOM Comments""#,
+            symbol_uuid(&was, "R2"),
+        )]),
+        "{result}"
+    );
+    capture_native_pair("equal-variant-override", &was, &now);
+}
+
+#[tokio::test]
 async fn net_name_survives_a_netclass_directive_move_but_not_a_net_rename() {
     let handler = handler().await;
     let was = net_name("before");
