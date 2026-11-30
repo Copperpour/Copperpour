@@ -99,7 +99,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # Keep only the minimal plumbing copperpour-vcs uses today (`sha1` selects
 # gix-hash's SHA-1 backend so gix compiles with default-features = false);
 # add features like `status` or `worktree-mutation` back only when used.
-gix = { version = "0.90", default-features = false, features = ["sha1"] }
+gix = { version = "0.91", default-features = false, features = ["sha1"] }
 
 # Internal crates
 copperpour-sexp = { path = "crates/copperpour-sexp" }
