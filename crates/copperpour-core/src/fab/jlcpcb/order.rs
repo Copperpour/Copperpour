@@ -817,9 +817,11 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let redirect = format!("http://{}/", closed.local_addr().unwrap());
-        drop(closed);
+        // Keep the redirect target reserved and refuse any connections to it.
+        let redirect_socket = tokio::net::TcpSocket::new_v4().unwrap();
+        redirect_socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let redirect_address = redirect_socket.local_addr().unwrap();
+        let redirect = format!("http://{redirect_address}/");
         let server = tokio::spawn(async move {
             let mut requests = Vec::new();
             for status in [
@@ -887,6 +889,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(redirected.outcome, UploadOutcome::Sent);
         assert_eq!(redirected.http_status, Some(307));
+        let bind_error = std::net::TcpListener::bind(redirect_address)
+            .expect_err("the redirect target's port must stay reserved");
+        assert_eq!(bind_error.kind(), std::io::ErrorKind::AddrInUse);
         let requests = server.await.unwrap();
         let first = requests[0].to_ascii_lowercase();
         assert!(
