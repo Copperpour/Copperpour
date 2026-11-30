@@ -2170,10 +2170,15 @@ mod order_link_tests {
 
     #[tokio::test]
     async fn an_unreachable_endpoint_reports_not_sent() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        // Reserve the port without listening so connections are refused.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let address = socket.local_addr().unwrap();
+        let base = format!("http://{address}");
         let result = prepared_order(ORDER_BOARD, true, &base).await;
+        let bind_error = std::net::TcpListener::bind(address)
+            .expect_err("the upload endpoint's port must stay reserved");
+        assert_eq!(bind_error.kind(), std::io::ErrorKind::AddrInUse);
         let refusal = body(&result);
         assert!(result.is_error, "{refusal}");
         assert_eq!(refusal["uploaded"], false, "{refusal}");
