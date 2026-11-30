@@ -1,17 +1,22 @@
 # Selected pin function exports
 
 Seed: [`pin_fallback_alternate.kicad_sch`](../pin_fallback_alternate.kicad_sch)
-at `6373b209ebf3e7871282770772b3b088575e9a7d`. The fixture preparation record
-(`snapshots-pre-resave/EDITS.md`) supplied these changes to disposable copies:
+at `6373b209ebf3e7871282770772b3b088575e9a7d`, with SHA-256
+`3c35acdace2ef213c139efaa91f274858e6fb8a9ba6d650fd7c919a27cfb3c0e`.
+Make the `baseline` edit in a disposable copy of the seed. Before resaving it,
+make three separate copies of that edited file and apply one edit to each as
+shown below. Name each file `pin_alternate_exports.kicad_sch` and keep it in
+its own directory without a `.kicad_pro` file.
 
 | Copy | Edit | Change in both native netlist formats |
 | --- | --- | --- |
-| `baseline` | Add `SWDIO` as a bidirectional, line-style alternate of embedded pin 2, keeping the placed `TMS` selection. | Reference snapshot |
-| `function-only` | Change only the placed pin 2 selection from `TMS` to `SWDIO`. | `U2.2` `pinfunction`: `TMS_2` → `SWDIO_2` |
-| `type-only` | Change only the embedded `TMS` alternate from `bidirectional` to `input`. | `U2.2` `pintype`: `bidirectional` → `input` |
-| `unused-alternate` | Change only pin 6's unselected `TDO` alternate from `input` to `output`. | None |
+| `baseline` | On embedded pin 2, add `(alternate "SWDIO" bidirectional line)` immediately after `(alternate "TMS" bidirectional line)`, with the same indentation. Keep the `TMS` selection on U2's placed pin 2. | Reference snapshot |
+| `function-only` | On U2's placed pin 2, replace `(alternate "TMS")` with `(alternate "SWDIO")`. | `U2.2` `pinfunction`: `TMS_2` → `SWDIO_2` |
+| `type-only` | On embedded pin 2, replace `(alternate "TMS" bidirectional line)` with `(alternate "TMS" input line)`. | `U2.2` `pintype`: `bidirectional` → `input` |
+| `unused-alternate` | On embedded pin 6, replace its unselected `(alternate "TDO" input line)` with `(alternate "TDO" output line)`. | None |
 
-Resave each copy separately, preserving the basename, with KiCad 10.0.8:
+From each copy's directory, run the first command to resave it with KiCad
+10.0.8. The remaining commands export the netlists and BOM:
 
 ```sh
 kicad-cli sch upgrade --force pin_alternate_exports.kicad_sch
