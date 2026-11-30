@@ -1689,11 +1689,58 @@ pub fn find_t_junctions(wires: &[Wire], tol: f64) -> Vec<(f64, f64)> {
 /// same way count once. [`find_t_junctions`] only finds a wire end landing
 /// mid-span, so three wire ends meeting at a T got no dot from it (#897), and
 /// it dots a collinear overlap that has only two exits.
+/// An arm shorter than `tol` can supply a missing exit at an exact saved endpoint.
 pub fn wire_end_needs_junction(
     wires: &[Wire],
     others: &[(f64, f64)],
     px: f64,
     py: f64,
+    tol: f64,
+) -> bool {
+    use crate::geometry::points_coincident;
+
+    let wire_points = || wires.iter().map(|w| [(w.x1, w.y1), (w.x2, w.y2)]);
+    if has_junction_exits(wire_points(), others.iter().copied(), (px, py), tol) {
+        return true;
+    }
+
+    // An arm shorter than tol can supply a missing exit, but it cannot turn
+    // nearby ends into contacts. Otherwise inserting it can dot its free end.
+    const IU_PER_MM: f64 = 10_000.0;
+    let saved = |(x, y): (f64, f64)| ((x * IU_PER_MM).round(), (y * IU_PER_MM).round());
+    let at = saved((px, py));
+    let short_arm = |[a, b]: [(f64, f64); 2]| {
+        let (a, b) = (saved(a), saved(b));
+        ((a == at) ^ (b == at)) && (b.0 - a.0).hypot(b.1 - a.1) < tol * IU_PER_MM
+    };
+    if !wire_points().any(short_arm) {
+        return false;
+    }
+    let ordinary_wire = |[a, b]: [(f64, f64); 2]| !points_coincident(a.0, a.1, b.0, b.1, tol);
+    let saved_others = || others.iter().copied().map(saved);
+    // At integer schematic coordinates, half an IU matches exact contact.
+    // Do not change how ordinary wires alone were judged.
+    !has_junction_exits(
+        wire_points()
+            .filter(|&ends| ordinary_wire(ends))
+            .map(|[a, b]| [saved(a), saved(b)]),
+        saved_others(),
+        at,
+        0.5,
+    ) && has_junction_exits(
+        wire_points()
+            .filter(|&ends| ordinary_wire(ends) || short_arm(ends))
+            .map(|[a, b]| [saved(a), saved(b)]),
+        saved_others(),
+        at,
+        0.5,
+    )
+}
+
+fn has_junction_exits(
+    wires: impl Iterator<Item = [(f64, f64); 2]>,
+    others: impl Iterator<Item = (f64, f64)>,
+    (px, py): (f64, f64),
     tol: f64,
 ) -> bool {
     use crate::geometry::points_coincident;
@@ -1703,24 +1750,23 @@ pub fn wire_end_needs_junction(
         (((y - py).atan2(x - px).to_degrees() * 10.0).round() as i64).rem_euclid(3600)
     };
     let mut exits: Vec<i64> = Vec::new();
-    for w in wires {
-        if points_coincident(w.x1, w.y1, w.x2, w.y2, tol) {
+    for [(x1, y1), (x2, y2)] in wires {
+        if points_coincident(x1, y1, x2, y2, tol) {
             continue;
         }
-        if points_coincident(px, py, w.x1, w.y1, tol) {
-            exits.push(angle(w.x2, w.y2));
-        } else if points_coincident(px, py, w.x2, w.y2, tol) {
-            exits.push(angle(w.x1, w.y1));
-        } else if point_on_segment(px, py, w.x1, w.y1, w.x2, w.y2, tol) {
-            exits.push(angle(w.x1, w.y1));
-            exits.push(angle(w.x2, w.y2));
+        if points_coincident(px, py, x1, y1, tol) {
+            exits.push(angle(x2, y2));
+        } else if points_coincident(px, py, x2, y2, tol) {
+            exits.push(angle(x1, y1));
+        } else if point_on_segment(px, py, x1, y1, x2, y2, tol) {
+            exits.push(angle(x1, y1));
+            exits.push(angle(x2, y2));
         }
     }
     exits.sort_unstable();
     exits.dedup();
     let other_exits = others
-        .iter()
-        .filter(|&&(x, y)| points_coincident(px, py, x, y, tol))
+        .filter(|&(x, y)| points_coincident(px, py, x, y, tol))
         .count();
     exits.len() + other_exits >= 3
 }
@@ -1957,6 +2003,54 @@ mod wire_end_junction_tests {
     fn a_leftward_exit_is_one_exit_whichever_side_of_the_axis() {
         let wires = [wire(-10.0, 1e-9), wire(-10.0, -1e-9), wire(10.0, 0.0)];
         assert!(!wire_end_needs_junction(&wires, &[], 0.0, 0.0, 0.01));
+    }
+
+    #[test]
+    fn only_a_distinct_exit_shorter_than_the_tolerance_changes_the_count() {
+        let rail = [wire(-1.0, 0.0), wire(1.0, 0.0)];
+        for ((x, y), expected) in [
+            ((0.0, 0.00004), false),
+            ((0.0, 0.0001), true),
+            ((0.005, 0.005), true),
+            ((0.008, 0.008), false),
+            ((0.0, 0.01), false),
+        ] {
+            let wires = [rail[0].clone(), rail[1].clone(), wire(x, y)];
+            assert_eq!(
+                wire_end_needs_junction(&wires, &[], 0.0, 0.0, 0.01),
+                expected,
+                "arm tip: ({x}, {y})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_short_arm_does_not_change_a_verdict_due_to_ordinary_wires() {
+        let mut rail = wire(1.0, 0.0);
+        rail.x1 = -0.005;
+        let wires = [rail, wire(0.0, 1.0), wire(0.0, 0.005)];
+        assert!(!wire_end_needs_junction(&wires, &[], 0.0, 0.0, 0.01));
+    }
+
+    #[test]
+    fn the_exact_count_does_not_admit_other_wires_skipped_by_tolerance() {
+        let mut wires = [wire(-1.0, 0.0), wire(0.0, 0.005), wire(0.0, -0.01)];
+        assert!(!wire_end_needs_junction(&wires, &[], 0.0, 0.0, 0.01));
+        wires[2] = wire(0.008, 0.008);
+        assert!(!wire_end_needs_junction(&wires, &[], 0.0, 0.0, 0.01));
+    }
+
+    #[test]
+    fn an_arm_at_the_tolerance_stays_unchanged_away_from_the_origin() {
+        let mut wires = [wire(-1.0, 0.0), wire(1.0, 0.0), wire(0.0, 38.11)];
+        for w in &mut wires {
+            w.y1 = 38.1;
+        }
+        wires[0].y2 = 38.1;
+        wires[1].y2 = 38.1;
+        assert!(!wire_end_needs_junction(&wires, &[], 0.0, 38.1, 0.01));
+        wires[2].y2 = 38.1099;
+        assert!(wire_end_needs_junction(&wires, &[], 0.0, 38.1, 0.01));
     }
 }
 
