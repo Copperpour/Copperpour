@@ -34,16 +34,17 @@ pub(super) fn footprint_references(content: &str) -> anyhow::Result<HashSet<Stri
         .collect())
 }
 
-pub(super) fn board_contains_reference(board_path: &Path, reference: &str) -> anyhow::Result<bool> {
-    let content = read_consistent(board_path)?;
+pub(super) fn board_contains_reference(
+    board_path: &Path,
+    reference: &str,
+) -> Result<bool, ClosedBoardError> {
+    let content = read_consistent(board_path).map_err(|e| ClosedBoardError::Io(e.into()))?;
     if let Err(reason) = check_single_board_form(&content) {
-        anyhow::bail!(
-            "Refusing to read {}: {}. The board file is not balanced and was left untouched.",
-            board_path.display(),
-            reason
-        );
+        return Err(ClosedBoardError::Unusable(reason.to_string()));
     }
-    Ok(footprint_references(&content)?.contains(reference))
+    Ok(footprint_references(&content)
+        .map_err(ClosedBoardError::Io)?
+        .contains(reference))
 }
 
 pub(crate) fn footprint_reference(footprint: &copperpour_sexp::SexpNode) -> Option<String> {
@@ -175,12 +176,31 @@ impl ClosedBoardError {
                 },
                 format!("Refusing to flip: {reason}. The board file was not modified."),
             ),
-            // Writer and I/O errors go back to dispatch so it classifies
-            // readback mismatches, revision conflicts, KiCad editor locks, and
-            // remaining I/O failures uniformly (#418, #419).
+            // Missing board files are a caller-actionable refusal before any
+            // write. Remaining writer and I/O errors go back to dispatch so it
+            // classifies readback mismatches, revision conflicts, KiCad editor
+            // locks, and other I/O failures uniformly (#418, #419, #1025).
+            Self::Io(error) if is_board_file_not_found(&error) => CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::file_not_found(board_path),
+                format!(
+                    "Board file '{}' was not found. Nothing was modified; check the board path \
+                     and retry.",
+                    board_path.display()
+                ),
+            ),
             Self::Io(error) => return Err(error),
         })
     }
+}
+
+fn is_board_file_not_found(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<copperpour_sexp::SexpError>(),
+            Some(copperpour_sexp::SexpError::Io(io_err))
+                if io_err.kind() == std::io::ErrorKind::NotFound
+        )
+    })
 }
 
 pub(super) fn update_closed_board_footprint(
