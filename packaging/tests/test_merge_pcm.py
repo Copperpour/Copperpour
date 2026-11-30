@@ -68,7 +68,7 @@ def platform_zip(directory: Path, platform: str, version: str = "0.0.0",
     """A legacy zip including the standalone viewer; old releases remain supported."""
     files = {
         f"plugins/{name}": (REPO / "plugin" / name).read_bytes()
-        for name in ("__init__.py", "settings_launcher.py", "native_bridge.py")
+        for name in ("__init__.py", "settings_launcher.py", "native_bridge.py", "requirements.txt")
     }
     icon = (PACKAGING / "resources" / "icon.png").read_bytes()
     files["plugins/resources/icon.png"] = icon
@@ -144,6 +144,10 @@ class Merge(unittest.TestCase):
                 (PACKAGING / "pcm-launcher.sh").read_bytes(),
             )
             entry = json.loads(z.read("plugins/plugin.json"))["actions"][0]["entrypoint"]
+            self.assertEqual(
+                z.read("plugins/requirements.txt"),
+                (REPO / "plugin" / "requirements.txt").read_bytes(),
+            )
             unzipped = sum(i.file_size for i in infos.values())
         self.assertEqual(entry, "settings_launcher.py")
         self.assertEqual(sorted(meta["versions"][0]["platforms"]), ["linux", "macos", "windows"])
@@ -187,14 +191,15 @@ class Merge(unittest.TestCase):
         self.assertIn("plugins/__init__.py", result.stderr)
 
     def test_windows_checkout_line_endings_merge(self):
-        # A Windows checkout under core.autocrlf gives the .py files CRLF.
+        # A Windows checkout under core.autocrlf gives text files CRLF.
         def change(meta, files):
-            for name in ("plugins/__init__.py", "plugins/settings_launcher.py"):
+            for name in ("plugins/__init__.py", "plugins/settings_launcher.py", "plugins/requirements.txt"):
                 files[name] = files[name].replace(b"\n", b"\r\n")
         self.zips[2] = platform_zip(self.tmp, "windows", change=change)
         path = self.merged()
         with zipfile.ZipFile(path) as z:
             self.assertNotIn(b"\r\n", z.read("plugins/__init__.py"))
+            self.assertNotIn(b"\r\n", z.read("plugins/requirements.txt"))
 
     def test_differing_metadata_is_refused(self):
         def change(meta, files):

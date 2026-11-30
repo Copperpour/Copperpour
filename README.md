@@ -105,7 +105,11 @@ Requires **KiCad 10** on Windows, macOS or Linux.
 3. Enable the IPC API: **Preferences → Plugins → Enable KiCad API**. Most PCB tools
    need KiCad running with the board open.
 
-In PCB Editor, find **Copperpour Settings** on the toolbar.
+In PCB Editor, find **Copperpour Settings** on the toolbar. With Debian's system
+Python, install `python3-venv` (`sudo apt install python3-venv`) so KiCad can
+create the virtual environment for this toolbar action. See
+[settings troubleshooting](docs/TROUBLESHOOTING.md#plugin-doesnt-appear-in-kicad)
+if setup already failed.
 
 <a id="macos"></a>
 Copperpour finds KiCad executables on `PATH` and in standard install locations,

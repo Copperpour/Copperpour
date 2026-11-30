@@ -146,15 +146,17 @@ class InstallSize(unittest.TestCase):
         "plugins/__init__.py": b"# launcher\n",
         "plugins/plugin.json": json.dumps({"actions": []}).encode(),
         "plugins/settings_launcher.py": b"# launcher\n",
+        "plugins/requirements.txt": b"# no third-party dependencies\n",
         "plugins/native_bridge.py": b"# bridge\n",
         "plugins/resources/icon.png": b"\x89PNG" + b"\0" * 64,
         "resources/icon.png": b"\x89PNG" + b"\0" * 64,
         "plugins/bin/copperpour": b"\x7fELF\x02\x01\x01\x00",
     }
 
-    def errors_for(self, size_of) -> list[str]:
+    def errors_for(self, size_of, *, omit=None) -> list[str]:
         """Validate a zip whose install_size is `size_of(others, metadata_len)`."""
-        others = sum(len(b) for b in self.FILES.values())
+        files = {name: data for name, data in self.FILES.items() if name != omit}
+        others = sum(len(b) for b in files.values())
         # Settle the metadata's own length the way the build scripts do.
         size = others
         for _ in range(8):
@@ -168,7 +170,7 @@ class InstallSize(unittest.TestCase):
             path = Path(d) / "copperpour-pcm-v0.0.0-linux.zip"
             with zipfile.ZipFile(path, "w") as z:
                 z.writestr("metadata.json", blob)
-                for name, data in self.FILES.items():
+                for name, data in files.items():
                     info = zipfile.ZipInfo(name)
                     info.create_system = 3  # zip -X on Linux keeps the mode
                     info.external_attr = (0o100755 if "/bin/" in name else 0o100644) << 16
@@ -177,6 +179,11 @@ class InstallSize(unittest.TestCase):
 
     def test_total_with_metadata_passes(self):
         self.assertEqual(self.errors_for(lambda others, meta: others + meta), [])
+
+    def test_missing_python_requirements_fails(self):
+        errs = self.errors_for(lambda others, meta: others + meta, omit="plugins/requirements.txt")
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("missing required entry plugins/requirements.txt", errs[0])
 
     def test_total_without_metadata_fails(self):
         # What build-pcm.sh and build-pcm.ps1 wrote for v0.16.0.

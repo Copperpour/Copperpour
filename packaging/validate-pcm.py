@@ -39,6 +39,7 @@ REQUIRED_ZIP_ENTRIES = [
     "plugins/__init__.py",
     "plugins/plugin.json",
     "plugins/settings_launcher.py",
+    "plugins/requirements.txt",
     "plugins/native_bridge.py",
     "plugins/resources/icon.png",
     "resources/icon.png",

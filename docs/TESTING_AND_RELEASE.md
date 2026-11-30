@@ -167,6 +167,24 @@ plugin `settings.json` across the upgrade. The macOS and Windows PR checks run
 `packaging/smoke-pcm-settings.py` to verify the installed launcher and a settings
 save against a simulated upgrade.
 
+For the first release with the browser settings action, smoke-test the candidate
+PCM archive with Debian's packaged KiCad 10. Use a fresh KiCad profile, select
+`/usr/bin/python3`, enable the KiCad API, and install the archive through PCM.
+Start with the matching Python venv package absent and record whether the action
+appears and what diagnostic KiCad shows. Install `python3-venv`, recreate the
+plugin environment in PCB Editor preferences, and verify that **Copperpour
+Settings** opens from the toolbar and saves a change to the installed
+`settings.json`. Record the Debian suite, KiCad and Python versions, and both
+outcomes in the release validation notes.
+
+On Debian testing (forky), KiCad `10.0.8+dfsg-1` and Python 3.14.10,
+Python reported missing `ensurepip` without `python3-venv`. The toolbar
+action also stayed hidden when the archive omitted `requirements.txt`.
+Both PCM builders now include the comment-only manifest that KiCad's Python
+loader expects, and the PCM validator requires it. In a fresh profile with
+`python3-venv`, the rebuilt merged archive installed through PCM, exposed
+the toolbar action, and saved a change to the installed `settings.json`.
+
 ## Browser viewer
 
 Core tests for `open_schematic_viewer` exercise its served MCP schema,

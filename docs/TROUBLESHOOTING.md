@@ -913,6 +913,19 @@ Install via **Plugin and Content Manager → Install from File** with the
 `copperpour-pcm-*.zip` release asset (not the bare binary archives), then restart
 KiCAD.
 
+If **Copperpour Settings** is missing or fails to open on Debian, check that
+**Enable KiCad API** is on and that KiCad's configured Python can create virtual
+environments. KiCad creates one for the settings launcher even though the
+launcher uses only the Python standard library. For Debian's default system
+Python, run `sudo apt install python3-venv`. For a different Debian-packaged
+Python version, install its matching `python3.X-venv` package instead.
+
+If KiCad already tried to create the environment, right-click **Copperpour
+Settings** in PCB Editor's plugin preferences and choose **Recreate Plugin
+Environment**, then try the toolbar action again. You can also run
+`./copperpour settings` from the installed plugin's `bin` directory to open the
+same settings page directly.
+
 ## A board no longer opens after `set_active_layer`
 
 Konnect v0.12.0 could write an unsupported `(active_layer "...")` entry into a
