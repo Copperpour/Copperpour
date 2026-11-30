@@ -19,6 +19,8 @@ const TOOL: &str = "compare_schematic_layout";
 
 #[path = "sch_layout_area_style_tests.rs"]
 mod area_style;
+#[path = "sch_layout_project_variable_tests.rs"]
+mod project_variables;
 #[path = "sch_layout_properties_tests.rs"]
 mod properties;
 

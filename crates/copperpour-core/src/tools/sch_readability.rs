@@ -72,6 +72,8 @@ pub(super) fn compare_tool_def() -> ToolDef {
          Refuse different schematic format versions when symbols are retained. \
          Compare saved rule-area flags, Component Classes, and inputs to exported text \
          expressions. Refuse changes that could affect unresolved exports or Netclass assignments. \
+         Unchanged literal ${KIPRJMOD}/ paths can compare when both revisions prove the same \
+         saved project and text-variable context. \
          Use verdict for decisions; reasons are human-readable diagnostics. \
          No writes, editor access, or ERC.",
         json!({ "type": "object",

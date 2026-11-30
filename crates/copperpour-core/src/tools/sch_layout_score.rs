@@ -325,7 +325,7 @@ pub(super) fn cleanup_gate(
     after: &SexpNode,
     requested: &[String],
 ) -> Vec<String> {
-    gate(before, after, requested, NetComparison::Cleanup)
+    gate(before, after, requested, NetComparison::Cleanup, || None)
 }
 
 fn gate(
@@ -333,6 +333,7 @@ fn gate(
     after: &SexpNode,
     requested: &[String],
     comparison: NetComparison,
+    project_variables: impl FnOnce() -> Option<bool>,
 ) -> Vec<String> {
     let (Some(was), Some(now)) = (identities(before), identities(after)) else {
         return vec!["a placed symbol has missing or duplicate identity".to_owned()];
@@ -406,7 +407,7 @@ fn gate(
     reasons.extend(snapshot_net_changes(before, after, &approved, comparison));
     if reasons.is_empty() {
         if let Some((old, new)) = &sources {
-            properties::uncertain_changes((old, new), &mut reasons);
+            properties::uncertain_changes((old, new), project_variables(), &mut reasons);
             library::append_changes((before, &was), (after, &now), &mut reasons);
         }
     }
@@ -469,7 +470,7 @@ impl<'a> LayoutBaseline<'a> {
     pub(super) fn verdict(&self, after: &SexpNode) -> &'static str {
         verdict(
             &measure(after).delta_from(&self.score),
-            &gate(self.tree, after, &[], NetComparison::Layout),
+            &gate(self.tree, after, &[], NetComparison::Layout, || None),
         )
     }
 }
@@ -523,6 +524,16 @@ pub(super) fn compare_layout(
     removed: &[String],
     required_stubs: [&BTreeSet<String>; 2],
 ) -> LayoutComparison {
+    compare_layout_with_project(sheet, baseline, removed, required_stubs, || None)
+}
+
+fn compare_layout_with_project(
+    sheet: &SexpNode,
+    baseline: Option<&SexpNode>,
+    removed: &[String],
+    required_stubs: [&BTreeSet<String>; 2],
+    project_variables: impl FnOnce() -> Option<bool>,
+) -> LayoutComparison {
     let [baseline_stubs, sheet_stubs] = required_stubs;
     let score = measure_with_stub_exclusions(sheet, sheet_stubs);
     let baseline_score = baseline.map(|tree| measure_with_stub_exclusions(tree, baseline_stubs));
@@ -531,7 +542,13 @@ pub(super) fn compare_layout(
         .as_ref()
         .map_or_else(|| score.terms.clone(), |before| score.delta_from(before));
     let reasons = baseline.map_or_else(Vec::new, |before| {
-        gate(before, sheet, removed, NetComparison::Layout)
+        gate(
+            before,
+            sheet,
+            removed,
+            NetComparison::Layout,
+            project_variables,
+        )
     });
     let verdict = baseline.map(|_| verdict(&delta, &reasons));
     LayoutComparison {
@@ -608,20 +625,36 @@ pub(super) async fn handle_compare_schematic_layout(
             "requires a baseline",
         ));
     }
-    let sheet = match read_saved_sheet(&path) {
-        Ok((_, sheet)) => sheet,
+    let (source, sheet) = match read_saved_sheet(&path) {
+        Ok(sheet) => sheet,
         Err(error) => return Ok(error),
     };
-    let baseline = match baseline.as_deref().map(read_saved_sheet).transpose() {
+    let saved_baseline = match baseline.as_deref().map(read_saved_sheet).transpose() {
         Ok(tree) => tree,
         Err(error) => return Ok(error),
     };
+    let project_variables = || {
+        let (before_path, (before_source, before)) =
+            baseline.as_deref().zip(saved_baseline.as_ref())?;
+        if ![before_source.as_str(), source.as_str()]
+            .iter()
+            .any(|source| source.contains("${KIPRJMOD}"))
+            || (before == &sheet && before_path == path)
+        {
+            return None;
+        }
+        Some(properties::same_project_variables(
+            (before_path, before_source, before),
+            (&path, &source, &sheet),
+        ))
+    };
     let no_stubs = BTreeSet::new();
-    let comparison = compare_layout(
+    let comparison = compare_layout_with_project(
         &sheet,
-        baseline.as_ref().map(|(_, tree)| tree),
+        saved_baseline.as_ref().map(|(_, tree)| tree),
         &removed,
         [&no_stubs; 2],
+        project_variables,
     );
     Ok(CallToolResult::json(&comparison.json()))
 }

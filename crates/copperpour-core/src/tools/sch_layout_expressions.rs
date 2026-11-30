@@ -14,6 +14,26 @@ struct View<'a> {
 type Pair<'a> = [View<'a>; 2];
 type InstanceKey<'a> = (&'a str, &'a str);
 
+fn is_project_relative_literal(value: &str) -> bool {
+    value
+        .strip_prefix("${KIPRJMOD}/")
+        .is_some_and(|suffix| !suffix.is_empty() && !suffix.contains(['$', '{', '}', '@', '\\']))
+}
+
+fn can_shadow_project_variable(view: View<'_>) -> bool {
+    let is_shadow = |name: &str| name.eq_ignore_ascii_case("KIPRJMOD");
+    has_lookup_hazard(view)
+        || ordered_fields(view.item).any(|(name, _, _)| is_shadow(name))
+        || instance_records(view.item).any(|(_, path)| {
+            path.find_all("variant").into_iter().any(|variant| {
+                variant
+                    .find_all("field")
+                    .into_iter()
+                    .any(|field| field.find_str("name").is_some_and(is_shadow))
+            })
+        })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Difference {
     Same,
@@ -313,24 +333,23 @@ fn has_lookup_hazard(view: View<'_>) -> bool {
 pub(super) struct Comparison<'a> {
     inputs: [Inputs<'a>; 2],
     changed: bool,
+    project_variables: Option<bool>,
     connection_changed: OnceCell<bool>,
     net_name_changed: OnceCell<bool>,
 }
 
 impl<'a> Comparison<'a> {
-    pub(super) fn new(old: &Source<'a>, new: &Source<'a>) -> Self {
+    pub(super) fn new(old: &Source<'a>, new: &Source<'a>, project_variables: Option<bool>) -> Self {
         Self {
             inputs: [Inputs::read(old), Inputs::read(new)],
             changed: !possible_inputs(old.tree).eq(possible_inputs(new.tree)),
+            project_variables,
             connection_changed: OnceCell::new(),
             net_name_changed: OnceCell::new(),
         }
     }
 
     fn walk(&self, pair: Pair<'a>, value: &str, depth: u8, budget: &Cell<u16>) -> Difference {
-        if !self.changed {
-            return Difference::Same;
-        }
         if value.contains("{dollar}") || value.contains("@{") {
             return Difference::Unproved;
         }
@@ -525,6 +544,11 @@ impl<'a> Comparison<'a> {
                     Some("PIN_BASE_NAME" | "PIN_NAME" | "PIN_ALT_LIST") => {
                         !pin_inputs_changed(&self.inputs, items)
                     }
+                    // Sheet inputs alone don't prove the project assignments
+                    // for the extra pass on unchanged schematic inputs.
+                    Some("NET_CLASS") if self.project_variables == Some(false) => {
+                        return Difference::Unproved;
+                    }
                     Some("NET_CLASS") => !*self.connection_changed.get_or_init(|| {
                         !connection_inputs(old.tree).eq(connection_inputs(new.tree))
                             || self.inputs.iter().any(Inputs::has_dynamic_net_labels)
@@ -556,19 +580,20 @@ impl<'a> Comparison<'a> {
         [old_variant, new_variant]: [Option<&'a SexpNode>; 2],
         value: &str,
     ) -> bool {
-        self.check(
-            [
-                View {
-                    item: before,
-                    variant: old_variant,
-                },
-                View {
-                    item: after,
-                    variant: new_variant,
-                },
-            ],
-            value,
-        ) != Difference::Same
+        self.changed
+            && self.check(
+                [
+                    View {
+                        item: before,
+                        variant: old_variant,
+                    },
+                    View {
+                        item: after,
+                        variant: new_variant,
+                    },
+                ],
+                value,
+            ) != Difference::Same
     }
 
     fn check(&self, pair: Pair<'a>, value: &str) -> Difference {
@@ -581,16 +606,38 @@ impl<'a> Comparison<'a> {
     fn exported_changes(&self, pair: Pair<'a>, subject: &str, reasons: &mut Vec<String>) {
         let [before, after] = pair.map(|view| view.item);
         let [old, new] = &self.inputs;
-        let mut roots = Fields::new();
-        for (view, input) in pair.into_iter().zip([old, new]) {
+        let roots = |view: View<'a>, input: &Inputs<'a>| {
             if unmodelled_export(view.item).is_some() {
+                return Fields::new();
+            }
+            let mut roots = fields(view.item, input.version);
+            roots.extend(variant_fields(view.variant));
+            roots
+        };
+        let (was, now) = (roots(pair[0], old), roots(pair[1], new));
+        let mut all = was.clone();
+        all.extend(&now);
+        for (name, value) in all {
+            let uses_project_dir = value.contains("${KIPRJMOD}");
+            if self.project_variables == Some(true)
+                && is_project_relative_literal(value)
+                // Require equality here too, after the direct field comparison.
+                && was.get(name) == now.get(name)
+                && pair.iter().all(|view| view.item.head() == Some("symbol"))
+                && !pair.into_iter().any(can_shadow_project_variable)
+            {
                 continue;
             }
-            roots.extend(fields(view.item, input.version));
-            roots.extend(variant_fields(view.variant));
-        }
-        for (name, value) in roots {
-            let reason = match self.check(pair, value) {
+            // Distinct saved snapshots can differ in project context even
+            // when only drawing changed. Check every exported root: aliases
+            // and cross-references may reach a private project-relative field.
+            let difference = match self.check(pair, value) {
+                Difference::Same if uses_project_dir && self.project_variables.is_some() => {
+                    Difference::Unproved
+                }
+                difference => difference,
+            };
+            let reason = match difference {
                 Difference::Same => continue,
                 Difference::Changed => format!("{subject} changed field {name:?}"),
                 Difference::Unproved => format!(
@@ -690,7 +737,7 @@ fn unmodelled_export(item: &SexpNode) -> Option<&str> {
 }
 
 pub(super) fn changes(comparison: &Comparison<'_>, reasons: &mut Vec<String>) {
-    if !comparison.changed {
+    if !comparison.changed && comparison.project_variables != Some(false) {
         return;
     }
     let [old, new] = &comparison.inputs;

@@ -1,7 +1,15 @@
-//! Direct saved export properties for layout comparison. No other files are read.
+//! Saved export properties for layout comparison.
 
+use crate::tools::{
+    resolve_schematic_ownership_with, ProjectConflictReason, SchematicOwnership,
+    SchematicTargetError,
+};
+use copperpour_schematic_editor::Schematic;
 use copperpour_sexp::SexpNode;
+use serde_json::Value;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 #[path = "sch_layout_areas.rs"]
 mod areas;
@@ -10,6 +18,172 @@ mod expressions;
 
 type Instances<'a> = BTreeMap<(&'a str, &'a str), &'a SexpNode>;
 type Fields<'a> = BTreeMap<&'a str, &'a str>;
+type SavedSheet<'a> = (&'a Path, &'a str, &'a SexpNode);
+
+pub(super) fn same_project_variables(before: SavedSheet<'_>, after: SavedSheet<'_>) -> bool {
+    proven_project_variables(before, after).is_some()
+}
+
+fn proven_project_variables(
+    (before_path, before_source, before): SavedSheet<'_>,
+    (after_path, after_source, after): SavedSheet<'_>,
+) -> Option<()> {
+    let before_path = unaliased_path(before_path)?;
+    let after_path = unaliased_path(after_path)?;
+    // A renamed backup is an earlier revision in the same folder, not a
+    // standalone schematic opened in KiCad under its backup name.
+    if before_path.parent()? != after_path.parent()? {
+        return None;
+    }
+    let sheet_uuid = |tree: &SexpNode| {
+        let [record]: [&SexpNode; 1] = tree.find_all("uuid").try_into().ok()?;
+        uuid::Uuid::parse_str(record.get(1)?.as_str()?).ok()
+    };
+    if sheet_uuid(before)? != sheet_uuid(after)? {
+        return None;
+    }
+
+    let inherited_shadow = Cell::new(false);
+    let ownership = |target: &Path| {
+        resolve_schematic_ownership_with(
+            target,
+            std::env::current_dir,
+            &|path| {
+                let source = if super::super::same_schematic_document(path, &after_path) {
+                    std::borrow::Cow::Borrowed(after_source)
+                } else if super::super::same_schematic_document(path, &before_path) {
+                    std::borrow::Cow::Borrowed(before_source)
+                } else {
+                    std::borrow::Cow::Owned(std::fs::read_to_string(path).ok()?)
+                };
+                let tree = copperpour_sexp::parse_sexp(&source).ok()?;
+                if tree.head() != Some("kicad_sch") {
+                    return None;
+                }
+                let loaded = Schematic::from_source(path, source.into_owned()).ok()?;
+                // A sheet field can shadow a project variable in its children.
+                let sheets = tree.find_all("sheet");
+                if sheets.len() != loaded.sheets.iter().count() {
+                    return None;
+                }
+                if sheets.into_iter().any(|sheet| {
+                    ordered_fields(sheet).any(|(name, _, _)| name.eq_ignore_ascii_case("KIPRJMOD"))
+                }) {
+                    inherited_shadow.set(true);
+                }
+                Some(loaded)
+            },
+            true,
+        )
+    };
+    let owner = ownership(&after_path).ok()??;
+    let project = owner.project_file.canonicalize().ok()?;
+    match ownership(&before_path) {
+        Ok(Some(previous))
+            if previous.project_file.canonicalize().ok()? == project
+                && previous.instance_paths == owner.instance_paths => {}
+        Err(SchematicTargetError::ProjectConflict {
+            reason: ProjectConflictReason::Unlinked,
+            ..
+        }) => {}
+        _ => return None,
+    }
+    if inherited_shadow.get()
+        || !instances_match_owner(before, &owner)
+        || !instances_match_owner(after, &owner)
+    {
+        return None;
+    }
+
+    let expected = text_variables(&owner.project_file)?;
+    // A separately saved project beside a snapshot is relevant even if it
+    // does not list the snapshot as a sheet. Don't ignore different variables.
+    for path in [&before_path, &after_path] {
+        let sidecar = path.with_extension("kicad_pro");
+        if sidecar == owner.project_file {
+            continue;
+        }
+        match std::fs::symlink_metadata(&sidecar) {
+            Ok(_) if text_variables(&sidecar)? != expected => return None,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    Some(())
+}
+
+fn unaliased_path(path: &Path) -> Option<std::path::PathBuf> {
+    let path = std::path::absolute(path).ok()?;
+    for entry in path.ancestors() {
+        let metadata = std::fs::symlink_metadata(entry).ok()?;
+        if metadata.file_type().is_symlink() {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            // Windows directory junctions are reparse points but not symlinks.
+            const REPARSE_POINT: u32 = 0x400;
+            if metadata.file_attributes() & REPARSE_POINT != 0 {
+                return None;
+            }
+        }
+    }
+    path.canonicalize().ok()
+}
+
+fn instances_match_owner(sheet: &SexpNode, owner: &SchematicOwnership) -> bool {
+    let Some(project) = owner
+        .project_file
+        .file_stem()
+        .and_then(|name| name.to_str())
+    else {
+        return false;
+    };
+    let symbols = sheet.find_all("symbol");
+    !symbols.is_empty()
+        && symbols.into_iter().all(|symbol| {
+            let [instances]: [&SexpNode; 1] = match symbol.find_all("instances").try_into() {
+                Ok(instances) => instances,
+                Err(_) => return false,
+            };
+            let [record]: [&SexpNode; 1] = match instances.find_all("project").try_into() {
+                Ok(projects) => projects,
+                Err(_) => return false,
+            };
+            let mut records: Vec<_> = record
+                .find_all("path")
+                .into_iter()
+                .map(|path| path.get(1).and_then(SexpNode::as_str))
+                .collect();
+            records.sort_unstable();
+            record.get(1).and_then(SexpNode::as_str) == Some(project)
+                && !ambiguous_instance_records(symbol)
+                && records
+                    .into_iter()
+                    .eq(owner.instance_paths.iter().map(|path| Some(path.as_str())))
+        })
+}
+
+fn text_variables(path: &Path) -> Option<BTreeMap<String, String>> {
+    let settings: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let Some(variables) = settings.as_object()?.get("text_variables") else {
+        return Some(BTreeMap::new());
+    };
+    let variables = variables.as_object()?;
+    if variables.get("KIPRJMOD").is_some_and(|value| {
+        value
+            .as_str()
+            .is_none_or(|value| value.contains(['$', '{', '}', '@']))
+    }) {
+        return None;
+    }
+    variables
+        .iter()
+        .map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+        .collect()
+}
 
 pub(super) struct Source<'a> {
     tree: &'a SexpNode,
@@ -541,11 +715,17 @@ fn record_values<'a>(record: &'a SexpNode, name: &str) -> impl Iterator<Item = &
         .filter_map(|node| node.get(1)?.as_str())
 }
 
-pub(super) fn uncertain_changes((old, new): (&Source<'_>, &Source<'_>), reasons: &mut Vec<String>) {
-    if old.tree == new.tree {
+pub(super) fn uncertain_changes(
+    (old, new): (&Source<'_>, &Source<'_>),
+    project_variables: Option<bool>,
+    reasons: &mut Vec<String>,
+) {
+    if old.tree == new.tree && project_variables != Some(false) {
         return;
     }
-    let comparison = expressions::Comparison::new(old, new);
-    areas::changes(old, new, &comparison, reasons);
+    let comparison = expressions::Comparison::new(old, new, project_variables);
+    if old.tree != new.tree {
+        areas::changes(old, new, &comparison, reasons);
+    }
     expressions::changes(&comparison, reasons);
 }
