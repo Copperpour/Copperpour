@@ -47,9 +47,9 @@ pub fn tools() -> Vec<ToolDef> {
         ),
         tool!(
             "list_schematic_labels",
-            "List all net, global, and hierarchical labels with their positions, \
-             net names, types (NetLabel, GlobalLabel, HierarchicalLabel), and UUIDs \
-             (usable with batch_delete).",
+            "List all net, global, and hierarchical labels with positions, net names, types, \
+             and UUIDs. Includes saved shapes \
+             for global and hierarchical labels.",
             json!({ "type": "object",
                 "properties": { "schematic": { "type": "string" } },
                 "required": ["schematic"] }),
@@ -256,18 +256,40 @@ async fn handle_list_labels(
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    let sch = cse::Schematic::load(&sch_path)?;
-    let entry = |kind: &str, text: &str, at: &cse::At, uuid: &str| json!({ "net": text, "type": kind, "x": at.x, "y": at.y, "rotation": at.rotation.unwrap_or(0.0), "uuid": uuid });
-    let mut items: Vec<serde_json::Value> = Vec::new();
-    for l in sch.labels.iter() {
-        items.push(entry("NetLabel", &l.text, &l.at, &l.uuid));
+    // The typed editor supplies a default for an absent global label shape.
+    // Read the saved clause directly so the listing cannot invent one.
+    let content = copperpour_sexp::writer::read_consistent(&sch_path)?;
+    let root = cse::sexp::parser::parse(&content)?;
+    let mut local = Vec::new();
+    let mut global = Vec::new();
+    let mut hierarchical = Vec::new();
+    for node in root.args() {
+        let (kind, labels) = match node.tag() {
+            Some("label" | "net_label") => ("NetLabel", &mut local),
+            Some("global_label") => ("GlobalLabel", &mut global),
+            Some("hierarchical_label") => ("HierarchicalLabel", &mut hierarchical),
+            _ => continue,
+        };
+        let Some(net) = node.value() else { continue };
+        let Some(at) = node.find("at").and_then(cse::At::from_sexp) else {
+            continue;
+        };
+        let mut entry = json!({
+            "net": net, "type": kind, "x": at.x, "y": at.y,
+            "rotation": at.rotation.unwrap_or(0.0), "uuid": node.get_value("uuid").unwrap_or(""),
+        });
+        if kind != "NetLabel" {
+            if let Some(shape) = node.get_value("shape") {
+                entry["shape"] = json!(shape);
+            }
+        }
+        labels.push(entry);
     }
-    for g in sch.global_labels.iter() {
-        items.push(entry("GlobalLabel", &g.text, &g.at, &g.uuid));
-    }
-    for h in sch.hierarchical_labels.iter() {
-        items.push(entry("HierarchicalLabel", &h.text, &h.at, &h.uuid));
-    }
+    let items: Vec<_> = local
+        .into_iter()
+        .chain(global)
+        .chain(hierarchical)
+        .collect();
     Ok(CallToolResult::json(
         &json!({ "count": items.len(), "labels": items }),
     ))

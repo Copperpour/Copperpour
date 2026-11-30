@@ -307,6 +307,22 @@ pub fn tools() -> Vec<ToolDef> {
         ),
         super::sch_label_rename::tool(),
         tool!(
+            "move_schematic_label",
+            "Move one saved KiCad label by UUID to an absolute position in mm, carrying its \
+             fields without moving wires or changing the label's settings.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "schematic": { "type": "string", "description": "Path to the saved .kicad_sch file" },
+                    "uuid": { "type": "string", "description": "Label UUID from list_schematic_labels" },
+                    "x": { "type": "number", "description": "Destination X in mm, rounded to KiCad's 0.0001 mm unit" },
+                    "y": { "type": "number", "description": "Destination Y in mm, rounded to KiCad's 0.0001 mm unit" }
+                },
+                "required": ["schematic", "uuid", "x", "y"]
+            }),
+            |args, ctx| async move { super::sch_wiring::handle_move_schematic_label(args, ctx).await }
+        ),
+        tool!(
             "delete_sheet_pin",
             "Remove a single pin from a sheet without touching the rest of the sheet.",
             json!({
