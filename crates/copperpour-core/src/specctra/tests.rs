@@ -1017,6 +1017,34 @@ fn freerouting_round_trips_native_kicad_export() {
     assert!(!plan.tracks.is_empty() || !plan.vias.is_empty());
 }
 
+/// A zero value in a field `positive_um` reads refuses the export: zero is
+/// not greater than zero.
+#[test]
+fn zero_positive_rule_values_are_refused() {
+    let source = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
+    for (field, label) in [
+        ("track_width_mm", "track width"),
+        ("via_diameter_mm", "via diameter"),
+        ("via_drill_mm", "via drill"),
+    ] {
+        let mut rules = rules();
+        // One field at a time: the positive_um call that reads it refuses.
+        let rule = rules.get_mut("GND").unwrap();
+        match field {
+            "track_width_mm" => rule.track_width_mm = Some(0.0),
+            "via_diameter_mm" => rule.via_diameter_mm = Some(0.0),
+            _ => rule.via_drill_mm = Some(0.0),
+        }
+        let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("{label} must be greater than zero")),
+            "{field}: {error}"
+        );
+    }
+}
+
 #[test]
 fn incomplete_effective_rules_are_refused() {
     let source = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
@@ -2454,6 +2482,36 @@ fn manifest_sides_must_match_the_board_and_the_profile() {
 fn the_profile_side_is_derived_from_the_footprints() {
     assert_eq!(native_baseline(FOUR_LAYERS).component_side, "front");
     assert_eq!(native_baseline(BOTTOM_SIDE).component_side, "both");
+}
+
+/// A board with every footprint on the back derives the `back` profile side:
+/// the bottom-side fixture with its one front footprint, R1, flipped to
+/// B.Cu with its pads.
+#[test]
+fn a_back_only_board_derives_the_back_profile_side() {
+    let back_only = BOTTOM_SIDE
+        .replacen(
+            "\t(footprint \"Resistor_SMD:R_0402\"\n\t\t(layer \"F.Cu\")",
+            "\t(footprint \"Resistor_SMD:R_0402\"\n\t\t(layer \"B.Cu\")",
+            1,
+        )
+        .replacen(
+            "(layers \"F.Cu\" \"F.Mask\" \"F.Paste\")",
+            "(layers \"B.Cu\" \"B.Mask\" \"B.Paste\")",
+            usize::MAX,
+        );
+    assert_ne!(back_only, BOTTOM_SIDE);
+    let export = native_baseline(&back_only);
+    assert_eq!(export.component_side, "back");
+    let manifest: serde_json::Value = serde_json::from_str(&export.manifest).unwrap();
+    assert_eq!(manifest["supported_profile"]["component_side"], "back");
+    let sides: BTreeSet<String> = manifest["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|component| component["side"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(sides, BTreeSet::from(["back".to_string()]));
 }
 
 /// KiCad's stock TO-252-2 as U1 on the front and TO-263-2 as U2 flipped
