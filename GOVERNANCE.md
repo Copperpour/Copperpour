@@ -42,8 +42,9 @@ settings or the `main` ruleset.
 ### Where CI runs
 
 PR CI runs on GitHub Actions: `ci.yml`, plus `windows.yml` and `macos.yml`,
-which run Check & Test on `windows-latest` and `macos-latest`. All three run on
-each PR and each push to `main`; a new push to a PR cancels its older runs.
+which run Check & Test, Clippy included, on `windows-latest` and `macos-latest`.
+All three run on each PR and each push to `main`; a new push to a PR cancels its
+older runs.
 The required checks are the GitHub Actions app's `ci.yml` checks.
 
 `release.yml` builds every platform's release artifacts on GitHub Actions too,

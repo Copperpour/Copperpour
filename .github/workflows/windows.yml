@@ -29,6 +29,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: protoc@3.23.4
@@ -36,6 +38,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check
         run: cargo check --workspace --locked
+      # ci.yml's Clippy job runs on Linux only, so code under #[cfg(windows)]
+      # or #[cfg(not(unix))] was never linted, and an import used only by a
+      # #[cfg(unix)] test failed -D warnings here unseen (#1039).
+      - name: Clippy
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - name: Test (unit + integration)
         run: cargo test --workspace --locked --lib --tests
       - name: Doctests
