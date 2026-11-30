@@ -1,6 +1,6 @@
 //! Footprint creation and pad editing tools (`create_footprint`, `edit_footprint_pad`).
 
-use super::footprint_drill_sexp;
+use super::{footprint_drill_sexp, parse_drill_offset_request, DrillOffsetRequest};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::footprint_kicad10;
@@ -659,8 +659,21 @@ pub(crate) async fn handle_create_footprint(
             String::new()
         };
 
+        let drill_offset = match pad
+            .get("drill_offset")
+            .filter(|value| !value.is_null())
+            .map(parse_drill_offset_request)
+        {
+            Some(Ok(DrillOffsetRequest::Set { x, y })) => Some((x, y)),
+            // validate_footprint_pad_items refuses the clear form on create.
+            Some(Ok(DrillOffsetRequest::Clear)) => {
+                anyhow::bail!("drill_offset \"none\" applies to edit_footprint_pad only")
+            }
+            Some(Err(reason)) => return Err(anyhow::Error::msg(reason)),
+            None => None,
+        };
         let drill_sexp = if let Some(drill) = pad.get("drill") {
-            footprint_drill_sexp(drill, &pad_type, w, h).expect("validated drill")
+            footprint_drill_sexp(drill, drill_offset, &pad_type, w, h).expect("validated drill")
         } else {
             String::new()
         };
@@ -889,14 +902,44 @@ fn validate_footprint_pad_items(pads: &[serde_json::Value]) -> Result<(), CallTo
                 ));
             }
         }
+        let drill_offset = match pad.get("drill_offset").filter(|value| !value.is_null()) {
+            Some(value) => match parse_drill_offset_request(value) {
+                Ok(DrillOffsetRequest::Set { x, y }) => Some((x, y)),
+                Ok(DrillOffsetRequest::Clear) => {
+                    return Err(invalid_library_argument(
+                        &format!("pads[{index}].drill_offset"),
+                        "\"none\" removes a saved offset; create_footprint has nothing to clear",
+                    ));
+                }
+                Err(reason) => {
+                    return Err(invalid_library_argument(
+                        &format!("pads[{index}].drill_offset"),
+                        reason,
+                    ));
+                }
+            },
+            None => None,
+        };
+        if drill_offset.is_some() && pad.get("drill").is_none() {
+            return Err(invalid_library_argument(
+                &format!("pads[{index}].drill_offset"),
+                "requires a drill",
+            ));
+        }
         if let Some(drill) = pad.get("drill") {
             footprint_drill_sexp(
                 drill,
+                drill_offset,
                 pad["type"].as_str().expect("validated"),
                 pad["width"].as_f64().expect("validated"),
                 pad["height"].as_f64().expect("validated"),
             )
-            .map_err(|reason| invalid_library_argument(&format!("pads[{index}].drill"), reason))?;
+            .map_err(|refusal| {
+                invalid_library_argument(
+                    &format!("pads[{index}].{}", refusal.field),
+                    refusal.reason,
+                )
+            })?;
         }
         let shape = pad["shape"].as_str().expect("validated");
         match (
@@ -1037,6 +1080,13 @@ pub(super) async fn handle_edit_footprint_pad(
         Ok(margins) => margins,
         Err(refusal) => return Ok(invalid_library_argument(refusal.field, refusal.reason)),
     };
+    let drill_offset = match args.get("drill_offset").filter(|value| !value.is_null()) {
+        Some(value) => match parse_drill_offset_request(value) {
+            Ok(request) => Some(request),
+            Err(reason) => return Ok(invalid_library_argument("drill_offset", reason)),
+        },
+        None => None,
+    };
     let roundrect_rratio = match args.get("roundrect_rratio").map(corner_ratio).transpose() {
         Ok(ratio) => ratio,
         Err(reason) => return Ok(invalid_library_argument("roundrect_rratio", reason)),
@@ -1121,6 +1171,7 @@ pub(super) async fn handle_edit_footprint_pad(
     let mut observed_ratios = Vec::new();
     let mut observed_custom_shapes = Vec::new();
     let mut observed_layers = Vec::new();
+    let mut observed_drill_offsets = Vec::new();
     let mut warnings = Vec::new();
     for (start, end) in find_direct_child_blocks(&content, "footprint") {
         let block = &content[start..end];
@@ -1156,10 +1207,26 @@ pub(super) async fn handle_edit_footprint_pad(
                 ),
             ));
         }
-        let mut edited = match edit_footprint_pad_block(block, args, new_number, shape) {
-            Ok(edited) => edited,
-            Err(reason) => return Ok(invalid_library_argument("shape", reason)),
-        };
+        let mut edited =
+            match edit_footprint_pad_block(block, args, new_number, shape, drill_offset.as_ref()) {
+                Ok(edited) => edited,
+                Err((field, reason)) => return Ok(invalid_library_argument(&field, reason)),
+            };
+        if drill_offset.is_some() {
+            let written = parse_sexp(&edited)?;
+            let offset_of = |pad: &SexpNode| {
+                pad.find("drill")
+                    .and_then(|drill| drill.find("offset"))
+                    .and_then(|offset| {
+                        Some(json!({ "x": offset.get_f64(1)?, "y": offset.get_f64(2)? }))
+                    })
+                    .unwrap_or(serde_json::Value::Null)
+            };
+            push_distinct(
+                &mut observed_drill_offsets,
+                json!({ "previous": offset_of(&node), "current": offset_of(&written) }),
+            );
+        }
         if let Some(custom) = &custom_shape {
             edited = set_pad_custom_shape(edited, custom);
             let written = parse_sexp(&edited)?;
@@ -1270,6 +1337,7 @@ pub(super) async fn handle_edit_footprint_pad(
         ("roundrect_rratio", observed_ratios),
         ("custom_shape", observed_custom_shapes),
         ("layers", observed_layers),
+        ("drill_offset", observed_drill_offsets),
     ] {
         match observed.as_slice() {
             [] => {}
@@ -1755,7 +1823,8 @@ pub(super) fn edit_footprint_pad_block(
     args: &serde_json::Value,
     new_number: Option<&str>,
     shape: Option<&str>,
-) -> Result<String, String> {
+    drill_offset: Option<&DrillOffsetRequest>,
+) -> Result<String, (String, String)> {
     let mut new_pad = pad_block.to_string();
 
     if let Some(number) = new_number {
@@ -1768,15 +1837,22 @@ pub(super) fn edit_footprint_pad_block(
     }
 
     if let Some(shape) = shape {
-        let (shape_start, shape_end) = pad_shape_range(&new_pad)
-            .ok_or_else(|| "could not locate the pad shape token".to_string())?;
+        let (shape_start, shape_end) = pad_shape_range(&new_pad).ok_or_else(|| {
+            (
+                "shape".to_string(),
+                "could not locate the pad shape token".to_string(),
+            )
+        })?;
         new_pad.replace_range(shape_start..shape_end, shape);
         let is_roundrect = shape == "roundrect";
         new_pad = remove_pad_shape_children(new_pad, is_roundrect);
         if is_roundrect && !has_direct_pad_child(&new_pad, "roundrect_rratio") {
-            let insert_at = new_pad
-                .rfind(')')
-                .ok_or_else(|| "pad block has no closing parenthesis".to_string())?;
+            let insert_at = new_pad.rfind(')').ok_or_else(|| {
+                (
+                    "shape".to_string(),
+                    "pad block has no closing parenthesis".to_string(),
+                )
+            })?;
             let ratio = if new_pad.contains('\n') {
                 "\n    (roundrect_rratio 0.25)"
             } else {
@@ -1851,28 +1927,92 @@ pub(super) fn edit_footprint_pad_block(
             new_pad.replace_range(size_pos..size_end, &format!("(size {width} {height})"));
         }
     }
-    if let Some(drill) = args.get("drill") {
-        let node = parse_sexp(&new_pad).map_err(|e| e.to_string())?;
+    if args.get("drill").is_some() || drill_offset.is_some() {
+        let node = parse_sexp(&new_pad).map_err(|e| ("drill".to_string(), e.to_string()))?;
         let pad_type = node.get(2).and_then(SexpNode::as_str).unwrap_or("");
-        let size = node.find("size").ok_or("pad size is missing")?;
-        let drill_sexp = footprint_drill_sexp(
-            drill,
-            pad_type,
-            size.get_f64(1).ok_or("pad width is missing")?,
-            size.get_f64(2).ok_or("pad height is missing")?,
-        )?;
+        let size = node
+            .find("size")
+            .ok_or(("drill".to_string(), "pad size is missing".to_string()))?;
+        let pad_width = size
+            .get_f64(1)
+            .ok_or(("drill".to_string(), "pad width is missing".to_string()))?;
+        let pad_height = size
+            .get_f64(2)
+            .ok_or(("drill".to_string(), "pad height is missing".to_string()))?;
         let existing =
             find_direct_child_blocks(&new_pad, "pad")
                 .into_iter()
                 .find(|(start, end)| {
                     parse_sexp(&new_pad[*start..*end]).is_ok_and(|n| n.head() == Some("drill"))
                 });
-        if let Some((drill_pos, drill_end)) = existing {
-            let old_drill =
-                parse_sexp(&new_pad[drill_pos..drill_end]).map_err(|e| e.to_string())?;
-            if old_drill.find("offset").is_some() {
-                return Err("editing an offset drill is not supported".into());
+        let old_drill = existing
+            .map(|(start, end)| parse_sexp(&new_pad[start..end]))
+            .transpose()
+            .map_err(|e| ("drill".to_string(), e.to_string()))?;
+        // The saved offset, in pad-local millimetres, as KiCad read it.
+        let old_offset = match old_drill.as_ref().and_then(|drill| drill.find("offset")) {
+            Some(offset) => {
+                let x = offset.get_f64(1).ok_or((
+                    "drill_offset".to_string(),
+                    "the saved drill offset is unreadable".to_string(),
+                ))?;
+                let y = offset.get_f64(2).ok_or((
+                    "drill_offset".to_string(),
+                    "the saved drill offset is unreadable".to_string(),
+                ))?;
+                Some((x, y))
             }
+            None => None,
+        };
+        // The dimensions: the request's, or the saved drill's when only the
+        // offset is edited. A set or clear needs a hole to move or remove:
+        // KiCad carries a pad's drill offset inside its drill child, so both
+        // live there. The drilled-pad type check is left to
+        // `footprint_drill_sexp`, which refuses every drill write on a pad
+        // that cannot take one.
+        let dims_json;
+        let dims = if let Some(drill) = args.get("drill") {
+            drill
+        } else {
+            let old = old_drill.as_ref().ok_or((
+                "drill_offset".to_string(),
+                "pad has no drill to offset; pass drill in the same call".to_string(),
+            ))?;
+            let oval = old.get(1).and_then(SexpNode::as_str) == Some("oval");
+            let first = if oval { 2 } else { 1 };
+            let width = old.get_f64(first).ok_or_else(|| {
+                if matches!(pad_type, "smd" | "connect") {
+                    // KiCad saves an SMD pad's shape offset as a drill with
+                    // no size; moving or clearing it is not supported yet.
+                    (
+                        "drill_offset".to_string(),
+                        "the pad is not drilled: its saved drill names only a shape offset, which this tool cannot edit".to_string(),
+                    )
+                } else {
+                    (
+                        "drill".to_string(),
+                        "the saved drill has no readable width".to_string(),
+                    )
+                }
+            })?;
+            let height = old.get_f64(first + 1).unwrap_or(width);
+            dims_json = if oval {
+                json!({"shape": "oval", "width": width, "height": height})
+            } else {
+                json!(width)
+            };
+            &dims_json
+        };
+        // Omitting drill_offset preserves the saved offset; the request's
+        // set or clear wins when given.
+        let offset = match drill_offset {
+            Some(DrillOffsetRequest::Set { x, y }) => Some((*x, *y)),
+            Some(DrillOffsetRequest::Clear) => None,
+            None => old_offset,
+        };
+        let drill_sexp = footprint_drill_sexp(dims, offset, pad_type, pad_width, pad_height)
+            .map_err(|refusal| (refusal.field.to_string(), refusal.reason))?;
+        if let Some((drill_pos, drill_end)) = existing {
             new_pad.replace_range(drill_pos..drill_end, &drill_sexp);
         } else {
             let insert_at = new_pad.rfind(')').unwrap_or(new_pad.len());

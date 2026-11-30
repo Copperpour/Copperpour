@@ -630,6 +630,9 @@ pub(super) async fn handle_get_footprint_info(
             pads.push(info);
         }
         response["coordinate_space"] = json!("footprint_local");
+        // Every pad, its drill and its drill offset are read from the saved
+        // file; say so, as `get_component_pads` does for a saved board.
+        response["source"] = json!("file");
         response["pads"] = json!(pads);
     }
     let graphics_layer = args["graphics_layer"].as_str();

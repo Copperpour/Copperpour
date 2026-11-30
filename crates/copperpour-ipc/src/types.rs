@@ -273,6 +273,9 @@ pub struct IpcPadDrill {
     pub size: Option<IpcVector2>,
     pub start_layer: Option<String>,
     pub end_layer: Option<String>,
+    /// The pad-local drill offset KiCad nests in the drill, when the saved
+    /// file or the live pad stack carries one. It rotates with the pad.
+    pub offset: Option<IpcVector2>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
