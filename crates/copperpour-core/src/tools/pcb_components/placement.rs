@@ -3,7 +3,8 @@
 
 use super::closed_board::{
     board_contains_reference, closed_board_dry_run, set_closed_board_footprint_side,
-    update_closed_board_footprint, update_closed_board_footprints, FootprintPlacementUpdate,
+    update_closed_board_footprint, update_closed_board_footprints, ClosedBoardError,
+    FootprintPlacementUpdate,
 };
 use super::edit::{ambiguous_footprint_result, optional_kiid};
 use super::footprint_data::{
@@ -296,16 +297,20 @@ pub(super) async fn handle_place_component(
         BoardWrite::File(reason) => {
             // No live KiCad on the other end of this transport: fall back to
             // editing the board file directly.
-            if board_contains_reference(&board, &reference)? {
-                return Ok(CallToolResult::error_kind(
-                    crate::mcp::error::ToolErrorKind::InvalidArgument {
-                        field: "reference".to_string(),
-                        reason: format!(
-                            "footprint reference '{reference}' already exists on the board"
-                        ),
-                    },
-                    format!("Footprint reference '{reference}' already exists on the board"),
-                ));
+            match board_contains_reference(&board, &reference) {
+                Ok(true) => {
+                    return Ok(CallToolResult::error_kind(
+                        crate::mcp::error::ToolErrorKind::InvalidArgument {
+                            field: "reference".to_string(),
+                            reason: format!(
+                                "footprint reference '{reference}' already exists on the board"
+                            ),
+                        },
+                        format!("Footprint reference '{reference}' already exists on the board"),
+                    ));
+                }
+                Ok(false) => {}
+                Err(error) => return error.into_result(&board),
             }
             if let Err(error) = prepared.file_block() {
                 let reason = format!("{error:#}");
@@ -317,7 +322,9 @@ pub(super) async fn handle_place_component(
                     format!("{reason}. The board file was not modified."),
                 ));
             }
-            prepared.insert_into_board(&board)?;
+            if let Err(error) = prepared.insert_into_board(&board) {
+                return ClosedBoardError::Io(error).into_result(&board);
+            }
             Ok(CallToolResult::json(&json!({
                 "placed": reference,
                 "footprint": footprint,

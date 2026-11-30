@@ -863,12 +863,19 @@ async fn a_truncated_board_is_refused_rather_than_rewritten() {
         "footprint": "Resistor_SMD:R_0805_2012Metric",
         "reference": "R1", "x": 1.0, "y": 2.0,
     });
-    let err = handle_place_component(&args, &test_ctx())
-        .await
-        .expect_err("a malformed board must not be written back");
+    let result = handle_place_component(&args, &test_ctx()).await.unwrap();
     assert!(
-        err.to_string().contains("balanced"),
-        "error should explain why: {err}"
+        result.is_error,
+        "a malformed board must not be written back"
+    );
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&result).as_deref(),
+        Some("malformed_file")
+    );
+    let body = result_text(&result);
+    assert!(
+        body.contains("balanced"),
+        "error should explain why: {body}"
     );
     assert_eq!(
         std::fs::read_to_string(&board).unwrap(),

@@ -379,3 +379,138 @@ async fn place_array_and_align_components_report_structured_error_kinds() {
     assert!(is_error);
     assert_eq!(body["error"]["kind"], "editor_unavailable");
 }
+
+#[tokio::test]
+async fn missing_board_reports_file_not_found_across_closed_board_placement_tools() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_project_lib(
+        tmp.path(),
+        "MissingBoard1025",
+        "R",
+        "(footprint \"R\"\n  (layer \"F.Cu\")\n  (property \"Reference\" \"REF**\" (at 0 0) (layer \"F.SilkS\"))\n  (property \"Value\" \"R\" (at 0 1) (layer \"F.Fab\"))\n  (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\"))\n)\n",
+    );
+    let missing = tmp.path().join("does-not-exist.kicad_pcb");
+    let expected_path = missing.display().to_string();
+
+    let cases: [(&str, serde_json::Value); 6] = [
+        (
+            "move_component",
+            json!({ "board": missing, "reference": "R1", "x": 10.0, "y": 20.0 }),
+        ),
+        (
+            "move_component",
+            json!({ "board": missing, "reference": "R1", "x": 10.0, "y": 20.0, "dry_run": true }),
+        ),
+        (
+            "rotate_component",
+            json!({ "board": missing, "reference": "R1", "rotation": 90.0 }),
+        ),
+        (
+            "set_component_placements",
+            json!({
+                "board": missing,
+                "placements": [{ "reference": "R1", "x": 10.0, "y": 20.0, "rotation": 0.0 }]
+            }),
+        ),
+        (
+            "flip_component",
+            json!({ "board": missing, "reference": "R1", "layer": "B.Cu" }),
+        ),
+        (
+            "place_component",
+            json!({
+                "board": missing,
+                "footprint": "MissingBoard1025:R",
+                "reference": "R1",
+                "x": 10.0,
+                "y": 20.0
+            }),
+        ),
+    ];
+
+    for (tool, args) in cases {
+        let (is_error, body) = served_call(tool, args).await;
+        assert!(is_error, "{tool} should error on missing board: {body}");
+        assert_eq!(
+            body["error"]["kind"], "file_not_found",
+            "{tool} returned wrong error kind: {body}"
+        );
+        assert_eq!(
+            body["error"]["path"], expected_path,
+            "{tool} omitted board path: {body}"
+        );
+        assert!(
+            body["error"]["absolute_path"]
+                .as_str()
+                .is_some_and(|p| !p.is_empty()),
+            "{tool} omitted absolute_path: {body}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Nothing was modified")),
+            "{tool} omitted safe-retry state in message: {body}"
+        );
+    }
+    assert!(
+        !missing.exists(),
+        "missing board path must not be created on refusal"
+    );
+}
+
+#[tokio::test]
+async fn place_component_malformed_closed_board_reports_malformed_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_project_lib(
+        tmp.path(),
+        "MalformedBoard1025",
+        "R",
+        "(footprint \"R\"\n  (layer \"F.Cu\")\n  (property \"Reference\" \"REF**\" (at 0 0) (layer \"F.SilkS\"))\n  (property \"Value\" \"R\" (at 0 1) (layer \"F.Fab\"))\n  (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\"))\n)\n",
+    );
+    let board = tmp.path().join("broken.kicad_pcb");
+    let broken = "(not_a_kicad_pcb (version 1))\n";
+    std::fs::write(&board, broken).unwrap();
+
+    let (is_error, body) = served_call(
+        "place_component",
+        json!({
+            "board": board,
+            "footprint": "MalformedBoard1025:R",
+            "reference": "R1",
+            "x": 10.0,
+            "y": 20.0
+        }),
+    )
+    .await;
+    assert!(is_error);
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    assert_eq!(body["error"]["path"], board.display().to_string());
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), broken);
+}
+
+#[test]
+fn closed_board_io_not_found_does_not_swallow_readback_or_conflict() {
+    let path = Path::new("board.kicad_pcb");
+
+    let conflict = ClosedBoardError::Io(
+        copperpour_sexp::SexpError::Conflict {
+            path: path.to_path_buf(),
+        }
+        .into(),
+    );
+    assert!(
+        conflict.into_result(path).is_err(),
+        "revision conflicts must still bubble to dispatch"
+    );
+
+    let readback = ClosedBoardError::Io(
+        copperpour_sexp::SexpError::ReadbackMismatch {
+            path: path.to_path_buf(),
+        }
+        .into(),
+    );
+    assert!(
+        readback.into_result(path).is_err(),
+        "readback mismatches must still bubble to dispatch as uncertain"
+    );
+}
