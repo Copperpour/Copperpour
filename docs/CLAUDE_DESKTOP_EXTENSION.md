@@ -33,7 +33,7 @@ Copperpour icon. No Node.js, Python, or external runtime is required.
   you do not need to point Claude Desktop at KiCad's
   `3rdparty/plugins/com_github_copperpour_copperpour/bin/` path. Installing the
   PCM plugin remains optional if you also want the KiCad toolbar action,
-  settings dialog, or the opt-in native Specctra export bridge.
+  settings action, or the opt-in native Specctra export bridge.
 
 ## Install
 

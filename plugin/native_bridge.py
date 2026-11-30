@@ -1,6 +1,6 @@
 """Authenticated KiCad 10 native-operation bridge for Copperpour.
 
-This module is loaded only by the legacy ``pcbnew.ActionPlugin``.  It exposes
+This module is loaded only by the KiCad 10 SWIG plugin bootstrap.  It exposes
 one deliberately narrow operation to the external Rust server: ask KiCad's
 own SWIG binding to export the active board as Specctra DSN.  It is not a
 general Python execution service and is not the KiCad 11 integration path.

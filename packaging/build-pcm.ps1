@@ -1,16 +1,16 @@
-# Assemble the KiCAD PCM plugin package for Copperpour.
+﻿# Assemble the KiCAD PCM plugin package for Copperpour.
 #
 # Produces a zip laid out the way KiCAD's Plugin and Content Manager expects
 # for "Install from File" and for kicad-addons repository submission:
 #
 #   metadata.json            PCM package manifest (version stamped in)
 #   plugins/                 installed into KiCAD's scripting/plugins dir
-#     __init__.py            ActionPlugin launcher (settings dialog, server control)
+#     __init__.py            KiCad 10 native bridge bootstrap
 #     plugin.json            KiCAD 10 IPC plugin manifest
-#     settings_dialog.py     wxPython settings UI
+#     settings_launcher.py   IPC launcher for Copperpour Settings
 #     native_bridge.py       authenticated KiCad 10 native Specctra bridge
-#     resources/icon.png     toolbar icon (referenced by __init__.py)
-#     bin/copperpour.exe        the MCP server binary
+#     resources/icon.png     toolbar icon (referenced by plugin.json)
+#     bin/copperpour.exe     the MCP server binary
 #   resources/
 #     icon.png               icon shown in the PCM dialog
 #
@@ -51,17 +51,9 @@ New-Item -ItemType Directory -Path "$staging/plugins/bin", "$staging/plugins/res
 # Plugin files
 Copy-Item "$repoRoot/plugin/__init__.py" "$staging/plugins/"
 Copy-Item "$repoRoot/plugin/plugin.json" "$staging/plugins/"
-Copy-Item "$repoRoot/plugin/settings_dialog.py" "$staging/plugins/"
+Copy-Item "$repoRoot/plugin/settings_launcher.py" "$staging/plugins/"
 Copy-Item "$repoRoot/plugin/native_bridge.py" "$staging/plugins/"
 Copy-Item $BinaryPath "$staging/plugins/bin/copperpour.exe"
-# Stamp the IPC entrypoint to this platform's binary name. plugin.json ships the
-# Windows default; the packaging step is authoritative so a package points at the
-# binary it actually bundles (build-pcm.sh stamps bin/copperpour for macOS/Linux).
-$pluginManifest = Get-Content "$staging/plugins/plugin.json" -Raw | ConvertFrom-Json
-foreach ($action in $pluginManifest.actions) {
-    if ($action.entrypoint -like "bin/*") { $action.entrypoint = "bin/copperpour.exe" }
-}
-$pluginManifest | ConvertTo-Json -Depth 10 | Set-Content "$staging/plugins/plugin.json"
 
 # Icons: PCM dialog icon at resources/, toolbar icon inside plugins/
 Copy-Item "$repoRoot/packaging/resources/icon.png" "$staging/resources/icon.png"

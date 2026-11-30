@@ -747,10 +747,22 @@ pub fn write_new_atomic(path: &Path, content: &str) -> Result<(), SexpError> {
 }
 
 /// [`write_new_atomic`], then read the new file back under the same lock.
-/// `ReadbackMismatch` when it no longer holds `content`.
+/// `ReadbackMismatch` when publication succeeded but durability or content
+/// could not be verified.
 pub fn write_new_atomic_verified(path: &Path, content: &str) -> Result<(), SexpError> {
     let _lock = lock_document_exclusive(path)?;
-    write_new_atomic_unlocked(path, content)?;
+    let mut published = false;
+    write_new_atomic_unlocked_with(path, content, || Ok(()), || published = true).map_err(
+        |error| {
+            if published {
+                SexpError::ReadbackMismatch {
+                    path: path.to_path_buf(),
+                }
+            } else {
+                error
+            }
+        },
+    )?;
     read_back(path, content)
 }
 
@@ -2129,6 +2141,26 @@ mod atomic_write_tests {
 
         assert!(matches!(error, SexpError::Conflict { .. }));
         assert_eq!(std::fs::read_to_string(path).unwrap(), "newer");
+    }
+
+    #[test]
+    fn verified_creation_reports_uncertainty_after_parent_sync_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let content = "{\"transport\":\"stdio\"}";
+
+        FAIL_DIRECTORY_SYNC_AFTER.with(|remaining| remaining.set(Some(0)));
+        let error = write_new_atomic_verified(&path, content).unwrap_err();
+
+        assert!(
+            matches!(error, SexpError::ReadbackMismatch { path: ref created } if created == &path)
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        let conflict = write_new_atomic_verified(&path, "{}").unwrap_err();
+        assert!(
+            matches!(conflict, SexpError::Io(error) if error.kind() == std::io::ErrorKind::AlreadyExists)
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
     }
 
     /// #418: a save between the rename and the readback is not a refusal.

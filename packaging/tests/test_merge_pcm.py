@@ -68,14 +68,12 @@ def platform_zip(directory: Path, platform: str, version: str = "0.0.0",
     """A legacy zip including the standalone viewer; old releases remain supported."""
     files = {
         f"plugins/{name}": (REPO / "plugin" / name).read_bytes()
-        for name in ("__init__.py", "settings_dialog.py", "native_bridge.py")
+        for name in ("__init__.py", "settings_launcher.py", "native_bridge.py")
     }
     icon = (PACKAGING / "resources" / "icon.png").read_bytes()
     files["plugins/resources/icon.png"] = icon
     files["resources/icon.png"] = icon
     plugin = json.loads((REPO / "plugin" / "plugin.json").read_text(encoding="utf-8"))
-    for action in plugin["actions"]:
-        action["entrypoint"] = f"bin/copperpour{EXE[platform]}"
     files["plugins/plugin.json"] = json.dumps(plugin, indent=2).encode()
     for name in ("copperpour", "schematic-viewer"):
         files[f"plugins/bin/{name}{EXE[platform]}"] = MAGIC[platform] + name.encode()
@@ -147,7 +145,7 @@ class Merge(unittest.TestCase):
             )
             entry = json.loads(z.read("plugins/plugin.json"))["actions"][0]["entrypoint"]
             unzipped = sum(i.file_size for i in infos.values())
-        self.assertEqual(entry, "bin/copperpour")
+        self.assertEqual(entry, "settings_launcher.py")
         self.assertEqual(sorted(meta["versions"][0]["platforms"]), ["linux", "macos", "windows"])
         self.assertEqual(len(meta["versions"]), 1)
         self.assertEqual(meta["versions"][0]["install_size"], unzipped)
@@ -191,7 +189,7 @@ class Merge(unittest.TestCase):
     def test_windows_checkout_line_endings_merge(self):
         # A Windows checkout under core.autocrlf gives the .py files CRLF.
         def change(meta, files):
-            for name in ("plugins/__init__.py", "plugins/settings_dialog.py"):
+            for name in ("plugins/__init__.py", "plugins/settings_launcher.py"):
                 files[name] = files[name].replace(b"\n", b"\r\n")
         self.zips[2] = platform_zip(self.tmp, "windows", change=change)
         path = self.merged()
@@ -389,6 +387,7 @@ class MultiPlatformValidation(unittest.TestCase):
         def edit(name, info, data):
             if name == "plugins/plugin.json":
                 plugin = json.loads(data)
+                plugin["runtime"]["type"] = "exec"
                 plugin["actions"][0]["entrypoint"] = "bin/copperpour.exe"
                 return info, json.dumps(plugin).encode()
             return info, data

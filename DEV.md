@@ -116,7 +116,8 @@ use the PCB editor path.
 
 Install via the **PCM zip**, to
 `C:\Users\<YOU>\Documents\KiCad\10.0\3rdparty\plugins\com_github_copperpour_copperpour\`;
-it ships `__init__.py` (SWIG ActionPlugin) and `plugin.json` (IPC exec plugin).
+it ships `plugin.json` (IPC executable action) and `__init__.py` (SWIG bridge startup).
+The executable action runs `copperpour settings` to open the loopback settings page.
 `native_bridge.py` is a KiCad-10-only, opt-in bridge exposing only authenticated status
 and native Specctra export on an ephemeral loopback port; the plugin owns and removes
 the artifact and the caller cannot choose its path. Do not grow it into a general Python

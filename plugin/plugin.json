@@ -3,15 +3,17 @@
   "name": "Copperpour",
   "description": "AI-assisted PCB design via the Model Context Protocol: tools for schematic editing, PCB layout, routing, design review, and manufacturing export.",
   "runtime": {
-    "type": "exec"
+    "type": "python"
   },
   "actions": [
     {
-      "identifier": "start-server",
-      "name": "Copperpour",
-      "description": "Start the Copperpour AI design server",
-      "entrypoint": "bin/copperpour.exe",
-      "show-button": false,
+      "identifier": "settings",
+      "name": "Copperpour Settings",
+      "description": "Open Copperpour settings in your browser",
+      "entrypoint": "settings_launcher.py",
+      "show-button": true,
+      "icons-light": ["resources/icon.png"],
+      "icons-dark": ["resources/icon.png"],
       "scopes": ["pcb"]
     }
   ]

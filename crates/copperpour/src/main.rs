@@ -3,6 +3,7 @@ mod install;
 mod manifest;
 mod portable_skills;
 mod run_registry;
+mod settings;
 mod transaction_cli;
 mod transport;
 
@@ -38,6 +39,7 @@ const SUBCOMMANDS: &[&str] = &[
     "skill",
     "hook",
     "transaction",
+    "settings",
 ];
 
 fn classify(args: &[String]) -> Cli<'_> {
@@ -98,6 +100,7 @@ async fn main() -> Result<()> {
             let name = args.get(2).map(String::as_str).unwrap_or("");
             return install::print_hook_output(name);
         }
+        Cli::Subcommand("settings") => return settings::run(&args[2..]).await,
         Cli::Subcommand("transaction") => return transaction_cli::run(&args[2..]),
         Cli::Subcommand(_) | Cli::Server => {}
     }
@@ -133,10 +136,8 @@ async fn main() -> Result<()> {
     config::log_config_resolution(&config_resolution);
 
     // Record this server, and reap the records of servers that are gone
-    // (#103). This is the only spot that sees all three spawn paths — the
-    // Python ActionPlugin, KiCad 10's `exec` entrypoint, and an external MCP
-    // client — so it is the only spot where the bookkeeping cannot be skipped
-    // by launching a different way. The guard has to outlive every transport
+    // (#103). This is shared by all MCP launch commands. The guard has to
+    // outlive every transport
     // below: it holds the lock that proves this process is still alive.
     let _run_record = run_registry::sweep_and_register(&config.transport);
 
@@ -285,6 +286,10 @@ fn print_help_for(subcommand: Option<&str>) {
             println!("copperpour hook <name>\n");
             println!("Print one structured Claude hook response as JSON. Writes nothing.");
         }
+        Some("settings") => {
+            println!("copperpour settings [--config <settings.json>] [--no-browser]\n");
+            println!("Open the Copperpour settings page on loopback.");
+        }
         Some("transaction") => {
             println!("copperpour transaction status <project-dir>");
             println!("copperpour transaction recover <project-dir>");
@@ -315,6 +320,7 @@ fn print_help() {
     println!("Installer --skills-dir <absolute path> (or COPPERPOUR_SKILLS_DIR) selects portable skills only.");
     println!("  copperpour skill <name>  Print skill content (for hooks)");
     println!("  copperpour hook <name>   Print structured Claude hook JSON");
+    println!("  copperpour settings [--config <settings.json>] [--no-browser]");
     println!("  copperpour transaction status <project-dir>");
     println!("  copperpour transaction recover <project-dir>");
     println!("  copperpour transaction abandon <project-dir> <id> --force");

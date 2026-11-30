@@ -6,18 +6,14 @@
 #
 #   metadata.json                 PCM package manifest (version stamped in)
 #   plugins/                      installed into KiCAD's scripting/plugins dir
-#     __init__.py                 ActionPlugin launcher (settings dialog, server control)
-#     plugin.json                 KiCAD 10 IPC plugin manifest (entrypoint stamped)
-#     settings_dialog.py          wxPython settings UI
+#     __init__.py                 KiCad 10 native bridge bootstrap
+#     plugin.json                 KiCAD 10 IPC plugin manifest
+#     settings_launcher.py        IPC launcher for Copperpour Settings
 #     native_bridge.py            authenticated KiCad 10 native Specctra bridge
-#     resources/icon.png          toolbar icon (referenced by __init__.py)
-#     bin/copperpour                 the MCP server binary
+#     resources/icon.png          toolbar icon (referenced by plugin.json)
+#     bin/copperpour              the MCP server binary
 #   resources/
 #     icon.png                    icon shown in the PCM dialog
-#
-# The IPC entrypoint in plugin.json is stamped to this platform's binary name
-# (bin/copperpour) so the KiCAD 10 IPC action resolves on macOS/Linux, mirroring
-# build-pcm.ps1 which stamps bin/copperpour.exe for Windows.
 #
 # The package declares the platform it carries binaries for, so KiCAD's PCM
 # only offers it to machines that can run it. This package bundles one
@@ -93,29 +89,15 @@ staging="$(mktemp -d)/copperpour-pcm-$version"
 mkdir -p "$staging/plugins/bin" "$staging/plugins/resources" "$staging/resources"
 
 # Plugin files
-cp "$repo_root/plugin/__init__.py"        "$staging/plugins/"
-cp "$repo_root/plugin/plugin.json"        "$staging/plugins/"
-cp "$repo_root/plugin/settings_dialog.py" "$staging/plugins/"
-cp "$repo_root/plugin/native_bridge.py"   "$staging/plugins/"
-cp "$binary"                              "$staging/plugins/bin/$bin_name"
+cp "$repo_root/plugin/__init__.py"          "$staging/plugins/"
+cp "$repo_root/plugin/plugin.json"          "$staging/plugins/"
+cp "$repo_root/plugin/settings_launcher.py" "$staging/plugins/"
+cp "$repo_root/plugin/native_bridge.py"     "$staging/plugins/"
+cp "$binary"                                "$staging/plugins/bin/$bin_name"
 chmod +x "$staging/plugins/bin/$bin_name"
 # Icons: PCM dialog icon at resources/, toolbar icon inside plugins/
 cp "$repo_root/packaging/resources/icon.png" "$staging/resources/icon.png"
 cp "$repo_root/packaging/resources/icon.png" "$staging/plugins/resources/icon.png"
-
-# Stamp the IPC entrypoint to this platform's binary name. plugin.json ships a
-# Windows default (bin/copperpour.exe); the packaging step is authoritative so a
-# package built on any OS points at the binary it actually bundles.
-python3 - "$staging/plugins/plugin.json" "bin/$bin_name" <<'PY'
-import json, sys
-path, entry = sys.argv[1], sys.argv[2]
-m = json.load(open(path))
-for a in m.get("actions", []):
-    if a.get("entrypoint", "").startswith("bin/"):
-        a["entrypoint"] = entry
-json.dump(m, open(path, "w"), indent=2)
-open(path, "a").write("\n")
-PY
 
 # metadata.json: stamp version + install_size + platforms. download_* are
 # OMITTED inside the zip, matching build-pcm.ps1: the schema only requires

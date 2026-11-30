@@ -221,7 +221,7 @@ created without replacement, and the Freerouting child process is bounded and
 owned by Copperpour.
 
 On KiCad 10, `export_specctra_dsn` can optionally use the legacy Python
-ActionPlugin as a deliberately narrow native-export bridge. The plugin calls
+SWIG loader as a deliberately narrow native-export bridge. The plugin calls
 KiCad's own `pcbnew.ExportSpecctraDSN` on the UI thread and returns a
 plugin-owned temporary file over an authenticated loopback endpoint. Rust
 still captures the immutable IPC snapshot, rejects a board revision change,
@@ -329,11 +329,28 @@ your settings file or download a database at startup.
 
 ## Plugin, Viewer, And Packaging
 
-The KiCad 10 Python ActionPlugin opens the settings dialog and manages the optional
-native Specctra bridge. MCP clients registered with a Copperpour launch command
-start and manage their own stdio server. The separate executable IPC integration
-declared in `plugin.json` keeps its toolbar button hidden pending the KiCad 11
-transition. [#277](https://github.com/Copperpour/Copperpour/issues/277) · [#24](https://github.com/Copperpour/Copperpour/issues/24)
+### Copperpour Settings
+
+Enable the KiCad API server and select **Copperpour Settings** on the PCB Editor
+toolbar.
+The IPC plugin launches the same page as `copperpour settings` from a terminal.
+The page runs on a temporary loopback port even when the MCP transport is `stdio`.
+Select **End settings session**, close the browser tab, or let it expire after
+30 minutes to stop it.
+
+The PCM executable edits `settings.json` in the installed plugin directory.
+A standalone executable defaults to `settings.json` in the working directory.
+Use `copperpour settings --config /path/to/settings.json` to edit a specific JSON
+file, or add `--no-browser` to print the session URL for manual opening. Save
+updates only edited fields. Clear a custom KiCad command-line executable
+path to restore automatic detection. If another process changes the file,
+reload the page and reapply your edits.
+
+The KiCad 10 SWIG plugin starts the optional native Specctra bridge from the
+saved PCM setting at startup. After changing the setting, quit KiCad and reopen
+PCB Editor to apply it. MCP server settings take effect at the next server start,
+provided that server selects this file. MCP clients continue to launch their own
+servers.
 
 #### Standalone HTTP
 
@@ -374,14 +391,10 @@ The PCM assembly scripts in `packaging/build-pcm.ps1` and `build-pcm.sh` stage
 only metadata, plugin files, icons, and binaries. Repository developer
 documentation under `docs/` is intentionally not part of the install zip.
 
-Each script builds one platform's zip. `packaging/merge-pcm.py` combines the
-three into `copperpour-pcm-v<version>.zip`, the package KiCad's addon repository
-lists, because it rejects one version number listed once per platform. In it the
-Windows binaries stay in `plugins/bin/`, the Linux x86_64 and macOS ones move to
-`plugins/bin-linux-x86_64/` and `plugins/bin-macos/`, and
-`packaging/pcm-launcher.sh` becomes `plugins/bin/copperpour`, which execs the
-server for the machine it runs on. The server directories sit one level below
-`plugins/`, like `bin/`, so the server still finds `plugins/settings.json` one
-directory up, and `plugins/plugin.json` beside that directory. The IPC action's
-entrypoint is the launcher, which Windows cannot run; the action is hidden, and
-KiCad only logs an entrypoint it cannot run until the action is invoked.
+`packaging/merge-pcm.py` combines the three per-OS zips into the single
+multi-platform `copperpour-pcm-v<version>.zip` for KiCad's addon repository.
+Windows uses `plugins/bin/copperpour.exe`, Linux uses
+`plugins/bin-linux-x86_64/copperpour`, and macOS uses
+`plugins/bin-macos/copperpour`, with `plugins/bin/copperpour` as the POSIX
+launcher for MCP clients and `plugins/settings_launcher.py` as the cross-platform
+KiCad IPC entrypoint for **Copperpour Settings**.

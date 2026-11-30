@@ -40,3 +40,17 @@ jobs:
         run: cargo test --workspace --locked --lib --tests
       - name: Doctests
         run: cargo test --workspace --locked --doc
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Smoke-test PCM settings
+        run: |
+          set -euo pipefail
+          pcm_dir="$RUNNER_TEMP/pcm-settings"
+          mkdir -p "$pcm_dir"
+          cp target/debug/copperpour "$pcm_dir/copperpour"
+          xcrun strip -S "$pcm_dir/copperpour"
+          codesign --force --sign - --identifier copperpour "$pcm_dir/copperpour"
+          ./packaging/build-pcm.sh --version 0.0.0 --platform macos \
+            --binary "$pcm_dir/copperpour" --out "$pcm_dir"
+          python3 packaging/smoke-pcm-settings.py "$pcm_dir/copperpour-pcm-v0.0.0-macos.zip"
