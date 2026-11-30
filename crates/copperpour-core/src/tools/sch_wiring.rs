@@ -11760,6 +11760,27 @@ mod wire_end_junction_tests {
         assert_dots("pin 1 off the corner", &file(&path), &[]);
     }
 
+    #[tokio::test]
+    async fn a_pin_moved_onto_a_corner_with_a_short_arm_gets_a_dot() {
+        let handler = served().await;
+        let (_dir, path) = sheet();
+        draw(&handler, &path, &[((101.6, 101.6), T)]).await;
+        call(
+            &handler,
+            "connect_to_net",
+            &path,
+            json!({"pin_x": T.0, "pin_y": T.1, "direction": "up",
+                   "stub_length": 0.005, "net": "SHORT_ARM"}),
+        )
+        .await;
+        assert_dots("before moving the pin", &file(&path), &[]);
+        assert_eq!(
+            move_r1(&handler, &path, (114.3, 105.41)).await,
+            (json!(1), json!(0))
+        );
+        assert_dots("pin on the corner with a short arm", &file(&path), &[T]);
+    }
+
     /// Two wires crossing with nothing ending there are two nets. A pin
     /// landing on the crossing gets no dot, which would join them.
     #[tokio::test]
@@ -11867,6 +11888,7 @@ mod wire_end_junction_tests {
         pruned_dots: &[(f64, f64)],
     ) -> (tempfile::TempDir, std::path::PathBuf) {
         let (dir, dedicated_path) = dotted_sheet();
+        std::fs::copy(path, &dedicated_path).unwrap();
         let before = parse_sexp(&file(path)).unwrap();
         let wires = extract_wires(&before);
         let uuids = removed
@@ -11908,6 +11930,210 @@ mod wire_end_junction_tests {
         let handler = served().await;
         let (_dir, path) = dotted_sheet();
         compare_batch_wire_deletes(&handler, &path, &CROSS_ARMS[2..], &[CROSS]).await;
+    }
+
+    async fn delete_beside_short_arm(
+        replaced_arm: usize,
+        (start, end): Segment,
+        direction: &str,
+        removed: Segment,
+        pruned: &[(f64, f64)],
+    ) {
+        let handler = served().await;
+        let (_dir, path) = dotted_sheet();
+        let original = parse_sexp(&file(&path)).unwrap();
+        call(
+            &handler,
+            "delete_schematic_wire",
+            &path,
+            wire_json(CROSS_ARMS[replaced_arm]),
+        )
+        .await;
+        call(
+            &handler,
+            "connect_to_net",
+            &path,
+            json!({"pin_x": start.0, "pin_y": start.1, "direction": direction,
+                   "stub_length": 0.005,
+                   "net": "SHORT_TIP"}),
+        )
+        .await;
+        // Different names make the connectivity check depend on geometry.
+        call(
+            &handler,
+            "add_schematic_net_label",
+            &path,
+            json!({"x": 101.6, "y": 50.8, "net": "SHORT_ARM"}),
+        )
+        .await;
+        let stub = (start, end);
+        let before = parse_sexp(&file(&path)).unwrap();
+        assert_deleted_dots(&original, &before, &[]);
+        let wires = extract_wires(&before);
+        let short_uuid = wire_uuid(&wires, stub);
+        let (_single_dir, single) = dotted_sheet();
+        std::fs::copy(&path, &single).unwrap();
+        compare_batch_wire_deletes(&handler, &path, &[removed], pruned).await;
+        let body = call(
+            &handler,
+            "delete_schematic_wire",
+            &single,
+            json!({"uuid": wire_uuid(&wires, removed)}),
+        )
+        .await;
+        let expected_text = if pruned.is_empty() {
+            "Wire deleted."
+        } else {
+            "Wire deleted. Removed 1 orphaned junction(s)."
+        };
+        assert_eq!(body, expected_text);
+        let after = parse_sexp(&file(&path)).unwrap();
+        assert_eq!(parse_sexp(&file(&single)).unwrap(), after);
+        assert_eq!(wire_uuid(&extract_wires(&after), stub), short_uuid);
+
+        let text = call(
+            &handler,
+            "get_net_connectivity",
+            &path,
+            json!({"net": "SHORT_ARM"}),
+        )
+        .await;
+        let net: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let mut actual = net["wires"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|wire| wire["uuid"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        let mut expected = CROSS_ARMS
+            .iter()
+            .copied()
+            .filter(|&wire| wire != CROSS_ARMS[replaced_arm] && wire != removed)
+            .map(|wire| wire_uuid(&wires, wire))
+            .collect::<Vec<_>>();
+        if pruned.is_empty() {
+            expected.push(short_uuid);
+        }
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected, "{net}");
+
+        if !pruned.is_empty() {
+            // Move the short wire from near the cross to its saved point.
+            // Remove the unrelated nearby dot first: the stub writer would
+            // otherwise suppress a new dot as a duplicate.
+            let nearby_dot = after
+                .find_all("junction")
+                .into_iter()
+                .find(|dot| parse_at(dot) == Some((114.305, 50.805, 0.0)))
+                .unwrap();
+            call(
+                &handler,
+                "batch_delete",
+                &path,
+                json!({"uuids": [short_uuid, nearby_dot.find_str("uuid").unwrap()]}),
+            )
+            .await;
+            let undotted = parse_sexp(&file(&path)).unwrap();
+            call(
+                &handler,
+                "connect_to_net",
+                &path,
+                json!({"pin_x": start.0, "pin_y": start.1, "direction": "down",
+                       "stub_length": 0.005, "net": "SHORT_ARM"}),
+            )
+            .await;
+            assert_deleted_dots(&parse_sexp(&file(&path)).unwrap(), &undotted, &[CROSS]);
+        }
+    }
+
+    #[tokio::test]
+    async fn wire_delete_keeps_the_dot_beside_a_short_east_arm() {
+        delete_beside_short_arm(1, (CROSS, (114.305, 50.8)), "right", CROSS_ARMS[3], &[]).await;
+    }
+
+    #[tokio::test]
+    async fn wire_delete_keeps_the_dot_beside_a_reversed_short_north_arm() {
+        delete_beside_short_arm(2, ((114.3, 50.795), CROSS), "down", CROSS_ARMS[3], &[]).await;
+    }
+
+    #[tokio::test]
+    async fn wire_delete_prunes_the_dot_near_a_disconnected_short_wire() {
+        delete_beside_short_arm(
+            2,
+            ((114.3, 50.795), (114.3, 50.79)),
+            "up",
+            CROSS_ARMS[3],
+            &[CROSS],
+        )
+        .await;
+    }
+
+    async fn draw_reversed_short_stub_on_through_wire(split: bool) {
+        let handler = served().await;
+        let (_dir, path) = dotted_sheet();
+        let seed = parse_sexp(&file(&path)).unwrap();
+        let wires = extract_wires(&seed);
+        let uuids = CROSS_ARMS
+            .iter()
+            .map(|&arm| wire_uuid(&wires, arm))
+            .chain(
+                seed.find_all("junction")
+                    .into_iter()
+                    .filter(|dot| {
+                        parse_at(dot)
+                            .is_some_and(|(x, y, _)| [(114.305, 50.805), CROSS].contains(&(x, y)))
+                    })
+                    .map(|dot| dot.find_str("uuid").unwrap()),
+            )
+            .collect::<Vec<_>>();
+        call(&handler, "batch_delete", &path, json!({"uuids": uuids})).await;
+        draw(&handler, &path, &[(CROSS_ARMS[0].0, CROSS_ARMS[1].1)]).await;
+
+        let before = parse_sexp(&file(&path)).unwrap();
+        call(
+            &handler,
+            "connect_to_net",
+            &path,
+            json!({"pin_x": 114.3, "pin_y": 50.795, "direction": "down",
+                   "stub_length": 0.005, "net": "SHORT_ARM"}),
+        )
+        .await;
+        let drawn = parse_sexp(&file(&path)).unwrap();
+        if !split {
+            assert_deleted_dots(&drawn, &before, &[CROSS]);
+            return;
+        }
+        let added: Vec<_> = drawn
+            .find_all("junction")
+            .into_iter()
+            .filter(|dot| !before.find_all("junction").contains(dot))
+            .map(|dot| dot.find_str("uuid").unwrap())
+            .collect();
+        if !added.is_empty() {
+            call(&handler, "batch_delete", &path, json!({"uuids": added})).await;
+        }
+        let text = call(
+            &handler,
+            "split_wire_at_point",
+            &path,
+            json!({"x": CROSS.0, "y": CROSS.1}),
+        )
+        .await;
+        let split: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(split["junctions_added_count"], 1, "{split}");
+        let after = parse_sexp(&file(&path)).unwrap();
+        assert_deleted_dots(&after, &before, &[CROSS]);
+    }
+
+    #[tokio::test]
+    async fn short_stub_dots_the_contact_not_the_free_end() {
+        draw_reversed_short_stub_on_through_wire(false).await;
+    }
+
+    #[tokio::test]
+    async fn splitting_a_through_wire_dots_its_short_arm() {
+        draw_reversed_short_stub_on_through_wire(true).await;
     }
 
     #[tokio::test]
