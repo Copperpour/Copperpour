@@ -684,7 +684,7 @@ pub fn symbol_parts_for_body_style(
     body_style: u32,
 ) -> Vec<&SexpNode> {
     let mut parts = vec![sym_node];
-    for sub in unit_body_children(sym_node, unit, body_style) {
+    for sub in unit_body_children(sym_node, unit, Some(body_style)) {
         let mut stack = vec![sub];
         while let Some(part) = stack.pop() {
             parts.push(part);
@@ -1346,24 +1346,10 @@ pub fn extract_lib_pins(sym_node: &SexpNode) -> Vec<LibPin> {
 /// (pins directly on the symbol node, or in sub-symbols without the `_N_M`
 /// suffix, are always kept).
 pub fn extract_lib_pins_for_unit(sym_node: &SexpNode, unit: u32) -> Vec<LibPin> {
-    let mut out = Vec::new();
-    for pin in sym_node.find_all("pin") {
-        if let Some(lib_pin) = parse_lib_pin(pin) {
-            out.push(lib_pin);
-        }
-    }
-    for sub in sym_node.find_all("symbol") {
-        let sub_unit = sub
-            .get(1)
-            .and_then(|n| n.as_str())
-            .and_then(parse_subsymbol_unit);
-        match sub_unit {
-            Some(n) if n != 0 && n != unit => {} // another unit's pins: skip
-            // n == 0 (common), n == unit, or an un-suffixed name: keep all.
-            _ => collect_pins_recursive(sub, &mut out),
-        }
-    }
-    out
+    lib_pin_nodes_for_unit(sym_node, unit)
+        .into_iter()
+        .filter_map(parse_lib_pin)
+        .collect()
 }
 
 /// Pins of the placed unit and body style, with the types of its selected alternates.
@@ -1440,6 +1426,15 @@ pub fn lib_pin_nodes_for_body_style(
     unit: u32,
     body_style: u32,
 ) -> Vec<&SexpNode> {
+    lib_pin_nodes(sym_node, unit, Some(body_style))
+}
+
+/// Library pin nodes for the given unit across all body styles.
+pub fn lib_pin_nodes_for_unit(sym_node: &SexpNode, unit: u32) -> Vec<&SexpNode> {
+    lib_pin_nodes(sym_node, unit, None)
+}
+
+fn lib_pin_nodes(sym_node: &SexpNode, unit: u32, body_style: Option<u32>) -> Vec<&SexpNode> {
     let mut out = sym_node.find_all("pin");
     for sub in unit_body_children(sym_node, unit, body_style) {
         collect_pin_nodes(sub, &mut out);
@@ -1498,14 +1493,14 @@ fn selected_pin_alternate<'a>(
 fn unit_body_children(
     sym_node: &SexpNode,
     unit: u32,
-    body_style: u32,
+    body_style: Option<u32>,
 ) -> impl Iterator<Item = &SexpNode> {
     sym_node.find_all("symbol").into_iter().filter(move |sub| {
         let name = sub.get(1).and_then(|n| n.as_str()).unwrap_or_default();
         let sub_unit = parse_subsymbol_unit(name);
         let sub_style = sub_unit.and_then(|_| name.rsplit('_').next()?.parse::<u32>().ok());
         sub_unit.is_none_or(|n| n == 0 || n == unit)
-            && sub_style.is_none_or(|m| m == 0 || m == body_style)
+            && body_style.is_none_or(|style| sub_style.is_none_or(|m| m == 0 || m == style))
     })
 }
 
@@ -1527,7 +1522,8 @@ pub fn has_unmeasured_library_text(sym_node: &SexpNode, unit: u32, body_style: u
         node.find("text").is_some() || node.find_all("symbol").into_iter().any(has_text)
     }
 
-    sym_node.find("text").is_some() || unit_body_children(sym_node, unit, body_style).any(has_text)
+    sym_node.find("text").is_some()
+        || unit_body_children(sym_node, unit, Some(body_style)).any(has_text)
 }
 
 fn collect_pins_recursive(node: &SexpNode, out: &mut Vec<LibPin>) {

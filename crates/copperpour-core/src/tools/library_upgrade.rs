@@ -27,7 +27,7 @@ const TILDE_IS_TEXT: u32 = 20250318;
 /// The version below which KiCad converts `~text~` overbars to `~{text}`, in
 /// symbol libraries (`SCH_IO_KICAD_SEXPR_PARSER`, pins and the Value field) and
 /// footprints (`PCB_IO_KICAD_SEXPR_PARSER::parseEDA_TEXT`, every text).
-const NEW_OVERBARS: u32 = 20210606;
+pub(super) const NEW_OVERBARS: u32 = 20210606;
 
 /// The footprint version below which KiCad reads `(attr virtual)` as both
 /// exclusion flags, and a footprint without attributes as through-hole
@@ -257,7 +257,7 @@ fn hidden(node: &SexpNode) -> bool {
 
 /// KiCad's `ConvertToNewOverbarNotation` (`common/string_utils.cpp`): `~text~`
 /// overbars as `~{text}`, `~~` as `~`.
-fn new_overbars(old: &str) -> String {
+pub(super) fn new_overbars(old: &str) -> String {
     if old == "~" {
         return old.to_string();
     }
