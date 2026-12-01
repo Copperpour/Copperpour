@@ -3295,11 +3295,24 @@ fn closed_file_sibling_writers_accept_a_bare_filename() {
 fn stdio_ignores_unhandled_notifications_and_returns_method_not_found_for_unknown_requests() {
     let mut p = McpProcess::spawn();
 
-    // Send unhandled JSON-RPC notifications (no `id` field), then a `ping`
+    // Send unhandled JSON-RPC notifications (no `id` field), including a
+    // malformed id-less message and an id-less `tools/call`, then a `ping`
     // request. Reading the very next stdout frame directly proves no
     // unsolicited `id: null` error response was emitted for the notifications.
     p.notify("notifications/roots/list_changed");
     p.notify("notifications/cancelled");
+    writeln!(p.stdin, "{}", json!({"jsonrpc": "2.0", "method": 5})).unwrap();
+    writeln!(
+        p.stdin,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": "load_toolset", "arguments": {"name": "manufacturing"}}
+        })
+    )
+    .unwrap();
+    p.stdin.flush().unwrap();
 
     let ping_id = p.next_id;
     p.next_id += 1;

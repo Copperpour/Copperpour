@@ -429,8 +429,18 @@ impl McpHandler {
         let req: JsonRpcRequest = match serde_json::from_value(msg) {
             Ok(r) => r,
             Err(e) => {
+                let Some(id) = id else {
+                    debug!("Ignoring invalid notification: {}", e);
+                    return None;
+                };
+                // JSON-RPC 2.0 §4/§5: an id must be a String, Number, or Null;
+                // when the id cannot be detected, the response id MUST be Null.
+                let response_id = match id {
+                    Value::String(_) | Value::Number(_) | Value::Null => id,
+                    _ => Value::Null,
+                };
                 return Some(JsonRpcResponse::error(
-                    Value::Null,
+                    response_id,
                     JsonRpcError {
                         code: INVALID_REQUEST,
                         message: format!("Invalid request: {}", e),
@@ -440,20 +450,17 @@ impl McpHandler {
             }
         };
 
+        let Some(id) = id else {
+            self.handle_notification(&req);
+            return None;
+        };
+
         debug!("Handling method: {}", req.method);
 
         let result = self.dispatch(&req).await;
 
-        let Some(id) = id else {
-            if let Err(e) = result {
-                debug!("Ignoring error for notification {}: {}", req.method, e);
-            }
-            return None;
-        };
-
         match result {
-            Ok(None) => None, // notification — no response
-            Ok(Some(val)) => Some(JsonRpcResponse::success(id, val)),
+            Ok(val) => Some(JsonRpcResponse::success(id, val)),
             Err(e) => {
                 let code = if let Some(error) =
                     e.downcast_ref::<crate::guidance::ResourceRequestError>()
@@ -474,6 +481,20 @@ impl McpHandler {
                             .and_then(|error| error.data.clone()),
                     },
                 ))
+            }
+        }
+    }
+
+    /// Process a JSON-RPC notification (no `"id"` member).
+    /// Request-only methods such as `tools/call` and `initialize` are ignored
+    /// rather than dispatched so they cannot trigger silent side effects.
+    fn handle_notification(&self, req: &JsonRpcRequest) {
+        match req.method.as_str() {
+            "notifications/initialized" => {
+                debug!("Handling notification: {}", req.method);
+            }
+            method => {
+                warn!("Ignoring unhandled notification: {}", method);
             }
         }
     }
@@ -505,7 +526,7 @@ impl McpHandler {
         }
     }
 
-    async fn dispatch(&self, req: &JsonRpcRequest) -> anyhow::Result<Option<Value>> {
+    async fn dispatch(&self, req: &JsonRpcRequest) -> anyhow::Result<Value> {
         match req.method.as_str() {
             // ── Lifecycle ──────────────────────────────────────────────────
             "initialize" => {
@@ -531,10 +552,9 @@ impl McpHandler {
                     Some(notices.join("\n\n"))
                 };
                 let result = McpServerState::build_initialize_result(combined);
-                Ok(Some(serde_json::to_value(result)?))
+                Ok(serde_json::to_value(result)?)
             }
-            "notifications/initialized" => Ok(None),
-            "ping" => Ok(Some(json!({}))),
+            "ping" => Ok(json!({})),
 
             // ── Tool listing ───────────────────────────────────────────────
             "tools/list" => {
@@ -547,7 +567,7 @@ impl McpHandler {
                     tools,
                     next_cursor: None,
                 };
-                Ok(Some(serde_json::to_value(result)?))
+                Ok(serde_json::to_value(result)?)
             }
 
             // ── Tool execution ─────────────────────────────────────────────
@@ -558,19 +578,19 @@ impl McpHandler {
                 let call_result = self
                     .in_progress_scope(&params, self.execute_tool(&params))
                     .await;
-                Ok(Some(serde_json::to_value(call_result)?))
+                Ok(serde_json::to_value(call_result)?)
             }
 
             // Static embedded guidance only; resource reads never touch the filesystem.
-            "resources/list" => Ok(Some(crate::guidance::list_resources(req.params.as_ref())?)),
-            "resources/read" => Ok(Some(crate::guidance::read_resource(req.params.as_ref())?)),
+            "resources/list" => Ok(crate::guidance::list_resources(req.params.as_ref())?),
+            "resources/read" => Ok(crate::guidance::read_resource(req.params.as_ref())?),
             "resources/templates/list" => {
                 crate::guidance::validate_list_params(req.params.as_ref())?;
-                Ok(Some(json!({"resourceTemplates": []})))
+                Ok(json!({"resourceTemplates": []}))
             }
 
             // ── Unimplemented MCP methods ──────────────────────────────────
-            "prompts/list" => Ok(Some(json!({ "prompts": [] }))),
+            "prompts/list" => Ok(json!({ "prompts": [] })),
 
             method => {
                 warn!("Unknown method: {}", method);
@@ -3901,8 +3921,7 @@ mod client_adaptation_tests {
         let out = handler
             .dispatch(&request("tools/list", json!({})))
             .await
-            .expect("tools/list dispatches")
-            .expect("tools/list returns a result");
+            .expect("tools/list dispatches");
         out["tools"].as_array().expect("tools array").len()
     }
 
@@ -4000,7 +4019,6 @@ mod client_adaptation_tests {
             .dispatch(&request("initialize", initialize_from("claude-code")))
             .await
             .expect("initialize dispatches")
-            .expect("initialize returns a result")
     }
 
     /// Rules reach every session, independently of the optional drift notice.
@@ -6673,5 +6691,111 @@ mod jsonrpc_notification_tests {
             .expect("request with explicit null id must receive an error response");
         assert_eq!(null_id_resp.id, Value::Null);
         assert_eq!(null_id_resp.error.expect("error payload").code, -32601);
+
+        // Sending `notifications/initialized` with an `id` is a request, not a
+        // notification, so it gets `-32601` instead of being silently dropped.
+        let init_req_resp = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "notifications/initialized"
+            }))
+            .await
+            .expect("request with id for notifications/initialized must receive a response");
+        assert_eq!(init_req_resp.id, json!(1));
+        assert_eq!(init_req_resp.error.expect("error payload").code, -32601);
+    }
+
+    #[tokio::test]
+    async fn malformed_notification_without_id_receives_no_response() {
+        let handler = handler().await;
+
+        // Id-less messages that fail to deserialize into `JsonRpcRequest`
+        // must still receive no response (JSON-RPC 2.0 §4.1).
+        for msg in [
+            json!({"jsonrpc": "2.0", "method": 5}),
+            json!({"method": "ping"}),
+        ] {
+            let response = handler.handle_message(msg.clone()).await;
+            assert!(
+                response.is_none(),
+                "malformed notification {msg} unexpectedly got a response: {response:?}"
+            );
+        }
+
+        // Malformed requests with a valid JSON-RPC `id` (String, Number, Null)
+        // receive -32600 echoing that `id` (JSON-RPC 2.0 §4/§5).
+        for valid_id in [json!(7), json!("req-7"), Value::Null] {
+            let resp = handler
+                .handle_message(json!({"jsonrpc": "2.0", "id": valid_id, "method": 5}))
+                .await
+                .expect("malformed request with id must receive INVALID_REQUEST");
+            assert_eq!(resp.id, valid_id);
+            assert!(resp.result.is_none());
+            assert_eq!(resp.error.expect("error payload").code, -32600);
+        }
+
+        // Non-spec `id` types (object, array, bool) fall back to `id: null`.
+        for invalid_id in [json!({"a": 1}), json!([2]), json!(true)] {
+            let resp = handler
+                .handle_message(json!({"jsonrpc": "2.0", "id": invalid_id, "method": 5}))
+                .await
+                .expect("malformed request with non-spec id must receive INVALID_REQUEST");
+            assert_eq!(
+                resp.id,
+                Value::Null,
+                "invalid id {invalid_id} must be normalized to null"
+            );
+            assert!(resp.result.is_none());
+            assert_eq!(resp.error.expect("error payload").code, -32600);
+        }
+    }
+
+    #[tokio::test]
+    async fn notification_tools_call_is_ignored_without_side_effects() {
+        let handler = handler().await;
+        assert!(
+            !handler.ctx.router.is_active("manufacturing").await,
+            "manufacturing should start unloaded so load_toolset produces an observable side effect"
+        );
+
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "method": "tools/call",
+                "params": {
+                    "name": "load_toolset",
+                    "arguments": { "name": "manufacturing" }
+                }
+            }))
+            .await;
+        assert!(
+            response.is_none(),
+            "id-less tools/call must not receive a response: {response:?}"
+        );
+        assert!(
+            !handler.ctx.router.is_active("manufacturing").await,
+            "id-less tools/call must not execute the tool or mutate server state"
+        );
+
+        // Positive control: the exact same tools/call with an `id` executes.
+        let resp = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {
+                    "name": "load_toolset",
+                    "arguments": { "name": "manufacturing" }
+                }
+            }))
+            .await
+            .expect("tools/call with id must receive a response");
+        assert_eq!(resp.id, json!(9));
+        assert!(resp.error.is_none(), "{resp:?}");
+        assert!(
+            handler.ctx.router.is_active("manufacturing").await,
+            "tools/call with id should have loaded manufacturing"
+        );
     }
 }
