@@ -210,6 +210,7 @@ fn nodes_a_board_leaves_out_read_as_kicads_defaults() {
 #[tokio::test]
 async fn a_board_whose_values_do_not_read_is_refused_untouched() {
     for (text, why) in [
+        (SET[..40].to_string(), "the board does not parse:"),
         (
             SET.replace(
                 "(pad_to_mask_clearance 0.05)",
@@ -232,19 +233,210 @@ async fn a_board_whose_values_do_not_read_is_refused_untouched() {
             SET.replace("\t(setup\n", "\t(not_setup\n"),
             "the board has no (setup …) block",
         ),
+        (
+            SET.replace("\t(version 20260206)\n", "")
+                .replace("\t(setup\n", "\t(not_setup\n"),
+            "the board has no (setup …) block",
+        ),
     ] {
         assert_ne!(text, SET);
         let (dir, board) = board_from(&text);
         let read = handle_get(&json!({"board": board}), &ctx_talking_to(String::new()))
             .await
             .unwrap();
-        assert_eq!(extract_error_kind(&read).as_deref(), Some("handler_error"));
-        assert!(body(&read).to_string().contains(why), "{}", body(&read));
+        let read_body = body(&read);
+        assert_eq!(
+            extract_error_kind(&read).as_deref(),
+            Some("malformed_file"),
+            "{read_body}"
+        );
+        assert_eq!(read_body["error"]["path"], board.display().to_string());
+        assert!(
+            read_body["error"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains(why)),
+            "{read_body}"
+        );
         let ctx = ctx_with_cli(&noop_cli(dir.path()));
         let plan = set(to_zero(&board), &ctx).await;
-        assert_eq!(extract_error_kind(&plan).as_deref(), Some("plan_blocked"));
-        assert!(body(&plan).to_string().contains(why), "{}", body(&plan));
+        let plan_body = body(&plan);
+        assert_eq!(
+            extract_error_kind(&plan).as_deref(),
+            Some("malformed_file"),
+            "{plan_body}"
+        );
+        assert_eq!(plan_body["error"]["path"], board.display().to_string());
+        assert!(
+            plan_body["error"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains(why)),
+            "{plan_body}"
+        );
         assert_eq!(std::fs::read_to_string(&board).unwrap(), text);
+    }
+}
+
+#[tokio::test]
+async fn nonstandard_setup_spacing_reads_and_blocks_in_place_edit() {
+    let spaced = SET.replace("\t(setup\n", "\t( setup\n");
+    assert_ne!(spaced, SET);
+    let (dir, board) = board_from(&spaced);
+    let read = handle_get(&json!({"board": board}), &ctx_talking_to(String::new()))
+        .await
+        .unwrap();
+    assert!(!read.is_error, "{}", body(&read));
+    assert_eq!(body(&read)["solder_mask"]["expansion_mm"], 0.05);
+    let ctx = ctx_with_cli(&noop_cli(dir.path()));
+    let plan = set(to_zero(&board), &ctx).await;
+    let plan_body = body(&plan);
+    assert_eq!(
+        extract_error_kind(&plan).as_deref(),
+        Some("plan_blocked"),
+        "{plan_body}"
+    );
+    assert!(
+        plan_body
+            .to_string()
+            .contains("not in standard '(setup' form"),
+        "{plan_body}"
+    );
+    assert!(
+        plan_body
+            .to_string()
+            .contains("kicad-cli pcb upgrade --force"),
+        "{plan_body}"
+    );
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), spaced);
+}
+
+#[tokio::test]
+async fn a_missing_or_malformed_board_returns_structured_errors_over_dispatch() {
+    let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        kicad_cli: String::new(),
+        kicad_binary: String::new(),
+        ipc_address: String::new(),
+        project_dir: None,
+        jlcpcb_db_path: None,
+        auto_load_toolsets: true,
+        eager_toolsets: true,
+    })
+    .await
+    .unwrap();
+
+    let call = |name: &'static str, arguments: Value| {
+        let handler = &handler;
+        async move {
+            let response = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1099,
+                    "method": "tools/call",
+                    "params": { "name": name, "arguments": arguments }
+                }))
+                .await
+                .expect("tools/call receives a response");
+            assert!(response.error.is_none(), "{response:?}");
+            let result: CallToolResult =
+                serde_json::from_value(response.result.expect("a result")).unwrap();
+            assert!(result.is_error, "{}", body(&result));
+            result
+        }
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.kicad_pcb");
+    for (tool, args) in [
+        ("get_solder_mask_settings", json!({"board": missing})),
+        ("set_solder_mask_settings", to_zero(&missing)),
+    ] {
+        let result = call(tool, args).await;
+        let payload = body(&result);
+        assert_eq!(
+            extract_error_kind(&result).as_deref(),
+            Some("file_not_found"),
+            "{tool}: {payload}"
+        );
+        assert_eq!(payload["error"]["path"], missing.display().to_string());
+        assert_eq!(
+            payload["error"]["absolute_path"],
+            missing.display().to_string()
+        );
+    }
+
+    let malformed_text = SET.replace("\t(setup\n", "\t(not_setup\n");
+    let (_malformed_dir, malformed) = board_from(&malformed_text);
+    for (tool, args) in [
+        ("get_solder_mask_settings", json!({"board": malformed})),
+        ("set_solder_mask_settings", to_zero(&malformed)),
+    ] {
+        let result = call(tool, args).await;
+        let payload = body(&result);
+        assert_eq!(
+            extract_error_kind(&result).as_deref(),
+            Some("malformed_file"),
+            "{tool}: {payload}"
+        );
+        assert_eq!(payload["error"]["path"], malformed.display().to_string());
+        assert!(
+            payload["error"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("the board has no (setup …) block")),
+            "{tool}: {payload}"
+        );
+    }
+
+    // Non-UTF-8 board bytes must return malformed_file on both tools, not handler_error.
+    let bad_utf8_dir = tempfile::tempdir().unwrap();
+    let bad_utf8 = bad_utf8_dir.path().join("bad_utf8.kicad_pcb");
+    let raw_bytes = b"\xff\xfe(kicad_pcb)";
+    std::fs::write(&bad_utf8, raw_bytes).unwrap();
+    for (tool, args) in [
+        ("get_solder_mask_settings", json!({"board": bad_utf8})),
+        ("set_solder_mask_settings", to_zero(&bad_utf8)),
+    ] {
+        let result = call(tool, args).await;
+        let payload = body(&result);
+        assert_eq!(
+            extract_error_kind(&result).as_deref(),
+            Some("malformed_file"),
+            "{tool}: {payload}"
+        );
+        assert_eq!(payload["error"]["path"], bad_utf8.display().to_string());
+        assert!(
+            payload["error"]["reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.is_empty()),
+            "{tool}: {payload}"
+        );
+        assert_eq!(std::fs::read(&bad_utf8).unwrap(), raw_bytes);
+    }
+
+    // Large truncated board must return a bounded parse error, not echo the file.
+    let large_truncated = format!("(kicad_pcb\n{}\n(setup", " ".repeat(16 * 1024));
+    let (_large_dir, large_board) = board_from(&large_truncated);
+    for (tool, args) in [
+        ("get_solder_mask_settings", json!({"board": large_board})),
+        ("set_solder_mask_settings", to_zero(&large_board)),
+    ] {
+        let result = call(tool, args).await;
+        let payload = body(&result);
+        assert_eq!(
+            extract_error_kind(&result).as_deref(),
+            Some("malformed_file"),
+            "{tool}: {payload}"
+        );
+        let reason = payload["error"]["reason"].as_str().unwrap();
+        assert!(reason.starts_with("the board does not parse:"), "{reason}");
+        assert!(
+            reason.chars().count() <= 300,
+            "parse error echoed too much input ({} chars): {reason}",
+            reason.chars().count()
+        );
+        assert!(
+            payload.to_string().len() < 1024,
+            "response payload too large ({} bytes)",
+            payload.to_string().len()
+        );
     }
 }
 
@@ -440,6 +632,30 @@ async fn an_apply_that_changes_nothing_writes_nothing() {
     assert_eq!(answer["readback_verified"], true);
     assert!(answer.get("warning").is_none(), "{answer}");
     assert_eq!(std::fs::read_to_string(&board).unwrap(), SET);
+}
+
+#[tokio::test]
+async fn a_stale_revision_on_an_unchanged_apply_is_refused() {
+    let (dir, board) = board_from(SET);
+    let ctx = ctx_with_cli(&failing_cli(dir.path()));
+    let unchanged_args =
+        json!({"board": board, "expansion_mm": 0.05, "allow_bridges_in_footprints": true});
+    let plan = body(&set(unchanged_args.clone(), &ctx).await);
+    assert_eq!(plan["changed"], false);
+    let touched = SET.replace("(at 10 5)", "(at 10 6)");
+    assert_ne!(touched, SET);
+    std::fs::write(&board, &touched).unwrap();
+    let mut args = unchanged_args;
+    args["dry_run"] = json!(false);
+    args["expected_plan_revision"] = plan["plan_revision"].clone();
+    let result = set(args, &ctx).await;
+    assert_eq!(
+        extract_error_kind(&result).as_deref(),
+        Some("stale_target"),
+        "{}",
+        body(&result)
+    );
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), touched);
 }
 
 #[tokio::test]
