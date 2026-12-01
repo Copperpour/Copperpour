@@ -570,6 +570,8 @@ pub(super) async fn handle_get_footprint_info(
             .iter()
             .map(crate::tools::footprint_models::WrittenModel::to_json)
             .collect::<Vec<_>>(),
+        // Each field with what field_placements sets (#1080).
+        "fields": crate::tools::footprint_field_placements::listed_fields(&content),
         "path": path.to_str().unwrap_or("")
     });
     if args["include_pads"].as_bool().unwrap_or(false) {

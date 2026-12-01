@@ -33,6 +33,7 @@ mod drc_severity;
 pub mod easyeda;
 pub mod editor_navigation;
 mod erc_severity;
+mod footprint_field_placements;
 mod footprint_fields;
 mod footprint_graphics;
 mod footprint_kicad10;

@@ -1,6 +1,7 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
+use crate::tools::footprint_field_placements::FieldPlacement;
 use crate::tools::solder_margins::{self, Margin, Setting};
 use crate::tools::{ToolContext, ToolDef};
 use copperpour_sexp::writer::{
@@ -25,7 +26,8 @@ pub(super) fn tool() -> ToolDef {
     tool!(
         "set_footprint_metadata",
         "Atomically replace a footprint's description, tags, supported attributes, Value text, \
-         or its own solder mask and paste margins while preserving pads, graphics, properties, \
+         or its own solder mask and paste margins, and move, turn, hide, re-layer, resize or \
+         restyle its fields (field_placements), while preserving pads, graphics, properties, \
          groups, and models. Reports each changed field's previous and current value, and warns \
          when attributes drop the footprint type (smd/through_hole) or an attribute it does not \
          accept.",
@@ -59,7 +61,8 @@ pub(super) fn tool() -> ToolDef {
                 },
                 "solder_mask_margin": Margin::Mask.schema("footprint"),
                 "solder_paste_margin": Margin::Paste.schema("footprint"),
-                "solder_paste_margin_ratio": Margin::PasteRatio.schema("footprint")
+                "solder_paste_margin_ratio": Margin::PasteRatio.schema("footprint"),
+                "field_placements": super::footprint_field_placements::schema()
             },
             "required": ["footprint_path"],
             "additionalProperties": false
@@ -77,6 +80,8 @@ struct MetadataUpdate {
     value: Option<String>,
     /// The footprint's own margins to set, in KiCad's order.
     margins: Vec<(Margin, Setting)>,
+    /// Fields to place, in name order (#1080).
+    field_placements: Vec<(String, FieldPlacement)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +96,9 @@ struct PreparedMutation {
     changed_fields: Vec<&'static str>,
     /// `{field: {"previous": …, "current": …}}` for each changed field.
     changes: serde_json::Map<String, serde_json::Value>,
+    /// `{field: {"previous": placement, "current": placement}}` for each
+    /// field `field_placements` names, changed or not.
+    placements: serde_json::Map<String, serde_json::Value>,
     warnings: Vec<String>,
 }
 
@@ -157,6 +165,7 @@ async fn handle_set_footprint_metadata(
         "footprint_path": path.display().to_string(),
         "changed_fields": prepared.changed_fields,
         "changes": prepared.changes,
+        "field_placements": prepared.placements,
         "warnings": prepared.warnings
     })))
 }
@@ -184,16 +193,19 @@ fn parse_update(args: &serde_json::Value) -> Result<MetadataUpdate, MetadataErro
     let value = optional_string(args, "value")?;
     let margins = solder_margins::requested(args)
         .map_err(|refusal| invalid(refusal.field, refusal.reason))?;
+    let field_placements = super::footprint_field_placements::parse(args)
+        .map_err(|(field, reason)| invalid(&field, reason))?;
     if description.is_none()
         && tags.is_none()
         && attributes.is_none()
         && value.is_none()
         && margins.is_empty()
+        && field_placements.is_empty()
     {
         return Err(invalid(
             "metadata",
             "at least one of description, tags, attributes, value, solder_mask_margin, \
-             solder_paste_margin or solder_paste_margin_ratio must be supplied",
+             solder_paste_margin, solder_paste_margin_ratio or field_placements must be supplied",
         ));
     }
     Ok(MetadataUpdate {
@@ -202,6 +214,7 @@ fn parse_update(args: &serde_json::Value) -> Result<MetadataUpdate, MetadataErro
         attributes,
         value,
         margins,
+        field_placements,
     })
 }
 
@@ -363,6 +376,14 @@ fn prepare_mutation(
     for (margin, setting) in &update.margins {
         replacement = solder_margins::set_footprint_margin(replacement, *margin, setting);
     }
+    // Fields last, on the footprint as written so far (#1080).
+    let (placed, placements) =
+        super::footprint_field_placements::apply(&replacement, &update.field_placements)
+            .map_err(|(field, reason)| invalid(&field, reason))?;
+    if placed != replacement {
+        changed_fields.push("field_placements");
+    }
+    replacement = placed;
     let parsed = copperpour_sexp::parse_sexp(&replacement)
         .map_err(|error| invalid("metadata", format!("replacement does not parse: {error}")))?;
     if parsed.head() != Some("footprint") {
@@ -427,6 +448,7 @@ fn prepare_mutation(
         replacement,
         changed_fields,
         changes,
+        placements,
         warnings,
     })
 }
