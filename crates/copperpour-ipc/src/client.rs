@@ -104,6 +104,30 @@ struct PadGeometry {
     copper_layers: Vec<IpcPadLayerGeometry>,
 }
 
+/// The pad's shape offset from its copper layers, when every layer carries
+/// the same one: KiCad keeps one offset for the whole pad and writes it into
+/// each copper-layer entry of the pad-stack message, so the drill object can
+/// report it.
+fn drill_offset_from_layers(layers: &[kiapi::board::types::PadStackLayer]) -> Option<IpcVector2> {
+    let first = layers.first()?.offset;
+    if layers.iter().any(|layer| layer.offset != first) {
+        return None;
+    }
+    offset_in_mm(first)
+}
+
+/// The layer's shape offset in millimetres. KiCad's pad-stack serializer
+/// packs an absent offset as `{0, 0}` on every copper layer, so a zero
+/// offset reports as null, the same shape a saved read gives a pad whose
+/// file names no offset.
+fn offset_in_mm(point: Option<kiapi::common::types::Vector2>) -> Option<IpcVector2> {
+    let point = optional_point_in_mm(point)?;
+    if point.x == 0.0 && point.y == 0.0 {
+        return None;
+    }
+    Some(point)
+}
+
 fn pad_geometry(pad: &kiapi::board::types::Pad) -> PadGeometry {
     let Some(stack) = pad.pad_stack.as_ref() else {
         return PadGeometry {
@@ -121,7 +145,7 @@ fn pad_geometry(pad: &kiapi::board::types::Pad) -> PadGeometry {
             layer: layer_enum_to_name(layer.layer).to_string(),
             shape: pad_shape_name(layer.shape),
             size: optional_point_in_mm(layer.size),
-            offset: optional_point_in_mm(layer.offset),
+            offset: offset_in_mm(layer.offset),
             corner_rounding_ratio: (layer.corner_rounding_ratio != 0.0)
                 .then_some(layer.corner_rounding_ratio),
             chamfer_ratio: (layer.chamfer_ratio != 0.0).then_some(layer.chamfer_ratio),
@@ -135,6 +159,11 @@ fn pad_geometry(pad: &kiapi::board::types::Pad) -> PadGeometry {
         start_layer: (drill.start_layer != 0)
             .then(|| layer_enum_to_name(drill.start_layer).to_string()),
         end_layer: (drill.end_layer != 0).then(|| layer_enum_to_name(drill.end_layer).to_string()),
+        // KiCad's pad-stack message keeps the pad's shape offset on the
+        // copper geometry and carries none on the drill object. When every
+        // copper layer carries the same offset, report it here too, so a
+        // live read and a saved read name the same fact the same way.
+        offset: drill_offset_from_layers(&stack.copper_layers),
     });
     PadGeometry {
         rotation_deg: stack.angle.as_ref().map(|angle| angle.value_degrees),
@@ -9572,6 +9601,62 @@ mod preflight_refusal_tests {
         assert_eq!(
             found.reason,
             "the check could not complete: KiCad gave no copper outline for pad 1"
+        );
+    }
+}
+
+#[cfg(test)]
+mod pad_drill_offset_tests {
+    use super::*;
+
+    fn layer(offset: Option<kiapi::common::types::Vector2>) -> kiapi::board::types::PadStackLayer {
+        kiapi::board::types::PadStackLayer {
+            offset,
+            ..Default::default()
+        }
+    }
+
+    fn offset_nm(x_nm: i64, y_nm: i64) -> Option<kiapi::common::types::Vector2> {
+        Some(kiapi::common::types::Vector2 { x_nm, y_nm })
+    }
+
+    /// The drill offset a live read reports is the copper layers' shared
+    /// offset, the fact a saved read fills from `(drill … (offset …))`.
+    #[test]
+    fn agreeing_layer_offsets_become_the_drill_offset() {
+        let layers = vec![layer(offset_nm(100_000, 0)), layer(offset_nm(100_000, 0))];
+        assert_eq!(
+            drill_offset_from_layers(&layers),
+            Some(IpcVector2 { x: 0.1, y: 0.0 })
+        );
+    }
+
+    /// Layers that disagree are not one offset: KiCad keeps one offset per
+    /// pad, so a disagreement means something else wrote the stack, and the
+    /// drill offset stays unset rather than guessing.
+    #[test]
+    fn disagreeing_layer_offsets_report_no_drill_offset() {
+        let layers = vec![layer(offset_nm(100_000, 0)), layer(offset_nm(0, 100_000))];
+        assert_eq!(drill_offset_from_layers(&layers), None);
+    }
+
+    /// No copper layer, or none carrying an offset, reports no offset.
+    #[test]
+    fn no_layer_offset_reports_no_drill_offset() {
+        assert_eq!(drill_offset_from_layers(&[]), None);
+        assert_eq!(drill_offset_from_layers(&[layer(None)]), None);
+    }
+
+    /// KiCad packs an absent offset as `{0, 0}` on every copper layer; it
+    /// reports as null, like a saved read's absent clause.
+    #[test]
+    fn a_packed_zero_offset_reports_null() {
+        let layers = vec![layer(offset_nm(0, 0)), layer(offset_nm(0, 0))];
+        assert_eq!(drill_offset_from_layers(&layers), None);
+        assert_eq!(offset_in_mm(offset_nm(0, 0)), None);
+        assert_eq!(
+            offset_in_mm(offset_nm(100_000, 0)),
+            Some(IpcVector2 { x: 0.1, y: 0.0 })
         );
     }
 }

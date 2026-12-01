@@ -79,9 +79,16 @@ pub(crate) fn file_pad_drill(
     let first = if oval { 2 } else { 1 };
     let x = drill.get_f64(first)?;
     let y = drill.get_f64(first + 1).unwrap_or(x);
+    let offset = drill.find("offset").and_then(|offset| {
+        Some(copperpour_ipc::IpcVector2 {
+            x: offset.get_f64(1)?,
+            y: offset.get_f64(2)?,
+        })
+    });
     Some(copperpour_ipc::IpcPadDrill {
         shape: Some(if oval { "oval" } else { "circle" }.to_string()),
         size: Some(copperpour_ipc::IpcVector2 { x, y }),
+        offset,
         // The serialized pad drill does not independently name a layer span.
         // Do not turn the pad's wildcard/copper layer list into measured drill
         // endpoints; live IPC provides those when KiCad exposes them.
@@ -153,12 +160,20 @@ pub(crate) fn pad_info_from_sexp(
         .filter_map(copperpour_sexp::SexpNode::as_str)
         .map(str::to_string)
         .collect();
-    let offset = pad.find("offset").and_then(|offset| {
-        Some(copperpour_ipc::IpcVector2 {
-            x: offset.get_f64(1)?,
-            y: offset.get_f64(2)?,
-        })
-    });
+    // The pad's shape offset, the same fact the live read reports on each
+    // copper layer. KiCad nests it inside the `(drill …)` child, even on an
+    // SMD pad whose drill names no size; a direct `(offset …)` child is not
+    // a form KiCad writes, and is kept as a fallback.
+    let offset = pad
+        .find("drill")
+        .and_then(|drill| drill.find("offset"))
+        .or_else(|| pad.find("offset"))
+        .and_then(|offset| {
+            Some(copperpour_ipc::IpcVector2 {
+                x: offset.get_f64(1)?,
+                y: offset.get_f64(2)?,
+            })
+        });
     let corner_rounding_ratio = pad
         .find("roundrect_rratio")
         .and_then(|node| node.get_f64(1));

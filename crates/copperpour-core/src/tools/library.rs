@@ -117,41 +117,155 @@ fn footprint_drill_schema() -> serde_json::Value {
     })
 }
 
+/// The `drill_offset` argument: a pad-local `{x, y}` in millimetres, as KiCad
+/// nests it in the drill. `edit_footprint_pad` also accepts `"none"` to remove
+/// a saved offset; `create_footprint` has nothing to clear, so it takes only
+/// the object. The offset moves the copper pad shape away from the hole and
+/// rotates with the pad.
+fn footprint_drill_offset_schema(allow_clear: bool) -> serde_json::Value {
+    let object = json!({
+        "type": "object", "additionalProperties": false,
+        "properties": {
+            "x": {"type": "number"},
+            "y": {"type": "number"}
+        },
+        "required": ["x", "y"]
+    });
+    let mut description = "Pad-local drill offset in millimetres, as KiCad nests it in the drill: \
+         the copper pad shape sits this far from the hole, which stays at the \
+         pad's position, in pad-local axes, and rotates with the pad. Requires \
+         drill on a thru_hole or np_thru_hole pad, and must keep the hole \
+         within the pad shape (checked per axis)."
+        .to_string();
+    let mut one_of = vec![object];
+    if allow_clear {
+        description.push_str(
+            " \"none\" removes a saved offset; omitting the argument leaves it as it is.",
+        );
+        one_of.push(json!({"type": "string", "const": "none"}));
+    }
+    json!({
+        "description": description,
+        "oneOf": one_of
+    })
+}
+
+/// What a `drill_offset` argument asks for.
+pub(super) enum DrillOffsetRequest {
+    /// The copper pad shape sits this pad-local `{x, y}` in millimetres from
+    /// the hole, which stays at the pad's position.
+    Set { x: f64, y: f64 },
+    /// Remove a saved offset; `edit_footprint_pad` only.
+    Clear,
+}
+
+/// Parse a `drill_offset` argument. Callers decide whether the clear form is
+/// allowed; both intentions need a drilled hole, checked against the pad.
+pub(super) fn parse_drill_offset_request(
+    value: &serde_json::Value,
+) -> Result<DrillOffsetRequest, String> {
+    if let Some(object) = value.as_object() {
+        if object.len() != 2 {
+            return Err("drill_offset requires exactly x and y".into());
+        }
+        let point = |axis: &str| -> Result<f64, String> {
+            let value = object
+                .get(axis)
+                .ok_or("drill_offset requires exactly x and y".to_string())?;
+            value
+                .as_f64()
+                .filter(|mm| mm.is_finite())
+                .ok_or(format!("drill_offset {axis} must be a finite number"))
+        };
+        let x = point("x")?;
+        let y = point("y")?;
+        return Ok(DrillOffsetRequest::Set { x, y });
+    }
+    if value.as_str() == Some("none") {
+        return Ok(DrillOffsetRequest::Clear);
+    }
+    Err("drill_offset must be an {x, y} object in millimetres, or \"none\" to remove it".into())
+}
+
+/// Which argument refused a drill: the dimensions or the offset.
+#[derive(Debug)]
+pub(super) struct DrillRefusal {
+    pub(super) field: &'static str,
+    pub(super) reason: String,
+}
+
 fn footprint_drill_sexp(
     value: &serde_json::Value,
+    offset: Option<(f64, f64)>,
     pad_type: &str,
     pad_width: f64,
     pad_height: f64,
-) -> Result<String, String> {
+) -> Result<String, DrillRefusal> {
+    let refuse = |field: &'static str, reason: String| DrillRefusal { field, reason };
     if !matches!(pad_type, "thru_hole" | "np_thru_hole") {
-        return Err("drill requires a thru_hole or np_thru_hole pad".into());
+        return Err(refuse(
+            "drill",
+            "drill requires a thru_hole or np_thru_hole pad".into(),
+        ));
     }
     let (width, height, oval) = if let Some(diameter) = value.as_f64() {
         (diameter, diameter, false)
     } else if let Some(object) = value.as_object() {
         if object.len() != 3 || object.get("shape").and_then(|s| s.as_str()) != Some("oval") {
-            return Err("oval drill requires exactly shape, width, and height".into());
+            return Err(refuse(
+                "drill",
+                "oval drill requires exactly shape, width, and height".into(),
+            ));
         }
         let width = value["width"]
             .as_f64()
-            .ok_or("drill width must be a number")?;
+            .ok_or_else(|| refuse("drill", "drill width must be a number".into()))?;
         let height = value["height"]
             .as_f64()
-            .ok_or("drill height must be a number")?;
+            .ok_or_else(|| refuse("drill", "drill height must be a number".into()))?;
         (width, height, true)
     } else {
-        return Err("drill must be a positive diameter or an oval object".into());
+        return Err(refuse(
+            "drill",
+            "drill must be a positive diameter or an oval object".into(),
+        ));
     };
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
-        return Err("drill dimensions must be finite and positive".into());
+        return Err(refuse(
+            "drill",
+            "drill dimensions must be finite and positive".into(),
+        ));
     }
     if width > pad_width || height > pad_height {
-        return Err("drill dimensions must fit within the pad size".into());
+        return Err(refuse(
+            "drill",
+            "drill dimensions must fit within the pad size".into(),
+        ));
     }
+    if let Some((x, y)) = offset {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(refuse("drill_offset", "drill offset must be finite".into()));
+        }
+        // The offset must keep the hole inside the copper shape, the same
+        // fit-within-the-pad rule the dimensions follow, on each axis. The
+        // tolerance keeps a half-millimetre offset on a 2 mm pad from failing
+        // on 2*0.5 + 1.0 > 2.0 floating-point noise.
+        let fits =
+            |axis_offset: f64, hole: f64, pad: f64| 2.0 * axis_offset.abs() + hole - pad <= 1e-9;
+        if !fits(x, width, pad_width) || !fits(y, height, pad_height) {
+            return Err(refuse(
+                "drill_offset",
+                "drill offset must keep the hole within the pad".into(),
+            ));
+        }
+    }
+    let offset_sexp = offset
+        .map(|(x, y)| format!(" (offset {x} {y})"))
+        .unwrap_or_default();
     Ok(if oval {
-        format!("(drill oval {width} {height})")
+        format!("(drill oval {width} {height}{offset_sexp})")
     } else {
-        format!("(drill {width})")
+        format!("(drill {width}{offset_sexp})")
     })
 }
 
@@ -251,6 +365,7 @@ pub fn tools() -> Vec<ToolDef> {
                                 "width": { "type": "number" },
                                 "height": { "type": "number" },
                                 "drill": footprint_drill_schema(),
+                                "drill_offset": footprint_drill_offset_schema(false),
                                 "layers": {
                                     "type": "array",
                                     "items": { "type": "string" },
@@ -309,7 +424,7 @@ pub fn tools() -> Vec<ToolDef> {
         ),
         tool!(
             "edit_footprint_pad",
-            "Edit the size, shape, corner ratio, custom shape, position, drill, layers, zone connection, fabrication property, or solder mask and paste margins of a pad in an existing .kicad_mod footprint file. Each margin, the corner ratio and the layers are reported with their previous and current value; a custom shape is reported as read back from the pad as written.",
+            "Edit the size, shape, corner ratio, custom shape, position, drill, drill offset, layers, zone connection, fabrication property, or solder mask and paste margins of a pad in an existing .kicad_mod footprint file. Each margin, the corner ratio, the drill offset and the layers are reported with their previous and current value; a custom shape is reported as read back from the pad as written.",
             json!({
                 "type": "object",
                 "properties": {
@@ -334,6 +449,7 @@ pub fn tools() -> Vec<ToolDef> {
                     },
                     "custom_shape": super::pad_primitives::custom_shape_schema(),
                     "drill": footprint_drill_schema(),
+                    "drill_offset": footprint_drill_offset_schema(true),
                     "layers": {
                         "type": "array",
                         "items": { "type": "string", "enum": PAD_LAYER_NAMES },

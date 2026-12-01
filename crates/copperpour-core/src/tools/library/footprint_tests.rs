@@ -199,7 +199,8 @@ fn edit_footprint_pad_schema_exposes_batch_renumbering_compatibly() {
 #[test]
 fn pad_shape_change_adds_and_removes_shape_specific_children() {
     let circle = r#"(pad "1" smd circle (at 0 0) (size 2 1) (layers "F.Cu" "F.Mask"))"#;
-    let rounded = edit_footprint_pad_block(circle, &json!({}), None, Some("roundrect")).unwrap();
+    let rounded =
+        edit_footprint_pad_block(circle, &json!({}), None, Some("roundrect"), None).unwrap();
     assert!(rounded.contains(r#"(pad "1" smd roundrect"#), "{rounded}");
     assert!(rounded.contains("(roundrect_rratio 0.25)"), "{rounded}");
     parse_sexp(&rounded).unwrap();
@@ -212,7 +213,7 @@ fn pad_shape_change_adds_and_removes_shape_specific_children() {
   (chamfer_ratio 0.2)
   (chamfer top_left)
 )"#;
-    let oval = edit_footprint_pad_block(chamfered, &json!({}), None, Some("oval")).unwrap();
+    let oval = edit_footprint_pad_block(chamfered, &json!({}), None, Some("oval"), None).unwrap();
     assert!(oval.contains(r#"(pad "1" smd oval"#), "{oval}");
     for removed in ["roundrect_rratio", "chamfer_ratio", "(chamfer "] {
         assert!(!oval.contains(removed), "left {removed} in {oval}");
@@ -223,10 +224,11 @@ fn pad_shape_change_adds_and_removes_shape_specific_children() {
 #[test]
 fn changing_one_pad_dimension_preserves_the_other() {
     let pad = r#"(pad "1" smd rect (at 0 0) (size 2 1) (layers "F.Cu"))"#;
-    let wider = edit_footprint_pad_block(pad, &json!({ "width": 3.5 }), None, None).unwrap();
+    let wider = edit_footprint_pad_block(pad, &json!({ "width": 3.5 }), None, None, None).unwrap();
     assert!(wider.contains("(size 3.5 1)"), "{wider}");
 
-    let taller = edit_footprint_pad_block(pad, &json!({ "height": 4.5 }), None, None).unwrap();
+    let taller =
+        edit_footprint_pad_block(pad, &json!({ "height": 4.5 }), None, None, None).unwrap();
     assert!(taller.contains("(size 2 4.5)"), "{taller}");
 }
 
@@ -1425,6 +1427,437 @@ async fn oval_drill_invalid_payloads_leave_files_unchanged() {
     assert!(!tmp.path().join("SMD.kicad_mod").exists());
 }
 
+/// The file's tokens on one line, so assertions can match a multi-line drill
+/// block the way KiCad's Prettify lays it out (the nested offset always gets
+/// its own line).
+fn flattened(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(" )", ")")
+}
+
+#[tokio::test]
+async fn create_footprint_writes_drill_offsets_on_round_and_oval_pads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("OFFSET.kicad_mod");
+    let created = handle_create_footprint(
+        &json!({
+            "output": path.to_string_lossy(), "name": "OFFSET",
+            "pads": [
+                {"number":"1","type":"thru_hole","shape":"oval","x":0.0,"y":0.0,
+                 "width":1.0,"height":2.0,"rotation":90.0,
+                 "drill":{"shape":"oval","width":0.6,"height":1.6},
+                 "drill_offset":{"x":0.15,"y":-0.1}},
+                {"number":"2","type":"np_thru_hole","shape":"circle","x":3.0,"y":0.0,
+                 "width":1.5,"height":1.5,"drill":0.8,
+                 "drill_offset":{"x":0.1,"y":0.0}},
+                {"number":"3","type":"thru_hole","shape":"circle","x":6.0,"y":0.0,
+                 "width":1.5,"height":1.5,"drill":0.8,"drill_offset":null}
+            ]
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!created.is_error, "{:?}", created.content);
+    let text = flattened(&std::fs::read_to_string(&path).unwrap());
+    // The offset is pad-local, as KiCad nests it in the drill; the rotated
+    // pad's offset stays in pad-local axes.
+    assert!(
+        text.contains("(drill oval 0.6 1.6 (offset 0.15 -0.1))"),
+        "{text}"
+    );
+    assert!(text.contains("(drill 0.8 (offset 0.1 0))"), "{text}");
+
+    let info = handle_get_footprint_info(
+        &json!({"footprint_path": path.to_string_lossy(), "include_pads": true}),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    let info: serde_json::Value = serde_json::from_str(&result_text(&info)).unwrap();
+    assert_eq!(info["source"], "file");
+    let pads = info["pads"].as_array().unwrap();
+    assert_eq!(
+        pads[0]["drill"]["offset"],
+        json!({"x": 0.15, "y": -0.1}),
+        "{}",
+        pads[0]
+    );
+    assert_eq!(pads[1]["drill"]["offset"], json!({"x": 0.1, "y": 0.0}));
+    // An explicit null offset means no offset, like an omitted one.
+    assert_eq!(pads[2]["drill"]["offset"], serde_json::Value::Null);
+    // Pad 3's drill clause is exactly `(drill 0.8)`, with no nested offset;
+    // pads 1 and 2 do carry one.
+    assert!(text.contains("(drill 0.8)"), "{text}");
+}
+
+#[tokio::test]
+async fn edit_footprint_pad_preserves_replaces_and_clears_a_drill_offset() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("SLOT_OFFSET.kicad_mod");
+    let created = handle_create_footprint(
+        &json!({
+            "output": path.to_string_lossy(), "name": "SLOT_OFFSET",
+            "pads": [
+                {"number":"1","type":"thru_hole","shape":"oval","x":0.0,"y":0.0,
+                 "width":1.0,"height":2.0,
+                 "drill":{"shape":"oval","width":0.6,"height":1.6},
+                 "drill_offset":{"x":0.15,"y":-0.1}},
+                {"number":"2","type":"thru_hole","shape":"circle","x":3.0,"y":0.0,
+                 "width":1.5,"height":1.5,"drill":0.8,
+                 "drill_offset":{"x":0.1,"y":0.0}}
+            ]
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!created.is_error, "{:?}", created.content);
+
+    // An omitted offset survives a drill-dimension edit.
+    let edited = handle_edit_footprint_pad(
+        &json!({
+            "footprint_path": path.to_string_lossy(), "pad_number": "1",
+            "drill": {"shape": "oval", "width": 0.7, "height": 1.7}
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!edited.is_error, "{:?}", edited.content);
+    let text = flattened(&std::fs::read_to_string(&path).unwrap());
+    assert!(
+        text.contains("(drill oval 0.7 1.7 (offset 0.15 -0.1))"),
+        "{text}"
+    );
+
+    // An offset object replaces the saved offset, without restating the drill.
+    let edited = handle_edit_footprint_pad(
+        &json!({
+            "footprint_path": path.to_string_lossy(), "pad_number": "1",
+            "drill_offset": {"x": 0.1, "y": 0.1}
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!edited.is_error, "{:?}", edited.content);
+    let text = flattened(&std::fs::read_to_string(&path).unwrap());
+    assert!(
+        text.contains("(drill oval 0.7 1.7 (offset 0.1 0.1))"),
+        "{text}"
+    );
+
+    // "none" removes the offset, keeping the drill.
+    let edited = handle_edit_footprint_pad(
+        &json!({
+            "footprint_path": path.to_string_lossy(), "pad_number": "1",
+            "drill_offset": "none"
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!edited.is_error, "{:?}", edited.content);
+    let text = flattened(&std::fs::read_to_string(&path).unwrap());
+    assert!(text.contains("(drill oval 0.7 1.7)"), "{text}");
+    let pad1 = text
+        .split("(pad \"2\"")
+        .next()
+        .expect("pad 1 precedes pad 2");
+    assert!(
+        !pad1.contains("offset"),
+        "no offset may remain on pad 1: {pad1}"
+    );
+
+    // The round pad: clear, then set, both without restating the drill.
+    let edited = handle_edit_footprint_pad(
+        &json!({
+            "footprint_path": path.to_string_lossy(), "pad_number": "2",
+            "drill_offset": "none"
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!edited.is_error, "{:?}", edited.content);
+    let text = flattened(&std::fs::read_to_string(&path).unwrap());
+    assert!(text.contains("(drill 0.8)"), "{text}");
+    let edited = handle_edit_footprint_pad(
+        &json!({
+            "footprint_path": path.to_string_lossy(), "pad_number": "2",
+            "drill_offset": {"x": -0.1, "y": 0.2}
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!edited.is_error, "{:?}", edited.content);
+    let text = flattened(&std::fs::read_to_string(&path).unwrap());
+    assert!(text.contains("(drill 0.8 (offset -0.1 0.2))"), "{text}");
+    assert!(parse_sexp(&std::fs::read_to_string(&path).unwrap()).is_ok());
+}
+
+#[tokio::test]
+async fn drill_offset_refusals_leave_the_file_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("REFUSE.kicad_mod");
+    let created = handle_create_footprint(
+        &json!({
+            "output": path.to_string_lossy(), "name": "REFUSE",
+            "pads": [
+                {"number":"1","type":"thru_hole","shape":"oval","x":0.0,"y":0.0,
+                 "width":1.0,"height":2.0,
+                 "drill":{"shape":"oval","width":0.6,"height":1.6},
+                 "drill_offset":{"x":0.15,"y":-0.1}},
+                {"number":"2","type":"smd","shape":"rect","x":3.0,"y":0.0,
+                 "width":1.5,"height":1.5}
+            ]
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!created.is_error, "{:?}", created.content);
+    let before = std::fs::read(&path).unwrap();
+
+    let edit = |path: &std::path::Path, pad_number: &str, drill_offset: serde_json::Value| {
+        let path = path.to_path_buf();
+        let pad_number = pad_number.to_string();
+        async move {
+            handle_edit_footprint_pad(
+                &json!({
+                    "footprint_path": path.to_string_lossy(), "pad_number": pad_number,
+                    "drill_offset": drill_offset
+                }),
+                &test_ctx(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    // An SMD pad has no drilled hole to offset.
+    let result = edit(&path, "2", json!({"x": 0.1, "y": 0.0})).await;
+    assert!(result.is_error, "{:?}", result.content);
+    // The refusal names the argument the caller passed, not the drill.
+    let parsed: serde_json::Value = serde_json::from_str(&result_text(&result)).unwrap();
+    assert_eq!(
+        parsed["error"]["field"],
+        "drill_offset",
+        "{}",
+        result_text(&result)
+    );
+    // A non-numeric offset component.
+    let result = edit(&path, "1", json!({"x": "0.1", "y": 0.0})).await;
+    assert!(result.is_error);
+    // An offset that pushes the copper shape far enough from the hole that
+    // the hole falls outside the pad.
+    let result = edit(&path, "1", json!({"x": 0.4, "y": 0.0})).await;
+    assert!(result.is_error);
+    // The same fit rule on the y axis alone: the oval pad is 2 mm tall, so a
+    // 0.4 mm offset leaves the hole outside the copper while x stays clear.
+    let result = edit(&path, "1", json!({"x": 0.0, "y": 0.4})).await;
+    assert!(result.is_error);
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "refused calls must not write"
+    );
+
+    // Setting and clearing on a drilled pad both succeed.
+    for result in [
+        edit(&path, "1", json!({"x": 0.1, "y": 0.0})).await,
+        edit(&path, "1", json!("none")).await,
+    ] {
+        assert!(!result.is_error, "{:?}", result.content);
+    }
+
+    // Create-side refusals: no output file appears.
+    for (pad, field) in [
+        (
+            json!({"number":"1","type":"thru_hole","shape":"circle","x":0.0,"y":0.0,
+                   "width":1.5,"height":1.5,"drill":0.8,"drill_offset":"none"}),
+            "pads[0].drill_offset",
+        ),
+        (
+            json!({"number":"1","type":"thru_hole","shape":"circle","x":0.0,"y":0.0,
+                   "width":1.5,"height":1.5,"drill_offset":{"x":0.1,"y":0.0}}),
+            "pads[0].drill_offset",
+        ),
+        (
+            json!({"number":"1","type":"smd","shape":"rect","x":0.0,"y":0.0,
+                   "width":1.5,"height":1.5,"drill":0.8,"drill_offset":{"x":0.1,"y":0.0}}),
+            "pads[0].drill",
+        ),
+        (
+            json!({"number":"1","type":"thru_hole","shape":"circle","x":0.0,"y":0.0,
+                   "width":1.5,"height":1.5,"drill":0.8,"drill_offset":{"x":0.9,"y":0.0}}),
+            "pads[0].drill_offset",
+        ),
+    ] {
+        let output = tmp.path().join("MUST_NOT_EXIST.kicad_mod");
+        let result = handle_create_footprint(
+            &json!({"output": output.to_string_lossy(), "name": "REFUSED", "pads": [pad]}),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_error, "{:?}", result.content);
+        assert!(!output.exists());
+        let text = result_text(&result);
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["error"]["field"], field, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn drill_offset_batch_edit_preflights_every_matched_pad() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("BATCH.kicad_mod");
+    // Two pads sharing number 1: a 2 mm pad where the offset fits and a 1 mm
+    // pad where the same offset would pull the copper shape away from the
+    // hole enough to leave the hole outside the copper.
+    let created = handle_create_footprint(
+        &json!({
+            "output": path.to_string_lossy(), "name": "BATCH",
+            "pads": [
+                {"number":"1","type":"thru_hole","shape":"circle","x":0.0,"y":0.0,
+                 "width":2.0,"height":2.0,"drill":0.8},
+                {"number":"1","type":"thru_hole","shape":"circle","x":4.0,"y":0.0,
+                 "width":1.0,"height":1.0,"drill":0.8}
+            ]
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!created.is_error, "{:?}", created.content);
+    let before = std::fs::read(&path).unwrap();
+
+    let result = handle_edit_footprint_pad(
+        &json!({
+            "footprint_path": path.to_string_lossy(), "pad_number": "1",
+            "match_all": true, "drill_offset": {"x": 0.5, "y": 0.0}
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(result.is_error, "{:?}", result.content);
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "one invalid target must leave the file unchanged"
+    );
+    assert!(result_text(&result).contains("drill_offset"));
+
+    // The same preflight with the invalid target first.
+    let path = tmp.path().join("BATCH_FIRST.kicad_mod");
+    let created = handle_create_footprint(
+        &json!({
+            "output": path.to_string_lossy(), "name": "BATCH_FIRST",
+            "pads": [
+                {"number":"1","type":"thru_hole","shape":"circle","x":0.0,"y":0.0,
+                 "width":1.0,"height":1.0,"drill":0.8},
+                {"number":"1","type":"thru_hole","shape":"circle","x":4.0,"y":0.0,
+                 "width":2.0,"height":2.0,"drill":0.8}
+            ]
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!created.is_error, "{:?}", created.content);
+    let before = std::fs::read(&path).unwrap();
+    let result = handle_edit_footprint_pad(
+        &json!({
+            "footprint_path": path.to_string_lossy(), "pad_number": "1",
+            "match_all": true, "drill_offset": {"x": 0.5, "y": 0.0}
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(result.is_error, "{:?}", result.content);
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "one invalid target must leave the file unchanged"
+    );
+}
+
+#[tokio::test]
+async fn served_drill_offset_survives_create_edit_read_dispatch() {
+    use crate::mcp::handler::McpHandler;
+    use crate::tools::ServerConfig;
+    let handler = McpHandler::new(ServerConfig {
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("SERVED.kicad_mod");
+
+    let call = |name: &str, arguments: serde_json::Value| {
+        json!({
+            "jsonrpc": "2.0", "id": 57, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}
+        })
+    };
+    let created = handler
+        .handle_message(call(
+            "create_footprint",
+            json!({
+                "output": path, "name": "SERVED",
+                "pads": [{"number":"1","type":"thru_hole","shape":"circle",
+                          "x":0.0,"y":0.0,"width":1.5,"height":1.5,"drill":0.8,
+                          "drill_offset":{"x":0.1,"y":0.0}}]
+            }),
+        ))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_ne!(created["isError"], true, "{created}");
+
+    // Editing the drill dimensions over dispatch preserves the offset.
+    let edited = handler
+        .handle_message(call(
+            "edit_footprint_pad",
+            json!({"footprint_path": path, "pad_number": "1", "drill": 0.9}),
+        ))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_ne!(edited["isError"], true, "{edited}");
+    assert!(
+        flattened(&std::fs::read_to_string(&path).unwrap()).contains("(drill 0.9 (offset 0.1 0))"),
+        "{}",
+        std::fs::read_to_string(&path).unwrap()
+    );
+
+    let info = handler
+        .handle_message(call(
+            "get_footprint_info",
+            json!({"footprint_path": path, "include_pads": true}),
+        ))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let report: serde_json::Value =
+        serde_json::from_str(info["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(report["source"], "file");
+    assert_eq!(
+        report["pads"][0]["drill"]["offset"],
+        json!({"x": 0.1, "y": 0.0})
+    );
+}
+
 #[test]
 fn oval_drill_schema_accepts_legacy_and_slot_rejects_invalid() {
     let schema = footprint_drill_schema();
@@ -1450,13 +1883,50 @@ fn oval_drill_schema_accepts_legacy_and_slot_rejects_invalid() {
         schema
     );
     assert_eq!(edit.input_schema["properties"]["drill"], schema);
+
+    let edit_offset = edit.input_schema["properties"]["drill_offset"].clone();
+    let offset_validator = jsonschema::draft202012::new(&edit_offset).unwrap();
+    assert!(offset_validator.is_valid(&json!({"x": 0.1, "y": -0.2})));
+    assert!(offset_validator.is_valid(&json!("none")));
+    for invalid in [json!(0.1), json!({"x": "0.1", "y": 0.0}), json!({"x": 0.1})] {
+        assert!(!offset_validator.is_valid(&invalid), "{invalid}");
+    }
+    let create_offset =
+        create.input_schema["properties"]["pads"]["items"]["properties"]["drill_offset"].clone();
+    let create_validator = jsonschema::draft202012::new(&create_offset).unwrap();
+    assert!(create_validator.is_valid(&json!({"x": 0.1, "y": -0.2})));
+    assert!(!create_validator.is_valid(&json!("none")));
 }
 
 #[test]
-fn oval_drill_edit_refuses_existing_offset() {
-    let pad = "(pad \"1\" thru_hole oval (at 0 0) (size 1 2) (drill oval 0.6 1.6 (offset 0.1 0)) (layers \"*.Cu\" \"*.Mask\"))";
-    let result = edit_footprint_pad_block(pad, &json!({"drill":0.5}), None, None);
-    assert!(result.unwrap_err().contains("offset"));
+fn oval_drill_edit_preserves_replaces_and_clears_a_saved_offset() {
+    let pad = r#"(pad "1" thru_hole oval (at 0 0) (size 1 2) (drill oval 0.6 1.6 (offset 0.1 0)) (layers "*.Cu" "*.Mask"))"#;
+    // Editing the dimensions alone keeps the saved offset.
+    let edited = edit_footprint_pad_block(pad, &json!({"drill":0.5}), None, None, None).unwrap();
+    assert!(edited.contains("(drill 0.5 (offset 0.1 0))"), "{edited}");
+    // "none" removes it; a set replaces it.
+    let cleared = edit_footprint_pad_block(
+        pad,
+        &json!({}),
+        None,
+        None,
+        Some(&DrillOffsetRequest::Clear),
+    )
+    .unwrap();
+    assert!(cleared.contains("(drill oval 0.6 1.6)"), "{cleared}");
+    assert!(!cleared.contains("offset"), "{cleared}");
+    let moved = edit_footprint_pad_block(
+        pad,
+        &json!({}),
+        None,
+        None,
+        Some(&DrillOffsetRequest::Set { x: -0.1, y: 0.2 }),
+    )
+    .unwrap();
+    assert!(
+        moved.contains("(drill oval 0.6 1.6 (offset -0.1 0.2))"),
+        "{moved}"
+    );
 }
 
 #[tokio::test]
@@ -2713,4 +3183,124 @@ mod create_footprint_replace_tests {
             "the concurrently created file must be preserved"
         );
     }
+}
+
+const DRILL_OFFSET_FIXTURE: &str =
+    include_str!("../../../tests/fixtures/drill_offset_kicad10.kicad_mod");
+
+/// The KiCad-authored offset fixture (`drill_offset_kicad10.README.md`) is
+/// the oracle: the tools must read these offsets from it and preserve them.
+#[tokio::test]
+async fn kicad_authored_drill_offset_fixture_reads_back_and_preserves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("DRILL_OFFSET.kicad_mod");
+    std::fs::write(&path, DRILL_OFFSET_FIXTURE).unwrap();
+
+    let info = handle_get_footprint_info(
+        &json!({"footprint_path": path.to_string_lossy(), "include_pads": true}),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    let info: serde_json::Value = serde_json::from_str(&result_text(&info)).unwrap();
+    assert_eq!(info["source"], "file");
+    let pads = info["pads"].as_array().unwrap();
+    assert_eq!(pads.len(), 3);
+    // The offsets restated from the fixture README's oracle table, KiCad
+    // 10.0.8's own save.
+    assert_eq!(pads[0]["number"], "");
+    assert_eq!(pads[0]["pad_type"], "np_thru_hole");
+    assert_eq!(pads[0]["drill"]["offset"], json!({"x": 0.1, "y": 0.0}));
+    assert_eq!(pads[1]["number"], "1");
+    assert_eq!(pads[1]["drill"]["shape"], "oval");
+    assert_eq!(pads[1]["drill"]["offset"], json!({"x": 0.15, "y": -0.1}));
+    assert_eq!(pads[2]["number"], "2");
+    assert_eq!(pads[2]["drill"]["offset"], json!({"x": 0.1, "y": 0.0}));
+    // The same offsets on the copper layers, the field a live read reports
+    // them on, so both sources name the fact the same way.
+    assert_eq!(
+        pads[0]["copper_layers"][0]["offset"],
+        json!({"x": 0.1, "y": 0.0}),
+        "{}",
+        pads[0]
+    );
+    assert_eq!(
+        pads[1]["copper_layers"][0]["offset"],
+        json!({"x": 0.15, "y": -0.1})
+    );
+    assert_eq!(
+        pads[2]["copper_layers"][0]["offset"],
+        json!({"x": 0.1, "y": 0.0})
+    );
+
+    // An edit that leaves the offset out preserves it on the fixture.
+    let edited = handle_edit_footprint_pad(
+        &json!({
+            "footprint_path": path.to_string_lossy(), "pad_number": "1",
+            "drill": {"shape": "oval", "width": 0.7, "height": 1.7}
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!edited.is_error, "{:?}", edited.content);
+    let text = flattened(&std::fs::read_to_string(&path).unwrap());
+    assert!(
+        text.contains("(drill oval 0.7 1.7 (offset 0.15 -0.1))"),
+        "{text}"
+    );
+}
+
+/// An SMD pad whose saved drill names only a shape offset, as pcbnew writes
+/// it. The read reports the offset on the copper layers like a drilled pad's
+/// (with `drill` null, as there is no size); a `drill_offset` edit refuses
+/// with a message that says the pad is not drilled, and writes nothing.
+#[tokio::test]
+async fn an_smd_pads_saved_shape_offset_is_reported_and_refuses_edits() {
+    let smd_variant = DRILL_OFFSET_FIXTURE.replacen(
+        "\t(pad \"2\" thru_hole circle\n\t\t(at 0 0)\n\t\t(size 1.5 1.5)\n\t\t(drill 0.8\n\t\t\t(offset 0.1 0)\n\t\t)\n\t\t(layers \"*.Cu\" \"*.Mask\")",
+        "\t(pad \"2\" smd circle\n\t\t(at 0 0)\n\t\t(size 1.5 1.5)\n\t\t(drill (offset 0.1 0))\n\t\t(layers \"F.Cu\" \"F.Mask\")",
+        1,
+    );
+    assert_ne!(smd_variant, DRILL_OFFSET_FIXTURE);
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("DRILL_OFFSET.kicad_mod");
+    std::fs::write(&path, &smd_variant).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let info = handle_get_footprint_info(
+        &json!({"footprint_path": path.to_string_lossy(), "include_pads": true}),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    let info: serde_json::Value = serde_json::from_str(&result_text(&info)).unwrap();
+    let pads = info["pads"].as_array().unwrap();
+    assert_eq!(pads[2]["drill"], serde_json::Value::Null, "{}", pads[2]);
+    assert_eq!(
+        pads[2]["copper_layers"][0]["offset"],
+        json!({"x": 0.1, "y": 0.0}),
+        "{}",
+        pads[2]
+    );
+
+    let result = handle_edit_footprint_pad(
+        &json!({
+            "footprint_path": path.to_string_lossy(), "pad_number": "2",
+            "drill_offset": "none"
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(result.is_error, "{:?}", result.content);
+    let text = result_text(&result);
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed["error"]["field"], "drill_offset", "{text}");
+    assert!(text.contains("not drilled"), "{text}");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "refused calls must not write"
+    );
 }
