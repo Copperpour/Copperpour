@@ -43,6 +43,8 @@ use std::path::{Path, PathBuf};
 use crate::sourcing::catalog::*;
 #[cfg(feature = "jlcpcb")]
 use crate::sourcing::lcsc_api::*;
+#[cfg(feature = "jlcpcb")]
+use crate::sourcing::{LcscCatalog, Lookup};
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
@@ -244,15 +246,26 @@ fn require_db_path(args: &serde_json::Value, ctx: &ToolContext) -> Result<PathBu
     )
 }
 
-/// A query tool's catalog read, or the refusal to return, in the words every
-/// catalog tool uses (#209). An unreadable catalog keeps the `handler_error`
-/// kind a failed query had before.
 #[cfg(feature = "jlcpcb")]
-fn catalog_result<T>(lookup: crate::sourcing::Lookup<T>) -> Result<T, CallToolResult> {
+fn missing_catalog_result(catalog: &LcscCatalog, reason: String) -> CallToolResult {
+    let kind = match catalog.path() {
+        Some(path) => ToolErrorKind::file_not_found(path),
+        None => ToolErrorKind::FileNotFound {
+            path: String::new(),
+            absolute_path: String::new(),
+        },
+    };
+    CallToolResult::error_kind(kind, reason)
+}
+
+/// Translate required catalog reads to MCP results. A failed query keeps the
+/// `handler_error` kind it had before.
+#[cfg(feature = "jlcpcb")]
+fn catalog_result<T>(catalog: &LcscCatalog, lookup: Lookup<T>) -> Result<T, CallToolResult> {
     match lookup {
-        crate::sourcing::Lookup::Read(value) => Ok(value),
-        crate::sourcing::Lookup::Missing(reason) => Err(CallToolResult::error(reason)),
-        crate::sourcing::Lookup::Unreadable(reason) => Err(CallToolResult::error_kind(
+        Lookup::Read(value) => Ok(value),
+        Lookup::Missing(reason) => Err(missing_catalog_result(catalog, reason)),
+        Lookup::Unreadable(reason) => Err(CallToolResult::error_kind(
             ToolErrorKind::HandlerError {
                 reason: reason.clone(),
             },
@@ -449,10 +462,10 @@ async fn handle_search_jlcpcb_parts(
         Err(e) => return Ok(e),
     };
 
-    let catalog = crate::sourcing::LcscCatalog::resolve(args, ctx);
+    let catalog = LcscCatalog::resolve(args, ctx);
     let db_path = match catalog.available_path() {
         Ok(path) => path,
-        Err(reason) => return Ok(CallToolResult::error(reason)),
+        Err(reason) => return Ok(missing_catalog_result(&catalog, reason)),
     };
     let basic_only = args["basic_only"].as_bool().unwrap_or(false);
     let in_stock = args["in_stock"].as_bool().unwrap_or(true);
@@ -493,7 +506,7 @@ async fn handle_search_jlcpcb_parts(
             )
         })
         .await;
-    let (results, unknown_stock_excluded, schema_version) = match catalog_result(read) {
+    let (results, unknown_stock_excluded, schema_version) = match catalog_result(&catalog, read) {
         Ok(outcome) => outcome,
         Err(refusal) => return Ok(refusal),
     };
@@ -524,14 +537,14 @@ async fn handle_list_jlcpcb_categories(
     args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    let catalog = crate::sourcing::LcscCatalog::resolve(args, ctx);
+    let catalog = LcscCatalog::resolve(args, ctx);
     let contains = args["contains"]
         .as_str()
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_lowercase);
 
-    let rows = match catalog_result(catalog.read(list_categories).await) {
+    let rows = match catalog_result(&catalog, catalog.read(list_categories).await) {
         Ok(rows) => rows,
         Err(refusal) => return Ok(refusal),
     };
@@ -595,10 +608,10 @@ async fn handle_get_jlcpcb_part(
     args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    let catalog = crate::sourcing::LcscCatalog::resolve(args, ctx);
+    let catalog = LcscCatalog::resolve(args, ctx);
     let db_path = match catalog.available_path() {
         Ok(path) => path,
-        Err(reason) => return Ok(CallToolResult::error(reason)),
+        Err(reason) => return Ok(missing_catalog_result(&catalog, reason)),
     };
     let lcsc_id = require_str(args, "lcsc_id")
         .map_err(|e| anyhow::anyhow!("{:?}", e))?
@@ -618,7 +631,7 @@ async fn handle_get_jlcpcb_part(
             move |path| get_part(path, &lcsc_id)
         })
         .await;
-    let result = match catalog_result(read) {
+    let result = match catalog_result(&catalog, read) {
         Ok(result) => result,
         Err(refusal) => return Ok(refusal),
     };
@@ -630,10 +643,13 @@ async fn handle_get_jlcpcb_part(
             part["cached"] = json!(false);
             Ok(CallToolResult::text(serde_json::to_string(&part).unwrap()))
         }
-        None => Ok(CallToolResult::error(format!(
-            "Part not found in database: {}",
-            args["lcsc_id"].as_str().unwrap_or("")
-        ))),
+        None => Ok(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: "lcsc_id".into(),
+                reason: format!("no part with ID '{lcsc_id}' in the selected catalog"),
+            },
+            format!("Part not found in database: {lcsc_id}"),
+        )),
     }
 }
 
@@ -677,10 +693,10 @@ async fn handle_suggest_alternatives(
         ));
     };
 
-    let catalog = crate::sourcing::LcscCatalog::resolve(args, ctx);
+    let catalog = LcscCatalog::resolve(args, ctx);
     let db_path = match catalog.available_path() {
         Ok(path) => path,
-        Err(reason) => return Ok(CallToolResult::error(reason)),
+        Err(reason) => return Ok(missing_catalog_result(&catalog, reason)),
     };
     let policy = AlternativePolicy {
         min_stock_count: args["min_stock_count"]
@@ -714,7 +730,7 @@ async fn handle_suggest_alternatives(
     let read = catalog
         .read(move |path| query_alternative_candidates(path, &query_value, &packages))
         .await;
-    let (candidates, schema_version) = match catalog_result(read) {
+    let (candidates, schema_version) = match catalog_result(&catalog, read) {
         Ok(found) => found,
         Err(refusal) => return Ok(refusal),
     };
@@ -764,9 +780,10 @@ async fn handle_jlcpcb_stats(
     args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    let catalog = crate::sourcing::LcscCatalog::resolve(args, ctx);
+    let catalog = LcscCatalog::resolve(args, ctx);
     let Some(db_path) = catalog.path().map(Path::to_path_buf) else {
-        return Ok(CallToolResult::error(
+        return Ok(missing_catalog_result(
+            &catalog,
             catalog
                 .available_path()
                 .expect_err("no path is unavailable"),
@@ -786,7 +803,7 @@ async fn handle_jlcpcb_stats(
     let size_bytes = meta.len();
 
     let (count, category_count, schema_version, unknown) =
-        match catalog_result(catalog.read(catalog_stats).await) {
+        match catalog_result(&catalog, catalog.read(catalog_stats).await) {
             Ok(stats) => stats,
             Err(refusal) => return Ok(refusal),
         };
@@ -1379,19 +1396,25 @@ async fn handle_get_datasheet_url(
     let lcsc_id = args["lcsc_id"].as_str();
 
     if mpn.is_none() && lcsc_id.is_none() {
-        return Ok(CallToolResult::error("Provide either 'mpn' or 'lcsc_id'"));
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: "lcsc_id".into(),
+                reason: "required when 'mpn' is omitted".into(),
+            },
+            "Provide either 'mpn' or 'lcsc_id'",
+        ));
     }
 
     // The local catalog first: it already holds exact URLs, so a hit saves a
     // network round trip and works offline. Only a miss falls through to the
     // live LCSC API. A catalog that can't be read is reported, not hidden.
-    let catalog = crate::sourcing::LcscCatalog::resolve(args, ctx);
+    let catalog = LcscCatalog::resolve(args, ctx);
     let local = catalog.datasheet(lcsc_id, mpn).await;
     let local_catalog_error = match &local {
-        crate::sourcing::Lookup::Unreadable(reason) => Some(reason.clone()),
+        Lookup::Unreadable(reason) => Some(reason.clone()),
         _ => None,
     };
-    if let crate::sourcing::Lookup::Read(Some(url)) = local {
+    if let Lookup::Read(Some(url)) = local {
         return Ok(CallToolResult::text(
             serde_json::to_string(&json!({
                 "mpn": mpn,
@@ -3568,7 +3591,8 @@ mod catalog_unknown_values_tests {
             serde_json::from_value(response.result.expect("a result")).unwrap();
         match result.content.first() {
             Some(crate::mcp::protocol::ToolContent::Text { text }) => {
-                let mut body: serde_json::Value = serde_json::from_str(text).unwrap();
+                let mut body: serde_json::Value = serde_json::from_str(text)
+                    .unwrap_or_else(|error| panic!("{name}: {error}: {text}"));
                 body["is_error"] = json!(result.is_error);
                 body
             }
@@ -3827,14 +3851,12 @@ mod catalog_unknown_values_tests {
         assert!(stats.get("catalog_note").is_none());
     }
 
-    /// A row that cannot be read is an error, not a missing result.
-    /// Through served dispatch, every query tool refuses a missing or an
-    /// unreadable catalog in the same words, and keeps `handler_error` for
-    /// the unreadable one (#209).
     #[tokio::test]
     async fn query_tools_report_a_missing_or_unreadable_catalog_alike() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("absent.db");
+        let directory = dir.path().join("directory.db");
+        std::fs::create_dir(&directory).unwrap();
         let garbage = dir.path().join("garbage.db");
         std::fs::write(&garbage, "not a database").unwrap();
         let calls = [
@@ -3847,39 +3869,31 @@ mod catalog_unknown_values_tests {
             ),
         ];
 
-        // A missing catalog is a plain-text refusal, as it was before.
-        let raw = |handler: McpHandler, tool: &'static str, arguments: serde_json::Value| async move {
-            let response = handler
-                .handle_message(json!({
-                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                    "params": { "name": tool, "arguments": arguments }
-                }))
-                .await
-                .expect("tools/call receives a response");
-            let result: CallToolResult =
-                serde_json::from_value(response.result.expect("a result")).unwrap();
-            match result.content.first() {
-                Some(crate::mcp::protocol::ToolContent::Text { text }) => {
-                    (result.is_error, text.clone())
-                }
-                other => panic!("expected text content, got {other:?}"),
+        for unavailable in [&missing, &directory] {
+            let handler = served(unavailable).await;
+            for (tool, arguments) in &calls {
+                let body = call(&handler, tool, arguments.clone()).await;
+                assert_eq!(body["is_error"], true, "{tool}: {body}");
+                assert_eq!(body["error"]["kind"], "file_not_found", "{tool}: {body}");
+                assert_eq!(body["error"]["path"], json!(unavailable), "{tool}: {body}");
+                assert_eq!(
+                    body["error"]["absolute_path"],
+                    json!(unavailable),
+                    "{tool}: {body}"
+                );
+                assert_eq!(
+                    body["message"],
+                    format!(
+                        "no catalog at {}; run download_jlcpcb_database to build it",
+                        unavailable.display()
+                    ),
+                    "{tool}: {body}"
+                );
             }
-        };
-        for (tool, arguments) in &calls {
-            let (is_error, text) = raw(served(&missing).await, tool, arguments.clone()).await;
-            assert!(is_error, "{tool}: {text}");
-            assert_eq!(
-                text,
-                format!(
-                    "no catalog at {}; run download_jlcpcb_database to build it",
-                    missing.display()
-                ),
-                "{tool}"
-            );
+            let stats = call(&handler, "get_jlcpcb_database_stats", json!({})).await;
+            assert_eq!(stats["is_error"], false, "{stats}");
+            assert_eq!(stats["exists"], false, "{stats}");
         }
-        let handler = served(&missing).await;
-        let stats = call(&handler, "get_jlcpcb_database_stats", json!({})).await;
-        assert_eq!(stats["exists"], false, "{stats}");
 
         let handler = served(&garbage).await;
         for (tool, arguments) in calls
@@ -3897,6 +3911,87 @@ mod catalog_unknown_values_tests {
                 "{tool}: {body}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn catalog_queries_report_when_no_catalog_path_can_be_resolved() {
+        const CHILD: &str = "COPPERPOUR_TEST_NO_CATALOG_PATH_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tools::integration::catalog_unknown_values_tests::catalog_queries_report_when_no_catalog_path_can_be_resolved",
+                    "--nocapture",
+                ])
+                .current_dir(dir.path())
+                .env(CHILD, "1")
+                .env("HOME", "relative")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let handler = McpHandler::new(ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        for tool in ["list_jlcpcb_categories", "get_jlcpcb_database_stats"] {
+            let body = call(&handler, tool, json!({})).await;
+            assert_eq!(body["is_error"], true, "{tool}: {body}");
+            assert_eq!(body["error"]["kind"], "file_not_found", "{tool}: {body}");
+            assert_eq!(body["error"]["path"], "", "{tool}: {body}");
+            assert_eq!(body["error"]["absolute_path"], "", "{tool}: {body}");
+            assert_eq!(
+                body["message"],
+                "no catalog path: jlcpcb_db_path is not set and the home directory is unknown",
+                "{tool}: {body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_part_missing_from_the_catalog_names_the_lcsc_id_argument() {
+        let dir = tempfile::tempdir().unwrap();
+        let handler = served(&seed_current_catalog(
+            dir.path(),
+            JLCPCB_CATALOG_SCHEMA_VERSION,
+        ))
+        .await;
+        let part = call(&handler, "get_jlcpcb_part", json!({ "lcsc_id": "C1001" })).await;
+        assert_eq!(part["is_error"], false, "{part}");
+        assert_eq!(part["lcsc"], "C1001", "{part}");
+
+        let missing = call(&handler, "get_jlcpcb_part", json!({ "lcsc_id": "C9999" })).await;
+        assert_eq!(missing["is_error"], true, "{missing}");
+        assert_eq!(missing["error"]["kind"], "invalid_argument", "{missing}");
+        assert_eq!(missing["error"]["field"], "lcsc_id", "{missing}");
+        assert_eq!(
+            missing["error"]["reason"],
+            "no part with ID 'C9999' in the selected catalog"
+        );
+        assert_eq!(missing["message"], "Part not found in database: C9999");
+    }
+
+    #[tokio::test]
+    async fn datasheet_lookup_requires_an_identifier() {
+        let dir = tempfile::tempdir().unwrap();
+        let handler = served(&dir.path().join("absent.db")).await;
+        let body = call(&handler, "get_datasheet_url", json!({})).await;
+        assert_eq!(body["is_error"], true, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "lcsc_id", "{body}");
+        assert_eq!(body["error"]["reason"], "required when 'mpn' is omitted");
+        assert_eq!(body["message"], "Provide either 'mpn' or 'lcsc_id'");
     }
 
     #[tokio::test]
