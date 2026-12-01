@@ -1824,24 +1824,30 @@ fn has_junction_exits(
 // which would otherwise reach the file as they are (#766).
 
 pub fn format_wire(x1: f64, y1: f64, x2: f64, y2: f64) -> String {
-    format_schematic_line("wire", x1, y1, x2, y2)
+    format_wire_with_uuid(x1, y1, x2, y2, &crate::writer::new_uuid())
+}
+
+pub fn format_wire_with_uuid(x1: f64, y1: f64, x2: f64, y2: f64, uuid: &str) -> String {
+    format_schematic_line("wire", x1, y1, x2, y2, uuid)
 }
 
 pub fn format_bus(x1: f64, y1: f64, x2: f64, y2: f64) -> String {
-    format_schematic_line("bus", x1, y1, x2, y2)
+    format_schematic_line("bus", x1, y1, x2, y2, &crate::writer::new_uuid())
 }
 
-fn format_schematic_line(kind: &str, x1: f64, y1: f64, x2: f64, y2: f64) -> String {
+fn format_schematic_line(kind: &str, x1: f64, y1: f64, x2: f64, y2: f64, uuid: &str) -> String {
     let (x1, y1, x2, y2) = (round6(x1), round6(y1), round6(x2), round6(y2));
-    let uuid = crate::writer::new_uuid();
     format!(
         "({kind}\n\t\t(pts\n\t\t\t(xy {x1} {y1}) (xy {x2} {y2})\n\t\t)\n\t\t(stroke\n\t\t\t(width 0)\n\t\t\t(type default)\n\t\t)\n\t\t(uuid \"{uuid}\")\n\t)"
     )
 }
 
 pub fn format_junction(x: f64, y: f64) -> String {
+    format_junction_with_uuid(x, y, &crate::writer::new_uuid())
+}
+
+pub fn format_junction_with_uuid(x: f64, y: f64, uuid: &str) -> String {
     let (x, y) = (round6(x), round6(y));
-    let uuid = crate::writer::new_uuid();
     format!(
         "\n  (junction\n    (at {x} {y})\n    (diameter 0)\n    (color 0 0 0 0)\n    (uuid \"{uuid}\")\n  )"
     )

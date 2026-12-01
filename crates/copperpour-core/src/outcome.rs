@@ -18,6 +18,7 @@ pub const ADOPTED_OUTCOME_TOOLS: &[&str] = &[
     "add_rule_area",
     "add_schematic_component",
     "annotate_schematic",
+    "apply_schematic_split",
     "batch_place_components",
     "delete_zone",
     "move_schematic_objects_between_sheets",

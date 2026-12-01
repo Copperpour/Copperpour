@@ -205,6 +205,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "annotate_schematic",
     "apply_copper",
     "apply_schematic_cleanup",
+    "apply_schematic_split",
     "apply_specctra_ses",
     "apply_template",
     "assign_net_to_class",

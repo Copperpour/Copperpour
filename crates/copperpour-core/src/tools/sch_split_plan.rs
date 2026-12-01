@@ -55,9 +55,9 @@ pub(super) fn tool_def() -> ToolDef {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct SymbolId<'a> {
-    uuid: &'a str,
-    unit: u32,
+pub(super) struct SymbolId<'a> {
+    pub uuid: &'a str,
+    pub unit: u32,
 }
 
 #[derive(Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -404,7 +404,8 @@ fn handle_plan_schematic_split(args: &Value) -> anyhow::Result<CallToolResult> {
         let requested = read_selection(args)?;
         let (source, tree) = read_saved_sheet(&path)?;
         let instance_path = instance_path(&path, &source)?;
-        let mut report = split_report(&tree, &requested)?;
+        let mut report = Value::Null;
+        analyze(&tree, &requested, Some(&mut report))?;
         report["schematic"] = json!(path);
         report["source"] = json!("saved_file");
         report["sheet_instance_path"] = json!(instance_path);
@@ -571,7 +572,27 @@ fn apply_pin_alternates<'a>(
     Ok(names)
 }
 
-fn split_report(tree: &SexpNode, requested: &[SymbolId<'_>]) -> Result<Value, CallToolResult> {
+/// Each project-wide net the block touches: every name it carries on this
+/// sheet, and the block's pins on it. KiCad reports one of the names.
+pub(super) type GlobalNetPins = Vec<(BTreeSet<String>, BTreeSet<(String, String)>)>;
+
+pub(super) struct SplitAnalysis {
+    pub nets: NetGraph,
+    pub signals: BTreeMap<NetRoot, BTreeSet<String>>,
+    /// KiCad's name for each boundary signal, or its first pin in the block.
+    pub signal_names: BTreeMap<NetRoot, String>,
+    pub global_names: BTreeSet<String>,
+    pub global_pins: GlobalNetPins,
+    pub boundary_wires: Vec<String>,
+    pub child_aliases: BTreeMap<String, BTreeSet<NetRoot>>,
+}
+
+pub(super) fn analyze(
+    tree: &SexpNode,
+    requested: &[SymbolId<'_>],
+    report: Option<&mut Value>,
+) -> Result<SplitAnalysis, CallToolResult> {
+    let wants_advice = report.is_some();
     for kind in ["bus", "bus_entry", "bus_alias"] {
         if tree.find(kind).is_some() {
             return Err(blocked("Bus membership is not supported by this report."));
@@ -735,6 +756,10 @@ fn split_report(tree: &SexpNode, requested: &[SymbolId<'_>]) -> Result<Value, Ca
     let (mut signal_ports, mut rails, mut globals) = (0, 0, 0);
     let mut proposed_names = BTreeSet::new();
     let mut boundary_roots = BTreeSet::new();
+    let mut signals = BTreeMap::new();
+    let mut signal_names = BTreeMap::new();
+    let mut global_names = BTreeSet::new();
+    let mut global_pins = GlobalNetPins::new();
     let no_scopes = BTreeSet::new();
     let mut child_aliases = BTreeMap::<String, BTreeSet<NetRoot>>::new();
     for (root, aliases) in &scopes {
@@ -762,15 +787,12 @@ fn split_report(tree: &SexpNode, requested: &[SymbolId<'_>]) -> Result<Value, Ca
                 name.as_deref().unwrap_or("unnamed")
             )));
         }
-        let aliases: Vec<_> = scoped
-            .iter()
-            .map(|(scope, name)| json!({"name": name, "scope": scope}))
-            .collect();
         let is_rail = rail(scoped);
         let is_global = scope_kinds.contains(&Scope::Global);
         let crosses_project = is_global || scope_kinds.contains(&Scope::GlobalPower);
         if net.outside.is_empty() && !net.leaves_sheet && !crosses_project {
-            if net.inside.len() >= 2 {
+            if wants_advice && net.inside.len() >= 2 {
+                let aliases = report_aliases(scoped);
                 internal.push(json!({"name": name, "aliases": aliases, "pins": net.inside}));
             }
             continue;
@@ -788,6 +810,37 @@ fn split_report(tree: &SexpNode, requested: &[SymbolId<'_>]) -> Result<Value, Ca
                 "Sheet-local power net '{}' crosses the block boundary. It needs an explicit interface that keeps its scope.",
                 name.as_deref().unwrap_or("unnamed")
             )));
+        }
+        if crosses_project {
+            global_names.extend(scoped.iter().map(|(_, name)| name.clone()));
+            global_pins.push((
+                scoped
+                    .iter()
+                    .map(|(_, alias)| port_collision_key(alias))
+                    .collect(),
+                net.inside
+                    .iter()
+                    .map(|pin| (pin.reference.clone(), pin.number.clone()))
+                    .collect(),
+            ));
+        } else {
+            signals.insert(
+                *root,
+                scoped
+                    .iter()
+                    .filter(|(scope, _)| *scope == Scope::Local)
+                    .map(|(_, name)| name.clone())
+                    .collect(),
+            );
+            let pin = &net.inside[0];
+            signal_names.insert(
+                *root,
+                name.clone()
+                    .unwrap_or_else(|| format!("{} pin {}", pin.reference, pin.number)),
+            );
+        }
+        if !wants_advice {
+            continue;
         }
         let mut inside_islands = BTreeSet::new();
         let mut outside_islands = BTreeSet::new();
@@ -821,7 +874,7 @@ fn split_report(tree: &SexpNode, requested: &[SymbolId<'_>]) -> Result<Value, Ca
         };
         let mut entry = json!({
             "name": name,
-            "aliases": aliases,
+            "aliases": report_aliases(scoped),
             "kind": kind,
             "joined_by": joined_by,
             "pins_inside": net.inside,
@@ -943,34 +996,34 @@ fn split_report(tree: &SexpNode, requested: &[SymbolId<'_>]) -> Result<Value, Ca
     moved_power.sort_unstable();
     moved_power.dedup();
 
-    let parts = placed
-        .iter()
-        .filter(|(inst, _)| block_uuids.contains(inst.uuid.as_deref().unwrap()))
-        .map(|(inst, _)| &inst.reference)
-        .collect::<BTreeSet<_>>()
-        .len();
-    let mut reasons = Vec::new();
-    if internal.is_empty() {
-        reasons.push("the block hides no net: every net it uses also leaves it".to_owned());
-    } else if signal_ports > internal.len() {
-        reasons.push(format!(
-            "the block would expose {signal_ports} signals to hide {} nets",
-            internal.len()
-        ));
-    }
-    let recommendation = if reasons.is_empty() {
-        reasons.push(format!(
-            "The block would hide {} nets behind {signal_ports} signal ports.",
-            internal.len()
-        ));
-        "split"
-    } else {
-        "keep"
-    };
-    let (supporting_parts, stranded_parts) =
-        supporting_parts(&placed_pins, &drawn_wires, &drawn_exits, &nets, &scopes);
-
-    Ok(json!({
+    if let Some(report) = report {
+        let parts = placed
+            .iter()
+            .filter(|(inst, _)| block_uuids.contains(inst.uuid.as_deref().unwrap()))
+            .map(|(inst, _)| &inst.reference)
+            .collect::<BTreeSet<_>>()
+            .len();
+        let mut reasons = Vec::new();
+        if internal.is_empty() {
+            reasons.push("the block hides no net: every net it uses also leaves it".to_owned());
+        } else if signal_ports > internal.len() {
+            reasons.push(format!(
+                "the block would expose {signal_ports} signals to hide {} nets",
+                internal.len()
+            ));
+        }
+        let recommendation = if reasons.is_empty() {
+            reasons.push(format!(
+                "The block would hide {} nets behind {signal_ports} signal ports.",
+                internal.len()
+            ));
+            "split"
+        } else {
+            "keep"
+        };
+        let (supporting_parts, stranded_parts) =
+            supporting_parts(&placed_pins, &drawn_wires, &drawn_exits, &nets, &scopes);
+        *report = json!({
         "recommendation": recommendation,
         "requires_membership_review": !supporting_parts.is_empty(),
         "supporting_parts": supporting_parts,
@@ -991,7 +1044,24 @@ fn split_report(tree: &SexpNode, requested: &[SymbolId<'_>]) -> Result<Value, Ca
         "boundary_wires": boundary_wires,
         "boundary_labels": boundary_labels,
         "boundary_power_symbols": boundary_power_symbols,
-    }))
+        });
+    }
+    Ok(SplitAnalysis {
+        nets,
+        signals,
+        signal_names,
+        global_names,
+        global_pins,
+        boundary_wires,
+        child_aliases,
+    })
+}
+
+fn report_aliases(scoped: &BTreeSet<(Scope, String)>) -> Vec<Value> {
+    scoped
+        .iter()
+        .map(|(scope, name)| json!({"name": name, "scope": scope}))
+        .collect()
 }
 
 fn check_name(node: &SexpNode, kind: &str) -> Result<(), CallToolResult> {
@@ -1003,15 +1073,14 @@ fn check_name(node: &SexpNode, kind: &str) -> Result<(), CallToolResult> {
 }
 
 fn check_scalar_name(name: &str, kind: &str) -> Result<(), CallToolResult> {
+    scalar_name_problem(name, kind).map_or(Ok(()), |reason| Err(blocked(reason)))
+}
+
+pub(super) fn scalar_name_problem(name: &str, kind: &str) -> Option<String> {
     if !resolved_scalar_name(name) {
-        return Err(blocked(format!("Cannot resolve a saved {kind} name.")));
+        return Some(format!("Cannot resolve a saved {kind} name."));
     }
-    if is_bus_name(name) {
-        return Err(blocked(format!(
-            "Bus membership is not supported: {kind} '{name}'."
-        )));
-    }
-    Ok(())
+    is_bus_name(name).then(|| format!("Bus membership is not supported: {kind} '{name}'."))
 }
 
 fn resolved_scalar_name(name: &str) -> bool {
@@ -1019,7 +1088,7 @@ fn resolved_scalar_name(name: &str) -> bool {
     !name.is_empty() && !name.contains("${")
 }
 
-fn port_collision_key(name: &str) -> String {
+pub(super) fn port_collision_key(name: &str) -> String {
     stored_name(&unescaped(name))
 }
 

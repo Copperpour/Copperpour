@@ -212,3 +212,55 @@ Copperpour version that reads version 2 journals. Recover any pending journal be
 downgrading.
 
 Deleting the emptied source sheet and other hierarchy cleanup are separate steps.
+
+## Splitting a circuit behind sheet pins
+
+Use `plan_schematic_split` to see which nets a selected block would expose and
+which supporting parts might stay behind. It lists crossing wire islands for
+review. Its recommendation does not approve any edit.
+
+Use `apply_schematic_split` to preview a specific edit into an already placed,
+single-instance direct child. Close the editors as for a transfer. Ask the designer
+to choose the child, the objects to move, which crossing wires to cut, the existing
+global nets that keep their scope, and the name, shape and placement of each new
+port. The port is a matching parent sheet pin and child hierarchical label. The
+tool creates neither sheets nor global labels.
+
+Use the same arguments as for a transfer, plus `boundary`. For example:
+
+```json
+{
+  "cut_wire_uuids": ["CROSSING_WIRE_UUID"],
+  "keep_global_names": ["+5V", "GND"],
+  "ports": [{
+    "name": "LED_EN",
+    "shape": "input",
+    "parent_side": "left",
+    "child_label_rotation": 0,
+    "parent_route_mm": [[152.4, 81.28], [160.02, 81.28]],
+    "child_route_mm": [[60.96, 58.42], [58.42, 58.42]]
+  }]
+}
+```
+
+Each route starts at a saved pin or wire end on its side of the original net, in
+the coordinates **after** the transfer offset. Use horizontal or vertical legs.
+End the parent route on the chosen sheet-box edge and the child route at the new
+label. Save a placement that leaves room for the routes before previewing. An
+empty `cut_wire_uuids` is valid for a separation by local name alone. All wires
+and ports in the preview are explicit; Copperpour does not pick or reroute the
+block. For a contact that the cuts cannot separate, the usual transfer boundary
+check refuses.
+
+The dry run compares the original uncut project and the finished split through
+KiCad before it returns an applicable `plan_revision`. It refuses if either
+netlist cannot prove that the approved global names still identify the same
+pins in the block. Check the reported cuts, ports, routes, changed net names
+and PCB mappings. With the designer's approval,
+repeat the same call with `dry_run: false` and that exact `expected_plan_revision`.
+A changed request or intervening save requires another preview. Replaying a
+completed apply with its old revision cannot add another interface.
+
+Cuts, transfer and reconnection are staged before any file is written. A foreign
+join or a failed KiCad check leaves the saved project untouched. The PCB rules,
+revision checks and journal recovery above also apply to a split.

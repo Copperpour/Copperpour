@@ -409,6 +409,18 @@ impl RouteGuard {
         Some(Self::with_pins(before, from, also, pins, None, false))
     }
 
+    /// A split starts on an existing electrical root, not on every wire
+    /// crossing that point. Adding a junction must not connect another root.
+    pub(in crate::tools) fn for_drawn_anchor(
+        before: &copperpour_sexp::SexpNode,
+        from: (f64, f64),
+    ) -> Option<Self> {
+        let mut guard = Self::for_drawn_pins(before, from, &[])?;
+        // `with_pins` lists the root at `from` first.
+        guard.allowed.truncate(1);
+        Some(guard)
+    }
+
     fn for_saved_pins(
         before: &copperpour_sexp::SexpNode,
         from: (f64, f64),
