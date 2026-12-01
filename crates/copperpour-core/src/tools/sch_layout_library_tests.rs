@@ -176,7 +176,13 @@ fn record(head: &str, values: Vec<SexpNode>) -> SexpNode {
 fn changed_metadata(before: &SexpNode, after: &SexpNode) -> Vec<String> {
     // These parser edge cases are transient tree edits, never candidate files.
     // A KiCad resave collapses repeated cache blocks and body-style setters.
-    super::super::gate(before, after, &[], super::super::NetComparison::Layout)
+    super::super::gate(
+        before,
+        after,
+        &[],
+        super::super::NetComparison::Layout,
+        || None,
+    )
 }
 
 #[test]
