@@ -950,3 +950,154 @@ async fn differential_pair_reports_unserved_editor_through_dispatch() {
         assert_eq!(std::fs::read(&scene.board).unwrap(), before);
     }
 }
+
+#[tokio::test]
+async fn route_pad_to_pad_refuses_incomplete_footprint_inventory_without_copper() {
+    #[derive(Clone, Copy)]
+    enum InventoryMode {
+        MissingBody,
+        UnexpectedItemType,
+        ValidEmpty,
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("specctra_two_resistors.kicad_pcb");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        &board,
+    )
+    .unwrap();
+    let before = std::fs::read(&board).unwrap();
+
+    for (mode, expected_kind, expected_fragment) in [
+        (
+            InventoryMode::MissingBody,
+            "handler_error",
+            "no GetItems response payload",
+        ),
+        (
+            InventoryMode::UnexpectedItemType,
+            "handler_error",
+            "unexpected inventory item type",
+        ),
+        (
+            InventoryMode::ValidEmpty,
+            "invalid_argument",
+            "Footprint 'R1' not found on the board open in KiCad",
+        ),
+    ] {
+        let store = Arc::new(Mutex::new(ItemStore::default()));
+        let recorded = store.clone();
+        let document = board_document(&board.to_string_lossy());
+        let server = spawn_kicad_holding_board(&board, move |command| {
+            let mut store = recorded.lock().unwrap();
+            if command.type_url.ends_with("CreateItems") {
+                store.creates += 1;
+                return None;
+            }
+            if command.type_url.ends_with("UpdateItems") {
+                store.updates += 1;
+                return None;
+            }
+            if command.type_url.ends_with("DeleteItems") {
+                store.deletes += 1;
+                return None;
+            }
+            if command.type_url.ends_with("GetBoardEnabledLayers") {
+                return metadata_reply(command, &document, NetReply::Normal, false);
+            }
+            if command.type_url.ends_with("GetNets") {
+                let query =
+                    kiapi::board::commands::GetNets::decode(command.value.as_slice()).unwrap();
+                assert_eq!(query.board, Some(document.clone()));
+                return Some(pack_any(
+                    &kiapi::board::commands::NetsResponse {
+                        nets: vec![kiapi::board::types::Net {
+                            code: Some(kiapi::board::types::NetCode { value: 1 }),
+                            name: "VCC".into(),
+                        }],
+                    },
+                    "kiapi.board.commands.NetsResponse",
+                ));
+            }
+            if command.type_url.ends_with("GetItems") {
+                return match mode {
+                    InventoryMode::MissingBody => None,
+                    InventoryMode::UnexpectedItemType => Some(pack_any(
+                        &kiapi::common::commands::GetItemsResponse {
+                            header: None,
+                            status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                            items: vec![pack_any(
+                                &kiapi::board::types::Track::default(),
+                                "kiapi.board.types.Track",
+                            )],
+                        },
+                        "kiapi.common.commands.GetItemsResponse",
+                    )),
+                    InventoryMode::ValidEmpty => Some(pack_any(
+                        &kiapi::common::commands::GetItemsResponse {
+                            header: None,
+                            status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                            items: vec![],
+                        },
+                        "kiapi.common.commands.GetItemsResponse",
+                    )),
+                };
+            }
+            None
+        });
+
+        let handler = McpHandler::new(crate::tools::ServerConfig {
+            ipc_address: server.address().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let reply = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 1020,
+                "method": "tools/call",
+                "params": {
+                    "name": "route_pad_to_pad",
+                    "arguments": {
+                        "board": board,
+                        "net_name": "VCC",
+                        "ref1": "R1",
+                        "pad1": "1",
+                        "ref2": "R2",
+                        "pad2": "2",
+                        "layer": "F.Cu"
+                    }
+                }
+            }))
+            .await
+            .unwrap();
+        let result = reply.result.unwrap();
+        assert_eq!(result["isError"], true, "{result}");
+        let body: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error"]["kind"], expected_kind, "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains(expected_fragment),
+            "expected '{expected_fragment}' in {body}"
+        );
+        match mode {
+            InventoryMode::MissingBody | InventoryMode::UnexpectedItemType => {
+                assert_eq!(body["recovery"]["cause"], "preflight_refusal", "{body}");
+                assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
+            }
+            InventoryMode::ValidEmpty => {
+                assert_eq!(body["error"]["field"], "ref1", "{body}");
+            }
+        }
+        let store = store.lock().unwrap();
+        assert_eq!((store.creates, store.updates, store.deletes), (0, 0, 0));
+        assert_eq!(std::fs::read(&board).unwrap(), before);
+    }
+}

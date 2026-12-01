@@ -547,3 +547,248 @@ async fn a_pad_position_carries_the_source_of_the_reading() {
     assert_eq!(body["source"], json!("ipc"));
     assert_eq!(body["x"], json!(101.155));
 }
+
+#[derive(Clone, Copy)]
+enum FootprintInventoryReply {
+    MissingBody,
+    UnexpectedItemType,
+    ValidEmpty,
+}
+
+fn spawn_kicad_with_inventory_reply(
+    board: &std::path::Path,
+    reply: FootprintInventoryReply,
+) -> crate::test_support::MockIpcServer {
+    use copperpour_ipc::gen::kiapi;
+
+    let board = board.to_string_lossy().to_string();
+    crate::test_support::MockIpcServer::spawn("pad-inventory-evidence", move |request| {
+        let command = request.message.expect("a command");
+        let body = if command.type_url.ends_with("GetOpenDocuments") {
+            Some(copperpour_ipc::builders::pack_any(
+                &kiapi::common::commands::GetOpenDocumentsResponse {
+                    documents: vec![kiapi::common::types::DocumentSpecifier {
+                        r#type: kiapi::common::types::DocumentType::DoctypePcb as i32,
+                        project: None,
+                        identifier: Some(
+                            kiapi::common::types::document_specifier::Identifier::BoardFilename(
+                                board.clone(),
+                            ),
+                        ),
+                    }],
+                },
+                "kiapi.common.commands.GetOpenDocumentsResponse",
+            ))
+        } else if command.type_url.ends_with("GetItems") {
+            match reply {
+                FootprintInventoryReply::MissingBody => None,
+                FootprintInventoryReply::UnexpectedItemType => {
+                    Some(copperpour_ipc::builders::pack_any(
+                        &kiapi::common::commands::GetItemsResponse {
+                            header: None,
+                            status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                            items: vec![copperpour_ipc::builders::pack_any(
+                                &kiapi::board::types::Track::default(),
+                                "kiapi.board.types.Track",
+                            )],
+                        },
+                        "kiapi.common.commands.GetItemsResponse",
+                    ))
+                }
+                FootprintInventoryReply::ValidEmpty => Some(copperpour_ipc::builders::pack_any(
+                    &kiapi::common::commands::GetItemsResponse {
+                        header: None,
+                        status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                        items: vec![],
+                    },
+                    "kiapi.common.commands.GetItemsResponse",
+                )),
+            }
+        } else {
+            None
+        };
+        kiapi::common::ApiResponse {
+            status: Some(kiapi::common::ApiResponseStatus {
+                status: kiapi::common::ApiStatusCode::AsOk as i32,
+                error_message: String::new(),
+            }),
+            header: None,
+            message: body,
+        }
+    })
+}
+
+async fn served_pad_call(
+    ipc_address: String,
+    tool: &str,
+    arguments: serde_json::Value,
+) -> (bool, serde_json::Value) {
+    let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        ipc_address,
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let reply = handler
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1020,
+            "method": "tools/call",
+            "params": {
+                "name": tool,
+                "arguments": arguments
+            }
+        }))
+        .await
+        .unwrap();
+    let result = reply.result.expect("tools/call returned a JSON-RPC result");
+    let is_error = result["isError"].as_bool().unwrap_or(false);
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    let body = serde_json::from_str::<serde_json::Value>(text)
+        .unwrap_or_else(|_| panic!("{tool} returned non-JSON body: {text}"));
+    (is_error, body)
+}
+
+#[tokio::test]
+async fn live_pad_readers_skip_footprints_with_empty_references() {
+    let board = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/specctra_two_resistors.kicad_pcb");
+    let server = spawn_kicad_holding(
+        &board,
+        vec![
+            live_footprint("R1", vec![live_pad("1", 101.155, 66.11, "/VBUS")]),
+            // The open board contains an unrelated footprint whose reference was cleared.
+            live_footprint("", vec![live_pad("1", 120.0, 80.0, "")]),
+        ],
+    );
+
+    let (is_error, pads) = served_pad_call(
+        server.address().to_string(),
+        "get_component_pads",
+        json!({ "board": board, "reference": "R1", "board_source": "live" }),
+    )
+    .await;
+    assert!(!is_error, "{pads}");
+    assert_eq!(pads["source"], "ipc");
+    assert_eq!(pads["pad_count"], 1);
+    assert_eq!(pads["pads"][0]["number"], "1");
+    assert_eq!(pads["pads"][0]["net"], "/VBUS");
+
+    let (is_error, position) = served_pad_call(
+        server.address().to_string(),
+        "get_pad_position",
+        json!({ "board": board, "reference": "R1", "pad_number": "1" }),
+    )
+    .await;
+    assert!(!is_error, "{position}");
+    assert_eq!(position["source"], "ipc");
+    assert_eq!(position["x"], 101.155);
+    assert_eq!(position["y"], 66.11);
+}
+
+#[tokio::test]
+async fn live_pad_readers_refuse_incomplete_inventory_and_keep_missing_footprint_for_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let board = tmp.path().join("specctra_two_resistors.kicad_pcb");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        &board,
+    )
+    .unwrap();
+
+    for (reply, expected_fragment) in [
+        (
+            FootprintInventoryReply::MissingBody,
+            "no GetItems response payload",
+        ),
+        (
+            FootprintInventoryReply::UnexpectedItemType,
+            "unexpected inventory item type",
+        ),
+    ] {
+        let server = spawn_kicad_with_inventory_reply(&board, reply);
+        for (tool, args) in [
+            (
+                "get_component_pads",
+                json!({
+                    "board": board,
+                    "reference": "R1",
+                    "board_source": "live"
+                }),
+            ),
+            (
+                "get_component_pads",
+                json!({
+                    "board": board,
+                    "reference": "R1"
+                }),
+            ),
+            (
+                "get_pad_position",
+                json!({
+                    "board": board,
+                    "reference": "R1",
+                    "pad_number": "1",
+                    "board_source": "live"
+                }),
+            ),
+        ] {
+            let (is_error, body) = served_pad_call(server.address().to_string(), tool, args).await;
+            assert!(is_error, "{tool}: {body}");
+            assert_eq!(
+                body["error"]["kind"], "editor_unavailable",
+                "{tool}: {body}"
+            );
+            assert_eq!(body["error"]["editor"], "pcb", "{tool}: {body}");
+            assert_eq!(
+                body["recovery"]["cause"], "preflight_refusal",
+                "{tool}: {body}"
+            );
+            assert_eq!(
+                body["recovery"]["mutation_outcome"], "none",
+                "{tool}: {body}"
+            );
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expected_fragment),
+                "{tool}: expected '{expected_fragment}' in {body}"
+            );
+        }
+    }
+
+    let empty_server =
+        spawn_kicad_with_inventory_reply(&board, FootprintInventoryReply::ValidEmpty);
+    for (tool, args) in [
+        (
+            "get_component_pads",
+            json!({
+                "board": board,
+                "reference": "R1",
+                "board_source": "live"
+            }),
+        ),
+        (
+            "get_pad_position",
+            json!({
+                "board": board,
+                "reference": "R1",
+                "pad_number": "1",
+                "board_source": "live"
+            }),
+        ),
+    ] {
+        let (is_error, body) =
+            served_pad_call(empty_server.address().to_string(), tool, args).await;
+        assert!(is_error, "{tool}: {body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{tool}: {body}");
+        assert_eq!(body["error"]["field"], "reference", "{tool}: {body}");
+        assert_eq!(
+            body["message"], "Footprint 'R1' not found on the board open in KiCad",
+            "{tool}: {body}"
+        );
+    }
+}

@@ -2384,6 +2384,112 @@ fn a_footprint_absent_from_the_live_board_reads_as_none() {
 }
 
 #[test]
+fn a_valid_empty_footprint_inventory_reads_as_none() {
+    let mock = spawn_kicad_holding_items(vec![]);
+    let client = KiCadIpcClient::new(&mock.url);
+    let document = client
+        .find_open_board(&mock_board("test.kicad_pcb"))
+        .expect("the mock holds test.kicad_pcb");
+
+    assert!(client
+        .get_footprint_pads_in(document, "R1")
+        .expect("valid empty inventory")
+        .is_none());
+}
+
+#[test]
+fn footprint_pad_lookup_refuses_incomplete_or_invalid_get_items_evidence() {
+    let cases: Vec<(&str, Option<prost_types::Any>, &str)> = vec![
+        ("absent payload", None, "no GetItems response payload"),
+        (
+            "wrong response type",
+            Some(builders::pack_any(
+                &kiapi::common::commands::EndCommitResponse {},
+                "kiapi.common.commands.EndCommitResponse",
+            )),
+            "unexpected GetItems response type",
+        ),
+        (
+            "unexpected inventory item type",
+            Some(builders::pack_any(
+                &kiapi::common::commands::GetItemsResponse {
+                    header: None,
+                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                    items: vec![builders::pack_any(
+                        &kiapi::board::types::Track::default(),
+                        "kiapi.board.types.Track",
+                    )],
+                },
+                "kiapi.common.commands.GetItemsResponse",
+            )),
+            "unexpected inventory item type",
+        ),
+        (
+            "unreadable footprint instance",
+            Some(builders::pack_any(
+                &kiapi::common::commands::GetItemsResponse {
+                    header: None,
+                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                    items: vec![prost_types::Any {
+                        type_url: "type.googleapis.com/kiapi.board.types.FootprintInstance"
+                            .to_string(),
+                        value: vec![0xff],
+                    }],
+                },
+                "kiapi.common.commands.GetItemsResponse",
+            )),
+            "Cannot read footprint inventory",
+        ),
+    ];
+
+    for (label, reply_body, expected_fragment) in cases {
+        let mock = spawn_mock(move |request| {
+            let message = request.message.expect("request must pack a command");
+            if message.type_url.ends_with("GetOpenDocuments") {
+                let response = kiapi::common::commands::GetOpenDocumentsResponse {
+                    documents: vec![doc_for("test.kicad_pcb")],
+                };
+                return Some(reply_with(builders::pack_any(
+                    &response,
+                    "kiapi.common.commands.GetOpenDocumentsResponse",
+                )));
+            }
+            if message.type_url.ends_with("GetItems") {
+                return Some(match reply_body.clone() {
+                    Some(body) => reply_with(body),
+                    None => ok_response(),
+                });
+            }
+            Some(ok_response())
+        });
+
+        let client = KiCadIpcClient::new(&mock.url);
+        let document = client
+            .find_open_board(&mock_board("test.kicad_pcb"))
+            .expect("the mock holds test.kicad_pcb");
+
+        let error = client
+            .get_footprint_pads_in(document, "R1")
+            .expect_err(&format!(
+                "{label}: incomplete evidence must not read as None"
+            ));
+        let refusal = error
+            .downcast_ref::<copperpour_ipc::PreflightRefusal>()
+            .unwrap_or_else(|| panic!("{label}: expected PreflightRefusal, got {error:#}"));
+        assert_eq!(
+            refusal.cause,
+            copperpour_ipc::PreflightCause::CheckIncomplete,
+            "{label}: {refusal:?}"
+        );
+        assert!(
+            refusal.reason.contains(expected_fragment),
+            "{label}: expected '{expected_fragment}' in '{}'",
+            refusal.reason
+        );
+    }
+}
+
+#[test]
 fn pad_reads_target_the_named_board_among_several_open() {
     let captured: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let captured_in_mock = captured.clone();
