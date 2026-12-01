@@ -1648,6 +1648,10 @@ fn delete_readback_mismatch(
     None
 }
 
+#[path = "symbol_pin_add.rs"]
+mod add;
+pub(crate) use add::add_tool;
+
 #[cfg(test)]
 mod tests {
     use super::*;

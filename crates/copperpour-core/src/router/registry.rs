@@ -233,6 +233,7 @@ fn build_tools_for(name: &str) -> Option<Vec<ToolDef>> {
                     symbol_rename::tool(),
                     symbol_pins::batch_tool(),
                     symbol_pins::delete_tool(),
+                    symbol_pins::add_tool(),
                     symbol_graphics::tool(),
                 ])
                 .collect(),
