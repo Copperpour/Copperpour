@@ -1,0 +1,621 @@
+use super::*;
+
+const ISSUE_85_NET_TIE_2_MOD: &str =
+    include_str!("../../../../tests/fixtures/net_tie_2_smd_pad0.5mm_kicad10.kicad_mod");
+
+const ISSUE_85_LED_MOD: &str =
+    include_str!("../../../../tests/fixtures/issue_85_led_d5.0mm_kicad10.kicad_mod");
+
+const ISSUE_85_SFH2201_MOD: &str =
+    include_str!("../../../../tests/fixtures/custom_pads_sfh2201_kicad10.kicad_mod");
+
+const ISSUE_85_C_0603_MOD: &str =
+    include_str!("../../../../tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+
+const ISSUE_85_BEFORE_NT1: &[u8] =
+    include_bytes!("../../../../tests/fixtures/issue_85_parent_before_NT1.ipc.bin");
+
+const ISSUE_85_AFTER_NT1: &[u8] =
+    include_bytes!("../../../../tests/fixtures/issue_85_parent_after_NT1.ipc.bin");
+
+const ISSUE_85_BEFORE_D1: &[u8] =
+    include_bytes!("../../../../tests/fixtures/issue_85_parent_before_D1.ipc.bin");
+
+const ISSUE_85_AFTER_D1: &[u8] =
+    include_bytes!("../../../../tests/fixtures/issue_85_parent_after_D1.ipc.bin");
+
+const ISSUE_85_BEFORE_Q1: &[u8] =
+    include_bytes!("../../../../tests/fixtures/issue_85_parent_before_Q1.ipc.bin");
+
+const ISSUE_85_AFTER_Q1: &[u8] =
+    include_bytes!("../../../../tests/fixtures/issue_85_parent_after_Q1.ipc.bin");
+
+const ISSUE_85_BEFORE_C1: &[u8] =
+    include_bytes!("../../../../tests/fixtures/issue_85_parent_before_C1.ipc.bin");
+
+const ISSUE_85_AFTER_C1: &[u8] =
+    include_bytes!("../../../../tests/fixtures/issue_85_parent_after_C1.ipc.bin");
+
+fn issue_85_project() -> (tempfile::TempDir, std::path::PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("parent_check.kicad_pcb");
+    std::fs::write(&board, "(kicad_pcb (version 20241229))\n").unwrap();
+    for (lib, name, source) in [
+        ("NetTie", "NetTie-2_SMD_Pad0.5mm", ISSUE_85_NET_TIE_2_MOD),
+        ("LED_THT", "LED_D5.0mm", ISSUE_85_LED_MOD),
+        ("OptoDevice", "Osram_SFH2201", ISSUE_85_SFH2201_MOD),
+        ("Capacitor_SMD", "C_0603_1608Metric", ISSUE_85_C_0603_MOD),
+    ] {
+        let pretty = temp.path().join(format!("{lib}.pretty"));
+        std::fs::create_dir_all(&pretty).unwrap();
+        std::fs::write(pretty.join(format!("{name}.kicad_mod")), source).unwrap();
+    }
+    std::fs::write(
+            temp.path().join("fp-lib-table"),
+            "(fp_lib_table\n\
+             (lib (name \"NetTie\")(type \"KiCad\")(uri \"${KIPRJMOD}/NetTie.pretty\"))\n\
+             (lib (name \"LED_THT\")(type \"KiCad\")(uri \"${KIPRJMOD}/LED_THT.pretty\"))\n\
+             (lib (name \"OptoDevice\")(type \"KiCad\")(uri \"${KIPRJMOD}/OptoDevice.pretty\"))\n\
+             (lib (name \"Capacitor_SMD\")(type \"KiCad\")(uri \"${KIPRJMOD}/Capacitor_SMD.pretty\"))\n\
+             )\n",
+        )
+        .unwrap();
+    (temp, board)
+}
+
+/// Real KiCad 10.0.8 captures (#85 part B): before and after a live
+/// parent-footprint update, KiCad preserves `FootprintInstance.id` and
+/// `FootprintInstance.parent` (the board's KIID), regenerates `parent` on
+/// every rebuilt child (pads, custom pad shapes, graphics, user text,
+/// reference points, library custom fields), leaves untouched footprints
+/// byte-for-byte identical, and converges to `noop` on the next dry run.
+#[test]
+fn kicad_10_0_8_captures_regenerate_child_parents_and_converge_to_noop() {
+    assert_eq!(
+        ISSUE_85_BEFORE_C1, ISSUE_85_AFTER_C1,
+        "unselected footprint C1 must be byte-for-byte unchanged"
+    );
+    let (_temp, board) = issue_85_project();
+    let net_codes = BTreeMap::from([("GND".to_string(), 1), ("AGND".to_string(), 2)]);
+    let kicad = kicad_10_0_8();
+
+    for (label, before_bytes, after_bytes) in [
+        ("NT1", ISSUE_85_BEFORE_NT1, ISSUE_85_AFTER_NT1),
+        ("D1", ISSUE_85_BEFORE_D1, ISSUE_85_AFTER_D1),
+        ("Q1", ISSUE_85_BEFORE_Q1, ISSUE_85_AFTER_Q1),
+    ] {
+        let before = decode_captured_footprint(before_bytes);
+        let after = decode_captured_footprint(after_bytes);
+        let fp_id = before.id.as_ref().unwrap().value.as_str();
+        assert_eq!(after.id, before.id, "{label} kept its KIID");
+        assert!(
+            before.parent.is_some(),
+            "{label} carries the board KIID as FootprintInstance.parent"
+        );
+        assert_eq!(
+            after.parent, before.parent,
+            "{label} preserved FootprintInstance.parent"
+        );
+        assert!(
+            child_parent_mismatches(&before, fp_id, true).is_empty(),
+            "{label} before capture has every child parented to {fp_id}"
+        );
+        assert!(
+            child_parent_mismatches(&after, fp_id, true).is_empty(),
+            "{label} after capture has every child regenerated with parent {fp_id}"
+        );
+
+        // Request payload sent to UpdateItems keeps FootprintInstance.id/parent
+        // and leaves newly built children with parent: None (never tries to
+        // reparent by writing read-only child parent fields).
+        let before_any = builders::pack_any(&before, "kiapi.board.types.FootprintInstance");
+        let plan = plan_updates(
+            &board,
+            &[before_any],
+            CopperStack::new(2).unwrap(),
+            &net_codes,
+            &BTreeSet::new(),
+            &UpdateFilters::default(),
+            &kicad,
+        );
+        assert_eq!(plan.status, PlanStatus::Ready, "{label} before plans Ready");
+        let request = decode_captured_footprint(&plan.prepared_items[0].value);
+        assert_eq!(request.id, before.id, "{label} request targets exact KIID");
+        assert_eq!(
+            request.parent, before.parent,
+            "{label} request preserves FootprintInstance.parent"
+        );
+        let request_pads = decoded_pads(&request);
+        assert!(
+            !request_pads.is_empty() && request_pads.iter().all(|pad| pad.parent.is_none()),
+            "{label} request leaves newly built pad parents as None"
+        );
+
+        // Post-commit readback against the real KiCad 10.0.8 after capture passes.
+        let after_any = builders::pack_any(&after, "kiapi.board.types.FootprintInstance");
+        let mut changes = plan.changes;
+        assert!(
+            verify_post_commit_readback(std::slice::from_ref(&after_any), &mut changes, true)
+                .is_ok(),
+            "{label} real KiCad after-capture passes post-commit readback verification"
+        );
+
+        // Second dry run against the real KiCad after capture converges to noop.
+        let second_plan = plan_updates(
+            &board,
+            &[after_any],
+            CopperStack::new(2).unwrap(),
+            &net_codes,
+            &BTreeSet::new(),
+            &UpdateFilters::default(),
+            &kicad,
+        );
+        assert_eq!(
+            second_plan.status,
+            PlanStatus::Noop,
+            "{label} after capture converges to noop: {:?}",
+            second_plan.changes
+        );
+    }
+}
+
+/// Served dispatch (#85 part B): updating only NT1 on a multi-footprint
+/// board targets only NT1's KIID in `UpdateItems`, never touches D1 or C1,
+/// and succeeds when readback returns KiCad's real regenerated child
+/// parents (`issue_85_parent_after_NT1.ipc.bin`).
+#[tokio::test]
+async fn served_apply_targets_only_selected_kiid_and_verifies_observed_parents() {
+    let (_temp, board) = issue_85_project();
+    let before_items = vec![
+        builders::pack_any(
+            &decode_captured_footprint(ISSUE_85_BEFORE_NT1),
+            "kiapi.board.types.FootprintInstance",
+        ),
+        builders::pack_any(
+            &decode_captured_footprint(ISSUE_85_BEFORE_D1),
+            "kiapi.board.types.FootprintInstance",
+        ),
+        builders::pack_any(
+            &decode_captured_footprint(ISSUE_85_BEFORE_C1),
+            "kiapi.board.types.FootprintInstance",
+        ),
+    ];
+    let after_readback = vec![
+        builders::pack_any(
+            &decode_captured_footprint(ISSUE_85_AFTER_NT1),
+            "kiapi.board.types.FootprintInstance",
+        ),
+        builders::pack_any(
+            &decode_captured_footprint(ISSUE_85_BEFORE_D1),
+            "kiapi.board.types.FootprintInstance",
+        ),
+        builders::pack_any(
+            &decode_captured_footprint(ISSUE_85_BEFORE_C1),
+            "kiapi.board.types.FootprintInstance",
+        ),
+    ];
+    let nt1_kiid = decode_captured_footprint(ISSUE_85_BEFORE_NT1)
+        .id
+        .unwrap()
+        .value;
+    let mock = spawn_planner_mock_with_readback(
+        &board,
+        before_items,
+        false,
+        true,
+        (10, 0, 8),
+        false,
+        Some(after_readback),
+    );
+    let handler = served(mock.kicad.address()).await;
+    let plan = result_json(
+        &served_call(
+            &handler,
+            serde_json::json!({
+                "board": board,
+                "references": ["NT1"],
+            }),
+        )
+        .await,
+    );
+    assert_eq!(plan["status"], "ready", "{plan}");
+
+    let applied = served_call(
+        &handler,
+        serde_json::json!({
+            "board": board,
+            "references": ["NT1"],
+            "dry_run": false,
+            "expected_plan_revision": plan["plan_revision"],
+        }),
+    )
+    .await;
+    let body = result_json(&applied);
+    assert!(!applied.is_error, "{body}");
+    assert_eq!(body["status"], "applied", "{body}");
+    assert_eq!(body["changes"][0]["preserved"]["kiid"], true);
+    assert_eq!(body["changes"][0]["preserved"]["pad_nets"], true);
+
+    let sent = &mock.capture.lock().unwrap().updated_items;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].len(), 1, "only NT1 was sent in UpdateItems");
+    let sent_fp = decode_captured_footprint(&sent[0][0].value);
+    assert_eq!(
+        sent_fp.id.as_ref().map(|id| id.value.as_str()),
+        Some(nt1_kiid.as_str()),
+        "UpdateItems targeted NT1's exact KIID"
+    );
+}
+
+/// Served dispatch (#85 part B): echoing the request back (rebuilt
+/// children still have `parent: None`) on KiCad 10.0.8 must NOT be treated
+/// as observed parent evidence — apply returns `mutation_outcome_uncertain`.
+#[tokio::test]
+async fn served_apply_rejects_echoed_request_without_regenerated_child_parents() {
+    let (_temp, board) = issue_85_project();
+    let before_nt1 = builders::pack_any(
+        &decode_captured_footprint(ISSUE_85_BEFORE_NT1),
+        "kiapi.board.types.FootprintInstance",
+    );
+    let mock = spawn_planner_mock_with_readback(
+        &board,
+        vec![before_nt1],
+        false,
+        true,
+        (10, 0, 8),
+        false, // echo request verbatim (rebuilt pads/graphics have parent: None)
+        None,
+    );
+    let handler = served(mock.kicad.address()).await;
+    let plan = result_json(&served_call(&handler, serde_json::json!({ "board": board })).await);
+    assert_eq!(plan["status"], "ready", "{plan}");
+
+    let applied = served_call(
+        &handler,
+        serde_json::json!({
+            "board": board,
+            "dry_run": false,
+            "expected_plan_revision": plan["plan_revision"],
+        }),
+    )
+    .await;
+    let body = result_json(&applied);
+    assert!(applied.is_error, "{body}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body}"
+    );
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("unexpected child parent KIIDs"),
+        "{body}"
+    );
+}
+
+/// Served dispatch (#85 part B): a board footprint with no KIID is refused
+/// as `status: conflict` before any IPC write.
+#[tokio::test]
+async fn served_plan_refuses_footprint_without_kiid_before_writing() {
+    let (_temp, board) = issue_85_project();
+    let mut missing_id = decode_captured_footprint(ISSUE_85_BEFORE_NT1);
+    missing_id.id = None;
+    let mock = spawn_planner_mock(
+        &board,
+        builders::pack_any(&missing_id, "kiapi.board.types.FootprintInstance"),
+        false,
+    );
+    let handler = served(mock.kicad.address()).await;
+    let plan = result_json(&served_call(&handler, serde_json::json!({ "board": board })).await);
+    assert_eq!(plan["status"], "conflict", "{plan}");
+    assert_eq!(
+        plan["diagnostics"][0]["code"], "footprint_update_conflict",
+        "{plan}"
+    );
+    assert!(
+        plan["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no KIID"),
+        "{plan}"
+    );
+    assert!(mock.capture.lock().unwrap().update_batches.is_empty());
+}
+
+/// Post-commit readback rejects missing target KIID, changed footprint
+/// parent KIID, wrong child parent KIID across every child kind, and lost
+/// preserved state, while accepting `parent: None` on pre-10.0.6 KiCad.
+#[test]
+fn post_commit_readback_catches_parent_identity_and_preservation_mismatches() {
+    let (_temp, board) = issue_85_project();
+    let net_codes = BTreeMap::from([("GND".to_string(), 1), ("AGND".to_string(), 2)]);
+    let kicad = kicad_10_0_8();
+
+    let make_changes = |before_bytes: &[u8]| {
+        let before = decode_captured_footprint(before_bytes);
+        let plan = plan_updates(
+            &board,
+            &[builders::pack_any(
+                &before,
+                "kiapi.board.types.FootprintInstance",
+            )],
+            CopperStack::new(2).unwrap(),
+            &net_codes,
+            &BTreeSet::new(),
+            &UpdateFilters::default(),
+            &kicad,
+        );
+        assert_eq!(plan.status, PlanStatus::Ready);
+        plan.changes
+    };
+
+    // 1. Target footprint KIID missing from readback.
+    let mut changes = make_changes(ISSUE_85_BEFORE_NT1);
+    let mut wrong_kiid = decode_captured_footprint(ISSUE_85_AFTER_NT1);
+    wrong_kiid.id = Some(kiapi::common::types::Kiid {
+        value: "00000000-0000-0000-0000-000000000000".to_string(),
+    });
+    let err = verify_post_commit_readback(
+        &[builders::pack_any(
+            &wrong_kiid,
+            "kiapi.board.types.FootprintInstance",
+        )],
+        &mut changes,
+        true,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("was not found in post-commit readback"),
+        "{err}"
+    );
+
+    // 2. FootprintInstance.parent changed on readback.
+    let mut changes = make_changes(ISSUE_85_BEFORE_NT1);
+    let mut wrong_fp_parent = decode_captured_footprint(ISSUE_85_AFTER_NT1);
+    wrong_fp_parent.parent = Some(kiapi::common::types::Kiid {
+        value: "11111111-1111-1111-1111-111111111111".to_string(),
+    });
+    let err = verify_post_commit_readback(
+        &[builders::pack_any(
+            &wrong_fp_parent,
+            "kiapi.board.types.FootprintInstance",
+        )],
+        &mut changes,
+        true,
+    )
+    .unwrap_err();
+    assert!(err.contains("changed its parent KIID"), "{err}");
+
+    // 3. Wrong child parent KIID on D1's ReferencePoint (the last child kind).
+    let mut changes = make_changes(ISSUE_85_BEFORE_D1);
+    let mut wrong_rp_parent = decode_captured_footprint(ISSUE_85_AFTER_D1);
+    for item in &mut wrong_rp_parent.definition.as_mut().unwrap().items {
+        if item.type_url.ends_with("kiapi.board.types.ReferencePoint") {
+            let mut rp =
+                kiapi::board::types::ReferencePoint::decode(item.value.as_slice()).unwrap();
+            rp.parent = Some(kiapi::common::types::Kiid {
+                value: "22222222-2222-2222-2222-222222222222".to_string(),
+            });
+            *item = builders::pack_any(&rp, "kiapi.board.types.ReferencePoint");
+        }
+    }
+    let err = verify_post_commit_readback(
+        &[builders::pack_any(
+            &wrong_rp_parent,
+            "kiapi.board.types.FootprintInstance",
+        )],
+        &mut changes,
+        false, // rejected even when KiCad < 10.0.6
+    )
+    .unwrap_err();
+    assert!(err.contains("reference point parent is"), "{err}");
+
+    // 4. Wrong child parent KIID on Q1's custom pad shape.
+    let mut changes = make_changes(ISSUE_85_BEFORE_Q1);
+    let mut wrong_custom_parent = decode_captured_footprint(ISSUE_85_AFTER_Q1);
+    for item in &mut wrong_custom_parent.definition.as_mut().unwrap().items {
+        if item.type_url.ends_with("kiapi.board.types.Pad") {
+            let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap();
+            if let Some(shape) = pad
+                .pad_stack
+                .as_mut()
+                .and_then(|s| s.copper_layers.first_mut())
+                .and_then(|l| l.custom_shapes.first_mut())
+            {
+                shape.parent = Some(kiapi::common::types::Kiid {
+                    value: "33333333-3333-3333-3333-333333333333".to_string(),
+                });
+                *item = builders::pack_any(&pad, "kiapi.board.types.Pad");
+                break;
+            }
+        }
+    }
+    let err = verify_post_commit_readback(
+        &[builders::pack_any(
+            &wrong_custom_parent,
+            "kiapi.board.types.FootprintInstance",
+        )],
+        &mut changes,
+        true,
+    )
+    .unwrap_err();
+    assert!(err.contains("custom shape 0 parent is"), "{err}");
+
+    // 5. Lost preserved state (pad net dropped on readback).
+    let mut changes = make_changes(ISSUE_85_BEFORE_NT1);
+    let mut dropped_net = decode_captured_footprint(ISSUE_85_AFTER_NT1);
+    for item in &mut dropped_net.definition.as_mut().unwrap().items {
+        if item.type_url.ends_with("kiapi.board.types.Pad") {
+            let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap();
+            pad.net = None;
+            *item = builders::pack_any(&pad, "kiapi.board.types.Pad");
+        }
+    }
+    let err = verify_post_commit_readback(
+        &[builders::pack_any(
+            &dropped_net,
+            "kiapi.board.types.FootprintInstance",
+        )],
+        &mut changes,
+        true,
+    )
+    .unwrap_err();
+    assert!(err.contains("did not preserve pad_nets"), "{err}");
+    assert!(
+        !changes[0].preserved.pad_nets,
+        "change.preserved reflects observed readback, not request"
+    );
+}
+
+/// Pre-10.0.6 compatibility: KiCad 10.0.5 does not populate `parent`
+/// fields before or after `UpdateItems`, so apply accepts `parent: None`.
+#[tokio::test]
+async fn served_apply_on_kicad_10_0_5_accepts_absent_parent_fields() {
+    let (_temp, board, items) = plan_fixture();
+    let mock = spawn_planner_mock_with_readback(
+        &board,
+        vec![items[2].clone()],
+        false,
+        true,
+        (10, 0, 5),
+        false,
+        None,
+    );
+    let handler = served(mock.kicad.address()).await;
+    let plan = result_json(
+        &served_call(
+            &handler,
+            serde_json::json!({ "board": board, "references": ["SW1"] }),
+        )
+        .await,
+    );
+    assert_eq!(plan["status"], "ready", "{plan}");
+
+    let applied = served_call(
+        &handler,
+        serde_json::json!({
+            "board": board,
+            "references": ["SW1"],
+            "dry_run": false,
+            "expected_plan_revision": plan["plan_revision"],
+        }),
+    )
+    .await;
+    let body = result_json(&applied);
+    assert!(!applied.is_error, "{body}");
+    assert_eq!(body["status"], "applied", "{body}");
+}
+
+/// `PreservedState::derive` handles KiCad readback normalization for
+/// rotation (-90° vs 270°) and overrides (None vs default inherited), and
+/// catches a dropped net on one pad of a shared pad number.
+#[test]
+fn preserved_state_normalizes_rotation_overrides_and_checks_duplicate_pad_numbers() {
+    let mut before = decode_captured_footprint(ISSUE_85_BEFORE_NT1);
+    before.orientation = Some(kiapi::common::types::Angle {
+        value_degrees: -90.0,
+    });
+    before.overrides = None;
+
+    let mut after = decode_captured_footprint(ISSUE_85_AFTER_NT1);
+    after.orientation = Some(kiapi::common::types::Angle {
+        value_degrees: 270.0,
+    });
+    after.overrides = Some(kiapi::board::types::FootprintDesignRuleOverrides {
+        zone_connection: kiapi::board::types::ZoneConnectionStyle::ZcsInherited as i32,
+        ..Default::default()
+    });
+    let old_nets = BTreeMap::from([
+        ("1".to_string(), builders::net("GND", 1)),
+        ("2".to_string(), builders::net("AGND", 2)),
+    ]);
+    let preserved = PreservedState::derive(&before, &after, &old_nets);
+    assert!(preserved.rotation, "270° matches -90°");
+    assert!(
+        preserved.instance_overrides,
+        "default inherited overrides match None"
+    );
+    assert!(preserved.pad_nets);
+
+    // Duplicate pad "1": one loses its net while a second keeps it — test
+    // both orders so neither a first-wins nor a last-wins check masks it.
+    let mut pad1_without_net = decoded_pads(&after)
+        .into_iter()
+        .find(|pad| pad.number == "1")
+        .unwrap();
+    pad1_without_net.net = None;
+    let packed_netless = builders::pack_any(&pad1_without_net, "kiapi.board.types.Pad");
+
+    let mut dup_first = after.clone();
+    dup_first
+        .definition
+        .as_mut()
+        .unwrap()
+        .items
+        .insert(0, packed_netless.clone());
+    assert!(
+        !PreservedState::derive(&before, &dup_first, &old_nets).pad_nets,
+        "dropping net on the first of two pads sharing a number must fail pad_nets"
+    );
+
+    let mut dup_last = after.clone();
+    dup_last
+        .definition
+        .as_mut()
+        .unwrap()
+        .items
+        .push(packed_netless);
+    assert!(
+        !PreservedState::derive(&before, &dup_last, &old_nets).pad_nets,
+        "dropping net on the last of two pads sharing a number must fail pad_nets"
+    );
+}
+
+/// Pre-10.0.6 fallback: even when the reported KiCad version is `< 10.0.6`,
+/// if the pre-update footprint already carried child `parent` KIIDs, a
+/// readback that drops them (`parent: None`) returns
+/// `mutation_outcome_uncertain`.
+#[tokio::test]
+async fn served_apply_on_pre_10_0_6_requires_child_parents_when_before_had_them() {
+    let (_temp, board) = issue_85_project();
+    let before_nt1 = builders::pack_any(
+        &decode_captured_footprint(ISSUE_85_BEFORE_NT1),
+        "kiapi.board.types.FootprintInstance",
+    );
+    let mock = spawn_planner_mock_with_readback(
+        &board,
+        vec![before_nt1],
+        false,
+        true,
+        (10, 0, 5),
+        false, // echo request verbatim (rebuilt children have parent: None)
+        None,
+    );
+    let handler = served(mock.kicad.address()).await;
+    let plan = result_json(&served_call(&handler, serde_json::json!({ "board": board })).await);
+    assert_eq!(plan["status"], "ready", "{plan}");
+
+    let applied = served_call(
+        &handler,
+        serde_json::json!({
+            "board": board,
+            "dry_run": false,
+            "expected_plan_revision": plan["plan_revision"],
+        }),
+    )
+    .await;
+    let body = result_json(&applied);
+    assert!(applied.is_error, "{body}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body}"
+    );
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("unexpected child parent KIIDs"),
+        "{body}"
+    );
+}
