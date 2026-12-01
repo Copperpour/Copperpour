@@ -3684,18 +3684,11 @@ impl KiCadIpcClient {
         document: kiapi::common::types::DocumentSpecifier,
         reference: &str,
     ) -> Result<Option<Vec<IpcPad>>> {
-        let items = self.get_items_in(
-            document,
-            kiapi::common::types::KiCadObjectType::KotPcbFootprint,
-        )?;
+        let footprints = self.read_footprint_inventory_in(document)?;
         let mut found = None;
-        for item in &items {
-            if !crate::builders::any_is(item, "kiapi.board.types.FootprintInstance") {
-                continue;
-            }
-            let fp = kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
-                .context("KiCad returned an unreadable footprint instance")?;
-            if crate::builders::footprint_reference(&fp) != reference {
+        for fp in &footprints {
+            let footprint_reference = crate::builders::footprint_reference(fp);
+            if footprint_reference.is_empty() || footprint_reference != reference {
                 continue;
             }
             if found.is_some() {
@@ -4655,6 +4648,23 @@ impl KiCadIpcClient {
         &self,
         document: kiapi::common::types::DocumentSpecifier,
     ) -> Result<Vec<kiapi::board::types::FootprintInstance>> {
+        let footprints = self.read_footprint_inventory_in(document)?;
+        if footprints
+            .iter()
+            .any(|fp| crate::builders::footprint_reference(fp).is_empty())
+        {
+            return Err(PreflightRefusal::check_failed(
+                "Cannot read footprint inventory: footprint has no readable reference",
+            )
+            .into());
+        }
+        Ok(footprints)
+    }
+
+    fn read_footprint_inventory_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+    ) -> Result<Vec<kiapi::board::types::FootprintInstance>> {
         let reply = self.get_items_response_in(
             document,
             &[kiapi::common::types::KiCadObjectType::KotPcbFootprint],
@@ -4676,12 +4686,8 @@ impl KiCadIpcClient {
                     "unexpected inventory item type {}",
                     item.type_url
                 );
-                let fp = kiapi::board::types::FootprintInstance::decode(item.value.as_slice())?;
-                anyhow::ensure!(
-                    !crate::builders::footprint_reference(&fp).is_empty(),
-                    "footprint has no readable reference"
-                );
-                Ok(fp)
+                kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
+                    .map_err(Into::into)
             })()
             .map_err(|error| {
                 PreflightRefusal::check_failed(format!(
