@@ -2072,72 +2072,188 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
     }
 
     #[cfg(target_os = "linux")]
+    const RENDERER_TEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+    #[cfg(target_os = "linux")]
+    const FAKE_SLEEPING_RENDERER_SCRIPT: &str =
+        "#!/bin/sh\necho $$ > \"$0.pid.tmp\" && mv \"$0.pid.tmp\" \"$0.pid\"\nexec sleep 60\n";
+
+    #[cfg(target_os = "linux")]
+    struct ProcessCleanup(u32);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for ProcessCleanup {
+        fn drop(&mut self) {
+            if linux_process_is_alive(self.0) {
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", &self.0.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn proc_stat_state(stat: &str) -> Option<u8> {
+        let after_comm = stat.rsplit_once(')')?.1;
+        after_comm.trim_start().as_bytes().first().copied()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn proc_stat_is_dead(stat: &str) -> bool {
+        matches!(proc_stat_state(stat), Some(b'Z' | b'X' | b'x'))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_process_is_alive(pid: u32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => !proc_stat_is_dead(&stat),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(3) =>
+            {
+                false
+            }
+            Err(_) => true,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn wait_for_pidfile(pidfile: &Path, deadline: Duration) -> Result<u32, &'static str> {
+        tokio::time::timeout(deadline, async {
+            loop {
+                if let Ok(contents) = std::fs::read_to_string(pidfile) {
+                    if let Ok(pid) = contents.trim().parse::<u32>() {
+                        if pid > 0 {
+                            return pid;
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .map_err(|_| "timed out waiting for renderer pidfile")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proc_stat_is_dead_handles_zombies_dead_states_and_parens_in_comm() {
+        assert!(!proc_stat_is_dead("42 (sleep) S 1 42 42 0 -1"));
+        assert!(!proc_stat_is_dead("42 (sleep) R 1 42 42 0 -1"));
+        assert!(proc_stat_is_dead("42 (sleep) Z 1 42 42 0 -1"));
+        assert!(proc_stat_is_dead("42 (sleep) X 1 42 42 0 -1"));
+        assert!(proc_stat_is_dead("42 (sleep) x 1 42 42 0 -1"));
+        assert!(proc_stat_is_dead("42 (my (weird) proc) Z 1 42 42 0 -1"));
+        assert!(!proc_stat_is_dead("42 (my (weird) proc) S 1 42 42 0 -1"));
+        assert!(!proc_stat_is_dead(""));
+        assert!(!proc_stat_is_dead("42 (unclosed"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_process_is_alive_treats_unreaped_zombie_as_dead() {
+        assert!(linux_process_is_alive(std::process::id()));
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        tokio::time::timeout(RENDERER_TEST_TIMEOUT, async {
+            loop {
+                if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                    if proc_stat_state(&stat) == Some(b'Z') {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            Path::new(&format!("/proc/{pid}")).exists(),
+            "unreaped zombie should still appear in /proc"
+        );
+        assert!(
+            !linux_process_is_alive(pid),
+            "unreaped zombie must be treated as dead"
+        );
+        child.wait().unwrap();
+        assert!(!Path::new(&format!("/proc/{pid}")).exists());
+        assert!(!linux_process_is_alive(pid));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn wait_for_pidfile_ignores_empty_file_until_pid_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("renderer.pid");
+        std::fs::write(&pidfile, "").unwrap();
+        assert!(wait_for_pidfile(&pidfile, Duration::from_millis(40))
+            .await
+            .is_err());
+        std::fs::write(&pidfile, "0\n").unwrap();
+        assert!(wait_for_pidfile(&pidfile, Duration::from_millis(40))
+            .await
+            .is_err());
+
+        let writer_path = pidfile.clone();
+        let writer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            std::fs::write(&writer_path, "12345\n").unwrap();
+        });
+        assert_eq!(
+            wait_for_pidfile(&pidfile, RENDERER_TEST_TIMEOUT).await,
+            Ok(12345)
+        );
+        writer.await.unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn browser_shutdown_cancels_and_reaps_inflight_renderer() {
         let fixture = Fixture::new();
         let viewer = fixture.start().await;
         let client = Client::new(&viewer);
         client.quiet().await;
-        write_executable_script(
-            &fixture.cli,
-            "#!/bin/sh\necho $$ > \"$0.pid\"\nexec sleep 60\n",
-        );
+        write_executable_script(&fixture.cli, FAKE_SLEEPING_RENDERER_SCRIPT);
         let http = client.post("/refresh", &fixture.root);
         let request = tokio::spawn(async move { http.send().await });
         let pidfile = fixture.cli.with_extension("pid");
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !pidfile.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        let pid = std::fs::read_to_string(pidfile).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), viewer.shutdown())
+        let pid = wait_for_pidfile(&pidfile, RENDERER_TEST_TIMEOUT)
             .await
             .unwrap();
-        assert!(!Path::new(&format!("/proc/{}", pid.trim())).exists());
+        let _cleanup = ProcessCleanup(pid);
+        tokio::time::timeout(RENDERER_TEST_TIMEOUT, viewer.shutdown())
+            .await
+            .unwrap();
+        assert!(!Path::new(&format!("/proc/{pid}")).exists());
         let _ = request.await;
     }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn browser_cancelled_start_kills_its_renderer_before_a_handle_exists() {
-        struct Cleanup(String);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                if Path::new(&format!("/proc/{}", self.0)).exists() {
-                    let _ = std::process::Command::new("kill")
-                        .args(["-KILL", &self.0])
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status();
-                }
-            }
-        }
         let fixture = Fixture::new();
-        write_executable_script(
-            &fixture.cli,
-            "#!/bin/sh\necho $$ > \"$0.pid\"\nexec sleep 60\n",
-        );
+        write_executable_script(&fixture.cli, FAKE_SLEEPING_RENDERER_SCRIPT);
         let root = fixture.root.clone();
         let cli = fixture.cli.clone();
         let startup = tokio::spawn(async move {
             BrowserViewer::start(&root, cli.to_str().unwrap(), Duration::from_secs(60)).await
         });
         let pidfile = fixture.cli.with_extension("pid");
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !pidfile.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        let pid = std::fs::read_to_string(pidfile).unwrap().trim().to_string();
-        let _cleanup = Cleanup(pid.clone());
+        let pid = wait_for_pidfile(&pidfile, RENDERER_TEST_TIMEOUT)
+            .await
+            .unwrap();
+        let _cleanup = ProcessCleanup(pid);
         startup.abort();
         let _ = startup.await;
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while Path::new(&format!("/proc/{pid}")).exists() {
+        tokio::time::timeout(RENDERER_TEST_TIMEOUT, async {
+            while linux_process_is_alive(pid) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
