@@ -32,14 +32,14 @@ fn inventory_uses_saved_pin_tips_for_rail_and_drawn_membership() {
     assert!(inventory.is_ground(connector.net));
 }
 
-struct Sheet {
+pub(super) struct Sheet {
     dir: tempfile::TempDir,
-    tree: SexpNode,
-    path: std::path::PathBuf,
+    pub(super) tree: SexpNode,
+    pub(super) path: std::path::PathBuf,
 }
 
 impl Sheet {
-    fn fixture(name: &str) -> Self {
+    pub(super) fn fixture(name: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let input = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/block_placement_kicad10")
@@ -55,7 +55,7 @@ impl Sheet {
         Self { dir, tree, path }
     }
 
-    fn id(&self, reference: &str) -> Value {
+    pub(super) fn id(&self, reference: &str) -> Value {
         let inventory = Inventory::new(&self.tree).unwrap();
         let part = inventory
             .parts
@@ -76,8 +76,12 @@ impl Sheet {
     }
 
     async fn call(&self, args: Value) -> (Value, Value) {
+        self.call_as("preview_block_placement", args).await
+    }
+
+    pub(super) async fn call_as(&self, name: &str, args: Value) -> (Value, Value) {
         let saved = self.saved();
-        let reply = Self::dispatch("preview_block_placement", args).await;
+        let reply = Self::dispatch(name, args).await;
         assert_eq!(self.saved(), saved);
         let body: Value =
             serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -102,7 +106,7 @@ impl Sheet {
             .unwrap()
     }
 
-    async fn serve(&self, args: Value) -> Value {
+    pub(super) async fn serve(&self, args: Value) -> Value {
         let (reply, body) = self.call(args).await;
         assert_ne!(reply["isError"], true, "{reply}");
         assert_eq!(
@@ -120,7 +124,7 @@ impl Sheet {
         body["error"].clone()
     }
 
-    fn replay(&self, plan: &Value) -> SexpNode {
+    pub(super) fn replay(&self, plan: &Value) -> SexpNode {
         let mut tree = self.tree.clone();
         let SexpNode::List(items) = &mut tree else {
             unreachable!()
@@ -188,7 +192,7 @@ impl Sheet {
         tree
     }
 
-    fn with_tree(mut self, tree: SexpNode) -> Self {
+    pub(super) fn with_tree(mut self, tree: SexpNode) -> Self {
         std::fs::write(&self.path, candidate::to_source(&tree)).unwrap();
         self.tree = tree;
         self
@@ -198,7 +202,7 @@ impl Sheet {
         self.export_named_fixture_pair(self.path.file_stem().unwrap(), replay);
     }
 
-    fn export_named_fixture_pair(&self, pair: &std::ffi::OsStr, replay: &SexpNode) {
+    pub(super) fn export_named_fixture_pair(&self, pair: &std::ffi::OsStr, replay: &SexpNode) {
         let Some(root) = std::env::var_os("BLOCK_PLACEMENT_DUMP_DIR") else {
             return;
         };

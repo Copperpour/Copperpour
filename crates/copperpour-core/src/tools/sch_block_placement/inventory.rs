@@ -47,7 +47,7 @@ impl Part<'_> {
             .any(|pin| pin.net == net && pin.lib.electrical_type == "power_in")
     }
 
-    fn library_reference(&self) -> Option<&str> {
+    pub(super) fn library_reference(&self) -> Option<&str> {
         self.lib
             .find_all("property")
             .into_iter()
