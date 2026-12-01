@@ -152,7 +152,7 @@ pub(super) fn local_poses(
     let selected = match role {
         Role::Series { near, serves } | Role::Shunt { near, serves, .. } => (near, serves),
         Role::Feedback { input, .. } => input,
-        Role::Bypass { supply, serves } => (supply, serves),
+        Role::Bypass { supply, serves, .. } => (supply, serves),
     };
     let (Some(near), Some(served)) = (part.pin(selected.0), anchor.pin(selected.1)) else {
         return Vec::new();

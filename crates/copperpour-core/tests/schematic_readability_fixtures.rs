@@ -17,6 +17,11 @@ const SCHEMATICS: &[(&str, &str, &str)] = &[
         "eeschema",
     ),
     (
+        "block_placement_kicad10/labelled_bypass/labelled_bypass.kicad_sch",
+        "block_placement_kicad10/labelled_bypass/labelled_bypass.README.md",
+        "eeschema",
+    ),
+    (
         "block_placement_kicad10/ldo_enable/ldo_enable.kicad_sch",
         "block_placement_kicad10/README.md",
         "eeschema",
@@ -191,6 +196,10 @@ const SCHEMATICS: &[(&str, &str, &str)] = &[
 /// Project, drawing-sheet and board files that travel with those sheets, and the README
 /// that explains why each one is there.
 const COMPANIONS: &[(&str, &str)] = &[
+    (
+        "block_placement_kicad10/labelled_bypass/labelled_bypass.kicad_pro",
+        "block_placement_kicad10/labelled_bypass/labelled_bypass.README.md",
+    ),
     (
         "block_placement_kicad10/ldo_enable/ldo_enable.kicad_pro",
         "block_placement_kicad10/README.md",
