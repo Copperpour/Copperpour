@@ -3,7 +3,9 @@ use super::normalize::{
     changed_domains, degrees_in_turn, field_text, normalized_field_for_compare, normalized_items,
 };
 use super::plan::{ChangedDomain, PreservedState};
-use crate::tools::library_footprint::{apply_pad_margins, apply_reference_points, fab_property};
+use crate::tools::library_footprint::{
+    apply_pad_margins, apply_reference_points, fab_property, PadZoneSettings,
+};
 use anyhow::{bail, Context, Result};
 use copperpour_ipc::gen::kiapi;
 use copperpour_sexp::layers::{flip_layer, CopperStack};
@@ -251,19 +253,21 @@ pub(super) fn build_updated_instance(
         // the same footprint triggered the rebuild.
         verify_pads |= pad.copper_clearance_override.is_some()
             || pad.pad_stack.as_ref().is_some_and(|stack| {
-                matches!(
-                    stack.unconnected_layer_removal(),
-                    UnconnectedLayerRemoval::UlrRemove
-                        | UnconnectedLayerRemoval::UlrRemoveExceptStartAndEnd
-                ) || stack.copper_layers.iter().any(|layer| {
-                    layer
-                        .offset
-                        .is_some_and(|offset| offset != Default::default())
-                        || matches!(
-                            layer.shape(),
-                            PadStackShape::PssChamferedrect | PadStackShape::PssTrapezoid
-                        )
-                })
+                stack.r#type != kiapi::board::types::PadStackType::PstNormal as i32
+                    || matches!(
+                        stack.unconnected_layer_removal(),
+                        UnconnectedLayerRemoval::UlrRemove
+                            | UnconnectedLayerRemoval::UlrRemoveExceptStartAndEnd
+                    )
+                    || stack.copper_layers.iter().any(|layer| {
+                        layer
+                            .offset
+                            .is_some_and(|offset| offset != Default::default())
+                            || matches!(
+                                layer.shape(),
+                                PadStackShape::PssChamferedrect | PadStackShape::PssTrapezoid
+                            )
+                    })
             });
         if let Some(pin) = pad.symbol_pin.clone() {
             old_pins.entry(pad.number.clone()).or_insert(pin);
@@ -409,6 +413,13 @@ pub(super) fn build_updated_instance(
                 .first()
                 .context("typed footprint builder returned a pad without a copper layer")?;
             let (shape, anchor) = (layer.shape, layer.custom_anchor_shape);
+            let flipped_front_inner_back = is_back
+                && stack.r#type == kiapi::board::types::PadStackType::PstFrontInnerBack as i32;
+            let zone = if flipped_front_inner_back {
+                PadZoneSettings::of_flipped_front_inner_back(shape)
+            } else {
+                *zone
+            };
             stack.zone_settings = Some(zone.zone_connection_settings(shape, anchor));
             apply_pad_margins(stack, margins);
             pad.net = old_nets
@@ -780,6 +791,27 @@ pub(super) fn mirror_pad(
     if let Some(corners) = &mut mirrored.metadata.chamfered_corners {
         std::mem::swap(&mut corners.top_left, &mut corners.bottom_left);
         std::mem::swap(&mut corners.top_right, &mut corners.bottom_right);
+    }
+    // PAD::Flip mirrors every copper layer of a front/inner/back padstack the
+    // same way, then `PADSTACK::FlipLayers` swaps the front's copper with the
+    // back's, which the builder does. The pad's clearance lives on the front
+    // copper and goes to the back with it, where KiCad's API does not report
+    // it (`padstacks_ipc.README.md`).
+    if let Some(layers) = &mut mirrored.metadata.front_inner_back {
+        for layer in [&mut layers.inner, &mut layers.back] {
+            if let Some(offset) = &mut layer.offset {
+                offset.y_nm = -offset.y_nm;
+            }
+            if let Some(delta) = &mut layer.trapezoid_delta {
+                delta.y_nm = -delta.y_nm;
+            }
+            if let Some(corners) = &mut layer.chamfered_corners {
+                std::mem::swap(&mut corners.top_left, &mut corners.bottom_left);
+                std::mem::swap(&mut corners.top_right, &mut corners.bottom_right);
+            }
+        }
+        layers.flipped = true;
+        mirrored.metadata.clearance = None;
     }
     mirrored.layers = mirrored
         .layers

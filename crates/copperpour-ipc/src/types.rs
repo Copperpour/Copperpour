@@ -355,7 +355,9 @@ pub struct IpcPadDefinition {
     pub metadata: IpcPadMetadata,
 }
 
-/// Native pad metadata carried by a normal (single copper geometry) padstack.
+/// Native pad metadata carried by the pad's padstack: the front copper's
+/// offset, trapezoid and chamfer, and the other layers of a front/inner/back
+/// padstack.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IpcPadMetadata {
     /// Copper offset from the drill centre in unrotated pad-local coordinates.
@@ -366,6 +368,24 @@ pub struct IpcPadMetadata {
     /// None keeps the layer-removal mode at KiCad's default (keep all).
     pub unconnected_layer_removal: Option<crate::gen::kiapi::board::types::UnconnectedLayerRemoval>,
     pub clearance: Option<crate::gen::kiapi::common::types::Distance>,
+    /// The inner layers' and the back's copper of a front/inner/back padstack
+    /// (`PADSTACK::MODE::FRONT_INNER_BACK`); `None` for a normal padstack,
+    /// whose copper is the same on every layer.
+    pub front_inner_back: Option<IpcFrontInnerBack>,
+}
+
+/// What a front/inner/back padstack holds besides the front copper, which is
+/// the pad's own shape, size and metadata. Each layer is sent as KiCad's
+/// `PADSTACK::unpackCopperLayer` reads it; the builder sets its `layer`
+/// (`In1_Cu` stands for every inner layer in KiCad's API).
+#[derive(Debug, Clone, PartialEq)]
+pub struct IpcFrontInnerBack {
+    pub inner: crate::gen::kiapi::board::types::PadStackLayer,
+    pub back: crate::gen::kiapi::board::types::PadStackLayer,
+    /// The pad is on a flipped footprint. KiCad's `PADSTACK::FlipLayers`
+    /// swaps the front's copper with the back's, so the builder sends the
+    /// pad's own shape as the back and `back` as the front.
+    pub flipped: bool,
 }
 
 /// A custom pad's anchor and primitives, in the pad's own millimetres:
