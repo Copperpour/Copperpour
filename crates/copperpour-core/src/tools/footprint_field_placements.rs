@@ -35,7 +35,18 @@ pub(super) struct FieldPlacement {
     bold: Option<bool>,
     italic: Option<bool>,
     knockout: Option<bool>,
+    /// `mirrored`, or with `mirror: "auto"` the side of the layer the field
+    /// ends on decides (`MirrorFromLayer`).
+    mirrored: Option<bool>,
+    mirror_auto: bool,
+    horizontal_alignment: Option<&'static str>,
+    vertical_alignment: Option<&'static str>,
 }
+
+/// The alignments KiCad writes in `(justify …)`, `center` being the default
+/// it leaves out (`EDA_TEXT::Format`).
+const HORIZONTAL: [&str; 3] = ["left", "center", "right"];
+const VERTICAL: [&str; 3] = ["top", "center", "bottom"];
 
 /// A field as KiCad reads it. Lengths are whole nanometres, as KiCad holds
 /// them; `thickness` is `None` for KiCad's automatic thickness.
@@ -52,6 +63,9 @@ struct FieldState {
     thickness: Option<i64>,
     bold: bool,
     italic: bool,
+    mirrored: bool,
+    horizontal_alignment: &'static str,
+    vertical_alignment: &'static str,
     /// The field uses an outline font (`(face …)`), whose boldness is not a
     /// stroke width.
     outline_font: bool,
@@ -71,7 +85,9 @@ impl FieldState {
             "x": mm(self.x), "y": mm(self.y), "rotation": self.rotation,
             "layer": self.layer, "hide": !self.visible, "size": size,
             "thickness": self.thickness.map(mm), "bold": self.bold, "italic": self.italic,
-            "knockout": self.knockout
+            "knockout": self.knockout, "mirrored": self.mirrored,
+            "horizontal_alignment": self.horizontal_alignment,
+            "vertical_alignment": self.vertical_alignment
         })
     }
 
@@ -117,7 +133,40 @@ impl FieldState {
         if let Some(italic) = placement.italic {
             next.italic = italic;
         }
+        if let Some(mirrored) = placement.mirrored {
+            next.mirrored = mirrored;
+        } else if placement.mirror_auto {
+            // From the side of the layer the field ends on; a layer with no
+            // side leaves it as it is, as `edit_footprint_field` does.
+            if next.layer.starts_with("B.") {
+                next.mirrored = true;
+            } else if next.layer.starts_with("F.") {
+                next.mirrored = false;
+            }
+        }
+        if let Some(alignment) = placement.horizontal_alignment {
+            next.horizontal_alignment = alignment;
+        }
+        if let Some(alignment) = placement.vertical_alignment {
+            next.vertical_alignment = alignment;
+        }
         next
+    }
+
+    /// The `(justify …)` KiCad writes for the field, or `None` when it writes
+    /// none: centred both ways and not mirrored (`EDA_TEXT::Format`).
+    fn justify(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.horizontal_alignment != "center" {
+            parts.push(self.horizontal_alignment);
+        }
+        if self.vertical_alignment != "center" {
+            parts.push(self.vertical_alignment);
+        }
+        if self.mirrored {
+            parts.push("mirror");
+        }
+        (!parts.is_empty()).then(|| format!("(justify {})", parts.join(" ")))
     }
 }
 
@@ -136,7 +185,7 @@ pub(super) fn schema() -> serde_json::Value {
     json!({
         "type": "object",
         "minProperties": 1,
-        "description": "Move, turn, hide, re-layer, resize or restyle a footprint field's text, keyed by field name (Reference, Value, Datasheet, Description, or a user field) as get_footprint_info lists them. Each entry may set x, y, rotation and hide, as set_symbol_properties' field_placements does, and layer, size, thickness, bold, italic and knockout; an omitted part is left as the file has it. Coordinates are millimetres in the footprint's own frame, as the .kicad_mod stores them: from the footprint origin, y down. Written as KiCad writes a footprint field: lengths rounded to the nanometre, the angle kept in [0, 360). Turning bold on or off sets a stroke font's thickness as KiCad's bold toggle does (a fifth, or an eighth, of the smaller glyph side), unless thickness is given too. A field the footprint does not have is refused before writing.",
+        "description": "Move, turn, hide, re-layer, resize or restyle a footprint field's text, keyed by field name (Reference, Value, Datasheet, Description, or a user field) as get_footprint_info lists them. Each entry may set x, y, rotation and hide, as set_symbol_properties' field_placements does, and layer, size, thickness, bold, italic, knockout, mirrored (or mirror 'auto') and the horizontal and vertical alignment; an omitted part is left as the file has it. Coordinates are millimetres in the footprint's own frame, as the .kicad_mod stores them: from the footprint origin, y down. Written as KiCad writes a footprint field: lengths rounded to the nanometre, the angle kept in [0, 360). Turning bold on or off sets a stroke font's thickness as KiCad's bold toggle does (a fifth, or an eighth, of the smaller glyph side), unless thickness is given too. A field the footprint does not have is refused before writing.",
         "additionalProperties": {
             "type": "object",
             "properties": {
@@ -163,7 +212,11 @@ pub(super) fn schema() -> serde_json::Value {
                 "thickness": { "type": "number", "exclusiveMinimum": 0, "description": "Stroke thickness in mm." },
                 "bold": { "type": "boolean" },
                 "italic": { "type": "boolean" },
-                "knockout": { "type": "boolean", "description": "Knock the text out of a filled box on its layer." }
+                "knockout": { "type": "boolean", "description": "Knock the text out of a filled box on its layer." },
+                "mirrored": { "type": "boolean", "description": "Draw the glyphs mirrored. Text on a back layer (B.SilkS, B.Fab) reads correctly from the back of the board only mirrored; changing the layer alone does not mirror it, as in KiCad." },
+                "mirror": { "type": "string", "enum": ["keep", "auto"], "description": "'auto' sets mirrored from the side of the layer the field ends on: true on a back layer (B.*), false on a front layer (F.*), unchanged on a layer with no side, as edit_footprint_field does. Cannot be combined with mirrored." },
+                "horizontal_alignment": { "type": "string", "enum": HORIZONTAL, "description": "Which side of the text its position anchors." },
+                "vertical_alignment": { "type": "string", "enum": VERTICAL }
             },
             "additionalProperties": false
         }
@@ -293,6 +346,32 @@ pub(super) fn parse(
                 "bold" => placement.bold = Some(flag()?),
                 "italic" => placement.italic = Some(flag()?),
                 "knockout" => placement.knockout = Some(flag()?),
+                "mirrored" => placement.mirrored = Some(flag()?),
+                "mirror" => {
+                    placement.mirror_auto = match value.as_str() {
+                        Some("auto") => true,
+                        Some("keep") => false,
+                        _ => return Err(refuse(&part, "must be 'keep' or 'auto'")),
+                    }
+                }
+                "horizontal_alignment" | "vertical_alignment" => {
+                    let allowed: &[&'static str] = if key == "horizontal_alignment" {
+                        &HORIZONTAL
+                    } else {
+                        &VERTICAL
+                    };
+                    let alignment = value
+                        .as_str()
+                        .and_then(|value| allowed.iter().find(|allowed| **allowed == value))
+                        .ok_or_else(|| {
+                            refuse(&part, &format!("must be one of {}", allowed.join(", ")))
+                        })?;
+                    if key == "horizontal_alignment" {
+                        placement.horizontal_alignment = Some(alignment);
+                    } else {
+                        placement.vertical_alignment = Some(alignment);
+                    }
+                }
                 "layer" => {
                     let layer = value
                         .as_str()
@@ -309,6 +388,12 @@ pub(super) fn parse(
                 }
                 _ => return Err(refuse(&part, "is not a part a placement sets")),
             }
+        }
+        if placement.mirror_auto && placement.mirrored.is_some() {
+            return Err(refuse(
+                &format!("{argument}.mirror"),
+                "cannot be combined with mirrored",
+            ));
         }
         placements.push((name.clone(), placement));
     }
@@ -371,6 +456,14 @@ fn read_state(block: &str) -> Result<FieldState, String> {
         .and_then(|effects| effects.find("font"))
         .ok_or("it has no (effects (font …))")?;
     let size = font.find("size").ok_or("its font has no size")?;
+    // `(justify left|right top|bottom mirror)`, any part left out.
+    let justify: Vec<&str> = node
+        .find("effects")
+        .and_then(|effects| effects.find("justify"))
+        .and_then(SexpNode::children)
+        .map(|parts| parts[1..].iter().filter_map(SexpNode::as_str).collect())
+        .unwrap_or_default();
+    let has = |part: &str| justify.contains(&part);
     let yes = |name: &str, within: &SexpNode| {
         within
             .find(name)
@@ -396,6 +489,21 @@ fn read_state(block: &str) -> Result<FieldState, String> {
             .map(nanometres),
         bold: yes("bold", font),
         italic: yes("italic", font),
+        mirrored: has("mirror"),
+        horizontal_alignment: if has("left") {
+            "left"
+        } else if has("right") {
+            "right"
+        } else {
+            "center"
+        },
+        vertical_alignment: if has("top") {
+            "top"
+        } else if has("bottom") {
+            "bottom"
+        } else {
+            "center"
+        },
         outline_font: font.find("face").is_some(),
     })
 }
@@ -530,6 +638,33 @@ fn field_edits(
             font.1,
             font_block(source, font, after),
         ));
+    }
+    if before.justify() != after.justify() {
+        let effects = find("effects").ok_or("it has no (effects …)")?;
+        let parts = children(source, effects, "effects");
+        let justify = parts
+            .iter()
+            .find(|(head, _)| *head == "justify")
+            .map(|(_, child)| *child);
+        match (justify, after.justify()) {
+            (Some(old), Some(new)) => edits.push(SexpEdit::replace(old.0, old.1, new)),
+            (Some(old), None) => {
+                let range = find_block_with_leading_whitespace(source, old.0)
+                    .ok_or("its (justify …) is unbalanced")?;
+                edits.push(SexpEdit::delete(range.0, range.1));
+            }
+            (None, Some(new)) => {
+                // After the font, as KiCad writes it.
+                let font = parts
+                    .iter()
+                    .find(|(head, _)| *head == "font")
+                    .map(|(_, child)| *child)
+                    .ok_or("it has no (effects (font …))")?;
+                let indent = indent_before(source, font.0).unwrap_or_default();
+                edits.push(SexpEdit::insert(font.1, format!("\n{indent}{new}")));
+            }
+            (None, None) => {}
+        }
     }
     Ok(edits)
 }

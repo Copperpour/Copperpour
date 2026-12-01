@@ -494,11 +494,15 @@ set_footprint_metadata(
 - `field_placements` changes where a field sits and how it looks, keyed by field
   name as `get_footprint_info` lists the fields: x, y (footprint frame, y down),
   rotation and hide, as for symbols, and layer, size (one number, or width and
-  height), thickness, bold, italic and knockout.
+  height), thickness, bold, italic, knockout, mirrored and the horizontal and
+  vertical alignment.
   A logo or marking footprint hides its Reference with
   `field_placements={"Reference": {"hide": true, "layer": "F.Fab"}}`,
-  as KiCad's own logos do. Turning bold on or off also sets KiCad's matching
-  stroke thickness unless thickness is given.
+  as KiCad's own logos do. Moving a field to a back layer does not mirror it;
+  add `"mirror": "auto"` (or mirrored) so it reads from the back, and set
+  horizontal_alignment or vertical_alignment to change which side it anchors.
+  Turning bold on or off also sets KiCad's matching stroke thickness unless
+  thickness is given.
 - Use `edit_footprint_pad` with `new_number` and optional `match_all=true` to
   renumber one or every matching direct-child pad atomically.
 - Use `edit_footprint_pad` with `layers` to change a pad's layers in place, for

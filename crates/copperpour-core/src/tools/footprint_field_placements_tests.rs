@@ -12,6 +12,10 @@ const HIDDEN: &str = include_str!("../../tests/fixtures/footprint_fields_kicad10
 /// Reference turned 90 degrees at (1.2, -1.5), bold (KiCad's bold
 /// thickness), italic, knockout; Value hidden; Description shown on User.1.
 const STYLED: &str = include_str!("../../tests/fixtures/footprint_fields_kicad10.styled.kicad_mod");
+/// Reference on B.SilkS, mirrored, aligned left and top; Value aligned right
+/// (#1085's follow-up).
+const MIRRORED: &str =
+    include_str!("../../tests/fixtures/footprint_fields_kicad10.mirrored.kicad_mod");
 
 async fn served_call(name: &str, arguments: serde_json::Value) -> (bool, serde_json::Value) {
     let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
@@ -224,8 +228,8 @@ fn the_parser_refuses_what_the_schema_refuses() {
             "field_placements.Reference.x",
         ),
         (
-            json!({ "Reference": { "mirrored": true } }),
-            "field_placements.Reference.mirrored",
+            json!({ "Reference": { "keep_upright": true } }),
+            "field_placements.Reference.keep_upright",
         ),
         (json!({}), "field_placements"),
     ] {
@@ -362,7 +366,8 @@ async fn get_footprint_info_lists_the_fields() {
         json!({
             "name": "Reference", "text": "REF**", "x": 0.0, "y": -1.43, "rotation": 0.0,
             "layer": "F.Fab", "hide": true, "size": 1.0, "thickness": 0.15,
-            "bold": false, "italic": false, "knockout": false
+            "bold": false, "italic": false, "knockout": false, "mirrored": false,
+            "horizontal_alignment": "center", "vertical_alignment": "center"
         }),
         "{info}"
     );
@@ -372,4 +377,99 @@ async fn get_footprint_info_lists_the_fields() {
         "{info}"
     );
     assert_eq!(fields[2]["rotation"], 90.0, "{info}");
+}
+
+/// Mirrored text and its alignment are written as KiCad's own field edits
+/// write them: `(justify left top mirror)`, `(justify right)`; and set back
+/// to centred and unmirrored on the front, the field is the source again.
+#[tokio::test]
+async fn mirror_and_alignment_are_written_as_kicad_writes_them() {
+    let (_dir, path) = footprint(SOURCE);
+    let (refused, body) = place(
+        &path,
+        json!({
+            "Reference": { "layer": "B.SilkS", "mirrored": true,
+                           "horizontal_alignment": "left", "vertical_alignment": "top" },
+            "Value": { "horizontal_alignment": "right" }
+        }),
+    )
+    .await;
+    assert!(!refused, "{body}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), MIRRORED);
+    let reference = &body["field_placements"]["Reference"];
+    assert_eq!(reference["previous"]["mirrored"], false, "{body}");
+    assert_eq!(reference["current"]["mirrored"], true, "{body}");
+    assert_eq!(
+        reference["current"]["horizontal_alignment"], "left",
+        "{body}"
+    );
+
+    let (refused, body) = place(
+        &path,
+        json!({
+            "Reference": { "layer": "F.SilkS", "mirrored": false,
+                           "horizontal_alignment": "center", "vertical_alignment": "center" },
+            "Value": { "horizontal_alignment": "center" }
+        }),
+    )
+    .await;
+    assert!(!refused, "{body}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), SOURCE);
+}
+
+/// `mirror: "auto"` mirrors a field moved to a back layer and unmirrors one
+/// moved to a front layer, as edit_footprint_field does; a layer with no side
+/// leaves it as it is.
+#[tokio::test]
+async fn mirror_auto_follows_the_side_of_the_layer() {
+    for (start, layer, mirrored) in [
+        (SOURCE, "B.Fab", true),
+        (MIRRORED, "F.Fab", false),
+        (MIRRORED, "User.1", true),
+        (SOURCE, "User.1", false),
+    ] {
+        let (_dir, path) = footprint(start);
+        let (refused, body) = place(
+            &path,
+            json!({ "Reference": { "layer": layer, "mirror": "auto" } }),
+        )
+        .await;
+        assert!(!refused, "{layer}: {body}");
+        assert_eq!(
+            body["field_placements"]["Reference"]["current"]["mirrored"], mirrored,
+            "{layer}: {body}"
+        );
+    }
+}
+
+/// `mirror` and `mirrored` together, and alignments KiCad has no name for,
+/// are refused by the parser.
+#[test]
+fn mirror_and_alignment_values_are_checked() {
+    for (placement, field) in [
+        (
+            json!({ "mirror": "auto", "mirrored": true }),
+            "field_placements.Reference.mirror",
+        ),
+        (
+            json!({ "mirror": "flip" }),
+            "field_placements.Reference.mirror",
+        ),
+        (
+            json!({ "mirrored": "yes" }),
+            "field_placements.Reference.mirrored",
+        ),
+        (
+            json!({ "horizontal_alignment": "middle" }),
+            "field_placements.Reference.horizontal_alignment",
+        ),
+        (
+            json!({ "vertical_alignment": "left" }),
+            "field_placements.Reference.vertical_alignment",
+        ),
+    ] {
+        let error = super::parse(&json!({ "field_placements": { "Reference": placement } }))
+            .expect_err("refused");
+        assert_eq!(error.0, field, "{placement}");
+    }
 }
