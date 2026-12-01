@@ -475,6 +475,10 @@ pub(crate) fn circle_polygon(
             .collect();
         let (inscribed, farthest) = measure(&points, center);
         let error = farthest - radius_nm;
+        // Defensive: the push-out alone keeps the disc whole. With at least
+        // MIN_VERTICES it moves each edge out by at least
+        // ROUNDING_ALLOWANCE_NM * cos(pi/8), about 0.92 um, and snapping moves
+        // a vertex by at most 0.71 um. No known input fails this check.
         (holds_circle(&points, center, radius_nm) && error <= max_error_nm).then_some(
             CirclePolygon {
                 points_nm: points,

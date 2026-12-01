@@ -370,6 +370,9 @@ struct Kicad {
     change_snapshot_inside_commit: bool,
     alter_readback_vertex: bool,
     refuse_creation: bool,
+    /// Model a refill that loses the second committed keep-out: the zone
+    /// inventory read after `RefillZones` leaves it out.
+    drop_after_refill: bool,
 }
 
 fn any<M: Message>(message: &M, url: &str) -> Option<prost_types::Any> {
@@ -463,10 +466,15 @@ fn spawn_kicad(board: &Path, state: Arc<Mutex<Kicad>>) -> crate::test_support::M
             "GetItemsById" | "GetItems" => {
                 use copperpour_ipc::gen::kiapi::common::types::poly_line_node::Geometry;
                 let alter = st.alter_readback_vertex && name == "GetItemsById";
+                let drop_second = st.drop_after_refill
+                    && name == "GetItems"
+                    && st.commands.iter().any(|c| c == "RefillZones");
                 let items = st
                     .committed
                     .iter()
-                    .cloned()
+                    .enumerate()
+                    .filter(|(index, _)| !(drop_second && *index == 1))
+                    .map(|(_, zone)| zone.clone())
                     .map(|mut zone| {
                         if alter {
                             let node = &mut zone.outline.as_mut().unwrap().polygons[0]
@@ -576,6 +584,34 @@ async fn a_live_readback_that_differs_is_uncertain() {
         extract_error_kind(&result).as_deref(),
         Some("mutation_outcome_uncertain")
     );
+}
+
+#[tokio::test]
+async fn a_keepout_lost_in_the_refill_is_uncertain() {
+    let (_dir, board) = board_file(RULE_AREAS);
+    let (state, _server, ctx) = live(&board);
+    state.lock().unwrap().drop_after_refill = true;
+    let (_, result) = apply(request(&board), &ctx).await;
+    assert_eq!(
+        extract_error_kind(&result).as_deref(),
+        Some("mutation_outcome_uncertain"),
+        "{}",
+        body(&result)
+    );
+    let reason = body(&result).to_string();
+    assert!(reason.contains("missing after the zone refill"), "{reason}");
+    for kiid in [
+        "aaaaaaaa-0000-0000-0000-000000000001",
+        "aaaaaaaa-0000-0000-0000-000000000002",
+    ] {
+        assert!(reason.contains(kiid), "{kiid} not named: {reason}");
+    }
+    assert!(state
+        .lock()
+        .unwrap()
+        .commands
+        .iter()
+        .any(|c| c == "RefillZones"));
 }
 
 #[tokio::test]
