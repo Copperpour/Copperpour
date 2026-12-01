@@ -317,6 +317,9 @@ pub fn tools() -> Vec<ToolDef> {
         )
         .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
     ]
+    .into_iter()
+    .chain(super::board_mask_settings::tools())
+    .collect()
 }
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────

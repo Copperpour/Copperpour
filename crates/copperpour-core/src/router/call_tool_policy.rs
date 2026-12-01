@@ -154,6 +154,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "check_kicad_ui",
     "get_design_rules",
     "get_predefined_sizes",
+    "get_solder_mask_settings",
     "list_custom_rules",
     // design_review
     "audit_connections",
@@ -369,6 +370,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "set_predefined_sizes",
     "set_schematic_page",
     "set_schematic_title_block",
+    "set_solder_mask_settings",
     "set_symbol_graphics",
     "set_symbol_properties",
     "set_teardrop_settings",

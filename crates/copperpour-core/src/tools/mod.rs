@@ -6,6 +6,7 @@ mod authoring_clearance_tests;
 mod board_extents_tests;
 #[cfg(test)]
 mod board_layer_refusal_tests;
+mod board_mask_settings;
 #[cfg(test)]
 mod board_page_tests;
 mod board_session;
