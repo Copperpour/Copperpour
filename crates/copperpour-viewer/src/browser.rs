@@ -2084,7 +2084,7 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
     #[cfg(target_os = "linux")]
     impl Drop for ProcessCleanup {
         fn drop(&mut self) {
-            if linux_process_is_alive(self.0) {
+            if linux_process_is_alive(&read_proc_stat(self.0)) {
                 let _ = std::process::Command::new("kill")
                     .args(["-KILL", &self.0.to_string()])
                     .stdout(Stdio::null())
@@ -2106,9 +2106,14 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
     }
 
     #[cfg(target_os = "linux")]
-    fn linux_process_is_alive(pid: u32) -> bool {
-        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Ok(stat) => !proc_stat_is_dead(&stat),
+    fn read_proc_stat(pid: u32) -> std::io::Result<String> {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_process_is_alive(stat: &std::io::Result<String>) -> bool {
+        match stat {
+            Ok(stat) => !proc_stat_is_dead(stat),
             Err(error)
                 if error.kind() == std::io::ErrorKind::NotFound
                     || error.raw_os_error() == Some(3) =>
@@ -2120,7 +2125,38 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
     }
 
     #[cfg(target_os = "linux")]
-    async fn wait_for_pidfile(pidfile: &Path, deadline: Duration) -> Result<u32, &'static str> {
+    fn renderer_timeout(pid: u32, action: &str, stat: &std::io::Result<String>) -> String {
+        let observation = match stat {
+            Ok(stat) => match proc_stat_state(stat) {
+                Some(state) => format!("state {}", char::from(state)),
+                None => "process state missing from stat".to_string(),
+            },
+            Err(error) => format!("read failed with {error}"),
+        };
+        format!(
+            "{action} timed out for renderer PID {pid} (last /proc/{pid}/stat observation: {observation})"
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn wait_for_renderer_exit(
+        pid: u32,
+        deadline: Duration,
+        mut read_stat: impl FnMut(u32) -> std::io::Result<String>,
+    ) -> Result<(), String> {
+        let mut last_stat = read_stat(pid);
+        tokio::time::timeout(deadline, async {
+            while linux_process_is_alive(&last_stat) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                last_stat = read_stat(pid);
+            }
+        })
+        .await
+        .map_err(|_| renderer_timeout(pid, "Waiting for process exit", &last_stat))
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn wait_for_pidfile(pidfile: &Path, deadline: Duration) -> Result<u32, String> {
         tokio::time::timeout(deadline, async {
             loop {
                 if let Ok(contents) = std::fs::read_to_string(pidfile) {
@@ -2134,7 +2170,12 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
             }
         })
         .await
-        .map_err(|_| "timed out waiting for renderer pidfile")
+        .map_err(|_| {
+            format!(
+                "timed out waiting for renderer pidfile {}",
+                pidfile.display()
+            )
+        })
     }
 
     #[cfg(target_os = "linux")]
@@ -2154,7 +2195,7 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn linux_process_is_alive_treats_unreaped_zombie_as_dead() {
-        assert!(linux_process_is_alive(std::process::id()));
+        assert!(linux_process_is_alive(&read_proc_stat(std::process::id())));
         let mut child = std::process::Command::new("/bin/sh")
             .args(["-c", "exit 0"])
             .stdout(Stdio::null())
@@ -2164,7 +2205,7 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
         let pid = child.id();
         tokio::time::timeout(RENDERER_TEST_TIMEOUT, async {
             loop {
-                if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                if let Ok(stat) = read_proc_stat(pid) {
                     if proc_stat_state(&stat) == Some(b'Z') {
                         break;
                     }
@@ -2179,12 +2220,12 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
             "unreaped zombie should still appear in /proc"
         );
         assert!(
-            !linux_process_is_alive(pid),
+            !linux_process_is_alive(&read_proc_stat(pid)),
             "unreaped zombie must be treated as dead"
         );
         child.wait().unwrap();
         assert!(!Path::new(&format!("/proc/{pid}")).exists());
-        assert!(!linux_process_is_alive(pid));
+        assert!(!linux_process_is_alive(&read_proc_stat(pid)));
     }
 
     #[cfg(target_os = "linux")]
@@ -2193,9 +2234,11 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
         let dir = tempfile::tempdir().unwrap();
         let pidfile = dir.path().join("renderer.pid");
         std::fs::write(&pidfile, "").unwrap();
-        assert!(wait_for_pidfile(&pidfile, Duration::from_millis(40))
+        let error = wait_for_pidfile(&pidfile, Duration::from_millis(40))
             .await
-            .is_err());
+            .unwrap_err();
+        assert!(error.contains("renderer pidfile"), "{error}");
+        assert!(error.contains(&*pidfile.to_string_lossy()), "{error}");
         std::fs::write(&pidfile, "0\n").unwrap();
         assert!(wait_for_pidfile(&pidfile, Duration::from_millis(40))
             .await
@@ -2215,6 +2258,31 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    async fn renderer_exit_timeout_reports_last_stat_observation() {
+        for (read_stat, expected) in [
+            (Some("42 (sleep) S 1 42 42 0 -1"), "state S"),
+            (Some(""), "process state missing"),
+            (None, "permission denied"),
+        ] {
+            let mut first_stat = Some("42 (sleep) R 1 42 42 0 -1".to_string());
+            let error = wait_for_renderer_exit(42, Duration::from_millis(100), |pid| {
+                assert_eq!(pid, 42);
+                first_stat
+                    .take()
+                    .or_else(|| read_stat.map(str::to_owned))
+                    .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            })
+            .await
+            .unwrap_err();
+            assert!(error.contains("Waiting for process exit"), "{error}");
+            assert!(error.contains("renderer PID 42"), "{error}");
+            assert!(error.contains("/proc/42/stat"), "{error}");
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     async fn browser_shutdown_cancels_and_reaps_inflight_renderer() {
         let fixture = Fixture::new();
         let viewer = fixture.start().await;
@@ -2226,11 +2294,16 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
         let pidfile = fixture.cli.with_extension("pid");
         let pid = wait_for_pidfile(&pidfile, RENDERER_TEST_TIMEOUT)
             .await
-            .unwrap();
+            .unwrap_or_else(|error| panic!("{error}"));
         let _cleanup = ProcessCleanup(pid);
         tokio::time::timeout(RENDERER_TEST_TIMEOUT, viewer.shutdown())
             .await
-            .unwrap();
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{}",
+                    renderer_timeout(pid, "Viewer shutdown", &read_proc_stat(pid))
+                )
+            });
         assert!(!Path::new(&format!("/proc/{pid}")).exists());
         let _ = request.await;
     }
@@ -2248,17 +2321,13 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
         let pidfile = fixture.cli.with_extension("pid");
         let pid = wait_for_pidfile(&pidfile, RENDERER_TEST_TIMEOUT)
             .await
-            .unwrap();
+            .unwrap_or_else(|error| panic!("{error}"));
         let _cleanup = ProcessCleanup(pid);
         startup.abort();
         let _ = startup.await;
-        tokio::time::timeout(RENDERER_TEST_TIMEOUT, async {
-            while linux_process_is_alive(pid) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_renderer_exit(pid, RENDERER_TEST_TIMEOUT, read_proc_stat)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
     }
 
     #[tokio::test]
