@@ -2,7 +2,7 @@
 
 `wire_end_junctions_kicad10.kicad_sch` is a sheet with no wires. It holds one
 of each item a junction count takes as an exit besides wires. The
-`wire_end_junction_tests` in `sch_wiring.rs` draw wires onto it and check
+`wire_end_junction_tests` in `sch_wiring/wires` draw wires onto it and check
 which junction dots the wire tools write.
 
 ## Provenance

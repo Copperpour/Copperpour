@@ -2,7 +2,7 @@
 
 `power_rows_kicad10.kicad_sch` holds rows of pins that `batch_add_power_symbol`
 should join under one power symbol, and pins it must leave apart.
-The tests in `sch_wiring.rs::batch_power_tests` run against it.
+The tests in `sch_wiring/power/batch_power_tests.rs` run against it.
 
 ## Provenance
 

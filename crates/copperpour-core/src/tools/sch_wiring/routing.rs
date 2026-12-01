@@ -1,0 +1,618 @@
+//! Wire routing between pins and points, with obstacle/overlap guards.
+
+use super::common::saved_wire_point;
+use super::pin_contact::can_confirm_pin_contact;
+use super::pin_contact::contact_references_agree;
+use super::pin_contact::kicad_reads_symbol_angle;
+use super::pin_contact::placed_pin_definition;
+use super::wires::insert_wire_with_exits;
+use super::wires::insert_wire_with_junctions;
+use super::wires::Routed;
+use crate::mcp::protocol::CallToolResult;
+use crate::tools::sch_connectivity::{schematic_pin_endpoint, COINCIDENT_TOLERANCE as TOLERANCE};
+use crate::tools::NamedPin;
+use copperpour_schematic_editor::types::fmt_f64;
+use copperpour_sexp::{
+    geometry::round6,
+    parser::parse_sexp,
+    schematic::{
+        extract_symbol_instances, extract_wires, find_lib_symbol, symbol_geometry_for_instance,
+        Wire,
+    },
+    text_bounds::text_extents,
+};
+
+pub(crate) enum ConnectionRefusal {
+    ZeroLengthSegment,
+    UnprovenContact,
+    PinNotPlaced,
+    MissedPin,
+    RepeatedSavedPosition(String),
+    UnsupportedSavedOrientation(String),
+    Unsafe(Vec<String>),
+}
+
+impl ConnectionRefusal {
+    pub(crate) fn reasons(self) -> Vec<String> {
+        match self {
+            Self::ZeroLengthSegment => vec!["KiCad would read a zero-length wire segment".into()],
+            Self::UnprovenContact => vec![
+                "the pin tips coincide, but contact cannot be confirmed for an electrically \
+                 unconnected or unresolved pin"
+                    .into(),
+            ],
+            Self::PinNotPlaced => {
+                vec!["the requested pin position is not verified in its placed body style".into()]
+            }
+            Self::MissedPin => {
+                vec!["KiCad would read a wire end away from its requested pin".into()]
+            }
+            Self::RepeatedSavedPosition(reference) => {
+                vec![format!(
+                    "{reference} has more than one saved position record"
+                )]
+            }
+            Self::UnsupportedSavedOrientation(reference) => vec![format!(
+                "{reference} has a saved symbol angle KiCad cannot load"
+            )],
+            Self::Unsafe(reasons) => reasons,
+        }
+    }
+
+    pub(super) fn result(self, operation: &str) -> CallToolResult {
+        let reasons = match self {
+            Self::Unsafe(reasons) => return route_blocked(operation, reasons),
+            other => other.reasons(),
+        };
+        let message = format!("{operation} did not draw a wire: {}", reasons.join("; "));
+        CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::PlanBlocked {
+                operation: operation.into(),
+                reasons,
+            },
+            message,
+        )
+    }
+}
+
+pub(crate) enum PinRoute {
+    Drawn(Routed),
+    AlreadyConnected { x: f64, y: f64 },
+}
+
+pub(crate) fn route_between_pins<'a>(
+    content: &str,
+    tree: &copperpour_sexp::SexpNode,
+    from: &NamedPin,
+    to: &NamedPin,
+    instance_paths: impl FnOnce() -> Option<&'a [String]>,
+) -> anyhow::Result<Result<PinRoute, ConnectionRefusal>> {
+    let (Some(from_definition), Some(to_definition)) = (
+        placed_pin_definition(tree, from),
+        placed_pin_definition(tree, to),
+    ) else {
+        return Ok(Err(ConnectionRefusal::PinNotPlaced));
+    };
+    let (from_tip, to_tip) = (
+        schematic_pin_endpoint(&from.pin, from.t),
+        schematic_pin_endpoint(&to.pin, to.t),
+    );
+    let touching = from_tip == to_tip;
+    if touching
+        && (!can_confirm_pin_contact(&from_definition, &from.pin.number)
+            || !can_confirm_pin_contact(&to_definition, &to.pin.number)
+            || !contact_references_agree(&from_definition, &to_definition, instance_paths))
+    {
+        return Ok(Err(ConnectionRefusal::UnprovenContact));
+    }
+    // Preserve unverified-contact refusals, but check the whole sheet before
+    // reporting verified contact or drawing a route.
+    for symbol in tree.find_all("symbol") {
+        let positions = symbol.find_all("at");
+        // KiCad reads every record and uses the last; our pin lookups use the first.
+        if positions.len() > 1 {
+            // The position can be unreadable even when the reference is intact.
+            let reference = symbol
+                .find_all("property")
+                .into_iter()
+                .find(|field| field.get(1).and_then(|name| name.as_str()) == Some("Reference"))
+                .and_then(|field| field.get(2)?.as_str())
+                .filter(|reference| !reference.is_empty())
+                .or_else(|| symbol.find_str("uuid"))
+                .unwrap_or("A placed symbol");
+            return Ok(Err(ConnectionRefusal::RepeatedSavedPosition(
+                reference.into(),
+            )));
+        }
+        if !kicad_reads_symbol_angle(positions.first().copied()) {
+            let reference = copperpour_sexp::schematic::symbol_instance(symbol)
+                .map_or_else(|| "A placed symbol".into(), |instance| instance.reference);
+            return Ok(Err(ConnectionRefusal::UnsupportedSavedOrientation(
+                reference,
+            )));
+        }
+    }
+    if touching {
+        let (x, y) = from_tip;
+        return Ok(Ok(PinRoute::AlreadyConnected { x, y }));
+    }
+    // Keep the planner and its unrelated-net guard on the same geometry.
+    // Do not move a wire end to reach a pin the current planner models differently.
+    let (from_raw, to_raw) = (from.endpoint(), to.endpoint());
+    if saved_wire_point(from_raw) != from_tip || saved_wire_point(to_raw) != to_tip {
+        return Ok(Err(ConnectionRefusal::MissedPin));
+    }
+    Ok(route_on_sheet(content, tree, from_raw, to_raw, true, |_| true)?.map(PinRoute::Drawn))
+}
+
+/// Route a straight wire when aligned, otherwise try the two elbows in order
+/// of readability. Each candidate still goes through T-junction detection and
+/// can join only the two endpoints' own nets (#887).
+///
+/// The inner `Err` holds one reason per bend in horizontal-first, vertical-first
+/// order, or why no candidate could be drawn or checked.
+pub(crate) fn route_between(
+    content: &str,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+) -> anyhow::Result<Result<Routed, ConnectionRefusal>> {
+    route_between_where(content, (x1, y1), (x2, y2), |_| true)
+}
+
+pub(crate) fn route_between_where(
+    content: &str,
+    from: (f64, f64),
+    to: (f64, f64),
+    allows_path: impl Fn(&[(f64, f64)]) -> bool,
+) -> anyhow::Result<Result<Routed, ConnectionRefusal>> {
+    route_on_sheet(content, &parse_sexp(content)?, from, to, false, allows_path)
+}
+
+pub(super) fn route_on_sheet(
+    content: &str,
+    before: &copperpour_sexp::SexpNode,
+    from: (f64, f64),
+    to: (f64, f64),
+    verify_saved_pins: bool,
+    allows_path: impl Fn(&[(f64, f64)]) -> bool,
+) -> anyhow::Result<Result<Routed, ConnectionRefusal>> {
+    let (start, end) = (saved_wire_point(from), saved_wire_point(to));
+    let same_x = start.0 == end.0;
+    let same_y = start.1 == end.1;
+    let aligned = route_uses_straight_wire(from, to);
+    // Either elbow has a zero-length leg when just one axis collapses.
+    if (same_x && same_y) || (!aligned && (same_x || same_y)) {
+        return Ok(Err(ConnectionRefusal::ZeroLengthSegment));
+    }
+    // Keep the straight-route planner's orthogonal-only preflight.
+    if aligned && !same_x && !same_y {
+        return Ok(Err(ConnectionRefusal::Unsafe(vec![
+            "cannot check what a diagonal straight route would join; align its endpoints in saved coordinates".into(),
+        ])));
+    }
+    let guard = if verify_saved_pins {
+        RouteGuard::for_saved_pins(before, from, to)
+    } else {
+        RouteGuard::new(before, from, &[to])
+    };
+    let Some(guard) = guard else {
+        return Ok(Err(ConnectionRefusal::Unsafe(vec![format!(
+            "cannot check what the route would join: {}",
+            crate::tools::UNRESOLVED_PIN_GEOMETRY
+        )])));
+    };
+    let (bends, prefer_vertical) = ordered_route_paths(before, from, to);
+    let mut refused = Vec::new();
+    for (bend, points) in bends {
+        if !allows_path(&points) {
+            refused.push(format!("{bend} route overlaps a retained wire"));
+            continue;
+        }
+        let routed = draw_route(content, &points);
+        let after = parse_sexp(&routed)?;
+        let name = format!("{bend} route");
+        let refusal = guard.refusal_in(&name, &after);
+        match refusal {
+            Some(reason) => refused.push(reason),
+            None => {
+                return Ok(Ok(Routed {
+                    content: routed,
+                    path: points,
+                }));
+            }
+        }
+    }
+    if prefer_vertical {
+        refused.reverse();
+    }
+    Ok(Err(ConnectionRefusal::Unsafe(refused)))
+}
+
+pub(super) type RoutePaths = Vec<(&'static str, Vec<(f64, f64)>)>;
+
+pub(crate) fn ordered_route_paths(
+    tree: &copperpour_sexp::SexpNode,
+    from: (f64, f64),
+    to: (f64, f64),
+) -> (RoutePaths, bool) {
+    let mut bends = route_paths(from, to);
+    let prefer_vertical = match bends.as_slice() {
+        [(_, horizontal), (_, vertical)] => vertical_elbow_is_clearer(
+            tree,
+            [horizontal[0], horizontal[1], horizontal[2]],
+            [vertical[0], vertical[1], vertical[2]],
+        ),
+        _ => false,
+    };
+    if prefer_vertical {
+        bends.reverse();
+    }
+    (bends, prefer_vertical)
+}
+
+pub(super) fn route_uses_straight_wire(from: (f64, f64), to: (f64, f64)) -> bool {
+    (from.0 - to.0).abs() < TOLERANCE || (from.1 - to.1).abs() < TOLERANCE
+}
+
+pub(super) fn is_near_axis_diagonal(wire: &Wire) -> bool {
+    let from = (wire.x1, wire.y1);
+    let to = (wire.x2, wire.y2);
+    let a = crate::tools::sch_connectivity::schematic_point(from.0, from.1);
+    let b = crate::tools::sch_connectivity::schematic_point(to.0, to.1);
+    route_uses_straight_wire(from, to) && a.0 != b.0 && a.1 != b.1
+}
+
+pub(crate) fn route_paths(from: (f64, f64), to: (f64, f64)) -> RoutePaths {
+    if route_uses_straight_wire(from, to) {
+        vec![("straight", vec![from, to])]
+    } else {
+        vec![
+            ("horizontal-first", vec![from, (to.0, from.1), to]),
+            ("vertical-first", vec![from, (from.0, to.1), to]),
+        ]
+    }
+}
+
+pub(crate) fn draw_route(content: &str, points: &[(f64, f64)]) -> String {
+    points.windows(2).fold(content.to_owned(), |c, leg| {
+        insert_wire_with_junctions(c, leg[0].0, leg[0].1, leg[1].0, leg[1].1)
+    })
+}
+
+pub(crate) fn draw_route_with_drawn_pins(
+    content: &str,
+    points: &[(f64, f64)],
+) -> anyhow::Result<String> {
+    let tree = parse_sexp(content)?;
+    let pins = crate::tools::drawn_symbol_pins(&tree)
+        .ok_or_else(|| anyhow::anyhow!(crate::tools::UNRESOLVED_PIN_GEOMETRY))?;
+    let exits = crate::tools::junction_exits(
+        &pins,
+        copperpour_sexp::schematic::extract_sheet_pins(&tree),
+        crate::tools::sch_connectivity::bus_entry_wire_ends(
+            &tree,
+            &copperpour_sexp::schematic::extract_buses(&tree),
+            crate::tools::sch_connectivity::COINCIDENT_TOLERANCE,
+        ),
+    );
+    let mut content = content.to_owned();
+    for leg in points.windows(2) {
+        let tree = parse_sexp(&content)?;
+        content = insert_wire_with_exits(content, Some(&tree), &exits, leg[0], leg[1]);
+    }
+    Ok(content)
+}
+
+pub(super) fn vertical_elbow_is_clearer(
+    tree: &copperpour_sexp::SexpNode,
+    horizontal: [(f64, f64); 3],
+    vertical: [(f64, f64); 3],
+) -> bool {
+    let libraries = tree
+        .find("lib_symbols")
+        .map(|node| node.find_all("symbol"))
+        .unwrap_or_default();
+    let symbols: Vec<_> = extract_symbol_instances(tree)
+        .iter()
+        .filter_map(|instance| {
+            let library = find_lib_symbol(&libraries, instance)?;
+            symbol_geometry_for_instance(library, instance)
+        })
+        .collect();
+    let texts = text_extents(tree);
+    let score = |points: [(f64, f64); 3]| {
+        // Score the coordinates format_wire will write, using the same body
+        // interior and outward pin-tip rule as check_schematic_overlaps.
+        let points = points.map(|(x, y)| (round6(x), round6(y)));
+        let bodies = symbols
+            .iter()
+            .filter(|symbol| {
+                symbol.body.is_some_and(|body| {
+                    points.windows(2).any(|leg| {
+                        body.segment_enters(leg[0], leg[1])
+                            && !symbol.wire_leaves_pin(leg[0], leg[1])
+                    })
+                })
+            })
+            .count();
+        let text_runs = texts
+            .iter()
+            .filter(|text| {
+                let bounds = text.wire_crossing_bounds();
+                points
+                    .windows(2)
+                    .any(|leg| bounds.segment_enters(leg[0], leg[1]))
+            })
+            .count();
+        (bodies, text_runs)
+    };
+    score(vertical) < score(horizontal)
+}
+
+/// The refusal for a route that [`route_between`] could not draw.
+pub(crate) fn route_blocked(operation: &str, reasons: Vec<String>) -> CallToolResult {
+    let message = format!(
+        "{operation} refuses to draw a wire that joins another net: {}",
+        reasons.join("; ")
+    );
+    CallToolResult::error_kind(
+        crate::mcp::error::ToolErrorKind::PlanBlocked {
+            operation: operation.into(),
+            reasons,
+        },
+        message,
+    )
+}
+
+/// What a sheet held before a wire from `from`, built once for every bend or
+/// direction tried. Wire ends are not terminals: a net is joined through what it
+/// carries, and a net of bare wires has nothing to short.
+pub(crate) struct RouteGuard {
+    /// The nets at `from` and `also`, and those of any wire one lies on: a route
+    /// ending mid-span is dotted there, so tapping a wire is the caller's ask.
+    allowed: Vec<crate::tools::sch_connectivity::NetRoot>,
+    a: (f64, f64),
+    /// What sits at each point, in sheet order, so one join is reported once.
+    terminals: Vec<Terminal>,
+    /// Named-pin routes use the selected pin functions to derive power drivers.
+    saved_pins: Option<crate::tools::PlacedPinsByReference>,
+}
+
+pub(super) struct Terminal {
+    at: (f64, f64),
+    descs: Vec<String>,
+    root: crate::tools::sch_connectivity::NetRoot,
+    /// ` on net X`, or empty when nothing names the net.
+    net: String,
+}
+
+impl RouteGuard {
+    /// `None` when a placed symbol's pins cannot be resolved: the guard would
+    /// not see them, and a route over them would join them unchecked.
+    pub(crate) fn new(
+        before: &copperpour_sexp::SexpNode,
+        from: (f64, f64),
+        also: &[(f64, f64)],
+    ) -> Option<Self> {
+        let pins = crate::tools::resolved_placed_pins_by_reference(before)?;
+        Some(Self::with_pins(before, from, also, pins, None, false))
+    }
+
+    pub(crate) fn for_drawn_pins(
+        before: &copperpour_sexp::SexpNode,
+        from: (f64, f64),
+        also: &[(f64, f64)],
+    ) -> Option<Self> {
+        let pins = crate::tools::drawn_symbol_pins(before)?;
+        Some(Self::with_pins(before, from, also, pins, None, false))
+    }
+
+    fn for_saved_pins(
+        before: &copperpour_sexp::SexpNode,
+        from: (f64, f64),
+        to: (f64, f64),
+    ) -> Option<Self> {
+        let pins = crate::tools::drawn_pins_for_power_drivers(before)
+            .into_iter()
+            .collect::<Option<_>>()?;
+        Some(Self::with_pins(before, from, &[to], pins, None, true))
+    }
+
+    pub(super) fn for_power(
+        before: &copperpour_sexp::SexpNode,
+        from: (f64, f64),
+        also: &[(f64, f64)],
+        power_net: &str,
+    ) -> Self {
+        Self::with_pins(
+            before,
+            from,
+            also,
+            crate::tools::sch_pin_contacts::clearance_pin_inventory(before).0,
+            Some(power_net),
+            false,
+        )
+    }
+
+    fn with_pins(
+        before: &copperpour_sexp::SexpNode,
+        from: (f64, f64),
+        also: &[(f64, f64)],
+        pins: crate::tools::PlacedPinsByReference,
+        power_net: Option<&str>,
+        saved: bool,
+    ) -> Self {
+        use crate::tools::sch_connectivity::{
+            net_graph_for, saved_route_net_graph, schematic_point, schematic_point_on_wire,
+        };
+        use copperpour_sexp::schematic::{extract_sheet_pins, LabelKind};
+        let labels = Self::labels(before, saved);
+        let wires = extract_wires(before);
+        let mut graph = if saved {
+            saved_route_net_graph(before, &wires, &labels, &pins)
+        } else {
+            net_graph_for(before, &wires, &labels)
+        };
+
+        let mut terminals: Vec<Terminal> = Vec::new();
+        let mut index: std::collections::HashMap<(i64, i64), usize> = Default::default();
+        let mut push = |at: (f64, f64), desc: String| match index.get(&schematic_point(at.0, at.1))
+        {
+            Some(&i) => terminals[i].descs.push(desc),
+            None => {
+                let root = graph.root_at(at.0, at.1);
+                let net = graph
+                    .name_of_root(root)
+                    .map(|n| format!(" on net {n}"))
+                    .unwrap_or_default();
+                index.insert(schematic_point(at.0, at.1), terminals.len());
+                terminals.push(Terminal {
+                    at,
+                    descs: vec![desc],
+                    root,
+                    net,
+                });
+            }
+        };
+        for (inst, pins) in &pins {
+            for (pin, t) in pins {
+                push(
+                    schematic_pin_endpoint(pin, *t),
+                    format!("{} pin {}", inst.reference, pin.number),
+                );
+            }
+        }
+        // Named-pin routing gets its electrical drivers from the effective
+        // placed pins. Keep the saved power marks in diagnostics as well.
+        let power_marks = if saved {
+            crate::tools::sch_connectivity::saved_power_labels(before)
+        } else {
+            Vec::new()
+        };
+        for label in labels.iter().chain(&power_marks) {
+            let kind = match label.kind {
+                LabelKind::NetLabel => "label",
+                LabelKind::GlobalLabel => "global label",
+                LabelKind::HierarchicalLabel => "hierarchical label",
+                LabelKind::PowerSymbol => "power symbol",
+            };
+            push((label.x, label.y), format!("{kind} {}", label.net));
+        }
+        for at in extract_sheet_pins(before) {
+            push(at, "a sheet pin".into());
+        }
+
+        let ends: Vec<_> = std::iter::once(from)
+            .chain(also.iter().copied())
+            .map(saved_wire_point)
+            .collect();
+        let mut allowed: Vec<_> = ends.iter().map(|p| graph.root_at(p.0, p.1)).collect();
+        if power_net.is_none() {
+            for w in &wires {
+                if ends.iter().any(|&p| schematic_point_on_wire(p, w)) {
+                    allowed.push(graph.root_at(w.x1, w.y1));
+                }
+            }
+        }
+        allowed.extend(
+            labels
+                .iter()
+                .filter(|l| Some(l.net.as_str()) == power_net)
+                .map(|l| graph.root_at(l.x, l.y)),
+        );
+        RouteGuard {
+            allowed,
+            a: ends[0],
+            terminals,
+            saved_pins: saved.then_some(pins),
+        }
+    }
+
+    fn labels(
+        tree: &copperpour_sexp::SexpNode,
+        saved: bool,
+    ) -> Vec<copperpour_sexp::schematic::Label> {
+        if saved {
+            // The saved graph derives power drivers from their actual pin tips.
+            copperpour_sexp::schematic::extract_labels(tree)
+        } else {
+            crate::tools::sch_connectivity::saved_net_labels(tree)
+        }
+    }
+
+    /// Why the `candidate` sheet in `after` is refused, or `None` when its
+    /// geometry can be checked and it joins no foreign terminals.
+    pub(crate) fn refusal(&self, candidate: &str, after: &str) -> anyhow::Result<Option<String>> {
+        Ok(self.refusal_in(candidate, &parse_sexp(after)?))
+    }
+
+    pub(super) fn refusal_in(
+        &self,
+        candidate: &str,
+        after: &copperpour_sexp::SexpNode,
+    ) -> Option<String> {
+        match self.checked_foreign_joins(after) {
+            Ok(joined) => (!joined.is_empty())
+                .then(|| format!("the {candidate} would join {}", joined.join(", "))),
+            Err(reason) => Some(format!("the {candidate} {reason}")),
+        }
+    }
+
+    fn checked_foreign_joins(
+        &self,
+        after: &copperpour_sexp::SexpNode,
+    ) -> Result<Vec<String>, &'static str> {
+        let wires = extract_wires(after);
+        // The route writer and its junction checks are not qualified for
+        // almost-orthogonal wires. Do not clear a route on these sheets.
+        if wires.iter().any(is_near_axis_diagonal) {
+            return Err("cannot be checked on a sheet with a near-axis diagonal wire");
+        }
+        Ok(self.foreign_joins_with_wires(after, &wires))
+    }
+
+    /// Cleanup apply needs individual terminal diagnostics. An uncheckable
+    /// route must also return a reason so it cannot be cleared for writing.
+    pub(crate) fn foreign_joins(&self, after: &copperpour_sexp::SexpNode) -> Vec<String> {
+        self.checked_foreign_joins(after)
+            .unwrap_or_else(|reason| vec![format!("the cleanup route {reason}")])
+    }
+
+    /// Each point whose items `after` puts on `a`'s net although they were on
+    /// no allowed net before.
+    fn foreign_joins_with_wires(
+        &self,
+        after: &copperpour_sexp::SexpNode,
+        wires: &[Wire],
+    ) -> Vec<String> {
+        use crate::tools::sch_connectivity::{net_graph_for, saved_route_net_graph};
+        let labels = Self::labels(after, self.saved_pins.is_some());
+        let mut graph = match &self.saved_pins {
+            Some(pins) => saved_route_net_graph(after, wires, &labels, pins),
+            None => net_graph_for(after, wires, &labels),
+        };
+        let routed = graph.root_at(self.a.0, self.a.1);
+        self.terminals
+            .iter()
+            .filter(|t| !self.allowed.contains(&t.root) && graph.root_at(t.at.0, t.at.1) == routed)
+            .map(|t| {
+                format!(
+                    "{} at ({}, {}){}",
+                    t.descs.join(" and "),
+                    fmt_f64(t.at.0),
+                    fmt_f64(t.at.1),
+                    t.net
+                )
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod coincident_route_tests;
+#[cfg(test)]
+mod diagonal_route_join_tests;
+#[cfg(test)]
+mod saved_route_power_tests;
