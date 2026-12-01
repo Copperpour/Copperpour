@@ -76,7 +76,8 @@ pub fn tools() -> Vec<ToolDef> {
              files and rewrites the internal references that carry the old name. Renaming the \
              files alone is NOT enough — every symbol instance stores (project \"name\"), and \
              a mismatch there makes KiCAD treat the design as unannotated, losing every \
-             reference designator. Equivalent to eeschema's File > Save As. Use dry_run first.",
+             reference designator. Equivalent to eeschema's File > Save As. Use dry_run first. \
+             Destination collisions detected during preflight return conflict with the paths.",
             json!({
                 "type": "object",
                 "properties": {
@@ -140,7 +141,8 @@ pub fn tools() -> Vec<ToolDef> {
             "Open a live browser schematic viewer for saved files. Returns an authenticated loopback URL; \
              auto-refreshes on saved changes. Pass the root schematic for hierarchical designs. \
              Reuses the server context's viewer for the same root. Set open_browser=false for headless use. \
-             The service stops on stdio disconnect or HTTP server shutdown; keep the returned URL private.",
+             The service stops on stdio disconnect or HTTP server shutdown; keep the returned URL private. \
+             A startup failure returns plan_blocked with its diagnostic.",
             json!({
                 "type": "object",
                 "properties": {
@@ -591,15 +593,15 @@ async fn handle_open_viewer(
         Ok(root) => root,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(CallToolResult::error_kind(
-                crate::mcp::error::ToolErrorKind::file_not_found(&sch_path),
+                ToolErrorKind::file_not_found(&sch_path),
                 format!("Viewer schematic not found: {}", sch_path.display()),
             ));
         }
         Err(error) => {
-            return Ok(CallToolResult::error(format!(
+            return Ok(viewer_plan_blocked(format!(
                 "Resolve viewer schematic '{}': {error}",
                 sch_path.display()
-            )))
+            )));
         }
     };
     let (url, reused) = match ctx
@@ -609,9 +611,10 @@ async fn handle_open_viewer(
     {
         Ok(viewer) => viewer,
         Err(error) => {
-            return Ok(CallToolResult::error(format!(
-                "Start schematic viewer: {error}"
-            )))
+            return Ok(viewer_plan_blocked(format!(
+                "Start schematic viewer '{}': {error}",
+                copperpour_sexp::paths::display_path(&root)
+            )));
         }
     };
     let browser = if open_browser {
@@ -630,6 +633,16 @@ async fn handle_open_viewer(
         "browser_launch_error": browser.error,
         "note": "Browser viewer service is running for saved files until stdio disconnect or HTTP server shutdown. Browser launch status describes the OS opener, not proof of a visible browser. Open the returned URL manually if needed; keep its credential private."
     })))
+}
+
+fn viewer_plan_blocked(reason: String) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: "open_schematic_viewer".to_string(),
+            reasons: vec![reason.clone()],
+        },
+        reason,
+    )
 }
 
 // ─── Blank file templates ──────────────────────────────────────────────────────
@@ -715,6 +728,159 @@ mod tests {
             },
             Arc::new(ToolRouter::new()),
         )
+    }
+
+    mod structured_refusals {
+        use super::super::rename_hierarchy_tests::body;
+        use super::*;
+        use crate::mcp::handler::McpHandler;
+
+        async fn call(dir: &Path, name: &str, arguments: serde_json::Value) -> CallToolResult {
+            let handler = McpHandler::new(ServerConfig {
+                kicad_cli: dir.join("absent-kicad-cli").display().to_string(),
+                kicad_binary: String::new(),
+                ipc_address: String::new(),
+                project_dir: None,
+                jlcpcb_db_path: None,
+                auto_load_toolsets: true,
+                eager_toolsets: true,
+            })
+            .await
+            .expect("handler builds");
+            let response = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0", "id": 741, "method": "tools/call",
+                    "params": { "name": name, "arguments": arguments }
+                }))
+                .await
+                .expect("tools/call receives a response");
+            assert!(response.error.is_none(), "tool errors are MCP results");
+            let result: CallToolResult = serde_json::from_value(response.result.unwrap()).unwrap();
+            assert!(result.is_error, "{result:?}");
+            result
+        }
+
+        #[tokio::test]
+        async fn project_path_without_parent() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().ancestors().last().unwrap();
+            let result = call(
+                dir.path(),
+                "rename_project",
+                json!({"project": root, "new_name": "new"}),
+            )
+            .await;
+            let error = &body(&result)["error"];
+            assert_eq!(error["kind"], "invalid_argument");
+            assert_eq!(error["field"], "project");
+            assert_eq!(error["reason"], "project path has no parent directory");
+        }
+
+        #[tokio::test]
+        async fn project_path_without_stem() {
+            let dir = tempfile::tempdir().unwrap();
+            let result = call(
+                dir.path(),
+                "rename_project",
+                json!({"project": ".", "new_name": "new"}),
+            )
+            .await;
+            let error = &body(&result)["error"];
+            assert_eq!(error["kind"], "invalid_argument");
+            assert_eq!(error["field"], "project");
+            assert_eq!(error["reason"], "project path has no file stem");
+        }
+
+        const PROJECT: &str = include_str!("../../tests/fixtures/multichannel_mixer.kicad_pro");
+        const SCHEMATIC: &str = include_str!("../../tests/fixtures/ecc83_multiunit.kicad_sch");
+
+        #[tokio::test]
+        async fn rename_collision_names_all_occupied_destinations() {
+            let dir = tempfile::tempdir().unwrap();
+            let source_project = dir.path().join("old.kicad_pro");
+            let source_schematic = dir.path().join("old.kicad_sch");
+            let target_project = dir.path().join("new.kicad_pro");
+            let target_schematic = dir.path().join("new.kicad_sch");
+            std::fs::write(&source_project, PROJECT).unwrap();
+            std::fs::write(&source_schematic, SCHEMATIC).unwrap();
+            let occupied_project = format!("{PROJECT}\n");
+            let occupied_schematic = format!("{SCHEMATIC}\n");
+            std::fs::write(&target_project, &occupied_project).unwrap();
+            std::fs::write(&target_schematic, &occupied_schematic).unwrap();
+
+            let result = call(
+                dir.path(),
+                "rename_project",
+                json!({"project": source_project, "new_name": "new"}),
+            )
+            .await;
+            let error = &body(&result)["error"];
+            assert_eq!(error["kind"], "conflict");
+            assert_eq!(error["paths"], json!([target_project, target_schematic]));
+            assert_eq!(std::fs::read_to_string(source_project).unwrap(), PROJECT);
+            assert_eq!(
+                std::fs::read_to_string(source_schematic).unwrap(),
+                SCHEMATIC
+            );
+            assert_eq!(
+                std::fs::read_to_string(target_project).unwrap(),
+                occupied_project
+            );
+            assert_eq!(
+                std::fs::read_to_string(target_schematic).unwrap(),
+                occupied_schematic
+            );
+        }
+
+        #[tokio::test]
+        async fn filesystem_rejected_rename() {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("old.kicad_pro");
+            std::fs::write(&source, PROJECT).unwrap();
+            // The NUL passes the separator check but the filesystem rejects the rename.
+            let new_name = "new\0name";
+            let result = call(
+                dir.path(),
+                "rename_project",
+                json!({"project": source, "new_name": new_name}),
+            )
+            .await;
+            let error = &body(&result)["error"];
+            assert_eq!(error["kind"], "plan_blocked");
+            assert_eq!(error["operation"], "rename_project");
+            assert!(error["reasons"][0].as_str().unwrap().contains(
+                dir.path()
+                    .join(format!("{new_name}.kicad_pro"))
+                    .to_str()
+                    .unwrap()
+            ));
+            assert_eq!(std::fs::read_to_string(source).unwrap(), PROJECT);
+            assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        }
+
+        #[tokio::test]
+        async fn viewer_service_cannot_start() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("ecc83_multiunit.kicad_sch");
+            std::fs::write(&path, SCHEMATIC).unwrap();
+
+            let result = call(
+                dir.path(),
+                "open_schematic_viewer",
+                json!({"schematic": path, "open_browser": false}),
+            )
+            .await;
+            let error = &body(&result)["error"];
+            assert_eq!(error["kind"], "plan_blocked");
+            assert_eq!(error["operation"], "open_schematic_viewer");
+            let reason = error["reasons"][0].as_str().unwrap();
+            assert!(
+                reason.contains(path.file_name().unwrap().to_str().unwrap()),
+                "{reason}"
+            );
+            assert!(reason.contains("root render failed:"), "{reason}");
+            assert_eq!(std::fs::read_to_string(path).unwrap(), SCHEMATIC);
+        }
     }
 
     // ─── Blank file templates ─────────────────────────────────────────────
@@ -1918,12 +2084,13 @@ async fn handle_rename_project(
         .parent()
         .map(|_| copperpour_sexp::writer::parent_directory(&pro_path).to_path_buf())
     else {
-        return Ok(CallToolResult::error(
+        return Ok(invalid_arg(
+            "project",
             "project path has no parent directory",
         ));
     };
     let Some(old_name) = pro_path.file_stem().and_then(|s| s.to_str()) else {
-        return Ok(CallToolResult::error("project path has no file stem"));
+        return Ok(invalid_arg("project", "project path has no file stem"));
     };
     let old_name = old_name.to_string();
 
@@ -1957,10 +2124,14 @@ async fn handle_rename_project(
         planned_files.push((from, to));
     }
     if !collisions.is_empty() {
-        return Ok(CallToolResult::error(format!(
+        let message = format!(
             "Refusing to rename: these target files already exist: {}",
             collisions.join(", ")
-        )));
+        );
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::Conflict { paths: collisions },
+            message,
+        ));
     }
 
     // Rewriting content is what keeps annotations attached: each symbol
@@ -2027,10 +2198,15 @@ async fn handle_rename_project(
                         failures,
                     ));
                 }
-                return Ok(CallToolResult::error(format!(
-                    "Rename failed on {} ({e}); rolled back, nothing was changed.",
-                    to.display()
-                )));
+                let reason = format!("Rename failed on {} ({e})", to.display());
+                let message = format!("{reason}; rolled back, nothing was changed.");
+                return Ok(CallToolResult::error_kind(
+                    ToolErrorKind::PlanBlocked {
+                        operation: "rename_project".to_string(),
+                        reasons: vec![reason],
+                    },
+                    message,
+                ));
             }
         }
 
