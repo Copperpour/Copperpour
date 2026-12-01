@@ -1,0 +1,738 @@
+use super::apply::{build_updated_instance, FieldEffectsChange, Resets};
+use super::library_footprint::parse_library_footprint;
+use super::normalize::{field_text, normalized_overrides};
+use crate::hex::encode_hex;
+use crate::mcp::protocol::CallToolResult;
+use crate::tools::library_footprint::{carries_kicad_10_0_7_fields, carries_net_ties};
+use anyhow::Result;
+use copperpour_ipc::gen::kiapi;
+use copperpour_sexp::layers::CopperStack;
+use prost::Message;
+use serde::Serialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ChangedDomain {
+    Pads,
+    Graphics,
+    Attributes,
+    Metadata,
+    Models,
+    TextEffects,
+    ClearanceOverrides,
+    /// The footprint's net-tie pad groups: which pads it may short (#85).
+    NetTies,
+}
+
+/// Every caller input that shapes the plan, so each is part of its revision.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(super) struct UpdateFilters {
+    pub(super) references: Option<BTreeSet<String>>,
+    pub(super) library_ids: Option<BTreeSet<String>>,
+    #[serde(flatten)]
+    pub(super) resets: Resets,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ArgumentError {
+    pub(super) field: String,
+    pub(super) reason: String,
+}
+
+impl std::fmt::Display for ArgumentError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.field, self.reason)
+    }
+}
+
+impl std::error::Error for ArgumentError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum PlanStatus {
+    Ready,
+    Noop,
+    Conflict,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub(super) struct CountPair {
+    pub(super) planned: usize,
+    pub(super) applied: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(super) struct UpdateCoverage {
+    pub(super) selected: CountPair,
+    pub(super) changed: CountPair,
+    pub(super) unchanged: CountPair,
+    pub(super) skipped_unlinked: CountPair,
+    pub(super) conflicts: CountPair,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct PreservedState {
+    pub(super) position: bool,
+    pub(super) rotation: bool,
+    pub(super) layer: bool,
+    pub(super) locked: bool,
+    pub(super) kiid: bool,
+    pub(super) symbol_path: bool,
+    pub(super) pad_nets: bool,
+    pub(super) instance_overrides: bool,
+}
+
+impl PreservedState {
+    /// Derived by comparing the rebuilt instance against the one read from
+    /// the board — never asserted from policy. If a future change to
+    /// `build_updated_instance` stops carrying one of these across, the
+    /// response says so instead of echoing the intent.
+    pub(super) fn derive(
+        current: &kiapi::board::types::FootprintInstance,
+        updated: &kiapi::board::types::FootprintInstance,
+        old_nets: &BTreeMap<String, kiapi::board::types::Net>,
+    ) -> Self {
+        let new_pads: Vec<kiapi::board::types::Pad> = updated
+            .definition
+            .iter()
+            .flat_map(|definition| definition.items.iter())
+            .filter(|item| item.type_url.ends_with("kiapi.board.types.Pad"))
+            .filter_map(|item| kiapi::board::types::Pad::decode(item.value.as_slice()).ok())
+            .collect();
+        let angle_microdeg = |angle: Option<&kiapi::common::types::Angle>| {
+            let deg = angle.map(|a| a.value_degrees).unwrap_or(0.0);
+            ((deg.rem_euclid(360.0) * 1e6).round() as i64).rem_euclid(360_000_000)
+        };
+        let pad_nets = old_nets.iter().all(|(number, expected)| {
+            let mut saw_pad = false;
+            for pad in new_pads.iter().filter(|pad| pad.number == *number) {
+                saw_pad = true;
+                if pad.net.as_ref().map(|net| net.name.as_str()) != Some(expected.name.as_str()) {
+                    return false;
+                }
+            }
+            saw_pad
+        });
+        Self {
+            position: updated.position == current.position,
+            rotation: angle_microdeg(updated.orientation.as_ref())
+                == angle_microdeg(current.orientation.as_ref()),
+            layer: updated.layer == current.layer,
+            locked: updated.locked == current.locked,
+            kiid: updated.id == current.id,
+            symbol_path: updated.symbol_path == current.symbol_path
+                && updated.symbol_sheet_name == current.symbol_sheet_name
+                && updated.symbol_sheet_filename == current.symbol_sheet_filename,
+            pad_nets,
+            instance_overrides: normalized_overrides(updated.overrides.as_ref())
+                == normalized_overrides(current.overrides.as_ref()),
+        }
+    }
+
+    /// Names of properties planned as preserved that did not hold in `observed`.
+    pub(super) fn lost_fields(&self, observed: &Self) -> Vec<&'static str> {
+        let checks = [
+            ("position", self.position, observed.position),
+            ("rotation", self.rotation, observed.rotation),
+            ("layer", self.layer, observed.layer),
+            ("locked", self.locked, observed.locked),
+            ("kiid", self.kiid, observed.kiid),
+            ("symbol_path", self.symbol_path, observed.symbol_path),
+            ("pad_nets", self.pad_nets, observed.pad_nets),
+            (
+                "instance_overrides",
+                self.instance_overrides,
+                observed.instance_overrides,
+            ),
+        ];
+        checks
+            .into_iter()
+            .filter_map(|(name, planned, actual)| (planned && !actual).then_some(name))
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(super) struct PlannedUpdate {
+    pub(super) reference: String,
+    pub(super) library_id: String,
+    /// Not reported; the group guard and post-commit readback look the footprint up by it.
+    #[serde(skip)]
+    pub(super) kiid: String,
+    pub(super) changed_domains: BTreeSet<ChangedDomain>,
+    pub(super) preserved: PreservedState,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) text_effects: Vec<FieldEffectsChange>,
+    /// Not reported; the apply holds the board to them when it changes them.
+    #[serde(skip)]
+    pub(super) net_ties: Vec<kiapi::board::types::NetTieDefinition>,
+    /// Not reported; post-commit readback compares observed state against this snapshot (#85).
+    #[serde(skip)]
+    pub(super) before: kiapi::board::types::FootprintInstance,
+    /// Not reported; normalized pad definitions to confirm after a pad metadata update.
+    #[serde(skip)]
+    pub(super) expected_pads: Option<Vec<Vec<u8>>>,
+    /// Not reported; post-commit readback derives observed `preserved.pad_nets` from this.
+    #[serde(skip)]
+    pub(super) old_nets: BTreeMap<String, kiapi::board::types::Net>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct UpdateDiagnostic {
+    pub(super) code: String,
+    pub(super) message: String,
+    pub(super) reference: Option<String>,
+}
+
+#[derive(Debug)]
+pub(super) struct UpdatePlan {
+    pub(super) status: PlanStatus,
+    pub(super) plan_revision: String,
+    pub(super) coverage: UpdateCoverage,
+    pub(super) changes: Vec<PlannedUpdate>,
+    pub(super) diagnostics: Vec<UpdateDiagnostic>,
+    pub(super) prepared_items: Vec<prost_types::Any>,
+}
+
+/// KiCad 10.0.8's API replaces a footprint with one built from the
+/// `FootprintInstance`, which carries no owned groups (`FOOTPRINT::Serialize`),
+/// so refuse the plan if a target owns one. Read on every call, so apply rechecks.
+pub(super) fn refuse_group_replacements(
+    client: &copperpour_ipc::KiCadIpcClient,
+    document: &kiapi::common::types::DocumentSpecifier,
+    plan: &mut UpdatePlan,
+) -> Result<()> {
+    if plan.status != PlanStatus::Ready {
+        return Ok(());
+    }
+    let board_text = client.save_document_to_string_in(document.clone())?;
+    let conflicts = owned_group_conflicts(&board_text, &plan.changes);
+    if !conflicts.is_empty() {
+        plan.status = PlanStatus::Conflict;
+        plan.coverage.conflicts.planned += conflicts.len();
+        plan.coverage.changed.planned = 0;
+        plan.changes.clear();
+        plan.prepared_items.clear();
+        plan.diagnostics.extend(conflicts);
+    }
+    Ok(())
+}
+
+/// A conflict for each change whose footprint owns a group in `board_text`.
+pub(super) fn owned_group_conflicts(
+    board_text: &str,
+    changes: &[PlannedUpdate],
+) -> Vec<UpdateDiagnostic> {
+    let conflict = |reference: Option<&String>, message: String| UpdateDiagnostic {
+        code: "footprint_children_not_carried".to_string(),
+        message,
+        reference: reference.cloned(),
+    };
+    let board = copperpour_sexp::parse_sexp(board_text);
+    let groups = match board
+        .as_ref()
+        .map_err(|error| error.to_string())
+        .and_then(|board| {
+            copperpour_sexp::board::footprint_owned_group_counts(board)
+                .map_err(|error| error.to_string())
+        }) {
+        Ok(groups) => groups,
+        Err(error) => {
+            return vec![conflict(
+                None,
+                format!(
+                    "could not determine whether the footprints to refresh own groups: {error}"
+                ),
+            )]
+        }
+    };
+    changes
+        .iter()
+        .filter_map(|change| {
+            let reference = &change.reference;
+            let message = match groups.get(change.kiid.as_str()) {
+                Some(0) => return None,
+                Some(1) => format!(
+                    "{reference} owns 1 group, which KiCad drops when its API updates a \
+                     footprint; refresh {reference} with KiCad's Update Footprints from Library"
+                ),
+                Some(count) => format!(
+                    "{reference} owns {count} groups, which KiCad drops when its API updates a \
+                     footprint; refresh {reference} with KiCad's Update Footprints from Library"
+                ),
+                None => format!(
+                    "{reference} ({}) is not in the board KiCad wrote, so whether it owns \
+                     groups is unknown; run the dry run again",
+                    change.kiid
+                ),
+            };
+            Some(conflict(Some(reference), message))
+        })
+        .collect()
+}
+
+pub(super) fn snapshot_routed_nets(
+    client: &copperpour_ipc::KiCadIpcClient,
+    document: kiapi::common::types::DocumentSpecifier,
+) -> Result<BTreeSet<String>> {
+    use kiapi::common::types::KiCadObjectType as ObjectType;
+
+    let mut routed = BTreeSet::new();
+    for item in client.get_items_in(document.clone(), ObjectType::KotPcbTrace)? {
+        if let Ok(track) = kiapi::board::types::Track::decode(item.value.as_slice()) {
+            if let Some(net) = track.net.filter(|net| !net.name.is_empty()) {
+                routed.insert(net.name);
+            }
+        }
+    }
+    for item in client.get_items_in(document.clone(), ObjectType::KotPcbArc)? {
+        if let Ok(arc) = kiapi::board::types::Arc::decode(item.value.as_slice()) {
+            if let Some(net) = arc.net.filter(|net| !net.name.is_empty()) {
+                routed.insert(net.name);
+            }
+        }
+    }
+    for item in client.get_items_in(document.clone(), ObjectType::KotPcbVia)? {
+        if let Ok(via) = kiapi::board::types::Via::decode(item.value.as_slice()) {
+            if let Some(net) = via.net.filter(|net| !net.name.is_empty()) {
+                routed.insert(net.name);
+            }
+        }
+    }
+    // A copper zone is copper on its own net only, and a rule area on none,
+    // as in `update_pcb_from_schematic` (#779, #102).
+    let mut unreadable_zone = false;
+    for item in client.get_items_in(document.clone(), ObjectType::KotPcbZone)? {
+        match crate::tools::pcb_sync::zone_net(item.value.as_slice()) {
+            crate::tools::pcb_sync::ZoneNet::Copper(net) => {
+                if !net.name.is_empty() {
+                    routed.insert(net.name);
+                }
+            }
+            crate::tools::pcb_sync::ZoneNet::RuleArea => {}
+            crate::tools::pcb_sync::ZoneNet::Unreadable => unreadable_zone = true,
+        }
+    }
+    if unreadable_zone {
+        // A zone whose net cannot be read could pour any net.
+        routed.extend(
+            client
+                .get_nets_in(document)?
+                .into_iter()
+                .filter(|net| !net.name.is_empty())
+                .map(|net| net.name),
+        );
+    }
+    Ok(routed)
+}
+
+pub(super) fn plan_response(plan: &UpdatePlan, applied: bool) -> CallToolResult {
+    CallToolResult::json(&json!({
+        "status": if applied {
+            "applied"
+        } else {
+            match plan.status {
+                PlanStatus::Ready => "ready",
+                PlanStatus::Noop => "noop",
+                PlanStatus::Conflict => "conflict",
+            }
+        },
+        "plan_revision": plan.plan_revision,
+        "coverage": {
+            "transport": "live_kicad_ipc",
+            "atomicity": "single_kicad_undo_commit",
+            "selected": plan.coverage.selected,
+            "changed": plan.coverage.changed,
+            "unchanged": plan.coverage.unchanged,
+            "skipped_unlinked": plan.coverage.skipped_unlinked,
+            "conflicts": plan.coverage.conflicts
+        },
+        "changes": plan.changes,
+        "diagnostics": plan.diagnostics,
+        "undo": if applied {
+            Some("Ctrl-Z reverses the whole footprint library update.")
+        } else {
+            None
+        }
+    }))
+}
+
+pub(super) fn parse_filters(
+    args: &serde_json::Value,
+) -> std::result::Result<UpdateFilters, ArgumentError> {
+    fn parse(
+        args: &serde_json::Value,
+        field: &str,
+    ) -> std::result::Result<Option<BTreeSet<String>>, ArgumentError> {
+        let Some(value) = args.get(field) else {
+            return Ok(None);
+        };
+        let values = value.as_array().ok_or_else(|| ArgumentError {
+            field: field.to_string(),
+            reason: "must be an array of strings when supplied".to_string(),
+        })?;
+        let parsed = values
+            .iter()
+            .map(|value| {
+                let value = value.as_str().ok_or_else(|| ArgumentError {
+                    field: field.to_string(),
+                    reason: "must contain only strings".to_string(),
+                })?;
+                if value.is_empty() {
+                    return Err(ArgumentError {
+                        field: field.to_string(),
+                        reason: "must not contain empty strings".to_string(),
+                    });
+                }
+                Ok(value.to_string())
+            })
+            .collect::<std::result::Result<BTreeSet<_>, _>>()
+            .map(Some)?;
+        if field == "library_ids" {
+            if let Some(invalid) = parsed.as_ref().and_then(|values| {
+                values.iter().find(|value| {
+                    value.split_once(':').is_none_or(|(nickname, entry)| {
+                        nickname.is_empty()
+                            || entry.is_empty()
+                            || value.contains('/')
+                            || value.contains('\\')
+                    })
+                })
+            }) {
+                return Err(ArgumentError {
+                    field: field.to_string(),
+                    reason: format!(
+                        "'{invalid}' must use a non-empty Library:Footprint identifier"
+                    ),
+                });
+            }
+        }
+        Ok(parsed)
+    }
+
+    fn flag(args: &serde_json::Value, field: &str) -> std::result::Result<bool, ArgumentError> {
+        match args.get(field) {
+            None | Some(serde_json::Value::Null) => Ok(false),
+            Some(value) => value.as_bool().ok_or_else(|| ArgumentError {
+                field: field.to_string(),
+                reason: "must be a boolean when supplied".to_string(),
+            }),
+        }
+    }
+
+    Ok(UpdateFilters {
+        references: parse(args, "references")?,
+        library_ids: parse(args, "library_ids")?,
+        resets: Resets {
+            sizes_and_styles: flag(args, "reset_text_sizes_and_styles")?,
+            positions: flag(args, "reset_text_positions")?,
+            content: flag(args, "reset_text_content")?,
+            fabrication_attributes: flag(args, "reset_fabrication_attributes")?,
+            clearance_overrides: flag(args, "reset_clearance_overrides")?,
+        },
+    })
+}
+
+pub(super) fn plan_updates(
+    board_path: &Path,
+    footprint_items: &[prost_types::Any],
+    stack: CopperStack,
+    net_codes: &BTreeMap<String, i32>,
+    routed_nets: &BTreeSet<String>,
+    filters: &UpdateFilters,
+    kicad: &copperpour_ipc::IpcKiCadVersion,
+) -> UpdatePlan {
+    #[derive(Debug)]
+    struct Candidate {
+        reference: String,
+        library_id: String,
+        item: prost_types::Any,
+        instance: kiapi::board::types::FootprintInstance,
+    }
+
+    let mut coverage = UpdateCoverage::default();
+    let mut diagnostics = Vec::new();
+    let mut candidates = Vec::new();
+    let mut reference_counts = BTreeMap::<String, usize>::new();
+
+    for item in footprint_items {
+        let instance = match kiapi::board::types::FootprintInstance::decode(item.value.as_slice()) {
+            Ok(instance) => instance,
+            Err(error) => {
+                diagnostics.push(UpdateDiagnostic {
+                    code: "invalid_board_footprint".to_string(),
+                    message: format!("KiCad returned an invalid footprint: {error}"),
+                    reference: None,
+                });
+                continue;
+            }
+        };
+        let reference = field_text(&instance.reference_field);
+        *reference_counts.entry(reference.clone()).or_insert(0) += 1;
+        let library_id = instance
+            .definition
+            .as_ref()
+            .and_then(|definition| definition.id.as_ref())
+            .map(|id| format!("{}:{}", id.library_nickname, id.entry_name))
+            .unwrap_or_default();
+        candidates.push(Candidate {
+            reference,
+            library_id,
+            item: item.clone(),
+            instance,
+        });
+    }
+
+    if let Some(references) = filters.references.as_ref() {
+        for reference in references {
+            match reference_counts.get(reference).copied().unwrap_or(0) {
+                0 => diagnostics.push(UpdateDiagnostic {
+                    code: "reference_not_found".to_string(),
+                    message: format!("footprint reference '{reference}' was not found"),
+                    reference: Some(reference.clone()),
+                }),
+                count if count > 1 => diagnostics.push(UpdateDiagnostic {
+                    code: "duplicate_reference".to_string(),
+                    message: format!("footprint reference '{reference}' appears {count} times"),
+                    reference: Some(reference.clone()),
+                }),
+                _ => {}
+            }
+        }
+    } else {
+        for (reference, count) in &reference_counts {
+            if *count > 1 {
+                diagnostics.push(UpdateDiagnostic {
+                    code: "duplicate_reference".to_string(),
+                    message: format!("footprint reference '{reference}' appears {count} times"),
+                    reference: Some(reference.clone()),
+                });
+            }
+        }
+    }
+
+    candidates.sort_by(|left, right| {
+        left.reference
+            .cmp(&right.reference)
+            .then_with(|| left.library_id.cmp(&right.library_id))
+    });
+    let selected = candidates
+        .into_iter()
+        .filter(|candidate| {
+            filters
+                .references
+                .as_ref()
+                .is_none_or(|references| references.contains(&candidate.reference))
+        })
+        .filter(|candidate| {
+            filters
+                .library_ids
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&candidate.library_id))
+        })
+        .collect::<Vec<_>>();
+
+    coverage.skipped_unlinked.planned = selected
+        .iter()
+        .filter(|candidate| candidate.library_id.is_empty())
+        .count();
+    coverage.selected.planned = selected
+        .iter()
+        .filter(|candidate| !candidate.library_id.is_empty())
+        .count();
+    if filters.references.is_some() {
+        for candidate in selected
+            .iter()
+            .filter(|candidate| candidate.library_id.is_empty())
+        {
+            diagnostics.push(UpdateDiagnostic {
+                code: "unlinked_footprint".to_string(),
+                message: format!(
+                    "footprint '{}' has no resolvable Library:Footprint identifier",
+                    candidate.reference
+                ),
+                reference: Some(candidate.reference.clone()),
+            });
+        }
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(serde_json::to_vec(filters).expect("filters serialize"));
+    hasher.update(stack.count().to_le_bytes());
+    let mut changes = Vec::new();
+    let mut prepared_items = Vec::new();
+    for candidate in selected {
+        if candidate.library_id.is_empty() {
+            continue;
+        }
+        let Some((nickname, entry)) = candidate.library_id.split_once(':') else {
+            diagnostics.push(UpdateDiagnostic {
+                code: "invalid_library_id".to_string(),
+                message: format!(
+                    "footprint '{}' has malformed library id '{}'",
+                    candidate.reference, candidate.library_id
+                ),
+                reference: Some(candidate.reference),
+            });
+            continue;
+        };
+        if nickname.is_empty() || entry.is_empty() {
+            diagnostics.push(UpdateDiagnostic {
+                code: "invalid_library_id".to_string(),
+                message: format!(
+                    "footprint '{}' has malformed library id '{}'",
+                    candidate.reference, candidate.library_id
+                ),
+                reference: Some(candidate.reference),
+            });
+            continue;
+        }
+
+        let library_path = match crate::tools::library::resolve_footprint_path(
+            &candidate.library_id,
+            board_path.parent(),
+        ) {
+            Ok(path) => path,
+            Err(message) => {
+                diagnostics.push(UpdateDiagnostic {
+                    code: "footprint_library_resolution_failed".to_string(),
+                    message,
+                    reference: Some(candidate.reference),
+                });
+                continue;
+            }
+        };
+        let source = match std::fs::read_to_string(&library_path) {
+            Ok(source) => source,
+            Err(error) => {
+                diagnostics.push(UpdateDiagnostic {
+                    code: "footprint_library_read_failed".to_string(),
+                    message: format!("failed to read {}: {error}", library_path.display()),
+                    reference: Some(candidate.reference),
+                });
+                continue;
+            }
+        };
+        let library = match parse_library_footprint(&candidate.library_id, &source) {
+            Ok(library) => library,
+            Err(error) => {
+                diagnostics.push(UpdateDiagnostic {
+                    code: "unsupported_library_footprint".to_string(),
+                    message: format!("{error:#}"),
+                    reference: Some(candidate.reference),
+                });
+                continue;
+            }
+        };
+        // An older KiCad would drop these on apply, which is worse than
+        // refusing the footprint as before.
+        if let Some(what) = library
+            .needs_kicad_10_0_7()
+            .filter(|_| !carries_kicad_10_0_7_fields(kicad))
+        {
+            diagnostics.push(UpdateDiagnostic {
+                code: "unsupported_library_footprint".to_string(),
+                message: format!(
+                    "footprint '{}' has {what}, which KiCad's API carries only from \
+                     KiCad 10.0.7; this KiCad is {}",
+                    candidate.library_id, kicad.full_version
+                ),
+                reference: Some(candidate.reference),
+            });
+            continue;
+        }
+        // KiCad 10.0.0 would keep each group as one pad named by all of
+        // them, and its readback would not show it (`carries_net_ties`).
+        if !library.net_ties.is_empty() && !carries_net_ties(kicad) {
+            diagnostics.push(UpdateDiagnostic {
+                code: "unsupported_library_footprint".to_string(),
+                message: format!(
+                    "footprint '{}' has net-tie pad groups, which KiCad's API carries only from \
+                     KiCad 10.0.1; this KiCad is {}",
+                    candidate.library_id, kicad.full_version
+                ),
+                reference: Some(candidate.reference),
+            });
+            continue;
+        }
+        let prepared = match build_updated_instance(
+            &candidate.instance,
+            &library,
+            stack,
+            net_codes,
+            routed_nets,
+            filters.resets,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                diagnostics.push(UpdateDiagnostic {
+                    code: "footprint_update_conflict".to_string(),
+                    message: format!("{error:#}"),
+                    reference: Some(candidate.reference),
+                });
+                continue;
+            }
+        };
+
+        hasher.update(candidate.item.type_url.as_bytes());
+        hasher.update(&candidate.item.value);
+        hasher.update(candidate.library_id.as_bytes());
+        hasher.update(source.as_bytes());
+        if prepared.changed_domains.is_empty() {
+            coverage.unchanged.planned += 1;
+        } else {
+            coverage.changed.planned += 1;
+            changes.push(PlannedUpdate {
+                reference: candidate.reference,
+                library_id: candidate.library_id,
+                kiid: candidate
+                    .instance
+                    .id
+                    .as_ref()
+                    .map(|id| id.value.clone())
+                    .unwrap_or_default(),
+                changed_domains: prepared.changed_domains,
+                preserved: prepared.preserved,
+                text_effects: prepared.text_effects,
+                net_ties: library.net_ties.clone(),
+                before: candidate.instance,
+                expected_pads: prepared.expected_pads,
+                old_nets: prepared.old_nets,
+            });
+            prepared_items.push(prepared.item);
+        }
+    }
+
+    if !diagnostics.is_empty() {
+        coverage.conflicts.planned = diagnostics.len();
+        changes.clear();
+        prepared_items.clear();
+        coverage.changed.planned = 0;
+        return UpdatePlan {
+            status: PlanStatus::Conflict,
+            plan_revision: encode_hex(&hasher.finalize()),
+            coverage,
+            changes,
+            diagnostics,
+            prepared_items,
+        };
+    }
+
+    let status = if changes.is_empty() {
+        PlanStatus::Noop
+    } else {
+        PlanStatus::Ready
+    };
+    UpdatePlan {
+        status,
+        plan_revision: encode_hex(&hasher.finalize()),
+        coverage,
+        changes,
+        diagnostics,
+        prepared_items,
+    }
+}

@@ -1,0 +1,1214 @@
+mod custom_pads;
+mod keep_upright;
+mod kicad_version_clauses;
+mod net_ties;
+mod owned_groups;
+mod pad_metadata;
+mod pad_zones;
+mod pads;
+mod parse_merge;
+mod planner;
+mod readback;
+mod solder_margins;
+mod testpoints_routed;
+mod text_resets;
+mod user_text;
+
+use super::*;
+#[allow(unused_imports)]
+pub(super) use super::{
+    apply::*, library_footprint::*, normalize::*, owned_groups::*, plan::*, readback::*,
+};
+
+use crate::tools::library_footprint::test_margins::{
+    expected_margins, placed_margins, NO_MARGINS, SOLDER_MARGIN_FOOTPRINTS,
+};
+use copperpour_ipc::builders;
+use copperpour_ipc::gen::kiapi;
+use kiapi::common::types::ElectricalPinType;
+use prost::Message;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use crate::tools::library::PadFabricationProperty;
+use crate::tools::library_footprint::{LibraryPoint, PadZoneSettings};
+
+pub(super) fn two_layers() -> CopperStack {
+    CopperStack::new(2).unwrap()
+}
+
+pub(super) const KICAD_LIBRARY_FOOTPRINT: &str =
+    include_str!("../../../tests/fixtures/socket_kicad10.kicad_mod");
+
+pub(super) const LIBRARY_FOOTPRINT: &str = r#"
+(footprint "Socket"
+  (version 20240108)
+  (generator "konnect")
+  (layer "F.Cu")
+  (descr "updated description")
+  (tags "keyboard socket")
+  (attr smd exclude_from_pos_files)
+  (fp_line (start -1 -2) (end 3 4)
+    (stroke (width 0.12) (type solid))
+    (layer "F.SilkS"))
+  (fp_poly (pts (xy -2 -1) (xy 2 -1) (xy 2 1) (xy -2 1))
+    (stroke (width 0.05) (type solid))
+    (fill none)
+    (layer "B.CrtYd"))
+  (pad "1" smd roundrect (at -2 0 15) (size 2 1)
+    (layers "B.Cu" "B.Paste" "B.Mask")
+    (roundrect_rratio 0.2))
+  (pad "1" smd rect (at -1 0) (size 1 1) (layers "B.Cu"))
+  (pad "2" thru_hole circle (at 2 0) (size 3 3)
+    (layers "*.Cu" "*.Mask") (drill 1))
+  (pad "3" smd rect (at 0 3) (size 1 1) (layers "F.Cu"))
+  (fp_text reference "REF**" (at 0 -4 0) (layer "F.SilkS")
+    (effects (font (size 1 1) (thickness 0.15))))
+  (fp_text value "Socket" (at 0 4 0) (layer "F.Fab")
+    (effects (font (size 1 1) (thickness 0.15))))
+  (fp_text user "${REFERENCE}" (at 0 1.5 0) (layer "F.Fab")
+    (uuid "f96c2efe-5925-4f74-81d2-f89a56f57e13")
+    (effects (font (size 0.8 0.8) (thickness 0.11))))
+  (property "Datasheet" "new-datasheet.pdf" (at 0 0) (layer "F.Fab") (hide yes))
+  (property "Description" "new field description" (at 0 0) (layer "F.Fab") (hide yes))
+  (model "../models/Socket.step"
+    (offset (xyz 1 2 3))
+    (scale (xyz -1 1 1))
+    (rotate (xyz 90 0 45)))
+)
+"#;
+
+pub(super) fn field(
+    name: &str,
+    value: &str,
+    x: f64,
+    y: f64,
+    visible: bool,
+) -> kiapi::board::types::Field {
+    kiapi::board::types::Field {
+        name: name.to_string(),
+        visible,
+        text: Some(kiapi::board::types::BoardText {
+            text: Some(kiapi::common::types::Text {
+                position: Some(builders::vec2(x, y)),
+                attributes: Some(kiapi::common::types::TextAttributes {
+                    size: Some(builders::vec2(1.25, 1.25)),
+                    angle: Some(kiapi::common::types::Angle {
+                        value_degrees: 17.0,
+                    }),
+                    mirrored: true,
+                    ..Default::default()
+                }),
+                text: value.to_string(),
+                ..Default::default()
+            }),
+            layer: kiapi::board::types::BoardLayer::BlBSilkS as i32,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+pub(super) fn current_pad(number: &str, net_name: &str, net_code: i32) -> prost_types::Any {
+    builders::pack_any(
+        &kiapi::board::types::Pad {
+            id: Some(kiapi::common::types::Kiid {
+                value: format!("old-pad-{number}-{net_code}"),
+            }),
+            number: number.to_string(),
+            net: Some(kiapi::board::types::Net {
+                code: Some(kiapi::board::types::NetCode { value: net_code }),
+                name: net_name.to_string(),
+            }),
+            position: Some(builders::vec2(100.0, 50.0)),
+            ..Default::default()
+        },
+        "kiapi.board.types.Pad",
+    )
+}
+
+pub(super) fn current_instance(
+    layer: kiapi::board::types::BoardLayer,
+) -> kiapi::board::types::FootprintInstance {
+    let reference = field("Reference", "SW1", 101.0, 48.0, true);
+    let value = field("Value", "Socket Value", 99.0, 52.0, false);
+    kiapi::board::types::FootprintInstance {
+        id: Some(kiapi::common::types::Kiid {
+            value: "instance-kiid".to_string(),
+        }),
+        position: Some(builders::vec2(100.0, 50.0)),
+        orientation: Some(kiapi::common::types::Angle {
+            value_degrees: 37.0,
+        }),
+        layer: layer as i32,
+        locked: kiapi::common::types::LockedState::LsLocked as i32,
+        definition: Some(kiapi::board::types::Footprint {
+            id: Some(kiapi::common::types::LibraryIdentifier {
+                library_nickname: "Test".to_string(),
+                entry_name: "Socket".to_string(),
+            }),
+            reference_field: Some(reference.clone()),
+            value_field: Some(value.clone()),
+            items: vec![current_pad("1", "ROW1", 11), current_pad("2", "COL1", 12)],
+            ..Default::default()
+        }),
+        reference_field: Some(reference),
+        value_field: Some(value),
+        datasheet_field: Some(field("Datasheet", "placed-datasheet", 0.0, 0.0, false)),
+        description_field: Some(field("Description", "placed-description", 0.0, 0.0, false)),
+        attributes: Some(kiapi::board::types::FootprintAttributes {
+            not_in_schematic: false,
+            exclude_from_bill_of_materials: true,
+            do_not_populate: true,
+            ..Default::default()
+        }),
+        overrides: Some(kiapi::board::types::FootprintDesignRuleOverrides {
+            copper_clearance: Some(builders::distance(0.3)),
+            ..Default::default()
+        }),
+        symbol_path: Some(kiapi::common::types::SheetPath {
+            path: vec![kiapi::common::types::Kiid {
+                value: "sheet-kiid".to_string(),
+            }],
+            path_human_readable: "/Keyboard".to_string(),
+        }),
+        symbol_sheet_name: "Keyboard".to_string(),
+        symbol_sheet_filename: "keyboard.kicad_sch".to_string(),
+        symbol_footprint_filters: "Test:*".to_string(),
+        parent: None,
+        // KiCad 10.0.7+ fields; this instance has none, like 10.0.6's.
+        embedded_files: None,
+        variants: vec![],
+        symbol_units: vec![],
+    }
+}
+
+pub(super) fn decoded_pads(
+    instance: &kiapi::board::types::FootprintInstance,
+) -> Vec<kiapi::board::types::Pad> {
+    instance
+        .definition
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter(|item| item.type_url.ends_with("kiapi.board.types.Pad"))
+        .map(|item| kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap())
+        .collect()
+}
+
+pub(super) fn decoded_custom_fields(
+    instance: &kiapi::board::types::FootprintInstance,
+) -> Vec<kiapi::board::types::Field> {
+    instance
+        .definition
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter(|item| item.type_url.ends_with("kiapi.board.types.Field"))
+        .map(|item| {
+            kiapi::board::types::Field::decode(item.value.as_slice())
+                .expect("custom field must decode")
+        })
+        .collect()
+}
+
+pub(super) fn field_text_value(field: &kiapi::board::types::Field) -> &str {
+    field
+        .text
+        .as_ref()
+        .and_then(|text| text.text.as_ref())
+        .map(|text| text.text.as_str())
+        .unwrap_or_default()
+}
+
+pub(super) const INNER_PAD_R0402: &str =
+    include_str!("../../../tests/fixtures/inner_layer_refresh_r0402.kicad_mod");
+
+pub(super) fn plan_item(reference: &str, library_id: Option<&str>, kiid: &str) -> prost_types::Any {
+    let mut instance = current_instance(kiapi::board::types::BoardLayer::BlFCu);
+    instance.id = Some(kiapi::common::types::Kiid {
+        value: kiid.to_string(),
+    });
+    instance.reference_field = Some(field("Reference", reference, 101.0, 48.0, true));
+    if let Some(definition) = instance.definition.as_mut() {
+        definition.reference_field = instance.reference_field.clone();
+        definition.id = library_id.map(|library_id| {
+            let (nickname, entry) = library_id.split_once(':').unwrap();
+            kiapi::common::types::LibraryIdentifier {
+                library_nickname: nickname.to_string(),
+                entry_name: entry.to_string(),
+            }
+        });
+    }
+    builders::pack_any(&instance, "kiapi.board.types.FootprintInstance")
+}
+
+/// A board beside a project library `nickname` holding `entry`.
+pub(super) fn library_project(
+    nickname: &str,
+    entry: &str,
+    source: &str,
+) -> (tempfile::TempDir, std::path::PathBuf) {
+    libraries_project(&[(nickname, entry, source)])
+}
+
+/// A board beside project libraries holding each `(nickname, entry,
+/// source)`.
+pub(super) fn libraries_project(
+    entries: &[(&str, &str, &str)],
+) -> (tempfile::TempDir, std::path::PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("board.kicad_pcb");
+    std::fs::write(&board, "(kicad_pcb (version 20240108))").unwrap();
+    let mut nicknames = BTreeSet::new();
+    for (nickname, entry, source) in entries {
+        let library_dir = temp.path().join(format!("{nickname}.pretty"));
+        std::fs::create_dir_all(&library_dir).unwrap();
+        std::fs::write(library_dir.join(format!("{entry}.kicad_mod")), source).unwrap();
+        nicknames.insert(*nickname);
+    }
+    let libraries = nicknames
+            .iter()
+            .map(|nickname| format!("(lib (name \"{nickname}\") (type \"KiCad\") (uri \"${{KIPRJMOD}}/{nickname}.pretty\") (options \"\") (descr \"\"))"))
+            .collect::<String>();
+    std::fs::write(
+        temp.path().join("fp-lib-table"),
+        format!("(fp_lib_table {libraries})"),
+    )
+    .unwrap();
+    (temp, board)
+}
+
+pub(super) fn plan_fixture() -> (tempfile::TempDir, std::path::PathBuf, Vec<prost_types::Any>) {
+    let (temp, board) = library_project("Test", "Socket", KICAD_LIBRARY_FOOTPRINT);
+    let items = vec![
+        plan_item("SW2", Some("Test:Socket"), "kiid-2"),
+        plan_item("TP1", None, "kiid-3"),
+        plan_item("SW1", Some("Test:Socket"), "kiid-1"),
+    ];
+    (temp, board, items)
+}
+
+pub(super) fn test_context(ipc_address: &str) -> crate::tools::ToolContext {
+    crate::tools::ToolContext::new(
+        crate::tools::ServerConfig {
+            kicad_cli: String::new(),
+            kicad_binary: String::new(),
+            ipc_address: ipc_address.to_string(),
+            project_dir: None,
+            jlcpcb_db_path: None,
+            auto_load_toolsets: false,
+            eager_toolsets: false,
+        },
+        std::sync::Arc::new(crate::router::ToolRouter::new()),
+    )
+}
+
+pub(super) fn result_json(result: &crate::mcp::protocol::CallToolResult) -> serde_json::Value {
+    let text = match result.content.first() {
+        Some(crate::mcp::protocol::ToolContent::Text { text }) => text,
+        other => panic!("expected text result, got {other:?}"),
+    };
+    serde_json::from_str(text).expect("tool result must be JSON")
+}
+
+/// Stock `Capacitor_SMD:C_0603_1608Metric` instances as KiCad 10.0.6
+/// reported them over IPC: placed from the library, then after this tool
+/// refreshed them. Provenance is in `c_0603_ipc.README.md`.
+pub(super) const C_0603_CAPTURES: [(&str, &[u8]); 6] = [
+    (
+        "loaded_front_0",
+        include_bytes!("../../../tests/fixtures/c_0603_loaded_front_0.ipc.bin"),
+    ),
+    (
+        "loaded_front_180",
+        include_bytes!("../../../tests/fixtures/c_0603_loaded_front_180.ipc.bin"),
+    ),
+    (
+        "loaded_back_90",
+        include_bytes!("../../../tests/fixtures/c_0603_loaded_back_90.ipc.bin"),
+    ),
+    (
+        "refreshed_front_0",
+        include_bytes!("../../../tests/fixtures/c_0603_refreshed_front_0.ipc.bin"),
+    ),
+    (
+        "refreshed_front_180",
+        include_bytes!("../../../tests/fixtures/c_0603_refreshed_front_180.ipc.bin"),
+    ),
+    (
+        "refreshed_back_90",
+        include_bytes!("../../../tests/fixtures/c_0603_refreshed_back_90.ipc.bin"),
+    ),
+];
+
+pub(super) fn c_0603_capture(name: &str) -> kiapi::board::types::FootprintInstance {
+    let (_, bytes) = C_0603_CAPTURES
+        .iter()
+        .find(|(capture, _)| *capture == name)
+        .unwrap();
+    kiapi::board::types::FootprintInstance::decode(*bytes).unwrap()
+}
+
+/// Four stock footprints as KiCad 10.0.8 reported them over IPC (#254).
+/// Provenance is in `issue_254_ipc.README.md`.
+pub(super) const ISSUE_254_CAPTURES: [(&str, &[u8]); 4] = [
+    (
+        "J1",
+        include_bytes!("../../../tests/fixtures/issue_254_j1.ipc.bin"),
+    ),
+    (
+        "J2",
+        include_bytes!("../../../tests/fixtures/issue_254_j2.ipc.bin"),
+    ),
+    (
+        "H1",
+        include_bytes!("../../../tests/fixtures/issue_254_h1.ipc.bin"),
+    ),
+    (
+        "H2",
+        include_bytes!("../../../tests/fixtures/issue_254_h2.ipc.bin"),
+    ),
+];
+
+/// The captures' stock libraries as `(nickname, entry, source)`.
+pub(super) const ISSUE_254_LIBRARIES: [(&str, &str, &str); 3] = [
+        (
+            "Connector_PinHeader_1.27mm",
+            "PinHeader_2x10_P1.27mm_Vertical",
+            include_str!(
+                "../../../tests/fixtures/issue_254_pinheader_2x10_p1.27mm_vertical_kicad10.kicad_mod"
+            ),
+        ),
+        (
+            "Connector_Coaxial",
+            "BNC_TEConnectivity_1478035_Horizontal",
+            include_str!(
+                "../../../tests/fixtures/issue_254_bnc_teconnectivity_1478035_horizontal_kicad10.kicad_mod"
+            ),
+        ),
+        (
+            "MountingHole",
+            "MountingHole_3.2mm_M3",
+            include_str!("../../../tests/fixtures/issue_254_mountinghole_3.2mm_m3_kicad10.kicad_mod"),
+        ),
+    ];
+
+/// `current` and the update built for it from its entry in `libraries`,
+/// given as `(nickname, entry, source)`.
+pub(super) fn refresh_from_library(
+    current: kiapi::board::types::FootprintInstance,
+    libraries: &[(&str, &str, &str)],
+) -> (
+    kiapi::board::types::FootprintInstance,
+    kiapi::board::types::FootprintInstance,
+) {
+    refresh_with(current, libraries, Resets::default())
+}
+
+/// [`refresh_from_library`] with `resets`.
+pub(super) fn refresh_with(
+    current: kiapi::board::types::FootprintInstance,
+    libraries: &[(&str, &str, &str)],
+    resets: Resets,
+) -> (
+    kiapi::board::types::FootprintInstance,
+    kiapi::board::types::FootprintInstance,
+) {
+    let id = current.definition.as_ref().unwrap().id.as_ref().unwrap();
+    let (nickname, entry, source) = libraries
+        .iter()
+        .copied()
+        .find(|(nickname, entry, _)| *nickname == id.library_nickname && *entry == id.entry_name)
+        .unwrap();
+    let library = parse_library_footprint(&format!("{nickname}:{entry}"), source).unwrap();
+    let prepared = build_updated_instance(
+        &current,
+        &library,
+        two_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        resets,
+    )
+    .unwrap();
+    let updated =
+        kiapi::board::types::FootprintInstance::decode(prepared.item.value.as_slice()).unwrap();
+    (current, updated)
+}
+
+/// `instance`'s circles as centre and radius point in nm, sorted.
+pub(super) fn circle_points(instance: &kiapi::board::types::FootprintInstance) -> Vec<[i64; 4]> {
+    let mut points = instance
+        .definition
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter(|item| item.type_url.ends_with("BoardGraphicShape"))
+        .filter_map(|item| {
+            let shape = kiapi::board::types::BoardGraphicShape::decode(item.value.as_slice())
+                .unwrap()
+                .shape?;
+            let Some(kiapi::common::types::graphic_shape::Geometry::Circle(circle)) =
+                shape.geometry
+            else {
+                return None;
+            };
+            let (center, radius_point) = (circle.center.unwrap(), circle.radius_point.unwrap());
+            Some([
+                center.x_nm,
+                center.y_nm,
+                radius_point.x_nm,
+                radius_point.y_nm,
+            ])
+        })
+        .collect::<Vec<_>>();
+    points.sort_unstable();
+    points
+}
+
+pub(super) fn graphics_changed(
+    current: &kiapi::board::types::FootprintInstance,
+    updated: &kiapi::board::types::FootprintInstance,
+) -> bool {
+    changed_domains(current, updated)
+        .unwrap()
+        .contains(&ChangedDomain::Graphics)
+}
+
+#[derive(Default)]
+pub(super) struct MutationCapture {
+    begin_count: usize,
+    update_batches: Vec<usize>,
+    updated_items: Vec<Vec<prost_types::Any>>,
+    commit_actions: Vec<kiapi::common::commands::CommitAction>,
+}
+
+pub(super) struct PlannerMock {
+    kicad: crate::test_support::MockIpcServer,
+    capture: std::sync::Arc<std::sync::Mutex<MutationCapture>>,
+    native_board: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+/// Simulates KiCad 10.0.6+ regenerating every child's read-only `parent`
+/// KIID to the parent footprint's KIID when `UpdateItems` commits.
+pub(super) fn populate_child_parents(item: &prost_types::Any) -> prost_types::Any {
+    let mut instance =
+        kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).unwrap();
+    let Some(fp_id) = instance.id.clone() else {
+        return item.clone();
+    };
+    for field in [
+        &mut instance.reference_field,
+        &mut instance.value_field,
+        &mut instance.datasheet_field,
+        &mut instance.description_field,
+    ] {
+        if let Some(text) = field.as_mut().and_then(|field| field.text.as_mut()) {
+            text.parent = Some(fp_id.clone());
+        }
+    }
+    if let Some(definition) = instance.definition.as_mut() {
+        for child in &mut definition.items {
+            if child.type_url.ends_with("kiapi.board.types.Pad") {
+                let mut pad = kiapi::board::types::Pad::decode(child.value.as_slice()).unwrap();
+                pad.parent = Some(fp_id.clone());
+                if let Some(stack) = pad.pad_stack.as_mut() {
+                    for layer in &mut stack.copper_layers {
+                        for shape in &mut layer.custom_shapes {
+                            shape.parent = Some(fp_id.clone());
+                        }
+                    }
+                }
+                *child = builders::pack_any(&pad, "kiapi.board.types.Pad");
+            } else if child
+                .type_url
+                .ends_with("kiapi.board.types.BoardGraphicShape")
+            {
+                let mut shape =
+                    kiapi::board::types::BoardGraphicShape::decode(child.value.as_slice()).unwrap();
+                shape.parent = Some(fp_id.clone());
+                *child = builders::pack_any(&shape, "kiapi.board.types.BoardGraphicShape");
+            } else if child.type_url.ends_with("kiapi.board.types.BoardText") {
+                let mut text =
+                    kiapi::board::types::BoardText::decode(child.value.as_slice()).unwrap();
+                text.parent = Some(fp_id.clone());
+                *child = builders::pack_any(&text, "kiapi.board.types.BoardText");
+            } else if child.type_url.ends_with("kiapi.board.types.Field") {
+                let mut field = kiapi::board::types::Field::decode(child.value.as_slice()).unwrap();
+                if let Some(text) = field.text.as_mut() {
+                    text.parent = Some(fp_id.clone());
+                }
+                *child = builders::pack_any(&field, "kiapi.board.types.Field");
+            } else if child.type_url.ends_with("kiapi.board.types.ReferencePoint") {
+                let mut point =
+                    kiapi::board::types::ReferencePoint::decode(child.value.as_slice()).unwrap();
+                point.parent = Some(fp_id.clone());
+                *child = builders::pack_any(&point, "kiapi.board.types.ReferencePoint");
+            }
+        }
+    }
+    builders::pack_any(&instance, "kiapi.board.types.FootprintInstance")
+}
+
+pub(super) fn api_ok() -> kiapi::common::ApiResponse {
+    kiapi::common::ApiResponse {
+        status: Some(kiapi::common::ApiResponseStatus {
+            status: kiapi::common::ApiStatusCode::AsOk as i32,
+            error_message: String::new(),
+        }),
+        header: None,
+        message: None,
+    }
+}
+
+pub(super) fn api_reply(message: prost_types::Any) -> kiapi::common::ApiResponse {
+    kiapi::common::ApiResponse {
+        message: Some(message),
+        ..api_ok()
+    }
+}
+
+/// The KiCad these tests plan against unless they say otherwise.
+pub(super) fn kicad_10_0_8() -> copperpour_ipc::IpcKiCadVersion {
+    copperpour_ipc::IpcKiCadVersion {
+        major: 10,
+        minor: 0,
+        patch: 8,
+        full_version: "10.0.8".to_string(),
+    }
+}
+
+pub(super) fn spawn_planner_mock(
+    board: &Path,
+    footprint: prost_types::Any,
+    fail_update: bool,
+) -> PlannerMock {
+    spawn_planner_mock_keeping(board, vec![footprint], fail_update, true)
+}
+
+/// `keeps_updates` off answers later reads with the board as it was, like
+/// a KiCad that accepted the update but dropped what it could not take.
+pub(super) fn spawn_planner_mock_keeping(
+    board: &Path,
+    footprints: Vec<prost_types::Any>,
+    fail_update: bool,
+    keeps_updates: bool,
+) -> PlannerMock {
+    spawn_planner_mock_on(board, footprints, fail_update, keeps_updates, (10, 0, 8))
+}
+
+/// The mock as a KiCad of `version` (major, minor, patch).
+pub(super) fn spawn_planner_mock_on(
+    board: &Path,
+    footprints: Vec<prost_types::Any>,
+    fail_update: bool,
+    keeps_updates: bool,
+    version: (u32, u32, u32),
+) -> PlannerMock {
+    spawn_planner_mock_with_readback(
+        board,
+        footprints,
+        fail_update,
+        keeps_updates,
+        version,
+        version >= (10, 0, 6),
+        None,
+    )
+}
+
+/// The mock with explicit control over whether `UpdateItems` regenerates
+/// child `parent` KIIDs or returns a fixed post-commit readback list.
+pub(super) fn spawn_planner_mock_with_readback(
+    board: &Path,
+    footprints: Vec<prost_types::Any>,
+    fail_update: bool,
+    keeps_updates: bool,
+    version: (u32, u32, u32),
+    regenerate_child_parents: bool,
+    post_commit_readback: Option<Vec<prost_types::Any>>,
+) -> PlannerMock {
+    let board_name = board.to_string_lossy().to_string();
+    let capture = std::sync::Arc::new(std::sync::Mutex::new(MutationCapture::default()));
+    let captured = capture.clone();
+    // One bare footprint per item, so existing tests pass the group guard.
+    let native_board = format!(
+        "(kicad_pcb {})",
+        footprints
+            .iter()
+            .filter_map(|item| {
+                let instance =
+                    kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).ok()?;
+                let uuid = instance.id?.value;
+                Some(format!("(footprint \"Mock:Part\" (uuid \"{uuid}\"))"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let native_board = std::sync::Arc::new(std::sync::Mutex::new(native_board));
+    let serialized_board = native_board.clone();
+    let footprints = std::sync::Mutex::new(footprints);
+    let kicad = crate::test_support::MockIpcServer::spawn("footprint-update", move |request| {
+        let message = request.message.expect("request message");
+        if message.type_url.ends_with("GetVersion") {
+            let (major, minor, patch) = version;
+            api_reply(builders::pack_any(
+                &kiapi::common::commands::GetVersionResponse {
+                    version: Some(kiapi::common::types::KiCadVersion {
+                        major,
+                        minor,
+                        patch,
+                        full_version: format!("{major}.{minor}.{patch}"),
+                    }),
+                },
+                "kiapi.common.commands.GetVersionResponse",
+            ))
+        } else if message.type_url.ends_with("GetOpenDocuments") {
+            api_reply(builders::pack_any(
+                &kiapi::common::commands::GetOpenDocumentsResponse {
+                    documents: vec![kiapi::common::types::DocumentSpecifier {
+                        r#type: kiapi::common::types::DocumentType::DoctypePcb as i32,
+                        identifier: Some(
+                            kiapi::common::types::document_specifier::Identifier::BoardFilename(
+                                board_name.clone(),
+                            ),
+                        ),
+                        project: None,
+                    }],
+                },
+                "kiapi.common.commands.GetOpenDocumentsResponse",
+            ))
+        } else if message.type_url.ends_with("SaveDocumentToString") {
+            let command =
+                kiapi::common::commands::SaveDocumentToString::decode(message.value.as_slice())
+                    .unwrap();
+            api_reply(builders::pack_any(
+                &kiapi::common::commands::SavedDocumentResponse {
+                    document: command.document,
+                    contents: serialized_board.lock().unwrap().clone(),
+                },
+                "kiapi.common.commands.SavedDocumentResponse",
+            ))
+        } else if message.type_url.ends_with("GetItems") {
+            let command =
+                kiapi::common::commands::GetItems::decode(message.value.as_slice()).unwrap();
+            let items = if command.types
+                == vec![kiapi::common::types::KiCadObjectType::KotPcbFootprint as i32]
+            {
+                footprints.lock().unwrap().clone()
+            } else {
+                Vec::new()
+            };
+            api_reply(builders::pack_any(
+                &kiapi::common::commands::GetItemsResponse {
+                    header: None,
+                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                    items,
+                },
+                "kiapi.common.commands.GetItemsResponse",
+            ))
+        } else if message.type_url.ends_with("GetBoardEnabledLayers") {
+            let command =
+                kiapi::board::commands::GetBoardEnabledLayers::decode(message.value.as_slice())
+                    .unwrap();
+            assert_eq!(
+                command.board.and_then(|board| board.identifier),
+                Some(
+                    kiapi::common::types::document_specifier::Identifier::BoardFilename(
+                        board_name.clone()
+                    )
+                ),
+                "the stack is read from the board being updated"
+            );
+            api_reply(builders::pack_any(
+                &kiapi::board::commands::BoardEnabledLayersResponse {
+                    copper_layer_count: 2,
+                    layers: vec![
+                        kiapi::board::types::BoardLayer::BlFCu as i32,
+                        kiapi::board::types::BoardLayer::BlBCu as i32,
+                        kiapi::board::types::BoardLayer::BlEdgeCuts as i32,
+                    ],
+                },
+                "kiapi.board.commands.BoardEnabledLayersResponse",
+            ))
+        } else if message.type_url.ends_with("GetNets") {
+            api_reply(builders::pack_any(
+                &kiapi::board::commands::NetsResponse {
+                    nets: vec![builders::net("ROW1", 11), builders::net("COL1", 12)],
+                },
+                "kiapi.board.commands.NetsResponse",
+            ))
+        } else if message.type_url.ends_with("BeginCommit") {
+            captured.lock().unwrap().begin_count += 1;
+            api_reply(builders::pack_any(
+                &kiapi::common::commands::BeginCommitResponse {
+                    id: Some(kiapi::common::types::Kiid {
+                        value: "commit-1".to_string(),
+                    }),
+                },
+                "kiapi.common.commands.BeginCommitResponse",
+            ))
+        } else if message.type_url.ends_with("UpdateItems") {
+            let update =
+                kiapi::common::commands::UpdateItems::decode(message.value.as_slice()).unwrap();
+            {
+                let mut guard = captured.lock().unwrap();
+                guard.update_batches.push(update.items.len());
+                guard.updated_items.push(update.items.clone());
+            }
+            if !fail_update {
+                if let Some(override_readback) = post_commit_readback.clone() {
+                    *footprints.lock().unwrap() = override_readback;
+                } else if keeps_updates {
+                    let mut stored = footprints.lock().unwrap();
+                    for updated in &update.items {
+                        let stored_item = if regenerate_child_parents {
+                            populate_child_parents(updated)
+                        } else {
+                            updated.clone()
+                        };
+                        let updated_id = kiapi::board::types::FootprintInstance::decode(
+                            updated.value.as_slice(),
+                        )
+                        .ok()
+                        .and_then(|fp| fp.id.map(|id| id.value));
+                        if let Some(slot) = stored.iter_mut().find(|existing| {
+                            kiapi::board::types::FootprintInstance::decode(
+                                existing.value.as_slice(),
+                            )
+                            .ok()
+                            .and_then(|fp| fp.id.map(|id| id.value))
+                                == updated_id
+                        }) {
+                            *slot = stored_item;
+                        } else {
+                            stored.push(stored_item);
+                        }
+                    }
+                }
+            }
+            let updated_items = update
+                .items
+                .into_iter()
+                .map(|item| kiapi::common::commands::ItemUpdateResult {
+                    status: Some(kiapi::common::commands::ItemStatus {
+                        code: if fail_update {
+                            kiapi::common::commands::ItemStatusCode::IscInvalidData as i32
+                        } else {
+                            kiapi::common::commands::ItemStatusCode::IscOk as i32
+                        },
+                        error_message: if fail_update {
+                            "mock update failure".to_string()
+                        } else {
+                            String::new()
+                        },
+                    }),
+                    item: Some(item),
+                })
+                .collect();
+            api_reply(builders::pack_any(
+                &kiapi::common::commands::UpdateItemsResponse {
+                    header: None,
+                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                    updated_items,
+                },
+                "kiapi.common.commands.UpdateItemsResponse",
+            ))
+        } else if message.type_url.ends_with("EndCommit") {
+            let end = kiapi::common::commands::EndCommit::decode(message.value.as_slice()).unwrap();
+            captured.lock().unwrap().commit_actions.push(end.action());
+            api_reply(builders::pack_any(
+                &kiapi::common::commands::EndCommitResponse {},
+                "kiapi.common.commands.EndCommitResponse",
+            ))
+        } else {
+            panic!("unexpected mock request {}", message.type_url);
+        }
+    });
+    PlannerMock {
+        kicad,
+        capture,
+        native_board,
+    }
+}
+
+/// The library's Reference and Value effects as KiCad saved them in
+/// `socket_kicad10.kicad_mod`: size 1 1, thickness 0.15, at (0, -4) and
+/// (0, 4). Restated here as the oracle, not read from the parser.
+pub(super) const LIBRARY_SIZE_MM: [f64; 2] = [1.0, 1.0];
+
+pub(super) const LIBRARY_THICKNESS_MM: f64 = 0.15;
+
+/// `current_instance` places its fields at size 1.25 mm.
+pub(super) const PLACED_SIZE_MM: [f64; 2] = [1.25, 1.25];
+
+pub(super) const BOTH: Resets = Resets {
+    sizes_and_styles: true,
+    positions: true,
+    content: false,
+    fabrication_attributes: false,
+    clearance_overrides: false,
+};
+
+pub(super) const STYLES: Resets = Resets {
+    sizes_and_styles: true,
+    positions: false,
+    content: false,
+    fabrication_attributes: false,
+    clearance_overrides: false,
+};
+
+pub(super) const POSITIONS: Resets = Resets {
+    sizes_and_styles: false,
+    positions: true,
+    content: false,
+    fabrication_attributes: false,
+    clearance_overrides: false,
+};
+
+pub(super) const CONTENT: Resets = Resets {
+    sizes_and_styles: false,
+    positions: false,
+    content: true,
+    fabrication_attributes: false,
+    clearance_overrides: false,
+};
+
+pub(super) const FABRICATION: Resets = Resets {
+    sizes_and_styles: false,
+    positions: false,
+    content: false,
+    fabrication_attributes: true,
+    clearance_overrides: false,
+};
+
+pub(super) const CLEARANCE: Resets = Resets {
+    sizes_and_styles: false,
+    positions: false,
+    content: false,
+    fabrication_attributes: false,
+    clearance_overrides: true,
+};
+
+pub(super) async fn served(url: &str) -> crate::mcp::handler::McpHandler {
+    crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        kicad_cli: String::new(),
+        kicad_binary: String::new(),
+        ipc_address: url.to_string(),
+        project_dir: None,
+        jlcpcb_db_path: None,
+        auto_load_toolsets: true,
+        eager_toolsets: true,
+    })
+    .await
+    .expect("handler builds")
+}
+
+pub(super) async fn served_call(
+    handler: &crate::mcp::handler::McpHandler,
+    arguments: serde_json::Value,
+) -> crate::mcp::protocol::CallToolResult {
+    let response = handler
+        .handle_message(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "update_footprints_from_library", "arguments": arguments }
+        }))
+        .await
+        .expect("tools/call receives a response");
+    serde_json::from_value(response.result.expect("a result")).unwrap()
+}
+
+/// Dry run, then apply with its revision, both through served dispatch.
+pub(super) async fn served_reset(
+    keeps_updates: bool,
+) -> (crate::mcp::protocol::CallToolResult, PlannerMock) {
+    let (_temp, board, items) = plan_fixture();
+    let mock = spawn_planner_mock_keeping(&board, vec![items[2].clone()], false, keeps_updates);
+    let handler = served(mock.kicad.address()).await;
+    let arguments = serde_json::json!({
+        "board": board,
+        "references": ["SW1"],
+        "reset_text_sizes_and_styles": true
+    });
+    let plan = result_json(&served_call(&handler, arguments.clone()).await);
+    assert_eq!(plan["status"], "ready", "{plan}");
+    let change = &plan["changes"][0];
+    assert!(change["changed_domains"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("text_effects")));
+    assert_eq!(change["text_effects"][0]["field"], "Reference");
+    assert_eq!(
+        change["text_effects"][0]["after"]["thickness_mm"],
+        LIBRARY_THICKNESS_MM
+    );
+    let mut apply = arguments;
+    apply["dry_run"] = serde_json::json!(false);
+    apply["expected_plan_revision"] = plan["plan_revision"].clone();
+    (served_call(&handler, apply).await, mock)
+}
+
+// ─── #283: pad fabrication properties and reference points ──────────────
+
+/// KiCad 10.0.8's stock `Package_DFN_QFN.pretty/
+/// DFN-14-1EP_3x4.5mm_P0.65mm_EP1.65x4.25mm_ThermalVias.kicad_mod`,
+/// unchanged: `(property pad_prop_heatsink)` on its eight thermal-via pads.
+pub(super) const ISSUE_283_DFN14: &str =
+    include_str!("../../../tests/fixtures/issue_283_dfn14_thermalvias_kicad10.kicad_mod");
+
+pub(super) const ISSUE_283_DFN14_ID: &str =
+    "Package_DFN_QFN:DFN-14-1EP_3x4.5mm_P0.65mm_EP1.65x4.25mm_ThermalVias";
+
+/// KiCad 10.0.8's stock `Package_DIP.pretty/DIP-8_W7.62mm.kicad_mod`,
+/// unchanged: one `(point (at 3.81 3.81) (size 1.27) (layer "F.Fab"))`.
+pub(super) const ISSUE_283_DIP8: &str =
+    include_str!("../../../tests/fixtures/issue_283_dip8_kicad10.kicad_mod");
+
+pub(super) const ISSUE_283_DIP8_ID: &str = "Package_DIP:DIP-8_W7.62mm";
+
+pub(super) fn kicad(major: u32, minor: u32, patch: u32) -> copperpour_ipc::IpcKiCadVersion {
+    copperpour_ipc::IpcKiCadVersion {
+        major,
+        minor,
+        patch,
+        full_version: format!("{major}.{minor}.{patch}"),
+    }
+}
+
+/// Plans `library` for one placed footprint `reference` on a KiCad of
+/// `version`.
+pub(super) fn plan_on(
+    version: &copperpour_ipc::IpcKiCadVersion,
+    library_id: &str,
+    source: &str,
+) -> UpdatePlan {
+    let (nickname, entry) = library_id.split_once(':').unwrap();
+    let (_temp, board) = library_project(nickname, entry, source);
+    plan_updates(
+        &board,
+        &[plan_item("U1", Some(library_id), "kiid-1")],
+        two_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &UpdateFilters::default(),
+        version,
+    )
+}
+
+/// U1 (the DFN-14), U2 (a DIP-8) and U3 (a DIP-8 on the back, turned
+/// 90°) as KiCad 10.0.8 reported them over IPC (#283). Provenance is in
+/// `issue_283_ipc.README.md`.
+pub(super) const ISSUE_283_CAPTURES: [(&str, &[u8]); 3] = [
+    (
+        "U1",
+        include_bytes!("../../../tests/fixtures/issue_283_u1.ipc.bin"),
+    ),
+    (
+        "U2",
+        include_bytes!("../../../tests/fixtures/issue_283_u2.ipc.bin"),
+    ),
+    (
+        "U3",
+        include_bytes!("../../../tests/fixtures/issue_283_u3.ipc.bin"),
+    ),
+];
+
+pub(super) const ISSUE_283_LIBRARIES: [(&str, &str, &str); 2] = [
+    (
+        "Package_DFN_QFN",
+        "DFN-14-1EP_3x4.5mm_P0.65mm_EP1.65x4.25mm_ThermalVias",
+        ISSUE_283_DFN14,
+    ),
+    ("Package_DIP", "DIP-8_W7.62mm", ISSUE_283_DIP8),
+];
+
+pub(super) fn issue_283_capture(reference: &str) -> kiapi::board::types::FootprintInstance {
+    let (_, bytes) = ISSUE_283_CAPTURES
+        .iter()
+        .find(|(capture, _)| *capture == reference)
+        .unwrap();
+    kiapi::board::types::FootprintInstance::decode(*bytes).unwrap()
+}
+
+/// KiCad's report of `reference`, the update `source` builds for it, and
+/// the domains the plan reports.
+pub(super) fn issue_283_refresh(
+    reference: &str,
+    source: &str,
+) -> (
+    kiapi::board::types::FootprintInstance,
+    kiapi::board::types::FootprintInstance,
+    BTreeSet<ChangedDomain>,
+) {
+    let current = issue_283_capture(reference);
+    let id = current.definition.as_ref().unwrap().id.as_ref().unwrap();
+    let library_id = format!("{}:{}", id.library_nickname, id.entry_name);
+    let library = parse_library_footprint(&library_id, source).unwrap();
+    let prepared = build_updated_instance(
+        &current,
+        &library,
+        two_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Resets::default(),
+    )
+    .unwrap();
+    let updated =
+        kiapi::board::types::FootprintInstance::decode(prepared.item.value.as_slice()).unwrap();
+    (current, updated, prepared.changed_domains)
+}
+
+/// KiCad 10.0.8's stock `MountingHole.pretty/
+/// MountingHole_2.2mm_M2_DIN965_Pad.kicad_mod`, unchanged:
+/// `(zone_connect 2)` on its one round plated pad.
+pub(super) const ISSUE_300_MOUNTING_HOLE: &str =
+    include_str!("../../../tests/fixtures/issue_300_mountinghole_m2_pad_kicad10.kicad_mod");
+
+/// KiCad 10.0.8's stock `Package_SON.pretty/
+/// WSON-6-1EP_2x2mm_P0.65mm_EP1x1.6mm_ThermalVias.kicad_mod`, unchanged:
+/// `(zone_connect 2)` on its two exposed-pad SMD parts, beside
+/// `(property pad_prop_heatsink)`.
+pub(super) const ISSUE_300_WSON6: &str =
+    include_str!("../../../tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod");
+
+/// KiCad 10.0.8's stock `Button_Switch_THT.pretty/
+/// SW_TH_Tactile_Omron_B3F-100x.kicad_mod`, unchanged:
+/// `(thermal_bridge_angle 90)` on a round pad, which defaults to 45°.
+pub(super) const ISSUE_300_OMRON: &str =
+    include_str!("../../../tests/fixtures/issue_300_omron_b3f_100x_kicad10.kicad_mod");
+
+/// KiCad 10.0.8's stock `Jumper.pretty/Jumper_Harwin_S1621_P10.9mm.kicad_mod`,
+/// unchanged: `(thermal_bridge_angle 45)` on its two rounded rectangles,
+/// which default to 90°.
+pub(super) const ISSUE_300_HARWIN: &str =
+    include_str!("../../../tests/fixtures/issue_300_harwin_s1621_kicad10.kicad_mod");
+
+/// KiCad 10.0.8's stock `Package_DFN_QFN.pretty/
+/// Texas_RGY_R-PVQFN-N20_EP2.05x3.05mm.kicad_mod`, unchanged:
+/// `(zone_connect 2)` and `(thermal_bridge_angle 45)` on its exposed pad.
+pub(super) const ISSUE_300_TEXAS_RGY: &str =
+    include_str!("../../../tests/fixtures/issue_300_texas_rgy_kicad10.kicad_mod");
+
+/// The footprints refresh reads whole (U1 to U5), then the three it reads
+/// only pad by pad here (U6 to U8), as (nickname, entry, source).
+pub(super) const ISSUE_300_LIBRARIES: [(&str, &str, &str); 8] = [
+    (
+        "MountingHole",
+        "MountingHole_2.2mm_M2_DIN965_Pad",
+        ISSUE_300_MOUNTING_HOLE,
+    ),
+    (
+        "Package_SON",
+        "WSON-6-1EP_2x2mm_P0.65mm_EP1x1.6mm_ThermalVias",
+        ISSUE_300_WSON6,
+    ),
+    (
+        "Button_Switch_THT",
+        "SW_TH_Tactile_Omron_B3F-100x",
+        ISSUE_300_OMRON,
+    ),
+    ("Jumper", "Jumper_Harwin_S1621_P10.9mm", ISSUE_300_HARWIN),
+    (
+        "Package_DFN_QFN",
+        "Texas_RGY_R-PVQFN-N20_EP2.05x3.05mm",
+        ISSUE_300_TEXAS_RGY,
+    ),
+    // `(zone_connect 0)` on rectangles.
+    (
+        "Package_DFN_QFN",
+        "PQFN-8-EP_6x5mm_P1.27mm_Generic",
+        include_str!("../../../tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod"),
+    ),
+    // `(zone_connect 0)`, and `(zone_connect 1)` on a round pad.
+    (
+        "Package_DFN_QFN",
+        "Texas_B3QFN-14-1EP_5x5.5mm_P0.65mm_ThermalVia",
+        include_str!("../../../tests/fixtures/issue_300_b3qfn14_thermalvia_kicad10.kicad_mod"),
+    ),
+    // `(thermal_bridge_width 0.5)`, the stock library's only one.
+    (
+        "RF_Antenna",
+        "Antenova_SR4G013_GPS",
+        include_str!("../../../tests/fixtures/issue_300_antenova_sr4g013_kicad10.kicad_mod"),
+    ),
+];
+
+/// U1 to U8 as KiCad 10.0.8 reported them over IPC (#300), in the order
+/// of `ISSUE_300_LIBRARIES`. Provenance is in `issue_300_ipc.README.md`.
+pub(super) const ISSUE_300_CAPTURES: [(&str, &[u8]); 8] = [
+    (
+        "U1",
+        include_bytes!("../../../tests/fixtures/issue_300_u1.ipc.bin"),
+    ),
+    (
+        "U2",
+        include_bytes!("../../../tests/fixtures/issue_300_u2.ipc.bin"),
+    ),
+    (
+        "U3",
+        include_bytes!("../../../tests/fixtures/issue_300_u3.ipc.bin"),
+    ),
+    (
+        "U4",
+        include_bytes!("../../../tests/fixtures/issue_300_u4.ipc.bin"),
+    ),
+    (
+        "U5",
+        include_bytes!("../../../tests/fixtures/issue_300_u5.ipc.bin"),
+    ),
+    (
+        "U6",
+        include_bytes!("../../../tests/fixtures/issue_300_u6.ipc.bin"),
+    ),
+    (
+        "U7",
+        include_bytes!("../../../tests/fixtures/issue_300_u7.ipc.bin"),
+    ),
+    (
+        "U8",
+        include_bytes!("../../../tests/fixtures/issue_300_u8.ipc.bin"),
+    ),
+];
+
+pub(super) fn issue_300_capture(reference: &str) -> kiapi::board::types::FootprintInstance {
+    let (_, bytes) = ISSUE_300_CAPTURES
+        .iter()
+        .find(|(capture, _)| *capture == reference)
+        .unwrap();
+    kiapi::board::types::FootprintInstance::decode(*bytes).unwrap()
+}
+
+/// `current`, the update `source` builds for it, and the domains the plan
+/// reports.
+pub(super) fn issue_300_refresh_of(
+    current: kiapi::board::types::FootprintInstance,
+    source: &str,
+) -> (
+    kiapi::board::types::FootprintInstance,
+    kiapi::board::types::FootprintInstance,
+    BTreeSet<ChangedDomain>,
+) {
+    let id = current.definition.as_ref().unwrap().id.as_ref().unwrap();
+    let library_id = format!("{}:{}", id.library_nickname, id.entry_name);
+    let library = parse_library_footprint(&library_id, source).unwrap();
+    let prepared = build_updated_instance(
+        &current,
+        &library,
+        two_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Resets::default(),
+    )
+    .unwrap();
+    let updated =
+        kiapi::board::types::FootprintInstance::decode(prepared.item.value.as_slice()).unwrap();
+    (current, updated, prepared.changed_domains)
+}
+
+pub(super) fn decode_captured_footprint(bytes: &[u8]) -> kiapi::board::types::FootprintInstance {
+    kiapi::board::types::FootprintInstance::decode(bytes).expect("captured footprint decodes")
+}

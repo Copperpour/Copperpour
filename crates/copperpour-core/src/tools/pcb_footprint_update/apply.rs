@@ -1,0 +1,906 @@
+use super::library_footprint::{LibraryFootprint, ReplacementFootprint};
+use super::normalize::{
+    changed_domains, degrees_in_turn, field_text, normalized_field_for_compare, normalized_items,
+};
+use super::plan::{ChangedDomain, PreservedState};
+use crate::tools::library_footprint::{apply_pad_margins, apply_reference_points, fab_property};
+use anyhow::{bail, Context, Result};
+use copperpour_ipc::gen::kiapi;
+use copperpour_sexp::layers::{flip_layer, CopperStack};
+use prost::Message;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug)]
+pub(super) struct PreparedUpdate {
+    pub(super) item: prost_types::Any,
+    pub(super) expected_pads: Option<Vec<Vec<u8>>>,
+    pub(super) changed_domains: BTreeSet<ChangedDomain>,
+    pub(super) preserved: PreservedState,
+    pub(super) text_effects: Vec<FieldEffectsChange>,
+    pub(super) old_nets: BTreeMap<String, kiapi::board::types::Net>,
+}
+
+/// A field's text effects, in board millimetres and degrees. A `None`
+/// thickness is KiCad's default, one eighth of the text height; KiCad reports
+/// it over IPC as a zero stroke width.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(super) struct TextEffects {
+    pub(super) position_mm: [f64; 2],
+    pub(super) angle_degrees: f64,
+    pub(super) size_mm: [f64; 2],
+    pub(super) thickness_mm: Option<f64>,
+    pub(super) bold: bool,
+    pub(super) italic: bool,
+    pub(super) mirrored: bool,
+    pub(super) keep_upright: bool,
+    pub(super) horizontal_alignment: &'static str,
+    pub(super) vertical_alignment: &'static str,
+}
+
+/// Which of KiCad's Update Footprints reset options apply. Each is off by
+/// default, so a refresh keeps what they cover; KiCad's update dialog
+/// (`dialog_exchange_footprints.cpp`, update mode) leaves each unchecked but
+/// the last:
+/// - "Update/reset text sizes and styles" (every text attribute, angle
+///   included) and "Update/reset text positions" apply to Reference and
+///   Value.
+/// - "Update/reset text content" gives Datasheet, Description and each
+///   custom field the library also has the library's text.
+/// - "Update/reset fabrication attributes" gives the footprint the
+///   library's mounting type and BOM and position-file exclusions. DNP and
+///   "not in schematic" stay with the placed footprint either way: the
+///   schematic sets them.
+/// - "Update/reset clearance overrides", which the dialog checks by default,
+///   gives the footprint the library's own clearance, zone connection,
+///   solder mask and paste margins and solder mask bridge setting
+///   (`PCB_EDIT_FRAME::ExchangeFootprint`). Pads take the library's margins
+///   either way, as KiCad replaces every pad.
+///
+/// Flattened into the plan inputs, an unset flag is left out, so a call
+/// without one keeps the revision it had before the flags existed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub(super) struct Resets {
+    #[serde(
+        rename = "reset_text_sizes_and_styles",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(super) sizes_and_styles: bool,
+    #[serde(
+        rename = "reset_text_positions",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(super) positions: bool,
+    #[serde(
+        rename = "reset_text_content",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(super) content: bool,
+    #[serde(
+        rename = "reset_fabrication_attributes",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(super) fabrication_attributes: bool,
+    #[serde(
+        rename = "reset_clearance_overrides",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(super) clearance_overrides: bool,
+}
+
+impl Resets {
+    /// Whether a reset covers Reference and Value text effects.
+    pub(super) fn reference_and_value(self) -> bool {
+        self.sizes_and_styles || self.positions
+    }
+}
+
+/// The two fields a text reset covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(super) enum FieldName {
+    Reference,
+    Value,
+}
+
+impl FieldName {
+    pub(super) fn of(
+        self,
+        instance: &kiapi::board::types::FootprintInstance,
+    ) -> Option<&kiapi::board::types::Field> {
+        match self {
+            Self::Reference => instance.reference_field.as_ref(),
+            Self::Value => instance.value_field.as_ref(),
+        }
+    }
+}
+
+impl std::fmt::Display for FieldName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Reference => "Reference",
+            Self::Value => "Value",
+        })
+    }
+}
+
+/// A Reference or Value field whose effects a text reset replaces.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(super) struct FieldEffectsChange {
+    pub(super) field: FieldName,
+    pub(super) before: TextEffects,
+    pub(super) after: TextEffects,
+}
+
+/// `current` rebuilt from another library footprint, as KiCad's Update PCB
+/// replaces a footprint (`PCB_EDIT_FRAME::ExchangeFootprint` with its
+/// defaults): it keeps its KIID, position, rotation, side, lock, symbol link,
+/// DNP, and each pad's net and schematic pin by pad number; everything else
+/// comes from the new footprint. That includes the Reference and Value text
+/// positions and styles, the attributes, the clearance and margin overrides,
+/// the 3D models, and the custom properties: the old ones go, whether the old
+/// library or the board gave them, and the caller sets the symbol's fields
+/// again, as Update PCB does.
+/// The text of Reference and Value is kept; the caller sets it from the
+/// schematic.
+///
+/// The caller has checked that no pad carrying a net disappears; this
+/// refuses such a replacement as the refresh does.
+pub(crate) fn replace_footprint(
+    current: &kiapi::board::types::FootprintInstance,
+    library: &ReplacementFootprint,
+    copper_layers: u32,
+    net_codes: &BTreeMap<String, i32>,
+) -> Result<kiapi::board::types::FootprintInstance> {
+    let library = &library.0;
+    let (library_nickname, entry_name) = library
+        .library_id
+        .split_once(':')
+        .context("footprint identifier must use Library:Footprint syntax")?;
+    let stack = CopperStack::new(copper_layers)?;
+    // The refresh insists on the same library id; a replacement is exactly
+    // the case where it differs, so the placed footprint is relabelled first,
+    // and its custom properties dropped so only the new footprint's remain.
+    let mut relabelled = current.clone();
+    let definition = relabelled
+        .definition
+        .as_mut()
+        .context("board footprint has no embedded definition")?;
+    definition.id = Some(kiapi::common::types::LibraryIdentifier {
+        library_nickname: library_nickname.to_string(),
+        entry_name: entry_name.to_string(),
+    });
+    definition
+        .items
+        .retain(|item| !item.type_url.ends_with("kiapi.board.types.Field"));
+    // The library reader reads Reference and Value from the `(property …)`
+    // form KiCad 8 and later write. A footprint in the older `fp_text
+    // reference` / `fp_text value` form has neither, and the placed text then
+    // keeps its position and style, as a refresh without a reset keeps it.
+    // Update PCB resets everything else (`board_netlist_updater.cpp`
+    // `replaceFootprint`): the field text and the fabrication attributes come
+    // from the new footprint, DNP and "not in schematic" kept as always.
+    let reference_and_value = library.reference_field.is_some() && library.value_field.is_some();
+    let resets = Resets {
+        sizes_and_styles: reference_and_value,
+        positions: reference_and_value,
+        content: true,
+        fabrication_attributes: true,
+        clearance_overrides: true,
+    };
+    let prepared = build_updated_instance(
+        &relabelled,
+        library,
+        stack,
+        net_codes,
+        &BTreeSet::new(),
+        resets,
+    )?;
+    kiapi::board::types::FootprintInstance::decode(prepared.item.value.as_slice())
+        .context("typed footprint builder returned an invalid item")
+}
+
+pub(super) fn build_updated_instance(
+    current: &kiapi::board::types::FootprintInstance,
+    library: &LibraryFootprint,
+    stack: CopperStack,
+    net_codes: &BTreeMap<String, i32>,
+    routed_nets: &BTreeSet<String>,
+    resets: Resets,
+) -> Result<PreparedUpdate> {
+    if current.id.as_ref().is_none_or(|id| id.value.is_empty()) {
+        bail!("board footprint has no KIID");
+    }
+    let current_definition = current
+        .definition
+        .as_ref()
+        .context("board footprint has no embedded definition")?;
+    let current_id = current_definition
+        .id
+        .as_ref()
+        .map(|id| format!("{}:{}", id.library_nickname, id.entry_name))
+        .unwrap_or_default();
+    if current_id != library.library_id {
+        bail!(
+            "board footprint library id '{current_id}' does not match '{}'",
+            library.library_id
+        );
+    }
+
+    use kiapi::board::types::{PadStackShape, UnconnectedLayerRemoval};
+
+    let mut verify_pads = library
+        .pads
+        .iter()
+        .any(|pad| pad.metadata != Default::default());
+    let mut old_nets = BTreeMap::<String, kiapi::board::types::Net>::new();
+    // The schematic pin each pad belongs to (pin function and type), which
+    // Update PCB from Schematic writes and the library does not carry. KiCad's
+    // own footprint exchange copies it to each new pad from the old pad it
+    // pairs it with (`PCB_EDIT_FRAME::ExchangeFootprint`), pairing pads by
+    // number, position and padstack (`matchItemsBySimilarity`). This builder
+    // carries it by pad number alone, its rule for the net: where pads share
+    // a number, the first of them speaks for every new pad with that number.
+    let mut old_pins = BTreeMap::<String, kiapi::board::types::SymbolPinInfo>::new();
+    for item in &current_definition.items {
+        if !item.type_url.ends_with("kiapi.board.types.Pad") {
+            continue;
+        }
+        let pad = kiapi::board::types::Pad::decode(item.value.as_slice())
+            .context("board footprint contains an invalid pad")?;
+        // Check removal as well as addition, including when other fields in
+        // the same footprint triggered the rebuild.
+        verify_pads |= pad.copper_clearance_override.is_some()
+            || pad.pad_stack.as_ref().is_some_and(|stack| {
+                matches!(
+                    stack.unconnected_layer_removal(),
+                    UnconnectedLayerRemoval::UlrRemove
+                        | UnconnectedLayerRemoval::UlrRemoveExceptStartAndEnd
+                ) || stack.copper_layers.iter().any(|layer| {
+                    layer
+                        .offset
+                        .is_some_and(|offset| offset != Default::default())
+                        || matches!(
+                            layer.shape(),
+                            PadStackShape::PssChamferedrect | PadStackShape::PssTrapezoid
+                        )
+                })
+            });
+        if let Some(pin) = pad.symbol_pin.clone() {
+            old_pins.entry(pad.number.clone()).or_insert(pin);
+        }
+        let Some(net) = pad.net.filter(|net| !net.name.is_empty()) else {
+            continue;
+        };
+        if let Some(existing) = old_nets.insert(pad.number.clone(), net.clone()) {
+            if existing.name != net.name {
+                bail!(
+                    "logical pad {} carries multiple nets ('{}' and '{}')",
+                    pad.number,
+                    existing.name,
+                    net.name
+                );
+            }
+        }
+    }
+    let new_numbers = library
+        .pads
+        .iter()
+        .map(|pad| pad.number.as_str())
+        .collect::<BTreeSet<_>>();
+    for (number, net) in &old_nets {
+        if !new_numbers.contains(number.as_str()) {
+            let routed = routed_nets.contains(&net.name);
+            bail!(
+                "library update removes connected pad {number} on net '{}'{}",
+                net.name,
+                if routed { " with routed copper" } else { "" }
+            );
+        }
+    }
+
+    let position = current.position.as_ref().cloned().unwrap_or_default();
+    let rotation = current
+        .orientation
+        .as_ref()
+        .map(|angle| angle.value_degrees)
+        .unwrap_or(0.0);
+    let is_back = current.layer == kiapi::board::types::BoardLayer::BlBCu as i32;
+    let layer = if is_back { "B.Cu" } else { "F.Cu" };
+    let (pads, graphics) = if is_back {
+        (
+            library
+                .pads
+                .iter()
+                .map(|pad| mirror_pad(pad, stack))
+                .collect::<Result<Vec<_>>>()?,
+            library
+                .graphics
+                .iter()
+                .map(|graphic| mirror_graphic(graphic, stack))
+                .collect::<Result<Vec<_>>>()?,
+        )
+    } else {
+        for pad in &library.pads {
+            for layer in &pad.layers {
+                stack.checked_inner_copper_index(layer)?;
+            }
+        }
+        for graphic in &library.graphics {
+            stack.checked_inner_copper_index(graphic.layer())?;
+        }
+        for property in &library.properties {
+            let text = property
+                .text
+                .as_ref()
+                .with_context(|| format!("property '{}' has no board text", property.name))?;
+            stack.checked_inner_copper_index(property_layer_name(&property.name, text.layer)?)?;
+        }
+        for point in &library.points {
+            stack.checked_inner_copper_index(&point.layer)?;
+        }
+        (library.pads.clone(), library.graphics.clone())
+    };
+    let packed = copperpour_ipc::KiCadIpcClient::build_footprint_item(
+        &library.library_id,
+        &field_text(&current.reference_field),
+        &field_text(&current.value_field),
+        &pads,
+        &graphics,
+        &Default::default(),
+        copperpour_ipc::builders::nm_to_mm(position.x_nm),
+        copperpour_ipc::builders::nm_to_mm(position.y_nm),
+        rotation,
+        layer,
+    )?;
+    let built = kiapi::board::types::FootprintInstance::decode(packed.value.as_slice())
+        .context("typed footprint builder returned an invalid item")?;
+
+    let mut updated = current.clone();
+    let mut definition = built
+        .definition
+        .context("typed footprint builder returned no definition")?;
+    definition.attributes = library.definition.attributes.clone();
+    // The library's groups, as KiCad's `ExchangeFootprint` keeps the new
+    // footprint's and copies none from the old one.
+    definition.net_ties = library.net_ties.clone();
+    definition.reference_field = current_definition.reference_field.clone();
+    definition.value_field = current_definition.value_field.clone();
+    definition.datasheet_field = current_definition.datasheet_field.clone();
+    definition.description_field = current_definition.description_field.clone();
+    if resets.content {
+        apply_field_value(
+            &mut definition.datasheet_field,
+            library.datasheet.as_deref(),
+        );
+        apply_field_value(
+            &mut definition.description_field,
+            library.description_field.as_deref(),
+        );
+    }
+    definition.items.extend(library.models.iter().map(|model| {
+        copperpour_ipc::builders::pack_any(model, "kiapi.board.types.Footprint3DModel")
+    }));
+    apply_reference_points(
+        &mut definition,
+        &library.points,
+        &position,
+        rotation,
+        is_back.then_some(stack),
+    )?;
+    // The builder emits the pads in the library's order.
+    let mut pad_properties = library
+        .pad_properties
+        .iter()
+        .zip(&library.pad_zones)
+        .zip(&library.pad_margins);
+    for item in &mut definition.items {
+        if item.type_url.ends_with("kiapi.board.types.Pad") {
+            let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice())?;
+            let ((property, zone), margins) = pad_properties
+                .next()
+                .context("typed footprint builder returned more pads than the library has")?;
+            pad.fab_property = fab_property(*property) as i32;
+            let stack = pad
+                .pad_stack
+                .as_mut()
+                .context("typed footprint builder returned a pad without a pad stack")?;
+            let layer = stack
+                .copper_layers
+                .first()
+                .context("typed footprint builder returned a pad without a copper layer")?;
+            let (shape, anchor) = (layer.shape, layer.custom_anchor_shape);
+            stack.zone_settings = Some(zone.zone_connection_settings(shape, anchor));
+            apply_pad_margins(stack, margins);
+            pad.net = old_nets
+                .get(&pad.number)
+                .map(|old| kiapi::board::types::Net {
+                    code: net_codes
+                        .get(&old.name)
+                        .copied()
+                        .or_else(|| old.code.as_ref().map(|code| code.value))
+                        .map(|value| kiapi::board::types::NetCode { value }),
+                    name: old.name.clone(),
+                });
+            pad.symbol_pin = old_pins.get(&pad.number).cloned();
+            *item = copperpour_ipc::builders::pack_any(&pad, "kiapi.board.types.Pad");
+        } else if is_back && item.type_url.ends_with("kiapi.board.types.BoardText") {
+            let mut text = kiapi::board::types::BoardText::decode(item.value.as_slice())?;
+            // KiCad's `PCB_TEXT::Flip` toggles the flag, so a library text
+            // with `(justify mirror)` reads unmirrored on the back.
+            if is_side_specific_layer(text.layer) {
+                if let Some(attributes) =
+                    text.text.as_mut().and_then(|text| text.attributes.as_mut())
+                {
+                    attributes.mirrored = !attributes.mirrored;
+                }
+            }
+            *item = copperpour_ipc::builders::pack_any(&text, "kiapi.board.types.BoardText");
+        }
+    }
+    if pad_properties.next().is_some() {
+        bail!("typed footprint builder returned fewer pads than the library has");
+    }
+    merge_custom_properties(
+        &mut definition,
+        current_definition,
+        &library.properties,
+        &position,
+        rotation,
+        is_back.then_some(stack),
+        !resets.content,
+    )?;
+    updated.definition = Some(definition);
+    if resets.content {
+        apply_field_value(&mut updated.datasheet_field, library.datasheet.as_deref());
+        apply_field_value(
+            &mut updated.description_field,
+            library.description_field.as_deref(),
+        );
+    }
+    let mut attributes = library.attributes.clone();
+    if let Some(current_attributes) = current.attributes.as_ref() {
+        attributes.not_in_schematic = current_attributes.not_in_schematic;
+        attributes.do_not_populate = current_attributes.do_not_populate;
+        if !resets.fabrication_attributes {
+            attributes.mounting_style = current_attributes.mounting_style;
+            attributes.exclude_from_position_files = current_attributes.exclude_from_position_files;
+            attributes.exclude_from_bill_of_materials =
+                current_attributes.exclude_from_bill_of_materials;
+        }
+        if !resets.clearance_overrides {
+            attributes.allow_soldermask_bridges = current_attributes.allow_soldermask_bridges;
+        }
+    }
+    updated.attributes = Some(attributes);
+    if resets.clearance_overrides {
+        // The refresh refuses a library footprint with its own clearance or
+        // zone connection, so the library's are none and inherited.
+        updated.overrides = Some(kiapi::board::types::FootprintDesignRuleOverrides {
+            solder_mask: library.margins.mask_overrides(),
+            solder_paste: library.margins.paste_overrides(),
+            copper_clearance: None,
+            zone_connection: kiapi::board::types::ZoneConnectionStyle::ZcsInherited as i32,
+        });
+    }
+
+    let mut text_effects = Vec::new();
+    if resets.reference_and_value() {
+        for (name, library_field, placed) in [
+            (
+                FieldName::Reference,
+                &library.reference_field,
+                &mut updated.reference_field,
+            ),
+            (
+                FieldName::Value,
+                &library.value_field,
+                &mut updated.value_field,
+            ),
+        ] {
+            let library_field = library_field.as_ref().with_context(|| {
+                format!("library {name} field has no position, layer or effects to reset from")
+            })?;
+            if let Some((field, change)) = reset_field_effects(
+                name,
+                placed.as_ref(),
+                library_field,
+                &position,
+                rotation,
+                is_back.then_some(stack),
+                resets,
+            )? {
+                *placed = Some(field);
+                text_effects.push(change);
+            }
+        }
+        // The definition carries the same two fields as the instance.
+        let definition = updated
+            .definition
+            .as_mut()
+            .context("updated footprint has no definition")?;
+        definition.reference_field = updated.reference_field.clone();
+        definition.value_field = updated.value_field.clone();
+    }
+
+    let expected_pads = if verify_pads {
+        let definition = updated
+            .definition
+            .as_ref()
+            .context("updated footprint has no definition")?;
+        Some(normalized_items(definition, "Pad")?)
+    } else {
+        None
+    };
+    let changed_domains = changed_domains(current, &updated)?;
+    let preserved = PreservedState::derive(current, &updated, &old_nets);
+    Ok(PreparedUpdate {
+        item: copperpour_ipc::builders::pack_any(&updated, "kiapi.board.types.FootprintInstance"),
+        expected_pads,
+        changed_domains,
+        preserved,
+        text_effects,
+        old_nets,
+    })
+}
+
+/// The placed field with the library field's text attributes and/or
+/// position, keeping its text, layer and visibility, and what that changes.
+/// `None` when the field already has them.
+pub(super) fn reset_field_effects(
+    name: FieldName,
+    placed: Option<&kiapi::board::types::Field>,
+    library: &kiapi::board::types::Field,
+    footprint_position: &kiapi::common::types::Vector2,
+    footprint_rotation: f64,
+    mirror: Option<CopperStack>,
+    resets: Resets,
+) -> Result<Option<(kiapi::board::types::Field, FieldEffectsChange)>> {
+    let placed = placed.with_context(|| format!("placed footprint has no {name} field"))?;
+    let library =
+        transform_library_property(library, footprint_position, footprint_rotation, mirror)?;
+    let library_text = library
+        .text
+        .as_ref()
+        .and_then(|text| text.text.as_ref())
+        .with_context(|| format!("library {name} field has no text"))?;
+    let mut field = placed.clone();
+    let text = field
+        .text
+        .as_mut()
+        .and_then(|text| text.text.as_mut())
+        .with_context(|| format!("placed {name} field has no text"))?;
+    if resets.positions {
+        text.position = library_text.position;
+    }
+    if resets.sizes_and_styles {
+        // The deprecated per-text `visible` is visibility, which is kept.
+        let visible = text
+            .attributes
+            .as_ref()
+            .is_some_and(|attributes| attributes.visible);
+        text.attributes = library_text.attributes.clone();
+        if let Some(attributes) = text.attributes.as_mut() {
+            attributes.visible = visible;
+        }
+    }
+    if normalized_field_for_compare(&field) == normalized_field_for_compare(placed) {
+        return Ok(None);
+    }
+    let change = FieldEffectsChange {
+        field: name,
+        before: text_effects(placed)?,
+        after: text_effects(&field)?,
+    };
+    Ok(Some((field, change)))
+}
+
+pub(super) fn text_effects(field: &kiapi::board::types::Field) -> Result<TextEffects> {
+    let text = field
+        .text
+        .as_ref()
+        .and_then(|text| text.text.as_ref())
+        .with_context(|| format!("{} field has no text", field.name))?;
+    let attributes = text.attributes.clone().unwrap_or_default();
+    let mm = copperpour_ipc::builders::nm_to_mm;
+    let position = text.position.unwrap_or_default();
+    let size = attributes.size.unwrap_or_default();
+    Ok(TextEffects {
+        position_mm: [mm(position.x_nm), mm(position.y_nm)],
+        angle_degrees: attributes.angle.map_or(0.0, |angle| angle.value_degrees),
+        size_mm: [mm(size.x_nm), mm(size.y_nm)],
+        thickness_mm: attributes
+            .stroke_width
+            .filter(|width| width.value_nm != 0)
+            .map(|width| mm(width.value_nm)),
+        bold: attributes.bold,
+        italic: attributes.italic,
+        mirrored: attributes.mirrored,
+        keep_upright: attributes.keep_upright,
+        horizontal_alignment: attributes.horizontal_alignment().as_str_name(),
+        vertical_alignment: attributes.vertical_alignment().as_str_name(),
+    })
+}
+
+pub(super) fn apply_field_value(
+    field: &mut Option<kiapi::board::types::Field>,
+    value: Option<&str>,
+) {
+    let Some(value) = value else {
+        return;
+    };
+    field
+        .get_or_insert_with(Default::default)
+        .text
+        .get_or_insert_with(Default::default)
+        .text
+        .get_or_insert_with(Default::default)
+        .text = value.to_string();
+}
+
+/// The library's custom properties, plus each placed one the library does
+/// not have. With `keep_text`, a library property the placed footprint also
+/// has keeps the placed text.
+pub(super) fn merge_custom_properties(
+    updated: &mut kiapi::board::types::Footprint,
+    current: &kiapi::board::types::Footprint,
+    library_properties: &[kiapi::board::types::Field],
+    footprint_position: &kiapi::common::types::Vector2,
+    footprint_rotation: f64,
+    mirror: Option<CopperStack>,
+    keep_text: bool,
+) -> Result<()> {
+    let library_names = library_properties
+        .iter()
+        .map(|field| field.name.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut current_names = BTreeSet::new();
+    let mut placed_text = BTreeMap::new();
+    for item in current
+        .items
+        .iter()
+        .filter(|item| item.type_url.ends_with("kiapi.board.types.Field"))
+    {
+        let field = kiapi::board::types::Field::decode(item.value.as_slice())
+            .context("board footprint contains an invalid custom property")?;
+        if field.name.is_empty() {
+            bail!("board footprint contains a custom property without a name");
+        }
+        if !current_names.insert(field.name.clone()) {
+            bail!(
+                "board footprint contains more than one custom property named '{}'",
+                field.name
+            );
+        }
+        if !library_names.contains(field.name.as_str()) {
+            // A field that exists only on the placed instance belongs to that
+            // instance. Preserve its complete typed representation verbatim.
+            updated.items.push(item.clone());
+        } else if keep_text {
+            let text = field_text(&Some(field.clone()));
+            placed_text.insert(field.name, text);
+        }
+    }
+    for property in library_properties {
+        let mut property =
+            transform_library_property(property, footprint_position, footprint_rotation, mirror)?;
+        if let Some(text) = placed_text.get(&property.name) {
+            let mut field = Some(property);
+            apply_field_value(&mut field, Some(text));
+            property = field.context("a library property was lost while keeping its text")?;
+        }
+        updated.items.push(copperpour_ipc::builders::pack_any(
+            &property,
+            "kiapi.board.types.Field",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn property_layer_name(name: &str, layer: i32) -> Result<&'static str> {
+    let layer = kiapi::board::types::BoardLayer::try_from(layer)
+        .with_context(|| format!("property '{name}' has an invalid layer"))?;
+    copperpour_ipc::builders::layer_name(layer)
+        .with_context(|| format!("property '{name}' has an unnamed layer"))
+}
+
+pub(in crate::tools) fn transform_library_property(
+    property: &kiapi::board::types::Field,
+    footprint_position: &kiapi::common::types::Vector2,
+    footprint_rotation: f64,
+    mirror: Option<CopperStack>,
+) -> Result<kiapi::board::types::Field> {
+    let mut property = property.clone();
+    property.id = None;
+    let board_text = property
+        .text
+        .as_mut()
+        .with_context(|| format!("property '{}' has no board text", property.name))?;
+    board_text.id = None;
+    let text = board_text
+        .text
+        .as_mut()
+        .with_context(|| format!("property '{}' has no text value", property.name))?;
+    let local_position = text
+        .position
+        .as_ref()
+        .with_context(|| format!("property '{}' has no position", property.name))?;
+    let local_x = copperpour_ipc::builders::nm_to_mm(local_position.x_nm);
+    let mut local_y = copperpour_ipc::builders::nm_to_mm(local_position.y_nm);
+    if mirror.is_some() {
+        local_y = -local_y;
+    }
+    let (board_x, board_y) = copperpour_sexp::geometry::transform_pad(
+        local_x,
+        local_y,
+        copperpour_ipc::builders::nm_to_mm(footprint_position.x_nm),
+        copperpour_ipc::builders::nm_to_mm(footprint_position.y_nm),
+        footprint_rotation,
+    );
+    text.position = Some(copperpour_ipc::builders::vec2(board_x, board_y));
+
+    let attributes = text
+        .attributes
+        .as_mut()
+        .with_context(|| format!("property '{}' has no text attributes", property.name))?;
+    let local_angle = attributes
+        .angle
+        .as_ref()
+        .map(|angle| angle.value_degrees)
+        .unwrap_or(0.0);
+    let local_angle = if mirror.is_some() {
+        180.0 - local_angle
+    } else {
+        local_angle
+    };
+    // KiCad keeps the angle as placed and turns keep-upright text itself.
+    attributes.angle = Some(kiapi::common::types::Angle {
+        value_degrees: degrees_in_turn(local_angle + footprint_rotation),
+    });
+    if let Some(stack) = mirror {
+        attributes.mirrored = !attributes.mirrored;
+        let layer_name = property_layer_name(&property.name, board_text.layer)?;
+        board_text.layer =
+            copperpour_ipc::builders::try_layer_from_name(&flip_layer(layer_name, stack)?)? as i32;
+    }
+    Ok(property)
+}
+
+pub(super) fn mirror_pad(
+    pad: &copperpour_ipc::IpcPadDefinition,
+    stack: CopperStack,
+) -> Result<copperpour_ipc::IpcPadDefinition> {
+    let mut mirrored = pad.clone();
+    mirrored.y = -mirrored.y;
+    mirrored.rotation = -mirrored.rotation;
+    // PAD::Flip mirrors the same pad-local axis as the footprint position.
+    mirrored.metadata.offset.y_nm = -mirrored.metadata.offset.y_nm;
+    if let Some(delta) = &mut mirrored.metadata.trapezoid_delta {
+        delta.y_nm = -delta.y_nm;
+    }
+    if let Some(corners) = &mut mirrored.metadata.chamfered_corners {
+        std::mem::swap(&mut corners.top_left, &mut corners.bottom_left);
+        std::mem::swap(&mut corners.top_right, &mut corners.bottom_right);
+    }
+    mirrored.layers = mirrored
+        .layers
+        .iter()
+        .map(|layer| flip_layer(layer, stack))
+        .collect::<Result<_, _>>()?;
+    Ok(mirrored)
+}
+
+pub(super) fn mirror_graphic(
+    graphic: &copperpour_ipc::IpcGraphicDefinition,
+    stack: CopperStack,
+) -> Result<copperpour_ipc::IpcGraphicDefinition> {
+    use copperpour_ipc::IpcGraphicDefinition as Graphic;
+
+    let point = |(x, y): (f64, f64)| (x, -y);
+    Ok(match graphic {
+        Graphic::Line {
+            start,
+            end,
+            layer,
+            width,
+            line_style,
+        } => Graphic::Line {
+            start: point(*start),
+            end: point(*end),
+            layer: flip_layer(layer, stack)?,
+            width: *width,
+            line_style: *line_style,
+        },
+        Graphic::Rect {
+            start,
+            end,
+            layer,
+            width,
+            line_style,
+            filled,
+        } => Graphic::Rect {
+            start: point(*start),
+            end: point(*end),
+            layer: flip_layer(layer, stack)?,
+            width: *width,
+            line_style: *line_style,
+            filled: *filled,
+        },
+        Graphic::Circle {
+            center,
+            end,
+            layer,
+            width,
+            line_style,
+            filled,
+        } => Graphic::Circle {
+            center: point(*center),
+            end: point(*end),
+            layer: flip_layer(layer, stack)?,
+            width: *width,
+            line_style: *line_style,
+            filled: *filled,
+        },
+        Graphic::Arc {
+            start,
+            mid,
+            end,
+            layer,
+            width,
+            line_style,
+        } => Graphic::Arc {
+            start: point(*end),
+            mid: point(*mid),
+            end: point(*start),
+            layer: flip_layer(layer, stack)?,
+            width: *width,
+            line_style: *line_style,
+        },
+        Graphic::Poly {
+            points,
+            layer,
+            width,
+            line_style,
+            filled,
+        } => Graphic::Poly {
+            points: points.iter().copied().map(point).collect(),
+            layer: flip_layer(layer, stack)?,
+            width: *width,
+            line_style: *line_style,
+            filled: *filled,
+        },
+        Graphic::Text {
+            text,
+            position,
+            rotation,
+            layer,
+            size,
+            stroke_width_mm,
+            keep_upright,
+            style,
+        } => Graphic::Text {
+            text: text.clone(),
+            position: point(*position),
+            rotation: 180.0 - rotation,
+            layer: flip_layer(layer, stack)?,
+            size: *size,
+            stroke_width_mm: *stroke_width_mm,
+            keep_upright: *keep_upright,
+            // KiCad's `PCB_TEXT::Flip` keeps the justification; the
+            // mirror flag is toggled where the built text is mirrored.
+            style: style.clone(),
+        },
+    })
+}
+
+/// KiCad's `SideSpecificMask`: every copper layer, inner ones included, plus
+/// the front and back technical layers.
+pub(super) fn is_side_specific_layer(layer: i32) -> bool {
+    kiapi::board::types::BoardLayer::try_from(layer)
+        .ok()
+        .and_then(copperpour_ipc::builders::layer_name)
+        .is_some_and(|name| {
+            copperpour_sexp::layers::is_copper_name(name)
+                || name.starts_with("F.")
+                || name.starts_with("B.")
+        })
+}

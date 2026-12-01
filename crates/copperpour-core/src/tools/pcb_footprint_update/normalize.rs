@@ -1,0 +1,462 @@
+use super::plan::ChangedDomain;
+use crate::tools::library_footprint::default_thermal_spoke_angle;
+use anyhow::{Context, Result};
+use copperpour_ipc::gen::kiapi;
+use prost::Message;
+use std::collections::BTreeSet;
+
+pub(super) fn changed_domains(
+    current: &kiapi::board::types::FootprintInstance,
+    updated: &kiapi::board::types::FootprintInstance,
+) -> Result<BTreeSet<ChangedDomain>> {
+    let mut changed = BTreeSet::new();
+    let current_definition = current
+        .definition
+        .as_ref()
+        .context("missing current definition")?;
+    let updated_definition = updated
+        .definition
+        .as_ref()
+        .context("missing updated definition")?;
+
+    let current_pads = normalized_items(current_definition, "Pad")?;
+    let updated_pads = normalized_items(updated_definition, "Pad")?;
+    if current_pads != updated_pads {
+        changed.insert(ChangedDomain::Pads);
+    }
+    let current_graphics = normalized_graphics(current_definition)?;
+    let updated_graphics = normalized_graphics(updated_definition)?;
+    if current_graphics != updated_graphics {
+        changed.insert(ChangedDomain::Graphics);
+    }
+    if normalized_items(current_definition, "Footprint3DModel")?
+        != normalized_items(updated_definition, "Footprint3DModel")?
+    {
+        changed.insert(ChangedDomain::Models);
+    }
+    if current_definition.attributes != updated_definition.attributes
+        || field_text(&current_definition.datasheet_field)
+            != field_text(&updated_definition.datasheet_field)
+        || field_text(&current_definition.description_field)
+            != field_text(&updated_definition.description_field)
+        || normalized_items(current_definition, "Field")?
+            != normalized_items(updated_definition, "Field")?
+    {
+        changed.insert(ChangedDomain::Metadata);
+    }
+    if library_owned_attributes(current.attributes.as_ref())
+        != library_owned_attributes(updated.attributes.as_ref())
+    {
+        changed.insert(ChangedDomain::Attributes);
+    }
+    if current.reference_field != updated.reference_field
+        || current.value_field != updated.value_field
+    {
+        changed.insert(ChangedDomain::TextEffects);
+    }
+    if normalized_overrides(current.overrides.as_ref())
+        != normalized_overrides(updated.overrides.as_ref())
+    {
+        changed.insert(ChangedDomain::ClearanceOverrides);
+    }
+    // Compared in order, groups and pad numbers alike: KiCad's library
+    // check compares each group's text in turn
+    // (`drc_test_provider_library_parity.cpp`).
+    if current_definition.net_ties != updated_definition.net_ties {
+        changed.insert(ChangedDomain::NetTies);
+    }
+    Ok(changed)
+}
+
+pub(super) fn normalized_items(
+    definition: &kiapi::board::types::Footprint,
+    suffix: &str,
+) -> Result<Vec<Vec<u8>>> {
+    let mut items = definition
+        .items
+        .iter()
+        .filter(|item| item.type_url.ends_with(suffix))
+        .map(|item| {
+            if suffix == "Pad" {
+                let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice())?;
+                pad.id = None;
+                // KiCad names the footprint as each child's parent; a built
+                // child has none until KiCad adds it.
+                pad.parent = None;
+                pad.net = None;
+                pad.pad_to_die_length = None;
+                pad.symbol_pin = None;
+                pad.pad_to_die_delay = None;
+                // KiCad before 10.0.7 doesn't send the fabrication property,
+                // so a pad without one reads `PFP_UNKNOWN` there and
+                // `PFP_NONE` on 10.0.7+.
+                if pad.fab_property
+                    == kiapi::board::types::PadFabricationProperty::PfpUnknown as i32
+                {
+                    pad.fab_property = kiapi::board::types::PadFabricationProperty::PfpNone as i32;
+                }
+                // KiCad 10.0.7+ reports these, but the library pad builder
+                // doesn't read them from a .kicad_mod yet, so a built pad
+                // never has them. Compare without them, as before the proto
+                // sync, when Copperpour couldn't see them at all.
+                pad.teardrop = None;
+                pad.zone_layer_overrides.clear();
+                if let Some(stack) = pad.pad_stack.as_mut() {
+                    stack.layers.sort_unstable();
+                    if let Some(angle) = stack.angle.as_mut() {
+                        angle.value_degrees = degrees_in_turn(angle.value_degrees);
+                    }
+                    // A zero-size drill is no hole, whatever layers it names:
+                    // KiCad reports an SMD pad's as F.Cu to B.Cu.
+                    if stack.drill.as_ref().is_some_and(|drill| {
+                        drill
+                            .diameter
+                            .as_ref()
+                            .is_none_or(|diameter| diameter.x_nm == 0 && diameter.y_nm == 0)
+                    }) {
+                        stack.drill = None;
+                    }
+                    // Rounding, chamfer and anchor settings only mean something
+                    // for the shapes that use them, and KiCad saves them only
+                    // there. It reports its default rounding, 0.25, on
+                    // circles and rectangles too (#254).
+                    for layer in &mut stack.copper_layers {
+                        use kiapi::board::types::PadStackShape;
+                        if !matches!(
+                            layer.shape(),
+                            PadStackShape::PssRoundrect | PadStackShape::PssChamferedrect
+                        ) {
+                            layer.corner_rounding_ratio = 0.0;
+                        }
+                        if layer.shape() != PadStackShape::PssChamferedrect {
+                            layer.chamfer_ratio = 0.0;
+                            layer.chamfered_corners = None;
+                        }
+                        if layer.shape() != PadStackShape::PssCustom {
+                            layer.custom_anchor_shape = PadStackShape::PssUnknown as i32;
+                        }
+                        // A custom pad's primitives come back with the id,
+                        // parent and empty net KiCad assigns; a built one has
+                        // none until KiCad adds them (`custom_pads_ipc.README.md`).
+                        for shape in &mut layer.custom_shapes {
+                            shape.id = None;
+                            shape.parent = None;
+                            shape.net = None;
+                        }
+                    }
+                    // KiCad holds a zone connection and a spoke angle for
+                    // every pad, and reads missing settings as an inherited
+                    // connection and the shape's default angle
+                    // (`PADSTACK::Deserialize`). Compare them that way.
+                    let (shape, anchor) = stack.copper_layers.first().map_or(
+                        (
+                            kiapi::board::types::PadStackShape::PssUnknown as i32,
+                            kiapi::board::types::PadStackShape::PssUnknown as i32,
+                        ),
+                        |layer| (layer.shape, layer.custom_anchor_shape),
+                    );
+                    let settings = stack.zone_settings.get_or_insert_with(Default::default);
+                    if settings.zone_connection
+                        == kiapi::board::types::ZoneConnectionStyle::ZcsUnknown as i32
+                    {
+                        settings.zone_connection =
+                            kiapi::board::types::ZoneConnectionStyle::ZcsInherited as i32;
+                    }
+                    let spokes = settings.thermal_spokes.get_or_insert_with(Default::default);
+                    spokes.angle.get_or_insert(kiapi::common::types::Angle {
+                        value_degrees: default_thermal_spoke_angle(shape, anchor),
+                    });
+                }
+                Ok(pad.encode_to_vec())
+            } else if suffix == "Field" {
+                let mut field = kiapi::board::types::Field::decode(item.value.as_slice())?;
+                field.id = None;
+                if let Some(text) = field.text.as_mut() {
+                    text.id = None;
+                    text.parent = None;
+                    normalize_board_text_angle(text);
+                }
+                Ok(field.encode_to_vec())
+            } else {
+                Ok(item.value.clone())
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    items.sort();
+    Ok(items)
+}
+
+pub(super) fn normalized_graphics(
+    definition: &kiapi::board::types::Footprint,
+) -> Result<Vec<Vec<u8>>> {
+    let mut graphics = definition
+        .items
+        .iter()
+        .filter_map(|item| {
+            if item.type_url.ends_with("BoardGraphicShape") {
+                Some(
+                    kiapi::board::types::BoardGraphicShape::decode(item.value.as_slice()).map(
+                        |mut shape| {
+                            shape.id = None;
+                            shape.parent = None;
+                            shape.net = None;
+                            shape.locked = kiapi::common::types::LockedState::LsUnlocked as i32;
+                            if let Some(graphic) = shape.shape.as_mut() {
+                                if let Some(stroke) = graphic
+                                    .attributes
+                                    .as_mut()
+                                    .and_then(|attributes| attributes.stroke.as_mut())
+                                {
+                                    // KiCad 10.0.6 reports a `(type default)`
+                                    // stroke as solid, so a read cannot tell
+                                    // the two apart.
+                                    if matches!(
+                                        stroke.style(),
+                                        kiapi::common::types::StrokeLineStyle::SlsUnknown
+                                            | kiapi::common::types::StrokeLineStyle::SlsDefault
+                                            | kiapi::common::types::StrokeLineStyle::SlsSolid
+                                    ) {
+                                        stroke.style =
+                                            kiapi::common::types::StrokeLineStyle::SlsSolid as i32;
+                                    }
+                                    stroke.color = None;
+                                }
+                                if let Some(
+                                    kiapi::common::types::graphic_shape::Geometry::Polygon(polyset),
+                                ) = graphic.geometry.as_mut()
+                                {
+                                    normalize_polyset(polyset);
+                                }
+                                if let Some(
+                                    kiapi::common::types::graphic_shape::Geometry::Rectangle(
+                                        rectangle,
+                                    ),
+                                ) = graphic.geometry.as_mut()
+                                {
+                                    if rectangle
+                                        .corner_radius
+                                        .as_ref()
+                                        .is_some_and(|radius| radius.value_nm == 0)
+                                    {
+                                        rectangle.corner_radius = None;
+                                    }
+                                }
+                            }
+                            shape.encode_to_vec()
+                        },
+                    ),
+                )
+            } else if item.type_url.ends_with("BoardText") {
+                Some(
+                    kiapi::board::types::BoardText::decode(item.value.as_slice()).map(
+                        |mut text| {
+                            text.id = None;
+                            text.parent = None;
+                            normalize_board_text_angle(&mut text);
+                            text.encode_to_vec()
+                        },
+                    ),
+                )
+            } else if item.type_url.ends_with("ReferencePoint") {
+                // A fab-layer drawing aid like the shapes, so it counts as
+                // `graphics` (#283).
+                Some(
+                    kiapi::board::types::ReferencePoint::decode(item.value.as_slice()).map(
+                        |mut point| {
+                            point.id = None;
+                            point.parent = None;
+                            point.locked = kiapi::common::types::LockedState::LsUnlocked as i32;
+                            point.encode_to_vec()
+                        },
+                    ),
+                )
+            } else {
+                None
+            }
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    graphics.sort();
+    Ok(graphics)
+}
+
+/// `degrees` in [0°, `period`). `rem_euclid` alone rounds a tiny negative angle
+/// up to `period`.
+pub(super) fn degrees_modulo(degrees: f64, period: f64) -> f64 {
+    let degrees = degrees.rem_euclid(period);
+    if degrees >= period {
+        0.0
+    } else {
+        degrees
+    }
+}
+
+/// `degrees` in [0°, 360°).
+pub(super) fn degrees_in_turn(degrees: f64) -> f64 {
+    degrees_modulo(degrees, 360.0)
+}
+
+/// `degrees` in [0°, 180°).
+pub(super) fn degrees_in_half_turn(degrees: f64) -> f64 {
+    degrees_modulo(degrees, 180.0)
+}
+
+/// Fold a text's angle for comparison: modulo 180° when `keep_upright` is set
+/// (KiCad draws keep-upright text the same at θ and θ + 180° and can store
+/// either depending on flip direction, #319), modulo 360° otherwise.
+///
+/// A keep-upright text turned by 180° also swaps both justifications, as
+/// KiCad's `PCB_TEXT::KeepUpright` does when `FOOTPRINT::Rotate` (and so a
+/// left-right flip) leaves it at 180° or more: `right bottom` at 270° draws as
+/// `left top` at 90°.
+pub(super) fn normalize_board_text_angle(board_text: &mut kiapi::board::types::BoardText) {
+    use kiapi::common::types::{HorizontalAlignment, VerticalAlignment};
+
+    let Some(attributes) = board_text
+        .text
+        .as_mut()
+        .and_then(|text| text.attributes.as_mut())
+    else {
+        return;
+    };
+    let degrees = attributes.angle.map_or(0.0, |angle| angle.value_degrees);
+    let normalized = if attributes.keep_upright {
+        if degrees_in_turn(degrees) >= 180.0 {
+            attributes.horizontal_alignment = match attributes.horizontal_alignment() {
+                HorizontalAlignment::HaLeft => HorizontalAlignment::HaRight,
+                HorizontalAlignment::HaRight => HorizontalAlignment::HaLeft,
+                other => other,
+            } as i32;
+            attributes.vertical_alignment = match attributes.vertical_alignment() {
+                VerticalAlignment::VaTop => VerticalAlignment::VaBottom,
+                VerticalAlignment::VaBottom => VerticalAlignment::VaTop,
+                other => other,
+            } as i32;
+        }
+        degrees_in_half_turn(degrees)
+    } else {
+        degrees_in_turn(degrees)
+    };
+    attributes.angle = Some(kiapi::common::types::Angle {
+        value_degrees: normalized,
+    });
+}
+
+pub(super) fn normalized_field_for_compare(
+    field: &kiapi::board::types::Field,
+) -> kiapi::board::types::Field {
+    let mut normalized = field.clone();
+    if let Some(text) = normalized.text.as_mut() {
+        normalize_board_text_angle(text);
+    }
+    normalized
+}
+
+pub(super) fn normalize_polyset(polyset: &mut kiapi::common::types::PolySet) {
+    for polygon in &mut polyset.polygons {
+        if let Some(outline) = polygon.outline.as_mut() {
+            normalize_polyline(outline);
+        }
+        for hole in &mut polygon.holes {
+            normalize_polyline(hole);
+        }
+        polygon.holes.sort_by_key(prost::Message::encode_to_vec);
+    }
+    polyset.polygons.sort_by_key(prost::Message::encode_to_vec);
+}
+
+pub(super) fn normalize_polyline(polyline: &mut kiapi::common::types::PolyLine) {
+    if !polyline.closed {
+        return;
+    }
+    // A closed outline whose last node repeats its first keeps it when KiCad
+    // loads it from a file, but loses it when KiCad stores it from the API.
+    if polyline.nodes.len() > 1 && polyline.nodes.first() == polyline.nodes.last() {
+        polyline.nodes.pop();
+    }
+    if polyline.nodes.len() < 2 {
+        return;
+    }
+    let candidates = [
+        polyline.nodes.clone(),
+        polyline.nodes.iter().cloned().rev().collect(),
+    ];
+    let mut best: Option<(Vec<u8>, Vec<kiapi::common::types::PolyLineNode>)> = None;
+    for nodes in candidates {
+        for offset in 0..nodes.len() {
+            let rotated = nodes[offset..]
+                .iter()
+                .chain(nodes[..offset].iter())
+                .cloned()
+                .collect::<Vec<_>>();
+            let encoded = rotated
+                .iter()
+                .flat_map(prost::Message::encode_to_vec)
+                .collect::<Vec<_>>();
+            if best
+                .as_ref()
+                .is_none_or(|(best_encoded, _)| encoded < *best_encoded)
+            {
+                best = Some((encoded, rotated));
+            }
+        }
+    }
+    if let Some((_, nodes)) = best {
+        polyline.nodes = nodes;
+    }
+}
+
+pub(super) fn library_owned_attributes(
+    attributes: Option<&kiapi::board::types::FootprintAttributes>,
+) -> Option<(bool, bool, bool, bool, i32, bool)> {
+    attributes.map(|attributes| {
+        let mounting_style = match attributes.mounting_style() {
+            kiapi::board::types::FootprintMountingStyle::FmsUnknown
+            | kiapi::board::types::FootprintMountingStyle::FmsUnspecified => {
+                kiapi::board::types::FootprintMountingStyle::FmsUnspecified as i32
+            }
+            style => style as i32,
+        };
+        (
+            attributes.exclude_from_position_files,
+            attributes.exclude_from_bill_of_materials,
+            attributes.exempt_from_courtyard_requirement,
+            attributes.allow_soldermask_bridges,
+            mounting_style,
+            attributes.not_in_schematic,
+        )
+    })
+}
+
+/// A footprint's clearance and margin overrides as KiCad reads them
+/// (`FOOTPRINT::Deserialize`, 10.0.8): none, an unknown zone connection and
+/// settings without a margin all mean inherited. `expose_copper` has no
+/// meaning for a footprint.
+pub(super) fn normalized_overrides(
+    overrides: Option<&kiapi::board::types::FootprintDesignRuleOverrides>,
+) -> kiapi::board::types::FootprintDesignRuleOverrides {
+    use kiapi::board::types::ZoneConnectionStyle;
+    let mut overrides = overrides.copied().unwrap_or_default();
+    if overrides.zone_connection == ZoneConnectionStyle::ZcsUnknown as i32 {
+        overrides.zone_connection = ZoneConnectionStyle::ZcsInherited as i32;
+    }
+    overrides.solder_mask = overrides
+        .solder_mask
+        .and_then(|mask| mask.solder_mask_margin)
+        .map(|margin| kiapi::board::types::SolderMaskOverrides {
+            solder_mask_margin: Some(margin),
+            ..Default::default()
+        });
+    overrides.solder_paste = overrides.solder_paste.filter(|paste| {
+        paste.solder_paste_margin.is_some() || paste.solder_paste_margin_ratio.is_some()
+    });
+    overrides
+}
+
+pub(super) fn field_text(field: &Option<kiapi::board::types::Field>) -> String {
+    field
+        .as_ref()
+        .and_then(|field| field.text.as_ref())
+        .and_then(|text| text.text.as_ref())
+        .map(|text| text.text.clone())
+        .unwrap_or_default()
+}
