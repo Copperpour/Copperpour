@@ -161,10 +161,10 @@ and Windows servers do not.
 
 | Tool | Description |
 |---|---|
-| `add_bus` | Add a bus segment. Geometrically a wire; KiCad treats it as a bus, carrying the members named by the bus label (`NAME[1..6]` or `{A B C}`). Wires join it only through a bus entry. |
+| `add_bus` | Add a bus segment. Geometrically a wire; KiCad treats it as a bus, carrying the members named by the bus label (`NAME[1..6]` or `{A B C}`). Wires join it only through a bus entry. A diagonal segment returns `invalid_argument`. |
 | `batch_add_bus` | Add multiple bus segments in one file read/write cycle. |
 | `add_bus_entry` | Add the 45° tick that connects a wire to a bus. Required — a wire and bus that merely touch are *not* connected. `x`/`y` are the wire-side end; `direction` picks which corner the tick runs to (`down_right` default, `down_left`, `up_right`, `up_left`). |
-| `connect_pins_to_bus` | Fan a set of pins onto a bus: wire stub + bus entry + member label per pin. Bus membership is by name, so the label is part of the connection, not decoration. |
+| `connect_pins_to_bus` | Fan a set of pins onto a bus: wire stub + bus entry + member label per pin. Bus membership is by name, so the label is part of the connection, not decoration. Supply exactly one of `bus_y` or `bus_x`. An unparseable schematic returns `malformed_file`. |
 
 ### `sch_analysis` · 14 tools
 **Purpose:** Net connectivity, pin queries, trace paths, and orphan detection.
