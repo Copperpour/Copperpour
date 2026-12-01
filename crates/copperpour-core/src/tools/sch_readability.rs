@@ -71,6 +71,8 @@ pub(super) fn compare_tool_def() -> ToolDef {
          fields (including Description, ki_keywords, and ki_fp_filters), units, and \
          pins, and selected pin functions and electrical types. \
          Refuse different schematic format versions when symbols are retained. \
+         Accept unplaced pin edits or unused secondary-alias unit names only \
+         when the saved definitions prove unchanged export metadata. \
          Compare saved rule-area flags, Component Classes, and inputs to exported text \
          expressions. Refuse changes that could affect unresolved exports or Netclass assignments. \
          Unchanged literal ${KIPRJMOD}/ paths can compare when both revisions prove the same \
