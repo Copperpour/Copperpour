@@ -68,6 +68,7 @@ pub mod pcb_copper;
 mod pcb_copper_apply;
 pub(crate) mod pcb_copper_check;
 pub mod pcb_export;
+mod pcb_fastener_keepouts;
 pub(crate) mod pcb_footprint_update;
 mod pcb_item_transform;
 pub mod pcb_routing;

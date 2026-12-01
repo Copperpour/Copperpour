@@ -29,10 +29,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-const ZONE_TYPE_URL: &str = "kiapi.board.types.Zone";
+pub(super) const ZONE_TYPE_URL: &str = "kiapi.board.types.Zone";
 const UNDO_DESCRIPTION: &str = "Add PCB rule area";
-const REFILL_SETTLE_DELAY: Duration = Duration::from_millis(500);
-const REFILL_POLL_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const REFILL_SETTLE_DELAY: Duration = Duration::from_millis(500);
+pub(super) const REFILL_POLL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Export-profile guidance for callers creating rule areas.
 pub(crate) const FREEROUTING_RULE_AREA_WARNING: &str =
@@ -42,7 +42,7 @@ pub(crate) const FREEROUTING_RULE_AREA_WARNING: &str =
      refuses enabled placement, cutouts and arc edges.";
 
 pub(crate) fn tools() -> Vec<ToolDef> {
-    vec![tool()]
+    vec![tool(), super::pcb_fastener_keepouts::tool()]
 }
 
 pub(crate) fn tool() -> ToolDef {
@@ -109,26 +109,26 @@ pub(crate) fn tool() -> ToolDef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct LayerSelection {
-    wildcard: bool,
-    explicit: Vec<BoardLayer>,
+pub(super) struct LayerSelection {
+    pub(super) wildcard: bool,
+    pub(super) explicit: Vec<BoardLayer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct RuleAreaRequest {
-    layers: LayerSelection,
-    points_nm: Vec<(i64, i64)>,
-    name: String,
-    keepout_tracks: bool,
-    keepout_vias: bool,
-    keepout_pads: bool,
-    keepout_copper_pours: bool,
-    keepout_footprints: bool,
+pub(super) struct RuleAreaRequest {
+    pub(super) layers: LayerSelection,
+    pub(super) points_nm: Vec<(i64, i64)>,
+    pub(super) name: String,
+    pub(super) keepout_tracks: bool,
+    pub(super) keepout_vias: bool,
+    pub(super) keepout_pads: bool,
+    pub(super) keepout_copper_pours: bool,
+    pub(super) keepout_footprints: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ObservedRuleArea {
-    uuid: String,
+pub(super) struct ObservedRuleArea {
+    pub(super) uuid: String,
     name: String,
     layers: Vec<String>,
     layer_ids: Vec<BoardLayer>,
@@ -372,7 +372,7 @@ fn applied_result(board_path: &Path, applied: AppliedOutcome) -> CallToolResult 
     )
 }
 
-fn observed_json(observed: &ObservedRuleArea) -> Value {
+pub(super) fn observed_json(observed: &ObservedRuleArea) -> Value {
     json!({
         "uuid": observed.uuid,
         "name": observed.name,
@@ -419,7 +419,7 @@ fn parse_request(args: &Value) -> Result<RuleAreaRequest, CallToolResult> {
     })
 }
 
-fn parse_layers(args: &Value) -> Result<LayerSelection, CallToolResult> {
+pub(super) fn parse_layers(args: &Value) -> Result<LayerSelection, CallToolResult> {
     let raw = match &args["layers"] {
         Value::Array(items) if !items.is_empty() => items,
         Value::Array(_) => {
@@ -697,7 +697,7 @@ fn execute_live(
         std::thread::sleep(settle_delay);
     }
     let settled = if refill.is_ok() {
-        read_settled_zones(REFILL_POLL_TIMEOUT, &kiid, || {
+        read_settled_zones(REFILL_POLL_TIMEOUT, std::slice::from_ref(&kiid), || {
             client.get_items_in(
                 document.clone(),
                 kiapi::common::types::KiCadObjectType::KotPcbZone,
@@ -710,7 +710,7 @@ fn execute_live(
                 document.clone(),
                 kiapi::common::types::KiCadObjectType::KotPcbZone,
             )
-            .and_then(|items| inspect_zones_after_refill(&items, &kiid))
+            .and_then(|items| inspect_zones_after_refill(&items, std::slice::from_ref(&kiid)))
     };
 
     Ok(LiveOutcome::Applied(Box::new(build_applied_outcome(
@@ -775,7 +775,7 @@ fn resolve_enabled_layers(
     Ok(resolved)
 }
 
-fn extract_zone_kiid(any: &prost_types::Any) -> Option<String> {
+pub(super) fn extract_zone_kiid(any: &prost_types::Any) -> Option<String> {
     if !builders::any_is(any, ZONE_TYPE_URL) {
         return None;
     }
@@ -885,7 +885,7 @@ fn extract_outline_points(zone: &Zone, uuid: &str) -> Result<Vec<(i64, i64)>, St
     Ok(points)
 }
 
-fn verify_created_readback(
+pub(super) fn verify_created_readback(
     items: &[prost_types::Any],
     expected_kiid: &str,
     expected_layers: &[BoardLayer],
@@ -998,18 +998,20 @@ fn same_closed_polygon(expected: &[(i64, i64)], actual: &[(i64, i64)]) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PostRefillZones {
-    rule_area_present: bool,
-    copper_zone_count: usize,
-    all_copper_filled: bool,
+pub(super) struct PostRefillZones {
+    pub(super) rule_area_present: bool,
+    pub(super) copper_zone_count: usize,
+    pub(super) all_copper_filled: bool,
     zone_snapshot_key: Vec<(String, i32, bool, usize)>,
 }
 
+/// The zone inventory after a refill: whether every one of `created_uuids`
+/// is still a rule area, and whether every copper zone is filled.
 fn inspect_zones_after_refill(
     items: &[prost_types::Any],
-    created_uuid: &str,
+    created_uuids: &[String],
 ) -> anyhow::Result<PostRefillZones> {
-    let mut rule_area_present = false;
+    let mut present = BTreeSet::new();
     let mut copper_zone_count = 0usize;
     let mut all_copper_filled = true;
     let mut snapshot_key = Vec::with_capacity(items.len());
@@ -1027,8 +1029,8 @@ fn inspect_zones_after_refill(
             .as_ref()
             .map(|id| id.value.clone())
             .unwrap_or_default();
-        if zone.r#type == ZoneType::ZtRuleArea as i32 && uuid == created_uuid {
-            rule_area_present = true;
+        if zone.r#type == ZoneType::ZtRuleArea as i32 && created_uuids.contains(&uuid) {
+            present.insert(uuid.clone());
         }
         if zone.r#type == ZoneType::ZtCopper as i32 {
             copper_zone_count += 1;
@@ -1041,21 +1043,22 @@ fn inspect_zones_after_refill(
     snapshot_key.sort();
 
     Ok(PostRefillZones {
-        rule_area_present,
+        rule_area_present: !created_uuids.is_empty()
+            && created_uuids.iter().all(|uuid| present.contains(uuid)),
         copper_zone_count,
         all_copper_filled,
         zone_snapshot_key: snapshot_key,
     })
 }
 
-fn read_settled_zones(
+pub(super) fn read_settled_zones(
     timeout: Duration,
-    created_uuid: &str,
+    created_uuids: &[String],
     mut read: impl FnMut() -> anyhow::Result<Vec<prost_types::Any>>,
 ) -> anyhow::Result<PostRefillZones> {
     super::pcb_board_zones::read_settled_by_key(
         timeout,
-        || inspect_zones_after_refill(&read()?, created_uuid),
+        || inspect_zones_after_refill(&read()?, created_uuids),
         |zones| zones.zone_snapshot_key.clone(),
     )
 }
