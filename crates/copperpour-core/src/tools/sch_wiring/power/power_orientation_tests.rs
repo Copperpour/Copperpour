@@ -1,8 +1,17 @@
-use super::batch_power_tests::{handler, pins, serve};
 use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::tools::sch_analysis::legacy_overlaps;
-use copperpour_sexp::SexpNode;
+use crate::tools::sch_wiring::power::batch_power_tests::{handler, pins, serve};
+use crate::tools::ToolContext;
+use copperpour_schematic_editor as cse;
+use copperpour_sexp::{
+    parser::{parse_sexp, SexpNode},
+    schematic::{extract_symbol_instances, extract_wires, parse_at, read_schematic, Wire},
+    writer::{
+        apply_edits, direct_children_with_tag, read_consistent, write_atomic_if_unchanged, SexpEdit,
+    },
+};
+use serde_json::json;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -65,7 +74,7 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
     std::fs::write(
         &path,
         include_bytes!(
-            "../../tests/fixtures/power_orientation_kicad10/power_orientation.kicad_sch"
+            "../../../../tests/fixtures/power_orientation_kicad10/power_orientation.kicad_sch"
         ),
     )
     .unwrap();
