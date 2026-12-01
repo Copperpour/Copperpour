@@ -23,6 +23,7 @@ use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::gen::kiapi;
 use copperpour_ipc::transform::{placement_xforms, transform_polygon, Xform};
 use copperpour_ipc::{PreflightCause, PreflightRefusal};
+pub(crate) use copperpour_sexp::geometry::segment_distance;
 use kiapi::board::types::BoardLayer;
 use kiapi::common::types::{DocumentSpecifier, Vector2};
 use prost::Message;
@@ -1240,38 +1241,10 @@ fn ring_points(
     Ok(points)
 }
 
-fn cross(o: Point, a: Point, b: Point) -> f64 {
-    (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
-}
-
-fn point_segment_distance(p: Point, a: Point, b: Point) -> f64 {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let length_squared = dx * dx + dy * dy;
-    if length_squared == 0.0 {
-        return (p.0 - a.0).hypot(p.1 - a.1);
-    }
-    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length_squared).clamp(0.0, 1.0);
-    (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
-}
-
-/// The distance between two segments: zero when they cross, else the
-/// nearest an end of one comes to the other. Touching ends and collinear
-/// overlaps land in the second case, at zero.
-pub(crate) fn segment_distance(p1: Point, p2: Point, q1: Point, q2: Point) -> f64 {
-    let (d1, d2) = (cross(q1, q2, p1), cross(q1, q2, p2));
-    let (d3, d4) = (cross(p1, p2, q1), cross(p1, p2, q2));
-    if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
-        return 0.0;
-    }
-    point_segment_distance(p1, q1, q2)
-        .min(point_segment_distance(p2, q1, q2))
-        .min(point_segment_distance(q1, p1, p2))
-        .min(point_segment_distance(q2, p1, p2))
-}
-
 #[cfg(test)]
 mod geometry_tests {
     use super::*;
+    use copperpour_sexp::geometry::point_segment_distance;
     use kiapi::common::types::{poly_line_node, PolyLine, PolyLineNode, PolygonWithHoles};
 
     fn vector(x: i64, y: i64) -> Vector2 {

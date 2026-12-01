@@ -62,6 +62,7 @@ pub(super) fn compare_tool_def() -> ToolDef {
     tool!(
         "compare_schematic_layout",
         "Score a saved schematic sheet, optionally comparing it with a saved baseline. \
+         Counts undotted wire crossings and wire-to-symbol clearance violations below 0.381 mm. \
          Counts wires crossing visible Reference or Value text on ordinary symbols \
          and wires crossing drawn pin names or numbers. \
          Before ranking layout changes, check pin connectivity, primary net names, \

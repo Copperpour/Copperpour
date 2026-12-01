@@ -32,7 +32,8 @@ pub(in crate::tools) fn definition() -> ToolDef {
         "apply_schematic_cleanup",
         "Apply a previewed schematic cleanup in one revision-checked write. Pass the \
          same arguments as plan_schematic_cleanup plus its revision, not its steps. \
-         An empty plan does not write. The tool refuses detected file changes, \
+         Replans with the same wire crossing and clearance checks. An empty plan \
+         does not write. The tool refuses detected file changes, \
          changes to pin nets, and foreign joins. Use a regular file, not a symbolic \
          link. Close the sheet in KiCad and stop other writers before applying; \
          a writer that ignores Copperpour's lock can still race the final rename.",

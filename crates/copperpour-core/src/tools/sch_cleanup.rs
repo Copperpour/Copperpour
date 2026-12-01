@@ -65,7 +65,8 @@ pub(super) fn definition() -> ToolDef {
         "plan_schematic_cleanup",
         "Preview a net-preserving cleanup of a region on one saved schematic. Only \
          listed symbols may move, plus power symbols and no-connects carried on \
-         their pins. Does not write or need KiCad.",
+         their pins. Skips edits that introduce undotted wire crossings or \
+         wire-to-symbol clearance violations. Does not write or need KiCad.",
         cleanup_schema(),
         |args: &Value, _ctx| {
             let args = args.clone();
@@ -628,7 +629,11 @@ impl Planner<'_> {
         {
             return Ok(Err("the run would not improve".into()));
         }
-        let Some(score_rank) = sch_layout_score::cleanup_rank(&self.score, &tree) else {
+        let candidate_score = sch_layout_score::measure(&tree);
+        if let Some(hazard) = candidate_score.added_wire_hazard(&self.score) {
+            return Ok(Err(format!("would add a layout finding: {hazard}")));
+        }
+        let Some(score_rank) = sch_layout_score::cleanup_rank(&self.score, &candidate_score) else {
             return Ok(Err("the layout score would not improve".into()));
         };
         let old_junctions = self.sheet.tree.find_all("junction");

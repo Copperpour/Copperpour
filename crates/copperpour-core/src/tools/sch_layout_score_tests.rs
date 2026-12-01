@@ -23,6 +23,8 @@ mod area_style;
 mod project_variables;
 #[path = "sch_layout_properties_tests.rs"]
 mod properties;
+#[path = "sch_layout_wire_hazard_tests.rs"]
+mod wire_hazards;
 
 #[tokio::test]
 async fn only_preview_comparison_excludes_mandatory_lead_length() {
@@ -177,6 +179,7 @@ async fn single_saved_score_and_gateway_report_the_same_read_only_result() {
         "dangling_wire_end": 0, "floating_label": 0, "unconnected_pin": 0,
         "text_overlap_text": 2, "text_overlap_body": 1, "wire_field_overlap": 0,
         "wire_pin_text_overlap": 0, "pin_contact": 7,
+        "undotted_wire_crossings": 0, "wire_symbol_clearance": 0,
         "short_pin_wire": 0, "diagonal_wires": 0, "collinear_overlaps": 0,
         "wire_bends": 5, "split_runs": 0, "redundant_power_symbols": 0,
         "wire_length_mm": 130.81, "wire_segments": 9, "power_symbols": 10,
@@ -1028,6 +1031,7 @@ async fn unavailable_geometry_is_null_on_either_side_of_a_comparison() {
             "wire_bends",
             "pin_contact",
             "short_pin_wire",
+            "wire_symbol_clearance",
         ] {
             assert_eq!(result[side][key], Value::Null);
             assert_eq!(result["delta"].get(key), Some(&Value::Null));

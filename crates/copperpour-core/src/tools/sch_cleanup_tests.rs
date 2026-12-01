@@ -1064,7 +1064,7 @@ async fn a_reroute_unblocks_an_earlier_run_in_the_same_preview() {
         (40.0, 36.19),
         (65.0, 63.81),
         (50.0, 26.19),
-        (55.0, 53.81),
+        (55.0, 31.19),
         (40.0, 49.19),
     ]
     .into_iter()
@@ -1095,7 +1095,7 @@ async fn a_reroute_unblocks_an_earlier_run_in_the_same_preview() {
             (58.0, 30.0),
             (58.0, 40.0),
             (55.0, 40.0),
-            (55.0, 50.0),
+            (55.0, 35.0),
         ][..],
     ] {
         for leg in points.windows(2) {
