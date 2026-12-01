@@ -57,6 +57,17 @@ struct MetaToolInput {
     validator: Arc<jsonschema::Validator>,
 }
 
+#[derive(Debug)]
+struct MethodNotFoundError(String);
+
+impl std::fmt::Display for MethodNotFoundError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Method not found: {}", self.0)
+    }
+}
+
+impl std::error::Error for MethodNotFoundError {}
+
 /// MCP clients known to cache the first `tools/list` and ignore
 /// `notifications/tools/list_changed`. For these, any toolset loaded after the
 /// handshake is permanently uncallable (#134, #169, #459), so the whole
@@ -409,6 +420,12 @@ impl McpHandler {
         // Distinguish request (has "method") from response (has "result"/"error")
         msg.get("method")?;
 
+        // JSON-RPC 2.0 §4.1: a message without an "id" member is a notification
+        // and must never receive a response. Capture the member before serde
+        // deserialization because `Option<Value>` cannot distinguish an omitted
+        // "id" from `"id": null`.
+        let id = msg.get("id").cloned();
+
         let req: JsonRpcRequest = match serde_json::from_value(msg) {
             Ok(r) => r,
             Err(e) => {
@@ -423,26 +440,41 @@ impl McpHandler {
             }
         };
 
-        let id = req.id.clone().unwrap_or(Value::Null);
         debug!("Handling method: {}", req.method);
 
         let result = self.dispatch(&req).await;
 
+        let Some(id) = id else {
+            if let Err(e) = result {
+                debug!("Ignoring error for notification {}: {}", req.method, e);
+            }
+            return None;
+        };
+
         match result {
             Ok(None) => None, // notification — no response
             Ok(Some(val)) => Some(JsonRpcResponse::success(id, val)),
-            Err(e) => Some(JsonRpcResponse::error(
-                id,
-                JsonRpcError {
-                    code: e
-                        .downcast_ref::<crate::guidance::ResourceRequestError>()
-                        .map_or(INTERNAL_ERROR, |error| error.code),
-                    message: e.to_string(),
-                    data: e
-                        .downcast_ref::<crate::guidance::ResourceRequestError>()
-                        .and_then(|error| error.data.clone()),
-                },
-            )),
+            Err(e) => {
+                let code = if let Some(error) =
+                    e.downcast_ref::<crate::guidance::ResourceRequestError>()
+                {
+                    error.code
+                } else if e.is::<MethodNotFoundError>() {
+                    METHOD_NOT_FOUND
+                } else {
+                    INTERNAL_ERROR
+                };
+                Some(JsonRpcResponse::error(
+                    id,
+                    JsonRpcError {
+                        code,
+                        message: e.to_string(),
+                        data: e
+                            .downcast_ref::<crate::guidance::ResourceRequestError>()
+                            .and_then(|error| error.data.clone()),
+                    },
+                ))
+            }
         }
     }
 
@@ -542,7 +574,7 @@ impl McpHandler {
 
             method => {
                 warn!("Unknown method: {}", method);
-                Err(anyhow::anyhow!("Method not found: {}", method))
+                Err(anyhow::Error::new(MethodNotFoundError(method.to_string())))
             }
         }
     }
@@ -6575,5 +6607,71 @@ mod call_tool_tests {
         let recent = handler.observer.recent(1).await;
         assert_eq!(recent[0].tool, "list_template_categories");
         assert_eq!(recent[0].toolset.as_deref(), Some("templates"));
+    }
+}
+
+#[cfg(test)]
+mod jsonrpc_notification_tests {
+    use super::*;
+
+    async fn handler() -> McpHandler {
+        McpHandler::new(crate::tools::ServerConfig::default())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn notifications_without_id_never_receive_a_response() {
+        let handler = handler().await;
+
+        for msg in [
+            json!({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"}),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": {"requestId": 1, "reason": "timeout"}
+            }),
+            json!({"jsonrpc": "2.0", "method": "ping"}),
+            json!({"jsonrpc": "2.0", "method": "resources/read", "params": {}}),
+        ] {
+            let response = handler.handle_message(msg.clone()).await;
+            assert!(
+                response.is_none(),
+                "notification {msg} unexpectedly got a response: {response:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_request_returns_method_not_found_code() {
+        let handler = handler().await;
+
+        let resp = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "unknown/method"
+            }))
+            .await
+            .expect("request with id must receive an error response");
+        assert_eq!(resp.id, json!(7));
+        assert!(resp.result.is_none());
+        let err = resp.error.expect("error payload");
+        // JSON-RPC 2.0 §5.1 Method not found (external spec oracle, not the crate constant).
+        assert_eq!(err.code, -32601);
+        assert!(err.message.contains("unknown/method"), "{}", err.message);
+
+        // Explicit `"id": null` has an `id` member (not a notification) and
+        // still gets the method-not-found error response.
+        let null_id_resp = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "method": "unknown/method"
+            }))
+            .await
+            .expect("request with explicit null id must receive an error response");
+        assert_eq!(null_id_resp.id, Value::Null);
+        assert_eq!(null_id_resp.error.expect("error payload").code, -32601);
     }
 }
