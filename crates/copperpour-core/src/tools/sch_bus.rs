@@ -19,9 +19,11 @@
 //!   - vector  `X_DIG[1..6]`   — members `X_DIG1` … `X_DIG6`
 //!   - group   `{A B C}`       — members named individually
 
-use crate::mcp::protocol::CallToolResult;
+use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
-use crate::tools::{get_path, opt_f64, opt_str, require_f64, PlacedPins, ToolContext, ToolDef};
+use crate::tools::{
+    get_path, invalid_arg, opt_f64, opt_str, require_f64, PlacedPins, ToolContext, ToolDef,
+};
 use copperpour_sexp::{
     parser::parse_sexp,
     schematic::{format_bus, format_bus_entry, format_net_label, format_wire, BusEntryDirection},
@@ -140,7 +142,8 @@ async fn handle_add_bus(
         Err(e) => return Ok(e),
     };
     if (x1 - x2).abs() > 0.01 && (y1 - y2).abs() > 0.01 {
-        return Ok(CallToolResult::error(
+        return Ok(invalid_arg(
+            "x2",
             "Bus segment must be horizontal or vertical",
         ));
     }
@@ -172,7 +175,7 @@ async fn handle_batch_add_bus(
     let sch_path = get_path(args, "schematic")?;
     let items = match args["buses"].as_array() {
         Some(a) => a.clone(),
-        None => return Ok(CallToolResult::error("Missing 'buses' array")),
+        None => return Ok(invalid_arg("buses", "missing or not an array")),
     };
 
     let mut inserts = String::new();
@@ -233,13 +236,11 @@ async fn handle_add_bus_entry(
         Err(e) => return Ok(e),
     };
     let raw = opt_str(args, "direction").unwrap_or("down_right");
-    let direction = match parse_direction(raw) {
-        Some(d) => d,
-        None => {
-            return Ok(CallToolResult::error(format!(
-                "Unknown direction '{raw}'. Valid: down_right, down_left, up_right, up_left"
-            )))
-        }
+    let Some(direction) = parse_direction(raw) else {
+        return Ok(invalid_arg(
+            "direction",
+            &format!("Unknown direction '{raw}'. Valid: down_right, down_left, up_right, up_left"),
+        ));
     };
 
     let content = std::fs::read_to_string(&sch_path)?;
@@ -319,7 +320,7 @@ async fn handle_connect_pins_to_bus(
     let sch_path = get_path(args, "schematic")?;
     let conns = match args["connections"].as_array() {
         Some(a) => a.clone(),
-        None => return Ok(CallToolResult::error("Missing 'connections' array")),
+        None => return Ok(invalid_arg("connections", "missing or not an array")),
     };
     let bus_y = opt_f64(args, "bus_y");
     let bus_x = opt_f64(args, "bus_x");
@@ -329,7 +330,8 @@ async fn handle_connect_pins_to_bus(
         (Some(_), None) => true,
         (None, Some(_)) => false,
         _ => {
-            return Ok(CallToolResult::error(
+            return Ok(invalid_arg(
+                "bus_y",
                 "Give exactly one of 'bus_y' (horizontal bus) or 'bus_x' (vertical bus)",
             ))
         }
@@ -338,7 +340,15 @@ async fn handle_connect_pins_to_bus(
     let content = std::fs::read_to_string(&sch_path)?;
     let tree = match parse_sexp(&content) {
         Ok(t) => t,
-        Err(e) => return Ok(CallToolResult::error(format!("Parse error: {e}"))),
+        Err(e) => {
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::MalformedFile {
+                    path: sch_path.display().to_string(),
+                    reason: e.to_string(),
+                },
+                format!("Parse error: {e}"),
+            ));
+        }
     };
     let placed_pins = PlacedPins::new(&tree);
 
@@ -456,6 +466,128 @@ fn read_xy_pair(v: &serde_json::Value) -> Result<(f64, f64, f64, f64), CallToolR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod structured_refusals {
+        use super::*;
+        use crate::mcp::{handler::McpHandler, protocol::ToolContent};
+        use crate::tools::ServerConfig;
+        use serde_json::Value;
+
+        const SHEET: &str = include_str!("../../tests/fixtures/bus_connectivity_kicad10.kicad_sch");
+
+        fn assert_error(text: &str, expected: Value, case: &str) {
+            let body: Value = serde_json::from_str(text)
+                .unwrap_or_else(|e| panic!("{case}: expected structured error ({e}): {text}"));
+            assert_eq!(body["error"], expected, "{case}: {body}");
+        }
+
+        #[tokio::test]
+        async fn direct_arguments_report_structured_refusals() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("bus.kicad_sch");
+            let ctx = ToolContext::new(
+                ServerConfig::default(),
+                std::sync::Arc::new(crate::router::ToolRouter::new()),
+            );
+
+            let buses = handle_batch_add_bus(&json!({"schematic": path}), &ctx)
+                .await
+                .unwrap();
+            let connections =
+                handle_connect_pins_to_bus(&json!({"schematic": path, "connections": false}), &ctx)
+                    .await
+                    .unwrap();
+            let entry = handle_add_bus_entry(
+                &json!({"schematic": path, "x": 10, "y": 20, "direction": "sideways"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+            for (result, field, reason) in [
+                (buses, "buses", "missing or not an array"),
+                (connections, "connections", "missing or not an array"),
+                (
+                    entry,
+                    "direction",
+                    "Unknown direction 'sideways'. Valid: down_right, down_left, up_right, up_left",
+                ),
+            ] {
+                assert!(result.is_error, "{field}: {result:?}");
+                let ToolContent::Text { text } = &result.content[0] else {
+                    panic!("{field}: expected text");
+                };
+                assert_error(
+                    text,
+                    json!({
+                        "kind": "invalid_argument", "field": field, "reason": reason
+                    }),
+                    field,
+                );
+            }
+            assert!(!path.exists());
+        }
+
+        #[tokio::test]
+        async fn served_refusals_leave_the_sheet_unchanged() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("bus.kicad_sch");
+            let handler = McpHandler::new(ServerConfig {
+                eager_toolsets: true,
+                ..ServerConfig::default()
+            })
+            .await
+            .unwrap();
+            let axis_error = json!({
+                "kind": "invalid_argument", "field": "bus_y",
+                "reason": "Give exactly one of 'bus_y' (horizontal bus) or 'bus_x' (vertical bus)"
+            });
+            let truncated = SHEET.trim_end().strip_suffix(')').unwrap();
+            let parse_reason = parse_sexp(truncated).unwrap_err().to_string();
+
+            for (tool, mut args, before, expected) in [
+                (
+                    "add_bus",
+                    json!({"x1": 10, "y1": 20, "x2": 30, "y2": 40}),
+                    SHEET,
+                    json!({"kind": "invalid_argument", "field": "x2", "reason": "Bus segment must be horizontal or vertical"}),
+                ),
+                (
+                    "connect_pins_to_bus",
+                    json!({"connections": []}),
+                    SHEET,
+                    axis_error.clone(),
+                ),
+                (
+                    "connect_pins_to_bus",
+                    json!({"connections": [], "bus_x": 10, "bus_y": 20}),
+                    SHEET,
+                    axis_error,
+                ),
+                (
+                    "connect_pins_to_bus",
+                    json!({"connections": [], "bus_y": 20}),
+                    truncated,
+                    json!({"kind": "malformed_file", "path": path, "reason": parse_reason}),
+                ),
+            ] {
+                std::fs::write(&path, before).unwrap();
+                args["schematic"] = json!(path);
+                let result = handler
+                    .handle_message(json!({
+                        "jsonrpc": "2.0", "id": 741, "method": "tools/call",
+                        "params": {"name": tool, "arguments": args}
+                    }))
+                    .await
+                    .unwrap()
+                    .result
+                    .unwrap();
+                assert_eq!(result["isError"], true, "{tool}: {result}");
+                let text = result["content"][0]["text"].as_str().unwrap();
+                assert_error(text, expected, tool);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+            }
+        }
+    }
 
     fn sheet_with_bus() -> (tempfile::TempDir, std::path::PathBuf) {
         let directory = tempfile::tempdir().unwrap();
