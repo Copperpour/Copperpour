@@ -696,7 +696,7 @@ fn fixture_corpus_scans_are_total() {
         let _ = lossless_zone_outlines(&tree);
         let _ = board_outline_bbox(&tree);
     }
-    assert_eq!(seen, 5, "expected the five committed board fixtures");
+    assert_eq!(seen, 6, "expected the six committed board fixtures");
 }
 
 // ─── Courtyards: hand-computed ground truth ──────────────────────────────────

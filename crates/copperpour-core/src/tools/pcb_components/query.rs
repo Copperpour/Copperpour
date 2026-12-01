@@ -337,10 +337,15 @@ pub(super) async fn handle_get_component_pads(
         }
     };
 
-    let fp_at = fp_node.find("at");
-    let fp_x = fp_at.and_then(|a| a.get_f64(1)).unwrap_or(0.0);
-    let fp_y = fp_at.and_then(|a| a.get_f64(2)).unwrap_or(0.0);
-    let fp_rot = fp_at.and_then(|a| a.get_f64(3)).unwrap_or(0.0);
+    // Either `(at ...)` or KiCad 10.99's `(transform ...)` (#74); never a guessed origin.
+    let (fp_x, fp_y, fp_rot) = match copperpour_sexp::board::footprint_placement(fp_node) {
+        Ok(placement) => placement,
+        Err(error) => {
+            return Ok(CallToolResult::error(format!(
+                "Footprint '{reference}' placement cannot be read: {error}"
+            )))
+        }
+    };
 
     let mut pads = Vec::new();
     for pad in fp_node.find_all("pad") {

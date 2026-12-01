@@ -3514,3 +3514,94 @@ fn an_smd_pad_on_the_far_side_is_carried_on_the_image_back_layer() {
         "{error}"
     );
 }
+
+/// `board` with each footprint's root `(at x y [rot])` spelled as KiCad 10.99's `(transform ...)` (#74).
+fn with_transform_placements(board: &str) -> String {
+    let mut in_footprint = false;
+    let mut out = String::new();
+    for line in board.split_inclusive('\n') {
+        if line.starts_with("\t(") {
+            in_footprint = line.starts_with("\t(footprint ");
+        }
+        let root_at = line
+            .strip_prefix("\t\t(at ")
+            .and_then(|rest| rest.trim_end().strip_suffix(')'));
+        match root_at.filter(|_| in_footprint) {
+            Some(values) => {
+                let values: Vec<_> = values.split_whitespace().collect();
+                let rotate = values.get(2).copied().unwrap_or("0");
+                out.push_str(&format!(
+                    "\t\t(transform\n\t\t\t(translate {} {})\n\t\t\t(rotate {rotate})\n\t\t\t(scale 1 1)\n\t\t)\n",
+                    values[0], values[1]
+                ));
+                in_footprint = false;
+            }
+            None => out.push_str(line),
+        }
+    }
+    out
+}
+
+/// A KiCad 10.99 board exports the DSN its `(at ...)` twin does, and KiCad 10's native DSN is adopted for it (#74).
+#[test]
+fn transform_placements_export_like_at_placements() {
+    let rotated_45 = include_str!("../../tests/fixtures/specctra_rotated_footprints_45.kicad_pcb");
+    let rotated_45_native =
+        include_str!("../../tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn");
+    for (name, source, native) in [
+        ("rotated", ROTATED, ROTATED_NATIVE),
+        ("rotated_45", rotated_45, rotated_45_native),
+        ("bottom_side", BOTTOM_SIDE, BOTTOM_SIDE_NATIVE_FILE),
+    ] {
+        let nightly = with_transform_placements(source);
+        assert_eq!(
+            nightly.matches("(transform").count(),
+            source.matches("\t(footprint ").count(),
+            "{name}"
+        );
+        let legacy = native_baseline(source);
+        let transformed = native_baseline(&nightly);
+        assert_eq!(transformed.dsn, legacy.dsn, "{name}");
+        let manifest = |json: &str| {
+            let mut value: serde_json::Value = serde_json::from_str(json).unwrap();
+            value.as_object_mut().unwrap().remove("source_sha256");
+            value
+        };
+        assert_eq!(
+            manifest(&transformed.manifest),
+            manifest(&legacy.manifest),
+            "{name}"
+        );
+        adopt_native_dsn(transformed, native.to_string())
+            .unwrap_or_else(|error| panic!("{name}: {error:#}"));
+    }
+}
+
+/// The SES planner accepts Freerouting's session for the 10.99 spelling of the bottom-side board (#74).
+#[test]
+fn ses_import_plans_a_transform_placed_board() {
+    let nightly = with_transform_placements(BOTTOM_SIDE);
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("specctra_bottom_side.kicad_pcb");
+    std::fs::write(&board, &nightly).unwrap();
+    let baseline = export_dsn(&board, &nightly, &native_fixture_rules()).unwrap();
+    let adopted = adopt_native_dsn(baseline, bottom_side_native()).unwrap();
+    let plan = crate::specctra_ses::parse_import_plan(
+        &board,
+        &nightly,
+        &adopted.manifest,
+        BOTTOM_SIDE_SES,
+    )
+    .unwrap();
+    assert_eq!(plan.vias.len(), 3);
+}
+
+/// A footprint whose transform scales or mirrors is refused, naming it (#74).
+#[test]
+fn a_scaled_transform_placement_is_refused() {
+    let nightly = with_transform_placements(ROTATED).replacen("(scale 1 1)", "(scale -1 1)", 1);
+    let error = export_dsn(Path::new("board.kicad_pcb"), &nightly, &rules())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("scale -1 1"), "{error}");
+}

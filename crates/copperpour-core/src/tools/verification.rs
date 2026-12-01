@@ -2566,17 +2566,15 @@ fn find_footprint_position(
         ),
     };
 
-    let fp_at = fp_node
-        .find("at")
-        .ok_or_else(|| anyhow::anyhow!("Footprint '{}' has no placement anchor", reference))?;
-    let fp_x = fp_at
-        .get_f64(1)
-        .filter(|value| value.is_finite())
-        .ok_or_else(|| anyhow::anyhow!("Footprint '{}' has an invalid X anchor", reference))?;
-    let fp_y = fp_at
-        .get_f64(2)
-        .filter(|value| value.is_finite())
-        .ok_or_else(|| anyhow::anyhow!("Footprint '{}' has an invalid Y anchor", reference))?;
+    // Either `(at ...)` or KiCad 10.99's `(transform ...)` (#74).
+    let (fp_x, fp_y, _) =
+        copperpour_sexp::board::footprint_placement(fp_node).map_err(|error| {
+            anyhow::anyhow!(
+                "Footprint '{}' has no usable placement anchor: {}",
+                reference,
+                error
+            )
+        })?;
 
     Ok((fp_x, fp_y))
 }
