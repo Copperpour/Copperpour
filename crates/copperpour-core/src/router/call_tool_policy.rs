@@ -196,6 +196,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "add_schematic_shapes",
     "add_schematic_text",
     "add_sheet_pin",
+    "add_symbol_pin",
     "add_via",
     "add_wire",
     "add_zone",

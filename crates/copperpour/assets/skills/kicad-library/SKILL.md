@@ -312,6 +312,17 @@ writing. A derived symbol is refused: remove the pin from its root. The answer
 reports the removed pin, and `derived_symbols` names the symbols that extend
 the symbol, which lose the pin too.
 
+### Add a Symbol Pin
+
+`add_symbol_pin` (toolset `library_maintenance`) adds one pin to a library symbol,
+with the properties `create_symbol` takes for a pin: number, name, type, style,
+x, y, angle, length and hide, into a unit and body style the symbol already
+draws (unit 1, body style 1 unless given). A number another pin already has is
+refused unless the two are in different body styles, as KiCad's symbol checker
+rules; so are a unit the symbol does not draw and a derived symbol (add the pin
+to its root). The pin is written as KiCad writes one, where KiCad's save puts
+it, with the name and number size of the symbol's other pins.
+
 ### Edit a Symbol's Graphics
 
 `set_symbol_graphics` (toolset `library_maintenance`) changes the drawing of an
