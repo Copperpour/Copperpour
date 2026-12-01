@@ -34,6 +34,10 @@ pub(crate) struct ComponentTargetUnit {
     /// like `dnp`.
     in_bom: bool,
     on_board: bool,
+    /// `(exclude_from_sim …)` and `(in_pos_files …)` (#1081), bound where a
+    /// mutation reads or sets them; placement leaves them to the library.
+    exclude_from_sim: Option<bool>,
+    in_pos_files: Option<bool>,
     instances: Vec<(String, String)>,
     /// The designators the instance records carry, sorted. On a sheet placed
     /// more than once they need not match the property, so the readback holds
@@ -76,6 +80,8 @@ impl ComponentTargetUnit {
             // And `(in_bom …)` and `(on_board …)` as the library sets them.
             in_bom: fields.in_bom,
             on_board: fields.on_board,
+            exclude_from_sim: None,
+            in_pos_files: None,
             fields: BTreeMap::from([
                 ("Reference".to_owned(), reference.to_owned()),
                 ("Value".to_owned(), fields.value.clone()),
@@ -217,6 +223,18 @@ fn verify_component_expectations(
                 unit["on_board"].as_bool() == Some(target.on_board),
             ),
             (
+                "exclude_from_sim",
+                target
+                    .exclude_from_sim
+                    .is_none_or(|value| unit["exclude_from_sim"].as_bool() == Some(value)),
+            ),
+            (
+                "in_pos_files",
+                target
+                    .in_pos_files
+                    .is_none_or(|value| unit["in_pos_files"].as_bool() == Some(value)),
+            ),
+            (
                 "instance_paths",
                 unit["instance_paths"] == json!(target.instances),
             ),
@@ -308,6 +326,23 @@ impl ComponentTarget {
             }
             if let Some(on_board) = on_board {
                 unit.on_board = on_board;
+            }
+        }
+        self
+    }
+
+    /// The units with `(exclude_from_sim …)` and `(in_pos_files …)` as set.
+    pub(super) fn with_sim_and_pos_files(
+        mut self,
+        exclude_from_sim: Option<bool>,
+        in_pos_files: Option<bool>,
+    ) -> Self {
+        for unit in &mut self.units {
+            if exclude_from_sim.is_some() {
+                unit.exclude_from_sim = exclude_from_sim;
+            }
+            if in_pos_files.is_some() {
+                unit.in_pos_files = in_pos_files;
             }
         }
         self
@@ -434,6 +469,8 @@ pub(super) fn component_target_from_source(
             dnp: symbol.dnp,
             in_bom: symbol.in_bom,
             on_board: symbol.on_board,
+            exclude_from_sim: Some(symbol.exclude_from_sim.unwrap_or(false)),
+            in_pos_files: Some(symbol.in_pos_files.unwrap_or(true)),
             instances: instance_paths,
             instance_references,
         });
@@ -680,6 +717,9 @@ pub(super) fn component_mutation_readback_from_schematic(
             "dnp": symbol.dnp,
             "in_bom": symbol.in_bom,
             "on_board": symbol.on_board,
+            // KiCad's defaults where a file omits them (`SCH_SYMBOL`).
+            "exclude_from_sim": symbol.exclude_from_sim.unwrap_or(false),
+            "in_pos_files": symbol.in_pos_files.unwrap_or(true),
             "lib_id": symbol.lib_id,
             "fields": fields,
             "field_placements": field_placements,
@@ -706,6 +746,8 @@ pub(super) fn component_mutation_readback_from_schematic(
         "dnp": anchor.dnp,
         "in_bom": anchor.in_bom,
         "on_board": anchor.on_board,
+        "exclude_from_sim": anchor.exclude_from_sim.unwrap_or(false),
+        "in_pos_files": anchor.in_pos_files.unwrap_or(true),
         "unit_count": units.len(),
         "units": units,
         "fields": fields
@@ -979,6 +1021,8 @@ pub(super) fn copy_component_observation(
         "dnp",
         "in_bom",
         "on_board",
+        "exclude_from_sim",
+        "in_pos_files",
         "unit_count",
         "units",
         "fields",

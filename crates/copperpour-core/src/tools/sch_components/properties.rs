@@ -78,7 +78,8 @@ const SYMBOL_HEADER_TOKENS: [&str; 11] = [
     "dnp",
 ];
 
-/// Set a native `(flag yes|no)` attribute — `dnp`, `in_bom` or `on_board` —
+/// Set a native `(flag yes|no)` attribute — `dnp`, `exclude_from_sim`,
+/// `in_bom`, `on_board` or `in_pos_files` —
 /// in each placed-symbol block of `blocks`, rewriting the existing token in
 /// place. Only a symbol's own direct children are considered: a KiCad 10
 /// variant's `(dnp …)` inside `(instances …)`, or text inside a property
@@ -1115,9 +1116,11 @@ pub(super) async fn handle_edit_schematic_component(
         Some(_) => return Ok(crate::tools::invalid_arg("dnp", "must be a boolean")),
     };
     // Exclude from BOM and Exclude from board, KiCad's `(in_bom …)` and
-    // `(on_board …)`, set as `dnp` is (#34).
+    // `(on_board …)`, set as `dnp` is (#34); Exclude from simulation and
+    // from position files, `(exclude_from_sim …)` and `(in_pos_files …)`, too
+    // (#1081).
     let mut requested_flags = Vec::new();
-    for flag in ["in_bom", "on_board"] {
+    for flag in ["in_bom", "on_board", "exclude_from_sim", "in_pos_files"] {
         match args.get(flag) {
             None | Some(serde_json::Value::Null) => {}
             Some(serde_json::Value::Bool(value)) => requested_flags.push((flag, *value)),
@@ -1176,6 +1179,7 @@ pub(super) async fn handle_edit_schematic_component(
     let mut expected_fields = BTreeMap::new();
     let mut applied_dnp = None;
     let (mut applied_in_bom, mut applied_on_board) = (None, None);
+    let (mut applied_sim, mut applied_pos_files) = (None, None);
     let mut edit_reference = reference.as_str();
     let uuids = target.uuids();
 
@@ -1313,10 +1317,11 @@ pub(super) async fn handle_edit_schematic_component(
         match set_flag_in_blocks(&content, &blocks, &reference, flag, value) {
             Ok(updated) => {
                 content = updated;
-                if flag == "in_bom" {
-                    applied_in_bom = Some(value);
-                } else {
-                    applied_on_board = Some(value);
+                match flag {
+                    "in_bom" => applied_in_bom = Some(value),
+                    "on_board" => applied_on_board = Some(value),
+                    "exclude_from_sim" => applied_sim = Some(value),
+                    _ => applied_pos_files = Some(value),
                 }
                 changed.push(format!(
                     "{flag} → {} ({} unit(s))",
@@ -1457,7 +1462,8 @@ pub(super) async fn handle_edit_schematic_component(
             .with_fields(&expected_fields)
             .without_fields(&remove_names)
             .with_dnp(applied_dnp)
-            .with_bom_and_board(applied_in_bom, applied_on_board),
+            .with_bom_and_board(applied_in_bom, applied_on_board)
+            .with_sim_and_pos_files(applied_sim, applied_pos_files),
     )
     .with_field_placements(applied_placements, placement_unit);
     let observed = if !changed.is_empty() {

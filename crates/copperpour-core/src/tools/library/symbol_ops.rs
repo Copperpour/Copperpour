@@ -2009,11 +2009,24 @@ pub(crate) async fn handle_create_symbol(
         .map(|(name, value)| hidden_property(name, value))
         .collect();
 
+    // The attributes as asked, else nothing excluded (#1081).
+    let attributes: String = crate::tools::symbol_fields::SYMBOL_FLAGS
+        .iter()
+        .map(|(flag, default)| {
+            let value = fields
+                .flags
+                .iter()
+                .find(|(name, _)| name == flag)
+                .map_or(*default, |(_, value)| *value);
+            format!("\n    ({flag} {})", if value { "yes" } else { "no" })
+        })
+        .collect();
     let symbol_sexp = format!(
-        "\n  (symbol {}{}{}\n    (exclude_from_sim no)\n    (in_bom yes)\n    (on_board yes)\n    (in_pos_files yes)\n    (duplicate_pin_numbers_are_jumpers no){}{}{}{}{}{}{}\n    (embedded_fonts no)\n  )",
+        "\n  (symbol {}{}{}{}\n    (duplicate_pin_numbers_are_jumpers no){}{}{}{}{}{}{}\n    (embedded_fonts no)\n  )",
         quote_string(name),
         numbers,
         names,
+        attributes,
         visible_property("Reference", ref_prefix, ref_y),
         visible_property("Value", value_str, value_y),
         hidden_property("Footprint", fields.footprint.as_deref().unwrap_or("")),

@@ -271,6 +271,14 @@ keeping its value and layout, `remove_fields=["LCSC"]` deletes one, `value`
 sets the Value field, `datasheet` the Datasheet field, and `reference_prefix` the
 Reference field.
 
+`in_bom`, `on_board`, `in_pos_files` and `exclude_from_sim` set the checkboxes of
+KiCad's Symbol Properties (false for the first three excludes the part; a logo
+stays out of the BOM and the position files with `in_bom=false,
+in_pos_files=false`). `create_symbol` takes them too. A placement copies them from
+the library, and Update PCB carries `in_pos_files` to the footprint; for symbols
+already placed, `edit_schematic_component` takes the same four. A derived symbol
+takes them from its parent, so set them there.
+
 `field_order=["Manufacturer", "Manufacturer Number"]` puts those custom fields
 first, in that order; the others keep their order after them. Each field moves
 whole. Mandatory fields stay first and `ki_*` fields last, so they cannot be

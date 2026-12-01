@@ -206,7 +206,7 @@ pub fn tools() -> Vec<ToolDef> {
         ),
         tool!(
             "edit_schematic_component",
-            "Update fields (Reference, Value, Footprint, custom properties), KiCad's native do-not-populate (DNP) attribute and its Exclude from BOM and Exclude from board flags consistently across every placed unit of a component, remove custom properties, and move or hide the text of any field. On a sheet placed more than once, the change reaches every instance of the sheet.",
+            "Update fields (Reference, Value, Footprint, custom properties), KiCad's native do-not-populate (DNP) attribute and its Exclude from BOM, board, simulation and position files flags consistently across every placed unit of a component, remove custom properties, and move or hide the text of any field. On a sheet placed more than once, the change reaches every instance of the sheet.",
             json!({
                 "type": "object",
                 "properties": {
@@ -227,6 +227,14 @@ pub fn tools() -> Vec<ToolDef> {
                     "on_board": {
                         "type": "boolean",
                         "description": "Set KiCad's native (on_board yes|no) flag on every placed unit (never one unit: 'unit' scopes field_placements only): false is Exclude from board, which keeps the part off the PCB when the board is updated from the schematic; true puts it there. Omitted, the file's value is kept."
+                    },
+                    "exclude_from_sim": {
+                        "type": "boolean",
+                        "description": "Set KiCad's native (exclude_from_sim yes|no) flag on every placed unit (never one unit: 'unit' scopes field_placements only): true is Exclude from simulation. Omitted, the file's value is kept."
+                    },
+                    "in_pos_files": {
+                        "type": "boolean",
+                        "description": "Set KiCad's native (in_pos_files yes|no) flag on every placed unit (never one unit: 'unit' scopes field_placements only): false is Exclude from position files, which Update PCB carries to the footprint. Omitted, the file's value is kept."
                     },
                     "fields": {
                         "type": "object",
