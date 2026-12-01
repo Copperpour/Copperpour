@@ -3290,3 +3290,46 @@ fn closed_file_sibling_writers_accept_a_bare_filename() {
     assert!(dir.path().join("renamed.kicad_sch").is_file());
     assert!(!dir.path().join("complex_hierarchy.kicad_pro").exists());
 }
+
+#[test]
+fn stdio_ignores_unhandled_notifications_and_returns_method_not_found_for_unknown_requests() {
+    let mut p = McpProcess::spawn();
+
+    // Send unhandled JSON-RPC notifications (no `id` field), then a `ping`
+    // request. Reading the very next stdout frame directly proves no
+    // unsolicited `id: null` error response was emitted for the notifications.
+    p.notify("notifications/roots/list_changed");
+    p.notify("notifications/cancelled");
+
+    let ping_id = p.next_id;
+    p.next_id += 1;
+    writeln!(
+        p.stdin,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": ping_id, "method": "ping", "params": {}})
+    )
+    .unwrap();
+    p.stdin.flush().unwrap();
+
+    let mut line = String::new();
+    let n = p.reader.read_line(&mut line).unwrap();
+    assert!(n > 0, "server closed stdout waiting for ping response");
+    let first: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(
+        first["id"],
+        json!(ping_id),
+        "unexpected frame emitted before ping response: {first}"
+    );
+    assert!(first["error"].is_null(), "{first}");
+
+    // An unknown method WITH an `id` gets JSON-RPC -32601 (Method not found).
+    let unknown = p.request("unknown/method", json!({}));
+    assert_eq!(unknown["error"]["code"], json!(-32601), "{unknown}");
+    assert!(
+        unknown["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("unknown/method"),
+        "{unknown}"
+    );
+}

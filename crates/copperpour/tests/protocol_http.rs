@@ -168,7 +168,7 @@ fn streamable_http_conformance() {
     assert_eq!(body["result"]["serverInfo"]["name"], "copperpour");
 
     // 2. POST a notification → 202 Accepted, no body.
-    let (status, _, _) = server
+    let (status, _, body) = server
         .raw_request(
             "POST",
             "/mcp",
@@ -177,6 +177,27 @@ fn streamable_http_conformance() {
         )
         .unwrap();
     assert_eq!(status, 202);
+    assert!(body.is_empty(), "expected empty body, got: {body}");
+
+    // 2b. POST an unhandled notification → 202 Accepted, no body (no id: null error).
+    let (status, _, body) = server
+        .raw_request(
+            "POST",
+            "/mcp",
+            &[("Accept", "application/json, text/event-stream")],
+            Some(r#"{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}"#),
+        )
+        .unwrap();
+    assert_eq!(status, 202);
+    assert!(body.is_empty(), "expected empty body, got: {body}");
+
+    // 2c. POST an unknown method request with id → 200 JSON-RPC -32601.
+    let (status, _, resp) = server.post_mcp(&json!({
+        "jsonrpc": "2.0", "id": 11, "method": "unknown/method"
+    }));
+    assert_eq!(status, 200);
+    assert_eq!(resp["id"], json!(11));
+    assert_eq!(resp["error"]["code"], json!(-32601), "{resp}");
 
     // 3. DELETE /mcp → 405 (stateless server, no session termination).
     let (status, _, _) = server.raw_request("DELETE", "/mcp", &[], None).unwrap();
