@@ -1078,11 +1078,38 @@ pub(super) async fn handle_get_symbol_info(
         }
     }
 
+    // The attributes a placement takes (#1081): a root symbol's own; a derived
+    // symbol's from its parent when that is a root, else the defaults a
+    // derived symbol holds (`LIB_SYMBOL::Flatten` reads them from the
+    // immediate parent; KiCad writes them for root symbols only).
+    let parent = sym_node.find_str("extends");
+    let attribute_source = match parent {
+        None => Some(sym_node),
+        Some(parent) => root
+            .find_all("symbol")
+            .into_iter()
+            .find(|s| s.get(1).and_then(|n| n.as_str()) == Some(parent))
+            .filter(|s| s.find("extends").is_none()),
+    };
+    let mut attributes = serde_json::Map::new();
+    for (flag, default) in crate::tools::symbol_fields::SYMBOL_FLAGS {
+        let value = attribute_source
+            .and_then(|node| node.find(flag))
+            .and_then(|node| node.get(1))
+            .and_then(|value| value.as_str())
+            .map_or(default, |value| value == "yes");
+        attributes.insert(flag.to_string(), json!(value));
+    }
+
     let mut answer = identity;
     answer["name"] = json!(sym_name);
     answer["pin_count"] = json!(kicad_pin_count(&symbol_pins));
     answer["pins"] = json!(pins);
     answer["properties"] = json!(properties);
+    answer["attributes"] = json!(attributes);
+    if parent.is_some() {
+        answer["attributes_from"] = json!(attribute_source.and(parent));
+    }
     // The drawing, item by item, and the revision set_symbol_graphics takes
     // to name one of them (#867).
     let (revision, graphics) = crate::tools::symbol_graphics::listed_graphics(&content, sym_name);

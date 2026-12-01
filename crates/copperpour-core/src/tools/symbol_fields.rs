@@ -32,6 +32,20 @@ const LEGACY_DESCRIPTION: &str = "ki_description";
 const MANDATORY_LIST: &str = "Reference, Value, Footprint, Datasheet, Description";
 const KI_RESERVED: &str = "is a ki_* name, which KiCad keeps for its own symbol properties";
 
+/// A symbol's attributes, as Symbol Properties offers them (exclude from
+/// simulation, BOM, board, position files), named as the file names them, in
+/// the order `SCH_IO_KICAD_SEXPR_LIB_CACHE::SaveSymbol` writes them, each with
+/// the value KiCad holds when a file omits it: the `LIB_SYMBOL` constructor's,
+/// nothing excluded (#1081).
+pub(crate) const SYMBOL_FLAGS: [(&str, bool); 4] = [
+    ("exclude_from_sim", false),
+    ("in_bom", true),
+    ("on_board", true),
+    ("in_pos_files", true),
+];
+/// What `SaveSymbol` writes before the attributes in a root symbol.
+const BEFORE_FLAGS: [&str; 4] = ["power", "body_styles", "pin_numbers", "pin_names"];
+
 /// `schema` with the field arguments both tools share added to its properties.
 pub(super) fn with_field_schema(mut schema: serde_json::Value) -> serde_json::Value {
     let properties = schema["properties"]
@@ -75,6 +89,34 @@ pub(super) fn with_field_schema(mut schema: serde_json::Value) -> serde_json::Va
                 "additionalProperties": { "type": "string" }
             }),
         ),
+        (
+            "exclude_from_sim",
+            json!({
+                "type": "boolean",
+                "description": "KiCad's (exclude_from_sim yes|no): true is Exclude from simulation. A placed symbol takes it from the library when placed."
+            }),
+        ),
+        (
+            "in_bom",
+            json!({
+                "type": "boolean",
+                "description": "KiCad's (in_bom yes|no): false is Exclude from bill of materials."
+            }),
+        ),
+        (
+            "on_board",
+            json!({
+                "type": "boolean",
+                "description": "KiCad's (on_board yes|no): false is Exclude from board."
+            }),
+        ),
+        (
+            "in_pos_files",
+            json!({
+                "type": "boolean",
+                "description": "KiCad's (in_pos_files yes|no): false is Exclude from position files. Update PCB sets the footprint's position-file exclusion from the placed symbol's."
+            }),
+        ),
     ] {
         properties.insert(name.to_string(), field);
     }
@@ -105,6 +147,8 @@ pub(super) struct SymbolFields {
     /// Fields to move, turn or hide, in name order (#867); only
     /// `set_symbol_properties` takes it.
     pub(super) placements: Vec<(String, FieldPlacement)>,
+    /// Attributes to set, in [`SYMBOL_FLAGS`] order (#1081).
+    pub(super) flags: Vec<(&'static str, bool)>,
 }
 
 /// What `field_placements` sets on one library field; `None` leaves that part
@@ -237,7 +281,16 @@ pub(super) fn parse_symbol_fields(
     }
     // Name order, whatever order the JSON map keeps its keys in.
     custom.sort();
+    let mut flags = Vec::new();
+    for (flag, _) in SYMBOL_FLAGS {
+        match args.get(flag) {
+            None | Some(serde_json::Value::Null) => {}
+            Some(serde_json::Value::Bool(value)) => flags.push((flag, *value)),
+            Some(_) => return Err(invalid_arg(flag, "must be true or false")),
+        }
+    }
     Ok(SymbolFields {
+        flags,
         footprint: opt_string(args, "footprint")?,
         description: opt_string(args, "description")?,
         keywords,
@@ -716,8 +769,8 @@ async fn handle_set_symbol_properties(
         return Ok(invalid_arg(
             "symbol_properties",
             "supply at least one of reference_prefix, value, footprint, datasheet, description, \
-             keywords, fp_filters, fields, rename_fields, remove_fields, field_order or \
-             field_placements",
+             keywords, fp_filters, fields, rename_fields, remove_fields, field_order, \
+             field_placements, exclude_from_sim, in_bom, on_board or in_pos_files",
         ));
     }
     let source = match read_consistent(&path) {
@@ -735,6 +788,7 @@ async fn handle_set_symbol_properties(
         changes,
         field_order,
         placements,
+        flags,
     } = match prepare_edit(&path, &source, symbol, &fields) {
         Ok(edit) => edit,
         Err(error) => return Ok(error),
@@ -759,6 +813,9 @@ async fn handle_set_symbol_properties(
     }
     if !placements.is_empty() {
         body["field_placements"] = serde_json::Value::Object(placements);
+    }
+    if !flags.is_empty() {
+        body["attributes"] = serde_json::Value::Object(flags);
     }
     if !fields.removals.is_empty() {
         // Only a removal puts a remove_fields name into `changes`, since each
@@ -847,6 +904,9 @@ struct PreparedEdit {
     /// `{field: {"previous": placement, "current": placement}}` for each field
     /// `field_placements` names, changed or not.
     placements: serde_json::Map<String, serde_json::Value>,
+    /// `{attribute: {"previous": bool, "current": bool}}` for each attribute
+    /// the call names, changed or not.
+    flags: serde_json::Map<String, serde_json::Value>,
 }
 
 pub(super) struct Property {
@@ -1068,12 +1128,109 @@ fn prepare_edit(
         replacement = placed;
         placements = report;
     }
+    let (flagged, flags) = set_flags(path, &replacement, symbol, &fields.flags)?;
     Ok(PreparedEdit {
-        replacement,
+        replacement: flagged,
         changes,
         field_order,
         placements,
+        flags,
     })
+}
+
+/// The attributes the symbol block at `block` sets, each `None` where it
+/// omits one, and the parent it extends, if any.
+fn read_flags(text: &str, block: (usize, usize)) -> Option<(Vec<Option<bool>>, Option<String>)> {
+    let children = list_children(text, block)?;
+    let token = |head: &str| {
+        let child = children.iter().find(|child| child.head == Some(head))?;
+        copperpour_sexp::parse_sexp(&text[child.span.0..child.span.1])
+            .ok()?
+            .get(1)?
+            .as_str()
+            .map(str::to_string)
+    };
+    let flags = SYMBOL_FLAGS
+        .iter()
+        .map(|(flag, _)| token(flag).map(|value| value == "yes"))
+        .collect();
+    Some((flags, token("extends")))
+}
+
+/// `text` with `flags` set on root symbol `symbol`, each written over its
+/// token in place or, when the symbol has none, where `SaveSymbol` writes it;
+/// and `{attribute: {"previous", "current"}}`, an omitted attribute reading
+/// as KiCad's default. A derived symbol is refused: KiCad writes these for a
+/// root symbol only, and a derived one takes them from its parent
+/// (`LIB_SYMBOL::Flatten`).
+fn set_flags(
+    path: &Path,
+    text: &str,
+    symbol: &str,
+    flags: &[(&'static str, bool)],
+) -> Result<(String, serde_json::Map<String, serde_json::Value>), CallToolResult> {
+    let mut report = serde_json::Map::new();
+    if flags.is_empty() {
+        return Ok((text.to_string(), report));
+    }
+    let block = symbol_block(text, symbol)?;
+    let unbalanced = || unusable(path, &format!("symbol '{symbol}' does not parse"));
+    let (current, parent) = read_flags(text, block).ok_or_else(unbalanced)?;
+    if let Some(parent) = parent {
+        return Err(invalid_arg(
+            flags[0].0,
+            &format!(
+                "symbol '{symbol}' extends '{parent}'; KiCad keeps these attributes on the root                  symbol only and a derived symbol takes them from its parent, so set them there"
+            ),
+        ));
+    }
+    let children = list_children(text, block).ok_or_else(unbalanced)?;
+    let lists: Vec<&Child> = children
+        .iter()
+        .filter(|child| child.head.is_some())
+        .collect();
+    let mut edits = Vec::new();
+    let mut inserts: BTreeMap<usize, String> = BTreeMap::new();
+    for (index, (flag, default)) in SYMBOL_FLAGS.iter().enumerate() {
+        let Some(&(_, value)) = flags.iter().find(|(name, _)| name == flag) else {
+            continue;
+        };
+        let token = format!("({flag} {})", if value { "yes" } else { "no" });
+        let previous = current[index];
+        match lists.iter().find(|child| child.head == Some(flag)) {
+            Some(child) => {
+                edits.push(SexpEdit::replace(child.span.0, child.span.1, token));
+            }
+            None => {
+                // Before the first child `SaveSymbol` writes after this one.
+                let anchor = lists
+                    .iter()
+                    .find(|child| {
+                        let head = child.head.unwrap_or_default();
+                        !BEFORE_FLAGS.contains(&head)
+                            && !SYMBOL_FLAGS[..index].iter().any(|(name, _)| *name == head)
+                    })
+                    .ok_or_else(unbalanced)?;
+                // On a line of its own where the anchor starts one, as KiCad
+                // 7 and later write the header; inline in a KiCad 6 header.
+                let text = match indent_before(text, anchor.span.0) {
+                    Some(indent) => format!("{token}\n{indent}"),
+                    None => format!("{token} "),
+                };
+                inserts.entry(anchor.span.0).or_default().push_str(&text);
+            }
+        }
+        report.insert(
+            flag.to_string(),
+            json!({ "previous": previous.unwrap_or(*default), "current": value }),
+        );
+    }
+    edits.extend(
+        inserts
+            .into_iter()
+            .map(|(offset, text)| SexpEdit::insert(offset, text)),
+    );
+    Ok((apply_edits(text.to_string(), edits), report))
 }
 
 /// A direct child of a list: its span, and its head when it is a list.
@@ -1592,11 +1749,24 @@ fn readback_mismatch(
                 .then(|| format!("field '{name}' reads {}", state.json()))
         })
     };
+    let flagged = || {
+        let (found, _) = read_flags(written, (start, end))?;
+        fields.flags.iter().find_map(|(flag, value)| {
+            let index = SYMBOL_FLAGS.iter().position(|(name, _)| name == flag)?;
+            (found[index] != Some(*value)).then(|| {
+                format!(
+                    "attribute '{flag}' reads {:?} instead of {value}",
+                    found[index]
+                )
+            })
+        })
+    };
     requested
         .or_else(removed)
         .or_else(renamed)
         .or_else(ordered)
         .or_else(placed)
+        .or_else(flagged)
 }
 
 #[cfg(test)]
@@ -2859,7 +3029,7 @@ pub(super) mod tests {
             (
                 json!({"rename_fields": {}, "remove_fields": []}),
                 "symbol_properties",
-                "supply at least one of reference_prefix, value, footprint, datasheet, description, keywords, fp_filters, fields, rename_fields, remove_fields, field_order or field_placements",
+                "supply at least one of reference_prefix, value, footprint, datasheet, description, keywords, fp_filters, fields, rename_fields, remove_fields, field_order, field_placements, exclude_from_sim, in_bom, on_board or in_pos_files",
             ),
         ] {
             let (_dir, path) = library_with(FIXTURE);
@@ -3630,3 +3800,7 @@ pub(super) mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "symbol_flags_tests.rs"]
+mod flags_tests;

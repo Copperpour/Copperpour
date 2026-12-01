@@ -1462,3 +1462,90 @@ async fn a_placed_symbol_takes_its_library_symbols_exclusions() {
         }
     }
 }
+
+/// Exclude from simulation and from position files (#1081) go to the other
+/// value and back on KiCad's own bytes, on every placed unit, and the reply
+/// reads them back.
+#[tokio::test]
+async fn exclude_from_sim_and_in_pos_files_round_trip_to_kicads_own_bytes() {
+    for (flag, from, to, set) in [
+        ("exclude_from_sim", "no", "yes", true),
+        ("in_pos_files", "yes", "no", false),
+    ] {
+        let (_dir, path) = fixture(SHEET);
+        let changed = body(
+            &call(
+                "edit_schematic_component",
+                &path,
+                json!({ "reference": "U1", flag: set }),
+            )
+            .await,
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            kicad_with_flag(SHEET, "U1", flag, from, to),
+            "{flag}"
+        );
+        assert_eq!(changed[flag], set, "{changed}");
+        for unit in changed["units"].as_array().unwrap() {
+            assert_eq!(unit[flag], set, "{changed}");
+        }
+
+        let back = body(
+            &call(
+                "edit_schematic_component",
+                &path,
+                json!({ "reference": "U1", flag: !set }),
+            )
+            .await,
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SHEET, "{flag}");
+        assert_eq!(back[flag], !set, "{back}");
+    }
+}
+
+/// A placed unit whose file omits `(in_pos_files …)` reads as KiCad's
+/// default, in position files, and the edit's readback accepts it.
+#[tokio::test]
+async fn an_omitted_in_pos_files_reads_as_kicads_default() {
+    let mut sheet = SHEET.to_owned();
+    for (start, end) in kicad_blocks(SHEET, "U1").into_iter().rev() {
+        let block = &SHEET[start..end];
+        let without = block.replacen("\n\t\t(in_pos_files yes)", "", 1);
+        assert_ne!(block, without, "U1 carries (in_pos_files yes)");
+        sheet.replace_range(start..end, &without);
+    }
+    let (_dir, path) = fixture(&sheet);
+    let changed = body(
+        &call(
+            "edit_schematic_component",
+            &path,
+            json!({ "reference": "U1", "exclude_from_sim": true }),
+        )
+        .await,
+    );
+    assert_eq!(changed["in_pos_files"], true, "{changed}");
+    assert_eq!(changed["exclude_from_sim"], true, "{changed}");
+}
+
+/// A write whose `(in_pos_files …)` does not come out as asked is caught
+/// by the readback before commit (#1081).
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_that_misses_in_pos_files_is_refused_before_commit() {
+    let (_dir, path) = fixture(SHEET);
+    COMPONENT_PROSPECTIVE_FAULT.with(|fault| {
+        *fault.borrow_mut() = Some((
+            "\n\t\t(in_pos_files no)".to_owned(),
+            "\n\t\t(in_pos_files yes)".to_owned(),
+        ));
+    });
+    let result = call_direct(
+        "edit_schematic_component",
+        &path,
+        json!({ "reference": "U1", "in_pos_files": false }),
+    )
+    .await;
+    assert!(result.is_error, "{}", text(&result));
+    assert!(text(&result).contains("in_pos_files"), "{}", text(&result));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), SHEET);
+}
