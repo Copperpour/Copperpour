@@ -6055,6 +6055,30 @@ mod apply_specctra_ses_candidate_drc_tests {
         failure: ItemFailure,
         edit: fn(&mut serde_json::Value),
     ) -> Applied {
+        serve_with_manifest_edit(
+            "apply_specctra_ses",
+            rules,
+            Some(rules),
+            extra,
+            drc_report_json,
+            failure,
+            edit,
+        )
+        .await
+    }
+
+    /// Serves `tool` (`plan_specctra_ses_import` or `apply_specctra_ses`) as
+    /// [`apply_with_manifest_edit`] does, with the project's rules file
+    /// replaced by `rules_at_call` (or removed, for `None`) after the export.
+    async fn serve_with_manifest_edit(
+        tool: &str,
+        rules: &str,
+        rules_at_call: Option<&str>,
+        extra: serde_json::Value,
+        drc_report_json: &str,
+        failure: ItemFailure,
+        edit: fn(&mut serde_json::Value),
+    ) -> Applied {
         let project = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
         let seen = tempfile::tempdir().unwrap();
@@ -6070,6 +6094,10 @@ mod apply_specctra_ses_candidate_drc_tests {
         edit(&mut manifest_json);
         std::fs::write(&manifest, manifest_json.to_string()).unwrap();
         std::fs::write(&ses, SES).unwrap();
+        match rules_at_call {
+            Some(text) => std::fs::write(board.with_extension("kicad_dru"), text).unwrap(),
+            None => std::fs::remove_file(board.with_extension("kicad_dru")).unwrap(),
+        }
         let candidate = elsewhere.path().join("board.freerouted.kicad_pcb");
         let report_file = seen.path().join("drc-report.json");
         std::fs::write(&report_file, drc_report_json).unwrap();
@@ -6228,8 +6256,10 @@ mod apply_specctra_ses_candidate_drc_tests {
             "board": board,
             "ses_path": ses,
             "manifest_path": manifest,
-            "candidate_output_path": candidate
         });
+        if tool == "apply_specctra_ses" {
+            args["candidate_output_path"] = json!(candidate);
+        }
         if let serde_json::Value::Object(extra) = extra {
             args.as_object_mut().unwrap().extend(extra);
         }
@@ -6238,7 +6268,7 @@ mod apply_specctra_ses_candidate_drc_tests {
                 "jsonrpc": "2.0",
                 "id": 589,
                 "method": "tools/call",
-                "params": {"name": "apply_specctra_ses", "arguments": args},
+                "params": {"name": tool, "arguments": args},
             }))
             .await
             .unwrap();
@@ -6248,15 +6278,15 @@ mod apply_specctra_ses_candidate_drc_tests {
             .ok()
             .map(std::path::PathBuf::from);
         let rules_seen = std::fs::read_to_string(seen.path().join("rules")).ok();
-        if !result.is_error {
+        if !result.is_error && tool == "apply_specctra_ses" {
             assert!(candidate.is_file(), "the candidate stays");
         } else if !matches!(failure, ItemFailure::None) {
             assert!(!candidate.exists());
         }
         assert_eq!(std::fs::read_to_string(&board).unwrap(), SAVED);
         assert_eq!(
-            std::fs::read_to_string(board.with_extension("kicad_dru")).unwrap(),
-            rules,
+            std::fs::read_to_string(board.with_extension("kicad_dru")).ok(),
+            rules_at_call.map(str::to_string),
             "the project's rules are never written"
         );
         let writes = writes.lock().unwrap().clone();
@@ -6363,6 +6393,81 @@ mod apply_specctra_ses_candidate_drc_tests {
         assert!(applied.writes.is_empty(), "{:?}", applied.writes);
         assert!(!applied.candidate_written);
         assert!(applied.checked.is_none(), "kicad-cli never ran");
+    }
+
+    /// Pad-only custom rules, as `export_specctra_dsn` accepts them.
+    const PAD_ONLY_RULES: &str = "(version 1)\n(rule \"jlc_silk_to_pad\"\n\t(condition \"A.Type == 'Pad'\")\n\t(constraint silk_clearance (min 0.15mm)))\n";
+
+    /// The manifest edit `export_specctra_dsn` makes when it accepts
+    /// `PAD_ONLY_RULES`.
+    fn record_pad_only_rules(manifest: &mut serde_json::Value) {
+        manifest["router_invariant_rules"] = json!({
+            "rules_sha256": crate::hex::sha256_hex(PAD_ONLY_RULES.as_bytes()),
+            "rules": ["jlc_silk_to_pad"],
+        });
+    }
+
+    /// Serves `tool` on a project whose export accepted `PAD_ONLY_RULES`,
+    /// with the rules file as `rules_at_call` by then.
+    async fn serve_pad_only(tool: &str, rules_at_call: Option<&str>) -> Applied {
+        serve_with_manifest_edit(
+            tool,
+            PAD_ONLY_RULES,
+            rules_at_call,
+            json!({}),
+            r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#,
+            ItemFailure::None,
+            record_pad_only_rules,
+        )
+        .await
+    }
+
+    /// With the rules file the export hashed, the session plans, applies,
+    /// and the candidate DRC still runs under that rules file.
+    #[tokio::test]
+    async fn recorded_pad_only_rules_plan_and_apply_with_the_full_candidate_drc() {
+        let planned = serve_pad_only("plan_specctra_ses_import", Some(PAD_ONLY_RULES)).await;
+        assert!(!planned.result.is_error, "{}", planned.body);
+        assert!(planned.writes.is_empty(), "{:?}", planned.writes);
+
+        let applied = serve_pad_only("apply_specctra_ses", Some(PAD_ONLY_RULES)).await;
+        let body = &applied.body;
+        assert!(!applied.result.is_error, "{body}");
+        assert_eq!(body["drc"]["project_rules_applied"], true, "{body}");
+        assert_eq!(
+            applied.rules.as_deref(),
+            Some(PAD_ONLY_RULES),
+            "the candidate DRC reads the rules the export accepted"
+        );
+    }
+
+    /// A rules file changed since the export, or gone, refuses the plan and
+    /// the apply before any route transaction, candidate or DRC.
+    #[tokio::test]
+    async fn recorded_pad_only_rules_refuse_a_changed_or_missing_rules_file() {
+        let changed =
+            format!("{PAD_ONLY_RULES}(rule \"wide\" (constraint clearance (min 0.3mm)))\n");
+        for tool in ["plan_specctra_ses_import", "apply_specctra_ses"] {
+            for rules_at_call in [Some(changed.as_str()), None] {
+                let served = serve_pad_only(tool, rules_at_call).await;
+                let body = &served.body;
+                assert!(served.result.is_error, "{tool}: {body}");
+                assert_eq!(body["error"]["kind"], "handler_error", "{tool}: {body}");
+                for text in [&body["message"], &body["error"]["reason"]] {
+                    let text = text.as_str().unwrap();
+                    assert!(
+                        text.contains(
+                            "changed or is gone since the export, which accepted only rules \
+                             [jlc_silk_to_pad]"
+                        ),
+                        "{tool}: {body}"
+                    );
+                }
+                assert!(served.writes.is_empty(), "{tool}: {:?}", served.writes);
+                assert!(!served.candidate_written, "{tool}");
+                assert!(served.checked.is_none(), "{tool}: kicad-cli never ran");
+            }
+        }
     }
 
     #[tokio::test]

@@ -1088,9 +1088,99 @@ struct RuleSpan {
     end: usize,
 }
 
+/// What a rule that parsed in full says: its constraint types and its
+/// condition text, if it has one.
+#[derive(Debug, Clone, Default)]
+struct RuleBody {
+    constraint_types: Vec<String>,
+    condition: Option<String>,
+    has_layer: bool,
+}
+
+/// Constraint types that bind only the pad, hole or silkscreen an item
+/// already has: a route adds tracks and vias and never adds, moves or
+/// resizes a pad, a hole or silkscreen.
+const ROUTER_INVARIANT_TYPES: &[&str] = &["annular_width", "hole_size", "silk_clearance"];
+
+/// Every rule of a custom rules file whose constraints the Specctra router
+/// cannot break, by name, or why the file is not one.
+///
+/// A rule qualifies when it has no layer clause, every constraint type is in
+/// [`ROUTER_INVARIANT_TYPES`], and its condition is exactly one or more
+/// `A.Type == 'Pad'` / `A.Pad_Type == '<type>'` tests joined by `&&`. Such a
+/// rule constrains a pad and nothing a route creates, so routes need not be
+/// told about it; the import's candidate DRC still checks it. This matches
+/// the condition's text, it does not evaluate it: any other condition, an
+/// unconditional rule, a layer clause or any other constraint type
+/// disqualifies the whole file, and the error names the first such rule.
+pub(crate) fn router_invariant_rules(text: &str) -> Result<Vec<String>, String> {
+    let checked = check_rules(text, &[]);
+    if let Some(fault) = checked.faults.first() {
+        return Err(format!("the rules file does not parse: {fault}"));
+    }
+    let mut names = Vec::new();
+    for (span, body) in checked.rules.iter().zip(&checked.bodies) {
+        let name = &span.name;
+        if body.has_layer {
+            return Err(format!("rule '{name}' has a layer clause"));
+        }
+        if let Some(kind) = body
+            .constraint_types
+            .iter()
+            .find(|kind| !ROUTER_INVARIANT_TYPES.contains(&kind.as_str()))
+        {
+            return Err(format!(
+                "rule '{name}' has a '{kind}' constraint, which a route can break"
+            ));
+        }
+        let Some(condition) = body.condition.as_deref() else {
+            return Err(format!(
+                "rule '{name}' has no condition, so it binds vias and other items too"
+            ));
+        };
+        if !restricts_a_to_pads(condition) {
+            return Err(format!(
+                "rule '{name}' does not limit its first item to pads with only \
+                 A.Type == 'Pad' and A.Pad_Type == '<type>' tests joined by && \
+                 (condition \"{condition}\")"
+            ));
+        }
+        names.push(name.clone());
+    }
+    Ok(names)
+}
+
+/// True when `condition` is one or more `A.Type == 'Pad'` or
+/// `A.Pad_Type == '<type>'` tests joined by `&&`, with any spaces round the
+/// names and operators. The quoted value is taken as written: `'Pad'` must be
+/// exactly that, and a `<type>` is any non-empty text without a quote.
+fn restricts_a_to_pads(condition: &str) -> bool {
+    condition.split("&&").all(|test| {
+        let Some((property, value)) = test.split_once("==") else {
+            return false;
+        };
+        let Some(value) = value
+            .trim()
+            .strip_prefix('\'')
+            .and_then(|value| value.strip_suffix('\''))
+            .filter(|value| !value.is_empty() && !value.contains('\''))
+        else {
+            return false;
+        };
+        match property.trim() {
+            "A.Type" => value == "Pad",
+            "A.Pad_Type" => true,
+            _ => false,
+        }
+    })
+}
+
 #[derive(Debug, Default)]
 struct Checked {
     rules: Vec<RuleSpan>,
+    /// What each rule of `rules` says, in the same order; empty for a rule
+    /// that did not parse, which also has a fault.
+    bodies: Vec<RuleBody>,
     /// Each fault, naming its rule and line.
     faults: Vec<String>,
     /// Property names the conditions use, which KiCad resolves at run time.
@@ -1166,11 +1256,14 @@ fn check_rules(text: &str, user_layers: &[String]) -> Checked {
             return checked;
         };
         match parser.rule() {
-            Ok(name) => checked.rules.push(RuleSpan {
-                name,
-                start: tokens[open].start,
-                end: tokens[close].end,
-            }),
+            Ok((name, body)) => {
+                checked.rules.push(RuleSpan {
+                    name,
+                    start: tokens[open].start,
+                    end: tokens[close].end,
+                });
+                checked.bodies.push(body);
+            }
             Err((name, fault)) => {
                 let what = match &name {
                     Some(name) => format!("rule '{name}', line {line}"),
@@ -1183,6 +1276,7 @@ fn check_rules(text: &str, user_layers: &[String]) -> Checked {
                         start: tokens[open].start,
                         end: tokens[close].end,
                     });
+                    checked.bodies.push(RuleBody::default());
                 }
             }
         }
@@ -1342,21 +1436,33 @@ impl RuleParser<'_> {
         }
     }
 
-    /// One rule, after its `(rule`: its name, or the fault and the name when
-    /// it was read.
-    fn rule(&mut self) -> Result<String, (Option<String>, String)> {
+    /// One rule, after its `(rule`: its name and what it says, or the fault
+    /// and the name when it was read.
+    fn rule(&mut self) -> Result<(String, RuleBody), (Option<String>, String)> {
         let name = match self.next() {
             Some(tok) if tok.is_symbol() => tok.text().to_string(),
             _ => return Err((None, "the rule has no name".to_string())),
         };
         let mut types = Vec::new();
         let mut has_layer = false;
+        let mut condition = None;
         loop {
             let fault = match self.next() {
-                Some(Tok::Close) => return Ok(name),
+                Some(Tok::Close) => {
+                    return Ok((
+                        name,
+                        RuleBody {
+                            constraint_types: types,
+                            condition,
+                            has_layer,
+                        },
+                    ))
+                }
                 Some(Tok::Open) => match self.next() {
                     Some(tok) if tok.is_keyword("constraint") => self.constraint(&mut types),
-                    Some(tok) if tok.is_keyword("condition") => self.condition(),
+                    Some(tok) if tok.is_keyword("condition") => {
+                        self.condition().map(|text| condition = Some(text))
+                    }
                     Some(tok) if tok.is_keyword("layer") => {
                         if has_layer {
                             Err("the rule has a second layer clause".to_string())
@@ -1381,12 +1487,15 @@ impl RuleParser<'_> {
         }
     }
 
-    fn condition(&mut self) -> Result<(), String> {
+    /// The condition's expression text, once checked.
+    fn condition(&mut self) -> Result<String, String> {
         match self.next() {
             Some(tok) if tok.is_symbol() => {
-                check_expression(tok.text(), Resolver::Pcb, self.properties)
-                    .map_err(|fault| format!("condition \"{}\": {fault}", tok.text()))?;
-                self.close("the condition")
+                let text = tok.text().to_string();
+                check_expression(&text, Resolver::Pcb, self.properties)
+                    .map_err(|fault| format!("condition \"{text}\": {fault}"))?;
+                self.close("the condition")?;
+                Ok(text)
             }
             _ => Err("the condition needs a quoted expression".to_string()),
         }
@@ -3027,6 +3136,51 @@ mod tests {
         assert_eq!(body["kicad_checked"], true, "{body}");
     }
 
+    /// Live, as above: kicad-cli loads the pad-only rules #75 accepts for
+    /// the Specctra round trip, as `set_custom_rule` writes them, and the
+    /// file it wrote passes `router_invariant_rules`.
+    ///
+    ///     KICAD_CLI=/usr/bin/kicad-cli \
+    ///     cargo test -p copperpour-core --lib custom_rules::tests::live -- --ignored
+    #[tokio::test]
+    #[ignore = "needs a real kicad-cli"]
+    async fn live_kicad_cli_loads_the_pad_only_rules() {
+        let cli = std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".to_string());
+        let (_dir, board) = board_with(None);
+        for (name, condition, constraint) in [
+            (
+                "jlc_pth_annular",
+                "A.Type == 'Pad' && A.Pad_Type == 'Through-hole'",
+                json!({"type": "annular_width", "min": 0.18}),
+            ),
+            (
+                "jlc_npth_min",
+                "A.Pad_Type == 'NPTH, mechanical'",
+                json!({"type": "hole_size", "min": 0.5}),
+            ),
+            (
+                "jlc_silk_to_pad",
+                "A.Type == 'Pad'",
+                json!({"type": "silk_clearance", "min": 0.15}),
+            ),
+        ] {
+            let body = call_with(
+                &cli,
+                json!({
+                    "board": board, "name": name,
+                    "condition": condition, "constraints": [constraint]
+                }),
+            )
+            .await;
+            assert_ne!(body["is_error"], true, "{name}: {body}");
+            assert_eq!(body["kicad_checked"], true, "{name}: {body}");
+        }
+        assert_eq!(
+            router_invariant_rules(&rules_of(&board).unwrap()).unwrap(),
+            ["jlc_pth_annular", "jlc_npth_min", "jlc_silk_to_pad"]
+        );
+    }
+
     #[test]
     fn expressions_are_read_as_kicads_compiler_reads_them() {
         for accepted in [
@@ -3083,5 +3237,104 @@ mod tests {
             check_expression("5ps", Resolver::Pcb, &mut none),
             Ok(Quantity::Time)
         );
+    }
+
+    /// JLCPCB capability floors limited to pads, as a keyboard project
+    /// writes them: an annular ring and a hole size on pads, and silkscreen
+    /// kept off pads.
+    const PAD_ONLY_RULES: &str = "(version 1)
+
+(rule \"jlc_pth_annular\"
+  (condition \"A.Type == 'Pad' && A.Pad_Type == 'Through-hole'\")
+  (constraint annular_width (min 0.18mm)))
+
+(rule \"jlc_npth_min\"
+  (condition \"A.Pad_Type == 'NPTH, mechanical'\")
+  (constraint hole_size (min 0.5mm)))
+
+(rule \"jlc_silk_to_pad\"
+  (condition \"A.Type == 'Pad'\")
+  (constraint silk_clearance (min 0.15mm))
+  (severity warning))
+";
+
+    /// Rules that bind only pads, holes and silkscreen are accepted by name;
+    /// a file with no rule has nothing a route could break.
+    #[test]
+    fn pad_only_rules_are_router_invariant() {
+        assert_eq!(
+            router_invariant_rules(PAD_ONLY_RULES).unwrap(),
+            ["jlc_pth_annular", "jlc_npth_min", "jlc_silk_to_pad"]
+        );
+        assert_eq!(
+            router_invariant_rules("(version 1)\n").unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    /// Spaces round the names and operators don't matter; the quoted values
+    /// are taken as written.
+    #[test]
+    fn pad_only_conditions_may_be_spaced_freely() {
+        let text =
+            "(version 1)\n(rule \"s\" (condition \"A.Type=='Pad'&&  A.Pad_Type ==  'SMD' \") \
+                    (constraint annular_width (min 0.1mm)) (constraint hole_size (min 0.3mm)))";
+        assert_eq!(router_invariant_rules(text).unwrap(), ["s"]);
+    }
+
+    /// Anything else keeps the refusal of the whole file, naming the rule:
+    /// a constraint a route can break, a layer clause, an unconditional rule
+    /// (it binds vias too), a condition that reaches past pads in any way, or
+    /// a file that does not parse.
+    #[test]
+    fn rules_a_route_can_break_are_refused() {
+        let rule = |name: &str, condition: &str| {
+            format!(
+                "(version 1)\n(rule \"{name}\" (condition \"{condition}\") \
+                 (constraint hole_size (min 0.5mm)))"
+            )
+        };
+        let past_pads = "does not limit its first item to pads";
+        let cases = [
+            (
+                "(version 1)\n(rule \"c\" (condition \"A.Type == 'Pad'\") (constraint clearance (min 0.2mm)))".to_string(),
+                "rule 'c' has a 'clearance' constraint, which a route can break",
+            ),
+            (
+                "(version 1)\n(rule \"two\" (condition \"A.Type == 'Pad'\") (constraint hole_size (min 0.5mm)) (constraint track_width (min 0.2mm)))".to_string(),
+                "rule 'two' has a 'track_width' constraint",
+            ),
+            (
+                "(version 1)\n(rule \"l\" (condition \"A.Type == 'Pad'\") (layer F.Cu) (constraint annular_width (min 0.18mm)))".to_string(),
+                "rule 'l' has a layer clause",
+            ),
+            (
+                "(version 1)\n(rule \"ring\" (constraint annular_width (min 0.18mm)))".to_string(),
+                "rule 'ring' has no condition",
+            ),
+            (rule("b", "A.Type == 'Pad' && B.Type == 'Via'"), past_pads),
+            (rule("b_only", "B.Type == 'Pad'"), past_pads),
+            (rule("or", "A.Type == 'Pad' || A.Type == 'Via'"), past_pads),
+            (rule("or_type", "A.Pad_Type == 'SMD' || B.Type == 'Via'"), past_pads),
+            (rule("via", "A.Type == 'Via'"), past_pads),
+            (rule("spaced", "A.Type == 'P ad'"), past_pads),
+            (rule("class", "A.NetClass == 'Power'"), past_pads),
+            (rule("not", "A.Type != 'Pad'"), past_pads),
+            (rule("empty_type", "A.Pad_Type == ''"), past_pads),
+            (
+                "(rule custom)".to_string(),
+                "the rules file does not parse",
+            ),
+        ];
+        for (text, expected) in cases {
+            let error = router_invariant_rules(&text).unwrap_err();
+            assert!(error.contains(expected), "{text}: {error}");
+        }
+        // One breakable rule refuses the whole file, after rules that pass.
+        let mixed =
+            format!("{PAD_ONLY_RULES}\n(rule \"w\" (constraint track_width (min 0.2mm)))\n");
+        assert!(router_invariant_rules(&mixed)
+            .unwrap_err()
+            .contains("rule 'w' has a 'track_width' constraint"));
     }
 }

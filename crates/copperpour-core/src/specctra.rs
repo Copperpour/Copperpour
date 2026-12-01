@@ -286,7 +286,9 @@ type NetClassNames = BTreeMap<String, String>;
 /// 4 adds each component's pads on no copper layer, `non_copper_pads` (#458).
 /// 5 adds the rule-area keep-out inventory, `rule_areas` (#81).
 /// 6 adds each component's non-plated holes, `holes`.
-pub(crate) const MANIFEST_SCHEMA_VERSION: u32 = 6;
+/// 7 adds the pad-only custom rules the export accepted and the rules file's
+/// hash, `router_invariant_rules`.
+pub(crate) const MANIFEST_SCHEMA_VERSION: u32 = 7;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Manifest {
