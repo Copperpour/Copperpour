@@ -4,7 +4,7 @@ use super::footprint_ops::{escape_library_string, invalid_library_argument};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::{get_path, require_str, ToolContext};
-use copperpour_sexp::parser::parse_sexp;
+use copperpour_sexp::parser::{parse_sexp, SexpNode};
 use copperpour_sexp::writer::{
     apply_edits, find_balanced_block, find_block_starts, find_direct_child_blocks, read_consistent,
     write_atomic_if_unchanged, write_new_atomic, SexpEdit,
@@ -798,11 +798,47 @@ pub(super) fn lib_table_target(
     global_table: Option<PathBuf>,
     table_filename: &str,
 ) -> Result<(PathBuf, String), CallToolResult> {
+    let (table_path, table_dir) =
+        lib_table_target_path(scope, project, global_table, table_filename)?;
+    // Global scope keeps its portable URI even when the caller passed
+    // `project` (which only feeds the unregister preflight): KiCad does not
+    // expand `${KIPRJMOD}` in a global table.
+    let uri = match (table_dir, project) {
+        (Some(dir), Some(proj)) if scope != "global" => {
+            let uri = project_relative_uri(lib_path, &dir);
+            if uri.starts_with("${KIPRJMOD}") {
+                uri
+            } else {
+                repository_relative_uri(lib_path, &dir, Path::new(proj)).unwrap_or(uri)
+            }
+        }
+        _ => portable_uri(lib_path),
+    };
+    Ok((table_path, uri))
+}
+
+/// Which lib-table a `register_*` / `unregister_*` call targets, and the
+/// project directory the reference preflight checks. The registration
+/// handlers ignore the directory and use the table path to write a portable
+/// URI; the unregister handlers scan the directory for references to the
+/// nickname.
+///
+/// Project scope requires `project` and checks that project. Global scope
+/// takes an optional `project` — resolved here too, so an unregister call
+/// that passes one gets the same reference preflight.
+pub(super) fn lib_table_target_path(
+    scope: &str,
+    project: Option<&str>,
+    global_table: Option<PathBuf>,
+    table_filename: &str,
+) -> Result<(PathBuf, Option<PathBuf>), CallToolResult> {
     if scope == "global" {
-        return Ok((
-            crate::tools::require_user_path(global_table, GLOBAL_TABLE)?,
-            portable_uri(lib_path),
-        ));
+        let table = crate::tools::require_user_path(global_table, GLOBAL_TABLE)?;
+        let check_dir = match project {
+            Some(project) => Some(project_table_dir(project)?),
+            None => None,
+        };
+        return Ok((table, check_dir));
     }
     let Some(proj) = project else {
         let message = "For project scope, provide 'project' path to .kicad_pro file";
@@ -815,13 +851,7 @@ pub(super) fn lib_table_target(
         ));
     };
     let table_dir = project_table_dir(proj)?;
-    let uri = project_relative_uri(lib_path, &table_dir);
-    let uri = if uri.starts_with("${KIPRJMOD}") {
-        uri
-    } else {
-        repository_relative_uri(lib_path, &table_dir, Path::new(proj)).unwrap_or(uri)
-    };
-    Ok((table_dir.join(table_filename), uri))
+    Ok((table_dir.join(table_filename), Some(table_dir)))
 }
 
 pub(crate) async fn handle_register_symbol_library(
@@ -1009,7 +1039,7 @@ struct LibTableRegistration {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct LibTableRegistrationError {
+pub(super) struct LibTableEditError {
     field: String,
     reason: String,
 }
@@ -1046,7 +1076,7 @@ async fn register_in_lib_table_with_policy(
     uri: &str,
     lib_type: &str,
     replace_existing: bool,
-) -> anyhow::Result<Result<LibTableRegistration, LibTableRegistrationError>> {
+) -> anyhow::Result<Result<LibTableRegistration, LibTableEditError>> {
     let root = table_root_element(table_path);
     let existing = table_path.exists();
     let source = if existing {
@@ -1085,21 +1115,32 @@ async fn register_in_lib_table_with_policy(
     Ok(Ok(prepared.registration))
 }
 
-fn prepare_lib_table_registration(
+/// A lib table parsed after its root repair, with the byte spans of the
+/// `(lib …)` entries named `nickname`.
+struct LocatedLibTableEntries {
+    content: String,
+    repaired_root: bool,
+    matches: Vec<(usize, usize)>,
+}
+
+/// Parse the table after repairing its root, then locate the `(lib …)`
+/// entries named `nickname`.
+///
+/// Shared by registration and removal so the refusals both make — a
+/// malformed table, a wrong root, a malformed direct child, a duplicate
+/// nickname — cannot drift between the two operations.
+fn locate_lib_table_entries(
     source: &str,
     expected_root: &str,
     nickname: &str,
-    uri: &str,
-    lib_type: &str,
-    replace_existing: bool,
-) -> Result<PreparedLibTableRegistration, LibTableRegistrationError> {
+) -> Result<LocatedLibTableEntries, LibTableEditError> {
     let (content, repaired_root) = repair_table_root(source.to_string(), expected_root);
-    let parsed = parse_sexp(&content).map_err(|error| LibTableRegistrationError {
+    let parsed = parse_sexp(&content).map_err(|error| LibTableEditError {
         field: "table".to_string(),
         reason: format!("invalid library table S-expression: {error}"),
     })?;
     if parsed.head() != Some(expected_root) {
-        return Err(LibTableRegistrationError {
+        return Err(LibTableEditError {
             field: "table".to_string(),
             reason: format!("root must be {expected_root}"),
         });
@@ -1108,7 +1149,7 @@ fn prepare_lib_table_registration(
     let mut matches = Vec::new();
     for (start, end) in find_direct_child_blocks(&content, expected_root) {
         let block = &content[start..end];
-        let node = parse_sexp(block).map_err(|_| LibTableRegistrationError {
+        let node = parse_sexp(block).map_err(|_| LibTableEditError {
             field: "table".to_string(),
             reason: "contains a malformed direct child".to_string(),
         })?;
@@ -1117,11 +1158,32 @@ fn prepare_lib_table_registration(
         }
     }
     if matches.len() > 1 {
-        return Err(LibTableRegistrationError {
+        return Err(LibTableEditError {
             field: "nickname".to_string(),
             reason: format!("library table contains duplicate nickname '{nickname}'"),
         });
     }
+    Ok(LocatedLibTableEntries {
+        content,
+        repaired_root,
+        matches,
+    })
+}
+
+fn prepare_lib_table_registration(
+    source: &str,
+    expected_root: &str,
+    nickname: &str,
+    uri: &str,
+    lib_type: &str,
+    replace_existing: bool,
+) -> Result<PreparedLibTableRegistration, LibTableEditError> {
+    let located = locate_lib_table_entries(source, expected_root, nickname)?;
+    let LocatedLibTableEntries {
+        content,
+        repaired_root,
+        matches,
+    } = located;
 
     let (content, state) = if let Some((start, end)) = matches.first().copied() {
         if !replace_existing {
@@ -1131,7 +1193,7 @@ fn prepare_lib_table_registration(
             let current_uri = parse_sexp(block)
                 .ok()
                 .and_then(|node| node.find_str("uri").map(str::to_string))
-                .ok_or_else(|| LibTableRegistrationError {
+                .ok_or_else(|| LibTableEditError {
                     field: "table".to_string(),
                     reason: format!("entry '{nickname}' has no valid uri"),
                 })?;
@@ -1144,7 +1206,7 @@ fn prepare_lib_table_registration(
                         parse_sexp(&block[*child_start..*child_end])
                             .is_ok_and(|node| node.head() == Some("uri"))
                     })
-                    .ok_or_else(|| LibTableRegistrationError {
+                    .ok_or_else(|| LibTableEditError {
                         field: "table".to_string(),
                         reason: format!("entry '{nickname}' has no uri block"),
                     })?;
@@ -1163,7 +1225,7 @@ fn prepare_lib_table_registration(
     } else {
         let root_end = find_balanced_block(&content, 0)
             .map(|range| range.1 - 1)
-            .ok_or_else(|| LibTableRegistrationError {
+            .ok_or_else(|| LibTableEditError {
                 field: "table".to_string(),
                 reason: "unbalanced library table root".to_string(),
             })?;
@@ -1179,7 +1241,7 @@ fn prepare_lib_table_registration(
         )
     };
 
-    parse_sexp(&content).map_err(|error| LibTableRegistrationError {
+    parse_sexp(&content).map_err(|error| LibTableEditError {
         field: "table".to_string(),
         reason: format!("updated library table does not parse: {error}"),
     })?;
@@ -1190,6 +1252,372 @@ fn prepare_lib_table_registration(
             repaired_root,
         },
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LibTableRemovalState {
+    Removed,
+    Unchanged,
+}
+
+impl LibTableRemovalState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Removed => "removed",
+            Self::Unchanged => "unchanged",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct LibTableRemoval {
+    pub(super) state: LibTableRemovalState,
+    pub(super) repaired_root: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PreparedLibTableRemoval {
+    pub(super) content: String,
+    pub(super) removal: LibTableRemoval,
+}
+
+/// Prepare removing the one `(lib …)` entry named `nickname`.
+///
+/// The mirror of [`prepare_lib_table_registration`]: same root repair, same
+/// parse and duplicate-nickname refusals, and an absent nickname reports
+/// [`LibTableRemovalState::Unchanged`] instead of editing anything. The entry's
+/// leading indentation and trailing newline are removed with it, so the
+/// surrounding entries keep KiCad's one-entry-per-line layout.
+fn prepare_lib_table_removal(
+    source: &str,
+    expected_root: &str,
+    nickname: &str,
+) -> Result<PreparedLibTableRemoval, LibTableEditError> {
+    let located = locate_lib_table_entries(source, expected_root, nickname)?;
+    let LocatedLibTableEntries {
+        content,
+        repaired_root,
+        matches,
+    } = located;
+
+    let Some((start, end)) = matches.first().copied() else {
+        return Ok(PreparedLibTableRemoval {
+            content,
+            removal: LibTableRemoval {
+                state: LibTableRemovalState::Unchanged,
+                repaired_root,
+            },
+        });
+    };
+
+    // Delete the whole line the entry sits on, not just the entry: the block
+    // range excludes the indentation before it and the newline after it.
+    // Only a pure whitespace run counts as that indentation — the run must
+    // reach back to a line start, or the entry shares its line with other
+    // text and the block alone is deleted.
+    let indent_len = content[..start]
+        .chars()
+        .rev()
+        .take_while(|c| matches!(c, ' ' | '\t'))
+        .map(char::len_utf8)
+        .sum::<usize>();
+    let at_line_start = start - indent_len == 0 || content[..start - indent_len].ends_with('\n');
+    let line_start = if at_line_start {
+        start - indent_len
+    } else {
+        start
+    };
+    let mut span_end = end;
+    if content[end..].starts_with("\r\n") {
+        span_end += 2;
+    } else if content[end..].starts_with('\n') {
+        span_end += 1;
+    }
+    let updated = apply_edits(content, vec![SexpEdit::delete(line_start, span_end)]);
+
+    parse_sexp(&updated).map_err(|error| LibTableEditError {
+        field: "table".to_string(),
+        reason: format!("updated library table does not parse: {error}"),
+    })?;
+    Ok(PreparedLibTableRemoval {
+        content: updated,
+        removal: LibTableRemoval {
+            state: LibTableRemovalState::Removed,
+            repaired_root,
+        },
+    })
+}
+
+/// A removal's read-and-prepare, separated from the write so the reference
+/// preflight can run between them: nothing is written until the caller has
+/// confirmed the nickname is unreferenced.
+pub(super) struct LibTableRemovalPlan {
+    pub(super) source: String,
+    pub(super) prepared: PreparedLibTableRemoval,
+}
+
+/// Read `table_path` and prepare `nickname`'s removal, without writing.
+///
+/// An absent table is an absent nickname — `None`, and nothing is ever
+/// created. Table errors refuse before any write; the write itself is the
+/// revision-checked [`persist_lib_table_registration`], so a table changed
+/// between read and write surfaces as `SexpError::Conflict`.
+pub(super) async fn plan_lib_table_removal(
+    table_path: &Path,
+    nickname: &str,
+) -> anyhow::Result<Result<Option<LibTableRemovalPlan>, LibTableEditError>> {
+    if !table_path.exists() {
+        return Ok(Ok(None));
+    }
+    let source = read_consistent(table_path)?;
+    let prepared =
+        match prepare_lib_table_removal(&source, table_root_element(table_path), nickname) {
+            Ok(prepared) => prepared,
+            Err(error) => return Ok(Err(error)),
+        };
+    Ok(Ok(Some(LibTableRemovalPlan { source, prepared })))
+}
+
+/// Persist `plan` when it changes anything, logging a root repair the way
+/// registration does.
+pub(super) fn persist_lib_table_removal(
+    plan: LibTableRemovalPlan,
+    table_path: &Path,
+) -> Result<LibTableRemoval, copperpour_sexp::SexpError> {
+    if plan.prepared.content == plan.source {
+        return Ok(plan.prepared.removal);
+    }
+    if plan.prepared.removal.repaired_root {
+        tracing::warn!(
+            "Repaired the root element of {} — it declared the wrong table kind, so KiCad was skipping the whole table",
+            table_path.display()
+        );
+    }
+    persist_lib_table_registration(table_path, &plan.source, &plan.prepared.content)?;
+    Ok(plan.prepared.removal)
+}
+
+/// Why `nickname` cannot be removed yet: one reason per project file that
+/// still references it, plus one per file or directory that could not be
+/// checked.
+fn nickname_reference_reasons(dir: &Path, nickname: &str, reasons: &mut Vec<String>) {
+    // An explicit stack, not recursion: a hierarchical schematic can nest
+    // deeper than any fixed cap, and a capped walk would silently skip
+    // exactly the sheets that might still reference the nickname.
+    let mut directories = vec![dir.to_path_buf()];
+    let mut documents = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    while let Some(dir) = directories.pop() {
+        // Canonicalise for the visited key so a symlink cycle cannot loop
+        // forever and a symlinked directory is not scanned twice.
+        let visited_key = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if !visited.insert(visited_key) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            reasons.push(format!(
+                "could not read directory {} to check whether '{nickname}' is still referenced",
+                dir.display()
+            ));
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                directories.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|ext| ext == "kicad_sch" || ext == "kicad_pcb")
+            {
+                documents.push(path);
+            }
+        }
+    }
+    documents.sort();
+    for path in documents {
+        let content = match std::fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(error) => {
+                reasons.push(format!(
+                    "could not read {} to check whether '{nickname}' is still referenced: {error}",
+                    path.display()
+                ));
+                continue;
+            }
+        };
+        let Ok(parsed) = parse_sexp(&content) else {
+            reasons.push(format!(
+                "{} does not parse, so its '{nickname}' references could not be checked",
+                path.display()
+            ));
+            continue;
+        };
+        let mut references = Vec::new();
+        collect_lib_id_strings(&parsed, nickname, &mut references);
+        if !references.is_empty() {
+            reasons.push(format!(
+                "{} places {} from library '{nickname}'",
+                path.display(),
+                references.join(", ")
+            ));
+        }
+    }
+}
+
+/// Every distinct `Nickname:…` string in the tree whose nickname matches.
+///
+/// The whole tree, not just `(lib_id …)` blocks: a symbol's Footprint
+/// property also names a library table entry ("Nick:Footprint"). Deliberately
+/// without `is_lib_id`'s drive-letter rule: that heuristic reads a
+/// one-letter nickname ("C:04", "R:1") as a drive-relative path, and the
+/// preflight must not be blind to exactly the nicknames it exists to
+/// protect. A false positive here only refuses a removal that is safe to
+/// retry after checking the named file; a false negative would write.
+fn collect_lib_id_strings(node: &SexpNode, nickname: &str, out: &mut Vec<String>) {
+    match node {
+        SexpNode::Atom(text) | SexpNode::Str(text) => {
+            if let Some((nick, _)) = text.split_once(':') {
+                if nick == nickname
+                    && !nick.is_empty()
+                    && !text.contains('/')
+                    && !text.contains('\\')
+                    && !out.contains(text)
+                {
+                    out.push(text.clone());
+                }
+            }
+        }
+        SexpNode::List(children) => {
+            for child in children {
+                collect_lib_id_strings(child, nickname, out);
+            }
+        }
+    }
+}
+
+/// Refuse while the project's saved schematic or board still uses `nickname`.
+///
+/// Both file kinds are scanned for either tool: a symbol nickname is placed
+/// by the schematic hierarchy and a footprint nickname by the board, but a
+/// schematic's Footprint property also names a footprint entry, and one
+/// uniform scan cannot drift between the two tools. A false positive — a
+/// quoted text that merely looks like a lib id — only refuses a removal
+/// that is safe to retry after checking the named file.
+fn referenced_nickname_refusal(
+    project_dir: &Path,
+    nickname: &str,
+    operation: &str,
+) -> Option<CallToolResult> {
+    let mut reasons = Vec::new();
+    nickname_reference_reasons(project_dir, nickname, &mut reasons);
+    if reasons.is_empty() {
+        return None;
+    }
+    let message = format!(
+        "Cannot {operation}: library '{nickname}' is still referenced by the project's \
+         saved schematic or board"
+    );
+    Some(CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: operation.to_string(),
+            reasons,
+        },
+        message,
+    ))
+}
+
+/// Shared body of the two unregister handlers: the same scope/project
+/// resolution as the registrars, the reference preflight before any write,
+/// and a response shaped like the registrars' with `removed`/`unchanged`.
+async fn unregister_library_table_entry(
+    args: &serde_json::Value,
+    global_table: Option<PathBuf>,
+    table_filename: &str,
+    operation: &str,
+) -> anyhow::Result<CallToolResult> {
+    let nickname = match require_str(args, "nickname") {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+    let scope = args["scope"].as_str().unwrap_or("project");
+
+    let (table_path, project_dir) = match lib_table_target_path(
+        scope,
+        args["project"].as_str(),
+        global_table,
+        table_filename,
+    ) {
+        Ok(target) => target,
+        Err(e) => return Ok(e),
+    };
+    // The preflight runs only when an entry would actually be removed: an
+    // absent nickname reports `unchanged` however much the project still
+    // names it, so a caller can retire a nickname whose placements are
+    // already gone. The check is still before any write — the plan is
+    // read-only. `check_dir` is Some for project scope, and for global scope
+    // when the caller passed `project`.
+    let removal = match plan_lib_table_removal(&table_path, nickname).await? {
+        Ok(Some(plan)) => {
+            if plan.prepared.removal.state == LibTableRemovalState::Removed {
+                if let Some(project_dir) = &project_dir {
+                    if let Some(refusal) =
+                        referenced_nickname_refusal(project_dir, nickname, operation)
+                    {
+                        return Ok(refusal);
+                    }
+                }
+            }
+            persist_lib_table_removal(plan, &table_path)?
+        }
+        Ok(None) => LibTableRemoval {
+            state: LibTableRemovalState::Unchanged,
+            repaired_root: false,
+        },
+        Err(error) => return Ok(invalid_library_argument(&error.field, error.reason)),
+    };
+
+    Ok(CallToolResult::text(
+        serde_json::to_string(&json!({
+            "success": true,
+            "nickname": nickname,
+            "scope": scope,
+            "table": table_path.to_str().unwrap_or(""),
+            "state": removal.state.as_str(),
+            "repaired_table_root": removal.repaired_root
+        }))
+        .unwrap(),
+    ))
+}
+
+/// Counterpart to `register_footprint_library`: remove a library table entry.
+pub(crate) async fn handle_unregister_footprint_library(
+    args: &serde_json::Value,
+    _ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    unregister_library_table_entry(
+        args,
+        global_fp_lib_table(),
+        "fp-lib-table",
+        "unregister_footprint_library",
+    )
+    .await
+}
+
+/// Counterpart to `register_symbol_library`: remove a library table entry.
+pub(crate) async fn handle_unregister_symbol_library(
+    args: &serde_json::Value,
+    _ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    unregister_library_table_entry(
+        args,
+        global_sym_lib_table(),
+        "sym-lib-table",
+        "unregister_symbol_library",
+    )
+    .await
 }
 
 pub(crate) fn quote_lib_table_string(value: &str) -> String {

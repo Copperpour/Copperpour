@@ -376,6 +376,8 @@ pub const OTHER_TOOLS: &[&str] = &[
     "snapshot_project",
     "split_wire_at_point",
     "transform_pcb_items",
+    "unregister_footprint_library",
+    "unregister_symbol_library",
     "update_footprints_from_library",
     "update_pcb_from_schematic",
     "update_symbols_from_library",
