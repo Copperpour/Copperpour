@@ -348,7 +348,7 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>saved
         assert!(state(&new_url).await.starts_with("HTTP/1.1 200"));
     }
     #[tokio::test]
-    async fn browser_mcp_missing_schematic_is_typed_without_misclassifying_other_io_errors() {
+    async fn browser_mcp_distinguishes_missing_schematic_from_resolution_failure() {
         let (dir, _root, cli) = fixture();
         let handler = handler(cli).await;
         let missing = dir.path().join("missing.kicad_sch");
@@ -367,16 +367,19 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>saved
         )
         .await;
         assert_eq!(response["result"]["isError"], true);
-        let legacy: crate::mcp::protocol::CallToolResult =
-            serde_json::from_value(response["result"].clone()).unwrap();
+        let error: Value =
+            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(error["error"]["kind"], "plan_blocked");
+        assert_eq!(error["error"]["operation"], "open_schematic_viewer");
+        let reason = error["error"]["reasons"][0].as_str().unwrap();
+        assert!(reason.contains(recursive.to_str().unwrap()), "{reason}");
+        let cause = recursive.canonicalize().unwrap_err().to_string();
+        assert!(reason.contains(&cause), "{reason}");
         assert_eq!(
-            crate::mcp::error::extract_error_kind(&legacy).as_deref(),
-            Some("handler_error")
+            std::fs::read_link(&recursive).unwrap(),
+            Path::new("recursive.kicad_sch")
         );
-        assert!(response["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("Resolve viewer schematic"));
     }
 
     fn command(script: &str) -> tokio::process::Command {
