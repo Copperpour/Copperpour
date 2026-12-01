@@ -25,6 +25,23 @@ const APPLIED: &str =
 const RECT: &str = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
 const RECT_DSN: &str =
     include_str!("../../tests/fixtures/specctra_two_resistors.native-kicad-10.dsn");
+/// A clearance rule binds tracks and vias, so the export refuses it.
+const BREAKABLE_RULES: &str = "(version 1)\n(rule \"wide\" (constraint clearance (min 0.3mm)))\n";
+/// JLCPCB's pad-only floors, which bind nothing a route creates.
+const PAD_ONLY_RULES: &str = "(version 1)
+
+(rule \"jlc_pth_annular\"
+  (condition \"A.Type == 'Pad' && A.Pad_Type == 'Through-hole'\")
+  (constraint annular_width (min 0.18mm)))
+
+(rule \"jlc_npth_min\"
+  (condition \"A.Pad_Type == 'NPTH, mechanical'\")
+  (constraint hole_size (min 0.5mm)))
+
+(rule \"jlc_silk_to_pad\"
+  (condition \"A.Type == 'Pad'\")
+  (constraint silk_clearance (min 0.15mm)))
+";
 
 fn default_class() -> kiapi::common::project::NetClass {
     kiapi::common::project::NetClass {
@@ -108,7 +125,7 @@ async fn scenario(
     source: &str,
     dsn: Option<&'static str>,
     mode: &str,
-    custom_rules: bool,
+    custom_rules: Option<&str>,
     unstable: bool,
 ) -> (bool, Value, usize, bool, bool) {
     let registration = root.join("bridge-test.json");
@@ -119,8 +136,8 @@ async fn scenario(
     std::fs::create_dir_all(&case).unwrap();
     let board = case.join("board.kicad_pcb");
     std::fs::write(&board, source).unwrap();
-    if custom_rules {
-        std::fs::write(board.with_extension("kicad_dru"), "(version 1)\n").unwrap();
+    if let Some(rules) = custom_rules {
+        std::fs::write(board.with_extension("kicad_dru"), rules).unwrap();
     }
     let output = case.join("board.dsn");
     let calls = Arc::new(AtomicUsize::new(0));
@@ -245,7 +262,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                         CIRCLE,
                         Some(CIRCLE_DSN),
                         mode,
-                        false,
+                        None,
                         false,
                     )
                     .await;
@@ -262,7 +279,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     CIRCLE,
                     Some(CIRCLE_DSN),
                     "disable",
-                    false,
+                    None,
                     false,
                 )
                 .await;
@@ -277,7 +294,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     CIRCLE,
                     None,
                     "require",
-                    false,
+                    None,
                     false,
                 )
                 .await;
@@ -295,7 +312,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     CIRCLE,
                     None,
                     "prefer",
-                    false,
+                    None,
                     false,
                 )
                 .await;
@@ -312,7 +329,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     RECT,
                     None,
                     "prefer",
-                    false,
+                    None,
                     false,
                 )
                 .await;
@@ -334,7 +351,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                         RECT,
                         Some(invalid),
                         mode,
-                        false,
+                        None,
                         false,
                     )
                     .await;
@@ -369,7 +386,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                             "../../tests/fixtures/specctra_rule_areas.native-kicad-10.dsn"
                         )),
                         mode,
-                        false,
+                        None,
                         false,
                     )
                     .await;
@@ -400,7 +417,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                         RECT,
                         Some(RECT_DSN),
                         mode,
-                        false,
+                        None,
                         false,
                     )
                     .await;
@@ -418,7 +435,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                         RECT,
                         Some(RECT_DSN),
                         mode,
-                        true,
+                        Some(BREAKABLE_RULES),
                         false,
                     )
                     .await;
@@ -427,6 +444,10 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     for text in [&body["message"], &body["error"]["reason"]] {
                         let text = text.as_str().unwrap();
                         assert!(text.contains(NOT_CARRIED), "{body}");
+                        assert!(
+                            text.contains("rule 'wide' has a 'clearance' constraint"),
+                            "{body}"
+                        );
                         assert!(!text.contains("routing profile"), "{body}");
                     }
                     assert_eq!(count, 0);
@@ -438,13 +459,72 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     APPLIED,
                     Some(CIRCLE_DSN),
                     "require",
-                    false,
+                    None,
                     false,
                 )
                 .await;
                 assert!(error && body.to_string().contains("not locked"), "{body}");
                 assert_eq!(count, 0);
                 assert!(!dsn && !manifest);
+            }
+            "pad-only-rules" => {
+                // Native and Rust exports alike accept the pad-only rules,
+                // list them, and bind the manifest to the file's hash; the
+                // native sessions then plan (`scenario` checks CIRCLE's).
+                for (mode, source, dsn) in [
+                    ("disable", RECT, RECT_DSN),
+                    ("prefer", CIRCLE, CIRCLE_DSN),
+                    ("require", CIRCLE, CIRCLE_DSN),
+                ] {
+                    let label = format!("pad-only-{mode}");
+                    let (error, body, _, dsn, manifest) = scenario(
+                        &root,
+                        &label,
+                        source,
+                        Some(dsn),
+                        mode,
+                        Some(PAD_ONLY_RULES),
+                        false,
+                    )
+                    .await;
+                    assert!(!error && dsn && manifest, "{body}");
+                    let names = json!(["jlc_pth_annular", "jlc_npth_min", "jlc_silk_to_pad"]);
+                    assert_eq!(body["custom_rules_not_carried"], names, "{body}");
+                    let written: Value = serde_json::from_str(
+                        &std::fs::read_to_string(
+                            root.join(&label).join("board.dsn.copperpour.json"),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(written["schema_version"], 7);
+                    assert_eq!(
+                        written["router_invariant_rules"],
+                        json!({
+                            "rules_sha256": crate::hex::sha256_hex(PAD_ONLY_RULES.as_bytes()),
+                            "rules": names,
+                        })
+                    );
+                }
+                // Without a rules file the list is empty and nothing is recorded.
+                let (error, body, _, _, _) = scenario(
+                    &root,
+                    "no-rules",
+                    RECT,
+                    Some(RECT_DSN),
+                    "disable",
+                    None,
+                    false,
+                )
+                .await;
+                assert!(!error, "{body}");
+                assert_eq!(body["custom_rules_not_carried"], json!([]), "{body}");
+                let written: Value = serde_json::from_str(
+                    &std::fs::read_to_string(root.join("no-rules/board.dsn.copperpour.json"))
+                        .unwrap(),
+                )
+                .unwrap();
+                assert!(written.get("router_invariant_rules").is_none(), "{written}");
             }
             "revision" => {
                 let (error, body, count, dsn, manifest) = scenario(
@@ -453,7 +533,7 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     CIRCLE,
                     Some(CIRCLE_DSN),
                     "require",
-                    false,
+                    None,
                     true,
                 )
                 .await;
@@ -508,6 +588,13 @@ fn native_profile_rule_area_grid_refusal_precedes_bridge() {
     run_isolated_native_profile(
         "native_profile_rule_area_grid_refusal_precedes_bridge",
         "rule-area-grid",
+    );
+}
+#[test]
+fn native_profile_pad_only_rules_export_and_bind_the_manifest() {
+    run_isolated_native_profile(
+        "native_profile_pad_only_rules_export_and_bind_the_manifest",
+        "pad-only-rules",
     );
 }
 #[test]

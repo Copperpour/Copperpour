@@ -240,6 +240,17 @@ exporter cannot bypass those checks. Custom rules are refused because neither
 exporter carries them to the router, so Copperpour cannot vouch for routes
 against them.
 
+The exception is a rules file whose every rule binds only pads. Each rule must
+have only `annular_width`, `hole_size` or `silk_clearance` constraints, no layer
+clause, and a condition made only of `A.Type == 'Pad'` and `A.Pad_Type == '…'`
+tests joined by `&&`. A route adds tracks and vias and never adds, moves or
+resizes a pad, its hole or silkscreen, so it cannot break such a rule. The
+condition is matched as text, not evaluated. The export lists the accepted rules
+in `custom_rules_not_carried` and records their names and the file's SHA-256 in
+the manifest (`router_invariant_rules`, schema 7). `plan_specctra_ses_import`
+and `apply_specctra_ses` refuse the session once that file has changed or is
+gone, and the candidate DRC still checks every rule.
+
 | `native_bridge_mode` | Export order after shared checks |
 |---|---|
 | `disable` (default) | Rust writer checks, then Rust DSN. |

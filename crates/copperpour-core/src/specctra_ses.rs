@@ -88,6 +88,17 @@ struct Manifest {
     /// Required with rule areas, from schema 5 (#81).
     #[serde(default)]
     rule_areas: Vec<crate::specctra::ManifestRuleArea>,
+    /// The project's custom rules the export accepted because routing cannot
+    /// break them, and the rules file's hash; from schema 7.
+    #[serde(default)]
+    router_invariant_rules: Option<RouterInvariantRules>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RouterInvariantRules {
+    rules_sha256: String,
+    rules: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -280,6 +291,28 @@ fn validate_manifest(board_path: &Path, board_source: &str, manifest: &Manifest)
     }
     if manifest.supported_profile.custom_rules {
         bail!("{CUSTOM_RULES_NOT_CARRIED}: the manifest records custom rules");
+    }
+    // Rules the export accepted as unbreakable by routing hold only for the
+    // file it read: the project's rules file must still have its hash.
+    if let Some(recorded) = &manifest.router_invariant_rules {
+        if manifest.schema_version < 7 {
+            bail!(
+                "manifest records custom rules under schema {}, before 7",
+                manifest.schema_version
+            );
+        }
+        let rules_path = board_path.with_extension("kicad_dru");
+        let current = std::fs::read(&rules_path)
+            .map(|bytes| sha256_hex(&bytes))
+            .ok();
+        if current.as_deref() != Some(recorded.rules_sha256.as_str()) {
+            bail!(
+                "{CUSTOM_RULES_NOT_CARRIED}: the custom rules file {} changed or is gone since \
+                 the export, which accepted only rules [{}]",
+                rules_path.display(),
+                recorded.rules.join(", ")
+            );
+        }
     }
     if copperpour_sexp::layers::CopperStack::new(manifest.supported_profile.copper_layers).is_err()
         || !matches!(
@@ -1427,6 +1460,66 @@ mod tests {
         std::fs::write(&board, &source).unwrap();
         let export = export_dsn(&board, &source, &rules()).unwrap();
         (dir, board, source, export.manifest)
+    }
+
+    /// A pad-only rules file, as `export_specctra_dsn` accepts it.
+    const PAD_ONLY_RULES: &str = "(version 1)\n(rule \"silk\" (condition \"A.Type == 'Pad'\") \
+                                  (constraint silk_clearance (min 0.15mm)))\n";
+
+    /// `fixture` with `PAD_ONLY_RULES` beside the board and the manifest
+    /// recording them as the export does.
+    fn pad_only_rules_fixture() -> (tempfile::TempDir, std::path::PathBuf, String, String) {
+        let (dir, board, source, manifest) = fixture();
+        std::fs::write(board.with_extension("kicad_dru"), PAD_ONLY_RULES).unwrap();
+        let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        manifest["router_invariant_rules"] = serde_json::json!({
+            "rules_sha256": sha256_hex(PAD_ONLY_RULES.as_bytes()),
+            "rules": ["silk"],
+        });
+        (dir, board, source, manifest.to_string())
+    }
+
+    /// A manifest that records pad-only custom rules plans while the
+    /// project's rules file is the one the export hashed.
+    #[test]
+    fn recorded_pad_only_rules_plan_while_the_rules_file_is_unchanged() {
+        let (_dir, board, source, manifest) = pad_only_rules_fixture();
+        let plan = parse_import_plan(&board, &source, &manifest, sample_ses()).unwrap();
+        assert_eq!(plan.tracks.len(), 2);
+    }
+
+    /// Once the rules file changes, even by a byte, or is gone, the import
+    /// refuses and names the rules the export accepted.
+    #[test]
+    fn recorded_pad_only_rules_refuse_a_changed_or_missing_rules_file() {
+        let (_dir, board, source, manifest) = pad_only_rules_fixture();
+        let rules_path = board.with_extension("kicad_dru");
+        let expected = "changed or is gone since the export, which accepted only rules [silk]";
+        std::fs::write(&rules_path, format!("{PAD_ONLY_RULES}\n")).unwrap();
+        let error = parse_import_plan(&board, &source, &manifest, sample_ses()).unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+        assert!(
+            format!("{error:#}").contains(CUSTOM_RULES_NOT_CARRIED),
+            "{error:#}"
+        );
+        std::fs::remove_file(&rules_path).unwrap();
+        let error = parse_import_plan(&board, &source, &manifest, sample_ses()).unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
+
+    /// Schemas before 7 never recorded custom rules: a manifest that claims
+    /// them under an older schema is refused, even with the file unchanged.
+    #[test]
+    fn recorded_pad_only_rules_need_schema_7() {
+        let (_dir, board, source, manifest) = pad_only_rules_fixture();
+        let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        manifest["schema_version"] = 6.into();
+        let error =
+            parse_import_plan(&board, &source, &manifest.to_string(), sample_ses()).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("records custom rules under schema 6, before 7"),
+            "{error:#}"
+        );
     }
 
     /// KiCad's stock JST SH `1MP` connector, whose two `MP` pads are on GND
