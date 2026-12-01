@@ -229,6 +229,7 @@ mod tests {
                         "set_symbol_properties/properties/fields" |
                         "set_symbol_properties/properties/rename_fields" |
                         "set_symbol_properties/properties/field_placements" |
+                        "set_footprint_metadata/properties/field_placements" |
                         "copy_routing_pattern/properties/net_map" |
                         "apply_template/properties/net_mappings" |
                         "set_erc_severity/properties/severities" |
