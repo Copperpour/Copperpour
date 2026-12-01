@@ -1195,6 +1195,390 @@ pub(crate) fn apply_pad_settings(
     Ok(())
 }
 
+/// A rule area inside a library footprint, as KiCad's `parseZONE` reads it,
+/// in footprint-local millimetres (#1047). KiCad's API carries a rule area's
+/// layers, name, priority, outline, keepouts, placement rule and border
+/// hatching (`ZONE::Serialize`); the settings KiCad saves for copper zones,
+/// which a rule area has but does not use (`connect_pads`, `min_thickness`,
+/// `filled_areas_thickness`, `fill`), are not in it, so a rule area KiCad
+/// builds from the API gets its defaults for them.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LibraryRuleArea {
+    /// Layer names with `*.Cu`, `*In.Cu` and `F&B.Cu` spelled out.
+    pub(crate) layers: Vec<String>,
+    pub(crate) name: String,
+    pub(crate) priority: u32,
+    /// The outline first, then its holes, as `ZONE::AddPolygon` takes them.
+    pub(crate) polygons: Vec<Vec<(f64, f64)>>,
+    pub(crate) settings: kiapi::board::types::RuleAreaSettings,
+    pub(crate) border: kiapi::board::types::ZoneBorderSettings,
+}
+
+/// The library footprint's rule areas, in file order. A zone `check_zone`
+/// reports is left out here: the refresh has refused it already, and
+/// placement lists it as not carried. What is left and malformed is refused.
+pub(crate) fn rule_areas(root: &SexpNode) -> Result<Vec<LibraryRuleArea>> {
+    let mut areas = Vec::new();
+    let zones = root.children().unwrap_or_default();
+    for (index, zone) in zones
+        .iter()
+        .skip(2)
+        .filter(|child| child.head() == Some("zone"))
+        .enumerate()
+    {
+        let mut carried = true;
+        check_zone(zone, &mut |_, _| {
+            carried = false;
+            Ok(())
+        })?;
+        if carried {
+            areas.push(rule_area(zone).with_context(|| format!("rule area {index}"))?);
+        }
+    }
+    Ok(areas)
+}
+
+/// The copper layers `*.Cu` names: all 32, which is what KiCad's parser
+/// gives it (`LSET::AllCuMask`).
+fn all_copper_layers() -> impl Iterator<Item = String> {
+    std::iter::once("F.Cu".to_string())
+        .chain((1..=30).map(|k| format!("In{k}.Cu")))
+        .chain(std::iter::once("B.Cu".to_string()))
+}
+
+fn rule_area(zone: &SexpNode) -> Result<LibraryRuleArea> {
+    use kiapi::board::types::{PlacementRuleSourceType, ZoneBorderStyle};
+
+    let mut area = LibraryRuleArea {
+        layers: Vec::new(),
+        name: String::new(),
+        priority: 0,
+        polygons: Vec::new(),
+        // `ZONE`'s constructor and `parseZONE`'s defaults.
+        settings: kiapi::board::types::RuleAreaSettings {
+            placement_source_type: PlacementRuleSourceType::PrstSheetName as i32,
+            ..Default::default()
+        },
+        border: kiapi::board::types::ZoneBorderSettings {
+            style: ZoneBorderStyle::ZbsSolid as i32,
+            pitch: Some(copperpour_ipc::builders::distance(0.5)),
+        },
+    };
+    let word = |node: &SexpNode, index: usize, what: &str| -> Result<String> {
+        node.get(index)
+            .and_then(SexpNode::as_str)
+            .map(str::to_string)
+            .with_context(|| format!("rule area '{what}' is missing its value"))
+    };
+    let (mut keepout, mut placement) = (false, false);
+    for child in zone.children().unwrap_or_default().iter().skip(1) {
+        let tag = child.head().context("rule area contains a non-list")?;
+        match tag {
+            "layer" => area.layers = vec![word(child, 1, tag)?],
+            "layers" => {
+                area.layers.clear();
+                for name in child.children().unwrap_or_default().iter().skip(1) {
+                    match name.as_str().context("rule area layer is not a name")? {
+                        "*.Cu" => area.layers.extend(all_copper_layers()),
+                        "*In.Cu" => area.layers.extend((1..=30).map(|k| format!("In{k}.Cu"))),
+                        "F&B.Cu" => area.layers.extend(["F.Cu".into(), "B.Cu".into()]),
+                        name => {
+                            copperpour_ipc::builders::try_layer_from_name(name)?;
+                            area.layers.push(name.to_string());
+                        }
+                    }
+                }
+            }
+            "name" => area.name = word(child, 1, tag)?,
+            "priority" => {
+                area.priority = word(child, 1, tag)?
+                    .parse()
+                    .context("rule area 'priority' must be a whole number")?
+            }
+            "hatch" => {
+                area.border.style = match word(child, 1, tag)?.as_str() {
+                    "none" => ZoneBorderStyle::ZbsSolid,
+                    "edge" => ZoneBorderStyle::ZbsDiagonalEdge,
+                    "full" => ZoneBorderStyle::ZbsDiagonalFull,
+                    other => bail!("rule area hatch '{other}' is not none, edge or full"),
+                } as i32;
+                let pitch = child
+                    .get_f64(2)
+                    .filter(|pitch| pitch.is_finite())
+                    .context("rule area hatch has no pitch")?;
+                area.border.pitch = Some(copperpour_ipc::builders::distance(pitch));
+            }
+            "keepout" => {
+                keepout = true;
+                // `parseZONE` starts these two at allowed for older files.
+                area.settings.keepout_pads = false;
+                area.settings.keepout_footprints = false;
+                let mut seen = BTreeSet::new();
+                for rule in child.children().unwrap_or_default().iter().skip(1) {
+                    let what = rule
+                        .head()
+                        .context("rule area keepout contains a non-list")?;
+                    let not_allowed = match rule.get(1).and_then(SexpNode::as_str) {
+                        Some("not_allowed") => true,
+                        Some("allowed") => false,
+                        _ => bail!("rule area keepout '{what}' must be allowed or not_allowed"),
+                    };
+                    let flag = match what {
+                        "tracks" => &mut area.settings.keepout_tracks,
+                        "vias" => &mut area.settings.keepout_vias,
+                        "pads" => &mut area.settings.keepout_pads,
+                        "copperpour" => &mut area.settings.keepout_copper,
+                        "footprints" => &mut area.settings.keepout_footprints,
+                        other => bail!("rule area keepout '{other}' is not supported"),
+                    };
+                    *flag = not_allowed;
+                    seen.insert(what);
+                }
+                // Without them KiCad keeps its board's zone defaults, which a
+                // library cannot know; KiCad always writes them.
+                if !["tracks", "vias", "copperpour"]
+                    .iter()
+                    .all(|what| seen.contains(what))
+                {
+                    bail!("rule area keepout must set tracks, vias and copperpour");
+                }
+            }
+            "placement" => {
+                placement = true;
+                for rule in child.children().unwrap_or_default().iter().skip(1) {
+                    let what = rule
+                        .head()
+                        .context("rule area placement contains a non-list")?;
+                    let source_type = match what {
+                        "enabled" => {
+                            area.settings.placement_enabled = match word(rule, 1, what)?.as_str() {
+                                "yes" => true,
+                                "no" => false,
+                                _ => bail!("rule area placement 'enabled' must be yes or no"),
+                            };
+                            continue;
+                        }
+                        "sheetname" => PlacementRuleSourceType::PrstSheetName,
+                        "component_class" => PlacementRuleSourceType::PrstComponentClass,
+                        "group" => PlacementRuleSourceType::PrstGroup,
+                        other => bail!("rule area placement '{other}' is not supported"),
+                    };
+                    area.settings.placement_source_type = source_type as i32;
+                    area.settings.placement_source = word(rule, 1, what)?;
+                }
+            }
+            "polygon" => {
+                let pts = child
+                    .find("pts")
+                    .context("rule area polygon has no points")?;
+                let points = pts
+                    .children()
+                    .unwrap_or_default()
+                    .iter()
+                    .skip(1)
+                    .map(
+                        |point| match (point.head(), point.get_f64(1), point.get_f64(2)) {
+                            (Some("xy"), Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
+                                Ok((x, y))
+                            }
+                            _ => bail!("rule area polygon point is not an (xy x y)"),
+                        },
+                    )
+                    .collect::<Result<Vec<_>>>()?;
+                // `parseZONE` skips an empty polygon.
+                if !points.is_empty() {
+                    area.polygons.push(points);
+                }
+            }
+            // A rule area has no net (`parseZONE` gives it none) and does not
+            // use the copper settings (see `LibraryRuleArea`).
+            "net"
+            | "net_name"
+            | "uuid"
+            | "tstamp"
+            | "connect_pads"
+            | "min_thickness"
+            | "filled_areas_thickness"
+            | "fill" => {}
+            other => bail!("rule area clause '{other}' is not supported"),
+        }
+    }
+    if !keepout && !placement {
+        bail!("a copper zone is not a rule area");
+    }
+    if area.polygons.is_empty() {
+        // KiCad's `ZONE::Deserialize` refuses a zone without an outline.
+        bail!("rule area has no outline");
+    }
+    if area.layers.is_empty() {
+        bail!("rule area has no layer");
+    }
+    Ok(area)
+}
+
+/// The zone KiCad holds for `area` on a footprint at `footprint_position`
+/// and `footprint_rotation`: in board coordinates, transformed like the
+/// footprint's graphics, and, with `mirror`, flipped to the back first (the
+/// local Y mirrored, every layer flipped through `board`). With `board`, the
+/// copper layers the board lacks are left out, as KiCad leaves them out when
+/// it saves a zone (`PCB_IO_KICAD_SEXPR::format( const ZONE* )` keeps the
+/// board's enabled layers), so a saved board compares equal.
+pub(crate) fn rule_area_zone(
+    area: &LibraryRuleArea,
+    footprint_position: &kiapi::common::types::Vector2,
+    footprint_rotation: f64,
+    board: Option<CopperStack>,
+    mirror: bool,
+) -> Result<kiapi::board::types::Zone> {
+    let mut layers = BTreeSet::new();
+    for name in &area.layers {
+        let on_board = match board {
+            Some(stack) => {
+                !copperpour_sexp::layers::is_copper_name(name)
+                    || matches!(name.as_str(), "F.Cu" | "B.Cu")
+                    || stack.checked_inner_copper_index(name).is_ok()
+            }
+            None => true,
+        };
+        if !on_board {
+            continue;
+        }
+        let name = match (mirror, board) {
+            (true, Some(stack)) => flip_layer(name, stack)?,
+            (true, None) => bail!("a rule area cannot be flipped without the board's copper stack"),
+            (false, _) => name.clone(),
+        };
+        layers.insert(copperpour_ipc::builders::try_layer_from_name(&name)? as i32);
+    }
+    let (fx, fy) = (
+        copperpour_ipc::builders::nm_to_mm(footprint_position.x_nm),
+        copperpour_ipc::builders::nm_to_mm(footprint_position.y_nm),
+    );
+    let chain = |points: &Vec<(f64, f64)>| kiapi::common::types::PolyLine {
+        nodes: points
+            .iter()
+            .map(|&(x, y)| {
+                let local_y = if mirror { -y } else { y };
+                let (bx, by) = copperpour_sexp::geometry::transform_pad(
+                    x,
+                    local_y,
+                    fx,
+                    fy,
+                    footprint_rotation,
+                );
+                kiapi::common::types::PolyLineNode {
+                    geometry: Some(kiapi::common::types::poly_line_node::Geometry::Point(
+                        copperpour_ipc::builders::vec2(bx, by),
+                    )),
+                }
+            })
+            .collect(),
+        closed: true,
+    };
+    Ok(kiapi::board::types::Zone {
+        r#type: kiapi::board::types::ZoneType::ZtRuleArea as i32,
+        layers: layers.into_iter().collect(),
+        outline: Some(kiapi::common::types::PolySet {
+            polygons: vec![kiapi::common::types::PolygonWithHoles {
+                outline: Some(chain(&area.polygons[0])),
+                holes: area.polygons[1..].iter().map(chain).collect(),
+            }],
+        }),
+        name: area.name.clone(),
+        settings: Some(kiapi::board::types::zone::Settings::RuleAreaSettings(
+            area.settings.clone(),
+        )),
+        priority: area.priority,
+        border: Some(area.border),
+        ..Default::default()
+    })
+}
+
+/// Append a `Zone` for each library rule area to `definition.items`; see
+/// [`rule_area_zone`].
+pub(crate) fn apply_rule_areas(
+    definition: &mut kiapi::board::types::Footprint,
+    areas: &[LibraryRuleArea],
+    footprint_position: &kiapi::common::types::Vector2,
+    footprint_rotation: f64,
+    board: Option<CopperStack>,
+    mirror: bool,
+) -> Result<()> {
+    for area in areas {
+        definition.items.push(copperpour_ipc::builders::pack_any(
+            &rule_area_zone(area, footprint_position, footprint_rotation, board, mirror)?,
+            "kiapi.board.types.Zone",
+        ));
+    }
+    Ok(())
+}
+
+/// Report what of a footprint's `(zone …)` placement and the refresh leave
+/// out: a copper zone (a zone without `keepout` or `placement`), a layer
+/// wildcard other than `*.Cu`, `*In.Cu` and `F&B.Cu`, an outline with arcs,
+/// and any clause a rule area does not have in KiCad's API (`rule_area`).
+fn check_zone(
+    zone: &SexpNode,
+    on_unsupported: &mut dyn FnMut(&str, &str) -> Result<()>,
+) -> Result<()> {
+    let mut report = |what: &str| {
+        on_unsupported(
+            &format!("{what} is not carried by typed placement"),
+            &format!("{what} is not supported by typed library refresh"),
+        )
+    };
+    let children = zone.children().unwrap_or_default();
+    if !children
+        .iter()
+        .any(|child| matches!(child.head(), Some("keepout" | "placement")))
+    {
+        return report("a copper zone in a footprint");
+    }
+    for child in children.iter().skip(1) {
+        match child.head() {
+            Some("layers") => {
+                for name in child.children().unwrap_or_default().iter().skip(1) {
+                    if let Some(name) = name.as_str() {
+                        if name.contains('*') && !matches!(name, "*.Cu" | "*In.Cu") {
+                            report(&format!("rule area layer '{name}'"))?;
+                        }
+                    }
+                }
+            }
+            Some("polygon") => {
+                let arcs = child.find("pts").is_some_and(|pts| {
+                    pts.children()
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|point| point.head() == Some("arc"))
+                });
+                if arcs {
+                    report("a rule area outline with arcs")?;
+                }
+            }
+            Some(
+                "layer"
+                | "name"
+                | "priority"
+                | "hatch"
+                | "keepout"
+                | "placement"
+                | "net"
+                | "net_name"
+                | "uuid"
+                | "tstamp"
+                | "connect_pads"
+                | "min_thickness"
+                | "filled_areas_thickness"
+                | "fill",
+            ) => {}
+            Some(tag) => report(&format!("rule area clause '{tag}'"))?,
+            None => {}
+        }
+    }
+    Ok(())
+}
+
 /// Append `ReferencePoint` items for each library `(point …)` to
 /// `definition.items`.
 pub(crate) fn apply_reference_points(
@@ -1345,6 +1729,9 @@ fn check_supported_children(
             // Placement and the refresh carry the groups; `net_ties` reads
             // them and refuses what they cannot carry (#85).
             "net_tie_pad_groups" => {}
+            // Rule areas, which placement and the refresh carry (#1047);
+            // `check_zone` reports what they cannot.
+            "zone" => check_zone(child, on_unsupported)?,
             // KiCad 10 writes these two flags into every footprint it saves
             // (all 15,428 official library files carry them, every one at its
             // default). At the default the typed rebuild loses nothing;

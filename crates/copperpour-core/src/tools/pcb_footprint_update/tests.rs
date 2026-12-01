@@ -9,6 +9,7 @@ mod pads;
 mod parse_merge;
 mod planner;
 mod readback;
+mod rule_areas;
 mod solder_margins;
 mod testpoints_routed;
 mod text_resets;

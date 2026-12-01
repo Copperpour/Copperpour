@@ -1,7 +1,7 @@
 use crate::tools::library::PadFabricationProperty;
 use crate::tools::library_footprint::{
-    needs_kicad_10_0_7_summary, pad_margins, pad_zones, points, validate_supported_children,
-    LibraryPoint, PadZoneSettings, SolderMargins,
+    needs_kicad_10_0_7_summary, pad_margins, pad_zones, points, rule_areas,
+    validate_supported_children, LibraryPoint, LibraryRuleArea, PadZoneSettings, SolderMargins,
 };
 use anyhow::{bail, Context, Result};
 use copperpour_ipc::gen::kiapi;
@@ -33,6 +33,9 @@ pub(super) struct LibraryFootprint {
     /// `ExchangeFootprint` keeps the new footprint's (#85).
     pub(super) net_ties: Vec<kiapi::board::types::NetTieDefinition>,
     pub(super) models: Vec<kiapi::board::types::Footprint3DModel>,
+    /// The footprint's rule areas, which a refresh takes, as KiCad's
+    /// `ExchangeFootprint` keeps the new footprint's zones (#1047).
+    pub(super) rule_areas: Vec<LibraryRuleArea>,
 }
 
 impl LibraryFootprint {
@@ -70,6 +73,7 @@ pub(super) fn parse_library_footprint(library_id: &str, source: &str) -> Result<
     let graphics =
         crate::tools::pcb_components::extract_graphic_definitions_without_properties(source)?;
     let models = crate::tools::library_footprint::models(&root)?;
+    let rule_areas = rule_areas(&root)?;
     let attributes = crate::tools::library_footprint::attributes(&root)?;
     let definition = kiapi::board::types::Footprint {
         id: Some(kiapi::common::types::LibraryIdentifier {
@@ -100,6 +104,7 @@ pub(super) fn parse_library_footprint(library_id: &str, source: &str) -> Result<
         points,
         net_ties,
         models,
+        rule_areas,
     })
 }
 

@@ -4,7 +4,7 @@ use super::normalize::{
 };
 use super::plan::{ChangedDomain, PreservedState};
 use crate::tools::library_footprint::{
-    apply_pad_margins, apply_reference_points, fab_property, PadZoneSettings,
+    apply_pad_margins, apply_reference_points, apply_rule_areas, fab_property, PadZoneSettings,
 };
 use anyhow::{bail, Context, Result};
 use copperpour_ipc::gen::kiapi;
@@ -17,6 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct PreparedUpdate {
     pub(super) item: prost_types::Any,
     pub(super) expected_pads: Option<Vec<Vec<u8>>>,
+    /// Normalized rule areas to confirm after the update, when either side
+    /// has any.
+    pub(super) expected_rule_areas: Option<Vec<Vec<u8>>>,
     pub(super) changed_domains: BTreeSet<ChangedDomain>,
     pub(super) preserved: PreservedState,
     pub(super) text_effects: Vec<FieldEffectsChange>,
@@ -391,6 +394,14 @@ pub(super) fn build_updated_instance(
         rotation,
         is_back.then_some(stack),
     )?;
+    apply_rule_areas(
+        &mut definition,
+        &library.rule_areas,
+        &position,
+        rotation,
+        Some(stack),
+        is_back,
+    )?;
     // The builder emits the pads in the library's order.
     let mut pad_properties = library
         .pad_properties
@@ -542,11 +553,21 @@ pub(super) fn build_updated_instance(
     } else {
         None
     };
+    let expected_rule_areas = {
+        let definition = updated
+            .definition
+            .as_ref()
+            .context("updated footprint has no definition")?;
+        let expected = normalized_items(definition, "Zone")?;
+        let had = normalized_items(current_definition, "Zone")?;
+        (!expected.is_empty() || !had.is_empty()).then_some(expected)
+    };
     let changed_domains = changed_domains(current, &updated)?;
     let preserved = PreservedState::derive(current, &updated, &old_nets);
     Ok(PreparedUpdate {
         item: copperpour_ipc::builders::pack_any(&updated, "kiapi.board.types.FootprintInstance"),
         expected_pads,
+        expected_rule_areas,
         changed_domains,
         preserved,
         text_effects,

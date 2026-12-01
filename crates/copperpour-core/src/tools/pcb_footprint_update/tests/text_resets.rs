@@ -167,6 +167,7 @@ fn a_field_missing_only_its_thickness_gets_the_library_thickness() {
         net_ties: Vec::new(),
         before: applied.clone(),
         expected_pads: None,
+        expected_rule_areas: None,
         old_nets: prepared.old_nets.clone(),
     };
     let unchanged = builders::pack_any(&applied, "kiapi.board.types.FootprintInstance");

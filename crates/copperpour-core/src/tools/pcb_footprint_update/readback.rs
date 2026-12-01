@@ -232,6 +232,17 @@ pub(super) fn verify_post_commit_readback(
                 ));
             }
         }
+        if let Some(expected) = &change.expected_rule_areas {
+            let matches = observed.definition.as_ref().is_some_and(|definition| {
+                normalized_items(definition, "Zone").is_ok_and(|zones| &zones == expected)
+            });
+            if !matches {
+                return Err(format!(
+                    "updated footprint '{}' does not hold the planned rule areas in post-commit readback",
+                    change.reference
+                ));
+            }
+        }
         let observed_preserved = PreservedState::derive(&change.before, observed, &change.old_nets);
         let lost = change.preserved.lost_fields(&observed_preserved);
         change.preserved = observed_preserved;

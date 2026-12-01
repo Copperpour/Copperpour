@@ -65,6 +65,11 @@ pub(super) fn changed_domains(
     if current_definition.net_ties != updated_definition.net_ties {
         changed.insert(ChangedDomain::NetTies);
     }
+    if normalized_items(current_definition, "Zone")?
+        != normalized_items(updated_definition, "Zone")?
+    {
+        changed.insert(ChangedDomain::RuleAreas);
+    }
     Ok(changed)
 }
 
@@ -168,6 +173,18 @@ pub(super) fn normalized_items(
                     });
                 }
                 Ok(pad.encode_to_vec())
+            } else if suffix == "Zone" {
+                let mut zone = kiapi::board::types::Zone::decode(item.value.as_slice())?;
+                zone.id = None;
+                // KiCad names the footprint as each child's parent.
+                zone.parent = None;
+                zone.layers.sort_unstable();
+                // KiCad reports an empty fill per layer for a rule area,
+                // which it never fills.
+                if !zone.filled {
+                    zone.filled_polygons.clear();
+                }
+                Ok(zone.encode_to_vec())
             } else if suffix == "Field" {
                 let mut field = kiapi::board::types::Field::decode(item.value.as_slice())?;
                 field.id = None;

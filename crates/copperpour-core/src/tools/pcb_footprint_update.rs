@@ -416,3 +416,7 @@ mod footprint_groups_tests;
 #[cfg(test)]
 #[path = "padstack_tests.rs"]
 mod padstack_tests;
+
+#[cfg(test)]
+#[path = "rule_area_tests.rs"]
+mod rule_area_tests;

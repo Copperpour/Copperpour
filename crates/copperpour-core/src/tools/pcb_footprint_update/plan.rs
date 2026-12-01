@@ -26,6 +26,8 @@ pub(super) enum ChangedDomain {
     ClearanceOverrides,
     /// The footprint's net-tie pad groups: which pads it may short (#85).
     NetTies,
+    /// The footprint's rule areas (#1047).
+    RuleAreas,
 }
 
 /// Every caller input that shapes the plan, so each is part of its revision.
@@ -176,6 +178,9 @@ pub(super) struct PlannedUpdate {
     /// Not reported; normalized pad definitions to confirm after a pad metadata update.
     #[serde(skip)]
     pub(super) expected_pads: Option<Vec<Vec<u8>>>,
+    /// Not reported; normalized rule areas to confirm after the update.
+    #[serde(skip)]
+    pub(super) expected_rule_areas: Option<Vec<Vec<u8>>>,
     /// Not reported; post-commit readback derives observed `preserved.pad_nets` from this.
     #[serde(skip)]
     pub(super) old_nets: BTreeMap<String, kiapi::board::types::Net>,
@@ -725,6 +730,7 @@ pub(super) fn plan_updates(
                 net_ties: library.net_ties.clone(),
                 before: candidate.instance,
                 expected_pads: prepared.expected_pads,
+                expected_rule_areas: prepared.expected_rule_areas,
                 old_nets: prepared.old_nets,
             });
             prepared_items.push(prepared.item);
