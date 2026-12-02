@@ -298,10 +298,16 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     false,
                 )
                 .await;
-                assert!(
-                    error && body.to_string().contains("required but unavailable"),
+                let reason = "no enabled KiCad 10 native bridge registration was found";
+                assert!(error, "{body}");
+                assert_eq!(
+                    body["message"],
+                    format!("KiCad 10 native Specctra bridge was required but unavailable: {reason}"),
                     "{body}"
                 );
+                assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+                assert_eq!(body["error"]["operation"], "export_specctra_dsn", "{body}");
+                assert_eq!(body["error"]["reasons"], json!([reason]), "{body}");
                 assert!(!body.to_string().contains("gr_circle"));
                 assert!(!dsn && !manifest);
             }
@@ -357,10 +363,16 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     .await;
                     assert_eq!(count, 1);
                     if mode == "require" {
-                        assert!(
-                            error && body.to_string().contains("semantic validation failed"),
+                        let reason = "native DSN changed placement or pins for component 'R1'";
+                        assert!(error, "{body}");
+                        assert_eq!(
+                            body["message"],
+                            format!("KiCad native Specctra export was required but its semantic validation failed: {reason}"),
                             "{body}"
                         );
+                        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+                        assert_eq!(body["error"]["operation"], "export_specctra_dsn", "{body}");
+                        assert_eq!(body["error"]["reasons"], json!([reason]), "{body}");
                         assert!(!dsn && !manifest);
                     } else {
                         assert!(!error, "{body}");

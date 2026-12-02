@@ -1121,6 +1121,16 @@ fn resolve_native_bridge_mode(args: &serde_json::Value) -> Result<&str, CallTool
     }
 }
 
+fn required_native_export_blocked(message: String, reasons: Vec<String>) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: "export_specctra_dsn".into(),
+            reasons,
+        },
+        message,
+    )
+}
+
 async fn handle_export_specctra_dsn(
     args: &serde_json::Value,
     ctx: &ToolContext,
@@ -1309,16 +1319,21 @@ async fn handle_export_specctra_dsn(
                     }
                 }
                 Err(error) => {
-                    return Ok(CallToolResult::error(format!(
-                        "KiCad native Specctra export was required but its semantic validation failed: {error:#}"
-                    )));
+                    let reason = format!("{error:#}");
+                    return Ok(required_native_export_blocked(
+                        format!("KiCad native Specctra export was required but its semantic validation failed: {reason}"),
+                        vec![reason],
+                    ));
                 }
             }
         } else if native_bridge_mode == "require" {
-            return Ok(CallToolResult::error(format!(
-                "KiCad 10 native Specctra bridge was required but unavailable: {}",
-                bridge_diagnostics.join("; ")
-            )));
+            return Ok(required_native_export_blocked(
+                format!(
+                    "KiCad 10 native Specctra bridge was required but unavailable: {}",
+                    bridge_diagnostics.join("; ")
+                ),
+                bridge_diagnostics,
+            ));
         } else {
             match rust_export(&bridge_diagnostics) {
                 Ok(export) => export,
@@ -2223,13 +2238,13 @@ mod specctra_roundrect_served_tests {
     }
 
     /// `export_specctra_dsn` served over a mock KiCad holding `source`, every
-    /// net in KiCad's default netclass: the temporary directory, the response
-    /// body, and the DSN written.
-    async fn served_export(
+    /// net in KiCad's default netclass.
+    async fn call_export(
         file_name: &str,
         source: &'static str,
         nets: &'static [&'static str],
-    ) -> (tempfile::TempDir, Value, String) {
+        native_bridge_mode: Option<&str>,
+    ) -> (tempfile::TempDir, Value) {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().canonicalize().unwrap().join(file_name);
         std::fs::write(&board, source).unwrap();
@@ -2277,20 +2292,52 @@ mod specctra_roundrect_served_tests {
         .await
         .unwrap();
 
+        let mut arguments = json!({"board": board, "output": output});
+        if let Some(mode) = native_bridge_mode {
+            arguments["native_bridge_mode"] = json!(mode);
+        }
         let result = handler
             .handle_message(json!({"jsonrpc": "2.0", "id": 790, "method": "tools/call",
-                "params": {"name": "export_specctra_dsn",
-                    "arguments": {"board": board, "output": output}}}))
+                "params": {"name": "export_specctra_dsn", "arguments": arguments}}))
             .await
             .unwrap()
             .result
             .unwrap();
+        (dir, result)
+    }
 
+    async fn served_export(
+        file_name: &str,
+        source: &'static str,
+        nets: &'static [&'static str],
+    ) -> (tempfile::TempDir, Value, String) {
+        let (dir, result) = call_export(file_name, source, nets, None).await;
         let text = result["content"][0]["text"].as_str().unwrap();
         assert_eq!(result["isError"], false, "{text}");
         let body: Value = serde_json::from_str(text).unwrap();
-        let dsn = std::fs::read_to_string(&output).unwrap();
+        let dsn = std::fs::read_to_string(dir.path().join("board.dsn")).unwrap();
         (dir, body, dsn)
+    }
+
+    #[cfg(not(feature = "native-bridge"))]
+    #[tokio::test]
+    async fn served_required_native_export_without_bridge_writes_no_outputs() {
+        let (dir, result) = call_export(
+            "specctra_stock_roundrect.kicad_pcb",
+            STOCK_ROUNDRECT,
+            &["GND", "SIG", "VCC"],
+            Some("require"),
+        )
+        .await;
+        assert_eq!(result["isError"], true, "{result}");
+        let body: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        let reason = crate::native_specctra_bridge::NOT_IN_THIS_BUILD;
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(body["error"]["operation"], "export_specctra_dsn", "{body}");
+        assert_eq!(body["error"]["reasons"], json!([reason]), "{body}");
+        assert!(!dir.path().join("board.dsn").exists());
+        assert!(!dir.path().join("board.dsn.copperpour.json").exists());
     }
 
     #[tokio::test]
