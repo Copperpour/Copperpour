@@ -562,14 +562,17 @@ fn property_effects(
                     bail!("property '{name}' contains duplicate font size clauses");
                 }
                 if clause.children().map_or(0, |children| children.len()) != 3 {
-                    bail!("property '{name}' font size must contain width and height");
+                    bail!("property '{name}' font size must contain height and width");
                 }
-                let width = clause
-                    .get_f64(1)
-                    .with_context(|| format!("property '{name}' font width is invalid"))?;
+                // KiCad writes `(size height width)` and reads it back in that
+                // order (`EDA_TEXT::Format` in common/eda_text.cpp,
+                // `PCB_IO_KICAD_SEXPR_PARSER::parseEDA_TEXT`), #948.
                 let height = clause
-                    .get_f64(2)
+                    .get_f64(1)
                     .with_context(|| format!("property '{name}' font height is invalid"))?;
+                let width = clause
+                    .get_f64(2)
+                    .with_context(|| format!("property '{name}' font width is invalid"))?;
                 if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
                     bail!("property '{name}' font size must be finite and positive");
                 }
@@ -2489,6 +2492,35 @@ mod tests {
             )
         );
         assert!(properties.datasheet.is_none() && properties.description.is_none());
+    }
+
+    /// KiCad writes a property's font as `(size height width)`, so the reader
+    /// sends a non-square font with its width and height in place (#948). The
+    /// fixture's Value is 0.6 mm wide and 0.8 mm high, written by KiCad as
+    /// `(size 0.8 0.6)`. Without `(thickness …)`, the default stroke follows
+    /// the width.
+    #[test]
+    fn a_non_square_property_font_keeps_its_width_and_height() {
+        const HIDDEN: &str =
+            include_str!("../../tests/fixtures/footprint_fields_kicad10.hidden.kicad_mod");
+        let value_font = |source: &str| {
+            let properties = properties(&root(source)).unwrap();
+            let value = properties.value.expect("a typed Value");
+            let attributes = value.text.unwrap().text.unwrap().attributes.unwrap();
+            let size = attributes.size.unwrap();
+            (
+                size.x_nm,
+                size.y_nm,
+                attributes.stroke_width.unwrap().value_nm,
+            )
+        };
+        let thick = "(size 0.8 0.6)\n\t\t\t\t(thickness 0.12)";
+        assert!(HIDDEN.contains(thick));
+        assert_eq!(value_font(HIDDEN), (600_000, 800_000, 120_000));
+
+        let unthick = HIDDEN.replacen(thick, "(size 0.8 0.6)", 1);
+        assert_ne!(unthick, HIDDEN);
+        assert_eq!(value_font(&unthick), (600_000, 800_000, 90_000));
     }
 
     /// `(unlocked yes)` is KiCad's keep-upright clause: a field carrying it is
