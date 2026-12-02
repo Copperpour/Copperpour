@@ -5,7 +5,7 @@
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::reference_hint::component_not_found;
+use crate::tools::sch_components::{component_not_found_error, malformed_schematic_error};
 use crate::tools::sch_connectivity::{
     label_roots, net_graph_for, saved_net_labels, ConnectivityIndex, PinNetNames, UnitNotation,
 };
@@ -339,9 +339,10 @@ async fn handle_get_net_connections(
     // Every placed symbol, or a refusal: a symbol whose library entry is
     // missing contributes no pins, and the list would come back short.
     let Some(placed) = resolved_placed_pins_by_reference(&tree) else {
-        return Ok(CallToolResult::error(format!(
-            "Cannot list the pins on net '{net}': {UNRESOLVED_PIN_GEOMETRY}"
-        )));
+        return Ok(malformed_schematic_error(
+            &sch_path,
+            format!("Cannot list the pins on net '{net}': {UNRESOLVED_PIN_GEOMETRY}"),
+        ));
     };
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
@@ -482,7 +483,7 @@ async fn handle_get_component_nets(
         .iter()
         .any(|instance| instance.reference == reference)
     {
-        return Err(anyhow::anyhow!(component_not_found(&sch_path, &reference)));
+        return Ok(component_not_found_error(&sch_path, &reference));
     }
     let mut g = net_graph_for(&tree, &wires, &labels);
     let pin_nets = PinNetNames::build(&tree, &mut g, UnitNotation::for_schematic(&sch_path));
@@ -632,12 +633,10 @@ async fn handle_find_orphan_items(
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    let tolerance = opt_f64(args, "tolerance").unwrap_or(ORPHAN_TOLERANCE);
-    if !tolerance.is_finite() || tolerance <= 0.0 {
-        return Ok(CallToolResult::error(
-            "Invalid argument 'tolerance': must be finite and positive",
-        ));
-    }
+    let tolerance = match opt_positive_f64(args, "tolerance") {
+        Ok(tolerance) => tolerance.unwrap_or(ORPHAN_TOLERANCE),
+        Err(refusal) => return Ok(refusal),
+    };
 
     let (_, tree) = read_schematic(&sch_path)?;
     let wires = extract_wires(&tree);
@@ -1074,9 +1073,7 @@ async fn handle_get_connected_items(
         .iter()
         .any(|instance| instance.reference == reference)
     {
-        return Ok(CallToolResult::error(component_not_found(
-            &sch_path, &reference,
-        )));
+        return Ok(component_not_found_error(&sch_path, &reference));
     }
     let placed_pins = placed_pins_by_reference(&tree);
     let mut g = net_graph_for(&tree, &wires, &labels);
@@ -2804,9 +2801,16 @@ mod orphan_item_tests {
 
     #[tokio::test]
     async fn tolerance_must_be_positive() {
-        for tolerance in [0.0, -0.05] {
+        // The MCP schema already rejects these before this handler runs.
+        for tolerance in [json!(0.0), json!(-0.05), json!("not a number")] {
             let result = call_result(&schematic(""), json!({ "tolerance": tolerance })).await;
             assert!(result.is_error, "accepted tolerance {tolerance}");
+            let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+                panic!("expected text: {result:?}");
+            };
+            let body: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+            assert_eq!(body["error"]["field"], "tolerance", "{body}");
         }
     }
 }
@@ -2897,12 +2901,34 @@ mod tool_call_support {
 
 #[cfg(test)]
 mod power_symbol_net_tests {
-    use super::tool_call_support::{call, call_result, net_pins};
+    use super::tool_call_support::{call, net_pins};
     use super::*;
 
     /// R1 with pin 1 on a `SIG` label and pin 2 wired down to a `power:GND`
     /// symbol. The rail is what a label-only net graph loses.
     const SCH: &str = include_str!("../../tests/fixtures/power_rail.kicad_sch");
+
+    async fn served_refusal(tool: &str, arguments: serde_json::Value) -> serde_json::Value {
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments}
+            }))
+            .await
+            .unwrap();
+        let result: CallToolResult = serde_json::from_value(response.result.unwrap()).unwrap();
+        assert!(result.is_error, "{result:?}");
+        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+            panic!("expected text: {result:?}");
+        };
+        serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
+    }
 
     /// The S-expression path: a pin reached only through a power symbol used to
     /// report no net at all.
@@ -2948,15 +2974,54 @@ mod power_symbol_net_tests {
     #[tokio::test]
     async fn net_connections_refuse_a_symbol_with_no_library_entry() {
         let stale = SCH.replace("(lib_id \"Device:R\")", "(lib_id \"Device:Missing\")");
-        let result = call_result(&stale, "get_net_connections", json!({ "net": "GND" })).await;
-        assert!(result.is_error, "a short pin list was answered as complete");
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text content");
-        };
+        assert_ne!(stale, SCH, "fixture must have a placed resistor");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rail.kicad_sch");
+        std::fs::write(&path, &stale).unwrap();
+        let body = served_refusal(
+            "get_net_connections",
+            json!({"schematic": path, "net": "GND"}),
+        )
+        .await;
+        assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
         assert_eq!(
-            text,
-            &format!("Cannot list the pins on net 'GND': {UNRESOLVED_PIN_GEOMETRY}")
+            body["error"]["path"],
+            copperpour_sexp::paths::display_path(&path),
+            "{body}"
         );
+        let reason = body["error"]["reason"].as_str().unwrap();
+        assert!(reason.contains(UNRESOLVED_PIN_GEOMETRY), "{body}");
+        assert!(
+            body["message"].as_str().unwrap().contains("net 'GND'"),
+            "{body}"
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), stale);
+    }
+
+    #[tokio::test]
+    async fn connected_items_reports_missing_reference_with_its_sheet_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let requested = dir.path().join("rail.kicad_sch");
+        let sibling = dir.path().join("amplifier.kicad_sch");
+        let amplifier = include_str!("../../tests/fixtures/ecc83_multiunit.kicad_sch");
+        std::fs::write(&requested, SCH).unwrap();
+        std::fs::write(&sibling, amplifier).unwrap();
+        let body = served_refusal(
+            "get_connected_items",
+            json!({"schematic": requested, "reference": "U1"}),
+        )
+        .await;
+        assert_eq!(body["error"]["kind"], "stale_target", "{body}");
+        assert_eq!(body["error"]["target"], "component U1", "{body}");
+        assert!(
+            body["error"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains(&sibling.display().to_string()),
+            "{body}"
+        );
+        assert_eq!(std::fs::read_to_string(requested).unwrap(), SCH);
+        assert_eq!(std::fs::read_to_string(sibling).unwrap(), amplifier);
     }
 
     #[tokio::test]
@@ -3444,10 +3509,15 @@ mod multi_unit_tool_tests {
             Arc::new(crate::router::ToolRouter::new()),
         ));
         let args = json!({ "schematic": root.to_str().unwrap(), "reference": "R9" });
-        let error = handle_get_component_nets(&args, &context)
-            .await
-            .expect_err("R9 is not on the root sheet")
-            .to_string();
+        let result = handle_get_component_nets(&args, &context).await.unwrap();
+        assert!(result.is_error, "{result:?}");
+        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+            panic!("expected text: {result:?}");
+        };
+        let body: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(body["error"]["kind"], "stale_target", "{body}");
+        assert_eq!(body["error"]["target"], "component R9", "{body}");
+        let error = body["error"]["reason"].as_str().unwrap();
         assert!(
             error.starts_with("Component 'R9' not found on this sheet"),
             "{error}"

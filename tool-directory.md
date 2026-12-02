@@ -175,17 +175,17 @@ and Windows servers do not.
 | `list_schematic_wires` | List all wire segments with start/end coordinates and UUIDs. |
 | `list_schematic_nets` | List all distinct net names from net labels, global labels, and power symbols. |
 | `list_schematic_labels` | List all net, global, and hierarchical labels with positions, net names, types, and UUIDs. Includes saved shapes for global and hierarchical labels. |
-| `get_net_connections` | Get all pins and labels on a named net. Drawn label attachment uses saved schematic coordinates and KiCad's one-unit allowance. |
+| `get_net_connections` | Get all pins and labels on a named net. Drawn label attachment uses saved schematic coordinates and KiCad's one-unit allowance. Returns `malformed_file` if the pin geometry of a placed symbol cannot be resolved. |
 | `get_net_connectivity` | Return wires, labels, and T-junction locations for a named net. A nearby label that KiCad leaves detached does not put the wire on that net. |
 | `get_pin_connections` | Get the primary net name at a specific pin using saved-coordinate label attachment. Global power takes precedence over local power. |
 | `get_pin_net_name` | Return the primary net name at a specific pin using saved-coordinate label attachment. Global power takes precedence over local power. |
-| `get_component_nets` | Get the primary net name for each pin using saved-coordinate label attachment. Global power takes precedence over local power. |
+| `get_component_nets` | Get the primary net name for each pin using saved-coordinate label attachment. Global power takes precedence over local power. A reference absent from the requested sheet returns `stale_target`. |
 | `get_net_components` | Get all components and pins on a named net, using saved-coordinate label attachment. |
 | `trace_from_point` | Return nearby wires, labels, component pins and junction dots, and the primary net name at the saved coordinate. An item in `labels_here` need not belong to that net. Hierarchical sheet pins and no-connect flags are not reported, so an empty `pins_here` does not prove a wire dangles. |
-| `find_orphan_items` | Find dangling wire ends, floating labels, and unconnected pin endpoints. Pins, sheet pins, junctions, and no-connect flags all count as connections. |
+| `find_orphan_items` | Find dangling wire ends, floating labels, and unconnected pin endpoints. Pins, sheet pins, junctions, and no-connect flags all count as connections. A nonpositive `tolerance` returns `invalid_argument`. |
 | `find_shorted_nets` | Detect accidentally merged nets — distinct net names that KiCad nets together, through a wire path they share or through a name that joins their segments. |
 | `find_single_pin_nets` | Find nets that reach at most one pin — often a missing counterpart, an orphan label, or a stub left by a deleted component. Component pins and hierarchical sheet pins count; a power symbol's own pin names the rail rather than consuming it and does not. Reports the pin and label counts, and every label kind that named the net. Read per sheet: a net a global, hierarchical or power label can carry off this one is flagged cross_sheet_unverified. |
-| `get_connected_items` | Get wires, attached labels, and other components on the given component's nets. Reports the primary names separately from the attached labels. A nearby label that KiCad leaves detached is not attached by proximity. |
+| `get_connected_items` | Get wires, attached labels, and other components on the given component's nets. Reports the primary names separately from the attached labels. A nearby label that KiCad leaves detached is not attached by proximity. A reference absent from the requested sheet returns `stale_target`. |
 
 ### `sch_readability` · 12 tools
 **Purpose:** Drawing and layout checks and preview-first edits of saved schematic sheets.
