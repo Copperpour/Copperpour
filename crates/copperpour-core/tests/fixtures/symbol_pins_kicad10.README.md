@@ -2,7 +2,9 @@
 
 A symbol library KiCad saved, used to check that `get_symbol_info` lists every
 pin, counts pins as KiCad does and warns about duplicates by KiCad's checker
-rule (#712).
+rule (#712). The `add_symbol_pin` regression uses `GATE` to verify that adding
+pin `7` in unit 1, body style 1 is refused because pin `7` already exists in
+unit 2, body style 0 (#1105).
 
 ## Provenance
 
