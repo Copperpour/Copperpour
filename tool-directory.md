@@ -598,8 +598,8 @@ the router or relying on the KiCad ActionPlugin workflow.
 | Tool | Description |
 |------|-------------|
 | `search_templates` | Search the reference circuit template library. Returns matches for common subcircuits; templates have verified component values. |
-| `get_template` | Get full details for a template: components, connections, design notes. Use the template ID from `search_templates`. |
-| `apply_template` | Instantiate a template into the current schematic. Places components with space for labelled stubs and wires resolvable connection-map entries; `net_mappings` re-binds template nets. Inspect saved `connections_made`, `connections_unresolved`, `unconnected_pins` and `joined_existing_nets`. Placement and each net are separate writes. The deprecated `connections_to_wire` is the mapped guide, not outstanding work. |
+| `get_template` | Get full details for a template: components, connections, design notes. Use the template ID from `search_templates`. An unknown ID returns `invalid_argument` for `template_id`. |
+| `apply_template` | Instantiate a template into the current schematic. An unknown ID returns `invalid_argument` for `template_id`. A missing or unreadable schematic returns `file_not_found`; invalid bytes or a parse failure return `malformed_file`. A load failure such as a blocked cooperative lock with a readable schematic returns `plan_blocked`. Places components with space for labelled stubs and wires resolvable connection-map entries; `net_mappings` re-binds template nets. Inspect saved `connections_made`, `connections_unresolved`, `unconnected_pins` and `joined_existing_nets`. Placement and each net are separate writes. The deprecated `connections_to_wire` is the mapped guide, not outstanding work. |
 | `list_template_categories` | List all available template categories and the number of templates in each. |
 
 **Built-in templates** (loaded by `load_all_templates` in `templates.rs`):

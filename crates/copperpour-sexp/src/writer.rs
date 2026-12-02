@@ -451,15 +451,22 @@ pub fn transact_atomic<T>(
 
 /// Read a complete document while participating in the document lock.
 pub fn read_consistent(path: &Path) -> Result<String, SexpError> {
+    read_consistent_with_stage(path).map_err(SexpError::from)
+}
+
+/// Read under the cooperative lock, preserving the stage of a failure.
+pub fn read_consistent_with_stage(path: &Path) -> Result<String, crate::DocumentReadError> {
+    use crate::DocumentReadError::{Document, Lock};
+
     let lock_path = document_lock_path(path)?;
     // Already held exclusively by this thread (a write resolving the
     // document's owners, #428): the shared lock could never be granted.
     if HELD_EXCLUSIVE.with(|held| held.borrow().contains(&lock_path)) {
-        return read_string_unlocked(path);
+        return read_string_unlocked(path).map_err(Document);
     }
-    let lock = open_lock_file(&lock_path)?;
-    <std::fs::File as FileExt>::lock_shared(&lock)?;
-    read_string_unlocked(path)
+    let lock = open_lock_file(&lock_path).map_err(Lock)?;
+    <std::fs::File as FileExt>::lock_shared(&lock).map_err(|error| Lock(error.into()))?;
+    read_string_unlocked(path).map_err(Document)
 }
 
 thread_local! {
@@ -648,7 +655,9 @@ fn reject_non_file_lock_path(path: &Path) -> Result<(), SexpError> {
     }
 }
 
-fn document_lock_path(path: &Path) -> Result<PathBuf, SexpError> {
+fn document_lock_path(path: &Path) -> Result<PathBuf, crate::DocumentReadError> {
+    use crate::DocumentReadError::Lock;
+
     // KONNECT_STATE_DIR is the name before the rename to Copperpour.
     let configured = ["COPPERPOUR_STATE_DIR", "KONNECT_STATE_DIR"]
         .into_iter()
@@ -657,9 +666,9 @@ fn document_lock_path(path: &Path) -> Result<PathBuf, SexpError> {
         Some(value) => {
             let root = PathBuf::from(value);
             if !root.is_absolute() {
-                return Err(SexpError::InvalidValue(
+                return Err(Lock(SexpError::InvalidValue(
                     "COPPERPOUR_STATE_DIR must be an absolute path".to_owned(),
-                ));
+                )));
             }
             root
         }
@@ -670,22 +679,37 @@ fn document_lock_path(path: &Path) -> Result<PathBuf, SexpError> {
             .filter(|root| root.is_absolute())
             .map(|root| root.join("konnect"))
             .ok_or_else(|| {
-                SexpError::InvalidValue(
+                Lock(SexpError::InvalidValue(
                     "no platform local-data directory is available (on Unix: HOME is relative, or unset with no account entry); set COPPERPOUR_STATE_DIR to an absolute path"
                         .to_owned(),
-                )
+                ))
             })?,
     };
     document_lock_path_in(&state_root, path)
 }
 
-fn document_lock_path_in(state_root: &Path, path: &Path) -> Result<PathBuf, SexpError> {
+fn document_lock_path_in(
+    state_root: &Path,
+    path: &Path,
+) -> Result<PathBuf, crate::DocumentReadError> {
+    use crate::DocumentReadError::{Document, Lock};
+
     let parent = parent_directory(path);
-    let canonical_parent = parent.canonicalize()?;
+    let canonical_parent = parent
+        .canonicalize()
+        .map_err(|error| Document(error.into()))?;
     let file_name = path.file_name().ok_or_else(|| {
-        SexpError::InvalidValue(format!("document path has no filename: {}", path.display()))
+        Document(SexpError::InvalidValue(format!(
+            "document path has no filename: {}",
+            path.display()
+        )))
     })?;
 
+    let lock_directory = prepare_lock_directory(state_root).map_err(Lock)?;
+    Ok(lock_directory.join(document_lock_name(canonical_parent.as_os_str(), file_name)))
+}
+
+fn prepare_lock_directory(state_root: &Path) -> Result<PathBuf, SexpError> {
     let lock_directory = state_root.join("locks");
     std::fs::create_dir_all(&lock_directory)?;
     let lock_directory_metadata = std::fs::symlink_metadata(&lock_directory)?;
@@ -708,7 +732,7 @@ fn document_lock_path_in(state_root: &Path, path: &Path) -> Result<PathBuf, Sexp
         directory.set_permissions(std::fs::Permissions::from_mode(0o700))?;
     }
 
-    Ok(lock_directory.join(document_lock_name(canonical_parent.as_os_str(), file_name)))
+    Ok(lock_directory)
 }
 
 fn document_lock_name(canonical_parent: &OsStr, file_name: &OsStr) -> String {

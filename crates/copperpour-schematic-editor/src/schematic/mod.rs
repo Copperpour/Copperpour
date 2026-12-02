@@ -7,7 +7,7 @@ pub mod wire;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::error::Result;
+use crate::error::{Result, SchematicLoadError};
 use crate::sexp::{atom, parser, qstr, tagged, writer, SexpNode};
 use crate::types::{At, ChangeSet};
 
@@ -132,9 +132,23 @@ impl Schematic {
     // ---- I/O ----------------------------------------------------------------
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+        Self::load_with_stage(path).map_err(crate::error::Error::from)
+    }
+
+    /// Load a schematic and distinguish document I/O, lock, and decode errors.
+    pub fn load_with_stage(
+        path: impl AsRef<Path>,
+    ) -> std::result::Result<Self, SchematicLoadError> {
         let path = path.as_ref();
-        let content = copperpour_sexp::read_consistent(path).map_err(map_sexp_error)?;
-        Self::from_source(path, content)
+        let content = copperpour_sexp::read_consistent_with_stage(path).map_err(|error| {
+            use copperpour_sexp::DocumentReadError::{Document, Lock};
+
+            match error {
+                Document(error) => SchematicLoadError::Document(map_sexp_error(error)),
+                Lock(error) => SchematicLoadError::Lock(map_sexp_error(error)),
+            }
+        })?;
+        Self::from_source(path, content).map_err(SchematicLoadError::Decode)
     }
 
     /// Parse schematic source without reading or writing its path.

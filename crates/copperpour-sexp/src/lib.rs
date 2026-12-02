@@ -21,7 +21,7 @@ pub use command::{
     commit_command, prepare_command, DocumentRevision, ItemAnchor, ItemChange, ItemId,
     SchematicCommand, TransactionOutcome,
 };
-pub use error::{SexpError, TransactionConflictKind};
+pub use error::{DocumentReadError, SexpError, TransactionConflictKind};
 pub use geometry::{transform_direction, transform_pin, PinTransform};
 pub use parser::{parse_sexp, SexpNode};
 pub use prettify::prettify;
@@ -32,6 +32,6 @@ pub use transaction::{
     TransactionStatus, TransactionTargetState, TransactionTargetStatus,
 };
 pub use writer::{
-    apply_edits, read_consistent, remove_if_unchanged, transact_atomic, write_atomic,
-    write_atomic_if_unchanged, write_new_atomic, write_new_atomic_verified, SexpEdit,
+    apply_edits, read_consistent, read_consistent_with_stage, remove_if_unchanged, transact_atomic,
+    write_atomic, write_atomic_if_unchanged, write_new_atomic, write_new_atomic_verified, SexpEdit,
 };

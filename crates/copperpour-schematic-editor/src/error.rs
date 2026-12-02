@@ -33,3 +33,24 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// A schematic load failure with its original diagnostic and stage.
+#[derive(Error, Debug)]
+pub enum SchematicLoadError {
+    #[error(transparent)]
+    Document(Error),
+    #[error(transparent)]
+    Lock(Error),
+    #[error(transparent)]
+    Decode(Error),
+}
+
+impl From<SchematicLoadError> for Error {
+    fn from(error: SchematicLoadError) -> Self {
+        match error {
+            SchematicLoadError::Document(error)
+            | SchematicLoadError::Lock(error)
+            | SchematicLoadError::Decode(error) => error,
+        }
+    }
+}
