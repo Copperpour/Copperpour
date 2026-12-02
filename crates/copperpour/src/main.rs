@@ -1,5 +1,6 @@
 mod config;
 mod install;
+mod logging;
 mod manifest;
 mod portable_skills;
 mod run_registry;
@@ -13,7 +14,6 @@ use copperpour_core::mcp::handler::McpHandler;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use tracing::info;
-use tracing_subscriber::{fmt, EnvFilter};
 
 /// What an invocation means, decided from the arguments alone.
 ///
@@ -123,13 +123,7 @@ async fn main() -> Result<()> {
     let (config, ipc_source, config_resolution) = Config::load_resolved(config_path.as_deref())?;
 
     // ─── Initialize tracing (stderr only — stdout is MCP protocol) ──
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(&config.log_level));
-
-    fmt::Subscriber::builder()
-        .with_writer(std::io::stderr)
-        .with_env_filter(filter)
-        .init();
+    logging::init_stderr_tracing(&config.log_level);
 
     info!("Copperpour v{} starting", env!("CARGO_PKG_VERSION"));
     ipc_source.log(&config.ipc_address);

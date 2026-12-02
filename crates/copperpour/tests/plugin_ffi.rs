@@ -564,3 +564,116 @@ fn refusal_leaves_plugin_uninitialized_so_a_subsequent_valid_init_succeeds_and_t
         "{stderr}"
     );
 }
+
+#[test]
+fn plugin_init_survives_broken_stderr_pipe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let config_path = tmp.path().join("copperpour.toml");
+    std::fs::write(&config_path, "transport = \"stdio\"\n").unwrap();
+
+    let result_file = tmp.path().join(".ffi_result.txt");
+    let stop_file = tmp.path().join(".ffi_stop");
+    let (stderr_reader, stderr_writer) = std::io::pipe().expect("create stderr pipe");
+    drop(stderr_reader);
+
+    let exe = std::env::current_exe().expect("test binary path");
+    let mut child = Command::new(exe)
+        .args(["--exact", "plugin_ffi_child_driver", "--nocapture"])
+        .current_dir(tmp.path())
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("APPDATA", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env_remove("KICAD_API_SOCKET")
+        .env_remove("RUST_LOG")
+        .env(CHILD_ENV, "1")
+        .env(RESULT_FILE_ENV, &result_file)
+        .env(STOP_FILE_ENV, &stop_file)
+        .env(PATH_MODE_ENV, "path")
+        .env(PATH_VALUE_ENV, config_path.to_str().unwrap())
+        .env_remove(SECOND_PATH_ENV)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(stderr_writer))
+        .spawn()
+        .expect("spawn plugin_ffi child with broken stderr");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    writeln!(stdin, "{}", initialize_request(1)).unwrap();
+    stdin.flush().unwrap();
+    let init = read_jsonrpc_response(&mut stdout, 1);
+    assert_eq!(init["result"]["serverInfo"]["name"], "copperpour");
+
+    writeln!(
+        stdin,
+        "{}",
+        tools_call_request(2, "list_toolboxes", json!({}))
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let call = read_jsonrpc_response(&mut stdout, 2);
+    assert_ne!(call["result"]["isError"], json!(true), "{call}");
+
+    drop(stdin);
+    std::fs::write(&stop_file, "stop").unwrap();
+    let status = child.wait().expect("wait for plugin_ffi child");
+    assert!(
+        status.success(),
+        "kicad_plugin_init panicked with broken stderr pipe: {status}"
+    );
+    let codes = std::fs::read_to_string(&result_file).unwrap();
+    assert_eq!(codes.trim(), "1");
+}
+
+#[test]
+fn plugin_init_warns_on_invalid_config_log_level() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let config_path = tmp.path().join("copperpour.toml");
+    std::fs::write(
+        &config_path,
+        "transport = \"stdio\"\nlog_level = \"debug,foo=[\"\n",
+    )
+    .unwrap();
+
+    let (mut child, result_file, stop_file) = spawn_child(
+        tmp.path(),
+        &home,
+        "path",
+        Some(config_path.to_str().unwrap()),
+        None,
+    );
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    writeln!(stdin, "{}", initialize_request(1)).unwrap();
+    stdin.flush().unwrap();
+    let init = read_jsonrpc_response(&mut stdout, 1);
+    assert_eq!(init["result"]["serverInfo"]["name"], "copperpour");
+
+    drop(stdin);
+    std::fs::write(&stop_file, "stop").unwrap();
+    let output = child.wait_with_output().expect("wait for plugin_ffi child");
+    assert!(
+        output.status.success(),
+        "kicad_plugin_init failed on invalid log_level: {}",
+        output.status
+    );
+    let codes = std::fs::read_to_string(&result_file).unwrap();
+    assert_eq!(codes.trim(), "1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Ignoring invalid log_level value \"debug,foo=[\""),
+        "expected warning naming rejected log_level in stderr, got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("falling back to \"info\""),
+        "expected fallback to info in stderr, got:\n{stderr}"
+    );
+}

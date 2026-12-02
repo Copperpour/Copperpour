@@ -5,6 +5,7 @@
 
 mod config;
 mod ffi;
+mod logging;
 mod transport;
 
 pub use ffi::*;
