@@ -100,6 +100,22 @@ impl WireRun {
     }
 }
 
+impl WireRuns {
+    pub(super) fn runs_with_wire_ids(
+        &self,
+    ) -> impl Iterator<Item = ([(f64, f64); 2], f64, Vec<&str>)> {
+        self.runs.iter().filter_map(|run| {
+            let endpoints = [mm(run.segments.first()?.a), mm(run.segments.last()?.b)];
+            let ids = run
+                .segments
+                .iter()
+                .map(|edge| self.wires[edge.wire].uuid.as_deref())
+                .collect::<Option<Vec<_>>>()?;
+            Some((endpoints, run.length_mm, ids))
+        })
+    }
+}
+
 fn hidden_power_roots(
     tree: &SexpNode,
     graph: &mut super::sch_connectivity::NetGraph,

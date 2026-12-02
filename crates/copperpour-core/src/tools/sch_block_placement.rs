@@ -2,6 +2,7 @@
 
 mod candidate;
 mod inventory;
+pub(super) mod order;
 mod poses;
 #[cfg(test)]
 mod tests;
@@ -29,10 +30,7 @@ const MAX_MOVABLE: usize = 24;
 const MAX_TRIALS: usize = 64;
 
 pub(super) fn definition() -> ToolDef {
-    let id = json!({
-        "type": "object", "required": ["uuid", "unit"], "additionalProperties": false,
-        "properties": { "uuid": { "type": "string", "minLength": 1 }, "unit": { "type": "integer", "minimum": 1 } }
-    });
+    let id = symbol_id_schema();
     let uuid_list = json!({ "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } });
     tool!(
         "preview_block_placement",
@@ -68,6 +66,13 @@ pub(super) fn definition() -> ToolDef {
         }),
         |args, ctx| async move { handle_preview_block_placement(args, ctx).await }
     )
+}
+
+fn symbol_id_schema() -> Value {
+    json!({
+        "type": "object", "required": ["uuid", "unit"], "additionalProperties": false,
+        "properties": { "uuid": { "type": "string", "minLength": 1 }, "unit": { "type": "integer", "minimum": 1 } }
+    })
 }
 
 #[derive(Deserialize)]
@@ -144,35 +149,12 @@ impl<'a> Request<'a> {
     }
 
     fn validate_targets(&self, tree: &SexpNode) -> Result<(), CallToolResult> {
-        let mut items = BTreeMap::<_, Vec<_>>::new();
-        for node in tree.children().into_iter().flatten() {
-            if let Some(uuid) = node.find_str("uuid") {
-                items.entry(uuid).or_default().push(node);
-            }
-        }
-        if let Some((&uuid, nodes)) = items.iter().find(|(_, nodes)| nodes.len() > 1) {
-            return Err(CallToolResult::error_kind(
-                ToolErrorKind::AmbiguousTarget {
-                    target: format!("schematic UUID {uuid}"),
-                    candidates: nodes
-                        .iter()
-                        .map(|node| node.head().unwrap_or("item").to_owned())
-                        .collect(),
-                },
-                format!("More than one placed item has UUID '{uuid}'."),
-            ));
-        }
+        let items = placed_items(tree)?;
         let item = |uuid: &str, field: &str| {
-            items.get(uuid).map(|nodes| nodes[0]).ok_or_else(|| {
-                let reason = format!("{field}: no placed item has UUID '{uuid}'");
-                CallToolResult::error_kind(
-                    ToolErrorKind::StaleTarget {
-                        target: uuid.to_owned(),
-                        reason: reason.clone(),
-                    },
-                    reason,
-                )
-            })
+            items
+                .get(uuid)
+                .copied()
+                .ok_or_else(|| stale_item(uuid, field))
         };
         let symbol = |id: SymbolId<'_>, field: &str| {
             let node = item(id.uuid, &format!("{field}.uuid"))?;
@@ -252,6 +234,42 @@ impl<'a> Request<'a> {
         }
         Ok(())
     }
+}
+
+fn placed_items(tree: &SexpNode) -> Result<BTreeMap<&str, &SexpNode>, CallToolResult> {
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for node in tree.children().into_iter().flatten() {
+        if let Some(uuid) = node.find_str("uuid") {
+            groups.entry(uuid).or_default().push(node);
+        }
+    }
+    if let Some((&uuid, nodes)) = groups.iter().find(|(_, nodes)| nodes.len() > 1) {
+        return Err(CallToolResult::error_kind(
+            ToolErrorKind::AmbiguousTarget {
+                target: format!("schematic UUID {uuid}"),
+                candidates: nodes
+                    .iter()
+                    .map(|node| node.head().unwrap_or("item").to_owned())
+                    .collect(),
+            },
+            format!("More than one placed item has UUID '{uuid}'."),
+        ));
+    }
+    Ok(groups
+        .into_iter()
+        .map(|(uuid, nodes)| (uuid, nodes[0]))
+        .collect())
+}
+
+fn stale_item(uuid: &str, field: &str) -> CallToolResult {
+    let reason = format!("{field}: no placed item has UUID '{uuid}'");
+    CallToolResult::error_kind(
+        ToolErrorKind::StaleTarget {
+            target: uuid.to_owned(),
+            reason: reason.clone(),
+        },
+        reason,
+    )
 }
 
 async fn handle_preview_block_placement(

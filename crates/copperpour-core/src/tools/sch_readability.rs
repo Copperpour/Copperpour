@@ -20,6 +20,7 @@ pub fn tools() -> Vec<ToolDef> {
         sch_pin_contacts::definition(),
         super::sch_cleanup::definition(),
         super::sch_block_placement::definition(),
+        super::sch_block_placement::order::definition(),
         sch_placement_check::definition(),
         super::sch_split_plan::tool_def(),
         super::sch_field_autoplace::definition(),
@@ -203,6 +204,11 @@ mod tests {
             .iter()
             .all(|tool| tool.name != "preview_block_placement"));
         assert_readability_route("preview_block_placement").await;
+    }
+
+    #[tokio::test]
+    async fn block_order_belongs_to_readability() {
+        assert_readability_route("preview_block_order").await;
     }
 
     #[tokio::test]

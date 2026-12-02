@@ -72,37 +72,11 @@ fn handle_check_schematic_page_fit(args: &Value) -> anyhow::Result<CallToolResul
             .map(|s| s.find_all("symbol"))
             .unwrap_or_default();
         for node in tree.children().unwrap_or_default() {
-            let Some(kind) = node.head() else { continue };
-            if matches!(
-                kind,
-                "version"
-                    | "generator"
-                    | "generator_version"
-                    | "uuid"
-                    | "paper"
-                    | "title_block"
-                    | "page"
-                    | "lib_symbols"
-                    | "sheet_instances"
-                    | "symbol_instances"
-                    | "embedded_files"
-                    | "embedded_fonts"
-                    | "group"
-                    | "bus_alias"
-            ) {
+            let Some(kind) = layout_item_kind(node) else {
                 continue;
-            }
+            };
             let id = json!({ "kind": kind, "uuid": node.find_str("uuid") });
-            let mut measured = Measurement {
-                frame: area.frame,
-                ..Default::default()
-            };
-            let coverage = if kind == "symbol" {
-                measure_symbol(node, &lib, title, &plot, &mut measured)
-            } else {
-                measure_item(node, kind, title, &plot, &mut measured)
-            };
-            measured.record(coverage);
+            let measured = measure_layout_item(node, kind, &lib, area.frame, title, &plot);
             if let Some(reason) = measured.missing.first() {
                 let mut missed = id.clone();
                 missed["reason"] = json!(reason);
@@ -1048,6 +1022,99 @@ fn violation(mut item: Value, bounds: SymbolBounds, intrudes: bool, frame: Bbox)
     item["title_block_intrusion"] = json!(intrudes);
     item["bounds"] = bbox_json(bounds);
     Some(item)
+}
+
+fn layout_item_kind(node: &SexpNode) -> Option<&str> {
+    let kind = node.head()?;
+    (!matches!(
+        kind,
+        "version"
+            | "generator"
+            | "generator_version"
+            | "uuid"
+            | "paper"
+            | "title_block"
+            | "page"
+            | "lib_symbols"
+            | "sheet_instances"
+            | "symbol_instances"
+            | "embedded_files"
+            | "embedded_fonts"
+            | "group"
+            | "bus_alias"
+    ))
+    .then_some(kind)
+}
+
+fn measure_layout_item(
+    node: &SexpNode,
+    kind: &str,
+    library: &[&SexpNode],
+    frame: Bbox,
+    title: SymbolBounds,
+    plot: &PlotSettings,
+) -> Measurement {
+    let mut measured = Measurement {
+        frame,
+        ..Default::default()
+    };
+    let coverage = if kind == "symbol" {
+        measure_symbol(node, library, title, plot, &mut measured)
+    } else {
+        measure_item(node, kind, title, plot, &mut measured)
+    };
+    measured.record(coverage);
+    measured
+}
+
+pub(super) struct SheetBounds {
+    area: DrawingArea,
+    plot: PlotSettings,
+}
+
+impl SheetBounds {
+    pub fn new(path: &Path, sheet: &SexpNode) -> Result<Self, &'static str> {
+        let mut plot = PlotSettings::default();
+        let (_, area) = drawing_area(path, paper_size(sheet), &mut plot);
+        Ok(Self { area: area?, plot })
+    }
+
+    pub fn item(
+        &self,
+        node: &SexpNode,
+        library: &[&SexpNode],
+    ) -> Result<Option<SymbolBounds>, &'static str> {
+        let Some(kind) = layout_item_kind(node) else {
+            return Ok(None);
+        };
+        // Measure the drawing before placement, even when it starts outside
+        // the usable page. The translated rectangle is checked by `conflict`.
+        let frame = (
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+        );
+        let title = SymbolBounds::spanning(
+            (f64::INFINITY, f64::INFINITY),
+            (f64::INFINITY, f64::INFINITY),
+        );
+        let measured = measure_layout_item(node, kind, library, frame, title, &self.plot);
+        if let Some(reason) = measured.missing.first() {
+            return Err(reason);
+        }
+        Ok(measured.bounds)
+    }
+
+    pub fn conflict(&self, bounds: SymbolBounds) -> Option<&'static str> {
+        if frame_overflow(bounds, self.area.frame) != [0.0; 4] {
+            Some("page frame")
+        } else if bounds.interiors_intersect(from_bbox(self.area.title_block)) {
+            Some("title block")
+        } else {
+            None
+        }
+    }
 }
 
 #[cfg(test)]

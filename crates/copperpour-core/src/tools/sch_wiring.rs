@@ -37,7 +37,8 @@ pub(super) use pin_contact::contact_instance_paths;
 pub(super) use power::library_power_clearance_reason;
 pub(crate) use power::{handle_batch_add_power_symbol, select_power_symbol_rotation};
 pub(super) use routing::{
-    draw_route_with_drawn_pins, ordered_route_paths, route_between_where, route_paths, RouteGuard,
+    draw_route, draw_route_with_drawn_pins, ordered_route_paths, route_between_where, route_paths,
+    RouteGuard,
 };
 pub(crate) use routing::{route_between_pins, route_blocked, PinRoute};
 pub(crate) use wires::{
