@@ -10,6 +10,7 @@ import io
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -438,6 +439,30 @@ class Submission(unittest.TestCase):
         # KiCad's v1 schema has no AGPL entry; this is its documented fallback.
         self.assertEqual(meta["license"], "open-source")
         self.assertEqual(validate_pcm.validate_metadata(meta, "submission"), [])
+
+    def test_settings_retention_in_merged_zip_and_submission(self):
+        result, merged = run_merge(self.tmp, self.zips)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with zipfile.ZipFile(merged) as archive:
+            archive_meta = json.loads(archive.read("metadata.json"))
+        catalog = self.tmp / "submission.json"
+        result = subprocess.run(
+            [sys.executable, str(PACKAGING / "pcm-submission-metadata.py"),
+             "--version", "0.0.0", "--base-url", self.URL, "--out", str(catalog), str(merged)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        catalog_meta = json.loads(catalog.read_text(encoding="utf-8"))
+        settings = "plugins/com_github_copperpour_copperpour/settings.json"
+        for source, meta in (("merged ZIP", archive_meta), ("catalog", catalog_meta)):
+            rules = meta["keep_on_update"] + meta["versions"][0].get("keep_on_update", [])
+            for prefix in ("", "/"):
+                with self.subTest(source=source, prefix=prefix):
+                    path = prefix + settings
+                    self.assertTrue(any(re.search(rule, path) for rule in rules))
+                    self.assertFalse(any(re.search(rule, path + ".bak") for rule in rules))
+                    sibling = path.replace("settings.json", "plugin.json")
+                    self.assertFalse(any(re.search(rule, sibling) for rule in rules))
 
     def test_one_zip_per_platform_is_refused(self):
         # What v0.16.0 submitted: "package versions must have unique version numbers".
