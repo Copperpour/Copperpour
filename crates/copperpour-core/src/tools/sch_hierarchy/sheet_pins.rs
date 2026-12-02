@@ -107,6 +107,21 @@ fn sheet_pin_rotation_for(side: &str) -> Result<f64, CallToolResult> {
     })
 }
 
+/// The rotation for a new pin on `side`, refused on `field` unless (x, y)
+/// lies on that edge of the sheet box.
+pub(in crate::tools) fn checked_pin_rotation(
+    sheet: &cse::Sheet,
+    side: &str,
+    (x, y): (f64, f64),
+    field: &str,
+) -> Result<f64, CallToolResult> {
+    let rotation = sheet_pin_rotation_for(side)?;
+    match sheet_edge_problem(SheetBox::of(sheet), sheet.name(), side, x, y) {
+        Some((_, reason)) => Err(invalid_arg(field, &reason)),
+        None => Ok(rotation),
+    }
+}
+
 /// A sheet block's box: top-left corner plus size, in schematic millimetres.
 #[derive(Clone, Copy)]
 pub(super) struct SheetBox {
@@ -215,18 +230,30 @@ fn ensure_pin_is_on_sheet_edge(
     x: f64,
     y: f64,
 ) -> Result<(), CallToolResult> {
-    let Some(edge) = sheet_box.edge(side) else {
-        return Ok(());
-    };
+    match sheet_edge_problem(sheet_box, sheet_name, side, x, y) {
+        Some((axis, reason)) => Err(invalid_arg(axis, &reason)),
+        None => Ok(()),
+    }
+}
+
+/// The axis and reason when (x, y) is not on `side` of the box.
+fn sheet_edge_problem(
+    sheet_box: SheetBox,
+    sheet_name: &str,
+    side: &str,
+    x: f64,
+    y: f64,
+) -> Option<(&'static str, String)> {
+    let edge = sheet_box.edge(side)?;
     let coordinate_on = |axis: &str| if axis == "x" { x } else { y };
 
     let axis = edge.axis;
     let actual = coordinate_on(axis);
     let expected = edge.coordinate;
     if (actual - expected).abs() > SHEET_PIN_EDGE_TOLERANCE_MM {
-        return Err(invalid_arg(
+        return Some((
             axis,
-            &format!(
+            format!(
                 "{axis} = {actual} is not on the '{side}' edge of sheet '{sheet_name}', which is \
                  {axis} = {expected}. KiCad relocates a sheet pin whose position and side \
                  disagree, so the pin would not stay where this call puts it"
@@ -240,9 +267,9 @@ fn ensure_pin_is_on_sheet_edge(
     let along = coordinate_on(span_axis);
     let (start, end) = (edge.span_start, edge.span_end);
     if along < start - SHEET_PIN_EDGE_TOLERANCE_MM || along > end + SHEET_PIN_EDGE_TOLERANCE_MM {
-        return Err(invalid_arg(
+        return Some((
             span_axis,
-            &format!(
+            format!(
                 "{span_axis} = {along} is past the end of the '{side}' edge of sheet \
                  '{sheet_name}', which runs from {span_axis} = {start} to {end}. KiCad clamps a \
                  sheet pin to the nearest corner rather than leaving it off the box, so the pin \
@@ -250,7 +277,7 @@ fn ensure_pin_is_on_sheet_edge(
             ),
         ));
     }
-    Ok(())
+    None
 }
 
 /// Refuse a whole import that would run an edge past its corner.

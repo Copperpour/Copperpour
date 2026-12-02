@@ -41,6 +41,7 @@ pub(super) use routing::{
     RouteGuard,
 };
 pub(crate) use routing::{route_between_pins, route_blocked, PinRoute};
+pub(super) use wires::insert_wire_with_uuids;
 pub(crate) use wires::{
     insert_wire_with_junctions, reconcile_junctions_after_wire_deletions, reconcile_junctions_at,
     reconcile_junctions_for_placement,

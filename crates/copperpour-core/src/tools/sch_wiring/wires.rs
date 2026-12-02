@@ -187,9 +187,25 @@ pub(super) fn insert_wire_with_exits(
     content: String,
     tree: Option<&copperpour_sexp::SexpNode>,
     exits: &[(f64, f64)],
+    from: (f64, f64),
+    to: (f64, f64),
+) -> String {
+    let new_uuid = copperpour_sexp::writer::new_uuid;
+    insert_wire_with_uuids(content, tree, exits, from, to, false, new_uuid)
+}
+
+/// [`insert_wire_with_exits`] with caller-chosen UUIDs. `exact_junctions`
+/// dots only points that lie exactly on the new wire.
+pub(in crate::tools) fn insert_wire_with_uuids(
+    content: String,
+    tree: Option<&copperpour_sexp::SexpNode>,
+    exits: &[(f64, f64)],
     (x1, y1): (f64, f64),
     (x2, y2): (f64, f64),
+    exact_junctions: bool,
+    mut next_uuid: impl FnMut() -> String,
 ) -> String {
+    use copperpour_sexp::schematic::{format_junction_with_uuid, format_wire_with_uuid};
     let mut existing_wires = tree.map(extract_wires).unwrap_or_default();
 
     // Existing junction positions, so a hit already marked isn't re-inserted
@@ -206,20 +222,27 @@ pub(super) fn insert_wire_with_exits(
         y2,
         uuid: None,
     };
-    existing_wires.push(new_wire);
+    existing_wires.push(new_wire.clone());
 
     let junctions = new_wire_junctions(&existing_wires, exits, (x1, y1), (x2, y2));
 
     let mut c = content;
-    c = insert_before_close(&c, &format_wire(x1, y1, x2, y2));
+    c = insert_before_close(&c, &format_wire_with_uuid(x1, y1, x2, y2, &next_uuid()));
     for (jx, jy) in junctions {
+        // A tolerant candidate close to a route can be a T between old wires
+        // that is electrically separate from this route in the saved file.
+        if exact_junctions
+            && !crate::tools::sch_connectivity::schematic_point_on_wire((jx, jy), &new_wire)
+        {
+            continue;
+        }
         if existing_junctions
             .iter()
             .any(|(ex, ey)| copperpour_sexp::geometry::points_coincident(jx, jy, *ex, *ey, 0.01))
         {
             continue;
         }
-        c = insert_before_close(&c, &format_junction(jx, jy));
+        c = insert_before_close(&c, &format_junction_with_uuid(jx, jy, &next_uuid()));
     }
     c
 }

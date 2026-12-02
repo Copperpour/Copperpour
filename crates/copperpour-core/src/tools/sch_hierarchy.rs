@@ -41,6 +41,7 @@ pub(crate) use saved_hierarchy::{
     load_saved_hierarchy, natural_compare, SavedHierarchy, SavedHierarchyError,
 };
 pub(crate) use sheet_files::MAX_HIERARCHY_DEPTH;
+pub(super) use sheet_pins::checked_pin_rotation;
 pub(crate) use sheet_pins::ALLOWED_PIN_TYPES;
 
 use hierarchy_query::handle_get_sheet_hierarchy;
@@ -294,6 +295,7 @@ pub fn tools() -> Vec<ToolDef> {
         ),
         super::sch_instance_repair::tool(),
         super::sch_transfer::tool(),
+        super::sch_transfer::split_tool(),
         tool!(
             "import_sheet_pins",
             "Scan the child sheet's hierarchical_labels and auto-generate matching pins on \

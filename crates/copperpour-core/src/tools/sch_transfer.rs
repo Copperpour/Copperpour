@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 
 const OPERATION: &str = "move_schematic_objects_between_sheets";
 
+mod split;
+pub(super) use split::split_tool;
+
 pub(super) fn tool() -> ToolDef {
     tool!(
         "move_schematic_objects_between_sheets",
@@ -31,7 +34,13 @@ pub(super) fn tool() -> ToolDef {
          the same transaction. Refuses collisions and unsafe net-name or sheet dependencies. \
          Recovery completes the journaled move forward unless a file it read has changed. \
          Never deletes a source sheet.",
-        json!({
+        transfer_schema(),
+        |args, ctx| async move { handle_transfer(args, ctx, OPERATION).await }
+    )
+}
+
+fn transfer_schema() -> Value {
+    json!({
             "type": "object", "additionalProperties": false,
             "properties": {
                 "schematic": {"type":"string", "description":"Project entry .kicad_sch beside its same-named .kicad_pro"},
@@ -43,9 +52,7 @@ pub(super) fn tool() -> ToolDef {
                 "expected_plan_revision": {"type":"string", "description":"Exact plan_revision returned by a current dry run; required for apply"}
             },
             "required":["schematic","source_sheet_instance","destination_sheet_instance","object_uuids","offset_x_mm","offset_y_mm"]
-        }),
-        |args, ctx| async move { handle_move_schematic_objects_between_sheets(args, ctx).await }
-    )
+    })
 }
 
 #[derive(Debug)]
@@ -74,11 +81,14 @@ const ARGUMENTS: [&str; 8] = [
 impl Request {
     /// Read every argument by name, refusing unknown, missing and mistyped ones
     /// before anything is planned.
-    fn from_args(args: &Value) -> std::result::Result<Self, CallToolResult> {
+    fn from_args(args: &Value, operation: &str) -> std::result::Result<Self, CallToolResult> {
         let Some(object) = args.as_object() else {
             return Err(invalid_arg("arguments", "must be an object"));
         };
-        if let Some(unknown) = object.keys().find(|key| !ARGUMENTS.contains(&key.as_str())) {
+        if let Some(unknown) = object.keys().find(|key| {
+            !(ARGUMENTS.contains(&key.as_str())
+                || (operation == split::OPERATION && key.as_str() == "boundary"))
+        }) {
             return Err(invalid_arg(unknown, "is not an argument of this tool"));
         }
         let text = |field: &str| {
@@ -163,6 +173,8 @@ struct Document {
 }
 
 struct Plan {
+    input_revision: String,
+    split_global_pins: super::sch_split_plan::GlobalNetPins,
     root: PathBuf,
     documents: BTreeMap<PathBuf, Document>,
     board: Option<PathBuf>,
@@ -184,35 +196,36 @@ struct PendingTransaction {
     directory: PathBuf,
 }
 
-fn blocked(reason: impl ToString) -> CallToolResult {
+fn blocked(operation: &str, reason: impl ToString) -> CallToolResult {
     let reason = reason.to_string();
     CallToolResult::error_kind(
         ToolErrorKind::PlanBlocked {
-            operation: OPERATION.into(),
+            operation: operation.into(),
             reasons: vec![reason.clone()],
         },
         format!("Transfer was not applied. {reason}"),
     )
 }
 
-fn stale_plan(target: &Path) -> CallToolResult {
+fn stale_plan(operation: &str, target: &Path) -> CallToolResult {
     CallToolResult::error_kind(
         ToolErrorKind::StaleTarget {
             target: target.display().to_string(),
             reason: "the project or verification changed since the dry run".into(),
         },
-        "Transfer was not applied: run move_schematic_objects_between_sheets as a dry run again and pass its plan_revision.",
+        format!("Transfer was not applied: run {operation} as a dry run again and pass its plan_revision."),
     )
 }
 
-async fn handle_move_schematic_objects_between_sheets(
+async fn handle_transfer(
     args: &Value,
     ctx: &ToolContext,
+    operation: &'static str,
 ) -> Result<CallToolResult> {
     use crate::outcome::{self, OutcomeStatus};
-    let result = match transfer(args, ctx).await {
+    let result = match transfer(args, ctx, operation).await {
         Ok(result) => result,
-        Err(error) => blocked(format!("{error:#}")),
+        Err(error) => blocked(operation, format!("{error:#}")),
     };
     let uncertain = crate::mcp::error::extract_error_kind(&result)
         .is_some_and(|kind| kind == "mutation_outcome_uncertain");
@@ -242,8 +255,12 @@ async fn handle_move_schematic_objects_between_sheets(
     ))
 }
 
-async fn transfer(args: &Value, ctx: &ToolContext) -> Result<CallToolResult> {
-    let request = match Request::from_args(args) {
+async fn transfer(
+    args: &Value,
+    ctx: &ToolContext,
+    operation: &'static str,
+) -> Result<CallToolResult> {
+    let request = match Request::from_args(args, operation) {
         Ok(request) => request,
         Err(refusal) => return Ok(refusal),
     };
@@ -256,20 +273,34 @@ async fn transfer(args: &Value, ctx: &ToolContext) -> Result<CallToolResult> {
             "Apply requires the plan revision returned by a current dry run.",
         ));
     }
-    let mut plan = match Plan::prepare(&request) {
+    let boundary = if operation == split::OPERATION {
+        match split::Boundary::from_args(args) {
+            Ok(boundary) => Some(boundary),
+            Err(error) => return Ok(error),
+        }
+    } else {
+        None
+    };
+    let mut plan = match Plan::prepare_transfer(&request, boundary.as_ref()) {
         Ok(plan) => plan,
         Err(error) if error.is::<StalePlanInputs>() => {
-            return Ok(stale_plan(&error.downcast::<StalePlanInputs>()?.0));
+            return Ok(stale_plan(
+                operation,
+                &error.downcast::<StalePlanInputs>()?.0,
+            ));
         }
         Err(error) if error.is::<PendingTransaction>() => {
             let pending = error.downcast::<PendingTransaction>()?;
             return Ok(super::stuck_transaction_journal_result(
                 &pending.journal,
                 &pending.directory,
-                OPERATION,
+                operation,
             ));
         }
-        Err(error) => return Ok(blocked(format!("{error:#}"))),
+        Err(error) if error.is::<split::Refused>() => {
+            return Ok(error.downcast::<split::Refused>()?.0);
+        }
+        Err(error) => return Ok(blocked(operation, format!("{error:#}"))),
     };
     if let Some(error) = super::pcb_board::refuse_if_project_locked_by_kicad(
         &plan.root.with_extension("kicad_pro"),
@@ -279,23 +310,23 @@ async fn transfer(args: &Value, ctx: &ToolContext) -> Result<CallToolResult> {
     }
     for path in plan.instances.values().collect::<BTreeSet<_>>() {
         if let Err(error) = copperpour_sexp::writer::ensure_kicad_design_document_is_closed(path) {
-            return Ok(blocked(error));
+            return Ok(blocked(operation, error));
         }
     }
     if let Some(board) = &plan.board {
-        if let Some(error) = closed_board(ctx, board).await? {
+        if let Some(error) = closed_board(ctx, board, operation).await? {
             return Ok(error);
         }
     }
     match verify_with_kicad(&plan, &ctx.config.kicad_cli).await {
         Ok(Some(verified)) => {
             if let Err(error) = plan.finalize_pcb(&verified) {
-                return Ok(blocked(format!("{error:#}")));
+                return Ok(blocked(operation, format!("{error:#}")));
             }
             plan.report["connectivity_impacts"] = json!(verified.impacts);
             plan.report["verification"] = json!({"status":"passed", "source":"kicad_cli", "netlist":"equivalent_pin_partitions", "erc":"no_new_violations"});
         }
-        Ok(None) if request.dry_run => {
+        Ok(None) if request.dry_run && boundary.is_none() => {
             plan.report["verification"] =
                 json!({"status":"not_run", "source":"kicad_cli", "reason":"kicad_cli_unavailable"});
             plan.report["connectivity_impacts"] = Value::Null;
@@ -304,14 +335,18 @@ async fn transfer(args: &Value, ctx: &ToolContext) -> Result<CallToolResult> {
             }
         }
         Ok(None) => {
-            return Ok(blocked(
-                "kicad-cli is required; no unverified apply is supported",
-            ))
+            let reason = if boundary.is_some() {
+                "kicad-cli is required to preview or apply a split"
+            } else {
+                "kicad-cli is required; no unverified apply is supported"
+            };
+            return Ok(blocked(operation, reason));
         }
         Err(error) => {
-            return Ok(blocked(format!(
-                "KiCad candidate verification failed: {error:#}"
-            )))
+            return Ok(blocked(
+                operation,
+                format!("KiCad candidate verification failed: {error:#}"),
+            ))
         }
     }
     plan.report["affected_files"] = json!(plan
@@ -320,28 +355,29 @@ async fn transfer(args: &Value, ctx: &ToolContext) -> Result<CallToolResult> {
         .filter(|(_, doc)| doc.before != doc.after)
         .map(|(path, _)| path)
         .collect::<Vec<_>>());
-    let revision = plan.revision(&request);
+    let revision = plan.revision();
     plan.report["plan_revision"] = json!(revision);
     if request.dry_run {
         plan.report["status"] = json!("planned");
         return Ok(CallToolResult::json(&plan.report));
     }
     if request.expected_plan_revision.as_deref() != Some(revision.as_str()) {
-        return Ok(stale_plan(&plan.root));
+        return Ok(stale_plan(operation, &plan.root));
     }
     // A long CLI verification must not leave the board-open observation stale.
     if let Some(board) = &plan.board {
-        if let Some(error) = closed_board(ctx, board).await? {
+        if let Some(error) = closed_board(ctx, board, operation).await? {
             return Ok(error);
         }
     } else if plan.root.with_extension("kicad_pcb").try_exists()? {
         return Ok(blocked(
+            operation,
             "A project PCB appeared during verification; plan again",
         ));
     }
     for path in optional_project_inputs(&plan.root) {
         if !plan.documents.contains_key(&path) && path.try_exists()? {
-            return Ok(stale_plan(&plan.root));
+            return Ok(stale_plan(operation, &plan.root));
         }
     }
     if let Some(error) = super::pcb_board::refuse_if_project_locked_by_kicad(
@@ -355,12 +391,15 @@ async fn transfer(args: &Value, ctx: &ToolContext) -> Result<CallToolResult> {
         plan.transitions(),
     ) {
         Ok(commit) => commit,
-        Err(failure) => return Ok(transaction_failure_result(failure)),
+        Err(failure) => return Ok(transaction_failure_result(failure, operation)),
     };
-    Ok(report_committed_transfer(plan, &commit.id))
+    Ok(report_committed_transfer(plan, &commit.id, operation))
 }
 
-fn transaction_failure_result(failure: copperpour_sexp::TransactionFailure) -> CallToolResult {
+fn transaction_failure_result(
+    failure: copperpour_sexp::TransactionFailure,
+    operation: &str,
+) -> CallToolResult {
     use copperpour_sexp::{SexpError, TransactionConflictKind as Phase};
     match (failure.error, failure.journal) {
         (
@@ -371,7 +410,7 @@ fn transaction_failure_result(failure: copperpour_sexp::TransactionFailure) -> C
                 ..
             },
             None,
-        ) => super::revision_conflict_result(&path, OPERATION),
+        ) => super::revision_conflict_result(&path, operation),
         (
             SexpError::TransactionConflict {
                 path,
@@ -380,7 +419,7 @@ fn transaction_failure_result(failure: copperpour_sexp::TransactionFailure) -> C
                 ..
             },
             _,
-        ) => super::stuck_transaction_journal_result(&journal, &path, OPERATION),
+        ) => super::stuck_transaction_journal_result(&journal, &path, operation),
         (
             SexpError::TransactionConflict {
                 path,
@@ -389,12 +428,12 @@ fn transaction_failure_result(failure: copperpour_sexp::TransactionFailure) -> C
                 ..
             },
             _,
-        ) => super::transaction_after_image_result(&journal, &path, OPERATION),
-        (error, None) => blocked(error),
+        ) => super::transaction_after_image_result(&journal, &path, operation),
+        (error, None) => blocked(operation, error),
         // A retained journal, which may be an older one replayed first.
         (error, Some(journal)) => CallToolResult::error_kind(
             ToolErrorKind::MutationOutcomeUncertain {
-                operation: OPERATION.into(),
+                operation: operation.into(),
                 path: journal.display().to_string(),
                 reason: error.to_string(),
             },
@@ -408,31 +447,44 @@ fn transaction_failure_result(failure: copperpour_sexp::TransactionFailure) -> C
     }
 }
 
-fn report_committed_transfer(mut plan: Plan, transaction_id: &str) -> CallToolResult {
+fn report_committed_transfer(
+    mut plan: Plan,
+    transaction_id: &str,
+    operation: &str,
+) -> CallToolResult {
     for (path, doc) in &plan.documents {
         if !read_consistent(path).is_ok_and(|source| source == doc.after) {
             return super::mutation_outcome_uncertain(
                 path,
-                OPERATION,
+                operation,
                 format!(
                     "Transaction {transaction_id} completed but readback differs from the verified candidate. Inspect the saved project before retrying."
                 ),
             );
         }
     }
-    plan.report["status"] = json!("moved");
+    plan.report["status"] = json!(if operation == split::OPERATION {
+        "split"
+    } else {
+        "moved"
+    });
     plan.report["transaction_id"] = json!(transaction_id);
     CallToolResult::json(&plan.report)
 }
 
-async fn closed_board(ctx: &ToolContext, board: &Path) -> Result<Option<CallToolResult>> {
+async fn closed_board(
+    ctx: &ToolContext,
+    board: &Path,
+    operation: &str,
+) -> Result<Option<CallToolResult>> {
     let state = super::live_board::observe(ctx, board, |_, _| Ok(())).await?;
-    Ok(board_state_refusal(&state, board))
+    Ok(board_state_refusal(&state, board, operation))
 }
 
 fn board_state_refusal(
     state: &super::live_board::LiveBoard<()>,
     board: &Path,
+    operation: &str,
 ) -> Option<CallToolResult> {
     use super::live_board::LiveBoard;
     use copperpour_ipc::UnreachableReason::{NoListener, NotConfigured};
@@ -447,7 +499,7 @@ fn board_state_refusal(
             candidates,
             ..
         } if candidates.is_empty() => super::pcb_board::board_lock_refusal(board),
-        _ => Some(blocked("Cannot prove that the project PCB is closed. Close it cleanly and retry; live or uncertain board state cannot accept saved schematic-path edits.")),
+        _ => Some(blocked(operation, "Cannot prove that the project PCB is closed. Close it cleanly and retry; live or uncertain board state cannot accept saved schematic-path edits.")),
     }
 }
 
@@ -483,8 +535,8 @@ impl Plan {
 
     /// Binds the request and every bound file's before and after image, so an
     /// apply refuses unless it would write exactly what the dry run reported.
-    fn revision(&self, request: &Request) -> String {
-        let inputs = Self::input_revision(request, &self.documents);
+    fn revision(&self) -> String {
+        let inputs = &self.input_revision;
         let mut digest = Sha256::new();
         let mut field = |bytes: &[u8]| {
             digest.update((bytes.len() as u64).to_le_bytes());
@@ -502,7 +554,11 @@ impl Plan {
         format!("{inputs}.{}", crate::hex::encode_hex(&digest.finalize()))
     }
 
-    fn input_revision(request: &Request, documents: &BTreeMap<PathBuf, Document>) -> String {
+    fn input_revision(
+        request: &Request,
+        documents: &BTreeMap<PathBuf, Document>,
+        boundary: Option<&split::Boundary>,
+    ) -> String {
         let mut digest = Sha256::new();
         let mut field = |bytes: &[u8]| {
             digest.update((bytes.len() as u64).to_le_bytes());
@@ -518,6 +574,10 @@ impl Plan {
         for (path, doc) in documents {
             field(path.as_os_str().as_encoded_bytes());
             field(doc.before.as_bytes());
+        }
+        if let Some(boundary) = boundary {
+            field(split::OPERATION.as_bytes());
+            field(json!(boundary).to_string().as_bytes());
         }
         crate::hex::encode_hex(&digest.finalize())
     }
@@ -626,7 +686,12 @@ impl Plan {
         self.update_net_name_dependencies(verified)
     }
 
+    #[cfg(test)]
     fn prepare(request: &Request) -> Result<Self> {
+        Self::prepare_transfer(request, None)
+    }
+
+    fn prepare_transfer(request: &Request, boundary: Option<&split::Boundary>) -> Result<Self> {
         ensure!(
             request.offset_x_mm.is_finite() && request.offset_y_mm.is_finite(),
             "Offsets must be finite"
@@ -736,13 +801,14 @@ impl Plan {
         } else {
             None
         };
+        let input_revision = Self::input_revision(request, &documents, boundary);
         if !request.dry_run {
             if let Some((input, _)) = request
                 .expected_plan_revision
                 .as_deref()
                 .and_then(|rev| rev.split_once('.'))
             {
-                if input != Self::input_revision(request, &documents) {
+                if input != input_revision {
                     return Err(StalePlanInputs(root).into());
                 }
             }
@@ -822,6 +888,21 @@ impl Plan {
                 ensure!(tree.find(tag).is_none(), "Affected sheet uses unsupported '{tag}'; resolve bus, netclass directive or legacy instance-table semantics before transfer");
             }
         }
+        let split = boundary
+            .map(|boundary| {
+                split::StagedBoundary::cut(boundary, request, source, &source_tree, &selected)
+            })
+            .transpose()?;
+        // Only the in-memory source is cut. Documents retain the original
+        // before images for both native verification and the commit read set.
+        let source = split
+            .as_ref()
+            .map_or(source.as_str(), |split| &split.cut_source);
+        let source_tree = if split.is_some() {
+            parse_sexp(source)?
+        } else {
+            source_tree
+        };
         let items = object_blocks(source)?;
         ensure!(
             selected.iter().all(|uuid| items.contains_key(uuid)),
@@ -834,6 +915,7 @@ impl Plan {
         let mut netlist_identities: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut definitions = BTreeMap::new();
         let mut moved_ids = BTreeSet::new();
+        let mut existing_ids = BTreeSet::new();
         for uuid in &selected {
             let (start, end) = items[uuid];
             let block = &source[start..end];
@@ -919,8 +1001,16 @@ impl Plan {
                 "Moved object or pin UUID conflicts with an unselected object in '{}'",
                 path.display()
             );
+            if split.is_some() {
+                existing_ids.extend(ids);
+            }
         }
-        check_boundary(&source_tree, &selected, false)?;
+        check_boundary(
+            &source_tree,
+            &selected,
+            false,
+            split.as_ref().map(|plan| &plan.local_aliases),
+        )?;
         let mut destination_after = destination.to_owned();
         if !definitions.is_empty() {
             let lib_range = find_direct_child_blocks(destination, "kicad_sch")
@@ -975,8 +1065,21 @@ impl Plan {
             anchor
         };
         destination_after = apply_edits(destination_after, vec![SexpEdit::insert(anchor, blocks)]);
-        check_boundary(&parse_sexp(&destination_after)?, &selected, true)?;
-        let source_after = apply_edits(source.to_owned(), source_edits);
+        check_boundary(&parse_sexp(&destination_after)?, &selected, true, None)?;
+        let mut source_after = apply_edits(source.to_owned(), source_edits);
+        let mut split_global_pins = Vec::new();
+        let boundary_report = if let Some(mut split) = split {
+            existing_ids.extend(moved_ids);
+            split_global_pins = std::mem::take(&mut split.global_pins);
+            Some(split.reconnect(
+                &mut source_after,
+                &mut destination_after,
+                &input_revision,
+                existing_ids,
+            )?)
+        } else {
+            None
+        };
         parse_sexp(&source_after)?;
         validate_instances(
             &source_path,
@@ -1025,7 +1128,7 @@ impl Plan {
             .filter(|(_, doc)| doc.before != doc.after)
             .map(|(path, _)| path.display().to_string())
             .collect::<Vec<_>>();
-        let report = json!({
+        let mut report = json!({
             "dry_run":request.dry_run, "source":"saved_project", "objects":moved,
             "source_sheet_instance":request.source_sheet_instance,
             "destination_sheet_instance":request.destination_sheet_instance,
@@ -1037,7 +1140,12 @@ impl Plan {
             "connectivity_impacts":[],
             "limitations":["Saved-file operation; reload editors after completion", "Sheet-local net names can change with the hierarchy prefix"]
         });
+        if let Some(boundary_report) = boundary_report {
+            report["boundary"] = boundary_report;
+        }
         Ok(Self {
+            input_revision,
+            split_global_pins,
             root,
             documents,
             board,
@@ -1931,7 +2039,12 @@ fn check_project_net_dependencies(
 
 /// Refuse physical boundary connections and name-based local boundaries before
 /// asking KiCad. Global labels and power nets are checked by the full netlist.
-fn check_boundary(tree: &SexpNode, selected: &BTreeSet<String>, destination: bool) -> Result<()> {
+fn check_boundary(
+    tree: &SexpNode,
+    selected: &BTreeSet<String>,
+    destination: bool,
+    split_local_aliases: Option<&BTreeSet<String>>,
+) -> Result<()> {
     use copperpour_sexp::geometry::{point_on_segment, points_coincident};
     use copperpour_sexp::schematic::pin_endpoint;
     type Point = (f64, f64);
@@ -2055,7 +2168,7 @@ fn check_boundary(tree: &SexpNode, selected: &BTreeSet<String>, destination: boo
         let crosses = occurrences.iter().any(|(is_selected, _)| *is_selected)
             && occurrences.iter().any(|(is_selected, _)| !*is_selected);
         let local = occurrences.iter().any(|(_, local)| *local);
-        ensure!(!crosses || !local, "Sheet-local label or power name '{name}' crosses the {} selection boundary. Explicitly rewire or rename it before transfer", if destination {"destination"} else {"source"});
+        ensure!(!crosses || !local || split_local_aliases.is_some_and(|aliases| aliases.contains(&name)), "Sheet-local label or power name '{name}' crosses the {} selection boundary. Explicitly rewire or rename it before transfer", if destination {"destination"} else {"source"});
     }
     let touch = |point: Point, g: &Geometry| {
         g.points
@@ -2388,6 +2501,21 @@ async fn verify_with_kicad(plan: &Plan, cli_path: &str) -> Result<Option<Verifie
         netlists[0] == netlists[1],
         "Before/after KiCad netlists differ in component identities, effective component settings, pin connectivity, or effective netclasses"
     );
+    for (names, pins) in &plan.split_global_pins {
+        for (stage, net_names) in ["original", "finished"].into_iter().zip(&net_names) {
+            let observed: PinPartition = net_names
+                .iter()
+                .filter(|(_, observed)| names.contains(*observed))
+                .flat_map(|(partition, _)| partition.iter().cloned())
+                .collect();
+            ensure!(
+                observed.is_superset(pins),
+                "The {stage} KiCad netlist does not prove that the approved global net \
+                 {names:?} contains {:?}",
+                pins.difference(&observed).collect::<Vec<_>>(),
+            );
+        }
+    }
     for (key, count) in &violations[1] {
         ensure!(
             *count <= *violations[0].get(key).unwrap_or(&0),
@@ -2888,7 +3016,7 @@ mod tests {
             json!({"sheets":sheets}).to_string()
         };
         let plan = Plan::prepare(&request).unwrap();
-        let revision = plan.revision(&request);
+        let revision = plan.revision();
         for (missing_netlist, missing_erc, finding, expected) in [
             (true, false, None, "KiCad netlist did not cover"),
             (false, false, Some(Value::Null), "has no 'violations' array"),
@@ -3689,18 +3817,18 @@ mod tests {
         ] {
             let tree=parse_sexp(&format!("(kicad_sch (lib_symbols) (wire (pts (xy 0 0) (xy 10 0)) (uuid selected)) {remainder})")).unwrap();
             for destination in [false, true] {
-                let error = check_boundary(&tree, &selected, destination).unwrap_err();
+                let error = check_boundary(&tree, &selected, destination, None).unwrap_err();
                 assert!(error.to_string().contains("Physical"), "{error:#}");
             }
         }
         let tree=parse_sexp("(kicad_sch (lib_symbols) (label \"SCOPE\" (at 0 0 0) (uuid selected)) (label \"SCOPE\" (at 50 50 0) (uuid other)))").unwrap();
-        assert!(check_boundary(&tree, &selected, false)
+        assert!(check_boundary(&tree, &selected, false, None)
             .err()
             .unwrap()
             .to_string()
             .contains("Sheet-local"));
         let tree=parse_sexp("(kicad_sch (lib_symbols) (global_label \"GND\" (at 0 0 0) (uuid selected)) (global_label \"GND\" (at 50 50 0) (uuid other)))").unwrap();
-        check_boundary(&tree, &selected, false).unwrap();
+        check_boundary(&tree, &selected, false, None).unwrap();
     }
 
     #[test]
@@ -4137,20 +4265,20 @@ mod tests {
                 "ipc:///tmp/kicad/api-2.sock".into(),
             ],
         };
-        let refusal = body(&board_state_refusal(&ambiguous, &board).unwrap());
+        let refusal = body(&board_state_refusal(&ambiguous, &board, OPERATION).unwrap());
         assert_eq!(refusal["error"]["kind"], "plan_blocked", "{refusal}");
         for reason in [
             UnreachableReason::NotConfigured,
             UnreachableReason::NoListener,
         ] {
-            assert!(board_state_refusal(&state(reason), &board).is_none());
+            assert!(board_state_refusal(&state(reason), &board, OPERATION).is_none());
         }
         for reason in [
             UnreachableReason::AccessDenied,
             UnreachableReason::HandshakeFailed,
             UnreachableReason::TransportError,
         ] {
-            let refusal = body(&board_state_refusal(&state(reason), &board).unwrap());
+            let refusal = body(&board_state_refusal(&state(reason), &board, OPERATION).unwrap());
             assert_eq!(refusal["error"]["kind"], "plan_blocked", "{reason:?}");
         }
     }
@@ -4207,13 +4335,16 @@ mod tests {
             journal: retained.then(|| journal.clone().into_boxed_path()),
         };
         let shown_journal = copperpour_sexp::paths::display_path(&journal);
-        let before = body(&transaction_failure_result(failure(
-            Phase::BeforeImage,
-            false,
-        )));
+        let before = body(&transaction_failure_result(
+            failure(Phase::BeforeImage, false),
+            OPERATION,
+        ));
         assert_eq!(before["error"]["kind"], "conflict", "{before}");
         assert!(!before.to_string().contains(&shown_journal), "{before}");
-        let recovery = body(&transaction_failure_result(failure(Phase::Recovery, false)));
+        let recovery = body(&transaction_failure_result(
+            failure(Phase::Recovery, false),
+            OPERATION,
+        ));
         assert_eq!(recovery["error"]["kind"], "conflict", "{recovery}");
         assert_eq!(
             recovery["error"]["paths"],
@@ -4221,10 +4352,10 @@ mod tests {
             "{recovery}"
         );
         for retained in [false, true] {
-            let after = body(&transaction_failure_result(failure(
-                Phase::AfterImage,
-                retained,
-            )));
+            let after = body(&transaction_failure_result(
+                failure(Phase::AfterImage, retained),
+                OPERATION,
+            ));
             assert_eq!(
                 after["error"]["kind"], "mutation_outcome_uncertain",
                 "{after}"
@@ -4248,7 +4379,7 @@ mod tests {
         std::fs::write(&destination, newer).unwrap();
         let changed = snapshot(dir.path());
 
-        let result = body(&report_committed_transfer(plan, &commit.id));
+        let result = body(&report_committed_transfer(plan, &commit.id, OPERATION));
         assert_eq!(result["error"]["kind"], "mutation_outcome_uncertain");
         assert!(result["message"].as_str().unwrap().contains(&commit.id));
         assert!(result.get("transaction_id").is_none(), "{result}");
@@ -4461,7 +4592,7 @@ mod tests {
                 std::fs::write(&rules, format!("(version 1)\n(rule \"sheet\" {clause})\n"))
                     .unwrap();
                 // Bind the current inputs so the revision check cannot mask the rule refusal.
-                let revision = Plan::prepare(&request).unwrap().revision(&request);
+                let revision = Plan::prepare(&request).unwrap().revision();
                 let before = snapshot(dir.path());
                 for dry_run in [true, false] {
                     let response = handler
@@ -5075,7 +5206,7 @@ mod tests {
             .contains("Ungroup"));
         assert_eq!(before, snapshot(dir.path()));
         let tree=parse_sexp("(kicad_sch (lib_symbols) (label \"GND\" (at 0 0 0) (uuid selected)) (global_label \"GND\" (at 50 50 0) (uuid other)))").unwrap();
-        assert!(check_boundary(&tree, &BTreeSet::from(["selected".into()]), true).is_err());
+        assert!(check_boundary(&tree, &BTreeSet::from(["selected".into()]), true, None).is_err());
     }
 
     #[tokio::test]
@@ -5236,7 +5367,7 @@ fi
                 .unwrap();
             }
             let before = snapshot(dir.path());
-            let revision = Plan::prepare(&request).unwrap().revision(&request);
+            let revision = Plan::prepare(&request).unwrap().revision();
             call["params"]["arguments"]["dry_run"] = json!(dry_run);
             if !dry_run {
                 call["params"]["arguments"]["expected_plan_revision"] = json!(revision);
@@ -5314,7 +5445,7 @@ fi
             "{response}"
         );
         assert_eq!(before, snapshot(dir.path()));
-        let error = blocked("boundary rewiring required");
+        let error = blocked(OPERATION, "boundary rewiring required");
         assert_eq!(body(&error)["error"]["kind"], "plan_blocked");
     }
 
@@ -5328,14 +5459,14 @@ fi
             "offset_x_mm": 1.27,
             "offset_y_mm": -2.54
         });
-        let request = Request::from_args(&valid).unwrap();
+        let request = Request::from_args(&valid, OPERATION).unwrap();
         assert!(request.dry_run);
         assert_eq!(request.expected_plan_revision, None);
         assert_eq!(request.object_uuids, vec![RESISTOR.to_owned()]);
         assert_eq!((request.offset_x_mm, request.offset_y_mm), (1.27, -2.54));
 
         let field = |args: Value| {
-            let refusal = Request::from_args(&args).unwrap_err();
+            let refusal = Request::from_args(&args, OPERATION).unwrap_err();
             body(&refusal)["error"]["field"]
                 .as_str()
                 .unwrap()

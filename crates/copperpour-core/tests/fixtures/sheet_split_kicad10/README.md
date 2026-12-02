@@ -19,8 +19,8 @@ component paths) and the same ERC result before and after it.
 `pcbnew` Python API wrote it from the resaved sheet's kicad-cli netlist: each component's
 footprint from the stock libraries, with its reference, value, symbol path
 (`/<symbol UUID>`) and pad nets, on a simple grid. No tracks. Copy it beside the sheet as
-`split.kicad_pcb` for a board that links the symbols: a split must then refuse, because
-four footprint paths and two pad net names would go stale.
+`split.kicad_pcb` for the linked-board case. The split writer updates five footprint
+paths and both pads on `/LED_K` in the same journal as the two schematics.
 
 ## The sheet
 
