@@ -1479,9 +1479,9 @@ async fn handle_upgrade_library(
         .iter()
         .filter_map(|file| {
             copperpour_sexp::parse_sexp(&file.text).err().map(|error| {
-                // The parser's error carries the rest of the file: keep where.
+                // Keep only the offset prefix when joining multiple unreadable files.
                 let error = error.to_string();
-                let short = error.split(": Parsing Error").next().unwrap_or(&error);
+                let short = error.split(": Parsing ").next().unwrap_or(&error);
                 format!(
                     "{}: {}",
                     file.name,
@@ -2712,6 +2712,39 @@ mod tests {
         std::fs::create_dir(&empty).unwrap();
         let body = call(&cli, json!({"library_path": empty})).await;
         assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    }
+
+    #[tokio::test]
+    async fn unreadable_footprints_report_short_offset_for_both_parse_error_and_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = noop_cli(dir.path()).display().to_string();
+        let pretty = dir.path().join("Broken.pretty");
+        std::fs::create_dir(&pretty).unwrap();
+
+        let cut_len = FOOTPRINT_OLD.len() / 2;
+        let truncated = &FOOTPRINT_OLD[..cut_len];
+        std::fs::write(pretty.join("A_Truncated.kicad_mod"), truncated).unwrap();
+        std::fs::write(pretty.join("B_Unexpected.kicad_mod"), "   )unexpected").unwrap();
+
+        let body = call(&cli, json!({"library_path": pretty})).await;
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        let msg = body["message"].as_str().unwrap();
+        assert!(
+            msg.contains("A_Truncated.kicad_mod: Parse error at offset "),
+            "missing truncated footprint offset summary: {msg}"
+        );
+        assert!(
+            !msg.contains("A_Truncated.kicad_mod: Parse error at offset 0"),
+            "truncated footprint should report a non-zero offset: {msg}"
+        );
+        assert!(
+            msg.contains("B_Unexpected.kicad_mod: Parse error at offset 3"),
+            "missing top-level error offset summary: {msg}"
+        );
+        assert!(
+            !msg.contains("Parsing Failure") && !msg.contains("Parsing Error"),
+            "per-file summary should strip the nom detail suffix: {msg}"
+        );
     }
 
     fn copy_dir(from: &Path, to: &Path) {

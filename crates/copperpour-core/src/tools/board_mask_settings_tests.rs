@@ -411,8 +411,10 @@ async fn a_missing_or_malformed_board_returns_structured_errors_over_dispatch() 
         assert_eq!(std::fs::read(&bad_utf8).unwrap(), raw_bytes);
     }
 
-    // Large truncated board must return a bounded parse error, not echo the file.
-    let large_truncated = format!("(kicad_pcb\n{}\n(setup", " ".repeat(16 * 1024));
+    // Large truncated board with a long remaining token (unterminated quoted
+    // string followed by 16 KiB) must report a non-zero offset and a bounded
+    // excerpt ending in `…`, not echo the file.
+    let large_truncated = format!("(kicad_pcb\n(setup \"{}", " ".repeat(16 * 1024));
     let (_large_dir, large_board) = board_from(&large_truncated);
     for (tool, args) in [
         ("get_solder_mask_settings", json!({"board": large_board})),
@@ -426,7 +428,14 @@ async fn a_missing_or_malformed_board_returns_structured_errors_over_dispatch() 
             "{tool}: {payload}"
         );
         let reason = payload["error"]["reason"].as_str().unwrap();
-        assert!(reason.starts_with("the board does not parse:"), "{reason}");
+        assert!(
+            reason.starts_with("the board does not parse: Parse error at offset 18:"),
+            "{reason}"
+        );
+        assert!(
+            reason.ends_with("…\""),
+            "truncated parse excerpt should end with ellipsis: {reason}"
+        );
         assert!(
             reason.chars().count() <= 300,
             "parse error echoed too much input ({} chars): {reason}",
