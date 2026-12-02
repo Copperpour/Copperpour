@@ -29,7 +29,6 @@ use crate::tools::{
 };
 use anyhow::Context;
 use copperpour_sexp::writer::read_consistent;
-use copperpour_sexp::SexpError;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -410,11 +409,11 @@ async fn handle_set_custom_rule(
         has_items,
     } = read_board(&board)?;
     let rules_path = sibling_custom_rules_path(&board);
-    let read = match read_consistent(&rules_path) {
-        Ok(text) => Some(text),
-        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let read =
+        match super::read_optional_file_or_refusal(&rules_path, "Cannot read custom rules file")? {
+            Ok(text) => text,
+            Err(refusal) => return Ok(refusal),
+        };
     let base = match &read {
         Some(text) if !text.trim().is_empty() => text.clone(),
         _ => "(version 1)\n".to_string(),
@@ -528,19 +527,20 @@ async fn handle_delete_custom_rule(
         has_items,
     } = read_board(&board)?;
     let rules_path = sibling_custom_rules_path(&board);
-    let read = match read_consistent(&rules_path) {
-        Ok(text) => text,
-        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::file_not_found(&rules_path),
-                format!(
-                    "'{}' does not exist, so it holds no rule '{name}' to delete.",
-                    rules_path.display()
-                ),
-            ))
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let read =
+        match super::read_optional_file_or_refusal(&rules_path, "Cannot read custom rules file")? {
+            Ok(Some(text)) => text,
+            Ok(None) => {
+                return Ok(CallToolResult::error_kind(
+                    ToolErrorKind::file_not_found(&rules_path),
+                    format!(
+                        "'{}' does not exist, so it holds no rule '{name}' to delete.",
+                        rules_path.display()
+                    ),
+                ))
+            }
+            Err(refusal) => return Ok(refusal),
+        };
 
     let found = check_rules(&read, &user_layers);
     let named: Vec<RuleSpan> = found
@@ -638,29 +638,30 @@ async fn handle_list_custom_rules(
     let BoardFacts { user_layers, .. } = read_board(&board)?;
     let rules_path = sibling_custom_rules_path(&board);
     let evidence = super::board_source::saved_snapshot_evidence(ctx, &board);
-    let text = match read_consistent(&rules_path) {
-        Ok(text) => text,
-        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            let mut body = json!({
-                "rules_file": rules_path,
-                "exists": false,
-                "count": 0,
-                "rules": [],
-                "faults": [],
-                "unchecked_properties": [],
-            });
-            super::board_source::provenance(
-                &mut body,
-                json!({
-                    "rules": super::board_source::FROM_UNAVAILABLE,
-                    "user_layers": super::board_source::FROM_SAVED_BOARD,
-                }),
-                evidence,
-            );
-            return Ok(CallToolResult::json(&body));
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let text =
+        match super::read_optional_file_or_refusal(&rules_path, "Cannot read custom rules file")? {
+            Ok(Some(text)) => text,
+            Ok(None) => {
+                let mut body = json!({
+                    "rules_file": rules_path,
+                    "exists": false,
+                    "count": 0,
+                    "rules": [],
+                    "faults": [],
+                    "unchecked_properties": [],
+                });
+                super::board_source::provenance(
+                    &mut body,
+                    json!({
+                        "rules": super::board_source::FROM_UNAVAILABLE,
+                        "user_layers": super::board_source::FROM_SAVED_BOARD,
+                    }),
+                    evidence,
+                );
+                return Ok(CallToolResult::json(&body));
+            }
+            Err(refusal) => return Ok(refusal),
+        };
     let checked = check_rules(&text, &user_layers);
     let rules: Vec<serde_json::Value> = checked
         .rules

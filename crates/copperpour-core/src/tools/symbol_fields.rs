@@ -13,7 +13,7 @@ use copperpour_sexp::writer::{
     apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, read_consistent,
     SexpEdit,
 };
-use copperpour_sexp::{SexpError, SexpNode};
+use copperpour_sexp::SexpNode;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -773,16 +773,11 @@ async fn handle_set_symbol_properties(
              field_placements, exclude_from_sim, in_bom, on_board or in_pos_files",
         ));
     }
-    let source = match read_consistent(&path) {
-        Ok(source) => source,
-        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::file_not_found(&path),
-                format!("Symbol library not found: {}", path.display()),
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let source =
+        match super::read_file_or_refusal(&path, "Symbol library", "Cannot read symbol library")? {
+            Ok(source) => source,
+            Err(refusal) => return Ok(refusal),
+        };
     let PreparedEdit {
         replacement,
         changes,

@@ -246,24 +246,11 @@ const CONNECTOR_EDGE_LIMIT_MM: f64 = 10.0;
 
 // ─── Handler ─────────────────────────────────────────────────────────────────
 
-/// Read the saved board file, distinguishing "does not exist" from any other
-/// I/O failure the way [`handle_score_placement`]'s file-fallback path always
-/// has — extracted so the live-IPC attempt above it can share the same error
-/// shape.
+/// Read the saved board file via [`super::read_file_or_refusal`], classifying
+/// missing boards as `file_not_found` and non-UTF-8 boards as `malformed_file`
+/// — extracted so the live-IPC fallback path shares one refusal shape.
 fn read_saved_board(board: &std::path::Path) -> anyhow::Result<Result<String, CallToolResult>> {
-    match copperpour_sexp::writer::read_consistent(board) {
-        Ok(content) => Ok(Ok(content)),
-        Err(error) => {
-            if !board.exists() {
-                Ok(Err(CallToolResult::error_kind(
-                    ToolErrorKind::file_not_found(board),
-                    format!("Board file not found: {}", board.display()),
-                )))
-            } else {
-                Err(error.into())
-            }
-        }
-    }
+    super::read_file_or_refusal(board, "Board file", "Cannot read board")
 }
 
 pub(crate) struct ObservedBoardSnapshot {

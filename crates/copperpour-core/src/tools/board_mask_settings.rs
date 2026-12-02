@@ -220,19 +220,7 @@ fn read_board(
     board: &Path,
     malformed_action: &str,
 ) -> anyhow::Result<Result<String, CallToolResult>> {
-    match read_consistent(board) {
-        Ok(text) => Ok(Ok(text)),
-        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok(Err(CallToolResult::error_kind(
-                ToolErrorKind::file_not_found(board),
-                format!("Board file not found: '{}'", board.display()),
-            )))
-        }
-        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidData => Ok(Err(
-            malformed_board(board, malformed_action, error.to_string()),
-        )),
-        Err(error) => Err(error.into()),
-    }
+    super::read_file_or_refusal(board, "Board file", malformed_action)
 }
 
 fn malformed_board(board: &Path, action: &str, reason: String) -> CallToolResult {

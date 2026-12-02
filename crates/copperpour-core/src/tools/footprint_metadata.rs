@@ -6,7 +6,7 @@ use crate::tools::solder_margins::{self, Margin, Setting};
 use crate::tools::{ToolContext, ToolDef};
 use copperpour_sexp::writer::{
     apply_edits, find_balanced_block, find_block_with_leading_whitespace, find_direct_child_blocks,
-    read_consistent, write_atomic_if_unchanged, SexpEdit,
+    write_atomic_if_unchanged, SexpEdit,
 };
 use serde_json::json;
 use std::path::Path;
@@ -137,18 +137,11 @@ async fn handle_set_footprint_metadata(
         Ok(update) => update,
         Err(error) => return Ok(invalid_result(&error.field, error.reason)),
     };
-    let source = match read_consistent(&path) {
-        Ok(source) => source,
-        Err(copperpour_sexp::SexpError::Io(error))
-            if error.kind() == std::io::ErrorKind::NotFound =>
-        {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::file_not_found(&path),
-                format!("Footprint file not found: {}", path.display()),
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let source =
+        match super::read_file_or_refusal(&path, "Footprint file", "Cannot read footprint file")? {
+            Ok(source) => source,
+            Err(refusal) => return Ok(refusal),
+        };
     let prepared = match prepare_mutation(&source, &update) {
         Ok(prepared) => prepared,
         Err(error) => return Ok(invalid_result(&error.field, error.reason)),
