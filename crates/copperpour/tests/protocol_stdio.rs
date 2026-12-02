@@ -461,10 +461,22 @@ fn installation_info_cli_probes_the_explicit_executable() {
     let body = McpProcess::tool_body(&result);
     assert_eq!(body["kicad"]["cli_path"], executable);
     assert_eq!(body["kicad"]["probe_status"], "ok");
-    assert_eq!(
-        body["kicad"]["version"],
-        format!("copperpour {}", env!("CARGO_PKG_VERSION"))
-    );
+    let version = expected_build_label(&body);
+    assert_eq!(body["kicad"]["version"], format!("copperpour {version}"));
+}
+
+fn expected_build_label(body: &Value) -> String {
+    match (
+        body["build"]["commit_source"].as_str(),
+        body["build"]["commit"].as_str(),
+    ) {
+        (Some("git_head"), Some(commit)) => format!(
+            "{}+{}",
+            env!("CARGO_PKG_VERSION"),
+            commit[..commit.len().min(8)].to_ascii_lowercase()
+        ),
+        _ => env!("CARGO_PKG_VERSION").to_string(),
+    }
 }
 
 #[cfg(unix)]
@@ -548,7 +560,7 @@ fn installation_info_reports_the_serving_process_without_leaking_endpoint_secret
     assert_eq!(body["installation"]["binary_on_disk"]["probe_status"], "ok");
     assert_eq!(
         body["installation"]["binary_on_disk"]["version"],
-        env!("CARGO_PKG_VERSION")
+        expected_build_label(&body)
     );
     assert_eq!(
         body["installation"]["binary_on_disk"]["newer_than_running"],
@@ -2009,17 +2021,7 @@ fn dev_build_install_marker_and_drift_notice_include_build_commit() {
     let body = McpProcess::tool_body(&p.call_tool("get_installation_info", json!({})));
     // A commit read from `.git/HEAD` marks a dev build; a release job passes
     // its commit in and keeps the bare version.
-    let expected = match (
-        body["build"]["commit_source"].as_str(),
-        body["build"]["commit"].as_str(),
-    ) {
-        (Some("git_head"), Some(commit)) => format!(
-            "{}+{}",
-            env!("CARGO_PKG_VERSION"),
-            commit[..commit.len().min(8)].to_ascii_lowercase()
-        ),
-        _ => env!("CARGO_PKG_VERSION").to_string(),
-    };
+    let expected = expected_build_label(&body);
 
     let marker = std::fs::read_to_string(tmp.path().join(".copperpour/.installed-claude")).unwrap();
     assert_eq!(marker.trim(), expected);

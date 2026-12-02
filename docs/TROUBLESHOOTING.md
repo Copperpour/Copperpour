@@ -91,7 +91,8 @@ produced by the binary currently on disk at that same path, KiCad CLI version,
 redacted IPC endpoint, and restart guidance.
 
 `installation.binary_on_disk.newer_than_running: true` is reported only when
-both stable versions can be parsed and the on-disk binary is newer. `null`
+both stable package versions can be parsed and the on-disk binary is newer.
+Git commit suffixes identify development builds without affecting version order. `null`
 means the comparison could not be proven, not that the process is current.
 Likewise, `installation.source: "unknown"` means no trusted package manifest
 identified the channel; Copperpour does not guess from directory names. Endpoint
