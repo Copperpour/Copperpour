@@ -1093,7 +1093,7 @@ impl ClientGuidance {
     }
 }
 
-/// Short build identifier for install markers, `status`, and drift notices.
+/// Short build identifier for `--version`, install markers, `status`, and drift notices.
 /// A dev build appends `+<8-char-commit>` so builds on the same crate version
 /// (e.g. `0.16.1`) are told apart from releases and from one another, while
 /// staying a SemVer build-metadata token [`is_plain_version`] accepts (#698).
@@ -1119,7 +1119,7 @@ fn dev_build_commit<'a>(source: Option<&str>, commit: Option<&'a str>) -> Option
     }
 }
 
-fn build_version_label() -> String {
+pub(crate) fn build_version_label() -> String {
     format_build_version(
         env!("CARGO_PKG_VERSION"),
         dev_build_commit(

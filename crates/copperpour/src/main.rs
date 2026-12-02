@@ -80,7 +80,7 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         Cli::Version => {
-            println!("copperpour {}", env!("CARGO_PKG_VERSION"));
+            println!("copperpour {}", install::build_version_label());
             return Ok(());
         }
         Cli::Subcommand("init") => {

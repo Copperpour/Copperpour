@@ -467,7 +467,7 @@ pub fn meta_tool_descriptions_for(reload_enabled: bool) -> Vec<McpToolDescriptio
         if reload_enabled {
             descriptions.push(McpToolDescription {
             name: "reload_server".to_string(),
-            description: "Replace this standalone Unix stdio server with the verified Copperpour binary now on disk while preserving the client-owned pipes and original command-line arguments. The transport stops accepting requests and flushes this response, process bookkeeping is released, and then the validated executable identity is rechecked at the one-way exec handoff. Linux executes the open file directly. Loaded toolsets reset to startup state. Same-version development builds require allow_same_version=true."
+            description: "Replace this standalone Unix stdio server with the verified Copperpour binary now on disk while preserving the client-owned pipes and original command-line arguments. The transport stops accepting requests and flushes this response, process bookkeeping is released, and then the validated executable identity is rechecked at the one-way exec handoff. Linux executes the open file directly. Loaded toolsets reset to startup state. Version comparisons ignore development Git commit suffixes. Same-version development builds require allow_same_version=true."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -622,7 +622,7 @@ async fn handle_reload_server(args: &Value, reload: &ReloadControl) -> CallToolR
                 ToolErrorKind::InvalidArgument {
                     field: "allow_same_version".to_string(),
                     reason: format!(
-                        "the candidate and running process both report {running_version}"
+                        "the candidate and running process have the same package version {running_version}"
                     ),
                 },
                 "Set allow_same_version=true only when intentionally loading a development rebuild.",
@@ -1373,10 +1373,13 @@ mod reload_tests {
             Err(ReloadVersionRefusal::Downgrade)
         );
         assert_eq!(
-            validate_reload_version("0.11.1", "0.11.1", false),
+            validate_reload_version("0.11.1+fce0e5be", "0.11.1", false),
             Err(ReloadVersionRefusal::SameVersionNeedsOptIn)
         );
-        assert_eq!(validate_reload_version("0.11.1", "0.11.1", true), Ok(()));
+        assert_eq!(
+            validate_reload_version("0.11.1+fce0e5be", "0.11.1", true),
+            Ok(())
+        );
         assert_eq!(
             validate_reload_version("development", "0.11.1", true),
             Err(ReloadVersionRefusal::Uncomparable)

@@ -66,7 +66,7 @@ and Windows servers do not.
 
 | Tool | Purpose |
 |------|---------|
-| `reload_server` | After explicit confirmation, open and validate the on-disk Copperpour binary, preserve the original argv (including `--config`), flush the reply, stop accepting requests, release process bookkeeping, recheck the candidate identity at the final handoff, and replace the current standalone Unix stdio process image. Linux executes the open file directly. Same-version development rebuilds require `allow_same_version=true`; downgrades are refused. |
+| `reload_server` | After explicit confirmation, open and validate the on-disk Copperpour binary, preserve the original argv (including `--config`), flush the reply, stop accepting requests, release process bookkeeping, recheck the candidate identity at the final handoff, and replace the current standalone Unix stdio process image. Linux executes the open file directly. Version comparisons ignore development Git commit suffixes. Same-version development rebuilds require `allow_same_version=true`; downgrades are refused. |
 
 ---
 

@@ -330,9 +330,16 @@ fn sanitize_version_line(line: &str) -> Option<String> {
 
 fn stable_version_cmp(candidate: &str, running: &str) -> Option<Ordering> {
     fn stable_triplet(version: &str) -> Option<[u64; 3]> {
-        if version.contains(['-', '+']) {
-            return None;
-        }
+        let version = match version.split_once('+') {
+            Some((base, commit))
+                if (7..=8).contains(&commit.len())
+                    && commit.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+            {
+                base
+            }
+            Some(_) => return None,
+            None => version,
+        };
         let values = version
             .strip_prefix('v')
             .unwrap_or(version)
@@ -582,6 +589,33 @@ mod tests {
         );
         assert_eq!(stable_version_cmp("0.11.0-beta.1", "0.10.0"), None);
         assert_eq!(stable_version_cmp("not-a-version", "0.11.0"), None);
+        assert_eq!(
+            stable_version_cmp("0.11.0+fce0e5be", "0.11.0"),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(
+            stable_version_cmp("0.11.0+fce0e5be", "0.11.1"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            stable_version_cmp("0.11.0+fce0e5b", "0.11.0"),
+            Some(Ordering::Equal)
+        );
+    }
+
+    #[test]
+    fn comparison_rejects_non_hex_development_suffixes() {
+        assert_eq!(stable_version_cmp("0.11.0+nothexzz", "0.11.0"), None);
+    }
+
+    #[test]
+    fn comparison_rejects_short_development_suffixes() {
+        assert_eq!(stable_version_cmp("0.11.0+abc", "0.11.0"), None);
+    }
+
+    #[test]
+    fn comparison_rejects_long_development_suffixes() {
+        assert_eq!(stable_version_cmp("0.11.0+fce0e5bed", "0.11.0"), None);
     }
 
     #[test]
