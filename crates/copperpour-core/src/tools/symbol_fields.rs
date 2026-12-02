@@ -32,17 +32,9 @@ const LEGACY_DESCRIPTION: &str = "ki_description";
 const MANDATORY_LIST: &str = "Reference, Value, Footprint, Datasheet, Description";
 const KI_RESERVED: &str = "is a ki_* name, which KiCad keeps for its own symbol properties";
 
-/// A symbol's attributes, as Symbol Properties offers them (exclude from
-/// simulation, BOM, board, position files), named as the file names them, in
-/// the order `SCH_IO_KICAD_SEXPR_LIB_CACHE::SaveSymbol` writes them, each with
-/// the value KiCad holds when a file omits it: the `LIB_SYMBOL` constructor's,
-/// nothing excluded (#1081).
-pub(crate) const SYMBOL_FLAGS: [(&str, bool); 4] = [
-    ("exclude_from_sim", false),
-    ("in_bom", true),
-    ("on_board", true),
-    ("in_pos_files", true),
-];
+/// A symbol's attributes with the value KiCad holds when a file omits one
+/// (#1081); placement's flattening reads the same table (#1088).
+pub(crate) use copperpour_schematic_editor::library::SYMBOL_FLAGS;
 /// What `SaveSymbol` writes before the attributes in a root symbol.
 const BEFORE_FLAGS: [&str; 4] = ["power", "body_styles", "pin_numbers", "pin_names"];
 
@@ -1180,7 +1172,8 @@ fn set_flags(
         return Err(invalid_arg(
             flags[0].0,
             &format!(
-                "symbol '{symbol}' extends '{parent}'; KiCad keeps these attributes on the root                  symbol only and a derived symbol takes them from its parent, so set them there"
+                "symbol '{symbol}' extends '{parent}'; KiCad keeps these attributes on the root \
+                 symbol only and a derived symbol takes them from its parent, so set them there"
             ),
         ));
     }

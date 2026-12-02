@@ -95,8 +95,10 @@ pub fn resolve_lib_symbol_node(lib_id: &str, src: &dyn SymbolLibrarySource) -> O
 ///
 /// - the parent chain's unit sub-symbols are deep-copied into the child,
 ///   renamed `Parent_N_M` → `Derived_N_M`;
-/// - parent properties and attribute nodes (pin_numbers, pin_names, in_bom,
-///   …) are inherited unless the child overrides them;
+/// - parent properties and attribute nodes (pin_numbers, pin_names, …) are
+///   inherited unless the child overrides them;
+/// - the four exclude-from attributes come from the immediate parent alone
+///   ([`SYMBOL_FLAGS`]);
 /// - the `(extends …)` marker is dropped.
 ///
 /// An extends STUB embed (child + separately embedded parent) is a shape
@@ -120,6 +122,8 @@ pub fn resolve_lib_symbol_flattened_node(
 
     let mut visited: std::collections::HashSet<String> =
         std::collections::HashSet::from([lib_id.to_string()]);
+    let mut immediate_parent: Option<SexpNode> = None;
+    let mut first = true;
     while let Some(pid) = parent_id {
         if !visited.insert(pid.clone()) {
             break; // cyclic extends: stop, keep what we have
@@ -133,8 +137,57 @@ pub fn resolve_lib_symbol_flattened_node(
             .to_string();
         merge_parent_into_child(&mut node, &parent, &parent_base, &child_base);
         parent_id = parent.get_value("extends").map(str::to_string);
+        if std::mem::take(&mut first) {
+            immediate_parent = Some(parent);
+        }
     }
+    set_flags_from_immediate_parent(&mut node, immediate_parent.as_ref());
     Some(node)
+}
+
+/// A symbol's attributes, as Symbol Properties offers them (exclude from
+/// simulation, BOM, board, position files), named as the file names them, in
+/// the order `SCH_IO_KICAD_SEXPR_LIB_CACHE::SaveSymbol` writes them, each with
+/// the value KiCad holds when a file omits it: the `LIB_SYMBOL` constructor's,
+/// nothing excluded (#1081).
+pub const SYMBOL_FLAGS: [(&str, bool); 4] = [
+    ("exclude_from_sim", false),
+    ("in_bom", true),
+    ("on_board", true),
+    ("in_pos_files", true),
+];
+
+/// Give a flattened derived symbol the immediate parent's four exclude-from
+/// attributes, each one that parent omits at its default, in place of its own.
+/// KiCad's `LIB_SYMBOL::Flatten` (`eeschema/lib_symbol.cpp`, 10.0.8) sets them
+/// from `parentChain.front()` alone, ignoring the derived symbol's own and
+/// farther ancestors' (#1088). A parent that is not in the library gives the
+/// defaults, as `get_symbol_info` reports them.
+fn set_flags_from_immediate_parent(node: &mut SexpNode, parent: Option<&SexpNode>) {
+    let flags: Vec<SexpNode> = SYMBOL_FLAGS
+        .iter()
+        .map(|&(flag, default)| {
+            parent
+                .and_then(|p| p.find(flag))
+                .cloned()
+                .unwrap_or_else(|| {
+                    SexpNode::List(vec![
+                        SexpNode::Atom(flag.to_string()),
+                        SexpNode::Atom(if default { "yes" } else { "no" }.to_string()),
+                    ])
+                })
+        })
+        .collect();
+    let SexpNode::List(children) = node else {
+        return;
+    };
+    let is_flag = |c: &SexpNode| SYMBOL_FLAGS.iter().any(|(flag, _)| c.tag() == Some(*flag));
+    // Where the child wrote its own, else right after the symbol's name;
+    // KiCad reads these tokens in any order.
+    let at = children.iter().position(is_flag).unwrap_or(2);
+    children.retain(|c| !is_flag(c));
+    let at = at.min(children.len());
+    children.splice(at..at, flags);
 }
 
 /// Serialized form of [`resolve_lib_symbol_flattened_node`], for callers that
@@ -195,8 +248,9 @@ fn merge_parent_into_child(
             }
             // extends handled by the caller's chain walk.
             Some("extends") | None => {}
-            // Attribute-style nodes (pin_numbers, pin_names, in_bom,
-            // on_board, exclude_from_sim, …): inherit unless overridden.
+            // Attribute-style nodes (pin_numbers, pin_names, …): inherit
+            // unless overridden. The caller then replaces the four
+            // exclude-from attributes with the immediate parent's.
             Some(tag) => {
                 if child.find(tag).is_none() {
                     inherited.push(item.clone());
@@ -864,6 +918,28 @@ mod suggestion_tests {
         // Pins from both units present exactly once.
         assert_eq!(out.matches("(number \"1\"").count(), 1);
         assert_eq!(out.matches("(number \"7\"").count(), 1);
+    }
+
+    /// A derived symbol whose parent the library lacks is flattened with the
+    /// default attributes, not its own, as `get_symbol_info` reports them
+    /// (#1088); each one is written once.
+    #[test]
+    fn a_missing_parent_flattens_with_the_default_attributes() {
+        let libdir = tempfile::tempdir().unwrap();
+        let symdir = libdir.path().join("Amp.kicad_symdir");
+        std::fs::create_dir_all(&symdir).unwrap();
+        std::fs::write(
+            symdir.join("NE5532.kicad_sym"),
+            "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n\t(symbol \"NE5532\"\n\t\t(extends \"Gone\")\n\t\t(exclude_from_sim yes)\n\t\t(in_bom no)\n\t\t(property \"Reference\" \"U\" (at 0 0 0))\n\t)\n)\n",
+        )
+        .unwrap();
+        let root = libdir.path().to_path_buf();
+        let src = move |nick: &str| vec![root.join(format!("{}.kicad_symdir", nick))];
+        let node = resolve_lib_symbol_flattened_node("Amp:NE5532", &src).unwrap();
+        for (flag, default) in SYMBOL_FLAGS {
+            assert_eq!(node.find_all(flag).len(), 1, "{flag}");
+            assert_eq!(node.get_bool(flag), Some(default), "{flag}");
+        }
     }
 
     #[test]
