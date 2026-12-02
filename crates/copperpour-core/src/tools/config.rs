@@ -227,8 +227,17 @@ fn update_config(
         mut value, text, ..
     } = usable_config(path, which, default)?;
     change(&mut value)?;
-    let content = serde_json::to_string_pretty(&value)
-        .map_err(|error| CallToolResult::error(format!("{operation}: {error}")))?;
+    let content = serde_json::to_string_pretty(&value).map_err(|error| {
+        let path = copperpour_sexp::paths::display_path(path);
+        let reason =
+            format!("Could not serialize the updated {which} configuration at '{path}': {error}");
+        CallToolResult::error_kind(
+            ToolErrorKind::HandlerError {
+                reason: reason.clone(),
+            },
+            format!("{operation}: {reason}. Nothing was written."),
+        )
+    })?;
     let created = text.is_none();
 
     match persist(path, text.as_deref(), &content) {
@@ -576,11 +585,10 @@ async fn handle_load_user_config(
 }
 
 fn required_value(args: &serde_json::Value) -> Result<serde_json::Value, CallToolResult> {
-    let value = args["value"].clone();
-    if value.is_null() {
-        return Err(CallToolResult::error("Missing required argument: 'value'"));
+    match args.get("value") {
+        Some(value) if !value.is_null() => Ok(value.clone()),
+        _ => Err(invalid_arg("value", "missing")),
     }
-    Ok(value)
 }
 
 async fn handle_save_user_config(
@@ -938,6 +946,29 @@ mod config_state_tests {
     fn write(path: &Path, content: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
+    }
+
+    #[tokio::test]
+    async fn project_config_save_handler_refuses_null_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project_config_path(dir.path());
+        let before = r#"{"ui":{"theme":"dark"},"custom":false}"#;
+        write(&project, before);
+        let ctx = ToolContext::new(
+            crate::tools::ServerConfig::default(),
+            std::sync::Arc::new(crate::router::ToolRouter::new()),
+        );
+        let result = handle_save_project_config(
+            &json!({"project_dir": dir.path(), "key_path": "ui.theme", "value": null}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert!(result.is_error, "{result:?}");
+        let body = body(&result);
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "value", "{body}");
+        assert_eq!(std::fs::read_to_string(project).unwrap(), before);
     }
 
     #[test]
