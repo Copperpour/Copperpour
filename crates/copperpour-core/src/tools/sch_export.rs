@@ -64,7 +64,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "properties": {
                     "schematic": { "type": "string", "description": "Path to .kicad_sch file" },
                     "output":    { "type": "string", "description": "Output PNG path (default: alongside the schematic)" },
-                    "width_px":  { "type": "integer", "description": "Output width in pixels", "default": 1600, "maximum": 4096 },
+                    "width_px":  { "type": "integer", "description": "Output width in pixels", "default": 1600, "maximum": MAX_VISUAL_WIDTH },
                     "inline":    { "type": "boolean", "description": "Also return the PNG as an image content block", "default": false },
                     "monochrome": { "type": "boolean", "description": "Render in black and white", "default": false }
                 },
@@ -82,7 +82,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "schematic": { "type": "string", "description": "Path to .kicad_sch file" },
-                    "width_px":  { "type": "integer", "description": "Baseline render width in pixels", "default": 1600, "maximum": 4096 }
+                    "width_px":  { "type": "integer", "description": "Baseline render width in pixels", "default": 1600, "maximum": MAX_VISUAL_WIDTH }
                 },
                 "required": ["schematic"]
             }),
@@ -306,6 +306,8 @@ async fn handle_export_svg(
     })))
 }
 
+const MAX_VISUAL_WIDTH: u64 = 4096;
+
 async fn handle_render_png(
     args: &serde_json::Value,
     ctx: &ToolContext,
@@ -314,7 +316,7 @@ async fn handle_render_png(
     let width_px = match args.get("width_px") {
         None => 1600,
         Some(v) => match v.as_u64() {
-            Some(w) if (1..=4096).contains(&w) => w as u32,
+            Some(w) if (1..=MAX_VISUAL_WIDTH).contains(&w) => w as u32,
             _ => {
                 return Ok(CallToolResult::error_kind(
                     crate::mcp::error::ToolErrorKind::InvalidArgument {
@@ -334,26 +336,15 @@ async fn handle_render_png(
         None => sch_path.with_extension("png"),
     };
 
-    // Render the SVG into a temp dir so the intermediate never collides with
-    // caller files, then rasterize in-process.
-    let svg_dir = tempfile::tempdir()?;
     let options = cli::SchematicSvgOptions {
         black_and_white: monochrome,
         theme: None,
     };
-    let svg_path =
-        cli::render_schematic_svg(&ctx.config.kicad_cli, &sch_path, svg_dir.path(), &options)
-            .await?;
-    let svg_bytes = std::fs::read(&svg_path)?;
-
-    let rendered = match copperpour_render::svg_to_png(&svg_bytes, width_px) {
-        Ok(rendered) => rendered,
-        Err(error) => {
-            return Ok(CallToolResult::error(format!(
-                "kicad-cli exported the sheet but rasterization refused it: {error}"
-            )))
-        }
-    };
+    let rendered =
+        match render_sheet_png(ctx, &sch_path, width_px, &options, "render_schematic_png").await? {
+            Ok(rendered) => rendered,
+            Err(refusal) => return Ok(refusal),
+        };
 
     if let Some(parent) = output_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -416,17 +407,25 @@ async fn render_sheet_png(
     ctx: &ToolContext,
     sch_path: &std::path::Path,
     width_px: u32,
-) -> anyhow::Result<copperpour_render::Rendered> {
+    options: &cli::SchematicSvgOptions<'_>,
+    operation: &str,
+) -> anyhow::Result<Result<copperpour_render::Rendered, CallToolResult>> {
+    // Keep the intermediate SVG away from caller files.
     let svg_dir = tempfile::tempdir()?;
-    let svg_path = cli::render_schematic_svg(
-        &ctx.config.kicad_cli,
-        sch_path,
-        svg_dir.path(),
-        &cli::SchematicSvgOptions::default(),
-    )
-    .await?;
+    let svg_path =
+        cli::render_schematic_svg(&ctx.config.kicad_cli, sch_path, svg_dir.path(), options).await?;
     let svg_bytes = std::fs::read(&svg_path)?;
-    copperpour_render::svg_to_png(&svg_bytes, width_px)
+    Ok(
+        copperpour_render::svg_to_png(&svg_bytes, width_px).map_err(|error| {
+            visual_plan_blocked(
+                operation,
+                format!(
+                    "kicad-cli exported '{}' but rasterization refused it: {error:#}",
+                    copperpour_sexp::paths::display_path(sch_path)
+                ),
+            )
+        }),
+    )
 }
 
 async fn handle_baseline_set(
@@ -437,7 +436,7 @@ async fn handle_baseline_set(
     let width_px = match args.get("width_px") {
         None => 1600u32,
         Some(v) => match v.as_u64() {
-            Some(w) if (1..=4096).contains(&w) => w as u32,
+            Some(w) if (1..=MAX_VISUAL_WIDTH).contains(&w) => w as u32,
             _ => {
                 return Ok(CallToolResult::error_kind(
                     crate::mcp::error::ToolErrorKind::InvalidArgument {
@@ -451,7 +450,18 @@ async fn handle_baseline_set(
     };
 
     let source_bytes = std::fs::read(&sch_path)?;
-    let rendered = render_sheet_png(ctx, &sch_path, width_px).await?;
+    let rendered = match render_sheet_png(
+        ctx,
+        &sch_path,
+        width_px,
+        &cli::SchematicSvgOptions::default(),
+        "set_visual_baseline",
+    )
+    .await?
+    {
+        Ok(rendered) => rendered,
+        Err(refusal) => return Ok(refusal),
+    };
 
     let (png_path, json_path) = baseline_paths(&sch_path)?;
     std::fs::create_dir_all(png_path.parent().expect("baseline dir has parent"))?;
@@ -503,15 +513,18 @@ async fn handle_baseline_compare(
         })));
     }
 
-    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&json_path)?)?;
+    let meta: serde_json::Value = match serde_json::from_slice(&std::fs::read(&json_path)?) {
+        Ok(meta) => meta,
+        Err(error) => return Ok(malformed_baseline_metadata(&json_path, error.to_string())),
+    };
     let baseline_width = meta["width_px"]
         .as_u64()
-        .and_then(|w| u32::try_from(w).ok());
+        .filter(|w| (1..=MAX_VISUAL_WIDTH).contains(w));
     let Some(baseline_width) = baseline_width else {
-        return Ok(CallToolResult::error(format!(
-            "baseline metadata at {} is missing width_px — re-set the baseline",
-            json_path.display()
-        )));
+        return Ok(malformed_baseline_metadata(
+            &json_path,
+            format!("expected width_px as an integer in 1..={MAX_VISUAL_WIDTH}"),
+        ));
     };
 
     let mut warnings = Vec::new();
@@ -529,11 +542,41 @@ async fn handle_baseline_compare(
     let source_changed = meta["source_sha256"] != json!(current_sha);
 
     // Compare at the BASELINE's width so pixel counts stay commensurable.
-    let rendered = render_sheet_png(ctx, &sch_path, baseline_width).await?;
+    let rendered = match render_sheet_png(
+        ctx,
+        &sch_path,
+        baseline_width as u32,
+        &cli::SchematicSvgOptions::default(),
+        "compare_visual_baseline",
+    )
+    .await?
+    {
+        Ok(rendered) => rendered,
+        Err(refusal) => return Ok(refusal),
+    };
     let baseline_png = std::fs::read(&png_path)?;
     let diff = match copperpour_render::diff_pngs(&baseline_png, &rendered.png) {
         Ok(diff) => diff,
-        Err(error) => return Ok(CallToolResult::error(format!("diff failed: {error}"))),
+        Err(error) if error.downcast_ref() == Some(&copperpour_render::PngDecodeSource::Before) => {
+            let path = copperpour_sexp::paths::display_path(&png_path);
+            let reason = format!("{error:#}");
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::MalformedFile {
+                    path: path.clone(),
+                    reason: reason.clone(),
+                },
+                format!("Cannot decode stored baseline '{path}': {reason}. Re-set the baseline."),
+            ));
+        }
+        Err(error) => {
+            return Ok(visual_plan_blocked(
+                "compare_visual_baseline",
+                format!(
+                    "Cannot compare the current render of '{}': {error:#}",
+                    copperpour_sexp::paths::display_path(&sch_path)
+                ),
+            ));
+        }
     };
 
     // The threshold judges change against the DRAWING, not the mostly-blank
@@ -563,6 +606,23 @@ async fn handle_baseline_compare(
         &response,
         inline_diff.then_some(&rendered.png[..]),
     ))
+}
+
+fn malformed_baseline_metadata(path: &std::path::Path, reason: String) -> CallToolResult {
+    let path = copperpour_sexp::paths::display_path(path);
+    let message =
+        format!("Cannot use baseline metadata at '{path}': {reason}. Re-set the baseline.");
+    CallToolResult::error_kind(ToolErrorKind::MalformedFile { path, reason }, message)
+}
+
+fn visual_plan_blocked(operation: &str, message: String) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: operation.into(),
+            reasons: vec![message.clone()],
+        },
+        message,
+    )
 }
 
 async fn handle_export_pdf(
@@ -2170,7 +2230,8 @@ mod svg_output_filename_tests {
     /// root sheet with one child named `Child`: `<stem>.svg` and
     /// `<stem>-Child.svg` in the `--output` directory (the suffix is the
     /// sheet's Sheetname property, measured on kicad-cli 10.0.8). Each file
-    /// carries the input path so two exports are tellable apart.
+    /// carries the input path so two exports are tellable apart, unless the
+    /// test supplies `root.svg` beside the executable as recorded CLI output.
     fn svg_cli(dir: &Path, child_sheet: bool) -> PathBuf {
         let child_unix = if child_sheet {
             "printf 'CHILD %s' \"$last\" > \"$out/$stem-Child.svg\"\n"
@@ -2186,15 +2247,19 @@ mod svg_output_filename_tests {
             dir,
             "fake-kicad-cli",
             &format!(
-                "#!/bin/sh\nout=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--output\" ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\nfor last; do :; done\nstem=$(basename \"$last\" .kicad_sch)\nprintf 'ROOT %s' \"$last\" > \"$out/$stem.svg\"\n{child_unix}exit 0\n"
+                "#!/bin/sh\nout=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--output\" ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\nfor last; do :; done\nstem=$(basename \"$last\" .kicad_sch)\nfixture=\"$(dirname \"$0\")/root.svg\"\nif [ -f \"$fixture\" ]; then\n  cp \"$fixture\" \"$out/$stem.svg\" || exit 1\nelse\n  printf 'ROOT %s' \"$last\" > \"$out/$stem.svg\"\nfi\n{child_unix}exit 0\n"
             ),
             &format!(
-                "@echo off\r\nsetlocal enabledelayedexpansion\r\nset prev=\r\nset last=\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\nif \"!prev!\"==\"--output\" set out=%~1\r\nset prev=%~1\r\nset last=%~1\r\nshift\r\ngoto loop\r\n:done\r\nfor %%F in (\"!last!\") do set stem=%%~nF\r\necho ROOT !last!> \"!out!\\!stem!.svg\"\r\n{child_windows}exit /b 0\r\n"
+                "@echo off\r\nsetlocal enabledelayedexpansion\r\nset \"script_dir=%~dp0\"\r\nset prev=\r\nset last=\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\nif \"!prev!\"==\"--output\" set out=%~1\r\nset prev=%~1\r\nset last=%~1\r\nshift\r\ngoto loop\r\n:done\r\nfor %%F in (\"!last!\") do set stem=%%~nF\r\nif exist \"!script_dir!root.svg\" (\r\ncopy /y \"!script_dir!root.svg\" \"!out!\\!stem!.svg\" >nul || exit /b 1\r\n) else (\r\necho ROOT !last!> \"!out!\\!stem!.svg\"\r\n)\r\n{child_windows}exit /b 0\r\n"
             ),
         )
     }
 
-    async fn served_export(kicad_cli: &Path, schematic: &Path, output: &Path) -> serde_json::Value {
+    async fn served_visual_tool(
+        kicad_cli: &Path,
+        tool: &str,
+        arguments: serde_json::Value,
+    ) -> (bool, serde_json::Value) {
         let handler = McpHandler::new(ServerConfig {
             kicad_cli: kicad_cli.display().to_string(),
             auto_load_toolsets: true,
@@ -2208,13 +2273,7 @@ mod svg_output_filename_tests {
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tools/call",
-                "params": {
-                    "name": "export_schematic_svg",
-                    "arguments": {
-                        "schematic": schematic.display().to_string(),
-                        "output": output.display().to_string()
-                    }
-                }
+                "params": {"name": tool, "arguments": arguments}
             }))
             .await
             .expect("request returns a response");
@@ -2222,13 +2281,232 @@ mod svg_output_filename_tests {
         let text = result["content"][0]["text"]
             .as_str()
             .expect("tool returns JSON text");
-        serde_json::from_str(text).expect("tool body is JSON")
+        (
+            result["isError"].as_bool().expect("tool returns isError"),
+            serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}")),
+        )
+    }
+
+    async fn served_export(kicad_cli: &Path, schematic: &Path, output: &Path) -> serde_json::Value {
+        served_visual_tool(
+            kicad_cli,
+            "export_schematic_svg",
+            json!({"schematic": schematic, "output": output}),
+        )
+        .await
+        .1
     }
 
     fn write_schematic(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, ROOT_SCH).unwrap();
         path
+    }
+
+    #[tokio::test]
+    async fn render_png_rasterization_refusal_preserves_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = svg_cli(dir.path(), false);
+        let schematic = write_schematic(dir.path(), "sample.kicad_sch");
+        let output = dir.path().join("sample.png");
+        let previous = b"existing output";
+        std::fs::write(&output, previous).unwrap();
+        let (is_error, body) = served_visual_tool(
+            &cli,
+            "render_schematic_png",
+            json!({"schematic": schematic, "output": output}),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(body["error"]["operation"], "render_schematic_png", "{body}");
+        let reason = body["error"]["reasons"][0].as_str().unwrap();
+        assert!(
+            reason.contains("sample.kicad_sch") && reason.contains("SVG did not parse"),
+            "{body}"
+        );
+        assert_eq!(std::fs::read(output).unwrap(), previous);
+        assert_eq!(std::fs::read_to_string(schematic).unwrap(), ROOT_SCH);
+    }
+
+    async fn set_baseline(dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let cli = svg_cli(dir, false);
+        let schematic = dir.join("text_overlap_kicad10.kicad_sch");
+        std::fs::write(
+            &schematic,
+            include_bytes!("../../tests/fixtures/text_overlap_kicad10.kicad_sch"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("root.svg"),
+            include_bytes!("../../tests/fixtures/text_overlap_kicad10.svg"),
+        )
+        .unwrap();
+        let (is_error, body) = served_visual_tool(
+            &cli,
+            "set_visual_baseline",
+            json!({"schematic": schematic, "width_px": 128}),
+        )
+        .await;
+        assert!(!is_error, "{body}");
+        let (png, metadata) = baseline_paths(&schematic).unwrap();
+        (cli, schematic, png, metadata)
+    }
+
+    async fn assert_baseline_rasterization_refused(tool: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let (cli, schematic, png, metadata) = set_baseline(dir.path()).await;
+        std::fs::remove_file(dir.path().join("root.svg")).unwrap();
+        let before = [&schematic, &png, &metadata].map(|path| std::fs::read(path).unwrap());
+
+        let (is_error, body) =
+            served_visual_tool(&cli, tool, json!({"schematic": schematic})).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(body["error"]["operation"], tool, "{body}");
+        let reason = body["error"]["reasons"][0].as_str().unwrap();
+        assert!(
+            reason.contains(&copperpour_sexp::paths::display_path(&schematic)),
+            "{body}"
+        );
+        assert!(
+            reason
+                .split_once("SVG did not parse: ")
+                .is_some_and(|(_, detail)| !detail.is_empty()),
+            "{body}"
+        );
+        assert_eq!(
+            [&schematic, &png, &metadata].map(|path| std::fs::read(path).unwrap()),
+            before
+        );
+    }
+
+    #[tokio::test]
+    async fn set_baseline_rasterization_refusal_preserves_files() {
+        assert_baseline_rasterization_refused("set_visual_baseline").await;
+    }
+
+    #[tokio::test]
+    async fn compare_baseline_rasterization_refusal_preserves_files() {
+        assert_baseline_rasterization_refused("compare_visual_baseline").await;
+    }
+
+    async fn assert_baseline_width_refused(width: Option<u64>) {
+        let dir = tempfile::tempdir().unwrap();
+        let (cli, schematic, png, metadata) = set_baseline(dir.path()).await;
+        let mut damaged: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&metadata).unwrap()).unwrap();
+        assert_eq!(damaged["width_px"], 128);
+        match width {
+            Some(width) => damaged["width_px"] = json!(width),
+            None => {
+                damaged.as_object_mut().unwrap().remove("width_px");
+            }
+        }
+        let damaged = serde_json::to_vec(&damaged).unwrap();
+        assert_baseline_metadata_refused(&cli, &schematic, &png, &metadata, &damaged, "width_px")
+            .await;
+    }
+
+    async fn assert_baseline_metadata_refused(
+        cli: &Path,
+        schematic: &Path,
+        png: &Path,
+        metadata: &Path,
+        damaged: &[u8],
+        diagnostic: &str,
+    ) {
+        let source = std::fs::read(schematic).unwrap();
+        let baseline = std::fs::read(png).unwrap();
+        std::fs::write(metadata, damaged).unwrap();
+
+        let (is_error, body) = served_visual_tool(
+            cli,
+            "compare_visual_baseline",
+            json!({"schematic": schematic}),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+        assert_eq!(
+            body["error"]["path"],
+            copperpour_sexp::paths::display_path(metadata),
+            "{body}"
+        );
+        assert!(
+            body["error"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains(diagnostic),
+            "{body}"
+        );
+        assert_eq!(std::fs::read(png).unwrap(), baseline);
+        assert_eq!(std::fs::read(metadata).unwrap(), damaged);
+        assert_eq!(std::fs::read(schematic).unwrap(), source);
+    }
+
+    #[tokio::test]
+    async fn compare_baseline_refuses_missing_width_without_touching_files() {
+        assert_baseline_width_refused(None).await;
+    }
+
+    #[tokio::test]
+    async fn compare_baseline_refuses_a_width_that_would_truncate() {
+        assert_baseline_width_refused(Some(u64::from(u32::MAX) + 129)).await;
+    }
+
+    #[tokio::test]
+    async fn compare_baseline_refuses_zero_width() {
+        assert_baseline_width_refused(Some(0)).await;
+    }
+
+    #[tokio::test]
+    async fn compare_baseline_refuses_width_above_set_limit() {
+        assert_baseline_width_refused(Some(4097)).await;
+    }
+
+    #[tokio::test]
+    async fn compare_baseline_refuses_invalid_json_without_touching_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cli, schematic, png, metadata) = set_baseline(dir.path()).await;
+        assert_baseline_metadata_refused(
+            &cli,
+            &schematic,
+            &png,
+            &metadata,
+            b"{bad json}",
+            "key must be a string",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn compare_baseline_refuses_undecodable_png_without_touching_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cli, schematic, png, metadata) = set_baseline(dir.path()).await;
+        let args = json!({"schematic": schematic});
+        let (is_error, body) =
+            served_visual_tool(&cli, "compare_visual_baseline", args.clone()).await;
+        assert!(!is_error, "{body}");
+        assert_eq!(body["status"], "PASS", "{body}");
+        assert_eq!(body["changed_pixels"], 0, "{body}");
+
+        let baseline_meta = std::fs::read(&metadata).unwrap();
+        let damaged = b"not an image";
+        std::fs::write(&png, damaged).unwrap();
+
+        let (is_error, body) = served_visual_tool(&cli, "compare_visual_baseline", args).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+        assert_eq!(
+            body["error"]["path"],
+            copperpour_sexp::paths::display_path(&png),
+            "{body}"
+        );
+        let reason = body["error"]["reason"].as_str().unwrap();
+        assert!(reason.contains("before image did not decode"), "{body}");
+        assert_eq!(std::fs::read(png).unwrap(), damaged);
+        assert_eq!(std::fs::read(metadata).unwrap(), baseline_meta);
     }
 
     /// The issue's core case: `output` names a file, and that file — not one
