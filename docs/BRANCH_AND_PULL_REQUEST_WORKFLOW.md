@@ -39,9 +39,10 @@ costs the reviewer nothing: `git range-diff <old-head-base>..<old-head>
 head the fix is on and whether you rebased. While a review is in progress,
 wait for it to land before rewriting the branch.
 
-GitHub does not let authors review their own PR, so a maintainer's own PR
-needs none. CODEOWNERS requests the other maintainer's review when the PR
-touches their area; that request stays until they answer it.
+A maintainer can merge their own PR without an approving review, subject to
+the [merge rules](../GOVERNANCE.md#merging). CODEOWNERS routes review requests.
+Wait for the other maintainer's review when CODEOWNERS assigns them the decision.
+Optional review requests may stay open when the PR merges.
 
 ## Default: one independent change
 
