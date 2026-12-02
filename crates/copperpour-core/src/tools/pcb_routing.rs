@@ -5660,7 +5660,11 @@ mod route_pad_to_pad_tests {
     /// The (start, end) of every track KiCad was asked to create.
     type Tracks = Arc<Mutex<Vec<((f64, f64), (f64, f64))>>>;
 
-    fn footprint(reference: &str, at: (f64, f64), pads: &[(&str, f64, f64)]) -> prost_types::Any {
+    pub(super) fn footprint(
+        reference: &str,
+        at: (f64, f64),
+        pads: &[(&str, f64, f64)],
+    ) -> prost_types::Any {
         let items = pads
             .iter()
             .map(|(number, x, y)| {
