@@ -1549,3 +1549,32 @@ async fn a_write_that_misses_in_pos_files_is_refused_before_commit() {
     assert!(text(&result).contains("in_pos_files"), "{}", text(&result));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), SHEET);
 }
+
+/// A write whose `(exclude_from_sim …)` does not come out as asked is caught
+/// by the readback before commit (#1089). Every placed symbol in the sheet
+/// starts with `(exclude_from_sim no)`, so the first `yes` after the write is
+/// U1's first unit.
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_that_misses_exclude_from_sim_is_refused_before_commit() {
+    let (_dir, path) = fixture(SHEET);
+    assert!(!SHEET.contains("\n\t\t(exclude_from_sim yes)"));
+    COMPONENT_PROSPECTIVE_FAULT.with(|fault| {
+        *fault.borrow_mut() = Some((
+            "\n\t\t(exclude_from_sim yes)".to_owned(),
+            "\n\t\t(exclude_from_sim no)".to_owned(),
+        ));
+    });
+    let result = call_direct(
+        "edit_schematic_component",
+        &path,
+        json!({ "reference": "U1", "exclude_from_sim": true }),
+    )
+    .await;
+    assert!(result.is_error, "{}", text(&result));
+    assert!(
+        text(&result).contains("exclude_from_sim"),
+        "{}",
+        text(&result)
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), SHEET);
+}
