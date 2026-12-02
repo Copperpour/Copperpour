@@ -2,7 +2,9 @@
 //! `tests/fixtures/delete_symbol_pin_source_kicad10.kicad_sym` (symbols drawn
 //! for the tests, saved by KiCad) and `add_symbol_pin_added_kicad10.kicad_sym`,
 //! the tool's output after three additions, which KiCad's `sym upgrade --force`
-//! resaves byte for byte; see the README.
+//! resaves byte for byte (see `add_symbol_pin_kicad10.README.md`). The common-body
+//! duplicate case uses `symbol_pins_kicad10.kicad_sym`, documented in
+//! `symbol_pins_kicad10.README.md`.
 
 use serde_json::json;
 
@@ -166,6 +168,25 @@ async fn bad_additions_are_refused_before_writing() {
         .await;
         assert!(!refused, "{body}");
     }
+}
+
+#[tokio::test]
+async fn an_existing_common_body_pin_refuses_a_duplicate_before_writing() {
+    let source = include_str!("../../tests/fixtures/symbol_pins_kicad10.kicad_sym");
+    let (_dir, path) = library(source);
+    // GATE's pin 7 is in unit 2, body style 0. KiCad's CheckDuplicatePins
+    // also compares it with pins in unit 1, body style 1.
+    let (refused, body) = add(
+        &path,
+        json!({"symbol_name": "GATE", "number": "7", "unit": 1, "body_style": 1,
+               "name": "N", "type": "passive", "x": 0, "y": 0}),
+    )
+    .await;
+    assert!(refused, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "number", "{body}");
+    assert!(body.to_string().contains("unit 2 body style 0"), "{body}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
 }
 
 /// In a library older than KiCad 10's format an empty name is written `~`,
