@@ -40,3 +40,48 @@ attributes; the board netlist reader does not copy those onto footprints.
 
 The served tests compare copies in separate directories. They assert the named
 reason and that the tool changed neither input bytes nor directory entries.
+
+## Export-neutral edits
+
+[`secondary-base`](secondary-base/metadata.README.md) is the saved sheet with
+two U1 placements. Unit A supplies the default definition; the second
+placement uses `LM358_1` and supplies unit B's slot.
+
+### Derived in the tests
+
+The tests copy the parent as `metadata.kicad_sch` and make each listed
+replacement exactly once. They verify the SHA-256 against the saved
+KiCad 10.0.8 result before comparing the sheets. To reproduce the native
+saves, edit a scratch copy with no project file and run
+`kicad-cli sch upgrade --force metadata.kicad_sch` on 10.0.8.
+For the stack cases, edit the embedded number; KiCad updates the placed
+pin cache on resave. The tests reproduce both changed records.
+
+| Case | Committed parent | Exact edit to parent | Exports on 10.0.6 and 10.0.8 | KiCad 10.0.8 save SHA-256 |
+| --- | --- | --- | --- | --- |
+| `pin-unit-order` | `baseline` | In `LM358_3_1`, `(at -2.54 7.62 270)` → `(at -3.81 7.62 270)` | Same XML, S-expression and BOM as `baseline` | `eec3683ed40da5f50e3939010725acad1d22ae7079ea793374da93b7631b9dc8` |
+| `stack-before` | `baseline` | `(number "8"` → `(number "[8,9]"`; placed cache `(pin "8"` → `(pin "[8,9]"` | Unit C and `<libparts>` gain pin 9 in both netlists; same BOM | `ccf02cdcdf83b98393fa58fe2c03327114c82a40e09082a92d44a61aae622972` |
+| `stack-after` | `baseline` | `(number "8"` → `(number "[8-9]"`; placed cache `(pin "8"` → `(pin "[8-9]"` | Same XML, S-expression and BOM as `stack-before` | `127dadb05554ddc04e957c44d2ffd55cadd54df4712aa0c3e78ad7c297727eef` |
+| `secondary-b` | `secondary-base` | Insert `(unit_name "Audit B")` as the first record in `LM358_1_2_1` | Unit B name changes in both netlists; same BOM | `91be71fbb5ed4749ade7223ca85c0aa3a01e21f565ed8861de94d4e32904ecfd` |
+| `secondary-c` | `secondary-base` | Insert `(unit_name "Audit C")` as the first record in `LM358_1_3_1` | Same XML, S-expression and BOM as `secondary-base` | `c4599777e0a07ad8d084a475954dcea3122a3d23486f82dd93c3bbd8bd378f52` |
+
+Use the same input path for both sides and ignore netlist timestamps:
+
+```sh
+kicad-cli sch export netlist --format kicadxml -o result.xml metadata.kicad_sch
+kicad-cli sch export netlist --format kicadsexpr -o result.net metadata.kicad_sch
+kicad-cli sch export bom --fields Reference,Value,Footprint,Datasheet,Description \
+  --labels Reference,Value,Footprint,Datasheet,Description --group-by '' \
+  -o result.csv metadata.kicad_sch
+```
+
+The existing `pin-unit-x-order` case changes unit C pin order. Neither
+that case nor `secondary-b` changes raw `<libparts>` pins. The
+[separate overlap experiment](https://github.com/dylbertram/copperpour-contrib/tree/c80f62c2a30b8f6d84d3770ec0b65818c953046b/crates/copperpour-core/tests/fixtures/layout_library_kicad10)
+reorders those raw records without changing their count.
+
+```text
+d2793d46984cfd0d70351f8a7eaea3876279d7b5da31ec3b372f06bf9f43b07d  baseline/metadata.kicad_sch
+4f01a8d3326cde8e3fd2e6ff7cb8855a8158920f48333f7c163445c3bd71998c  pin-unit-x-order/metadata.kicad_sch
+c32f767e954efe1d272a62fc0dcdd5cd3b3b48dbe1977054ebce268e6683ba31  secondary-base/metadata.kicad_sch
+```
