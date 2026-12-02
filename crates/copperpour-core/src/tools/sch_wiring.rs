@@ -17,6 +17,8 @@ mod no_connects;
 mod pin_contact;
 mod power;
 mod routing;
+#[cfg(test)]
+pub(crate) mod test_support;
 mod wires;
 
 pub(super) use common::find_first_symbol_instance;
@@ -492,5 +494,7 @@ pub fn tools() -> Vec<ToolDef> {
     ]
 }
 
+#[cfg(test)]
+mod common_tests;
 #[cfg(test)]
 mod error_kind_tests;

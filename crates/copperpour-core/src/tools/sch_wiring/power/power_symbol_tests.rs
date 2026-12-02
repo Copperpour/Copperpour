@@ -1,4 +1,5 @@
 use crate::tools::sch_wiring::power::*;
+use crate::tools::sch_wiring::test_support::{handler, serve};
 use crate::tools::ToolContext;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::writer::find_balanced_block;
@@ -373,37 +374,14 @@ async fn a_sheet_eeschema_numbered_is_continued_in_eeschemas_spelling() {
 async fn the_served_dispatch_reports_the_spelling_it_wrote() {
     let dir = tempfile::tempdir().unwrap();
     let path = ecc83_with_power_gnd(dir.path());
-    let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
-        kicad_cli: String::new(),
-        kicad_binary: String::new(),
-        ipc_address: String::new(),
-        project_dir: None,
-        jlcpcb_db_path: None,
-        auto_load_toolsets: false,
-        eager_toolsets: true,
-    })
-    .await
-    .expect("handler builds");
-
-    let response = handler
-        .handle_message(json!({
-            "jsonrpc": "2.0",
-            "id": 583,
-            "method": "tools/call",
-            "params": {
-                "name": "add_power_symbol",
-                "arguments": {
-                    "schematic": path.display().to_string(),
-                    "power_net": "GND", "x": 25.4, "y": 25.4
-                }
-            }
-        }))
-        .await
-        .expect("tools/call receives a response");
-    let result = response.result.expect("successful JSON-RPC response");
-    assert_ne!(result["isError"], json!(true), "{result}");
-    let placed: serde_json::Value =
-        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    let placed = serve(
+        &handler().await,
+        "add_power_symbol",
+        &path,
+        json!({"power_net": "GND", "x": 25.4, "y": 25.4}),
+    )
+    .await;
+    assert_eq!(placed["is_error"], json!(false), "{placed}");
     assert_eq!(placed["reference"], "#PWR05", "{placed}");
 
     let committed = cse::Schematic::load(&path).unwrap();
@@ -522,15 +500,6 @@ fn nested_project() -> tempfile::TempDir {
     ])
 }
 
-async fn served_handler() -> crate::mcp::handler::McpHandler {
-    crate::mcp::handler::McpHandler::new(ServerConfig {
-        eager_toolsets: true,
-        ..Default::default()
-    })
-    .await
-    .expect("handler builds")
-}
-
 /// The placed symbol with `uuid`: its `Reference` property and its
 /// instance records as (path, reference), sorted by path.
 fn property_and_records(path: &std::path::Path, uuid: &str) -> (String, Vec<(String, String)>) {
@@ -561,8 +530,8 @@ fn cell_records(prefix: &str, first: u32) -> Vec<(String, String)> {
 async fn a_sheet_placed_four_times_is_numbered_across_the_hierarchy_in_page_order() {
     let dir = nested_project();
     let cell = dir.path().join("cell.kicad_sch");
-    let placed = crate::tools::sch_wiring::power::batch_power_tests::serve(
-        &served_handler().await,
+    let placed = serve(
+        &handler().await,
         "add_power_symbol",
         &cell,
         json!({"power_net": "+3V3", "x": 25.4, "y": 25.4}),
@@ -589,8 +558,8 @@ async fn a_sheet_placed_four_times_is_numbered_across_the_hierarchy_in_page_orde
 async fn a_batch_numbers_each_symbol_after_the_previous_one() {
     let dir = nested_project();
     let cell = dir.path().join("cell.kicad_sch");
-    let body = crate::tools::sch_wiring::power::batch_power_tests::serve(
-        &served_handler().await,
+    let body = serve(
+        &handler().await,
         "batch_add_power_symbol",
         &cell,
         json!({
@@ -626,8 +595,8 @@ async fn an_unreadable_sheet_is_named_in_the_reply() {
         ("bank.kicad_sch", NESTED_BANK),
     ]);
     let bank = dir.path().join("bank.kicad_sch");
-    let placed = crate::tools::sch_wiring::power::batch_power_tests::serve(
-        &served_handler().await,
+    let placed = serve(
+        &handler().await,
         "add_power_symbol",
         &bank,
         json!({"power_net": "+3V3", "x": 25.4, "y": 25.4}),
@@ -655,8 +624,8 @@ async fn a_sheet_no_project_owns_is_numbered_against_itself() {
         ("cell.kicad_sch", NESTED_CELL),
     ]);
     let root = dir.path().join("nested_pages.kicad_sch");
-    let placed = crate::tools::sch_wiring::power::batch_power_tests::serve(
-        &served_handler().await,
+    let placed = serve(
+        &handler().await,
         "add_power_symbol",
         &root,
         json!({"power_net": "+3V3", "x": 25.4, "y": 25.4}),
@@ -739,17 +708,11 @@ fn nested_project_with_stock_libraries(dir: &std::path::Path) {
 async fn pwr_flag_is_numbered_across_the_hierarchy_apart_from_pwr() {
     let (dir, _env) = crate::tools::stock_reference_prefix_libraries();
     nested_project_with_stock_libraries(dir.path());
-    let handler = served_handler().await;
+    let handler = handler().await;
     let flag = json!({"power_net": "PWR_FLAG", "x": 25.4, "y": 25.4});
 
     let bank = dir.path().join("bank.kicad_sch");
-    let placed = crate::tools::sch_wiring::power::batch_power_tests::serve(
-        &handler,
-        "add_power_symbol",
-        &bank,
-        flag.clone(),
-    )
-    .await;
+    let placed = serve(&handler, "add_power_symbol", &bank, flag.clone()).await;
     assert_eq!(placed["is_error"], json!(false), "{placed}");
     assert_eq!(placed["reference"], json!("#FLG01"), "{placed}");
     let (property, records) = property_and_records(&bank, placed["uuid"].as_str().unwrap());
@@ -771,13 +734,7 @@ async fn pwr_flag_is_numbered_across_the_hierarchy_apart_from_pwr() {
     assert_eq!(property, "#FLG01");
 
     let cell = dir.path().join("cell.kicad_sch");
-    let placed = crate::tools::sch_wiring::power::batch_power_tests::serve(
-        &handler,
-        "add_power_symbol",
-        &cell,
-        flag,
-    )
-    .await;
+    let placed = serve(&handler, "add_power_symbol", &cell, flag).await;
     assert_eq!(placed["is_error"], json!(false), "{placed}");
     let (property, records) = property_and_records(&cell, placed["uuid"].as_str().unwrap());
     assert_eq!(records, cell_records("#FLG", 3));
@@ -793,8 +750,8 @@ async fn a_batch_of_pwr_flags_is_numbered_in_the_flg_series() {
     let (dir, _env) = crate::tools::stock_reference_prefix_libraries();
     nested_project_with_stock_libraries(dir.path());
     let cell = dir.path().join("cell.kicad_sch");
-    let body = crate::tools::sch_wiring::power::batch_power_tests::serve(
-        &served_handler().await,
+    let body = serve(
+        &handler().await,
         "batch_add_power_symbol",
         &cell,
         json!({

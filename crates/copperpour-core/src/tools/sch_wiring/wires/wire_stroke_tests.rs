@@ -1,6 +1,6 @@
 //! A new wire is written with the stroke KiCad writes for it (#899), whichever
 //! tool draws it.
-use crate::tools::sch_wiring::power::batch_power_tests::{handler, pins, serve};
+use crate::tools::sch_wiring::test_support::{handler, pins, serve};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
