@@ -28,11 +28,14 @@ use copperpour_sexp::writer::{
     direct_children_with_tag, find_block_starts, find_block_with_leading_whitespace,
     read_consistent,
 };
+use copperpour_sexp::SexpError;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
 const OPERATION: &str = "set_solder_mask_settings";
+const READ_FAILED: &str = "The solder mask settings could not be read from";
+const MAX_PARSE_ERROR_CHARS: usize = 200;
 const EXPANSION: &str = "pad_to_mask_clearance";
 const MIN_WIDTH: &str = "solder_mask_min_width";
 const BRIDGES: &str = "allow_soldermask_bridges_in_footprints";
@@ -140,10 +143,21 @@ fn length(setup: &SexpNode, tag: &str) -> Result<i64, String> {
     }
 }
 
+fn parse_error_summary(error: &SexpError) -> String {
+    let raw = error.to_string();
+    let mut chars = raw.chars();
+    let prefix: String = chars.by_ref().take(MAX_PARSE_ERROR_CHARS).collect();
+    if chars.next().is_some() {
+        format!("the board does not parse: {prefix}…")
+    } else {
+        format!("the board does not parse: {prefix}")
+    }
+}
+
 /// The values a board text holds; KiCad's defaults (0, 0, no) for nodes it
 /// leaves out.
 fn read_settings(text: &str) -> Result<MaskSettings, String> {
-    let tree = parse_sexp(text).map_err(|error| format!("the board does not parse: {error}"))?;
+    let tree = parse_sexp(text).map_err(|error| parse_error_summary(&error))?;
     let setup = tree
         .find("setup")
         .ok_or("the board has no (setup …) block")?;
@@ -202,22 +216,45 @@ fn context(text: &str) -> Value {
     })
 }
 
+fn read_board(
+    board: &Path,
+    malformed_action: &str,
+) -> anyhow::Result<Result<String, CallToolResult>> {
+    match read_consistent(board) {
+        Ok(text) => Ok(Ok(text)),
+        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Err(CallToolResult::error_kind(
+                ToolErrorKind::file_not_found(board),
+                format!("Board file not found: '{}'", board.display()),
+            )))
+        }
+        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidData => Ok(Err(
+            malformed_board(board, malformed_action, error.to_string()),
+        )),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn malformed_board(board: &Path, action: &str, reason: String) -> CallToolResult {
+    let message = format!("{action} '{}': {reason}", board.display());
+    CallToolResult::error_kind(
+        ToolErrorKind::MalformedFile {
+            path: board.display().to_string(),
+            reason,
+        },
+        message,
+    )
+}
+
 async fn handle_get(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
-    let text = read_consistent(&board)?;
+    let text = match read_board(&board, READ_FAILED)? {
+        Ok(text) => text,
+        Err(refusal) => return Ok(refusal),
+    };
     let settings = match read_settings(&text) {
         Ok(settings) => settings,
-        Err(reason) => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::HandlerError {
-                    reason: reason.clone(),
-                },
-                format!(
-                    "The solder mask settings of '{}' could not be read: {reason}",
-                    board.display()
-                ),
-            ))
-        }
+        Err(reason) => return Ok(malformed_board(&board, READ_FAILED, reason)),
     };
     let mut body = json!({
         "board": board.display().to_string(),
@@ -324,9 +361,11 @@ fn indent_before(text: &str, offset: usize) -> &str {
 /// after the first of `after` that `(setup …)` holds, else first in it.
 /// `None` for `value` removes the node.
 fn put(text: &str, tag: &str, value: Option<String>, after: &[&str]) -> Result<String, String> {
-    let setup = *find_block_starts(text, "setup")
-        .first()
-        .ok_or("the board has no (setup …) block")?;
+    let setup = *find_block_starts(text, "setup").first().ok_or(
+        "the board's (setup …) block is not in standard '(setup' form and cannot be edited in \
+         place. Open and save the board in KiCad 10, or run kicad-cli pcb upgrade --force on it, \
+         then retry",
+    )?;
     let setup_indent = indent_before(text, setup);
     let unit = if setup_indent.is_empty() {
         "\t"
@@ -477,18 +516,25 @@ async fn handle_set(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolR
         return Ok(refusal);
     }
 
-    let read = read_consistent(&board)?;
+    let set_action = format!("{OPERATION} wrote nothing to");
+    let read = match read_board(&board, &set_action)? {
+        Ok(text) => text,
+        Err(refusal) => return Ok(refusal),
+    };
+    let current = match read_settings(&read) {
+        Ok(current) => current,
+        Err(reason) => return Ok(malformed_board(&board, &set_action, reason)),
+    };
     if let Some(reason) = older_than_the_bridges_flag(&read) {
         return Ok(plan_blocked(&board, reason));
     }
-    let current = match read_settings(&read) {
-        Ok(current) => current,
-        Err(reason) => return Ok(plan_blocked(&board, reason)),
-    };
     let target = request.applied_to(current);
     let revision = plan_revision(&board, &read, target)?;
     let next = match edited(&read, target) {
         Ok(next) => next,
+        // `read_settings` already parsed the board and found `(setup …)`, so an
+        // `edited` failure means valid s-expression syntax (e.g. `( setup`) that
+        // the text-level block locator cannot patch in place — not a malformed file.
         Err(reason) => return Ok(plan_blocked(&board, reason)),
     };
     let changed = next != read;
