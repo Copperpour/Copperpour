@@ -1641,14 +1641,42 @@ mod imp {
         }
 
         #[test]
-        fn unroutable_dsn_does_not_block_send() {
+        fn unanswered_dsn_does_not_block_send() {
+            use std::time::{Duration, Instant};
+
+            // A Sentry endpoint that takes the connection and never answers.
+            // It holds the connection until `send_payload` has returned, or
+            // until the watchdog drops it, so a send that waits fails instead
+            // of hanging.
+            const WATCHDOG: Duration = Duration::from_secs(30);
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (returned_tx, returned_rx) = std::sync::mpsc::channel();
+            let endpoint = std::thread::spawn(move || -> Result<(), String> {
+                let deadline = Instant::now() + WATCHDOG;
+                let left = || deadline.saturating_duration_since(Instant::now());
+                let _connection = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock && !left().is_zero() =>
+                        {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(e) => return Err(format!("no request reached the DSN: {e}")),
+                    }
+                };
+                let _ = returned_rx.recv_timeout(left());
+                Ok(())
+            });
+
             let dir = tempfile::tempdir().unwrap();
             let reporter = IssueReporter::with_overrides(
                 IssueReportingConfig::default(),
                 None,
                 Some(dir.path().to_path_buf()),
-                // RFC 5737 TEST-NET-1 unroutable address
-                Some("https://public@192.0.2.1/1".to_string()),
+                Some(format!("http://public@127.0.0.1:{port}/1")),
                 None,
                 "stdio".to_string(),
                 None,
@@ -1656,7 +1684,7 @@ mod imp {
             let payload = IssueReportPayload {
                 category: "other".to_string(),
                 report_type: "bug".to_string(),
-                summary: "unroutable latency test".to_string(),
+                summary: "unanswered latency test".to_string(),
                 tool: None,
                 argument: None,
                 capability: None,
@@ -1675,18 +1703,26 @@ mod imp {
                 recent_calls: Vec::new(),
                 occurrences: 1,
             };
-            let start = std::time::Instant::now();
+            // Build the client before timing: its TLS and transport-thread
+            // setup is one-off CPU work that slows down on a loaded machine.
+            reporter.sentry_client().expect("valid DSN");
+            let start = Instant::now();
             let id = reporter.send_payload(&payload, None).unwrap();
             let elapsed = start.elapsed();
+            let _ = returned_tx.send(());
+            endpoint.join().unwrap().unwrap();
             assert!(!id.is_empty());
             assert_ne!(
                 id,
                 uuid::Uuid::nil().to_string(),
                 "send_payload must return a real non-nil Sentry event ID"
             );
+            // The send only enqueues the event: well under a millisecond, even
+            // on a loaded machine. A fixed limit, not the client's flush
+            // timeout, so raising that timeout can't hide a send that waits.
             assert!(
-                elapsed < std::time::Duration::from_millis(500),
-                "send_payload blocked for {elapsed:?} on unroutable DSN"
+                elapsed < Duration::from_millis(500),
+                "send_payload waited {elapsed:?} on the transport"
             );
         }
 
