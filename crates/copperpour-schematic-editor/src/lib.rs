@@ -4,7 +4,7 @@ pub mod schematic;
 pub mod sexp;
 pub mod types;
 
-pub use error::{Error, Result};
+pub use error::{Error, Result, SchematicLoadError};
 pub use schematic::label::{
     GlobalLabel, GlobalLabelCollection, HierarchicalLabel, HierarchicalLabelCollection, Label,
     LabelCollection,

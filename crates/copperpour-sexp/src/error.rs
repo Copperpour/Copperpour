@@ -1,6 +1,25 @@
 use std::path::PathBuf;
 use thiserror::Error;
 
+/// Where a cooperative read failed.
+#[derive(Debug, Error)]
+pub enum DocumentReadError {
+    /// The requested document or its parent could not be read or resolved.
+    #[error(transparent)]
+    Document(SexpError),
+    /// The cooperative lock could not be located, opened, or acquired.
+    #[error(transparent)]
+    Lock(SexpError),
+}
+
+impl From<DocumentReadError> for SexpError {
+    fn from(error: DocumentReadError) -> Self {
+        match error {
+            DocumentReadError::Document(error) | DocumentReadError::Lock(error) => error,
+        }
+    }
+}
+
 /// Which phase of a durable multi-file transaction raised
 /// [`SexpError::TransactionConflict`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
