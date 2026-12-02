@@ -18,7 +18,7 @@
     "bugtracker": "https://github.com/Copperpour/Copperpour/issues"
   },
   "tags": ["ai", "mcp", "pcbnew", "schematic", "routing", "fabrication"],
-  "keep_on_update": ["^/plugins/com_github_copperpour_copperpour/settings[.]json$"],
+  "keep_on_update": ["^/?plugins/com_github_copperpour_copperpour/settings[.]json$"],
   "versions": [
     {
       "version": "0.18.0",

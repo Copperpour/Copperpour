@@ -35,8 +35,8 @@ def install(zip_path, root):
         settings.write_text(json.dumps(legacy), encoding="utf-8")
         rules = metadata["keep_on_update"] + metadata["versions"][0].get("keep_on_update", [])
 
-        # KiCad 10 matches a path relative to 3rdparty, with the leading slash.
-        if not any(re.search(rule, "/" + settings.relative_to(root).as_posix()) for rule in rules):
+        # With KiCad 10's default 3rdparty path, the separator is part of the prefix.
+        if not any(re.search(rule, settings.relative_to(root).as_posix()) for rule in rules):
             settings.unlink()
         for entry in archive.infolist():
             if not entry.filename.startswith("plugins/") or entry.is_dir():
