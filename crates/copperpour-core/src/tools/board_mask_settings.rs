@@ -28,6 +28,7 @@ use copperpour_sexp::writer::{
     direct_children_with_tag, find_block_starts, find_block_with_leading_whitespace,
     read_consistent,
 };
+use copperpour_sexp::SexpError;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -202,20 +203,49 @@ fn context(text: &str) -> Value {
     })
 }
 
+/// The board's text, or `file_not_found` when there is no board at `board`.
+/// Any other read error is the handler's.
+fn read_board(board: &Path) -> anyhow::Result<Result<String, CallToolResult>> {
+    match read_consistent(board) {
+        Ok(text) => Ok(Ok(text)),
+        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Err(CallToolResult::error_kind(
+                ToolErrorKind::file_not_found(board),
+                format!("Board file not found: '{}'", board.display()),
+            )))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `malformed_file` for a board whose mask values or `(setup …)` block do
+/// not read: the file was read, but it isn't one these tools can use.
+fn malformed(board: &Path, message: String, reason: String) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::MalformedFile {
+            path: board.display().to_string(),
+            reason,
+        },
+        message,
+    )
+}
+
 async fn handle_get(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
-    let text = read_consistent(&board)?;
+    let text = match read_board(&board)? {
+        Ok(text) => text,
+        Err(refusal) => return Ok(refusal),
+    };
     let settings = match read_settings(&text) {
         Ok(settings) => settings,
         Err(reason) => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::HandlerError {
-                    reason: reason.clone(),
-                },
+            return Ok(malformed(
+                &board,
                 format!(
                     "The solder mask settings of '{}' could not be read: {reason}",
                     board.display()
                 ),
+                reason,
             ))
         }
     };
@@ -477,19 +507,32 @@ async fn handle_set(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolR
         return Ok(refusal);
     }
 
-    let read = read_consistent(&board)?;
+    let read = match read_board(&board)? {
+        Ok(text) => text,
+        Err(refusal) => return Ok(refusal),
+    };
     if let Some(reason) = older_than_the_bridges_flag(&read) {
         return Ok(plan_blocked(&board, reason));
     }
+    let unusable = |reason: String| {
+        malformed(
+            &board,
+            format!(
+                "{OPERATION} wrote nothing to '{}': {reason}",
+                board.display()
+            ),
+            reason,
+        )
+    };
     let current = match read_settings(&read) {
         Ok(current) => current,
-        Err(reason) => return Ok(plan_blocked(&board, reason)),
+        Err(reason) => return Ok(unusable(reason)),
     };
     let target = request.applied_to(current);
     let revision = plan_revision(&board, &read, target)?;
     let next = match edited(&read, target) {
         Ok(next) => next,
-        Err(reason) => return Ok(plan_blocked(&board, reason)),
+        Err(reason) => return Ok(unusable(reason)),
     };
     let changed = next != read;
     let mut body = json!({

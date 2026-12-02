@@ -238,11 +238,23 @@ async fn a_board_whose_values_do_not_read_is_refused_untouched() {
         let read = handle_get(&json!({"board": board}), &ctx_talking_to(String::new()))
             .await
             .unwrap();
-        assert_eq!(extract_error_kind(&read).as_deref(), Some("handler_error"));
+        assert_eq!(extract_error_kind(&read).as_deref(), Some("malformed_file"));
+        assert_eq!(
+            body(&read)["error"]["path"],
+            json!(board),
+            "{}",
+            body(&read)
+        );
         assert!(body(&read).to_string().contains(why), "{}", body(&read));
         let ctx = ctx_with_cli(&noop_cli(dir.path()));
         let plan = set(to_zero(&board), &ctx).await;
-        assert_eq!(extract_error_kind(&plan).as_deref(), Some("plan_blocked"));
+        assert_eq!(extract_error_kind(&plan).as_deref(), Some("malformed_file"));
+        assert_eq!(
+            body(&plan)["error"]["path"],
+            json!(board),
+            "{}",
+            body(&plan)
+        );
         assert!(body(&plan).to_string().contains(why), "{}", body(&plan));
         assert_eq!(std::fs::read_to_string(&board).unwrap(), text);
     }
@@ -440,6 +452,60 @@ async fn an_apply_that_changes_nothing_writes_nothing() {
     assert_eq!(answer["readback_verified"], true);
     assert!(answer.get("warning").is_none(), "{answer}");
     assert_eq!(std::fs::read_to_string(&board).unwrap(), SET);
+}
+
+#[tokio::test]
+async fn an_apply_that_changes_nothing_still_needs_the_current_revision() {
+    let (dir, board) = board_from(SET);
+    let ctx = ctx_with_cli(&failing_cli(dir.path()));
+    let unchanged = json!({"board": board, "expansion_mm": 0.05});
+    let plan = body(&set(unchanged.clone(), &ctx).await);
+    assert_eq!(plan["changed"], false, "{plan}");
+    for revision in [
+        json!("sha256:0"),
+        json!(to_zero_revision(&board, &ctx).await),
+    ] {
+        let mut args = unchanged.clone();
+        args["dry_run"] = json!(false);
+        args["expected_plan_revision"] = revision;
+        let result = set(args, &ctx).await;
+        assert_eq!(
+            extract_error_kind(&result).as_deref(),
+            Some("stale_target"),
+            "{}",
+            body(&result)
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), SET);
+}
+
+/// The revision of a different, changing plan for the same board.
+async fn to_zero_revision(board: &Path, ctx: &ToolContext) -> Value {
+    body(&set(to_zero(board), ctx).await)["plan_revision"].clone()
+}
+
+#[tokio::test]
+async fn a_missing_board_is_file_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("missing.kicad_pcb");
+    let read = handle_get(&json!({"board": board}), &ctx_talking_to(String::new()))
+        .await
+        .unwrap();
+    assert_eq!(
+        extract_error_kind(&read).as_deref(),
+        Some("file_not_found"),
+        "{}",
+        body(&read)
+    );
+    let ctx = ctx_with_cli(&failing_cli(dir.path()));
+    let plan = set(to_zero(&board), &ctx).await;
+    assert_eq!(
+        extract_error_kind(&plan).as_deref(),
+        Some("file_not_found"),
+        "{}",
+        body(&plan)
+    );
+    assert!(!board.exists());
 }
 
 #[tokio::test]

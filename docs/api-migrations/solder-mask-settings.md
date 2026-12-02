@@ -21,9 +21,10 @@ still holds the text the plan read, so a board another program saved in between
 refuses as `conflict`. The written board is then read back; a readback that differs
 is `mutation_outcome_uncertain`.
 
-`plan_blocked` also refuses a board whose mask values do not parse, and a board
-saved in a format older than 20220815, the version that added
-`allow_soldermask_bridges_in_footprints` (KiCad 7): the KiCad that wrote it
-refuses the node. KiCad 10's IPC API has no command for these settings, so a
+`plan_blocked` also refuses a board saved in a format older than 20220815, the
+version that added `allow_soldermask_bridges_in_footprints` (KiCad 7): the KiCad
+that wrote it refuses the node. Both tools refuse a missing board as
+`file_not_found`, and a board with no `(setup …)` block or with mask values that
+do not parse as `malformed_file`, with its `path` and the `reason`. KiCad 10's IPC API has no command for these settings, so a
 board open in KiCad, or opened while kicad-cli checks the copy, is refused as
 `conflict` or `unsafe_file_fallback`; close it, or set the values in Board Setup.
