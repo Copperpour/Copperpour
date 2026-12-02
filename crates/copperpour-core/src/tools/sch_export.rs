@@ -195,7 +195,8 @@ pub fn tools() -> Vec<ToolDef> {
         ),
         tool!(
             "update_pcb_from_schematic",
-            "Plan or atomically apply saved schematic hierarchy changes to the live KiCad PCB. \
+            "Plan saved schematic hierarchy changes or apply them to the live PCB in one \
+             KiCad undo commit. \
              Defaults to a non-mutating dry run; apply requires its exact plan revision. \
              Preserves placement, routing, board-only footprints, and footprint artwork. \
              A footprint linked to any unit of a multi-unit symbol is that symbol's, as \
@@ -246,7 +247,9 @@ pub fn tools() -> Vec<ToolDef> {
              names the item classes KiCad would not list, so a partial or unmeasured board \
              is never reported as complete or empty. `changes` lists the first `limit` \
              planned changes, `changes_count` all of them; `output` writes the whole \
-             response to a file.",
+             response to a file. `outcome` distinguishes refused requests, verified \
+             completion, partial results and uncertain commits. Inspect the live board \
+             before retrying a partial or uncertain apply.",
             json!({
                 "type": "object",
                 "properties": {

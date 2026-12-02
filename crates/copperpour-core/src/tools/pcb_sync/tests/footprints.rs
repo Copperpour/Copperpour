@@ -1001,6 +1001,8 @@ async fn a_part_missing_a_pad_is_skipped_and_the_rest_applied_through_the_served
         "{applied:#}"
     );
     assert_eq!(applied["coverage"]["footprints_added"]["applied"], 1);
+    assert_eq!(applied["outcome"]["status"], "partial");
+    assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
     let sent = served.sent_footprints();
     assert_eq!(sent.len(), 1);
     assert_eq!(field_text(&sent[0].reference_field), "C2");
@@ -1370,22 +1372,21 @@ async fn the_readback_names_a_sheet_the_board_did_not_keep() {
 /// footprint, as one that did not keep its sheet is (#682).
 #[tokio::test]
 async fn the_readback_names_units_the_board_did_not_keep() {
-    let served = ServedSync::reading_back(Readback::WithoutSymbolUnits).await;
-    let applied = served
-        .apply(&exported_netlist(&[("C1", STOCK_0603, &["1", "2"])]))
-        .await;
+    let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::ReplacementWithoutSymbolUnits);
+    let applied = served.apply(&r1_on(STOCK_0603)).await;
 
     assert_eq!(applied["status"], "applied", "{applied:#}");
+    assert_eq!(applied["outcome"]["status"], "partial", "{applied:#}");
+    assert_eq!(applied["coverage"]["footprints_updated"]["planned"], 1);
+    assert_eq!(applied["coverage"]["footprints_updated"]["applied"], 0);
     let diagnostics = applied["diagnostics"].as_array().unwrap();
     assert_eq!(diagnostics.len(), 1, "{applied:#}");
     assert_eq!(diagnostics[0]["code"], "board_readback_differs");
     let message = diagnostics[0]["message"].as_str().unwrap();
     assert!(
         message.contains("symbol units [\"A\" [\"1\", \"2\"]], board now has")
-            && message.ends_with(
-                "symbol units []. No pad was invented, so this is reported rather than \
-                     refused; check the footprint before relying on it."
-            ),
+            && message.ends_with("symbol units []. Check the footprint before relying on it."),
         "{message}"
     );
 }
@@ -1429,6 +1430,7 @@ async fn a_footprint_the_schematic_names_differently_is_replaced_in_place() {
     let applied = served.apply(&netlist).await;
     assert_eq!(applied["status"], "applied", "{applied:#}");
     assert_eq!(applied["diagnostics"], serde_json::json!([]), "{applied:#}");
+    assert_eq!(applied["outcome"]["status"], "complete");
     assert_eq!(served.sent("BeginCommit"), 1);
     let held = FootprintInstance::decode(served.held.lock().unwrap()[0].value.as_slice()).unwrap();
     let id = held.definition.as_ref().unwrap().id.clone().unwrap();
@@ -1483,6 +1485,88 @@ async fn a_footprint_the_schematic_names_differently_is_replaced_in_place() {
         "the symbol's field, set again: {properties:?}"
     );
     assert_eq!(served.dry_run(&netlist).await["status"], "noop");
+}
+
+#[tokio::test]
+async fn a_replacement_needs_the_requested_library_and_preserved_board_instance() {
+    let netlist = r1_on(STOCK_0603);
+    for (fault, outcome, detail) in [
+        (
+            SyncReplyFault::ReplacementWrongKiid,
+            "uncertain",
+            "updated KIID",
+        ),
+        (
+            SyncReplyFault::ReplacementOldLibraryId,
+            "partial",
+            "sent library ID",
+        ),
+        (
+            SyncReplyFault::ReplacementMoved,
+            "partial",
+            "position, rotation, side or lock",
+        ),
+        (
+            SyncReplyFault::ReplacementRotated,
+            "partial",
+            "position, rotation, side or lock",
+        ),
+        (
+            SyncReplyFault::ReplacementFlipped,
+            "partial",
+            "position, rotation, side or lock",
+        ),
+        (
+            SyncReplyFault::ReplacementLocked,
+            "partial",
+            "position, rotation, side or lock",
+        ),
+        (
+            SyncReplyFault::ReplacementMissingPinFunction,
+            "partial",
+            "pad pin functions differ",
+        ),
+    ] {
+        let current = if fault == SyncReplyFault::ReplacementMissingPinFunction {
+            copperpour_ipc::builders::pack_any(
+                &r1_with_pins_and_an_old_property(),
+                "kiapi.board.types.FootprintInstance",
+            )
+        } else {
+            schematic_backed_resistor()
+        };
+        let served = ServedSync::holding(HeldBoard {
+            footprints: vec![current],
+            zones: Vec::new(),
+            nets: vec!["VCC", "GND"],
+        })
+        .await;
+        let plan = served.dry_run(&netlist).await;
+        assert_eq!(plan["status"], "ready", "{plan:#}");
+        assert_eq!(plan["changes"][0]["replace_footprint"]["to"], STOCK_0603);
+        *served.reply_fault.lock().unwrap() = Some(fault);
+        let (is_error, applied) = served
+            .sync(
+                &netlist,
+                json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+            )
+            .await;
+        assert_eq!(is_error, outcome == "uncertain", "{applied:#}");
+        assert_eq!(applied["status"], "applied");
+        assert_eq!(applied["outcome"]["status"], outcome);
+        assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
+        assert_eq!(applied["coverage"]["footprints_updated"]["applied"], 0);
+        assert!(
+            applied["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|note| { note["message"].as_str().unwrap().contains(detail) }),
+            "{applied:#}"
+        );
+        assert_eq!(served.sent("UpdateItems"), 1);
+        assert_eq!(served.sent("EndCommit"), 1);
+    }
 }
 
 /// Found live: the library reader reads Reference and Value only in the
@@ -1816,11 +1900,25 @@ async fn a_locked_footprint_keeps_its_footprint_and_takes_the_rest() {
     );
     assert_eq!(plan["coverage"]["conflicts"]["planned"], 0, "{plan:#}");
 
-    served.apply(&netlist).await;
+    let applied = served.apply(&netlist).await;
+    assert_eq!(applied["status"], "applied");
+    assert_eq!(applied["outcome"]["status"], "partial");
     let held = FootprintInstance::decode(served.held.lock().unwrap()[0].value.as_slice()).unwrap();
     let id = held.definition.as_ref().unwrap().id.clone().unwrap();
     assert_eq!(id.entry_name, "R_0402");
     assert_eq!(field_text(&held.value_field), "10k");
+    let plan = served.dry_run(&netlist).await;
+    assert_eq!(plan["status"], "noop", "{plan:#}");
+    let (is_error, noop) = served
+        .sync(
+            &netlist,
+            json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+    assert!(!is_error, "{noop:#}");
+    assert_eq!(noop["status"], "noop", "{noop:#}");
+    assert_eq!(noop["outcome"]["status"], "failed");
+    assert_eq!(served.sent("BeginCommit"), 1);
 }
 
 /// The preflight checks a replacement's pads against the new footprint:
@@ -2188,9 +2286,8 @@ async fn a_footprint_whose_properties_cannot_be_read_is_placed_and_reported() {
     std::fs::write(library.join("C_0603_TwoReferences.kicad_mod"), twice).unwrap();
     let footprint_id = "Capacitor_SMD:C_0603_TwoReferences";
 
-    let plan = served
-        .dry_run(&exported_netlist(&[("C1", footprint_id, &["1", "2"])]))
-        .await;
+    let netlist = exported_netlist(&[("C1", footprint_id, &["1", "2"])]);
+    let plan = served.dry_run(&netlist).await;
 
     assert_eq!(plan["status"], "ready", "{plan:#}");
     assert_eq!(plan["changes"].as_array().unwrap().len(), 1, "{plan:#}");
@@ -2201,6 +2298,12 @@ async fn a_footprint_whose_properties_cannot_be_read_is_placed_and_reported() {
     assert_eq!(diagnostics[0]["references"], serde_json::json!(["C1"]));
     let message = diagnostics[0]["message"].as_str().unwrap();
     assert!(message.contains("more than once"), "{message}");
+
+    let applied = served.apply(&netlist).await;
+    assert_eq!(applied["status"], "applied");
+    assert_eq!(applied["outcome"]["status"], "partial");
+    assert_eq!(applied["diagnostics"], plan["diagnostics"]);
+    assert_eq!(served.sent_footprints().len(), 1);
 }
 
 /// On KiCad 10.0.7+, an added footprint's pads go out with the library's
@@ -2727,6 +2830,8 @@ async fn a_footprint_that_owns_them_and_lacks_only_its_sheet_is_left_out() {
     assert_eq!(applied["status"], "applied", "{applied:#}");
     assert_eq!(applied["coverage"]["footprints_updated"]["applied"], 1);
     assert_eq!(applied["diagnostics"], plan["diagnostics"], "{applied:#}");
+    assert_eq!(applied["outcome"]["status"], "partial");
+    assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
     assert_eq!(served.sent("UpdateItems"), 1);
     let held = served.held.lock().unwrap().clone();
     let held_as = |kiid: &str| {
@@ -2763,7 +2868,16 @@ async fn a_plan_whose_only_update_is_left_out_is_a_noop() {
             "footprint_sheet_not_updated"
         );
     }
+    assert_eq!(plan["outcome"]["status"], "complete");
+    assert_eq!(applied["outcome"]["status"], "failed");
+    assert_eq!(applied["outcome"]["completed"], 0);
     assert_eq!(served.sent("BeginCommit"), 0);
+
+    let converged = served_r1(OWNS_ALL_THREE, "10k").await;
+    let (_, applied) = dry_run_then_apply(&converged).await;
+    assert_eq!(applied["status"], "noop", "{applied:#}");
+    assert_eq!(applied["outcome"]["status"], "complete");
+    assert_eq!(converged.sent("BeginCommit"), 0);
 }
 
 /// #682: a footprint an earlier sync placed has its sheet but not its
@@ -2909,6 +3023,8 @@ async fn symbol_units_an_older_kicad_cannot_take_are_noted() {
         assert_eq!(plan["changes"][0]["symbol_units"], serde_json::json!([]));
         let applied = served.apply(&netlist).await;
         assert_eq!(applied["status"], "applied", "{applied:#}");
+        assert_eq!(applied["outcome"]["status"], "partial");
+        assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
         for body in [&plan, &applied] {
             let diagnostics = body["diagnostics"].as_array().unwrap();
             assert_eq!(diagnostics.len(), 1, "{body:#}");

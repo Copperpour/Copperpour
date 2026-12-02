@@ -932,6 +932,7 @@ fn plan_adding(changes: Vec<PlannedChange>) -> SyncPlan {
         },
         changes,
         diagnostics: Vec::new(),
+        locked_omission: false,
         unassigned: Vec::new(),
         skipped: Vec::new(),
         refused_updates: Vec::new(),
@@ -989,6 +990,7 @@ struct ServedSync {
     held: std::sync::Arc<std::sync::Mutex<Vec<prost_types::Any>>>,
     /// What `SaveDocumentToString` answers with.
     board_text: std::sync::Arc<std::sync::Mutex<String>>,
+    reply_fault: std::sync::Arc<std::sync::Mutex<Option<SyncReplyFault>>>,
     /// The command each request carried, in order.
     commands: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// What `GetVersion` answers: `(major, minor, patch)`.
@@ -1051,11 +1053,59 @@ struct HeldBoard {
     nets: Vec<&'static str>,
 }
 
+const UPDATE_REJECTION_DIAGNOSTIC: &str = "test rejected the update batch";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SyncReplyFault {
+    PreCommitSnapshot,
+    RecoverySnapshotMissingStatus,
+    CommandMissingStatus(&'static str),
+    CommandMissingPayload(&'static str),
+    BeginRejected,
+    UpdateRejected {
+        status: copperpour_ipc::gen::kiapi::common::ApiStatusCode,
+        wrong_create_reply_type: bool,
+    },
+    ItemUpdateRejected,
+    CopperUpdateRejected,
+    CommandRejected(&'static str),
+    LateCreate,
+    PostCommitWrongBoard,
+    BeginWrongReplyType,
+    BeginMissingId,
+    PublishWrongReplyType,
+    DropWrongReplyType,
+    PostCommitMissingFootprintInventory,
+    PostCommitSecondFootprintInventoryDiffers,
+    PostCommitMalformedFootprint,
+    PostCommitMissingTraces,
+    PlanningMissingViaInventory,
+    PostCommitWrongViaInventoryBoard,
+    PostCommitSecondViaInventoryDiffers,
+    ReplacementWrongKiid,
+    ReplacementOldLibraryId,
+    ReplacementMoved,
+    ReplacementRotated,
+    ReplacementFlipped,
+    ReplacementLocked,
+    ReplacementMissingPinFunction,
+    ReplacementWithoutSymbolUnits,
+    UpdatedFootprintUnreadablePad,
+}
+
 /// What the mock's board holds after `CreateItems`.
 #[derive(Clone, Copy)]
 enum Readback {
     /// Refuse creation before there is any new footprint to read back.
     RefuseCreation,
+    /// Accept creation but omit its footprints from the board readback.
+    NoCreatedFootprints,
+    /// Keep a staged footprint without its explicit zero-degree angle.
+    WithoutOrientation,
+    /// Keep a footprint but lose its schematic link.
+    WithoutSymbolPath,
+    /// Keep a footprint but lose one requested pad net.
+    WithoutFirstPadNet,
     /// Exactly what was sent, as a KiCad that kept everything does.
     AsSent,
     /// What was sent without the instance attributes and 3D models: the
@@ -1133,6 +1183,9 @@ impl ServedSync {
         held: HeldBoard,
     ) -> Self {
         use crate::tools::cli::test_support::write_script;
+        use crate::tools::pcb_board::board_mock::{
+            empty_saved_board, spawn_kicad_holding_board_with_reply_override,
+        };
         use copperpour_ipc::gen::kiapi;
 
         let created = std::sync::Arc::new(std::sync::Mutex::new(Vec::<prost_types::Any>::new()));
@@ -1171,6 +1224,7 @@ impl ServedSync {
             std::sync::Arc::new(std::sync::Mutex::new(None::<Vec<prost_types::Any>>));
         let after_commit = zones_after_commit.clone();
         let committed = std::sync::atomic::AtomicBool::new(false);
+        let via_reads_after_commit = std::sync::atomic::AtomicUsize::new(0);
         let held_nets = held.nets;
         let board_text = std::sync::Arc::new(std::sync::Mutex::new(
             String::from_utf8_lossy(include_bytes!(
@@ -1192,6 +1246,8 @@ impl ServedSync {
         let listed_after_commit = std::sync::atomic::AtomicUsize::new(0);
 
         let (temp, board) = project_with_stock_footprints();
+        let reply_fault = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let fault = reply_fault.clone();
         let schematic = temp.path().join("carrier.kicad_sch");
         std::fs::write(
             &schematic,
@@ -1214,12 +1270,77 @@ impl ServedSync {
                 "@echo off\r\nset \"source={windows_source}\"\r\n:loop\r\nif \"%~1\"==\"\" exit /b 2\r\nif \"%~1\"==\"drc\" set \"source={windows_drc}\"\r\nif \"%~1\"==\"--output\" goto found\r\nshift\r\ngoto loop\r\n:found\r\nshift\r\ncopy /Y \"%source%\" \"%~1\" >nul\r\nexit /b %ERRORLEVEL%\r\n"
             ),
         );
-        let kicad = crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_refusing(
+        let boundary_fault = fault.clone();
+        let boundary_seen = seen.clone();
+        let kicad = spawn_kicad_holding_board_with_reply_override(
             &board,
             refused,
             move |command| {
                 let name = command.type_url.rsplit('.').next().unwrap_or_default();
+                let reject = |status: kiapi::common::ApiStatusCode, diagnostic: &str| {
+                    kiapi::common::ApiResponse {
+                        status: Some(kiapi::common::ApiResponseStatus {
+                            status: status as i32,
+                            error_message: diagnostic.into(),
+                        }),
+                        ..Default::default()
+                    }
+                };
+                let reply = match (*boundary_fault.lock().unwrap(), name) {
+                    (
+                        Some(SyncReplyFault::RecoverySnapshotMissingStatus),
+                        "SaveDocumentToString",
+                    ) => kiapi::common::ApiResponse {
+                        message: empty_saved_board(command),
+                        ..Default::default()
+                    },
+                    (Some(SyncReplyFault::CommandMissingStatus(command)), _) if command == name => {
+                        kiapi::common::ApiResponse::default()
+                    }
+                    (Some(SyncReplyFault::CommandMissingPayload(command)), _)
+                        if command == name =>
+                    {
+                        reject(kiapi::common::ApiStatusCode::AsOk, "")
+                    }
+                    (Some(SyncReplyFault::BeginRejected), "BeginCommit") => reject(
+                        kiapi::common::ApiStatusCode::AsBadRequest,
+                        "test rejected begin commit",
+                    ),
+                    (Some(SyncReplyFault::CommandRejected(command)), _) if command == name => {
+                        reject(
+                            kiapi::common::ApiStatusCode::AsBadRequest,
+                            "test rejected command",
+                        )
+                    }
+                    (Some(SyncReplyFault::UpdateRejected { status, .. }), "UpdateItems") => {
+                        reject(status, UPDATE_REJECTION_DIAGNOSTIC)
+                    }
+                    (Some(SyncReplyFault::CopperUpdateRejected), "UpdateItems")
+                        if kiapi::common::commands::UpdateItems::decode(
+                            command.value.as_slice(),
+                        )
+                        .expect("UpdateItems request")
+                        .items
+                        .iter()
+                        .any(|item| {
+                            copperpour_ipc::builders::any_is(item, "kiapi.board.types.Zone")
+                                || copperpour_ipc::builders::any_is(item, "kiapi.board.types.Via")
+                        }) =>
+                    {
+                        reject(
+                            kiapi::common::ApiStatusCode::AsBadRequest,
+                            UPDATE_REJECTION_DIAGNOSTIC,
+                        )
+                    }
+                    _ => return None,
+                };
+                boundary_seen.lock().unwrap().push(name.to_string());
+                Some(reply)
+            },
+            move |command| {
+                let name = command.type_url.rsplit('.').next().unwrap_or_default();
                 seen.lock().unwrap().push(name.to_string());
+                let fault = *fault.lock().unwrap();
                 if command.type_url.ends_with("GetVersion") {
                     let (major, minor, patch) = *version.lock().unwrap();
                     return Some(copperpour_ipc::builders::pack_any(
@@ -1243,18 +1364,42 @@ impl ServedSync {
                     let zones = kiapi::common::types::KiCadObjectType::KotPcbZone as i32;
                     let vias = kiapi::common::types::KiCadObjectType::KotPcbVia as i32;
                     let tables = kiapi::common::types::KiCadObjectType::KotPcbTable as i32;
-                    let items = match outline {
+                    let traces = kiapi::common::types::KiCadObjectType::KotPcbTrace as i32;
+                    let after_publish = committed.load(std::sync::atomic::Ordering::SeqCst);
+                    let single_via_read = (request.types == [vias] && after_publish).then(|| {
+                        via_reads_after_commit.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    });
+                    if fault == Some(SyncReplyFault::PlanningMissingViaInventory)
+                        && request.types == [vias]
+                        && !after_publish
+                    {
+                        return None;
+                    }
+                    let footprint_read = (request.types.contains(&footprints) && after_publish)
+                        .then(|| {
+                            listed_after_commit.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                        });
+                    if footprint_read == Some(0)
+                        && fault == Some(SyncReplyFault::PostCommitMissingFootprintInventory)
+                    {
+                        return None;
+                    }
+                    if request.types == [traces]
+                        && after_publish
+                        && fault == Some(SyncReplyFault::PostCommitMissingTraces)
+                    {
+                        return None;
+                    }
+                    let mut items: Vec<_> = match outline {
                         Some(_) if request.types.contains(&shapes) => {
                             vec![crate::tools::pcb_board::board_mock::listed_item(
                                 kiapi::common::types::KiCadObjectType::KotPcbShape,
                                 "outline",
                             )]
                         }
-                        _ if request.types.contains(&footprints)
-                            && committed.load(std::sync::atomic::Ordering::SeqCst)
-                            && listed_after_commit
-                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                                >= readback_fails.load(std::sync::atomic::Ordering::SeqCst) =>
+                        _ if footprint_read.is_some_and(|read| {
+                            read >= readback_fails.load(std::sync::atomic::Ordering::SeqCst)
+                        }) =>
                         {
                             return Some(copperpour_ipc::builders::pack_any(
                                 &kiapi::common::commands::GetItemsResponse {
@@ -1277,7 +1422,11 @@ impl ServedSync {
                                     .lock()
                                     .unwrap()
                                     .iter()
-                                    .map(|item| read_back(item, readback)),
+                                    .filter(|_| !matches!(readback, Readback::NoCreatedFootprints))
+                                    .enumerate()
+                                    .map(|(index, item)| {
+                                        created_footprint_readback(item, readback, index)
+                                    }),
                             )
                             .collect(),
                         _ if (request.types.contains(&zones) || request.types.contains(&vias))
@@ -1305,7 +1454,33 @@ impl ServedSync {
                                 _ => held_zones.lock().unwrap().clone(),
                             }
                         }
-                        _ if request.types.contains(&vias) => held_vias.lock().unwrap().clone(),
+                        _ if request.types.contains(&vias) => {
+                            let mut vias = held_vias.lock().unwrap().clone();
+                            if fault == Some(SyncReplyFault::PostCommitSecondViaInventoryDiffers)
+                                && single_via_read == Some(1)
+                            {
+                                let via = vias
+                                    .iter_mut()
+                                    .find(|item| copper_kiid(item) == "via-gnd")
+                                    .unwrap();
+                                *via = via_on("via-gnd", "GND");
+                            }
+                            vias
+                        }
+                        _ if request.types == [traces]
+                            && fault == Some(SyncReplyFault::PostCommitMissingTraces) =>
+                        {
+                            let mut track = copperpour_ipc::builders::build_track(
+                                "GND", 1, "F.Cu", 0.25, 1.0, 1.0, 2.0, 1.0,
+                            );
+                            track.id = Some(kiapi::common::types::Kiid {
+                                value: "trace-r1".into(),
+                            });
+                            vec![copperpour_ipc::builders::pack_any(
+                                &track,
+                                "kiapi.board.types.Track",
+                            )]
+                        }
                         _ if request.types.contains(&tables) => held_tables
                             .iter()
                             .map(|(kiid, _)| {
@@ -1317,9 +1492,40 @@ impl ServedSync {
                             .collect(),
                         _ => Vec::new(),
                     };
+                    if footprint_read == Some(0)
+                        && fault == Some(SyncReplyFault::PostCommitMalformedFootprint)
+                    {
+                        items.push(prost_types::Any {
+                            type_url: "type.googleapis.com/kiapi.board.types.FootprintInstance"
+                                .to_string(),
+                            value: vec![0xff],
+                        });
+                    }
+                    if footprint_read == Some(1)
+                        && fault == Some(SyncReplyFault::PostCommitSecondFootprintInventoryDiffers)
+                    {
+                        items.retain(|item| {
+                            let footprint = kiapi::board::types::FootprintInstance::decode(
+                                item.value.as_slice(),
+                            )
+                            .unwrap();
+                            !matches!(field_text(&footprint.reference_field).as_str(), "C1" | "R3")
+                        });
+                    }
                     return Some(copperpour_ipc::builders::pack_any(
                         &kiapi::common::commands::GetItemsResponse {
-                            header: None,
+                            header: (after_publish
+                                && fault == Some(SyncReplyFault::PostCommitWrongViaInventoryBoard)
+                                && single_via_read == Some(0))
+                            .then(|| {
+                                let mut header = request.header.unwrap();
+                                header.document.as_mut().unwrap().identifier = Some(
+                                    kiapi::common::types::document_specifier::Identifier::BoardFilename(
+                                        "different.kicad_pcb".into(),
+                                    ),
+                                );
+                                header
+                            }),
                             status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
                             items,
                         },
@@ -1372,8 +1578,19 @@ impl ServedSync {
                                 .unwrap()
                                 .iter()
                                 .any(|via| copper_kiid(via) == kiid);
+                            let created_footprint =
+                                board_items.lock().unwrap().iter().enumerate().any(
+                                    |(index, item)| {
+                                        footprint_kiid(&created_footprint_readback(
+                                            item, readback, index,
+                                        )) == kiid
+                                    },
+                                );
                             assert!(
-                                held_via || held_kiids.iter().any(|held| held == kiid),
+                                held_via
+                                    || created_footprint
+                                    || kiid == "trace-r1"
+                                    || held_kiids.iter().any(|held| held == kiid),
                                 "only the outline and held items are listed, not {kiid}"
                             );
                             (0.0, 0.0, 10.0, 10.0)
@@ -1387,22 +1604,42 @@ impl ServedSync {
                         command.value.as_slice(),
                     )
                     .expect("SaveDocumentToString request");
+                    let mut document = request.document;
+                    if committed.load(std::sync::atomic::Ordering::SeqCst)
+                        && fault == Some(SyncReplyFault::PostCommitWrongBoard)
+                    {
+                        document.as_mut().unwrap().identifier = Some(
+                            kiapi::common::types::document_specifier::Identifier::BoardFilename(
+                                "different.kicad_pcb".to_string(),
+                            ),
+                        );
+                    }
                     return Some(copperpour_ipc::builders::pack_any(
                         &kiapi::common::commands::SavedDocumentResponse {
-                            document: request.document,
+                            document,
                             contents: text.lock().unwrap().clone(),
                         },
-                        "kiapi.common.commands.SavedDocumentResponse",
+                        if fault == Some(SyncReplyFault::PreCommitSnapshot) {
+                            "kiapi.common.commands.BeginCommitResponse"
+                        } else {
+                            "kiapi.common.commands.SavedDocumentResponse"
+                        },
                     ));
                 }
                 if command.type_url.ends_with("BeginCommit") {
                     return Some(copperpour_ipc::builders::pack_any(
                         &kiapi::common::commands::BeginCommitResponse {
-                            id: Some(kiapi::common::types::Kiid {
-                                value: "served-sync-commit".into(),
-                            }),
+                            id: (fault != Some(SyncReplyFault::BeginMissingId)).then_some(
+                                kiapi::common::types::Kiid {
+                                    value: "served-sync-commit".into(),
+                                },
+                            ),
                         },
-                        "kiapi.common.commands.BeginCommitResponse",
+                        if fault == Some(SyncReplyFault::BeginWrongReplyType) {
+                            "kiapi.common.commands.SavedDocumentResponse"
+                        } else {
+                            "kiapi.common.commands.BeginCommitResponse"
+                        },
                     ));
                 }
                 if command.type_url.ends_with("CreateItems") {
@@ -1415,6 +1652,10 @@ impl ServedSync {
                             .lock()
                             .unwrap()
                             .extend(request.items.iter().cloned());
+                    }
+                    if fault == Some(SyncReplyFault::LateCreate) {
+                        // Exercise the production receive window and late-reply recovery.
+                        std::thread::sleep(std::time::Duration::from_secs(31));
                     }
                     return Some(copperpour_ipc::builders::pack_any(
                         &kiapi::common::commands::CreateItemsResponse {
@@ -1440,7 +1681,17 @@ impl ServedSync {
                                 })
                                 .collect(),
                         },
-                        "kiapi.common.commands.CreateItemsResponse",
+                        if matches!(
+                            fault,
+                            Some(SyncReplyFault::UpdateRejected {
+                                wrong_create_reply_type: true,
+                                ..
+                            })
+                        ) {
+                            "kiapi.common.commands.UpdateItemsResponse"
+                        } else {
+                            "kiapi.common.commands.CreateItemsResponse"
+                        },
                     ));
                 }
                 if command.type_url.ends_with("GetConnectedItems") {
@@ -1463,9 +1714,35 @@ impl ServedSync {
                     ));
                 }
                 if command.type_url.ends_with("UpdateItems") {
-                    let request =
-                        kiapi::common::commands::UpdateItems::decode(command.value.as_slice())
-                            .expect("UpdateItems request");
+                    use kiapi::common::commands as cmd;
+                    let request = cmd::UpdateItems::decode(command.value.as_slice())
+                        .expect("UpdateItems request");
+                    if fault == Some(SyncReplyFault::ItemUpdateRejected) {
+                        assert!(request.items.iter().all(|item| {
+                            copperpour_ipc::builders::any_is(
+                                item,
+                                "kiapi.board.types.FootprintInstance",
+                            )
+                        }));
+                        return Some(copperpour_ipc::builders::pack_any(
+                            &cmd::UpdateItemsResponse {
+                                header: None,
+                                status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                                updated_items: request
+                                    .items
+                                    .iter()
+                                    .map(|_| cmd::ItemUpdateResult {
+                                        status: Some(cmd::ItemStatus {
+                                            code: cmd::ItemStatusCode::IscInvalidData as i32,
+                                            error_message: UPDATE_REJECTION_DIAGNOSTIC.into(),
+                                        }),
+                                        item: None,
+                                    })
+                                    .collect(),
+                            },
+                            "kiapi.common.commands.UpdateItemsResponse",
+                        ));
+                    }
                     if !ignores_copper.load(std::sync::atomic::Ordering::SeqCst) {
                         for updated in &request.items {
                             let copper = if copperpour_ipc::builders::any_is(
@@ -1492,7 +1769,7 @@ impl ServedSync {
                     for updated in &request.items {
                         for footprint in held.iter_mut() {
                             if footprint_kiid(footprint) == footprint_kiid(updated) {
-                                *footprint = updated.clone();
+                                *footprint = replacement_readback(footprint, updated, fault);
                             }
                         }
                     }
@@ -1564,7 +1841,24 @@ impl ServedSync {
                     ));
                 }
                 if command.type_url.ends_with("EndCommit") {
-                    if matches!(readback, Readback::RefuseCreation) {
+                    if fault == Some(SyncReplyFault::LateCreate) {
+                        let end =
+                            kiapi::common::commands::EndCommit::decode(command.value.as_slice())
+                                .unwrap();
+                        assert_eq!(end.action(), kiapi::common::commands::CommitAction::CmaDrop);
+                        board_items.lock().unwrap().clear();
+                    }
+                    if matches!(readback, Readback::RefuseCreation)
+                        || matches!(
+                            fault,
+                            Some(
+                                SyncReplyFault::UpdateRejected { .. }
+                                    | SyncReplyFault::ItemUpdateRejected
+                                    | SyncReplyFault::CopperUpdateRejected
+                                    | SyncReplyFault::CommandRejected(_)
+                            )
+                        )
+                    {
                         let request =
                             kiapi::common::commands::EndCommit::decode(command.value.as_slice())
                                 .unwrap();
@@ -1574,9 +1868,28 @@ impl ServedSync {
                         );
                     }
                     committed.store(true, std::sync::atomic::Ordering::SeqCst);
+                    if fault == Some(SyncReplyFault::PublishWrongReplyType) {
+                        let end =
+                            kiapi::common::commands::EndCommit::decode(command.value.as_slice())
+                                .unwrap();
+                        assert_eq!(
+                            end.action(),
+                            kiapi::common::commands::CommitAction::CmaCommit
+                        );
+                    }
                     return Some(copperpour_ipc::builders::pack_any(
                         &kiapi::common::commands::EndCommitResponse {},
-                        "kiapi.common.commands.EndCommitResponse",
+                        if matches!(
+                            fault,
+                            Some(
+                                SyncReplyFault::PublishWrongReplyType
+                                    | SyncReplyFault::DropWrongReplyType
+                            )
+                        ) {
+                            "kiapi.common.commands.BeginCommitResponse"
+                        } else {
+                            "kiapi.common.commands.EndCommitResponse"
+                        },
                     ));
                 }
                 None
@@ -1605,6 +1918,7 @@ impl ServedSync {
             created,
             held: held_footprints,
             board_text,
+            reply_fault,
             commands,
             kicad_version,
             keeps_deleted,
@@ -1755,9 +2069,125 @@ impl ServedSync {
 }
 
 /// A created item as the mock's board lists it back.
+fn created_footprint_readback(
+    item: &prost_types::Any,
+    readback: Readback,
+    index: usize,
+) -> prost_types::Any {
+    use copperpour_ipc::gen::kiapi::{board::types::FootprintInstance, common::types::Kiid};
+    let item = read_back(item, readback);
+    let mut footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
+    footprint.id.get_or_insert_with(|| Kiid {
+        value: format!("created-footprint-{index}"),
+    });
+    copperpour_ipc::builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
+}
+
+fn replacement_readback(
+    previous: &prost_types::Any,
+    updated: &prost_types::Any,
+    fault: Option<SyncReplyFault>,
+) -> prost_types::Any {
+    use copperpour_ipc::gen::kiapi::{board::types::FootprintInstance, common::types::Kiid};
+    let mut footprint = FootprintInstance::decode(updated.value.as_slice()).unwrap();
+    match fault {
+        Some(SyncReplyFault::ReplacementWrongKiid) => {
+            footprint.id = Some(Kiid {
+                value: "different-footprint".into(),
+            });
+        }
+        Some(SyncReplyFault::ReplacementOldLibraryId) => {
+            let previous = FootprintInstance::decode(previous.value.as_slice()).unwrap();
+            footprint.definition.as_mut().unwrap().id = previous.definition.unwrap().id;
+        }
+        Some(SyncReplyFault::ReplacementMoved) => {
+            footprint.position.as_mut().unwrap().x_nm += 1_000_000;
+        }
+        Some(SyncReplyFault::ReplacementRotated) => {
+            footprint.orientation.as_mut().unwrap().value_degrees += 45.0;
+        }
+        Some(SyncReplyFault::ReplacementFlipped) => {
+            use copperpour_ipc::gen::kiapi::board::types::BoardLayer;
+            footprint.layer = match footprint.layer {
+                layer if layer == BoardLayer::BlFCu as i32 => BoardLayer::BlBCu as i32,
+                _ => BoardLayer::BlFCu as i32,
+            };
+        }
+        Some(SyncReplyFault::ReplacementLocked) => {
+            use copperpour_ipc::gen::kiapi::common::types::LockedState;
+            footprint.locked = LockedState::LsLocked as i32;
+        }
+        Some(SyncReplyFault::ReplacementMissingPinFunction) => {
+            use copperpour_ipc::gen::kiapi::board::types::Pad;
+            let item = footprint
+                .definition
+                .as_mut()
+                .unwrap()
+                .items
+                .iter_mut()
+                .find(|item| {
+                    copperpour_ipc::builders::any_type_name(item) == "kiapi.board.types.Pad"
+                })
+                .unwrap();
+            let mut pad = Pad::decode(item.value.as_slice()).unwrap();
+            assert!(pad
+                .symbol_pin
+                .take()
+                .is_some_and(|pin| !pin.name.is_empty()));
+            item.value = pad.encode_to_vec();
+        }
+        Some(SyncReplyFault::ReplacementWithoutSymbolUnits) => {
+            return read_back(updated, Readback::WithoutSymbolUnits);
+        }
+        Some(SyncReplyFault::UpdatedFootprintUnreadablePad) => {
+            let pad = footprint
+                .definition
+                .as_mut()
+                .unwrap()
+                .items
+                .iter_mut()
+                .find(|child| copperpour_ipc::builders::any_is(child, "kiapi.board.types.Pad"))
+                .unwrap();
+            pad.value = vec![0xff];
+        }
+        _ => return updated.clone(),
+    }
+    copperpour_ipc::builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
+}
+
 fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
     match readback {
-        Readback::AsSent | Readback::RefuseCreation => item.clone(),
+        Readback::AsSent | Readback::RefuseCreation | Readback::NoCreatedFootprints => item.clone(),
+        Readback::WithoutOrientation => {
+            use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+            let mut footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
+            assert_eq!(footprint.orientation.take().unwrap().value_degrees, 0.0);
+            copperpour_ipc::builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
+        }
+        Readback::WithoutSymbolPath | Readback::WithoutFirstPadNet => {
+            use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+
+            let mut footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
+            if matches!(readback, Readback::WithoutSymbolPath) {
+                footprint.symbol_path = None;
+            } else {
+                let item = footprint
+                    .definition
+                    .as_mut()
+                    .unwrap()
+                    .items
+                    .iter_mut()
+                    .find(|item| copperpour_ipc::builders::any_is(item, "kiapi.board.types.Pad"))
+                    .unwrap();
+                let mut pad = Pad::decode(item.value.as_slice()).unwrap();
+                assert!(
+                    pad.net.take().is_some(),
+                    "the lost pad net is the test fault"
+                );
+                *item = copperpour_ipc::builders::pack_any(&pad, "kiapi.board.types.Pad");
+            }
+            copperpour_ipc::builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
+        }
         Readback::WithoutLibraryData => {
             let mut footprint =
                 copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(

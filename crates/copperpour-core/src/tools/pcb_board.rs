@@ -4213,6 +4213,18 @@ pub(crate) mod board_mock {
         refused: Vec<kiapi::common::types::KiCadObjectType>,
         respond: impl Fn(&prost_types::Any) -> Option<prost_types::Any> + Send + 'static,
     ) -> MockIpcServer {
+        spawn_kicad_holding_board_with_reply_override(board, refused, |_| None, respond)
+    }
+
+    /// Also let a test replace the IPC envelope for selected commands.
+    pub fn spawn_kicad_holding_board_with_reply_override(
+        board: &std::path::Path,
+        refused: Vec<kiapi::common::types::KiCadObjectType>,
+        override_reply: impl Fn(&prost_types::Any) -> Option<kiapi::common::ApiResponse>
+            + Send
+            + 'static,
+        respond: impl Fn(&prost_types::Any) -> Option<prost_types::Any> + Send + 'static,
+    ) -> MockIpcServer {
         use prost::Message;
         let documents = vec![board_document(&board.to_string_lossy())];
         MockIpcServer::spawn("board-refusing-classes", move |request| {
@@ -4227,6 +4239,9 @@ pub(crate) mod board_mock {
                     message,
                 }
             };
+            if let Some(response) = override_reply(&command) {
+                return response;
+            }
             if command.type_url.ends_with("GetOpenDocuments") {
                 return reply(
                     kiapi::common::ApiStatusCode::AsOk,

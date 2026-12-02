@@ -1459,9 +1459,35 @@ pub struct IpcOutcomeUnknown {
     pub reason: String,
 }
 
+impl IpcOutcomeUnknown {
+    /// The advice appended to the diagnostic when the caller may have written.
+    pub const MUTATION_RETRY_ADVICE: &str =
+        ". Do not retry the mutation until the live board has been reconciled";
+
+    /// Diagnostic for a caller that knows the failed exchange was read-only.
+    pub fn read_failure(&self) -> String {
+        format!(
+            "KiCad could not complete IPC read {}: {}",
+            self.command, self.reason
+        )
+    }
+
+    fn format_read_error(error: &anyhow::Error) -> String {
+        error
+            .downcast_ref::<Self>()
+            .map_or_else(|| format!("{error:#}"), Self::read_failure)
+    }
+}
+
 impl std::fmt::Display for IpcOutcomeUnknown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "KiCad IPC outcome unknown for {}: {}. Do not retry the mutation until the live board has been reconciled", self.command, self.reason)
+        write!(
+            f,
+            "KiCad IPC outcome unknown for {}: {}{}",
+            self.command,
+            self.reason,
+            Self::MUTATION_RETRY_ADVICE
+        )
     }
 }
 
@@ -1932,6 +1958,25 @@ impl KiCadIpcClient {
             operation,
             COMMAND_RECV_TIMEOUT,
             std::time::Duration::from_secs(30),
+            false,
+        )
+    }
+
+    /// Recover a late write using an exact snapshot and require typed
+    /// acknowledgement of the commit boundaries.
+    pub fn run_commit_recovering_checked_in<T>(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        description: &str,
+        operation: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        self.run_commit_recovering_with_limits(
+            document,
+            description,
+            operation,
+            COMMAND_RECV_TIMEOUT,
+            std::time::Duration::from_secs(30),
+            true,
         )
     }
 
@@ -1942,12 +1987,25 @@ impl KiCadIpcClient {
         operation: impl FnOnce(&Self) -> Result<T>,
         receive_timeout: std::time::Duration,
         budget: std::time::Duration,
+        checked: bool,
     ) -> Result<T> {
-        anyhow::ensure!(
-            self.get_board_document()? == document,
-            "recovery target changed before batch"
-        );
-        let contents = self.recovery_snapshot_in(document.clone())?;
+        let snapshot = || {
+            anyhow::ensure!(
+                self.get_board_document()? == document,
+                "recovery target changed before batch"
+            );
+            self.recovery_snapshot_in(document.clone(), checked)
+        };
+        let contents = if checked {
+            snapshot().map_err(|error| {
+                PreflightRefusal::check_failed(format!(
+                    "Cannot read the pre-commit recovery snapshot: {}",
+                    IpcOutcomeUnknown::format_read_error(&error)
+                ))
+            })?
+        } else {
+            snapshot()?
+        };
         let scoped = Self {
             socket_path: self.socket_path.clone(),
             ambiguous_candidates: self.ambiguous_candidates.clone(),
@@ -1967,10 +2025,10 @@ impl KiCadIpcClient {
                 deadline: None,
             })),
         };
-        scoped.run_commit(description, operation)
+        scoped.run_commit_with_reply_policy(description, operation, checked)
     }
 
-    fn recover_late_batch(&self, commit_id: &str) -> Result<()> {
+    fn recover_late_batch(&self, commit_id: &str, checked: bool) -> Result<()> {
         let window = self.recovery.as_ref().context("no batch recovery window")?;
         let (document, contents) = {
             let window = window
@@ -1983,30 +2041,53 @@ impl KiCadIpcClient {
             self.get_board_document()? == document,
             "recovery target changed before drop"
         );
-        self.drop_commit(commit_id)?;
+        if checked {
+            self.end_commit_checked(
+                commit_id,
+                kiapi::common::commands::CommitAction::CmaDrop,
+                "",
+            )?;
+        } else {
+            self.drop_commit(commit_id)?;
+        }
         anyhow::ensure!(
             self.get_board_document()? == document,
             "recovery target changed after drop"
         );
-        let observed = self.recovery_snapshot_in(document)?;
+        let observed = self.recovery_snapshot_in(document, checked)?;
         self.recovery_remaining()?;
         anyhow::ensure!(observed == contents, "live snapshot differs after rollback");
         Ok(())
     }
 
-    fn recovery_snapshot_in(
+    /// Read the exact bound board's serialized contents without saving.
+    pub fn save_verified_board_snapshot_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
     ) -> Result<String> {
-        let response = unpack_required::<kiapi::common::commands::SavedDocumentResponse>(
-            self.send_command(
-                &kiapi::common::commands::SaveDocumentToString {
-                    document: Some(document.clone()),
-                },
-                "kiapi.common.commands.SaveDocumentToString",
-            )?,
-            "SaveDocumentToString",
+        self.recovery_snapshot_in(document, true)
+    }
+
+    fn recovery_snapshot_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        checked: bool,
+    ) -> Result<String> {
+        let reply = self.send_command(
+            &kiapi::common::commands::SaveDocumentToString {
+                document: Some(document.clone()),
+            },
+            "kiapi.common.commands.SaveDocumentToString",
         )?;
+        let response: kiapi::common::commands::SavedDocumentResponse = if checked {
+            unpack_typed(
+                reply,
+                "SaveDocumentToString",
+                "kiapi.common.commands.SavedDocumentResponse",
+            )?
+        } else {
+            unpack_required(reply, "SaveDocumentToString")?
+        };
         anyhow::ensure!(
             response.document.as_ref() == Some(&document),
             "snapshot response names a different or missing document"
@@ -2936,6 +3017,20 @@ impl KiCadIpcClient {
         expected: &str,
         kiid: impl Fn(&M) -> Option<&kiapi::common::types::Kiid>,
     ) -> Result<std::collections::BTreeMap<String, M>> {
+        Ok(self
+            .read_item_inventory_in_order(document, kind, expected, kiid)?
+            .into_iter()
+            .collect())
+    }
+
+    /// Read typed items in KiCad's order, rejecting invalid or ambiguous replies.
+    pub fn read_item_inventory_in_order<M: Message + Default>(
+        &self,
+        document: &kiapi::common::types::DocumentSpecifier,
+        kind: kiapi::common::types::KiCadObjectType,
+        expected: &str,
+        kiid: impl Fn(&M) -> Option<&kiapi::common::types::Kiid>,
+    ) -> Result<Vec<(String, M)>> {
         let reply = self.get_items_response_in(document.clone(), &[kind])?;
         let response: kiapi::common::commands::GetItemsResponse =
             unpack_typed(reply, "GetItems", "kiapi.common.commands.GetItemsResponse")?;
@@ -2950,7 +3045,8 @@ impl KiCadIpcClient {
                 "GetItems response names a different board"
             );
         }
-        let mut inventory = std::collections::BTreeMap::new();
+        let mut inventory = Vec::with_capacity(response.items.len());
+        let mut ids = std::collections::BTreeSet::new();
         for item in response.items {
             anyhow::ensure!(
                 crate::builders::any_is(&item, expected),
@@ -2962,11 +3058,9 @@ impl KiCadIpcClient {
                 .map(|id| id.value.as_str())
                 .filter(|id| !id.is_empty())
                 .with_context(|| format!("{expected} has no readable KIID"))?;
-            anyhow::ensure!(
-                !inventory.contains_key(id),
-                "duplicate KIID '{id}' in inventory"
-            );
-            inventory.insert(id.to_owned(), item);
+            let id = id.to_owned();
+            anyhow::ensure!(ids.insert(id.clone()), "duplicate KIID '{id}' in inventory");
+            inventory.push((id, item));
         }
         Ok(inventory)
     }
@@ -3723,7 +3817,7 @@ impl KiCadIpcClient {
             }
             Ok(Err(operation_error)) => {
                 if operation_error.downcast_ref::<LateReply>().is_some() {
-                    return match self.recover_late_batch(&commit_id) {
+                    return match self.recover_late_batch(&commit_id, checked) {
                         Ok(()) => Err(anyhow::Error::new(IpcBatchRecovered { commit_id })),
                         Err(recovery_error) => Err(operation_error.context(IpcOutcomeUnknown {
                             command: "batch recovery".into(),
@@ -7761,6 +7855,7 @@ mod recovery_tests {
         Late,
         Exhausted,
         DropFailed,
+        DropWrongReplyType,
         Changed,
         TargetChanged,
         Malformed,
@@ -7783,6 +7878,13 @@ mod recovery_tests {
     const HUNG: Duration = Duration::from_secs(30);
 
     fn exercise(scenario: Scenario) -> (Result<()>, Vec<String>, Duration) {
+        exercise_with_policy(scenario, false)
+    }
+
+    fn exercise_with_policy(
+        scenario: Scenario,
+        checked: bool,
+    ) -> (Result<()>, Vec<String>, Duration) {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let address = format!(
             "inproc://bounded-recovery-{}",
@@ -7925,7 +8027,11 @@ mod recovery_tests {
                         }
                         response.message = Some(pack_any(
                             &kiapi::common::commands::EndCommitResponse {},
-                            "kiapi.common.commands.EndCommitResponse",
+                            if matches!(scenario, Scenario::DropWrongReplyType) {
+                                "kiapi.common.commands.BeginCommitResponse"
+                            } else {
+                                "kiapi.common.commands.EndCommitResponse"
+                            },
                         ));
                     }
                     other => panic!("unexpected {other}"),
@@ -7948,6 +8054,7 @@ mod recovery_tests {
             },
             RECEIVE_TIMEOUT,
             BUDGET,
+            checked,
         );
         let elapsed = started.elapsed();
         drop(release);
@@ -7988,6 +8095,41 @@ mod recovery_tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn checked_recovery_needs_a_typed_drop_reply_and_an_exact_restored_snapshot() {
+        for (scenario, recovered, snapshots) in [
+            (Scenario::Late, true, 2),
+            (Scenario::DropWrongReplyType, false, 1),
+        ] {
+            let (result, calls, _) = exercise_with_policy(scenario, true);
+            let failure = IpcFailure::from_error(result.unwrap_err());
+            if recovered {
+                assert!(matches!(failure, IpcFailure::Recovered(_)), "{failure:?}");
+            } else {
+                assert!(matches!(failure, IpcFailure::Uncertain(_)), "{failure:?}");
+            }
+            assert_eq!(calls.iter().filter(|s| *s == "Ping").count(), 1);
+            let actions = calls
+                .iter()
+                .filter(|s| s.starts_with("action:"))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                actions,
+                [&format!(
+                    "action:{}",
+                    kiapi::common::commands::CommitAction::CmaDrop as i32
+                )]
+            );
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|s| *s == "SaveDocumentToString")
+                    .count(),
+                snapshots
+            );
+        }
     }
 
     #[test]
@@ -8103,7 +8245,7 @@ mod recovery_tests {
         let client = KiCadIpcClient::new(address);
         let outcome = (|| -> Result<()> {
             let document = client.find_open_board(&board)?;
-            let before = client.recovery_snapshot_in(document.clone())?;
+            let before = client.save_verified_board_snapshot_in(document.clone())?;
             let track = crate::builders::build_track("", 0, "F.Cu", 0.25, 5.0, 5.0, 6.0, 5.0);
             let result = client.run_commit_recovering_with_limits(
                 document.clone(),
@@ -8117,6 +8259,7 @@ mod recovery_tests {
                 },
                 Duration::from_millis(500),
                 Duration::from_secs(5),
+                true,
             );
             let error = match result {
                 Err(error) => error,
@@ -8127,7 +8270,7 @@ mod recovery_tests {
                 "{error:#}"
             );
             anyhow::ensure!(
-                client.recovery_snapshot_in(document)? == before,
+                client.save_verified_board_snapshot_in(document)? == before,
                 "live board was not restored"
             );
             Ok(())
