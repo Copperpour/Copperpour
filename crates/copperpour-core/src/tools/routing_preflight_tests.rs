@@ -876,6 +876,50 @@ fn via_geometry_schema_advertises_positive_sizes_and_defaults() {
 }
 
 #[tokio::test]
+async fn route_pad_to_pad_skips_footprints_with_empty_references() {
+    use kiapi::board::types::Track;
+
+    let scene = Scene::new().await;
+    scene
+        .store
+        .lock()
+        .unwrap()
+        .items
+        .push(super::route_pad_to_pad_tests::footprint(
+            "",
+            (120.0, 80.0),
+            &[("1", 119.5, 80.0), ("2", 120.5, 80.0)],
+        ));
+
+    let (body, is_error) = scene
+        .call_with_status("route_pad_to_pad", json!({"ref2": "R1"}))
+        .await;
+    assert!(!is_error, "{body}");
+    assert_eq!(body["source"], "ipc");
+    assert_eq!(
+        body["from"],
+        json!({"ref": "R1", "pad": "1", "x": 99.5, "y": 60.0})
+    );
+    assert_eq!(
+        body["to"],
+        json!({"ref": "R1", "pad": "2", "x": 100.5, "y": 60.0})
+    );
+
+    let store = scene.store.lock().unwrap();
+    let tracks: Vec<_> = store
+        .items
+        .iter()
+        .filter(|item| item.type_url.ends_with("Track"))
+        .collect();
+    assert_eq!(tracks.len(), 1);
+    let track = Track::decode(tracks[0].value.as_slice()).unwrap();
+    let start = track.start.unwrap();
+    let end = track.end.unwrap();
+    assert_eq!((start.x_nm, start.y_nm), (99_500_000, 60_000_000));
+    assert_eq!((end.x_nm, end.y_nm), (100_500_000, 60_000_000));
+}
+
+#[tokio::test]
 async fn route_pad_to_pad_names_invalid_endpoints_through_dispatch() {
     let scene = Scene::new().await;
     let before = std::fs::read(&scene.board).unwrap();
