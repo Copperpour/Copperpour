@@ -160,6 +160,8 @@ provenance keys:
 - `sources`: maps each domain of the answer to its observed origin (`"ipc"`,
   `"saved_board"`, `"saved_schematic"`, `"project_file"`, `"custom_rules_file"`,
   `"kicad_cli"`, `"derived"`, `"argument"`, or `"unavailable"`).
+  `get_layer_list` may use `"per_layer"` for `layer_names`; the individual
+  `display_name_source` values distinguish live names and canonical fallbacks.
 - `source_evidence`: records `board_state`, `excludes_unsaved_editor_state`,
   `reason`, and `detail` for the board observation. On mixed board+schematic
   tools (`export_manufacturing_package`, `generate_jlcpcb_order_link`, and

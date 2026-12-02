@@ -9,7 +9,7 @@
     "move_schematic_objects_between_sheets",
     "run_design_review"
   ],
-  "legacy_entry_ceiling": 2,
+  "legacy_entry_ceiling": 1,
   "legacy_entries": [
     {
       "id": "drc-source-and-policy",
@@ -24,18 +24,6 @@
         "https://github.com/Copperpour/Copperpour/issues/58"
       ],
       "removal_criteria": "One owned DRC execution/result contract identifies source state and reports unavailable or partial evidence without ambiguity."
-    },
-    {
-      "id": "live-file-board-readers",
-      "paths": [
-        "crates/copperpour-core/src/tools/pcb_board.rs",
-        "crates/copperpour-core/src/tools/pcb_routing.rs"
-      ],
-      "rationale": "get_layer_list and get_netclasses read the saved board while sibling mutations can target live KiCad state.",
-      "tracking_issues": [
-        "https://github.com/mixelpixx/Konnect/issues/542"
-      ],
-      "removal_criteria": "Both readers consistently select and disclose live or saved state, including stale-file regression coverage."
     }
   ]
 }

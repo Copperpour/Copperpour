@@ -1,10 +1,9 @@
 # Board whose saved state cannot be mistaken for a live one
 
 `board_source_divergence_kicad10.kicad_pcb` is the saved half of the
-`board_source` tests for `get_layer_list` and `get_netclasses`. Its stackup and
-its nets are chosen so that **no value in it can also be produced by the live
-KiCad double** the same tests run against: a test that reads the wrong adapter
-gets a visibly wrong answer rather than a coincidentally right one.
+`board_source` tests for `get_layer_list` and `get_netclasses`. Its layer set,
+copper count, display names, and net names differ from the live KiCad double
+so the tests can distinguish the two sources.
 
 ## Provenance
 
@@ -90,17 +89,16 @@ SAVED_ONLY_B
 
 ## Why these values
 
-The live KiCad double in the tests answers with a **two**-copper-layer board
-(`F.Cu`, `B.Cu`, `Edge.Cuts`), renames `F.Cu` to `LiveRenamedTop`, and reports
-the nets `LIVE_ONLY_P` and `LIVE_ONLY_Q`. No name, count or net is shared with
-the file above, in either direction:
+The live KiCad double answers with two copper layers, enables `F.Fab` and
+`Edge.Cuts`, and reports the nets `LIVE_ONLY_P` and `LIVE_ONLY_Q`. The stackup,
+display names, and net names distinguish the two snapshots:
 
 | Fact | Saved file | Live double |
 |---|---|---|
 | copper layers | 4 | 2 |
 | `In1.Cu` / `In2.Cu` present | yes | no |
 | `F.Cu` shown as | `F.Cu` | `LiveRenamedTop` |
-| renamed fab layer | `SavedOnlyFabName` | absent |
+| `F.Fab` shown as | `SavedOnlyFabName` | `LiveRenamedFab` |
 | nets | `SAVED_ONLY_A`, `SAVED_ONLY_B` | `LIVE_ONLY_P`, `LIVE_ONLY_Q` |
 
 ## Tests using this fixture

@@ -6,8 +6,8 @@
 //! test, not just the function bodies.
 //!
 //! Every case runs against `board_source_divergence_kicad10.kicad_pcb` and a
-//! KiCad double whose answers share no layer name, copper count or net name
-//! with it. A test that reads the wrong adapter therefore fails on a value,
+//! KiCad double whose layer set, display names, copper count and nets differ
+//! from it. A test that reads the wrong adapter therefore fails on a value,
 //! not on a coincidence — see the fixture's README for both sides of the
 //! divergence and the `kicad-cli` oracles for the saved half.
 
@@ -36,10 +36,11 @@ const SAVED_FAB_DISPLAY_NAME: &str = "SavedOnlyFabName";
 /// The saved nets, from `kicad-cli pcb export ipcd356` on the fixture.
 const SAVED_NETS: [&str; 2] = ["SAVED_ONLY_A", "SAVED_ONLY_B"];
 
-/// What the KiCad double answers instead. Nothing here appears in the file.
+/// What the KiCad double answers instead.
 const LIVE_COPPER_LAYER_COUNT: u64 = 2;
-const LIVE_LAYERS: [&str; 3] = ["F.Cu", "B.Cu", "Edge.Cuts"];
+const LIVE_LAYERS: [&str; 4] = ["F.Cu", "B.Cu", "Edge.Cuts", "F.Fab"];
 const LIVE_TOP_DISPLAY_NAME: &str = "LiveRenamedTop";
+const LIVE_FAB_DISPLAY_NAME: &str = "LiveRenamedFab";
 const LIVE_NETS: [&str; 2] = ["LIVE_ONLY_P", "LIVE_ONLY_Q"];
 
 /// Saved vs. live geometry on `board_source_divergence_kicad10.kicad_pcb`:
@@ -93,11 +94,12 @@ const LIVE_DOCUMENT_SNAPSHOT: &str = "(kicad_pcb\n\
 /// than hand-copied numbers — `board_types.proto` is vendored from KiCad and
 /// resynced on upgrades, and a constant that silently stopped meaning `F.Cu`
 /// would make the double answer about a different layer.
-fn live_layer_ids() -> [i32; 3] {
+fn live_layer_ids() -> [i32; 4] {
     [
         BoardLayer::BlFCu as i32,
         BoardLayer::BlBCu as i32,
         BoardLayer::BlEdgeCuts as i32,
+        BoardLayer::BlFFab as i32,
     ]
 }
 
@@ -295,8 +297,8 @@ fn kind_of(result: &CallToolResult) -> Option<String> {
     crate::mcp::error::extract_error_kind(result)
 }
 
-/// A KiCad holding `open` open and answering the layer and net queries with
-/// the live half of the divergence.
+/// A KiCad holding `open` and answering layer and net queries with the live
+/// half of the divergence.
 fn spawn_live_kicad(open: &Path) -> MockIpcServer {
     spawn_kicad_holding_board(open, live_answer)
 }
@@ -420,13 +422,12 @@ fn live_answer(command: &prost_types::Any) -> Option<prost_types::Any> {
     if command.type_url.ends_with("GetBoardLayerName") {
         let asked = kiapi::board::commands::GetBoardLayerName::decode(&command.value[..])
             .expect("a layer-name request");
-        // Only the top copper layer is renamed, so a response that ignores the
-        // requested layer cannot produce the expected answer.
-        let [front, back, edge] = live_layer_ids();
+        let [front, back, edge, fab] = live_layer_ids();
         let name = match asked.layer {
             layer if layer == front => LIVE_TOP_DISPLAY_NAME,
             layer if layer == back => "B.Cu",
             layer if layer == edge => "Edge.Cuts",
+            layer if layer == fab => LIVE_FAB_DISPLAY_NAME,
             other => panic!("the double was asked for an unexpected layer {other}"),
         };
         return Some(copperpour_ipc::builders::pack_any(
@@ -633,8 +634,6 @@ async fn auto_answers_the_live_stackup_over_a_divergent_saved_one() {
             "a live answer must not carry the saved-only layer {saved_only}: {body}"
         );
     }
-    assert!(!rendered.contains(SAVED_FAB_DISPLAY_NAME), "{body}");
-
     assert_eq!(body["sources"]["enabled_layers"], json!("ipc"), "{body}");
     assert_eq!(body["sources"]["layer_names"], json!("ipc"), "{body}");
     assert_eq!(
@@ -668,6 +667,11 @@ async fn a_live_answer_reports_its_file_backed_fields_as_file_backed() {
         "{body}"
     );
     assert_eq!(body["sources"]["layer_ids"], json!("saved_board"), "{body}");
+    assert_eq!(
+        body["sources"]["layer_user_names"],
+        json!("saved_board"),
+        "{body}"
+    );
     // Joined on the canonical name from the fixture's own `(layers …)` table.
     let layers = body["layers"].as_array().unwrap();
     let edge = layers
@@ -679,6 +683,30 @@ async fn a_live_answer_reports_its_file_backed_fields_as_file_backed() {
     let front = layers.iter().find(|l| l["name"] == json!("F.Cu")).unwrap();
     assert_eq!(front["type"], json!("signal"), "{body}");
     assert_eq!(front["id"], json!(0), "{body}");
+    let fab = layers.iter().find(|l| l["name"] == json!("F.Fab")).unwrap();
+    assert_eq!(fab["user_name"], json!(SAVED_FAB_DISPLAY_NAME), "{body}");
+    assert_eq!(fab["display_name"], json!(LIVE_FAB_DISPLAY_NAME), "{body}");
+    assert_eq!(fab["display_name_source"], json!("ipc"), "{body}");
+}
+
+/// A live stackup does not make the saved layer attributes available.
+#[tokio::test]
+async fn live_layer_list_discloses_unavailable_saved_user_names() {
+    let scene = Scene::live().await;
+    std::fs::write(&scene.board, "(kicad_pcb").unwrap();
+
+    let body = scene.body("get_layer_list", Some("live")).await;
+
+    assert_eq!(body["sources"]["layer_user_names"], "unavailable", "{body}");
+    let layers = body["layers"].as_array().unwrap();
+    assert!(
+        layers
+            .iter()
+            .all(|layer| layer.get("user_name") == Some(&Value::Null)),
+        "{body}"
+    );
+    assert_eq!(display_name_of(&body, "F.Cu"), LIVE_TOP_DISPLAY_NAME);
+    assert_eq!(display_name_of(&body, "F.Fab"), LIVE_FAB_DISPLAY_NAME);
 }
 
 /// `saved` is an instruction, not a fallback: KiCad is right there holding the
@@ -699,6 +727,18 @@ async fn saved_inspects_the_file_even_while_kicad_holds_the_board() {
         assert!(names.iter().any(|name| name == saved_only), "{body}");
     }
     assert_eq!(display_name_of(&body, "F.Fab"), SAVED_FAB_DISPLAY_NAME);
+    let fab = body["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["name"] == json!("F.Fab"))
+        .unwrap();
+    assert_eq!(fab["display_name_source"], json!("saved_board"), "{body}");
+    assert_eq!(
+        body["sources"]["layer_user_names"],
+        json!("saved_board"),
+        "{body}"
+    );
     assert!(
         !body.to_string().contains(LIVE_TOP_DISPLAY_NAME),
         "the live editor must not have been consulted: {body}"
@@ -754,6 +794,34 @@ async fn a_kicad_holding_another_board_refuses_live_and_explains_auto() {
         body["source_evidence"]["excludes_unsaved_editor_state"],
         json!(true),
         "{body}"
+    );
+}
+
+/// Pins the existing netclass behavior required to retire the board-reader exception.
+#[tokio::test]
+async fn netclasses_refuse_the_wrong_live_board_and_explain_saved_fallback() {
+    let scene = Scene::holding_another_board().await;
+
+    let refused = scene.call("get_netclasses", Some("live")).await;
+    let refusal = body_of(&refused);
+    assert!(refused.is_error, "{refusal}");
+    assert_eq!(kind_of(&refused).as_deref(), Some("wrong_document"));
+    assert!(refusal.get("netclasses").is_none(), "{refusal}");
+
+    let saved = scene.body("get_netclasses", Some("auto")).await;
+    assert_eq!(saved["sources"]["board_nets"], "saved_board", "{saved}");
+    assert_eq!(
+        rails_class(&saved)["matched_nets"],
+        json!([SAVED_NETS[0]]),
+        "{saved}"
+    );
+    assert_eq!(
+        saved["source_evidence"]["reason"], "board_not_open_in_kicad",
+        "{saved}"
+    );
+    assert_eq!(
+        saved["source_evidence"]["excludes_unsaved_editor_state"], true,
+        "{saved}"
     );
 }
 
@@ -830,6 +898,43 @@ async fn a_board_observed_live_then_lost_refuses_auto_and_discloses_under_saved(
     );
 }
 
+/// Pins the existing netclass behavior required to retire the board-reader exception.
+#[tokio::test]
+async fn netclasses_refuse_auto_after_its_own_live_observation_is_lost() {
+    let mut scene = Scene::live().await;
+
+    let live = scene.body("get_netclasses", Some("live")).await;
+    assert_eq!(live["sources"]["board_nets"], "ipc", "{live}");
+    assert_eq!(
+        rails_class(&live)["matched_nets"],
+        json!([LIVE_NETS[0]]),
+        "{live}"
+    );
+    scene.lose_kicad();
+
+    let refused = scene.call("get_netclasses", Some("auto")).await;
+    let refusal = body_of(&refused);
+    assert!(refused.is_error, "{refusal}");
+    assert_eq!(kind_of(&refused).as_deref(), Some("unsafe_file_fallback"));
+    assert!(refusal.get("netclasses").is_none(), "{refusal}");
+
+    let saved = scene.body("get_netclasses", Some("saved")).await;
+    assert_eq!(saved["sources"]["board_nets"], "saved_board", "{saved}");
+    assert_eq!(
+        rails_class(&saved)["matched_nets"],
+        json!([SAVED_NETS[0]]),
+        "{saved}"
+    );
+    assert_eq!(
+        saved["source_evidence"]["reason"], "explicitly_requested_after_live_observation",
+        "{saved}"
+    );
+    assert_eq!(
+        saved["source_evidence"]["excludes_unsaved_editor_state"], true,
+        "{saved}"
+    );
+}
+
 /// A layer whose name KiCad declines to give is one cosmetic lookup, not a
 /// reason to fail a whole live read — it falls back to the canonical name.
 /// The enabled set KiCad did give is still the answer.
@@ -837,7 +942,18 @@ async fn a_board_observed_live_then_lost_refuses_auto_and_discloses_under_saved(
 async fn a_declined_layer_name_does_not_fail_the_live_read() {
     let dir = tempfile::tempdir().unwrap();
     let board = fixture_board(dir.path());
-    let server = spawn_live_kicad_skipping(&board, "GetBoardLayerName");
+    let server = spawn_kicad_holding_board(&board, |command| {
+        use kiapi::board::commands::GetBoardLayerName;
+        if command.type_url.ends_with("GetBoardLayerName")
+            && GetBoardLayerName::decode(command.value.as_slice())
+                .unwrap()
+                .layer
+                == BoardLayer::BlFCu as i32
+        {
+            return None;
+        }
+        live_answer(command)
+    });
     let handler = handler_talking_to(server.address()).await;
     let scene = Scene {
         _dir: dir,
@@ -856,6 +972,13 @@ async fn a_declined_layer_name_does_not_fail_the_live_read() {
     );
     // The rename is what was lost, so the canonical spelling stands in.
     assert_eq!(display_name_of(&body, "F.Cu"), "F.Cu");
+    assert_eq!(body["sources"]["layer_names"], json!("per_layer"), "{body}");
+    let layers = body["layers"].as_array().unwrap();
+    let front = layers.iter().find(|row| row["name"] == "F.Cu").unwrap();
+    assert_eq!(front["display_name_source"], "derived");
+    let fab = layers.iter().find(|row| row["name"] == "F.Fab").unwrap();
+    assert_eq!(fab["display_name"], LIVE_FAB_DISPLAY_NAME);
+    assert_eq!(fab["display_name_source"], "ipc");
     assert_eq!(
         body["source_evidence"]["board_state"],
         json!("ipc"),
@@ -1142,9 +1265,9 @@ async fn netclasses_saved_mode_matches_the_saved_nets_and_discloses_it() {
 #[tokio::test]
 async fn netclasses_report_unmatched_patterns_as_unavailable_without_nets() {
     let scene = Scene::offline().await;
-    std::fs::write(&scene.board, "(kicad_pcb (version 20260206").unwrap();
+    std::fs::remove_file(&scene.board).unwrap();
 
-    let body = scene.body("get_netclasses", Some("saved")).await;
+    let body = scene.body("get_netclasses", None).await;
 
     assert!(body["unmatched_patterns"].is_null(), "{body}");
     assert_eq!(
@@ -1153,12 +1276,28 @@ async fn netclasses_report_unmatched_patterns_as_unavailable_without_nets() {
             "definitions": "project_file",
             "patterns": "project_file",
             "board_nets": "unavailable",
-            "matched_nets": "derived",
+            "matched_nets": "unavailable",
             "unmatched_patterns": "unavailable",
         }),
         "{body}"
     );
     assert_eq!(body["nets_on_board"], json!(0), "{body}");
+    assert_eq!(rails_class(&body)["matched_nets"], json!([]), "{body}");
+    assert_eq!(
+        body["source_evidence"]["board_state"], "unavailable",
+        "{body}"
+    );
+    let detail = body["source_evidence"]["detail"].as_str().unwrap();
+    assert!(detail.contains("board could not be read"), "{body}");
+    assert!(
+        detail.contains("no exact-board sibling lock was present"),
+        "{body}"
+    );
+    assert!(
+        !detail.contains("Copperpour read the saved board file"),
+        "{body}"
+    );
+    assert_eq!(rails_class(&body)["clearance"], json!(0.5), "{body}");
 }
 
 /// `get_netclasses` obeys the same live-identification rule as its sibling:

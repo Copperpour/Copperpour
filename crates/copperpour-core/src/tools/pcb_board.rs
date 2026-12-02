@@ -1555,9 +1555,9 @@ pub fn tools() -> Vec<ToolDef> {
             "get_layer_list",
             "Return the board's enabled layers with their names and types. Reads the \
              board KiCad holds open where it can, so an unsaved stackup change is \
-             visible; 'board_source' selects that. A layer's id and its \
-             signal/power/user type have no KiCad IPC equivalent and stay file-backed, \
-             so 'sources' reports where each part of the answer came from.",
+              visible; 'board_source' selects that. A layer's id, type, and user_name \
+              are file-backed. 'display_name_source' identifies a live or saved name \
+              or a canonical fallback.",
             json!({
                 "type": "object",
                 "properties": {
@@ -2661,18 +2661,19 @@ fn saved_stackup(
 }
 
 /// One reported layer. `on_file` is the matching `(layers …)` entry, which
-/// carries the ordinal id and the type KiCad's IPC API does not expose —
-/// absent for a layer the live editor has enabled that the file does not
-/// carry, so those read `null` rather than being quietly invented.
+/// carries the saved ordinal id, type, and user name. A layer that the saved
+/// board does not carry has `null` in these fields.
 fn layer_json(
     name: &str,
     display_name: &str,
+    display_name_source: &str,
     on_file: Option<&copperpour_sexp::layers::Layer>,
 ) -> serde_json::Value {
     json!({
         "id": on_file.map(|saved| saved.id),
         "name": name,
         "display_name": display_name,
+        "display_name_source": display_name_source,
         "type": on_file.map(|saved| saved.kind.clone()),
         "user_name": on_file.and_then(|saved| saved.user_name.clone()),
         "copper": copperpour_sexp::layers::is_copper_name(name),
@@ -2734,7 +2735,12 @@ fn saved_layer_list(
         .iter()
         .map(|layer| {
             let display_name = layer.user_name.as_deref().unwrap_or(&layer.name);
-            layer_json(&layer.name, display_name, Some(layer))
+            layer_json(
+                &layer.name,
+                display_name,
+                board_source::FROM_SAVED_BOARD,
+                Some(layer),
+            )
         })
         .collect();
     layer_list_body(
@@ -2744,6 +2750,7 @@ fn saved_layer_list(
             "enabled_layers": board_source::FROM_SAVED_BOARD,
             "layer_ids": board_source::FROM_SAVED_BOARD,
             "layer_names": board_source::FROM_SAVED_BOARD,
+            "layer_user_names": board_source::FROM_SAVED_BOARD,
             "layer_types": board_source::FROM_SAVED_BOARD,
             "copper_layer_count": board_source::FROM_DERIVED,
         }),
@@ -2785,13 +2792,29 @@ async fn handle_get_layer_list(
     // rather than by id.
     let saved = saved_stackup(&board_path);
     let stack = saved.as_deref().unwrap_or(&[]);
+    let layer_names_source = if enabled
+        .layers
+        .iter()
+        .all(|layer| layer.display_name.is_some())
+    {
+        board_source::FROM_IPC
+    } else {
+        "per_layer"
+    };
     let layers: Vec<serde_json::Value> = enabled
         .layers
         .iter()
         .map(|layer| {
+            let (display_name, source) = layer
+                .display_name
+                .as_deref()
+                .map_or((layer.name.as_str(), board_source::FROM_DERIVED), |name| {
+                    (name, board_source::FROM_IPC)
+                });
             layer_json(
                 &layer.name,
-                layer.display_name.as_deref().unwrap_or(&layer.name),
+                display_name,
+                source,
                 stack.iter().find(|saved| saved.name == layer.name),
             )
         })
@@ -2807,15 +2830,16 @@ async fn handle_get_layer_list(
         json!({
             "enabled_layers": board_source::FROM_IPC,
             "layer_ids": file_backed,
-            "layer_names": board_source::FROM_IPC,
+            "layer_names": layer_names_source,
+            "layer_user_names": file_backed,
             "layer_types": file_backed,
             "copper_layer_count": board_source::FROM_IPC,
         }),
         board_source::live_evidence(),
         saved.err().map(|reason| {
             format!(
-                "A layer's id and type have no KiCad IPC equivalent and the saved board file \
-                 could not be read ({reason}), so both are null."
+                "The saved board file could not be read ({reason}), so the layer id, type and \
+                 saved user name are null."
             )
         }),
     ))
