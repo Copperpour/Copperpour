@@ -109,6 +109,29 @@ pub fn write_atomic(path: &Path, content: &str) -> Result<(), SexpError> {
     write_atomic_unlocked(path, content)
 }
 
+/// Publish and read back a report, checking the caller's destination guard
+/// immediately before replacement. The flag says whether an error followed
+/// replacement; the original error stays intact for classification.
+pub fn write_atomic_tracking_replace(
+    path: &Path,
+    content: &str,
+    before_replace: impl FnOnce() -> Result<(), SexpError>,
+) -> Result<(), (SexpError, bool)> {
+    let _lock = lock_document_exclusive(path).map_err(|error| (error, false))?;
+    let mut replaced = false;
+    write_atomic_unlocked_with(
+        path,
+        content,
+        || Ok(()),
+        before_replace,
+        || {
+            replaced = true;
+        },
+    )
+    .map_err(|error| (error, replaced))?;
+    read_back(path, content).map_err(|error| (error, true))
+}
+
 pub(crate) fn write_atomic_unlocked(path: &Path, content: &str) -> Result<(), SexpError> {
     write_atomic_unlocked_with(path, content, || Ok(()), || Ok(()), || {})
 }

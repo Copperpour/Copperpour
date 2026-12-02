@@ -1668,7 +1668,12 @@ fn footprint_mismatch_drc_arguments(board: &std::path::Path) -> Value {
 #[tokio::test]
 async fn footprint_mismatch_drc_arguments_pass_served_schema_gate() {
     let dir = tempfile::tempdir().unwrap();
-    let board = dir.path().join("missing.kicad_pcb");
+    let board = dir.path().join("fixture.kicad_pcb");
+    std::fs::write(
+        &board,
+        include_bytes!("../../copperpour-core/tests/fixtures/drc_ownership_j1.kicad_pcb"),
+    )
+    .unwrap();
     let args = footprint_mismatch_drc_arguments(&board);
 
     let config = copperpour_core::tools::ServerConfig {

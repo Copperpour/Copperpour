@@ -15,16 +15,6 @@ use tokio::task;
 
 use super::cli;
 
-// ─── Severity filter helpers ──────────────────────────────────────────────────
-
-fn severity_rank(s: &str) -> u8 {
-    match s {
-        "error" => 2,
-        "warning" => 1,
-        _ => 0,
-    }
-}
-
 fn invalid_export_argument(field: &str, reason: impl Into<String>) -> CallToolResult {
     let reason = reason.into();
     CallToolResult::error_kind(
@@ -506,8 +496,8 @@ pub fn tools() -> Vec<ToolDef> {
             "Run the Design Rule Check (DRC) on the PCB and return a list of violations. \
              Provided in `pcb_export` because the output is handy to bundle alongside \
              Gerbers when preparing a build package. For interactive / iterative DRC \
-             work, prefer `run_drc` (verification toolset) — same kicad-cli check, \
-             cleaner summary with error/warning counts.",
+             work, prefer `run_drc` (verification toolset) for error/warning counts. \
+             Both report the saved board snapshot checked and whether coverage was complete.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1600,65 +1590,7 @@ async fn handle_get_drc_violations(
     args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    let board = get_path(args, "board")?;
-    let severity_filter = args["severity"].as_str().unwrap_or("warning");
-    let min_rank = severity_rank(severity_filter);
-    let limit = match super::response_limit(args, 50) {
-        Ok(limit) => limit,
-        Err(error) => return Ok(error),
-    };
-
-    let (report, provenance) = match super::drc::run(ctx, &board, args).await? {
-        Ok(result) => result,
-        Err(error) => return Ok(error),
-    };
-
-    // Optionally write report
-    if let Some(out_path) = args["output"].as_str() {
-        let publication = async {
-            let json = serde_json::to_string_pretty(&report)?;
-            super::drc::write_report(out_path, &json).await?;
-            Ok::<(), anyhow::Error>(())
-        }
-        .await;
-        if let Err(error) = publication {
-            return super::drc::report_write_failure(&provenance, &board, out_path, error);
-        }
-    }
-
-    let filtered: Vec<_> = report
-        .all()
-        .filter(|v| severity_rank(&v.severity) >= min_rank)
-        .collect();
-
-    let bounded = super::BoundedList::new(&filtered, limit);
-    let summary = json!({
-        "total": report.all().count(),
-        "source": provenance.source,
-        "live_board_synced": provenance.live_board_synced,
-        "zones_refilled": provenance.zones_refilled,
-        "zone_refill_source": provenance.zone_refill_source,
-        "design_rule_violations": report.violations.len(),
-        "unconnected_items": report.unconnected_items.as_ref().map(Vec::len),
-        "schematic_parity": report.schematic_parity.as_ref().map(Vec::len),
-        "categories_not_reported": report.missing_categories(),
-        "schematic_parity_diagnostic": report.schematic_parity_diagnostic,
-        "filtered_count": filtered.len(),
-        "severity_filter": severity_filter,
-        "shown": bounded.shown,
-        "truncated": bounded.truncated,
-        "violations": bounded.items.iter().map(|v| json!({
-            "severity": v.severity,
-            "rule": v.rule,
-            "description": v.description,
-            "pos": v.pos.as_ref().map(|p| json!({ "x": p.x, "y": p.y })),
-            "items": v.items
-        })).collect::<Vec<_>>()
-    });
-
-    Ok(CallToolResult::text(
-        serde_json::to_string(&summary).unwrap(),
-    ))
+    super::drc::serve(ctx, args, super::drc::DrcPresentation::ViolationList).await
 }
 
 #[cfg(test)]
