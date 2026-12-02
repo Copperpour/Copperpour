@@ -4,11 +4,11 @@
 //! `tests/fixtures/power_on_pin_kicad10.README.md`.
 
 use crate::tools::sch_wiring::power::*;
+use crate::tools::sch_wiring::test_support::{handler, serve as serve_tool};
+use crate::tools::ServerConfig;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::parser::parse_sexp;
 use serde_json::json;
-
-use crate::tools::ServerConfig;
 
 const SHEET: &str = include_str!("../../../../tests/fixtures/power_on_pin_kicad10.kicad_sch");
 const DEMO: &str = include_str!("../../../../tests/fixtures/power_on_off_grid_pin.kicad_sch");
@@ -21,15 +21,6 @@ fn sheet(dir: &std::path::Path, name: &str, content: &str) -> std::path::PathBuf
     path
 }
 
-async fn handler() -> crate::mcp::handler::McpHandler {
-    crate::mcp::handler::McpHandler::new(ServerConfig {
-        eager_toolsets: true,
-        ..Default::default()
-    })
-    .await
-    .expect("handler builds")
-}
-
 async fn serve(
     handler: &crate::mcp::handler::McpHandler,
     path: &std::path::Path,
@@ -37,8 +28,6 @@ async fn serve(
 ) -> serde_json::Value {
     serve_tool(handler, "add_power_symbol", path, arguments).await
 }
-
-use crate::tools::sch_wiring::power::batch_power_tests::serve as serve_tool;
 
 /// The committed symbol the response names: its point and rotation.
 fn committed_at(path: &std::path::Path, placed: &serde_json::Value) -> (f64, f64, f64) {

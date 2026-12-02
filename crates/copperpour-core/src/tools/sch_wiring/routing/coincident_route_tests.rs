@@ -1,6 +1,5 @@
 use crate::mcp::handler::McpHandler;
-use crate::tools::sch_wiring::power::batch_power_tests::serve;
-use crate::tools::ServerConfig;
+use crate::tools::sch_wiring::test_support::{handler, serve};
 use copperpour_sexp::{parser::parse_sexp, schematic::extract_wires};
 use serde_json::json;
 use std::path::PathBuf;
@@ -12,13 +11,7 @@ async fn setup(source: &str) -> (McpHandler, tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("pin_contact.kicad_sch");
     std::fs::write(&path, source).unwrap();
-    let handler = McpHandler::new(ServerConfig {
-        eager_toolsets: true,
-        ..Default::default()
-    })
-    .await
-    .unwrap();
-    (handler, dir, path)
+    (handler().await, dir, path)
 }
 
 fn assert_blocked(result: &serde_json::Value, operation: &str, reason: &str) {

@@ -2,7 +2,9 @@
 
 `power_rows_kicad10.kicad_sch` holds rows of pins that `batch_add_power_symbol`
 should join under one power symbol, and pins it must leave apart.
-The tests in `sch_wiring/power/batch_power_tests.rs` run against it.
+The tests in `sch_wiring/power/batch_power_tests.rs` run against it, and
+`sch_wiring/common_tests.rs` derives corrupted variants of it to pin the
+symbol-insertion anchor helpers.
 
 ## Provenance
 
@@ -96,15 +98,16 @@ The groups the tests expect:
 |---|---|---|---|
 | U1.23, U1.35, U1.47, U1.8 | yes, dot at `(101.6, 132.08)` | `(101.6, 132.08)` | 0 |
 | C1.2, C2.2, C3.2 | yes, dot at `(147.32, 146.05)` | `(147.32, 146.05)` | 0 |
-| C4.2 | no: 20.32 mm > `max_gap` | `(175.26, 143.51)` | 0 |
-| C7.2 | no: faces away from C8.2 | `(195.58, 143.51)` | 0 |
-| C8.2 | no | `(203.2, 143.51)` | 180 |
-| R1.1 / R1.2 | no: opposite ends of one part | `(135.89, 63.5)` / `(143.51, 63.5)` | 270 / 90 |
-| C5.2 / C6.2 | no: bar would touch `BLOCK` | `(139.7, 173.99)` / `(147.32, 173.99)` | 0 |
+| C4.2 | no: 20.32 mm > `max_gap` | `(175.26, 146.05)` | 0 |
+| C7.2 | no: faces away from C8.2 | `(195.58, 146.05)` | 0 |
+| C8.2 | no | `(203.2, 140.97)` | 180 |
+| R1.1 / R1.2 | no: opposite ends of one part | `(133.35, 63.5)` / `(146.05, 63.5)` | 0 / 0 |
+| C5.2 / C6.2 | no: bar would touch `BLOCK` | `(139.7, 176.53)` / `(147.32, 176.53)` | 0 |
 | U1.1, U1.24, U1.36, U1.48, U1.9 | yes, dots at x = 99.06, 101.6, 104.14 | `(101.6, 45.72)` | 0 |
 
-Each joined row has a stub from every pin to 2.54 mm beyond it, and one bar
-along the stub ends. The symbol sits on the end of the middle stub (for an even
-count, the one just before the middle). With two points, as U1's VSS and VSSA,
-or C1.2 and C2.2 alone, that is a corner of the bar, and it takes a dot: the
-stub, the bar and the power pin are three exits there.
+Every group places a 2.54 mm stub on each of its pins. A joined row adds one
+bar along the stub ends, and its symbol sits on the end of the middle stub
+(for an even count, the one just before the middle); an unjoined group's
+symbol sits on its pin's stub end, 2.54 mm past the pin. With two points, as
+U1's VSS and VSSA, or C1.2 and C2.2 alone, that is a corner of the bar, and
+it takes a dot: the stub, the bar and the power pin are three exits there.

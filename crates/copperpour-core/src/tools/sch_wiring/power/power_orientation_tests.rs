@@ -1,7 +1,7 @@
 use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::tools::sch_analysis::legacy_overlaps;
-use crate::tools::sch_wiring::power::batch_power_tests::{handler, pins, serve};
+use crate::tools::sch_wiring::test_support::{handler, pins, serve};
 use crate::tools::ToolContext;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{

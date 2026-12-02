@@ -6,7 +6,7 @@ use copperpour_schematic_editor as cse;
 use copperpour_sexp::{parser::parse_sexp, schematic::extract_wires};
 use serde_json::json;
 
-use crate::tools::ServerConfig;
+use crate::tools::sch_wiring::test_support::{handler, pins, serve};
 
 const SHEET: &str = include_str!("../../../../tests/fixtures/power_rows_kicad10.kicad_sch");
 
@@ -16,48 +16,6 @@ fn sheet(dir: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("power_rows_kicad10.kicad_sch");
     std::fs::write(&path, SHEET).unwrap();
     path
-}
-
-pub(crate) async fn handler() -> crate::mcp::handler::McpHandler {
-    crate::mcp::handler::McpHandler::new(ServerConfig {
-        eager_toolsets: true,
-        ..Default::default()
-    })
-    .await
-    .expect("handler builds")
-}
-
-pub(crate) async fn serve(
-    handler: &crate::mcp::handler::McpHandler,
-    tool: &str,
-    path: &std::path::Path,
-    mut arguments: serde_json::Value,
-) -> serde_json::Value {
-    arguments["schematic"] = json!(path.display().to_string());
-    let response = handler
-        .handle_message(json!({
-            "jsonrpc": "2.0",
-            "id": 856,
-            "method": "tools/call",
-            "params": { "name": tool, "arguments": arguments }
-        }))
-        .await
-        .expect("tools/call receives a response");
-    let result = response.result.expect("successful JSON-RPC response");
-    let mut body: serde_json::Value =
-        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-    body["is_error"] = json!(result["isError"] == json!(true));
-    body
-}
-
-pub(crate) fn pins(list: &[&str]) -> serde_json::Value {
-    json!(list
-        .iter()
-        .map(|p| {
-            let (reference, pin) = p.split_once('.').unwrap();
-            json!({"reference": reference, "pin_number": pin})
-        })
-        .collect::<Vec<_>>())
 }
 
 /// Each group's pins as `REF.PIN`, sorted and comma-joined, with the

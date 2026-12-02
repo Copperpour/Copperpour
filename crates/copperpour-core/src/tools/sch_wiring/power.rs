@@ -1930,7 +1930,7 @@ pub(crate) async fn handle_batch_add_power_symbol(
 }
 
 #[cfg(test)]
-pub(super) mod batch_power_tests;
+mod batch_power_tests;
 #[cfg(test)]
 mod power_on_pin_tests;
 #[cfg(test)]
