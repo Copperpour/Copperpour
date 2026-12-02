@@ -13,7 +13,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::mcp::protocol::{CallToolResult, ToolContent};
-use crate::tools::{opt_bool_flag, opt_f64, opt_str, require_str, ToolContext};
+use crate::tools::{invalid_arg, opt_bool_flag, opt_f64, opt_str, require_str, ToolContext};
 
 // The EasyEDA download moved to `sourcing::easyeda` (#209).
 use crate::sourcing::easyeda::{fetch_easyeda_3d_assets, fetch_easyeda_bundle};
@@ -398,6 +398,16 @@ pub(crate) fn parse_easyeda_graphics(
     (silk_graphics, fab_graphics)
 }
 
+fn import_plan_blocked(reason: String) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: "import_jlcpcb_part".to_string(),
+            reasons: vec![reason.clone()],
+        },
+        reason,
+    )
+}
+
 /// Handler for the `import_jlcpcb_part` tool.
 pub(crate) async fn handle_import_jlcpcb_part(
     args: &serde_json::Value,
@@ -423,15 +433,20 @@ where
         Some(d) => PathBuf::from(d),
         None => match &ctx.config.project_dir {
             Some(d) => d.clone(),
-            None => return Ok(CallToolResult::error("Missing 'project_dir' parameter")),
+            None => {
+                return Ok(invalid_arg(
+                    "project_dir",
+                    "Missing 'project_dir' parameter and no server default is configured",
+                ))
+            }
         },
     };
 
     if !project_dir.is_dir() {
-        return Ok(CallToolResult::error(format!(
-            "Project directory not found: {}",
-            project_dir.display()
-        )));
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::file_not_found(&project_dir),
+            format!("Project directory not found: {}", project_dir.display()),
+        ));
     }
 
     let lcsc_id = match require_str(args, "lcsc_id") {
@@ -444,11 +459,15 @@ where
         Err(e) => return Ok(e),
     };
 
+    if lcsc_id.is_empty() {
+        return Ok(invalid_arg("lcsc_id", "LCSC part number cannot be empty"));
+    }
+
     let library_name = opt_str(args, "library_name").unwrap_or("jlcpcb");
     let bundle = match fetch_easyeda_bundle(lcsc_id).await {
         Ok(b) => b,
         Err(e) => {
-            return Ok(CallToolResult::error(format!(
+            return Ok(import_plan_blocked(format!(
                 "Failed to fetch part '{lcsc_id}': {e}"
             )))
         }
@@ -513,7 +532,7 @@ where
     let pins = parse_easyeda_symbol_pins(&sym_shapes, sym_head_x, sym_head_y);
 
     if pins.is_empty() {
-        return Ok(CallToolResult::error(format!(
+        return Ok(import_plan_blocked(format!(
             "No symbol pins could be parsed for part '{lcsc_id}'"
         )));
     }
@@ -528,7 +547,7 @@ where
     let pads = parse_easyeda_footprint_pads(&pkg_shapes, pkg_head_x, pkg_head_y);
 
     if pads.is_empty() {
-        return Ok(CallToolResult::error(format!(
+        return Ok(import_plan_blocked(format!(
             "No footprint pads could be parsed for part '{lcsc_id}'"
         )));
     }

@@ -1531,6 +1531,111 @@ fn ipc_failure_kind_and_message_reach_the_client_over_stdio() {
     }
 }
 
+#[cfg(feature = "jlcpcb")]
+#[test]
+fn import_jlcpcb_part_refusals_are_structured_over_stdio() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("copperpour.toml"),
+        "[issue_reporting]\ncapture = false\n",
+    )
+    .unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let cache = tmp
+        .path()
+        .join(if cfg!(windows) {
+            "copperpour"
+        } else {
+            ".copperpour"
+        })
+        .join("cache/easyeda");
+    std::fs::create_dir_all(&cache).unwrap();
+    let mut bundle = json!({
+        "dataStr": {"shape": []},
+        "packageDetail": {"dataStr": {
+            "head": {"c_para": {"link": "https://example.test/part.pdf"}},
+            "shape": ["PAD~RECT~100.0~100.0~1.0~2.0~1~~1~0~100 100~0"]
+        }}
+    });
+    std::fs::write(cache.join("C101.json"), bundle.to_string()).unwrap();
+    bundle["dataStr"]["shape"] = json!(["P~show~0~1~380~95~180"]);
+    bundle["packageDetail"]["dataStr"]["shape"] = json!([]);
+    std::fs::write(cache.join("C102.json"), bundle.to_string()).unwrap();
+
+    // Both HTTPS mirrors fail locally for the uncached part.
+    let mut server = McpProcess::spawn_with_env_without(
+        Some(tmp.path()),
+        true,
+        &[
+            ("https_proxy", "http://127.0.0.1:0"),
+            ("HTTPS_PROXY", "http://127.0.0.1:0"),
+            ("no_proxy", "example.invalid"),
+            ("NO_PROXY", "example.invalid"),
+            ("KICAD_CONFIG_HOME", tmp.path().to_str().unwrap()),
+        ],
+        &["REQUEST_METHOD"],
+    );
+    server.call_tool("load_toolset", json!({"name": "integration"}));
+
+    let missing = std::path::Path::new("project").join("missing");
+    for (args, expected, message) in [
+        (
+            json!({"lcsc_id": "C100"}),
+            json!({"kind": "invalid_argument", "field": "project_dir"}),
+            "Missing 'project_dir'",
+        ),
+        (
+            json!({"project_dir": missing, "lcsc_id": "C100"}),
+            json!({"kind": "file_not_found", "path": missing}),
+            "Project directory not found",
+        ),
+        (
+            json!({"project_dir": project, "lcsc_id": "  "}),
+            json!({"kind": "invalid_argument", "field": "lcsc_id"}),
+            "LCSC part number cannot be empty",
+        ),
+        (
+            json!({"project_dir": project, "lcsc_id": "C100"}),
+            json!({"kind": "plan_blocked", "operation": "import_jlcpcb_part"}),
+            "Failed to fetch part 'C100'",
+        ),
+        (
+            json!({"project_dir": project, "lcsc_id": "C101"}),
+            json!({"kind": "plan_blocked", "operation": "import_jlcpcb_part"}),
+            "No symbol pins could be parsed for part 'C101'",
+        ),
+        (
+            json!({"project_dir": project, "lcsc_id": "C102"}),
+            json!({"kind": "plan_blocked", "operation": "import_jlcpcb_part"}),
+            "No footprint pads could be parsed for part 'C102'",
+        ),
+    ] {
+        let result = server.call_tool("import_jlcpcb_part", args);
+        assert_eq!(result["isError"], true, "{message}: {result}");
+        let body = McpProcess::tool_body(&result);
+        for (key, value) in expected.as_object().unwrap() {
+            assert_eq!(body["error"][key], *value, "{message}: {result}");
+        }
+        let diagnostic = body["message"].as_str().unwrap();
+        assert!(diagnostic.contains(message), "{body}");
+        if expected["kind"] == "plan_blocked" {
+            assert_eq!(body["error"]["reasons"], json!([diagnostic]), "{body}");
+        }
+        if expected["kind"] == "file_not_found" {
+            let path = std::path::Path::new(body["error"]["absolute_path"].as_str().unwrap());
+            assert!(path.is_absolute(), "{body}");
+            assert_eq!(path.file_name(), missing.file_name(), "{body}");
+            assert_eq!(
+                path.parent().unwrap().canonicalize().unwrap(),
+                project.canonicalize().unwrap(),
+                "{body}"
+            );
+        }
+        assert_eq!(std::fs::read_dir(&project).unwrap().count(), 0, "{body}");
+    }
+}
+
 /// Where `user_config_path()` puts the preferences file when `HOME` /
 /// `APPDATA` point at `home`.
 fn user_config_under(home: &std::path::Path) -> std::path::PathBuf {
