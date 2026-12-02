@@ -1,27 +1,28 @@
 # Copperpour code owners.
 #
 # Listing an owner here auto-requests their review when a PR touches the path.
-# It is a routing hint and a statement of who decides in that area, not a
-# merge gate.
+# Comments identify who decides. See GOVERNANCE.md for when a review is required.
 
-# Default: the maintainer.
+# Default review routing: the lead maintainer.
 *                                                  @pauliuszaleckas
 
-# The PR shape check runs the PR's own copy, so a PR can loosen its own check:
-# both maintainers see any change to it.
+# A PR can loosen the PR shape check because the check runs the PR's own copy.
+# Both maintainers receive review requests for visibility. The general merge rules apply.
 /scripts/check_pr_shape.py                         @pauliuszaleckas @mn89h
 /scripts/test_check_pr_shape.py                    @pauliuszaleckas @mn89h
 /.github/workflows/pr-shape.yml                    @pauliuszaleckas @mn89h
 
-# JLCPCB and EasyEDA parts, decided by @mn89h.
-/crates/copperpour-core/src/tools/easyeda.rs          @mn89h @pauliuszaleckas
-/crates/copperpour-core/src/fab/jlcpcb/               @mn89h @pauliuszaleckas
-/crates/copperpour-core/src/sourcing/                 @mn89h @pauliuszaleckas
-/crates/copperpour-core/src/tools/lcsc_packages.rs    @mn89h @pauliuszaleckas
-/docs/JLCPCB_CPL_CORRECTIONS.md                    @mn89h @pauliuszaleckas
+# JLCPCB and EasyEDA parts, decided by @pauliuszaleckas since 2026-12-02
+# (handed over in #1112). @mn89h stays listed; his review is optional.
+/crates/copperpour-core/src/tools/easyeda.rs          @pauliuszaleckas @mn89h
+/crates/copperpour-core/src/fab/jlcpcb/               @pauliuszaleckas @mn89h
+/crates/copperpour-core/src/sourcing/                 @pauliuszaleckas @mn89h
+/crates/copperpour-core/src/tools/lcsc_packages.rs    @pauliuszaleckas @mn89h
+/docs/JLCPCB_CPL_CORRECTIONS.md                    @pauliuszaleckas @mn89h
 
-# Mixed files: most of their code is JLCPCB and LCSC (his call), but they also hold
+# Mixed files, with the same ownership and review policy as above.
+# Most of their code is JLCPCB and LCSC, but they also hold
 # the Freerouting tool handlers (integration.rs; the code is in autorouting/freerouting)
 # and fab-neutral export and checks (manufacturing.rs).
-/crates/copperpour-core/src/tools/integration.rs      @mn89h @pauliuszaleckas
-/crates/copperpour-core/src/tools/manufacturing.rs    @mn89h @pauliuszaleckas
+/crates/copperpour-core/src/tools/integration.rs      @pauliuszaleckas @mn89h
+/crates/copperpour-core/src/tools/manufacturing.rs    @pauliuszaleckas @mn89h

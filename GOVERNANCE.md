@@ -7,8 +7,9 @@ One page, so nobody has to reconstruct this from issue threads.
 - **[@pauliuszaleckas](https://github.com/pauliuszaleckas)**, lead maintainer.
   Decides scope, releases, licensing, and anything not settled below.
 - **[@mn89h](https://github.com/mn89h)**, maintainer. Started LibreKonnect, the
-  fork Copperpour grew from, and owns the JLCPCB, EasyEDA and LCSC code listed
-  in [`.github/CODEOWNERS`](.github/CODEOWNERS). Changes there are his call.
+  fork Copperpour grew from, and co-owns the JLCPCB, EasyEDA and LCSC code listed
+  in [`.github/CODEOWNERS`](.github/CODEOWNERS). Since 2026-12-02 the lead
+  maintainer decides there and @mn89h's review is optional.
 
 `Copperpour/Copperpour` belongs to the Copperpour organization. Both maintainers
 can triage, review and merge; only an organization owner can change repository
@@ -22,8 +23,10 @@ settings or the `main` ruleset.
   head, then green CI, and a maintainer merges it. A push after the approval
   needs a new review. GitHub cannot require approval for some authors and not
   others, so this rule is the maintainers' to keep, not the ruleset's.
-- **A change in the other maintainer's area waits for their review**, as
-  CODEOWNERS routes it. Otherwise CODEOWNERS is a routing hint, not a veto.
+- **Wait for the other maintainer's review when a CODEOWNERS comment explicitly
+  assigns them the decision for the affected area.** The default and shared
+  PR-shape entries route review requests under the general merge rules.
+  Manufacturing review requests to @mn89h are optional.
 - **A substantive review finding stops the merge**, whoever wrote the PR, until
   the author resolves it and the new head is reviewed again.
 - **Merge commits only** (`gh pr merge N --merge`), so authorship survives.
@@ -101,9 +104,8 @@ During triage and review, separate the demonstrated defect from optional
 expansion, and keep acceptance criteria bounded to the agreed outcome. When the
 boundary needs a decision, say so on the issue: the supported behavior, the
 exclusions, the smallest acceptable fix, and who decides. The lead maintainer
-decides scope, and @mn89h decides it in his area. Record the decision in the
-issue's acceptance criteria. A safe, scoped fix may land while broader
-expansion is deferred.
+decides scope. Record the decision in the issue's acceptance criteria. A safe,
+scoped fix may land while broader expansion is deferred.
 
 ## Releases
 

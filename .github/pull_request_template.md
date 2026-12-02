@@ -102,5 +102,5 @@ mark individual inapplicable rows with a reason. Do not invent runtime evidence.
 
 - [ ] A maintainer approved this exact head SHA, or a maintainer authored the PR.
 - [ ] All required checks and review conversations satisfy the `main` ruleset.
-- [ ] A change in the other maintainer's CODEOWNERS area has their review.
+- [ ] The PR has the other maintainer's review when CODEOWNERS gives them the decision.
 - [ ] It will be merged with `gh pr merge N --merge`, and the issues it closes are identified.
