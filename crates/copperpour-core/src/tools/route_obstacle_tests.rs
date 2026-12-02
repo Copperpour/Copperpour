@@ -6,7 +6,9 @@
 
 use super::ServerConfig;
 use crate::mcp::handler::McpHandler;
+use crate::tools::project_file_writer_tests::{body_of, handler_talking_to, served_call};
 use copperpour_sexp::schematic::{extract_junctions, extract_wires, read_schematic};
+use copperpour_sexp::writer::test_hooks;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -133,14 +135,49 @@ fn reasons(body: &Value) -> Vec<&str> {
         .collect()
 }
 
+fn assert_connect_refused(body: &Value, path: &Path, source: &str) {
+    assert_eq!(
+        body["outcome"],
+        json!({
+            "status": "failed", "target": path.display().to_string(), "source": source,
+            "requested": 1, "completed": 0, "failed": 1,
+            "retry": {
+                "safe": true, "scope": "whole_request",
+                "instruction": "correct the refusal and retry the request; no item was applied"
+            }
+        }),
+        "{body}"
+    );
+}
+
 #[tokio::test]
 async fn connect_pins_routes_around_a_pin_on_its_first_bend() {
     let (_dir, path) = fixture();
-    let before = sheet_wires(&path);
+    let mut expected = sheet_wires(&path);
     let (is_error, body) = call(&path, "connect_pins", pair(AROUND)).await;
     assert!(!is_error, "{body}");
     assert_eq!(path_of(&body), AROUND_PATH);
-    assert_eq!(added_wires(&path, &before), legs(&[&AROUND_PATH]));
+    assert_eq!(
+        body["connected"],
+        json!({
+            "from": {"ref": "R1", "pin": "2", "x": 101.6, "y": 105.41},
+            "to": {"ref": "R2", "pin": "1", "x": 127.0, "y": 107.95}
+        })
+    );
+    assert_eq!(
+        body["outcome"],
+        json!({
+            "status": "complete", "target": path.display().to_string(),
+            "source": "saved_file_readback",
+            "requested": 1, "completed": 1, "failed": 0, "retry": null
+        }),
+        "{body}"
+    );
+    expected.extend(legs(&[&AROUND_PATH]));
+    expected.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut saved = sheet_wires(&path);
+    saved.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(saved, expected);
     assert_eq!(junctions(&path), [], "R3.1 gets no junction");
 }
 
@@ -183,10 +220,171 @@ async fn connect_pins_refuses_when_both_bends_join_another_net() {
     assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
     assert_eq!(body["error"]["operation"], "connect_pins", "{body}");
     assert_names_both_obstacles(&reasons(&body));
+    assert_connect_refused(&body, &path, "saved_file");
     assert_eq!(
         std::fs::read(&path).unwrap(),
         before,
         "a refusal writes nothing"
+    );
+}
+
+#[tokio::test]
+async fn connect_pins_preserves_editor_lock_diagnostics_and_writes_nothing() {
+    let (_dir, path) = fixture();
+    let before = std::fs::read(&path).unwrap();
+    for extension in ["kicad_sch", "kicad_pcb"] {
+        // The handler accepts schematic contents regardless of the filename suffix.
+        let target = path.with_extension(extension);
+        if target != path {
+            std::fs::copy(&path, &target).unwrap();
+        }
+        test_hooks::lock_before_replace(&target, "{}");
+        let (is_error, body) = call(&target, "connect_pins", pair(CLEAR)).await;
+        assert!(is_error, "{body}");
+        let shown = target.display().to_string();
+        let (expected, message_start) = if extension == "kicad_sch" {
+            (
+                json!({"kind": "conflict", "paths": [shown]}),
+                format!("Schematic '{shown}' has a KiCad editor lock."),
+            )
+        } else {
+            (
+                json!({"kind": "unsafe_file_fallback", "path": shown, "reason": "kicad_lock_present"}),
+                format!("Board '{shown}' cannot be replaced safely (kicad_lock_present):"),
+            )
+        };
+        assert_eq!(body["error"], expected, "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .starts_with(&message_start),
+            "{body}"
+        );
+        assert_connect_refused(&body, &target, "saved_file");
+        assert_eq!(std::fs::read(&target).unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn connect_pins_reports_a_failed_read_without_creating_a_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing.kicad_sch");
+    let (is_error, body) = call(&path, "connect_pins", pair(CLEAR)).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    assert_connect_refused(&body, &path, "preflight");
+    assert!(!path.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn connect_pins_refuses_to_replace_a_symlink() {
+    let (_dir, path) = fixture();
+    let before = std::fs::read(&path).unwrap();
+    let alias = path.with_file_name("alias.kicad_sch");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+
+    let (is_error, body) = call(&alias, "connect_pins", pair(CLEAR)).await;
+    assert!(is_error, "{body}");
+    assert_eq!(
+        body["error"],
+        json!({
+            "kind": "invalid_write_target", "path": alias.display().to_string(),
+            "reason": "use the actual file path, not a symbolic link or another non-regular entry"
+        }),
+    );
+    assert_connect_refused(&body, &alias, "saved_file");
+    assert_eq!(std::fs::read_link(&alias).unwrap(), path);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[tokio::test]
+async fn connect_pins_preserves_a_concurrent_save_and_allows_a_fresh_retry() {
+    let (_dir, path) = fixture();
+    let before = sheet_wires(&path);
+    let concurrent = format!("{}\n", std::fs::read_to_string(&path).unwrap());
+    test_hooks::save_before_final_check(&path, concurrent.clone());
+
+    let (is_error, body) = call(&path, "connect_pins", pair(CLEAR)).await;
+    assert!(is_error, "{body}");
+    assert_eq!(
+        body["error"],
+        json!({"kind": "conflict", "paths": [path.display().to_string()]}),
+    );
+    assert_connect_refused(&body, &path, "saved_file");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), concurrent);
+
+    let (is_error, body) = call(&path, "connect_pins", pair(CLEAR)).await;
+    assert!(!is_error, "{body}");
+    assert_eq!(body["outcome"]["status"], "complete", "{body}");
+    assert_eq!(added_wires(&path, &before), legs(&[&CLEAR_PATH]));
+}
+
+#[tokio::test]
+async fn connect_pins_reports_uncertainty_when_the_route_was_written_but_sync_failed() {
+    let (_dir, path) = fixture();
+    let before = sheet_wires(&path);
+    test_hooks::fail_directory_sync_after_replace(&path);
+
+    let handler = handler_talking_to("").await;
+    let mut args = pair(CLEAR);
+    args["schematic"] = json!(path);
+    let result = served_call(&handler, "connect_pins", args).await;
+    let body = body_of(&result);
+    assert!(result.is_error, "{body}");
+    assert_connect_uncertain(&body, &path);
+    // Inspect the saved route as instructed. It is present, so do not replay.
+    assert_eq!(added_wires(&path, &before), legs(&[&CLEAR_PATH]));
+
+    let recent = served_call(&handler, "get_recent_calls", json!({"limit": 1})).await;
+    let recent = body_of(&recent);
+    assert_eq!(recent["calls"][0]["tool"], "connect_pins", "{recent}");
+    assert_eq!(recent["calls"][0]["status"], "uncertain", "{recent}");
+    let stats = served_call(&handler, "server_stats", json!({})).await;
+    let stats = body_of(&stats);
+    assert_eq!(stats["per_tool"]["connect_pins"]["errors"], 1, "{stats}");
+    assert_eq!(stats["per_tool"]["connect_pins"]["uncertain"], 1, "{stats}");
+}
+
+#[tokio::test]
+async fn connect_pins_can_retry_after_inspecting_an_uncertain_route_that_is_absent() {
+    let (_dir, path) = fixture();
+    let before = std::fs::read_to_string(&path).unwrap();
+    let wires_before = sheet_wires(&path);
+    test_hooks::save_after_replace(&path, before.clone());
+
+    let (is_error, body) = call(&path, "connect_pins", pair(CLEAR)).await;
+    assert!(is_error, "{body}");
+    assert_connect_uncertain(&body, &path);
+    // The later save replaced the route. Read the file before deciding to retry.
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+    let (is_error, body) = call(&path, "connect_pins", pair(CLEAR)).await;
+    assert!(!is_error, "{body}");
+    assert_eq!(body["outcome"]["status"], "complete", "{body}");
+    assert_eq!(added_wires(&path, &wires_before), legs(&[&CLEAR_PATH]));
+}
+
+fn assert_connect_uncertain(body: &Value, path: &Path) {
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body}"
+    );
+    assert_eq!(body["error"]["operation"], "connect_pins", "{body}");
+    assert_eq!(body["error"]["path"], path.display().to_string(), "{body}");
+    assert_eq!(
+        body["outcome"],
+        json!({
+            "status": "uncertain", "target": path.display().to_string(),
+            "source": "saved_file",
+            "requested": 1, "completed": 0, "failed": 1,
+            "retry": {
+                "safe": false, "scope": "inspect_target",
+                "instruction": "reload and inspect the target before retrying; do not blindly repeat the mutation"
+            }
+        }),
+        "{body}"
     );
 }
 

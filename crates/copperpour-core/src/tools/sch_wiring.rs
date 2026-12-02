@@ -458,7 +458,8 @@ pub fn tools() -> Vec<ToolDef> {
              Reports already_connected with x and y without writing for verified pin-tip \
              contact on the saved schematic, including hidden pins. \
              Reports the drawn path, corner included. Conflict diagnostics use the net's \
-             primary name.",
+             primary name. The outcome reports a verified result, a refusal before writing, \
+             or an uncertain result requiring inspection before retrying.",
             json!({
                 "type": "object",
                 "properties": {

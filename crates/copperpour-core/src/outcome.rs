@@ -19,6 +19,7 @@ pub const ADOPTED_OUTCOME_TOOLS: &[&str] = &[
     "add_schematic_component",
     "annotate_schematic",
     "batch_place_components",
+    "connect_pins",
     "delete_zone",
     "move_schematic_objects_between_sheets",
     "run_design_review",
