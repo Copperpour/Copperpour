@@ -179,17 +179,50 @@ fn streamable_http_conformance() {
     assert_eq!(status, 202);
     assert!(body.is_empty(), "expected empty body, got: {body}");
 
-    // 2b. POST an unhandled notification → 202 Accepted, no body (no id: null error).
-    let (status, _, body) = server
-        .raw_request(
-            "POST",
-            "/mcp",
-            &[("Accept", "application/json, text/event-stream")],
-            Some(r#"{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}"#),
-        )
-        .unwrap();
-    assert_eq!(status, 202);
-    assert!(body.is_empty(), "expected empty body, got: {body}");
+    // Snapshot tools/list before sending an id-less load_toolset so we can
+    // prove the notification did not execute the tool.
+    let (status, _, before_tools) = server.post_mcp(&json!({
+        "jsonrpc": "2.0", "id": 100, "method": "tools/list"
+    }));
+    assert_eq!(status, 200);
+    let before_count = before_tools["result"]["tools"]
+        .as_array()
+        .expect("tools/list returns tools array")
+        .len();
+
+    // 2b. POST unhandled or malformed notifications → 202 Accepted, no body.
+    for notification in [
+        r#"{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}"#,
+        r#"{"jsonrpc":"2.0","method":5}"#,
+        r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"load_toolset","arguments":{"name":"manufacturing"}}}"#,
+    ] {
+        let (status, _, body) = server
+            .raw_request(
+                "POST",
+                "/mcp",
+                &[("Accept", "application/json, text/event-stream")],
+                Some(notification),
+            )
+            .unwrap();
+        assert_eq!(status, 202, "notification: {notification}");
+        assert!(
+            body.is_empty(),
+            "expected empty body for {notification}, got: {body}"
+        );
+    }
+
+    let (status, _, after_tools) = server.post_mcp(&json!({
+        "jsonrpc": "2.0", "id": 101, "method": "tools/list"
+    }));
+    assert_eq!(status, 200);
+    assert_eq!(
+        after_tools["result"]["tools"]
+            .as_array()
+            .expect("tools/list returns tools array")
+            .len(),
+        before_count,
+        "id-less tools/call must not have loaded the manufacturing toolset"
+    );
 
     // 2c. POST an unknown method request with id → 200 JSON-RPC -32601.
     let (status, _, resp) = server.post_mcp(&json!({
