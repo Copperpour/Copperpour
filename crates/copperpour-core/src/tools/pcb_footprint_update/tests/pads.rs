@@ -480,3 +480,44 @@ fn a_rounded_rectangle_pad_whose_rounding_differs_does_not_match() {
         |layer| layer.corner_rounding_ratio += 0.05
     ));
 }
+
+/// An SMD pad is sent with the drill KiCad reports for it, front or back: a
+/// zero-size circle from F.Cu to B.Cu. `PAD::Deserialize` takes the pad's
+/// layer from the drill's start layer, and the builder used to send no drill,
+/// so KiCad gave the pad UNDEFINED_LAYER and its GUI DRC crashed (#1129). The
+/// `refreshed_` captures are KiCad's read-back of those pads: their drill
+/// layers are BL_UNDEFINED.
+#[test]
+fn smd_pads_are_sent_with_the_drill_kicad_reports() {
+    use kiapi::board::types::BoardLayer;
+
+    const C_0603: &str =
+        include_str!("../../../../tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+    let library = [("Capacitor_SMD", "C_0603_1608Metric", C_0603)];
+    for capture in ["loaded_front_0", "loaded_front_180", "loaded_back_90"] {
+        let (current, built) = refresh_from_library(c_0603_capture(capture), &library);
+        let kicads = decoded_pads(&current);
+        let sent = decoded_pads(&built);
+        assert_eq!(sent.len(), 2, "{capture}");
+        for pad in &sent {
+            let kicad = kicads.iter().find(|k| k.number == pad.number).unwrap();
+            let drill = |pad: &kiapi::board::types::Pad| pad.pad_stack.as_ref().unwrap().drill;
+            assert_eq!(drill(pad), drill(kicad), "{capture} pad {}", pad.number);
+            assert_eq!(
+                drill(pad).unwrap().start_layer,
+                BoardLayer::BlFCu as i32,
+                "{capture} pad {}",
+                pad.number
+            );
+        }
+    }
+    let read_back = decoded_pads(&c_0603_capture("refreshed_back_90"));
+    let drill = read_back[0].pad_stack.as_ref().unwrap().drill.unwrap();
+    assert_eq!(
+        (drill.start_layer, drill.end_layer),
+        (
+            BoardLayer::BlUndefined as i32,
+            BoardLayer::BlUndefined as i32
+        )
+    );
+}
