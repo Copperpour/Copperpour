@@ -6,8 +6,22 @@ use std::path::PathBuf;
 
 /// Resolve the local disk cache directory for EasyEDA API responses.
 /// `None` when the user's home directory is unknown; the cache is then skipped.
+#[cfg(not(test))]
 pub(crate) fn easyeda_cache_dir() -> Option<PathBuf> {
     crate::app_dirs::user_data_dir().map(|dir| dir.join("cache").join("easyeda"))
+}
+
+/// In tests, a cache per test thread, removed when the thread ends. Tests seed
+/// mock bundles here: in the user's cache, two test runs at once would replace
+/// and delete each other's files. A test must seed the cache and import on one
+/// thread, as under `#[tokio::test]`'s default current-thread runtime;
+/// `flavor = "multi_thread"` or `spawn_blocking` would see a different cache.
+#[cfg(test)]
+pub(crate) fn easyeda_cache_dir() -> Option<PathBuf> {
+    thread_local! {
+        static DIR: tempfile::TempDir = tempfile::tempdir().expect("EasyEDA test cache");
+    }
+    Some(DIR.with(|dir| dir.path().to_path_buf()))
 }
 
 /// Fetch an EasyEDA component bundle by LCSC ID, using local disk cache first
