@@ -22,6 +22,7 @@ pub const ADOPTED_OUTCOME_TOOLS: &[&str] = &[
     "delete_zone",
     "move_schematic_objects_between_sheets",
     "run_design_review",
+    "update_footprints_from_library",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

@@ -490,6 +490,21 @@ pub(super) struct PlannerMock {
     kicad: crate::test_support::MockIpcServer,
     capture: std::sync::Arc<std::sync::Mutex<MutationCapture>>,
     native_board: std::sync::Arc<std::sync::Mutex<String>>,
+    faulty_reply: std::sync::Arc<std::sync::Mutex<Option<FaultyReply>>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FaultyReply {
+    MissingInventory,
+    WrongInventoryReply,
+    WrongInventoryItem,
+    DuplicateInventoryId,
+    WrongInventoryBoard,
+    MissingBeginPayload,
+    WrongBeginPayload,
+    MissingPublishPayload,
+    WrongPublishPayload,
+    WrongDropPayload,
 }
 
 /// Simulates KiCad 10.0.6+ regenerating every child's read-only `parent`
@@ -633,6 +648,8 @@ pub(super) fn spawn_planner_mock_with_readback(
     let board_name = board.to_string_lossy().to_string();
     let capture = std::sync::Arc::new(std::sync::Mutex::new(MutationCapture::default()));
     let captured = capture.clone();
+    let faulty_reply = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let fault = faulty_reply.clone();
     // One bare footprint per item, so existing tests pass the group guard.
     let native_board = format!(
         "(kicad_pcb {})",
@@ -650,8 +667,10 @@ pub(super) fn spawn_planner_mock_with_readback(
     let native_board = std::sync::Arc::new(std::sync::Mutex::new(native_board));
     let serialized_board = native_board.clone();
     let footprints = std::sync::Mutex::new(footprints);
+    let before_commit = std::sync::Mutex::new(Vec::new());
     let kicad = crate::test_support::MockIpcServer::spawn("footprint-update", move |request| {
         let message = request.message.expect("request message");
+        let faulty_reply = *fault.lock().unwrap();
         if message.type_url.ends_with("GetVersion") {
             let (major, minor, patch) = version;
             api_reply(builders::pack_any(
@@ -694,20 +713,56 @@ pub(super) fn spawn_planner_mock_with_readback(
         } else if message.type_url.ends_with("GetItems") {
             let command =
                 kiapi::common::commands::GetItems::decode(message.value.as_slice()).unwrap();
-            let items = if command.types
-                == vec![kiapi::common::types::KiCadObjectType::KotPcbFootprint as i32]
-            {
-                footprints.lock().unwrap().clone()
+            let is_footprint_inventory =
+                command.types == [kiapi::common::types::KiCadObjectType::KotPcbFootprint as i32];
+            let items = if is_footprint_inventory {
+                if faulty_reply == Some(FaultyReply::MissingInventory) {
+                    return api_ok();
+                }
+                if faulty_reply == Some(FaultyReply::WrongInventoryItem) {
+                    vec![prost_types::Any {
+                        type_url: "type.googleapis.com/kiapi.common.commands.Ping".to_string(),
+                        value: vec![],
+                    }]
+                } else {
+                    let mut items = footprints.lock().unwrap().clone();
+                    if faulty_reply == Some(FaultyReply::DuplicateInventoryId) {
+                        items.push(items[0].clone());
+                    }
+                    items
+                }
             } else {
                 Vec::new()
             };
             api_reply(builders::pack_any(
                 &kiapi::common::commands::GetItemsResponse {
-                    header: None,
+                    header: (is_footprint_inventory
+                        && faulty_reply == Some(FaultyReply::WrongInventoryBoard))
+                    .then(|| {
+                        use kiapi::common::types::{
+                            document_specifier::Identifier, DocumentSpecifier,
+                        };
+                        let header = command.header.unwrap();
+                        let document = DocumentSpecifier {
+                            identifier: Some(Identifier::BoardFilename(
+                                "different.kicad_pcb".into(),
+                            )),
+                            ..header.document.unwrap()
+                        };
+                        kiapi::common::types::ItemHeader {
+                            document: Some(document),
+                            ..Default::default()
+                        }
+                    }),
                     status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
                     items,
                 },
-                "kiapi.common.commands.GetItemsResponse",
+                if is_footprint_inventory && faulty_reply == Some(FaultyReply::WrongInventoryReply)
+                {
+                    "kiapi.common.commands.BeginCommitResponse"
+                } else {
+                    "kiapi.common.commands.GetItemsResponse"
+                },
             ))
         } else if message.type_url.ends_with("GetBoardEnabledLayers") {
             let command =
@@ -742,13 +797,21 @@ pub(super) fn spawn_planner_mock_with_readback(
             ))
         } else if message.type_url.ends_with("BeginCommit") {
             captured.lock().unwrap().begin_count += 1;
+            if faulty_reply == Some(FaultyReply::MissingBeginPayload) {
+                return api_ok();
+            }
+            *before_commit.lock().unwrap() = footprints.lock().unwrap().clone();
             api_reply(builders::pack_any(
                 &kiapi::common::commands::BeginCommitResponse {
                     id: Some(kiapi::common::types::Kiid {
                         value: "commit-1".to_string(),
                     }),
                 },
-                "kiapi.common.commands.BeginCommitResponse",
+                if faulty_reply == Some(FaultyReply::WrongBeginPayload) {
+                    "kiapi.common.commands.GetItemsResponse"
+                } else {
+                    "kiapi.common.commands.BeginCommitResponse"
+                },
             ))
         } else if message.type_url.ends_with("UpdateItems") {
             let update =
@@ -758,48 +821,49 @@ pub(super) fn spawn_planner_mock_with_readback(
                 guard.update_batches.push(update.items.len());
                 guard.updated_items.push(update.items.clone());
             }
-            if !fail_update {
-                if let Some(override_readback) = post_commit_readback.clone() {
-                    *footprints.lock().unwrap() = override_readback;
-                } else if keeps_updates {
-                    let mut stored = footprints.lock().unwrap();
-                    for updated in &update.items {
-                        let stored_item = if regenerate_child_parents {
-                            populate_child_parents(updated)
-                        } else {
-                            updated.clone()
-                        };
-                        let updated_id = kiapi::board::types::FootprintInstance::decode(
-                            updated.value.as_slice(),
-                        )
-                        .ok()
-                        .and_then(|fp| fp.id.map(|id| id.value));
-                        if let Some(slot) = stored.iter_mut().find(|existing| {
-                            kiapi::board::types::FootprintInstance::decode(
-                                existing.value.as_slice(),
-                            )
+            let accepted = if fail_update {
+                update.items.len().saturating_sub(1)
+            } else {
+                update.items.len()
+            };
+            if let Some(override_readback) = post_commit_readback.clone() {
+                *footprints.lock().unwrap() = override_readback;
+            } else if keeps_updates {
+                let mut stored = footprints.lock().unwrap();
+                for updated in &update.items[..accepted] {
+                    let stored_item = if regenerate_child_parents {
+                        populate_child_parents(updated)
+                    } else {
+                        updated.clone()
+                    };
+                    let updated_id =
+                        kiapi::board::types::FootprintInstance::decode(updated.value.as_slice())
+                            .ok()
+                            .and_then(|fp| fp.id.map(|id| id.value));
+                    if let Some(slot) = stored.iter_mut().find(|existing| {
+                        kiapi::board::types::FootprintInstance::decode(existing.value.as_slice())
                             .ok()
                             .and_then(|fp| fp.id.map(|id| id.value))
-                                == updated_id
-                        }) {
-                            *slot = stored_item;
-                        } else {
-                            stored.push(stored_item);
-                        }
+                            == updated_id
+                    }) {
+                        *slot = stored_item;
+                    } else {
+                        stored.push(stored_item);
                     }
                 }
             }
             let updated_items = update
                 .items
                 .into_iter()
-                .map(|item| kiapi::common::commands::ItemUpdateResult {
+                .enumerate()
+                .map(|(index, item)| kiapi::common::commands::ItemUpdateResult {
                     status: Some(kiapi::common::commands::ItemStatus {
-                        code: if fail_update {
+                        code: if index >= accepted {
                             kiapi::common::commands::ItemStatusCode::IscInvalidData as i32
                         } else {
                             kiapi::common::commands::ItemStatusCode::IscOk as i32
                         },
-                        error_message: if fail_update {
+                        error_message: if index >= accepted {
                             "mock update failure".to_string()
                         } else {
                             String::new()
@@ -819,6 +883,21 @@ pub(super) fn spawn_planner_mock_with_readback(
         } else if message.type_url.ends_with("EndCommit") {
             let end = kiapi::common::commands::EndCommit::decode(message.value.as_slice()).unwrap();
             captured.lock().unwrap().commit_actions.push(end.action());
+            use kiapi::common::commands::CommitAction::{CmaCommit, CmaDrop};
+            match (end.action(), faulty_reply) {
+                (CmaCommit, Some(FaultyReply::MissingPublishPayload)) => return api_ok(),
+                (CmaCommit, Some(FaultyReply::WrongPublishPayload))
+                | (CmaDrop, Some(FaultyReply::WrongDropPayload)) => {
+                    return api_reply(prost_types::Any {
+                        type_url: "type.googleapis.com/kiapi.common.commands.Ping".to_string(),
+                        value: vec![],
+                    })
+                }
+                _ => {}
+            }
+            if end.action() == CmaDrop {
+                *footprints.lock().unwrap() = std::mem::take(&mut *before_commit.lock().unwrap());
+            }
             api_reply(builders::pack_any(
                 &kiapi::common::commands::EndCommitResponse {},
                 "kiapi.common.commands.EndCommitResponse",
@@ -831,6 +910,7 @@ pub(super) fn spawn_planner_mock_with_readback(
         kicad,
         capture,
         native_board,
+        faulty_reply,
     }
 }
 

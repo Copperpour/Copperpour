@@ -7,7 +7,8 @@
     "batch_place_components",
     "delete_zone",
     "move_schematic_objects_between_sheets",
-    "run_design_review"
+    "run_design_review",
+    "update_footprints_from_library"
   ],
   "legacy_entry_ceiling": 2,
   "legacy_entries": [

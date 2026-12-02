@@ -164,7 +164,7 @@ fn kicad_10_0_8_captures_regenerate_child_parents_and_converge_to_noop() {
 /// and succeeds when readback returns KiCad's real regenerated child
 /// parents (`issue_85_parent_after_NT1.ipc.bin`).
 #[tokio::test]
-async fn served_apply_targets_only_selected_kiid_and_verifies_observed_parents() {
+async fn reliability_contract_refresh_serves_legacy_apply_fields_and_verified_outcome() {
     let (_temp, board) = issue_85_project();
     let before_items = vec![
         builders::pack_any(
@@ -233,8 +233,28 @@ async fn served_apply_targets_only_selected_kiid_and_verifies_observed_parents()
     let body = result_json(&applied);
     assert!(!applied.is_error, "{body}");
     assert_eq!(body["status"], "applied", "{body}");
+    assert_eq!(body["plan_revision"], plan["plan_revision"]);
+    assert_eq!(body["coverage"]["changed"]["applied"], 1);
+    assert_eq!(body["changes"][0]["reference"], "NT1");
     assert_eq!(body["changes"][0]["preserved"]["kiid"], true);
     assert_eq!(body["changes"][0]["preserved"]["pad_nets"], true);
+    assert_eq!(body["diagnostics"], json!([]));
+    assert_eq!(
+        body["undo"],
+        "Ctrl-Z reverses the whole footprint library update."
+    );
+    assert_eq!(
+        body["outcome"],
+        json!({
+            "status": "complete",
+            "target": board,
+            "source": "live_editor",
+            "requested": 1,
+            "completed": 1,
+            "failed": 0,
+            "retry": null
+        })
+    );
 
     let sent = &mock.capture.lock().unwrap().updated_items;
     assert_eq!(sent.len(), 1);
@@ -245,6 +265,330 @@ async fn served_apply_targets_only_selected_kiid_and_verifies_observed_parents()
         Some(nt1_kiid.as_str()),
         "UpdateItems targeted NT1's exact KIID"
     );
+}
+
+#[tokio::test]
+async fn reliability_contract_refresh_does_not_repeat_an_unacknowledged_commit() {
+    assert_unconfirmed_publish(FaultyReply::MissingPublishPayload).await;
+}
+
+#[tokio::test]
+async fn refresh_rejects_a_wrong_type_publish_reply_without_dropping() {
+    assert_unconfirmed_publish(FaultyReply::WrongPublishPayload).await;
+}
+
+async fn assert_unconfirmed_publish(fault: FaultyReply) {
+    let (_temp, board, _) = plan_fixture();
+    let kiid = "socket-1";
+    let mock = spawn_planner_mock(&board, plan_item("SW1", Some("Test:Socket"), kiid), false);
+    *mock.faulty_reply.lock().unwrap() = Some(fault);
+    let handler = served(mock.kicad.address()).await;
+    let plan = result_json(&served_call(&handler, json!({"board": board})).await);
+    assert_eq!(plan["status"], "ready");
+    let applied = served_call(
+        &handler,
+        json!({
+            "board": board,
+            "dry_run": false,
+            "expected_plan_revision": plan["plan_revision"]
+        }),
+    )
+    .await;
+    let body = result_json(&applied);
+    assert!(applied.is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "ipc_outcome_unknown");
+    assert_eq!(body["recovery"]["mutation_outcome"], "unknown");
+    assert_eq!(body["update_started"], true);
+    assert_eq!(body["commit_acknowledged"], false);
+    assert_eq!(body["plan_revision"], plan["plan_revision"]);
+    assert_eq!(
+        body["unverified_footprints"],
+        json!([{"reference": "SW1", "kiid": kiid}])
+    );
+    assert_eq!(body["outcome"]["status"], "uncertain");
+    assert_eq!(body["outcome"]["completed"], 0);
+    assert_eq!(body["outcome"]["retry"]["safe"], false);
+    assert_eq!(body["outcome"]["retry"]["scope"], "inspect_target");
+
+    // The test editor kept the edit. A fresh preview can discover that without writing again.
+    let inspected = result_json(&served_call(&handler, json!({"board": board})).await);
+    assert_eq!(inspected["status"], "noop", "{inspected}");
+    let capture = mock.capture.lock().unwrap();
+    assert_eq!(capture.begin_count, 1);
+    assert_eq!(capture.update_batches, vec![1]);
+    assert_eq!(
+        capture.commit_actions,
+        [kiapi::common::commands::CommitAction::CmaCommit]
+    );
+}
+
+#[tokio::test]
+async fn refresh_refuses_missing_inventory_but_accepts_a_typed_empty_list() {
+    let (_temp, board, _) = plan_fixture();
+    let before = std::fs::read(&board).unwrap();
+    let mock = spawn_planner_mock_keeping(&board, vec![], false, true);
+    let handler = served(mock.kicad.address()).await;
+    let args = json!({"board": board});
+    let noop = result_json(&served_call(&handler, args.clone()).await);
+    assert_eq!(noop["status"], "noop");
+    assert_eq!(noop["outcome"]["status"], "complete");
+
+    *mock.faulty_reply.lock().unwrap() = Some(FaultyReply::MissingInventory);
+    let refusal = result_json(&served_call(&handler, args).await);
+    assert_eq!(refusal["status"], "conflict");
+    assert_eq!(refusal["outcome"]["status"], "failed");
+    assert_eq!(refusal["outcome"]["source"], "live_editor");
+    assert_eq!(refusal["outcome"]["completed"], 0);
+    assert_eq!(std::fs::read(&board).unwrap(), before);
+    assert_eq!(mock.capture.lock().unwrap().begin_count, 0);
+}
+
+#[tokio::test]
+async fn refresh_refuses_each_invalid_inventory_before_its_reviewed_apply() {
+    let (_temp, board) = issue_85_project();
+    let before = std::fs::read(&board).unwrap();
+    let mock = spawn_planner_mock(
+        &board,
+        builders::pack_any(
+            &decode_captured_footprint(ISSUE_85_BEFORE_NT1),
+            "kiapi.board.types.FootprintInstance",
+        ),
+        false,
+    );
+    let handler = served(mock.kicad.address()).await;
+    let plan = result_json(&served_call(&handler, json!({"board": board})).await);
+    assert_eq!(plan["status"], "ready", "{plan}");
+    let apply = json!({
+        "board": board, "dry_run": false, "expected_plan_revision": plan["plan_revision"]
+    });
+
+    for (fault, reason) in [
+        (
+            FaultyReply::WrongInventoryReply,
+            "unexpected GetItems response type",
+        ),
+        (
+            FaultyReply::WrongInventoryItem,
+            "unexpected footprint inventory item type",
+        ),
+        (
+            FaultyReply::WrongInventoryBoard,
+            "GetItems response names a different board",
+        ),
+        (
+            FaultyReply::DuplicateInventoryId,
+            "duplicate footprint KIID",
+        ),
+    ] {
+        *mock.faulty_reply.lock().unwrap() = Some(fault);
+        let refusal = result_json(&served_call(&handler, apply.clone()).await);
+        assert_eq!(refusal["status"], "conflict", "{refusal}");
+        assert_eq!(refusal["outcome"]["status"], "failed", "{refusal}");
+        let message = refusal["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(message.contains(reason), "{refusal}");
+    }
+    assert_eq!(std::fs::read(&board).unwrap(), before);
+    let capture = mock.capture.lock().unwrap();
+    assert_eq!(capture.begin_count, 0);
+    assert!(capture.update_batches.is_empty());
+    assert!(capture.commit_actions.is_empty());
+}
+
+#[tokio::test]
+async fn refresh_reports_the_verified_footprint_and_the_graphics_change_not_kept() {
+    let (_temp, board, _) = plan_fixture();
+    let plan = plan_updates(
+        &board,
+        &[plan_item("SW1", Some("Test:Socket"), "socket-1")],
+        two_layers(),
+        &BTreeMap::from([("ROW1".to_string(), 11), ("COL1".to_string(), 12)]),
+        &BTreeSet::new(),
+        &UpdateFilters::default(),
+        &kicad_10_0_8(),
+    );
+    let mut placed =
+        decode_captured_footprint(&populate_child_parents(&plan.prepared_items[0]).value);
+    let verified = plan_item("SW2", Some("Test:Socket"), "socket-2");
+    let verified_plan = plan_updates(
+        &board,
+        std::slice::from_ref(&verified),
+        two_layers(),
+        &BTreeMap::from([("ROW1".to_string(), 11), ("COL1".to_string(), 12)]),
+        &BTreeSet::new(),
+        &UpdateFilters::default(),
+        &kicad_10_0_8(),
+    );
+    let items = &mut placed.definition.as_mut().unwrap().items;
+    let graphic = items
+        .iter()
+        .position(|item| item.type_url.ends_with("BoardGraphicShape"))
+        .unwrap();
+    items.remove(graphic);
+
+    let dropped = builders::pack_any(&placed, "kiapi.board.types.FootprintInstance");
+    let mock = spawn_planner_mock_with_readback(
+        &board,
+        vec![dropped.clone(), verified],
+        false,
+        true,
+        (10, 0, 8),
+        false,
+        Some(vec![
+            dropped,
+            populate_child_parents(&verified_plan.prepared_items[0]),
+        ]),
+    );
+    let handler = served(mock.kicad.address()).await;
+    let preview = result_json(&served_call(&handler, json!({"board": board})).await);
+    assert_eq!(preview["status"], "ready");
+    assert_eq!(
+        preview["changes"][0]["changed_domains"],
+        json!(["graphics"])
+    );
+    let result = served_call(
+        &handler,
+        json!({
+            "board": board,
+            "dry_run": false,
+            "expected_plan_revision": preview["plan_revision"]
+        }),
+    )
+    .await;
+    let body = result_json(&result);
+    assert!(result.is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "mutation_outcome_uncertain");
+    assert!(body["error"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("Graphics"));
+    assert_eq!(body["commit_acknowledged"], true);
+    assert_eq!(
+        body["verified_footprints"],
+        json!([{"reference": "SW2", "kiid": "socket-2"}])
+    );
+    assert_eq!(
+        body["unverified_footprints"],
+        json!([{"reference": "SW1", "kiid": "socket-1"}])
+    );
+    assert_eq!(body["outcome"]["retry"]["scope"], "inspect_target");
+    assert_eq!(body["outcome"]["status"], "partial");
+    assert_eq!(body["outcome"]["completed"], 1);
+    assert_eq!(body["outcome"]["failed"], 1);
+}
+
+#[tokio::test]
+async fn refresh_reads_reset_datasheet_from_the_placed_instance() {
+    let (_temp, board, _) = plan_fixture();
+    let initial = plan_item("SW1", Some("Test:Socket"), "socket-1");
+    let filters = parse_filters(&json!({"reset_text_content": true})).unwrap();
+    let plan = plan_updates(
+        &board,
+        std::slice::from_ref(&initial),
+        two_layers(),
+        &BTreeMap::from([("ROW1".to_string(), 11), ("COL1".to_string(), 12)]),
+        &BTreeSet::new(),
+        &filters,
+        &kicad_10_0_8(),
+    );
+    let mut observed =
+        decode_captured_footprint(&populate_child_parents(&plan.prepared_items[0]).value);
+    assert_eq!(field_text(&observed.datasheet_field), "new-datasheet.pdf");
+    // KiCad serializes the Datasheet and Description on the instance.
+    let definition = observed.definition.as_mut().unwrap();
+    definition.datasheet_field = None;
+    definition.description_field = None;
+    for keeps_datasheet in [true, false] {
+        let mut readback = observed.clone();
+        if !keeps_datasheet {
+            apply_field_value(&mut readback.datasheet_field, Some("old-datasheet.pdf"));
+        }
+        let mock = spawn_planner_mock_with_readback(
+            &board,
+            vec![initial.clone()],
+            false,
+            true,
+            (10, 0, 8),
+            false,
+            Some(vec![builders::pack_any(
+                &readback,
+                "kiapi.board.types.FootprintInstance",
+            )]),
+        );
+        let handler = served(mock.kicad.address()).await;
+        let request = json!({"board": board, "reset_text_content": true});
+        let preview = result_json(&served_call(&handler, request.clone()).await);
+        assert_eq!(preview["status"], "ready");
+        let mut apply = request;
+        apply["dry_run"] = json!(false);
+        apply["expected_plan_revision"] = preview["plan_revision"].clone();
+        let result = served_call(&handler, apply).await;
+        let body = result_json(&result);
+        if keeps_datasheet {
+            assert!(!result.is_error, "{body}");
+            assert_eq!(body["outcome"]["status"], "complete");
+            let next = result_json(
+                &served_call(
+                    &handler,
+                    json!({"board": board, "reset_text_content": true}),
+                )
+                .await,
+            );
+            assert_eq!(next["status"], "noop", "{next}");
+        } else {
+            assert!(result.is_error, "{body}");
+            assert_eq!(body["outcome"]["status"], "uncertain");
+        }
+    }
+}
+
+#[tokio::test]
+async fn refresh_distinguishes_an_unknown_begin_from_an_unconfirmed_drop() {
+    use kiapi::common::commands::CommitAction::CmaDrop;
+
+    for (fault, update_started) in [
+        (FaultyReply::MissingBeginPayload, false),
+        (FaultyReply::WrongBeginPayload, false),
+        (FaultyReply::WrongDropPayload, true),
+    ] {
+        let (_temp, board, _) = plan_fixture();
+        let mock = spawn_planner_mock(
+            &board,
+            plan_item("SW1", Some("Test:Socket"), "socket-1"),
+            true,
+        );
+        *mock.faulty_reply.lock().unwrap() = Some(fault);
+        let handler = served(mock.kicad.address()).await;
+        let plan = result_json(&served_call(&handler, json!({"board": board})).await);
+        assert_eq!(plan["status"], "ready");
+        let result = served_call(
+            &handler,
+            json!({
+                "board": board,
+                "dry_run": false,
+                "expected_plan_revision": plan["plan_revision"]
+            }),
+        )
+        .await;
+        let body = result_json(&result);
+        assert!(result.is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "ipc_outcome_unknown");
+        assert_eq!(body["update_started"], update_started);
+        assert_eq!(body["outcome"]["status"], "uncertain");
+        assert_eq!(body["outcome"]["retry"]["scope"], "inspect_target");
+        assert_eq!(
+            body["unverified_footprints"].as_array().unwrap().len(),
+            usize::from(update_started)
+        );
+        let capture = mock.capture.lock().unwrap();
+        assert_eq!(capture.begin_count, 1);
+        if update_started {
+            assert_eq!(capture.update_batches, vec![1]);
+            assert_eq!(capture.commit_actions, [CmaDrop]);
+        } else {
+            assert!(capture.update_batches.is_empty());
+            assert!(capture.commit_actions.is_empty());
+        }
+    }
 }
 
 /// Served dispatch (#85 part B): echoing the request back (rebuilt

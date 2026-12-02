@@ -40,41 +40,55 @@ fn owned_group_conflicts_name_only_footprints_that_own_a_group() {
 #[tokio::test]
 async fn refresh_refuses_owned_groups_at_preview_and_rechecks_them_at_apply() {
     let (_temp, board, _) = plan_fixture();
+    std::fs::write(&board, NATIVE_CHILDREN).unwrap();
     let mock = spawn_planner_mock(
         &board,
         plan_item("U1", Some("Test:Socket"), GROUPED_U1),
         false,
     );
-    let context = &test_context(mock.kicad.address());
-    let refresh = move |args: serde_json::Value| async move {
-        result_json(
-            &handle_update_footprints_from_library(&args, context)
-                .await
-                .unwrap(),
-        )
-    };
+    let handler = served(mock.kicad.address()).await;
     // U1 without its group.
     let group = "\t\t(group \"\"\n\t\t\t(uuid \"6b3f8f1e-e891-48a2-9dca-37c4a0d6ab82\")\n\t\t\t(members \"0b59daea-b25c-466e-a3c2-be0447f3dad9\" \"965d8d26-073b-410e-a23d-59d91417ce56\")\n\t\t)\n";
     assert_eq!(NATIVE_CHILDREN.matches(group).count(), 1);
     *mock.native_board.lock().unwrap() = NATIVE_CHILDREN.replacen(group, "", 1);
-    let planned = refresh(json!({ "board": board })).await;
+    let planned = result_json(&served_call(&handler, json!({ "board": board })).await);
     assert_eq!(planned["status"], "ready", "{planned}");
+    assert_eq!(planned["outcome"]["status"], "complete");
+    assert_eq!(planned["coverage"]["changed"]["applied"], 0);
 
     *mock.native_board.lock().unwrap() = NATIVE_CHILDREN.to_string();
-    let preview = refresh(json!({ "board": board })).await;
+    let preview = result_json(&served_call(&handler, json!({ "board": board })).await);
     assert_eq!(preview["status"], "conflict", "{preview}");
     assert_eq!(
         preview["diagnostics"][0]["code"],
         "footprint_children_not_carried"
     );
     assert_eq!(preview["diagnostics"][0]["reference"], "U1");
-    let applied = refresh(json!({
-        "board": board,
-        "dry_run": false,
-        "expected_plan_revision": planned["plan_revision"],
-    }))
+    let applied = served_call(
+        &handler,
+        json!({
+            "board": board,
+            "dry_run": false,
+            "expected_plan_revision": planned["plan_revision"],
+        }),
+    )
     .await;
-    assert_eq!(applied["status"], "conflict", "{applied}");
+    assert!(
+        !applied.is_error,
+        "preserve the existing plan-conflict result"
+    );
+    let body = result_json(&applied);
+    assert_eq!(body["status"], "conflict", "{body}");
+    assert_eq!(
+        body["diagnostics"][0]["code"],
+        "footprint_children_not_carried"
+    );
+    assert_eq!(body["outcome"]["status"], "failed");
+    assert_eq!(body["outcome"]["target"], board.display().to_string());
+    assert_eq!(body["outcome"]["source"], "live_editor");
+    assert_eq!(body["outcome"]["completed"], 0);
+    assert_eq!(body["outcome"]["retry"]["scope"], "whole_request");
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), NATIVE_CHILDREN);
 
     let capture = mock.capture.lock().unwrap();
     assert_eq!(capture.begin_count, 0);
@@ -92,14 +106,9 @@ async fn refresh_returns_a_failed_board_read_as_an_error() {
     );
     // The IPC client refuses an empty snapshot as a failed read.
     *mock.native_board.lock().unwrap() = String::new();
-    let body = result_json(
-        &handle_update_footprints_from_library(
-            &json!({ "board": board }),
-            &test_context(mock.kicad.address()),
-        )
-        .await
-        .unwrap(),
-    );
+    let before = std::fs::read(&board).unwrap();
+    let handler = served(mock.kicad.address()).await;
+    let body = result_json(&served_call(&handler, json!({ "board": board })).await);
     assert_eq!(body["status"], "conflict", "{body}");
     assert_eq!(
         body["diagnostics"][0]["code"], "preflight_conflict",
@@ -109,6 +118,11 @@ async fn refresh_returns_a_failed_board_read_as_an_error() {
         .as_str()
         .unwrap()
         .contains("empty PCB snapshot"));
+    assert_eq!(body["outcome"]["status"], "failed");
+    assert_eq!(body["outcome"]["source"], "live_editor");
+    assert_eq!(body["outcome"]["completed"], 0);
+    assert_eq!(std::fs::read(&board).unwrap(), before);
+    assert_eq!(mock.capture.lock().unwrap().begin_count, 0);
 }
 
 #[tokio::test]

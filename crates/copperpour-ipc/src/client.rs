@@ -2822,6 +2822,50 @@ impl KiCadIpcClient {
         self.get_items_of_types_in(document, &[item_type])
     }
 
+    /// Fetch a complete typed item inventory. A missing or unrelated
+    /// response is not evidence that the board has no items of this type.
+    pub fn get_footprints_verified_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+    ) -> Result<Vec<prost_types::Any>> {
+        let reply = self.get_items_response_in(
+            document.clone(),
+            &[kiapi::common::types::KiCadObjectType::KotPcbFootprint],
+        )?;
+        let response: kiapi::common::commands::GetItemsResponse =
+            unpack_typed(reply, "GetItems", "kiapi.common.commands.GetItemsResponse")?;
+        ensure_item_request_ok(response.status, "item retrieval")?;
+        if let Some(observed) = response.header.and_then(|header| header.document) {
+            anyhow::ensure!(
+                observed == document
+                    || matches!(
+                        (board_document_path(&observed), board_document_path(&document)),
+                        (Some(observed), Some(expected)) if observed == expected
+                    ),
+                "GetItems response names a different board"
+            );
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for item in &response.items {
+            anyhow::ensure!(
+                crate::builders::any_is(item, "kiapi.board.types.FootprintInstance"),
+                "unexpected footprint inventory item type {}",
+                item.type_url,
+            );
+            let footprint: kiapi::board::types::FootprintInstance = unpack_any(item)?;
+            // A missing KIID is diagnosed by the caller when that item is
+            // selected. Duplicate IDs make any read by ID ambiguous.
+            if let Some(id) = footprint.id.filter(|id| !id.value.is_empty()) {
+                anyhow::ensure!(
+                    seen.insert(id.value.clone()),
+                    "duplicate footprint KIID '{}'",
+                    id.value
+                );
+            }
+        }
+        Ok(response.items)
+    }
+
     /// As [`Self::get_items_in`], asking for several types at once.
     ///
     /// `GetItems.types` is repeated, and every `send_command` dials a fresh NNG
@@ -3488,20 +3532,42 @@ impl KiCadIpcClient {
 
     /// Begin a commit (undo group).
     pub fn begin_commit(&self) -> Result<String> {
+        self.begin_commit_with_reply_policy(false)
+    }
+
+    fn begin_commit_with_reply_policy(&self, checked: bool) -> Result<String> {
         let cmd = kiapi::common::commands::BeginCommit {
             header: self.commit_header(),
         };
         let response_any = self.send_command(&cmd, "kiapi.common.commands.BeginCommit")?;
-        let response: kiapi::common::commands::BeginCommitResponse =
-            unpack_required(response_any, "BeginCommit")?;
-        let id = response
-            .id
-            .context("KiCad returned BeginCommit without a commit identifier")?
-            .value;
-        if id.is_empty() {
-            anyhow::bail!("KiCad returned an empty commit identifier");
+        let decode_id = || -> Result<String> {
+            let response: kiapi::common::commands::BeginCommitResponse = if checked {
+                unpack_typed(
+                    response_any,
+                    "BeginCommit",
+                    "kiapi.common.commands.BeginCommitResponse",
+                )?
+            } else {
+                unpack_required(response_any, "BeginCommit")?
+            };
+            let id = response
+                .id
+                .context("KiCad returned BeginCommit without a commit identifier")?
+                .value;
+            anyhow::ensure!(!id.is_empty(), "KiCad returned an empty commit identifier");
+            Ok(id)
+        };
+        if checked {
+            decode_id().map_err(|error| {
+                IpcOutcomeUnknown {
+                    command: "BeginCommit".to_string(),
+                    reason: format!("{error:#}"),
+                }
+                .into()
+            })
+        } else {
+            decode_id()
         }
-        Ok(id)
     }
 
     /// End a commit (push or drop).
@@ -3521,6 +3587,20 @@ impl KiCadIpcClient {
         action: kiapi::common::commands::CommitAction,
         message: &str,
     ) -> Result<bool> {
+        let reply = self.end_commit_reply(commit_id, action, message)?;
+        let exact_type = reply.as_ref().is_some_and(|reply| {
+            crate::builders::any_is(reply, "kiapi.common.commands.EndCommitResponse")
+        });
+        let _: kiapi::common::commands::EndCommitResponse = unpack_required(reply, "EndCommit")?;
+        Ok(exact_type)
+    }
+
+    fn end_commit_reply(
+        &self,
+        commit_id: &str,
+        action: kiapi::common::commands::CommitAction,
+        message: &str,
+    ) -> Result<Option<prost_types::Any>> {
         let cmd = kiapi::common::commands::EndCommit {
             id: Some(kiapi::common::types::Kiid {
                 value: commit_id.to_string(),
@@ -3529,12 +3609,26 @@ impl KiCadIpcClient {
             message: message.to_string(),
             header: self.commit_header(),
         };
-        let reply = self.send_command(&cmd, "kiapi.common.commands.EndCommit")?;
-        let exact_type = reply.as_ref().is_some_and(|reply| {
-            crate::builders::any_is(reply, "kiapi.common.commands.EndCommitResponse")
-        });
-        let _: kiapi::common::commands::EndCommitResponse = unpack_required(reply, "EndCommit")?;
-        Ok(exact_type)
+        self.send_command(&cmd, "kiapi.common.commands.EndCommit")
+    }
+
+    fn end_commit_checked(
+        &self,
+        commit_id: &str,
+        action: kiapi::common::commands::CommitAction,
+        message: &str,
+    ) -> Result<()> {
+        let reply = self.end_commit_reply(commit_id, action, message)?;
+        let _: kiapi::common::commands::EndCommitResponse = unpack_typed(
+            reply,
+            "EndCommit",
+            "kiapi.common.commands.EndCommitResponse",
+        )
+        .map_err(|error| IpcOutcomeUnknown {
+            command: "EndCommit".to_string(),
+            reason: format!("commit {commit_id}: {error:#}"),
+        })?;
+        Ok(())
     }
 
     /// Push (commit) changes.
@@ -3565,12 +3659,40 @@ impl KiCadIpcClient {
         description: &str,
         operation: impl FnOnce(&Self) -> Result<T>,
     ) -> Result<T> {
-        let commit_id = self.begin_commit()?;
+        self.run_commit_with_reply_policy(description, operation, false)
+    }
+
+    /// As `run_commit`, requiring typed publish and drop evidence. An
+    /// accepted publish whose reply cannot be decoded may have landed.
+    pub fn run_commit_checked<T>(
+        &self,
+        description: &str,
+        operation: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        self.run_commit_with_reply_policy(description, operation, true)
+    }
+
+    fn run_commit_with_reply_policy<T>(
+        &self,
+        description: &str,
+        operation: impl FnOnce(&Self) -> Result<T>,
+        checked: bool,
+    ) -> Result<T> {
+        let commit_id = self.begin_commit_with_reply_policy(checked)?;
+        use kiapi::common::commands::CommitAction::{CmaCommit, CmaDrop};
+        let finish = |action, message| {
+            if checked {
+                self.end_commit_checked(&commit_id, action, message)
+                    .map(|()| true)
+            } else {
+                self.end_commit_with_reply_evidence(&commit_id, action, message)
+            }
+        };
         let operation_result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(self)));
         match operation_result {
             Err(panic) => {
-                if let Err(rollback_error) = self.drop_commit(&commit_id) {
+                if let Err(rollback_error) = finish(CmaDrop, "") {
                     return Err(anyhow::Error::new(IpcOutcomeUnknown {
                         command: "EndCommit".to_string(),
                         reason: format!("commit {commit_id}: batch panicked and rollback failed ({rollback_error:#})"),
@@ -3579,13 +3701,13 @@ impl KiCadIpcClient {
                 std::panic::resume_unwind(panic)
             }
             Ok(Ok(value)) => {
-                if let Err(commit_error) = self.push_commit(&commit_id, description) {
+                if let Err(commit_error) = finish(CmaCommit, description) {
                     if commit_error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
                         return Err(commit_error).context(format!(
                             "publish outcome unknown for commit {commit_id}; no blind rollback attempted"
                         ));
                     }
-                    let rollback_error = self.drop_commit(&commit_id).err();
+                    let rollback_error = finish(CmaDrop, "").err();
                     if let Some(rollback_error) = rollback_error {
                         return Err(commit_error.context(IpcOutcomeUnknown {
                             command: "EndCommit".to_string(),
@@ -3615,11 +3737,7 @@ impl KiCadIpcClient {
                         "batch outcome unknown for commit {commit_id}; no blind rollback attempted"
                     ));
                 }
-                let drop_reply = self.end_commit_with_reply_evidence(
-                    &commit_id,
-                    kiapi::common::commands::CommitAction::CmaDrop,
-                    "",
-                );
+                let drop_reply = finish(CmaDrop, "");
                 let exact_type = match drop_reply {
                     Ok(exact_type) => exact_type,
                     Err(rollback_error) => return Err(operation_error.context(IpcOutcomeUnknown {

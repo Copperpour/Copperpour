@@ -1,13 +1,18 @@
+use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
+use crate::outcome::{self, OutcomeStatus};
 use crate::tool;
 use crate::tools::library_footprint::carries_parent_fields;
-use crate::tools::pcb_board::{attempt_ipc_write, BoardWrite};
+use crate::tools::pcb_board::{attempt_ipc_write_in, BoardWrite};
 use crate::tools::{ToolContext, ToolDef};
 use anyhow::Result;
+use copperpour_ipc::client::{IpcOutcomeUnknown, KiCadIpcClient};
 use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::IpcKiCadVersion;
 use copperpour_sexp::layers::CopperStack;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 mod apply;
 mod library_footprint;
@@ -25,12 +30,9 @@ pub(crate) use owned_groups::{owned_group_reasons, refuse_owned_groups};
 
 use plan::{
     parse_filters, plan_response, plan_updates, refuse_group_replacements, snapshot_routed_nets,
-    ChangedDomain, CountPair, PlanStatus, UpdateDiagnostic,
+    CountPair, PlanStatus, UpdateDiagnostic, UpdateFilters, UpdatePlan,
 };
-use readback::{
-    net_ties_not_held, text_effects_not_held, text_effects_uncertain, uncertain_after_commit,
-    verify_post_commit_readback,
-};
+use readback::{uncertain_after_commit, verify_refresh};
 
 #[cfg(test)]
 use owned_groups::owned_group_reasons_in;
@@ -109,80 +111,64 @@ pub(crate) async fn handle_update_footprints_from_library(
     args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> Result<CallToolResult> {
-    use kiapi::common::types::KiCadObjectType as ObjectType;
-
     let board_path = crate::tools::get_path(args, "board")?;
+    let refused = |result| refused_refresh(result, &board_path, "unresolved", 1);
     let dry_run = args["dry_run"].as_bool().unwrap_or(true);
     let expected_revision = args["expected_plan_revision"].as_str().map(str::to_string);
     if !dry_run && expected_revision.is_none() {
-        return Ok(CallToolResult::error_kind(
-            crate::mcp::error::ToolErrorKind::InvalidArgument {
+        return Ok(refused(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
                 field: "expected_plan_revision".to_string(),
                 reason: "required when dry_run is false".to_string(),
             },
             "Apply requires the plan revision returned by a current dry run.",
-        ));
+        )));
     }
     if !board_path.is_file() {
-        return Ok(CallToolResult::error_kind(
-            crate::mcp::error::ToolErrorKind::file_not_found(&board_path),
+        return Ok(refused(CallToolResult::error_kind(
+            ToolErrorKind::file_not_found(&board_path),
             format!("Board file not found: {}", board_path.display()),
-        ));
+        )));
     }
     let filters = match parse_filters(args) {
         Ok(filters) => filters,
         Err(error) => {
-            return Ok(CallToolResult::error_kind(
-                crate::mcp::error::ToolErrorKind::InvalidArgument {
+            return Ok(refused(CallToolResult::error_kind(
+                ToolErrorKind::InvalidArgument {
                     field: error.field.clone(),
                     reason: error.reason.clone(),
                 },
                 format!("Argument '{}' is invalid: {}", error.field, error.reason),
-            ))
+            )))
         }
     };
 
     let ipc_board_path = board_path.clone();
-    let planning_board_path = board_path.clone();
     let operation = if dry_run {
         "footprint library update dry run"
     } else {
         "footprint library update apply"
     };
-    let result = attempt_ipc_write(
+    let result = attempt_ipc_write_in(
         ctx,
         &board_path,
         operation,
-        move |client| {
-            let document = client.find_open_board(&ipc_board_path)?;
-            let kicad = client.get_kicad_version()?;
-            let footprint_items =
-                client.get_items_in(document.clone(), ObjectType::KotPcbFootprint)?;
-            let nets = client.get_nets_in(document.clone())?;
-            let net_codes = nets
-                .into_iter()
-                .map(|net| (net.name, net.netcode))
-                .collect::<BTreeMap<_, _>>();
-            let routed_nets = snapshot_routed_nets(client, document.clone())?;
-            let copper = client.get_enabled_layers_in(document.clone())?.copper_layer_count;
-            let stack = match CopperStack::new(copper) {
-                Ok(stack) => stack,
-                Err(error) => return Ok(preflight_conflict(error.to_string())),
+        move |client, document| {
+            let planned = plan_live_refresh(client, &document, &ipc_board_path, &filters);
+            let (mut plan, kicad) = match planned {
+                Ok(planned) => planned,
+                Err(error) => {
+                    return Ok(refused_refresh(
+                        preflight_conflict(format!("{error:#}")),
+                        &ipc_board_path,
+                        "live_editor",
+                        1,
+                    ))
+                }
             };
-            let mut plan = plan_updates(
-                &planning_board_path,
-                &footprint_items,
-                stack,
-                &net_codes,
-                &routed_nets,
-                &filters,
-                &kicad,
-            );
-
-            refuse_group_replacements(client, &document, &mut plan)?;
 
             if dry_run || plan.status == PlanStatus::Conflict {
-                return Ok(plan_response(&plan, false));
+                return Ok(plan_response(&plan, false, &ipc_board_path));
             }
             if expected_revision.as_deref() != Some(plan.plan_revision.as_str()) {
                 plan.status = PlanStatus::Conflict;
@@ -195,78 +181,94 @@ pub(crate) async fn handle_update_footprints_from_library(
                 });
                 plan.changes.clear();
                 plan.prepared_items.clear();
-                return Ok(plan_response(&plan, false));
+                return Ok(plan_response(&plan, false, &ipc_board_path));
             }
             if plan.status == PlanStatus::Noop {
-                return Ok(plan_response(&plan, false));
+                return Ok(plan_response(&plan, false, &ipc_board_path));
             }
 
             let update_count = plan.prepared_items.len();
             let readback_document = document.clone();
-            client.run_commit("Update footprints from libraries", |client| {
-                client.update_items_in(document, std::mem::take(&mut plan.prepared_items))
-            })?;
+            let mut update_started = false;
+            let commit = client.run_commit_checked("Update footprints from libraries", |client| {
+                update_started = true;
+                client.update_items_in(document, plan.prepared_items.clone())
+            });
+            if let Err(error) = commit {
+                // A failed planning read also uses IPC but cannot have edited
+                // the board. Preserve commit failures before the gate folds
+                // ordinary refusals into the legacy preflight response.
+                if error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
+                    return Ok(unverified_refresh(
+                        crate::tools::ipc_uncertain_result(&format!("{error:#}")),
+                        &ipc_board_path,
+                        &plan,
+                        update_started,
+                        false,
+                        &[],
+                    ));
+                }
+                return Ok(refused_refresh(
+                    preflight_conflict(format!("{error:#}")),
+                    &ipc_board_path,
+                    "live_editor",
+                    update_count,
+                ));
+            }
+            let unverified = |result| {
+                unverified_refresh(result, &ipc_board_path, &plan, true, true, &[])
+            };
             // Every apply verifies a fresh board readback rather than trusting
             // the request payload (#85): target KIID presence, footprint and
             // child `parent` KIIDs, preserved instance state, reset text
             // effects, net-tie groups and pad metadata.
             let readback_footprints = match client
-                .get_items_in(readback_document, ObjectType::KotPcbFootprint)
+                .get_footprints_verified_in(readback_document)
             {
                 Ok(footprints) => footprints,
                 Err(error) => {
-                    return Ok(uncertain_after_commit(
+                    return Ok(unverified(uncertain_after_commit(
                         &ipc_board_path,
                         format!("the board could not be read back after the commit: {error:#}"),
-                    ));
+                    )));
                 }
             };
-            if plan.changes.iter().any(|change| !change.text_effects.is_empty()) {
-                let missing = text_effects_not_held(&readback_footprints, &plan.changes);
-                if !missing.is_empty() {
-                    return Ok(text_effects_uncertain(&ipc_board_path, &missing));
-                }
-            }
-            if plan
-                .changes
-                .iter()
-                .any(|change| change.changed_domains.contains(&ChangedDomain::NetTies))
-            {
-                let missing = net_ties_not_held(&readback_footprints, &plan.changes);
-                if !missing.is_empty() {
-                    return Ok(uncertain_after_commit(
-                        &ipc_board_path,
-                        format!(
-                            "the board read after the commit does not hold the library's \
-                             net-tie pad groups on {}",
-                            missing.join(", ")
-                        ),
-                    ));
-                }
-            }
-            if let Err(reason) = verify_post_commit_readback(
+            let failures = verify_refresh(
                 &readback_footprints,
-                &mut plan.changes,
+                &mut plan,
                 carries_parent_fields(&kicad),
-            ) {
-                return Ok(uncertain_after_commit(&ipc_board_path, reason));
+            );
+            if !failures.is_empty() {
+                let reason = failures
+                    .iter()
+                    .map(|(_, reason)| reason.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Ok(unverified_refresh(
+                    uncertain_after_commit(&ipc_board_path, reason),
+                    &ipc_board_path,
+                    &plan,
+                    true,
+                    true,
+                    &failures,
+                ));
             }
             plan.coverage.selected.applied = plan.coverage.selected.planned;
             plan.coverage.changed.applied = update_count;
             plan.coverage.unchanged.applied = plan.coverage.unchanged.planned;
             plan.coverage.skipped_unlinked.applied = plan.coverage.skipped_unlinked.planned;
-            Ok(plan_response(&plan, true))
+            Ok(plan_response(&plan, true, &ipc_board_path))
         },
     )
     .await?;
 
     Ok(match result {
         BoardWrite::Ipc(response) => response,
-        BoardWrite::File(reason) => preflight_conflict(format!(
+        BoardWrite::File(reason) => refused(preflight_conflict(format!(
             "{} update_footprints_from_library is live-IPC-only and never edits the board \
              file directly. Open the requested board in KiCad and retry.",
             reason.premise()
-        )),
+        ))),
         BoardWrite::Refused(result) => {
             let message = result
                 .content
@@ -276,9 +278,111 @@ pub(crate) async fn handle_update_footprints_from_library(
                     _ => None,
                 })
                 .unwrap_or_else(|| "KiCad refused the footprint library update".to_string());
-            preflight_conflict(message)
+            refused(preflight_conflict(message))
         }
     })
+}
+
+fn plan_live_refresh(
+    client: &KiCadIpcClient,
+    document: &kiapi::common::types::DocumentSpecifier,
+    board: &Path,
+    filters: &UpdateFilters,
+) -> Result<(UpdatePlan, IpcKiCadVersion)> {
+    let kicad = client.get_kicad_version()?;
+    let footprint_items = client.get_footprints_verified_in(document.clone())?;
+    let net_codes = client
+        .get_nets_in(document.clone())?
+        .into_iter()
+        .map(|net| (net.name, net.netcode))
+        .collect::<BTreeMap<_, _>>();
+    let routed_nets = snapshot_routed_nets(client, document.clone())?;
+    let copper = client
+        .get_enabled_layers_in(document.clone())?
+        .copper_layer_count;
+    let stack = CopperStack::new(copper)?;
+    let mut plan = plan_updates(
+        board,
+        &footprint_items,
+        stack,
+        &net_codes,
+        &routed_nets,
+        filters,
+        &kicad,
+    );
+    refuse_group_replacements(client, document, &mut plan)?;
+    Ok((plan, kicad))
+}
+
+fn refused_refresh(
+    result: CallToolResult,
+    board: &Path,
+    source: &str,
+    requested: usize,
+) -> CallToolResult {
+    outcome::attach(
+        result,
+        outcome::summary(
+            OutcomeStatus::Failed,
+            board.display().to_string(),
+            source,
+            requested,
+            0,
+            requested,
+            Some(outcome::retry_whole_request()),
+        ),
+    )
+}
+
+fn unverified_refresh(
+    result: CallToolResult,
+    board: &Path,
+    plan: &UpdatePlan,
+    update_started: bool,
+    commit_acknowledged: bool,
+    failures: &[(usize, String)],
+) -> CallToolResult {
+    let requested = plan.changes.len();
+    let failed: std::collections::BTreeSet<_> = failures.iter().map(|(index, _)| *index).collect();
+    let mut verified_footprints = Vec::new();
+    let mut unverified_footprints = Vec::new();
+    if update_started {
+        for (index, change) in plan.changes.iter().enumerate() {
+            let identity = json!({"reference": change.reference, "kiid": change.kiid});
+            if !failures.is_empty() && !failed.contains(&index) {
+                verified_footprints.push(identity);
+            } else {
+                unverified_footprints.push(identity);
+            }
+        }
+    }
+    let completed = verified_footprints.len();
+    let result = outcome::extend(
+        result,
+        json!({
+            "plan_revision": plan.plan_revision,
+            "update_started": update_started,
+            "commit_acknowledged": commit_acknowledged,
+            "verified_footprints": verified_footprints,
+            "unverified_footprints": unverified_footprints,
+        }),
+    );
+    outcome::attach(
+        result,
+        outcome::summary(
+            if completed > 0 {
+                OutcomeStatus::Partial
+            } else {
+                OutcomeStatus::Uncertain
+            },
+            board.display().to_string(),
+            "live_editor",
+            requested,
+            completed,
+            requested - completed,
+            Some(outcome::inspect_before_retry()),
+        ),
+    )
 }
 
 fn preflight_conflict(message: impl Into<String>) -> CallToolResult {

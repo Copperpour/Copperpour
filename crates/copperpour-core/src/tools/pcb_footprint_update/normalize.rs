@@ -35,10 +35,10 @@ pub(super) fn changed_domains(
         changed.insert(ChangedDomain::Models);
     }
     if current_definition.attributes != updated_definition.attributes
-        || field_text(&current_definition.datasheet_field)
-            != field_text(&updated_definition.datasheet_field)
-        || field_text(&current_definition.description_field)
-            != field_text(&updated_definition.description_field)
+        // KiCad serializes these fields on the placed instance and need not
+        // repeat them under the definition.
+        || field_text(&current.datasheet_field) != field_text(&updated.datasheet_field)
+        || field_text(&current.description_field) != field_text(&updated.description_field)
         || normalized_items(current_definition, "Field")?
             != normalized_items(updated_definition, "Field")?
     {

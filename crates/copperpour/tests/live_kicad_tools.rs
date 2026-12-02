@@ -630,6 +630,9 @@ fn footprint_library_update_apply_then_dry_run_is_noop() {
     let applied: Value =
         serde_json::from_str(applied["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(applied["status"], "applied", "{applied}");
+    assert_eq!(applied["outcome"]["status"], "complete");
+    assert_eq!(applied["outcome"]["source"], "live_editor");
+    assert_eq!(applied["outcome"]["completed"], 1);
 
     let after = live_footprint(&ipc, &board, reference);
     assert_eq!(after.id, before_id);
@@ -690,6 +693,42 @@ fn footprint_library_update_apply_then_dry_run_is_noop() {
                     .contains("doesn't match the copy in the library")
             }),
         "{drc}"
+    );
+
+    // Replace the test library input with an existing KiCad-authored capture
+    // that has a Datasheet. KiCad returns that field on the placed instance.
+    let socket_fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../copperpour-core/tests/fixtures/socket_kicad10.kicad_mod");
+    std::fs::copy(socket_fixture, &footprint_path).unwrap();
+    let before_reset = live_footprint(&ipc, &board, reference);
+    let datasheet_of = |footprint: &kiapi::board::types::FootprintInstance| {
+        footprint
+            .datasheet_field
+            .as_ref()
+            .and_then(|field| field.text.as_ref())
+            .and_then(|text| text.text.as_ref())
+            .map(|text| text.text.clone())
+    };
+    assert_ne!(
+        datasheet_of(&before_reset).as_deref(),
+        Some("new-datasheet.pdf")
+    );
+    let mut request = json!({
+        "board": board,
+        "references": [reference],
+        "reset_text_content": true,
+    });
+    let plan = tool_body(&mcp.tool("update_footprints_from_library", request.clone()));
+    assert_eq!(plan["status"], "ready", "{plan}");
+    request["dry_run"] = json!(false);
+    request["expected_plan_revision"] = plan["plan_revision"].clone();
+    let reset = tool_body(&mcp.tool("update_footprints_from_library", request));
+    assert_eq!(reset["status"], "applied");
+    assert_eq!(reset["outcome"]["status"], "complete");
+    let after_reset = live_footprint(&ipc, &board, reference);
+    assert_eq!(
+        datasheet_of(&after_reset).as_deref(),
+        Some("new-datasheet.pdf")
     );
 }
 
