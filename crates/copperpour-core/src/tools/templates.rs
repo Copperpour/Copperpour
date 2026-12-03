@@ -544,6 +544,7 @@ async fn handle_apply_template(
     let mut in_use = crate::tools::sch_annotate::DesignatorsInUse::new(
         &sch_path,
         &context.project_name,
+        "apply_template",
         "ref_start",
     );
     let mut placed = Vec::new();
@@ -1407,6 +1408,116 @@ mod tests {
                 (entry.file_name(), bytes)
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn designator_preflight_blocks_an_unparseable_candidate_without_writing() {
+        if !in_isolated_home(
+            "tools::templates::tests::designator_preflight_blocks_an_unparseable_candidate_without_writing",
+        ) {
+            return;
+        }
+        let (dir, schematic) = template_fixture();
+        let source = std::fs::read_to_string(&schematic).unwrap();
+        // The saved input can be parsed, but the typed editor emits the
+        // decoded mirror value as a bare token when it builds the candidate.
+        let malformed = source.replacen(
+            "(lib_id \"Device:R\")",
+            "(lib_id \"Device:R\") (mirror \"(\")",
+            1,
+        );
+        assert_ne!(malformed, source);
+        std::fs::write(&schematic, malformed).unwrap();
+        let before = project_snapshot(dir.path());
+        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        for (tool, arguments) in [
+            (
+                "add_schematic_component",
+                json!({"schematic": schematic, "lib_id": "Device:R", "reference": "R100",
+                    "x": 101.6, "y": 25.4}),
+            ),
+            (
+                "apply_template",
+                json!({"schematic": schematic, "template_id": "test_one_resistor",
+                    "ref_start": 100}),
+            ),
+        ] {
+            let body = served_refusal(&handler, tool, arguments).await;
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+            assert_eq!(body["error"]["operation"], tool, "{body}");
+            let diagnostic = body["message"].as_str().unwrap();
+            assert!(
+                diagnostic.starts_with(
+                    "the schematic could not be read for its designators: Parse error at offset"
+                ),
+                "{body}"
+            );
+            let reason = body["error"]["reasons"][0].as_str().unwrap();
+            assert!(
+                reason.starts_with(&format!("{}: Parse error at offset", schematic.display())),
+                "{body}"
+            );
+            if tool == "add_schematic_component" {
+                assert_eq!(body["outcome"]["status"], "failed", "{body}");
+                assert_eq!(body["outcome"]["target"], json!(schematic), "{body}");
+                assert_eq!(body["outcome"]["source"], "preflight", "{body}");
+                assert_eq!(body["outcome"]["completed"], 0, "{body}");
+                assert_eq!(body["outcome"]["failed"], 1, "{body}");
+                assert_eq!(body["outcome"]["retry"]["scope"], "whole_request", "{body}");
+            }
+            assert_eq!(project_snapshot(dir.path()), before, "{tool}");
+        }
+    }
+
+    #[tokio::test]
+    async fn designator_preflight_blocks_batch_with_a_plain_diagnostic_without_writing() {
+        if !in_isolated_home(
+            "tools::templates::tests::designator_preflight_blocks_batch_with_a_plain_diagnostic_without_writing",
+        ) {
+            return;
+        }
+        let (dir, schematic) = template_fixture();
+        let source = std::fs::read_to_string(&schematic).unwrap();
+        // Instance validation finds the original scalar reference. The
+        // designator scan requires the scalar in the first argument slot.
+        let malformed = source.replacen("(reference \"R1\")", "(reference (unexpected) \"R1\")", 1);
+        assert_ne!(malformed, source);
+        std::fs::write(&schematic, malformed).unwrap();
+        let before = project_snapshot(dir.path());
+        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let body = served_refusal(
+            &handler,
+            "batch_place_components",
+            json!({"schematic": schematic, "components": [
+                {"lib_id": "Device:R", "reference": "R100", "x": 101.6, "y": 25.4}
+            ]}),
+        )
+        .await;
+        assert_eq!(body["placed_count"], 0, "{body}");
+        assert_eq!(body["outcome"]["status"], "failed", "{body}");
+        assert_eq!(body["outcome"]["completed"], 0, "{body}");
+        assert_eq!(body["outcome"]["failed"], 1, "{body}");
+        assert_eq!(body["outcome"]["retry"]["scope"], "whole_request", "{body}");
+        assert_eq!(body["failures"][0]["kind"], "plan_blocked", "{body}");
+        assert_eq!(body["failures"][0]["index"], 0, "{body}");
+        let message = body["failures"][0]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("the schematic could not be read for its designators: symbol ")
+                && message.ends_with(" has an instance path without a reference"),
+            "{body}"
+        );
+        assert_eq!(body["errors"], json!([message]), "{body}");
+        assert_eq!(project_snapshot(dir.path()), before);
     }
 
     fn schematic_load_error(path: &Path) -> SchematicError {
