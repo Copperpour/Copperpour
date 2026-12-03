@@ -28,14 +28,12 @@ use copperpour_sexp::writer::{
     direct_children_with_tag, find_block_starts, find_block_with_leading_whitespace,
     read_consistent,
 };
-use copperpour_sexp::SexpError;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
 const OPERATION: &str = "set_solder_mask_settings";
 const READ_FAILED: &str = "The solder mask settings could not be read from";
-const MAX_PARSE_ERROR_CHARS: usize = 200;
 const EXPANSION: &str = "pad_to_mask_clearance";
 const MIN_WIDTH: &str = "solder_mask_min_width";
 const BRIDGES: &str = "allow_soldermask_bridges_in_footprints";
@@ -143,21 +141,10 @@ fn length(setup: &SexpNode, tag: &str) -> Result<i64, String> {
     }
 }
 
-fn parse_error_summary(error: &SexpError) -> String {
-    let raw = error.to_string();
-    let mut chars = raw.chars();
-    let prefix: String = chars.by_ref().take(MAX_PARSE_ERROR_CHARS).collect();
-    if chars.next().is_some() {
-        format!("the board does not parse: {prefix}…")
-    } else {
-        format!("the board does not parse: {prefix}")
-    }
-}
-
 /// The values a board text holds; KiCad's defaults (0, 0, no) for nodes it
 /// leaves out.
 fn read_settings(text: &str) -> Result<MaskSettings, String> {
-    let tree = parse_sexp(text).map_err(|error| parse_error_summary(&error))?;
+    let tree = parse_sexp(text).map_err(|error| format!("the board does not parse: {error}"))?;
     let setup = tree
         .find("setup")
         .ok_or("the board has no (setup …) block")?;

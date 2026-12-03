@@ -8,9 +8,9 @@ use nom::{
     branch::alt,
     bytes::complete::{escaped, take_while1},
     character::complete::{char, multispace0, none_of},
-    combinator::{map, recognize},
+    combinator::{cut, map, recognize},
     multi::many0,
-    sequence::{delimited, preceded},
+    sequence::{preceded, terminated},
     IResult, Parser,
 };
 
@@ -85,6 +85,50 @@ impl SexpNode {
 
 // ─── Parser ───────────────────────────────────────────────────────────────────
 
+const MAX_PARSE_ERROR_EXCERPT_CHARS: usize = 160;
+
+/// Format a UTF-8-safe, single-line prefix of `input` whose escaped length is
+/// at most `max_chars` characters (plus a trailing `…` when truncated).
+fn bounded_input_excerpt(input: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    for ch in input.chars() {
+        let escaped_len = ch.escape_debug().count();
+        if count + escaped_len > max_chars {
+            truncated = true;
+            break;
+        }
+        out.extend(ch.escape_debug());
+        count += escaped_len;
+    }
+    if truncated {
+        out.push('…');
+    }
+    out
+}
+
+fn format_nom_error(input: &str, err: nom::Err<nom::error::Error<&str>>) -> SexpError {
+    let (label, e) = match err {
+        nom::Err::Error(e) => ("Parsing Error", e),
+        nom::Err::Failure(e) => ("Parsing Failure", e),
+        nom::Err::Incomplete(needed) => {
+            return SexpError::Parse {
+                offset: input.len(),
+                message: format!("Parsing Incomplete: {needed:?}"),
+            };
+        }
+    };
+    let offset = input.len().saturating_sub(e.input.len());
+    let message = if e.input.is_empty() {
+        format!("{label}: {:?} at end of input", e.code)
+    } else {
+        let excerpt = bounded_input_excerpt(e.input, MAX_PARSE_ERROR_EXCERPT_CHARS);
+        format!("{label}: {:?} near \"{excerpt}\"", e.code)
+    };
+    SexpError::Parse { offset, message }
+}
+
 /// Parse a full KiCAD S-expression document into a `SexpNode::List`.
 pub fn parse_sexp(input: &str) -> Result<SexpNode, SexpError> {
     match sexp(input) {
@@ -110,10 +154,7 @@ pub fn parse_sexp(input: &str) -> Result<SexpNode, SexpError> {
                 Ok(SexpNode::List(nodes))
             }
         }
-        Err(e) => Err(SexpError::Parse {
-            offset: 0,
-            message: format!("{}", e),
-        }),
+        Err(e) => Err(format_nom_error(input, e)),
     }
 }
 
@@ -127,7 +168,10 @@ fn sexp(input: &str) -> IResult<&str, SexpNode> {
 
 fn parse_list(input: &str) -> IResult<&str, SexpNode> {
     map(
-        delimited(char('('), many0(sexp), preceded(multispace0, char(')'))),
+        preceded(
+            char('('),
+            cut(terminated(many0(sexp), preceded(multispace0, char(')')))),
+        ),
         SexpNode::List,
     )
     .parse(input)
@@ -263,5 +307,178 @@ mod tests {
     fn escaped_quote_decodes() {
         let n = parse_sexp(r#"(p "say \"hi\"")"#).unwrap();
         assert_eq!(n.get(1).and_then(|c| c.as_str()), Some(r#"say "hi""#));
+    }
+
+    #[test]
+    fn large_truncated_fixture_reports_real_offset_and_bounded_message() {
+        let fixture = include_str!("../tests/fixtures/pic_programmer.kicad_pcb");
+        assert!(fixture.len() > 100_000, "fixture should be a large board");
+
+        // End-of-input truncation at ~75% of the fixture: reports the EOF offset
+        // with readable `at end of input` wording instead of `offset 0` or `near ""`.
+        let mut eof_cut = (fixture.len() * 3) / 4;
+        while !fixture.is_char_boundary(eof_cut) {
+            eof_cut -= 1;
+        }
+        // Back up to a newline so we cut between complete lines (not mid-string).
+        let eof_cut = fixture[..eof_cut].rfind('\n').unwrap();
+        let eof_err = parse_sexp(&fixture[..eof_cut]).unwrap_err();
+        let SexpError::Parse { offset, message } = &eof_err else {
+            panic!("expected SexpError::Parse, got {eof_err:?}");
+        };
+        assert_eq!(*offset, eof_cut);
+        assert_eq!(message, "Parsing Failure: Char at end of input");
+        assert!(
+            eof_err.to_string().chars().count() <= 240,
+            "formatted SexpError::Parse exceeded bound: {}",
+            eof_err.to_string().chars().count()
+        );
+
+        // Mid-quoted-string truncation past 10 KiB with a long tail after the
+        // opening quote: reports the exact non-zero byte offset of the
+        // unterminated string and bounds the escaped excerpt with a trailing
+        // ellipsis.
+        let quote_offset = fixture[10_000..]
+            .find('"')
+            .map(|rel| 10_000 + rel)
+            .expect("fixture should contain a quoted string past 10 KiB");
+        let truncated_with_long_tail =
+            format!("{}{}", &fixture[..quote_offset + 1], "a".repeat(64 * 1024));
+        let mid_err = parse_sexp(&truncated_with_long_tail).unwrap_err();
+        let SexpError::Parse { offset, message } = &mid_err else {
+            panic!("expected SexpError::Parse, got {mid_err:?}");
+        };
+        assert_eq!(*offset, quote_offset);
+        assert!(
+            message.starts_with("Parsing Failure: Char near \"\\\""),
+            "unexpected message prefix: {message}"
+        );
+        assert!(
+            message.ends_with("…\""),
+            "truncated excerpt should end with ellipsis: {message}"
+        );
+        assert!(
+            message.chars().count() <= 200,
+            "parse error message exceeded bound ({} chars): {message}",
+            message.chars().count()
+        );
+        assert!(
+            mid_err.to_string().chars().count() <= 240,
+            "formatted SexpError::Parse exceeded bound: {}",
+            mid_err.to_string().chars().count()
+        );
+    }
+
+    #[test]
+    fn parse_error_reports_nonzero_byte_offset_after_leading_whitespace() {
+        let input = "  \n\t)unexpected";
+        let err = parse_sexp(input).unwrap_err();
+        let SexpError::Parse { offset, message } = err else {
+            panic!("expected SexpError::Parse, got {err:?}");
+        };
+        assert_eq!(offset, 4);
+        assert!(
+            message.contains(")unexpected"),
+            "short error excerpt should include failing token: {message}"
+        );
+        assert!(
+            !message.contains('…'),
+            "short error excerpt should not be marked truncated: {message}"
+        );
+    }
+
+    #[test]
+    fn parse_error_truncates_multibyte_utf8_and_escapes_cleanly() {
+        for input in [
+            format!("(a \"{}", "Ω".repeat(400)),
+            format!("(a \"{}", "😀".repeat(400)),
+            format!("(a \"{}", "\n".repeat(400)),
+            format!("(a \"{}", "\0".repeat(400)),
+        ] {
+            let err = parse_sexp(&input).unwrap_err();
+            let SexpError::Parse { offset, message } = err else {
+                panic!("expected SexpError::Parse, got {err:?}");
+            };
+            assert_eq!(offset, 3);
+            assert!(
+                message.chars().count() <= 200,
+                "escaped error message exceeded bound ({} chars): {message}",
+                message.chars().count()
+            );
+            assert!(
+                message.ends_with("…\""),
+                "truncated excerpt should end with ellipsis: {message}"
+            );
+            assert!(
+                !message.contains('\n'),
+                "escaped error message should remain single-line: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn format_nom_error_handles_error_failure_and_incomplete_variants() {
+        let input = format!("   {}", "x".repeat(500));
+        let tail = &input[3..];
+
+        let err = format_nom_error(
+            &input,
+            nom::Err::Error(nom::error::Error::new(tail, nom::error::ErrorKind::Char)),
+        );
+        let SexpError::Parse { offset, message } = err else {
+            panic!("expected SexpError::Parse");
+        };
+        assert_eq!(offset, 3);
+        assert!(
+            message.starts_with("Parsing Error: Char near \""),
+            "{message}"
+        );
+        assert!(message.ends_with("…\""), "{message}");
+        assert!(message.chars().count() <= 200, "{message}");
+
+        let fail = format_nom_error(
+            &input,
+            nom::Err::Failure(nom::error::Error::new(tail, nom::error::ErrorKind::Tag)),
+        );
+        let SexpError::Parse { offset, message } = fail else {
+            panic!("expected SexpError::Parse");
+        };
+        assert_eq!(offset, 3);
+        assert!(
+            message.starts_with("Parsing Failure: Tag near \""),
+            "{message}"
+        );
+        assert!(message.ends_with("…\""), "{message}");
+        assert!(message.chars().count() <= 200, "{message}");
+
+        let eof = format_nom_error(
+            &input,
+            nom::Err::Failure(nom::error::Error::new("", nom::error::ErrorKind::Char)),
+        );
+        let SexpError::Parse { offset, message } = eof else {
+            panic!("expected SexpError::Parse");
+        };
+        assert_eq!(offset, input.len());
+        assert_eq!(message, "Parsing Failure: Char at end of input");
+
+        let incomplete = format_nom_error(&input, nom::Err::Incomplete(nom::Needed::Unknown));
+        let SexpError::Parse { offset, message } = incomplete else {
+            panic!("expected SexpError::Parse");
+        };
+        assert_eq!(offset, input.len());
+        assert!(message.starts_with("Parsing Incomplete:"), "{message}");
+        assert!(message.chars().count() <= 200, "{message}");
+    }
+
+    #[test]
+    fn bounded_input_excerpt_respects_exact_and_escape_boundaries() {
+        assert_eq!(bounded_input_excerpt("", 10), "");
+        assert_eq!(bounded_input_excerpt("", 0), "");
+        assert_eq!(bounded_input_excerpt("a", 0), "…");
+        assert_eq!(bounded_input_excerpt("abcd", 4), "abcd");
+        assert_eq!(bounded_input_excerpt("abcde", 4), "abcd…");
+        // `\n` escapes to 2 chars, so with max_chars == 2 after `a` (1 char),
+        // it must truncate cleanly before `\n` rather than splitting the escape.
+        assert_eq!(bounded_input_excerpt("a\nb", 2), "a…");
     }
 }
