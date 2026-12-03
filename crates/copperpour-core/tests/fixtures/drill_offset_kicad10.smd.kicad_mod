@@ -1,0 +1,126 @@
+(footprint "DRILL_OFFSET"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(property "Reference" "REF**"
+		(at -0.125 -2.25 0)
+		(layer "F.SilkS")
+		(uuid "c54ea4d8-9fd2-4d68-9861-05c6bcb5ca16")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "DRILL_OFFSET"
+		(at -0.125 2.25 0)
+		(layer "F.Fab")
+		(uuid "c9eb1aa2-535a-444b-a2fc-e32dbb09448f")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "5c098fac-2cbb-4c65-9d0e-cdbd3a5cd01f")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "9063302c-8132-4352-bb75-23e5e0c128b4")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(attr through_hole)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_rect
+		(start -3.69 -0.9)
+		(end 3.44 0.9)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.SilkS")
+		(uuid "d5363d33-4ba0-4696-8c3a-04c6af8409c6")
+	)
+	(fp_rect
+		(start -4.04 -1.25)
+		(end 3.79 1.25)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(fill no)
+		(layer "B.CrtYd")
+		(uuid "0b61f367-7d09-47f9-ad0a-a0f4454d8dc6")
+	)
+	(fp_rect
+		(start -4.04 -1.25)
+		(end 3.79 1.25)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "0f11f2e5-caac-4f19-928e-261b7d37e169")
+	)
+	(fp_poly
+		(pts
+			(xy -3.54 -0.375) (xy -3.165 -0.75) (xy 3.29 -0.75) (xy 3.29 0.75) (xy -3.54 0.75)
+		)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.Fab")
+		(uuid "027ab889-7dca-4db6-9451-45e3e05ebfe3")
+	)
+	(pad "" np_thru_hole circle
+		(at 2.54 0)
+		(size 1.5 1.5)
+		(drill 0.8
+			(offset 0.1 0)
+		)
+		(layers "*.Cu" "*.Mask")
+		(uuid "0bd08744-a550-4616-ace5-2bc028fdabad")
+	)
+	(pad "1" thru_hole oval
+		(at -2.54 0 90)
+		(size 1 2)
+		(drill oval 0.6 1.6
+			(offset 0.15 -0.1)
+		)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "876a1598-27c7-45e0-93d9-daff6fa904cf")
+	)
+	(pad "2" smd circle
+		(at 0 0)
+		(size 1.5 1.5)
+		(drill
+			(offset 0.1 0)
+		)
+		(layers "F.Cu" "F.Mask")
+		(uuid "55407532-87f1-48d5-88d2-482284480c9d")
+	)
+	(embedded_fonts no)
+)
