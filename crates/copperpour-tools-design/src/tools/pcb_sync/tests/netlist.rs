@@ -18,6 +18,23 @@ fn exported_netlist_is_one_flattened_source_of_component_and_pad_truth() {
     assert!(!component.dnp);
 }
 
+/// KiCad's netlist marks a component excluded from position files with an
+/// `exclude_from_pos_files` property, as it marks DNP (#1165).
+#[test]
+fn the_netlist_s_position_file_exclusion_is_read() {
+    let anchor = "(comp\n      (ref \"R1\")";
+    let marked = ONE_RESISTOR.replace(
+        anchor,
+        &format!("{anchor}\n      (property (name \"exclude_from_pos_files\"))"),
+    );
+    assert_ne!(marked, ONE_RESISTOR, "R1's entry not found");
+    let design = parse_exported_netlist(&marked).expect("valid KiCad netlist");
+    assert!(design.components[0].exclude_from_pos_files);
+    assert!(!design.components[0].exclude_from_bom);
+    let plain = parse_exported_netlist(ONE_RESISTOR).expect("valid KiCad netlist");
+    assert!(!plain.components[0].exclude_from_pos_files);
+}
+
 /// Every unit's UUID is read, in the order KiCad lists them, the first
 /// unit's path being the one an added footprint is linked to. Only the
 /// first was read before, so a footprint linked to another unit matched

@@ -236,6 +236,9 @@ struct DesignComponent {
     /// The symbol's Exclude from BOM: the part stays on the board, its
     /// footprint marked, as KiCad's Update PCB marks it (#875).
     exclude_from_bom: bool,
+    /// The symbol's Exclude from position files, which KiCad's Update PCB
+    /// sets on the footprint the same way (#1165).
+    exclude_from_pos_files: bool,
     pad_nets: BTreeMap<String, String>,
     /// Each pin's function and type, by number, which KiCad's Update PCB
     /// gives the pad of that number (#895).
@@ -437,6 +440,7 @@ struct BoardFootprint {
     locked: bool,
     dnp: bool,
     exclude_from_bom: bool,
+    exclude_from_pos_files: bool,
     not_in_schematic: bool,
     /// Every field but Reference and Value, by name: Datasheet, Description
     /// and the custom ones (#788).
@@ -540,6 +544,7 @@ enum PlannedChange {
         symbol_path: String,
         dnp: bool,
         exclude_from_bom: bool,
+        exclude_from_pos_files: bool,
         pad_nets: BTreeMap<String, String>,
         /// The component's `unconnected_pins`, which the library footprint
         /// need not have (`leave_out_unconnected_pins`).
@@ -561,6 +566,7 @@ enum PlannedChange {
         symbol_path: String,
         dnp: bool,
         exclude_from_bom: bool,
+        exclude_from_pos_files: bool,
         pad_nets: BTreeMap<String, String>,
         /// The component's `unconnected_pins`, which a replacement footprint
         /// need not have (`leave_out_unconnected_pins`).

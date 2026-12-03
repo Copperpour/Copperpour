@@ -32,6 +32,7 @@ pub(super) fn update_footprint_item(
         symbol_path,
         dnp,
         exclude_from_bom,
+        exclude_from_pos_files,
         pad_nets,
         pad_pins,
         fields,
@@ -56,6 +57,7 @@ pub(super) fn update_footprint_item(
         symbol_path,
         *dnp,
         *exclude_from_bom,
+        *exclude_from_pos_files,
         pad_nets,
         pad_pins,
         net_codes,
@@ -77,6 +79,7 @@ pub(super) fn apply_footprint_fields(
     symbol_path: &str,
     dnp: bool,
     exclude_from_bom: bool,
+    exclude_from_pos_files: bool,
     pad_nets: &BTreeMap<String, String>,
     pad_pins: &BTreeMap<String, PadPin>,
     net_codes: &BTreeMap<String, i32>,
@@ -106,6 +109,10 @@ pub(super) fn apply_footprint_fields(
         let attributes = attributes.get_or_insert_with(Default::default);
         attributes.do_not_populate = dnp;
         attributes.exclude_from_bill_of_materials = exclude_from_bom;
+        // KiCad's Update PCB sets this beside the BOM and DNP flags, from the
+        // netlist's `exclude_from_pos_files` property
+        // (`BOARD_NETLIST_UPDATER::updateFootprintParameters`, 10.0.9) (#1165).
+        attributes.exclude_from_position_files = exclude_from_pos_files;
     }
 
     let mut seen_pads = std::collections::HashSet::new();
@@ -1253,6 +1260,7 @@ pub(super) fn build_added_footprint(
         symbol_path,
         dnp,
         exclude_from_bom,
+        exclude_from_pos_files,
         pad_nets,
         pad_pins,
         position,
@@ -1325,6 +1333,7 @@ pub(super) fn build_added_footprint(
         symbol_path,
         *dnp,
         *exclude_from_bom,
+        *exclude_from_pos_files,
         pad_nets,
         pad_pins,
         net_codes,

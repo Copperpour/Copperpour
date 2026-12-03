@@ -123,6 +123,9 @@ fn schematic_owned_flags_changed(
         if before.exclude_from_bom != after.exclude_from_bom {
             changed.push("exclude_from_bom");
         }
+        if before.exclude_from_pos_files != after.exclude_from_pos_files {
+            changed.push("exclude_from_pos_files");
+        }
     }
     changed
 }
@@ -227,9 +230,13 @@ fn edit_component_result(
                 warning.push_str(&format!(
                     " '{}' is linked to a schematic symbol: update_pcb_from_schematic sets {} \
                      from the symbol again. Set the symbol too to keep the change \
-                     (edit_schematic_component takes dnp and in_bom).",
+                     (edit_schematic_component takes dnp, in_bom and in_pos_files).",
                     after.reference,
-                    owned.join(" and ")
+                    match owned.split_last() {
+                        Some((last, [])) => last.to_string(),
+                        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+                        None => String::new(),
+                    }
                 ));
             }
             CallToolResult::json(&edit_component_body(

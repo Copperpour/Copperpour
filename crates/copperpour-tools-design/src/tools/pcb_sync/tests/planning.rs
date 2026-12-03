@@ -335,6 +335,7 @@ fn planner_matches_identity_preserves_pose_and_stages_new_parts_deterministicall
                 locked: true,
                 dnp: false,
                 exclude_from_bom: false,
+                exclude_from_pos_files: false,
                 not_in_schematic: false,
                 fields: BTreeMap::new(),
                 sheet: SymbolSheet::default(),
@@ -354,6 +355,7 @@ fn planner_matches_identity_preserves_pose_and_stages_new_parts_deterministicall
                 locked: true,
                 dnp: false,
                 exclude_from_bom: false,
+                exclude_from_pos_files: false,
                 not_in_schematic: true,
                 fields: BTreeMap::new(),
                 sheet: SymbolSheet::default(),
@@ -449,6 +451,43 @@ fn a_field_only_difference_plans_an_update_carrying_the_changed_fields() {
     assert_eq!(plan.status, PlanStatus::Noop, "{:?}", plan.changes);
 }
 
+/// A footprint that differs from its symbol only in Exclude from position
+/// files is updated, as KiCad's Update PCB updates it, and once it carries
+/// the flag nothing is planned (#1165).
+#[test]
+fn a_position_file_exclusion_alone_updates_the_footprint() {
+    let design = ExportedDesign {
+        root_sheet_uuid: None,
+        components: vec![DesignComponent {
+            exclude_from_pos_files: true,
+            ..resistor("R1", "/sheet/existing")
+        }],
+        skipped: Vec::new(),
+        unassigned: Vec::new(),
+        net_names: BTreeSet::new(),
+    };
+    let mut footprint = board_resistor("R1", Some("/sheet/existing"));
+
+    let plan = plan_sync("netlist", &design, &board_with(vec![footprint.clone()]));
+    assert_eq!(plan.status, PlanStatus::Ready, "{:?}", plan.changes);
+    assert_eq!(plan.counts.updated.planned, 1);
+    assert!(
+        matches!(
+            plan.changes.as_slice(),
+            [PlannedChange::Update {
+                exclude_from_pos_files: true,
+                ..
+            }]
+        ),
+        "{:?}",
+        plan.changes
+    );
+
+    footprint.exclude_from_pos_files = true;
+    let plan = plan_sync("netlist", &design, &board_with(vec![footprint]));
+    assert_eq!(plan.status, PlanStatus::Noop, "{:?}", plan.changes);
+}
+
 #[test]
 fn removing_a_pad_from_a_routed_net_conflicts_the_whole_plan() {
     let design = ExportedDesign {
@@ -477,6 +516,7 @@ fn removing_a_pad_from_a_routed_net_conflicts_the_whole_plan() {
             locked: false,
             dnp: false,
             exclude_from_bom: false,
+            exclude_from_pos_files: false,
             not_in_schematic: false,
             fields: BTreeMap::new(),
             sheet: SymbolSheet::default(),
@@ -867,6 +907,7 @@ fn an_in_place_update_ignores_a_pin_whose_pad_the_footprint_lacks() {
         locked: false,
         dnp: p1.dnp,
         exclude_from_bom: p1.exclude_from_bom,
+        exclude_from_pos_files: p1.exclude_from_pos_files,
         not_in_schematic: false,
         fields: p1
             .fields
