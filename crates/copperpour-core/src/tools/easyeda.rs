@@ -1434,6 +1434,9 @@ mod tests {
     use crate::tools::ServerConfig;
     use std::sync::Arc;
 
+    /// A context whose catalog path names a missing file in the test thread's
+    /// own directory, so a catalog lookup never resolves the default path,
+    /// which can rename the user's legacy `.konnect` directory.
     pub(super) fn test_ctx() -> ToolContext {
         ToolContext::new(
             ServerConfig {
@@ -1441,7 +1444,7 @@ mod tests {
                 kicad_binary: String::new(),
                 ipc_address: String::new(),
                 project_dir: None,
-                jlcpcb_db_path: None,
+                jlcpcb_db_path: easyeda_cache_dir().map(|dir| dir.join("jlcpcb.db")),
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
