@@ -135,16 +135,11 @@ pub async fn run(args: &[String]) -> Result<()> {
         closed: closed.clone(),
     };
     let url = format!("http://{}/#{}", session.host, session.token);
-    println!("{url}");
-    if !no_browser {
-        tokio::spawn(async move {
-            if !open_browser(&url).await {
-                eprintln!(
-                    "Could not open the browser. Open the printed URL while this command runs."
-                );
-            }
-        });
+    if no_browser {
+        // The user explicitly requested the session URL for manual opening.
+        println!("{url}");
     }
+    let browser_closed = closed.clone();
     let server = axum::serve(listener, router(session)).with_graceful_shutdown(async move {
         tokio::select! {
             _ = shutdown.wait_for(|&closed| closed) => {},
@@ -153,12 +148,23 @@ pub async fn run(args: &[String]) -> Result<()> {
         }
     });
     // Bound the process lifetime even if a client leaves a connection open.
-    match tokio::time::timeout(
+    let server = tokio::time::timeout(
         SESSION_LENGTH + Duration::from_secs(5),
         server.into_future(),
-    )
-    .await
-    {
+    );
+    tokio::pin!(server);
+    let result = tokio::select! {
+        result = &mut server => result,
+        launch = open_browser(&url), if !no_browser => {
+            if launch.is_err() {
+                let _ = browser_closed.send(true);
+            }
+            let result = server.await;
+            launch.context("Could not open the browser. Rerun with --no-browser to get a session URL.")?;
+            result
+        }
+    };
+    match result {
         Ok(result) => result?,
         Err(_) => eprintln!("Copperpour Settings session expired."),
     }
@@ -178,7 +184,7 @@ fn default_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("settings.json"))
 }
 
-async fn open_browser(url: &str) -> bool {
+async fn open_browser(url: &str) -> Result<()> {
     #[cfg(target_os = "windows")]
     let mut opener = {
         let mut command = Command::new("rundll32.exe");
@@ -190,15 +196,20 @@ async fn open_browser(url: &str) -> bool {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let mut opener = Command::new("xdg-open");
 
+    // The opener can be the foreground browser. Let it outlive this settings session.
     let status = opener
         .arg(url)
         .env_remove("KICAD_API_TOKEN")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .status();
-    matches!(tokio::time::timeout(Duration::from_secs(5), status).await, Ok(Ok(status)) if status.success())
+        .status()
+        .await
+        .context("Could not start browser opener")?;
+    if !status.success() {
+        bail!("Browser opener exited with {status}");
+    }
+    Ok(())
 }
 
 fn router(session: Session) -> Router {

@@ -39,6 +39,10 @@ impl Page {
                 panic!("settings did not print a URL: {error}");
             }
         };
+        Self::from_url(child, &url)
+    }
+
+    fn from_url(child: Child, url: &str) -> Self {
         let (endpoint, token) = url
             .trim()
             .strip_prefix("http://127.0.0.1:")
@@ -55,6 +59,17 @@ impl Page {
         self.request_with(method, path, body, &self.endpoint.to_string(), &self.token)
     }
 
+    fn connect(&self) -> TcpStream {
+        let socket = TcpStream::connect_timeout(&self.endpoint, Duration::from_secs(5)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        socket
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        socket
+    }
+
     fn request_raw(
         &self,
         method: &str,
@@ -63,14 +78,7 @@ impl Page {
         host: &str,
         token: &str,
     ) -> (u16, String, Vec<u8>) {
-        let mut socket =
-            TcpStream::connect_timeout(&self.endpoint, Duration::from_secs(5)).unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        socket
-            .set_write_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        let mut socket = self.connect();
         write!(
             socket,
             "{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Settings-Token: {token}\r\n\
@@ -78,6 +86,10 @@ impl Page {
             body.len()
         )
         .unwrap();
+        Self::read_response(socket)
+    }
+
+    fn read_response(mut socket: TcpStream) -> (u16, String, Vec<u8>) {
         let mut response = Vec::new();
         socket.read_to_end(&mut response).unwrap();
         let split = response
@@ -102,14 +114,7 @@ impl Page {
     }
 
     fn open_events(&self) -> TcpStream {
-        let mut socket =
-            TcpStream::connect_timeout(&self.endpoint, Duration::from_secs(5)).unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        socket
-            .set_write_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        let mut socket = self.connect();
         write!(
             socket,
             "GET /events HTTP/1.1\r\nHost: {}\r\nX-Settings-Token: {}\r\n\r\n",
@@ -149,6 +154,257 @@ impl Drop for Page {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[cfg(target_os = "linux")]
+fn launch_automatic_settings(dir: &Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_copperpour"))
+        .args(["settings", "--config"])
+        .arg(dir.join("settings.json"))
+        .current_dir(dir)
+        .env("COPPERPOUR_STATE_DIR", dir.join("state"))
+        .env(
+            "COPPERPOUR_TEST_OPENER_PATH",
+            std::env::var_os("PATH").unwrap(),
+        )
+        .env("PATH", dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_settings_exit(child: &mut Child) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("settings process did not stop");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn fake_opener(dir: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let shell = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("sh"))
+        .find(|path| path.is_file())
+        .expect("test shell on PATH");
+    let path = dir.join("xdg-open");
+    fs::write(
+        &path,
+        format!(
+            "#!{}\nPATH=\"$COPPERPOUR_TEST_OPENER_PATH\"\n{script}",
+            shell.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn automatic_settings_launch_does_not_print_the_session_url() {
+    for opener in [None, Some("exit 1\n")] {
+        let temp = tempfile::tempdir().unwrap();
+        if let Some(script) = opener {
+            fake_opener(temp.path(), script);
+        }
+        let mut child = launch_automatic_settings(temp.path());
+        wait_for_settings_exit(&mut child);
+
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            output.stdout.is_empty(),
+            "automatic launch must not print a URL"
+        );
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("Rerun with --no-browser"));
+        assert!(!stderr.contains("http://127.0.0.1:"));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for(timeout: Duration, ready: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    while !ready() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn automatic_page(dir: &Path, script: &str) -> Page {
+    fake_opener(
+        dir,
+        &format!(
+            r#"printf '%s\n' "$$" > opener-pid
+printf '%s\n' "$1" > opener-url.tmp
+mv opener-url.tmp opener-url
+{script}"#
+        ),
+    );
+    let mut child = launch_automatic_settings(dir);
+    let url = dir.join("opener-url");
+    if !wait_for(Duration::from_secs(5), || url.exists()) {
+        let _ = child.kill();
+        child.wait().unwrap();
+        panic!("the opener did not receive a session URL");
+    }
+    Page::from_url(child, &fs::read_to_string(url).unwrap())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn settings_serves_while_a_foreground_opener_is_running() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut page = automatic_page(
+        dir,
+        r#"sleep 6
+: > opener-ready
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if [ -e release-opener ]; then
+        : > opener-finished
+        exit 0
+    fi
+    sleep 1
+done
+exit 1
+"#,
+    );
+    assert_eq!(page.request("GET", "/settings", "").0, 200);
+    assert!(
+        wait_for(Duration::from_secs(8), || dir.join("opener-ready").exists()),
+        "the foreground opener stopped before six seconds"
+    );
+    assert_eq!(page.request("GET", "/settings", "").0, 200);
+    assert_eq!(page.request("DELETE", "/settings", "").0, 204);
+    wait_for_settings_exit(&mut page.child);
+    assert!(page.child.wait().unwrap().success());
+
+    fs::write(dir.join("release-opener"), "").unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || dir
+            .join("opener-finished")
+            .exists()),
+        "closing settings stopped the foreground opener"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn settings_serves_after_successful_browser_handoff() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut page = automatic_page(dir, "exit 0\n");
+    let pid = fs::read_to_string(dir.join("opener-pid")).unwrap();
+    let opener = Path::new("/proc").join(pid.trim());
+    assert!(wait_for(Duration::from_secs(5), || !opener.exists()));
+    assert_eq!(page.request("GET", "/settings", "").0, 200);
+    assert_eq!(page.request("DELETE", "/settings", "").0, 204);
+    wait_for_settings_exit(&mut page.child);
+    assert!(page.child.wait().unwrap().success());
+
+    let mut stdout = Vec::new();
+    page.child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    assert!(stdout.is_empty(), "automatic launch must not print a URL");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_browser_handoff_drains_an_in_flight_save() {
+    use std::io::ErrorKind;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut page = automatic_page(
+        dir,
+        r#"for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if [ -e release-opener ]; then
+        exit 1
+    fi
+    sleep 1
+done
+exit 2
+"#,
+    );
+    let revision = page.load()["revision"].clone();
+    let body = json!({"revision": revision, "fields": {"log_level": "debug"}}).to_string();
+    let mut events = page.open_events();
+
+    // Let the server accept the save, then hold its body until shutdown starts.
+    let mut save = page.connect();
+    write!(
+        save,
+        "PUT /settings HTTP/1.1\r\nHost: {}\r\nX-Settings-Token: {}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\
+         Expect: 100-continue\r\nConnection: close\r\n\r\n",
+        page.endpoint,
+        page.token,
+        body.len()
+    )
+    .unwrap();
+    const CONTINUE_RESPONSE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+    let mut interim = [0; CONTINUE_RESPONSE.len()];
+    save.read_exact(&mut interim).unwrap();
+    assert_eq!(&interim, CONTINUE_RESPONSE);
+
+    fs::write(dir.join("release-opener"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut event_bytes = [0; 256];
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "the event stream stayed open");
+        events.set_read_timeout(Some(remaining)).unwrap();
+        if events
+            .read(&mut event_bytes)
+            .expect("the event stream closes on opener failure")
+            == 0
+        {
+            break;
+        }
+    }
+
+    // The closed events stream marks shutdown. The accepted save must still
+    // be waiting for its body, so a read should time out instead of seeing EOF.
+    save.set_read_timeout(Some(Duration::from_millis(250)))
+        .unwrap();
+    assert!(
+        matches!(
+            save.read(&mut [0]),
+            Err(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
+        ),
+        "shutdown closed the accepted save before it received its body"
+    );
+    assert!(page.child.try_wait().unwrap().is_none());
+    save.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    save.write_all(body.as_bytes()).unwrap();
+    let (status, _, response) = Page::read_response(save);
+    assert_eq!(status, 200);
+    let response: Value = serde_json::from_slice(&response).unwrap();
+    assert_eq!(response["fields"]["log_level"], "debug");
+    let written: Value =
+        serde_json::from_slice(&fs::read(dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(written["log_level"], "debug");
+
+    wait_for_settings_exit(&mut page.child);
+    assert_eq!(page.child.wait().unwrap().code(), Some(1));
 }
 
 #[test]
