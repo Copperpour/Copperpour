@@ -103,14 +103,31 @@ pub struct PixelDiff {
 /// noise, ported from the reference implementation (8/255).
 pub const DIFF_THRESHOLD: u8 = 8;
 
+/// Error context identifying which of the two comparison images failed to decode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PngDecodeSource {
+    Before,
+    After,
+}
+
+impl std::fmt::Display for PngDecodeSource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Before => "before image did not decode",
+            Self::After => "after image did not decode",
+        })
+    }
+}
+
 /// Compare two PNGs pixel-for-pixel on a shared canvas sized to the larger
 /// of each dimension (missing area counts as changed).
+/// Decode errors have downcastable [`PngDecodeSource`] context.
 pub fn diff_pngs(before: &[u8], after: &[u8]) -> Result<PixelDiff> {
     let a = image::load_from_memory(before)
-        .context("before image did not decode")?
+        .context(PngDecodeSource::Before)?
         .to_rgba8();
     let b = image::load_from_memory(after)
-        .context("after image did not decode")?
+        .context(PngDecodeSource::After)?
         .to_rgba8();
 
     let width = a.width().max(b.width());
@@ -280,5 +297,12 @@ mod tests {
         assert_eq!(diff.changed_pixels, 0);
         assert_eq!(diff.changed_pct, 0.0);
         assert!(diff.changed_bbox.is_none());
+    }
+
+    #[test]
+    fn a_bad_current_image_is_distinct_from_a_bad_baseline() {
+        let baseline = svg_to_png(RECT_SVG, 100).unwrap();
+        let failure = diff_pngs(&baseline.png, b"not an image").unwrap_err();
+        assert_eq!(failure.downcast_ref(), Some(&PngDecodeSource::After));
     }
 }
