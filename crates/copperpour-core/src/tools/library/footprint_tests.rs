@@ -3251,21 +3251,20 @@ async fn kicad_authored_drill_offset_fixture_reads_back_and_preserves() {
     );
 }
 
+/// The offset fixture with pad `2` made SMD by KiCad 10.0.8's own writer, its
+/// shape offset kept (`drill_offset_kicad10.README.md`).
+const DRILL_OFFSET_SMD_FIXTURE: &str =
+    include_str!("../../../tests/fixtures/drill_offset_kicad10.smd.kicad_mod");
+
 /// An SMD pad whose saved drill names only a shape offset, as pcbnew writes
 /// it. The read reports the offset on the copper layers like a drilled pad's
 /// (with `drill` null, as there is no size); a `drill_offset` edit refuses
 /// with a message that says the pad is not drilled, and writes nothing.
 #[tokio::test]
 async fn an_smd_pads_saved_shape_offset_is_reported_and_refuses_edits() {
-    let smd_variant = DRILL_OFFSET_FIXTURE.replacen(
-        "\t(pad \"2\" thru_hole circle\n\t\t(at 0 0)\n\t\t(size 1.5 1.5)\n\t\t(drill 0.8\n\t\t\t(offset 0.1 0)\n\t\t)\n\t\t(layers \"*.Cu\" \"*.Mask\")",
-        "\t(pad \"2\" smd circle\n\t\t(at 0 0)\n\t\t(size 1.5 1.5)\n\t\t(drill (offset 0.1 0))\n\t\t(layers \"F.Cu\" \"F.Mask\")",
-        1,
-    );
-    assert_ne!(smd_variant, DRILL_OFFSET_FIXTURE);
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("DRILL_OFFSET.kicad_mod");
-    std::fs::write(&path, &smd_variant).unwrap();
+    std::fs::write(&path, DRILL_OFFSET_SMD_FIXTURE).unwrap();
     let before = std::fs::read(&path).unwrap();
 
     let info = handle_get_footprint_info(
@@ -3276,6 +3275,8 @@ async fn an_smd_pads_saved_shape_offset_is_reported_and_refuses_edits() {
     .unwrap();
     let info: serde_json::Value = serde_json::from_str(&result_text(&info)).unwrap();
     let pads = info["pads"].as_array().unwrap();
+    assert_eq!(pads[2]["number"], "2", "{}", pads[2]);
+    assert_eq!(pads[2]["pad_type"], "smd", "{}", pads[2]);
     assert_eq!(pads[2]["drill"], serde_json::Value::Null, "{}", pads[2]);
     assert_eq!(
         pads[2]["copper_layers"][0]["offset"],
