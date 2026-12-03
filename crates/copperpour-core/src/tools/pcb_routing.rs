@@ -362,9 +362,9 @@ pub fn tools() -> Vec<ToolDef> {
              class's diff_pair_via_gap from the Default, so one without its own \
              reports null. 'orphan_patterns' \
              lists patterns naming a class that does not exist; \
-             'unmatched_patterns' lists patterns whose class exists but which \
-             fit no net on the board read (null when its nets are \
-             unavailable).",
+              'unmatched_patterns' lists patterns whose class exists but which \
+              fit no net on the board read. If the board nets are unavailable, \
+              the match sources say so and 'unmatched_patterns' is null.",
             json!({
                 "type": "object",
                 "properties": {
@@ -2759,15 +2759,25 @@ async fn handle_get_netclasses(
                 Err(reason) => (
                     Vec::new(),
                     board_source::FROM_UNAVAILABLE,
-                    format!("{reason}; nets unavailable. {}", why.detail()),
+                    format!("{reason}; saved board nets unavailable. {}", why.detail()),
                 ),
             };
-            (names, source, note, why.evidence())
+            let mut evidence = why.evidence();
+            if source == board_source::FROM_UNAVAILABLE {
+                evidence["board_state"] = json!(source);
+                evidence["detail"] = json!(note);
+            }
+            (names, source, note, evidence)
         }
     };
     // Without a readable board the nets are unknown, not absent: the patterns
     // below that fit none of them are reported as null rather than all of them.
     let nets_readable = nets_source != board_source::FROM_UNAVAILABLE;
+    let match_source = if nets_readable {
+        board_source::FROM_DERIVED
+    } else {
+        board_source::FROM_UNAVAILABLE
+    };
 
     // What an omitted key resolves to. A Default in the file is the whole
     // fallback, holes included; KiCad's seeded one applies only when the file
@@ -2911,15 +2921,8 @@ async fn handle_get_netclasses(
             "definitions": board_source::FROM_PROJECT_FILE,
             "patterns": board_source::FROM_PROJECT_FILE,
             "board_nets": nets_source,
-            "matched_nets": board_source::FROM_DERIVED,
-            // Computed from `patterns` and `board_nets`, like `matched_nets` —
-            // but a null here is not a computation from an empty list, so it
-            // is named for what it is.
-            "unmatched_patterns": if nets_readable {
-                board_source::FROM_DERIVED
-            } else {
-                board_source::FROM_UNAVAILABLE
-            },
+            "matched_nets": match_source,
+            "unmatched_patterns": match_source,
         }),
         evidence,
     );

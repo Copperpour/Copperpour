@@ -476,10 +476,7 @@ fn no_live_board(lock: live_board::EditorLock, base: &'static str, observed: &st
     match lock {
         live_board::EditorLock::Absent => SavedBoard {
             reason: base,
-            detail: format!(
-                "{observed}, and no exact-board sibling lock was present, so Copperpour read the \
-                 saved board file."
-            ),
+            detail: format!("{observed}, and no exact-board sibling lock was present."),
         },
         live_board::EditorLock::Present(path) => SavedBoard {
             reason: with_lock_suffix(base, "_with_editor_lock"),
