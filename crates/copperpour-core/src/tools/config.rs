@@ -79,10 +79,11 @@ fn default_project_config() -> serde_json::Value {
 
 /// The user config file, or a refusal when the user's home directory is
 /// unknown: defaults are never substituted for the user's settings.
-fn user_config_path() -> Result<PathBuf, CallToolResult> {
+fn user_config_path(operation: &str) -> Result<PathBuf, CallToolResult> {
     super::require_user_path(
         crate::app_dirs::user_state_dir().map(|dir| dir.join("config.json")),
         "the user config",
+        operation,
     )
 }
 
@@ -469,8 +470,8 @@ pub fn tools() -> Vec<ToolDef> {
         tool!(
             "save_project_config",
             "Save a project-specific rule or override. Same dot-notation as save_user_config \
-             but writes to the project's .copperpour/project.json, with the same refusals: an \
-             unusable existing file is never overwritten.",
+             but writes to the project's .copperpour/project.json. An unusable existing \
+             file is never overwritten.",
             json!({
                 "type": "object",
                 "properties": {
@@ -576,7 +577,7 @@ async fn handle_load_user_config(
     _args: &serde_json::Value,
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    let path = match user_config_path() {
+    let path = match user_config_path("load_user_config") {
         Ok(path) => path,
         Err(refusal) => return Ok(refusal),
     };
@@ -604,7 +605,7 @@ async fn handle_save_user_config(
         Err(refusal) => return Ok(refusal),
     };
 
-    let path = match user_config_path() {
+    let path = match user_config_path("save_user_config") {
         Ok(path) => path,
         Err(refusal) => return Ok(refusal),
     };
@@ -720,7 +721,7 @@ async fn handle_get_effective_config(
     args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    let user_path = match user_config_path() {
+    let user_path = match user_config_path("get_effective_config") {
         Ok(path) => path,
         Err(refusal) => return Ok(refusal),
     };
@@ -741,7 +742,7 @@ async fn handle_add_design_rule(
     let scope = args["scope"].as_str().unwrap_or("project");
 
     let (path, which, default) = if scope == "user" {
-        match user_config_path() {
+        match user_config_path("add_design_rule") {
             Ok(path) => (path, "user", default_user_config()),
             Err(refusal) => return Ok(refusal),
         }
@@ -792,7 +793,7 @@ async fn handle_list_design_rules(
     args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    let user_path = match user_config_path() {
+    let user_path = match user_config_path("list_design_rules") {
         Ok(path) => path,
         Err(refusal) => return Ok(refusal),
     };

@@ -3804,12 +3804,17 @@ mod arg_helper_tests {
 pub(crate) fn require_user_path(
     path: Option<std::path::PathBuf>,
     what: &str,
+    operation: &str,
 ) -> Result<std::path::PathBuf, CallToolResult> {
     path.ok_or_else(|| {
-        CallToolResult::error(format!(
-            "Cannot locate {what}: {}.",
-            crate::app_dirs::NO_USER_DIR
-        ))
+        let message = format!("Cannot locate {what}: {}.", crate::app_dirs::NO_USER_DIR);
+        CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::PlanBlocked {
+                operation: operation.to_owned(),
+                reasons: vec![message.clone()],
+            },
+            message,
+        )
     })
 }
 

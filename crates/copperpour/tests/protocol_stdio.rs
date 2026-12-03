@@ -2431,7 +2431,8 @@ fn check_freerouting_reports_every_location_it_searched_over_stdio() {
 fn a_relative_home_never_reaches_the_working_directory() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
-    let table = "(sym_lib_table (version 7) (lib (name \"Planted\")(type \"KiCad\")(uri \"/planted.kicad_sym\")(options \"\")(descr \"\")))\n";
+    let sym_table = "(sym_lib_table (version 7) (lib (name \"Planted\")(type \"KiCad\")(uri \"/planted.kicad_sym\")(options \"\")(descr \"\")))\n";
+    let fp_table = "(fp_lib_table (version 7) (lib (name \"Planted\")(type \"KiCad\")(uri \"/planted.pretty\")(options \"\")(descr \"\")))\n";
     let toml = "log_level = \"trace\"\n";
     let template = json!({"id": "planted", "name": "Planted", "components": [], "connections": []})
         .to_string();
@@ -2445,10 +2446,15 @@ fn a_relative_home_never_reaches_the_working_directory() {
     let planted = [
         (user_config_under(&home), "{\"planted\": true}"),
         (home.join(".copperpour/templates/planted.json"), &template),
-        (home.join(".config/kicad/10.0/sym-lib-table"), table),
+        (home.join(".config/kicad/10.0/sym-lib-table"), sym_table),
         (
             home.join("Library/Preferences/kicad/10.0/sym-lib-table"),
-            table,
+            sym_table,
+        ),
+        (home.join(".config/kicad/10.0/fp-lib-table"), fp_table),
+        (
+            home.join("Library/Preferences/kicad/10.0/fp-lib-table"),
+            fp_table,
         ),
         (home.join(".config/copperpour/config.toml"), toml),
         (
@@ -2504,6 +2510,23 @@ fn a_relative_home_never_reaches_the_working_directory() {
         "search_path",
         "the planted config.toml was selected"
     );
+    fn assert_unresolved_user_path(result: &serde_json::Value, tool: &str, subject: &str) {
+        assert_eq!(result["isError"], true, "{tool}: {result:#?}");
+        let body = McpProcess::tool_body(result);
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains(subject), "{tool}: {body}");
+        assert!(
+            message.contains("home directory is unknown"),
+            "{tool}: {body}"
+        );
+        assert_eq!(
+            body["error"],
+            json!({"kind": "plan_blocked", "operation": tool, "reasons": [message]}),
+            "{tool}: {body}"
+        );
+        assert!(body.get("outcome").is_none(), "{tool}: {body}");
+    }
+
     for (tool, args) in [
         ("load_user_config", json!({})),
         (
@@ -2517,10 +2540,7 @@ fn a_relative_home_never_reaches_the_working_directory() {
             json!({"rule": "planted", "scope": "user"}),
         ),
     ] {
-        let result = p.call_tool(tool, args);
-        assert_eq!(result["isError"], json!(true), "{tool}: {result:#?}");
-        let text = result["content"][0]["text"].as_str().unwrap_or("");
-        assert!(text.contains("home directory is unknown"), "{tool}: {text}");
+        assert_unresolved_user_path(&p.call_tool(tool, args), tool, "the user config");
     }
 
     p.call_tool("load_toolset", json!({"name": "templates"}));
@@ -2531,23 +2551,40 @@ fn a_relative_home_never_reaches_the_working_directory() {
     );
 
     p.call_tool("load_toolset", json!({"name": "library"}));
-    let global = p.call_tool("list_symbol_libraries", json!({"scope": "global"}));
-    assert_eq!(global["isError"], json!(true), "{global:#?}");
-    assert!(
-        global.to_string().contains("home directory is unknown"),
-        "{global:#?}"
-    );
-    assert!(
-        !global.to_string().contains("Planted"),
-        "the planted sym-lib-table was read: {global:#?}"
-    );
+    let global = json!({"scope": "global"});
+    p.call_tool("load_toolset", json!({"name": "library_maintenance"}));
+    for (tool, args) in [
+        ("list_footprint_libraries", global.clone()),
+        ("list_symbol_libraries", global),
+        (
+            "register_footprint_library",
+            json!({"scope": "global", "nickname": "New", "library_path": project.join("new.pretty")}),
+        ),
+        (
+            "register_symbol_library",
+            json!({"scope": "global", "nickname": "New", "library_path": project.join("new.kicad_sym")}),
+        ),
+        (
+            "unregister_footprint_library",
+            json!({"scope": "global", "nickname": "Planted"}),
+        ),
+        (
+            "unregister_symbol_library",
+            json!({"scope": "global", "nickname": "Planted"}),
+        ),
+    ] {
+        assert_unresolved_user_path(
+            &p.call_tool(tool, args),
+            tool,
+            "KiCad's global library table",
+        );
+    }
 
     p.call_tool("load_toolset", json!({"name": "integration"}));
-    let download = p.call_tool("download_jlcpcb_database", json!({}));
-    assert_eq!(download["isError"], json!(true), "{download:#?}");
-    assert!(
-        download.to_string().contains("home directory is unknown"),
-        "{download:#?}"
+    assert_unresolved_user_path(
+        &p.call_tool("download_jlcpcb_database", json!({})),
+        "download_jlcpcb_database",
+        "set jlcpcb_db_path in the server config",
     );
 
     // The document lock lives below the home directory too, so a schematic
