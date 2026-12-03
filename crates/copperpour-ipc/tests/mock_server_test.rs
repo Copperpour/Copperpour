@@ -2262,41 +2262,6 @@ fn spawn_kicad_holding_items(items: Vec<prost_types::Any>) -> MockKicad {
 }
 
 #[test]
-fn a_failed_item_read_is_an_error_not_an_empty_board() {
-    let mock = spawn_mock(move |request| {
-        let message = request.message.expect("request must pack a command");
-        if message.type_url.ends_with("GetOpenDocuments") {
-            return Some(open_board_response());
-        }
-        if message.type_url.ends_with("GetItems") {
-            let response = kiapi::common::commands::GetItemsResponse {
-                header: None,
-                status: kiapi::common::types::ItemRequestStatus::IrsDocumentNotFound as i32,
-                items: vec![],
-            };
-            return Some(reply_with(builders::pack_any(
-                &response,
-                "kiapi.common.commands.GetItemsResponse",
-            )));
-        }
-        Some(ok_response())
-    });
-
-    let client = KiCadIpcClient::new(&mock.url);
-    let document = client
-        .find_open_board(&mock_board("test.kicad_pcb"))
-        .expect("the mock holds test.kicad_pcb");
-
-    let error = client
-        .get_footprint_pads_in(document, "U1")
-        .expect_err("a failed request must not read as a board with no footprints");
-    assert!(
-        error.to_string().contains("IRS_DOCUMENT_NOT_FOUND"),
-        "the failure must name KiCad's status, got: {error}"
-    );
-}
-
-#[test]
 fn footprint_pads_come_back_in_board_coordinates_with_their_nets() {
     let mock = spawn_kicad_holding_items(vec![footprint_with_pads(
         "U1",
@@ -2384,6 +2349,23 @@ fn a_footprint_absent_from_the_live_board_reads_as_none() {
 }
 
 #[test]
+fn an_empty_reference_does_not_match_an_unreferenced_footprint() {
+    let mock = spawn_kicad_holding_items(vec![footprint_with_pads(
+        "",
+        vec![pad_at("1", 1.0, 2.0, "GND")],
+    )]);
+    let client = KiCadIpcClient::new(&mock.url);
+    let document = client
+        .find_open_board(&mock_board("test.kicad_pcb"))
+        .expect("the mock holds test.kicad_pcb");
+
+    assert!(client
+        .get_footprint_pads_in(document, "")
+        .expect("pad read")
+        .is_none());
+}
+
+#[test]
 fn a_valid_empty_footprint_inventory_reads_as_none() {
     let mock = spawn_kicad_holding_items(vec![]);
     let client = KiCadIpcClient::new(&mock.url);
@@ -2399,8 +2381,8 @@ fn a_valid_empty_footprint_inventory_reads_as_none() {
 
 #[test]
 fn footprint_pad_lookup_refuses_incomplete_or_invalid_get_items_evidence() {
-    let cases: Vec<(&str, Option<prost_types::Any>, &str)> = vec![
-        ("absent payload", None, "no GetItems response payload"),
+    let cases = [
+        ("absent payload", None, "no GetItems response payload", None),
         (
             "wrong response type",
             Some(builders::pack_any(
@@ -2408,6 +2390,7 @@ fn footprint_pad_lookup_refuses_incomplete_or_invalid_get_items_evidence() {
                 "kiapi.common.commands.EndCommitResponse",
             )),
             "unexpected GetItems response type",
+            None,
         ),
         (
             "unexpected inventory item type",
@@ -2423,6 +2406,7 @@ fn footprint_pad_lookup_refuses_incomplete_or_invalid_get_items_evidence() {
                 "kiapi.common.commands.GetItemsResponse",
             )),
             "unexpected inventory item type",
+            None,
         ),
         (
             "unreadable footprint instance",
@@ -2439,10 +2423,38 @@ fn footprint_pad_lookup_refuses_incomplete_or_invalid_get_items_evidence() {
                 "kiapi.common.commands.GetItemsResponse",
             )),
             "Cannot read footprint inventory",
+            None,
         ),
     ];
 
-    for (label, reply_body, expected_fragment) in cases {
+    use kiapi::common::types::ItemRequestStatus;
+    let failed_statuses = [
+        (
+            ItemRequestStatus::IrsDocumentNotFound as i32,
+            "IRS_DOCUMENT_NOT_FOUND",
+            Some("IRS_DOCUMENT_NOT_FOUND"),
+        ),
+        (ItemRequestStatus::IrsUnknown as i32, "IRS_UNKNOWN", None),
+        (i32::MAX, "IRS_UNKNOWN", None),
+    ]
+    .map(|(status, diagnostic, expected_status)| {
+        (
+            "failed item request",
+            Some(builders::pack_any(
+                &kiapi::common::commands::GetItemsResponse {
+                    header: None,
+                    status,
+                    items: vec![],
+                },
+                "kiapi.common.commands.GetItemsResponse",
+            )),
+            diagnostic,
+            expected_status,
+        )
+    });
+    for (label, reply_body, expected_fragment, expected_status) in
+        cases.into_iter().chain(failed_statuses)
+    {
         let mock = spawn_mock(move |request| {
             let message = request.message.expect("request must pack a command");
             if message.type_url.ends_with("GetOpenDocuments") {
@@ -2473,9 +2485,11 @@ fn footprint_pad_lookup_refuses_incomplete_or_invalid_get_items_evidence() {
             .expect_err(&format!(
                 "{label}: incomplete evidence must not read as None"
             ));
-        let refusal = error
-            .downcast_ref::<copperpour_ipc::PreflightRefusal>()
-            .unwrap_or_else(|| panic!("{label}: expected PreflightRefusal, got {error:#}"));
+        let failure = copperpour_ipc::IpcFailure::from_error(error);
+        let copperpour_ipc::IpcFailure::Preflight(refusal) = failure else {
+            panic!("{label}: expected PreflightRefusal, got {failure:?}");
+        };
+        assert_eq!(refusal.kicad_status.as_deref(), expected_status, "{label}");
         assert_eq!(
             refusal.cause,
             copperpour_ipc::PreflightCause::CheckIncomplete,
@@ -2487,6 +2501,35 @@ fn footprint_pad_lookup_refuses_incomplete_or_invalid_get_items_evidence() {
             refusal.reason
         );
     }
+}
+
+#[test]
+fn footprint_pad_lookup_preserves_get_items_api_rejection() {
+    use copperpour_ipc::IpcFailure;
+    use kiapi::common::ApiStatusCode;
+
+    let mock = spawn_mock(|request| {
+        let message = request.message.expect("request must pack a command");
+        match message.type_url.rsplit('/').next().unwrap() {
+            "kiapi.common.commands.GetOpenDocuments" => Some(open_board_response()),
+            "kiapi.common.commands.GetItems" => Some(unsupported_response(ApiStatusCode::AsBusy)),
+            command => panic!("unexpected command: {command}"),
+        }
+    });
+    let client = KiCadIpcClient::new(&mock.url);
+    let document = client
+        .find_open_board(&mock_board("test.kicad_pcb"))
+        .expect("the mock holds test.kicad_pcb");
+
+    let failure = IpcFailure::from_error(
+        client
+            .get_footprint_pads_in(document, "R1")
+            .expect_err("GetItems API rejection must fail the pad lookup"),
+    );
+    let IpcFailure::Rejected { status, .. } = failure else {
+        panic!("expected an API rejection, got {failure:?}");
+    };
+    assert_eq!(status.as_deref(), Some("AS_BUSY"));
 }
 
 #[test]

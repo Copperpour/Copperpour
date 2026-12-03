@@ -633,7 +633,7 @@ pub const GET_ITEMS_BY_ID_NONE_FOUND: &str = "none of the requested IDs were fou
 
 #[derive(Debug)]
 struct ItemStatusError {
-    code_name: &'static str,
+    code_name: Option<&'static str>,
     message: String,
 }
 
@@ -649,11 +649,13 @@ fn ensure_item_request_ok(status: i32, operation: &str) -> Result<()> {
     use kiapi::common::types::ItemRequestStatus;
     match ItemRequestStatus::try_from(status) {
         Ok(ItemRequestStatus::IrsOk) => Ok(()),
-        Ok(ItemRequestStatus::IrsUnknown) | Err(_) => {
-            anyhow::bail!("KiCad {operation} request failed with IRS_UNKNOWN")
+        Ok(ItemRequestStatus::IrsUnknown) | Err(_) => Err(ItemStatusError {
+            code_name: None,
+            message: format!("KiCad {operation} request failed with IRS_UNKNOWN"),
         }
+        .into()),
         Ok(status) => Err(ItemStatusError {
-            code_name: status.as_str_name(),
+            code_name: Some(status.as_str_name()),
             message: format!(
                 "KiCad {operation} request failed with {}",
                 status.as_str_name()
@@ -1253,7 +1255,7 @@ impl IpcFailure {
                 .or_else(|| {
                     error
                         .downcast_ref::<ItemStatusError>()
-                        .map(|status| status.code_name)
+                        .and_then(|status| status.code_name)
                 });
             if let Some(refusal) = PreflightRefusal::from_error(&error) {
                 let mut refusal = refusal.clone();
@@ -3328,7 +3330,7 @@ impl KiCadIpcClient {
                 }
                 Ok(code) => {
                     return Err(ItemStatusError {
-                        code_name: code.as_str_name(),
+                        code_name: Some(code.as_str_name()),
                         message: format!(
                             "KiCad item update failed: {} ({})",
                             status.error_message,
@@ -3802,10 +3804,23 @@ impl KiCadIpcClient {
         document: kiapi::common::types::DocumentSpecifier,
         reference: &str,
     ) -> Result<Option<Vec<IpcPad>>> {
-        let footprints = self.read_footprint_inventory_in(document)?;
+        let footprints = self
+            .read_footprint_inventory_in(document)
+            .map_err(|error| {
+                if error.downcast_ref::<ItemStatusError>().is_some() {
+                    let refusal = PreflightRefusal::check_incomplete(
+                        "Cannot read footprint inventory",
+                        &error,
+                    );
+                    return error.context(refusal);
+                }
+                error
+            })?;
         let mut found = None;
         for fp in &footprints {
             let footprint_reference = crate::builders::footprint_reference(fp);
+            // An empty reference designates no footprint, even if a caller
+            // requests it and the inventory contains an unreferenced footprint.
             if footprint_reference.is_empty() || footprint_reference != reference {
                 continue;
             }
