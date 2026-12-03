@@ -24,6 +24,9 @@ mod body_outline;
 
 #[path = "easyeda_coverage.rs"]
 mod footprint_coverage;
+
+#[path = "easyeda_region_contour.rs"]
+mod region_contour;
 use footprint_coverage::{Coverage, Omission};
 
 pub(crate) const EASYEDA_ATTRIBUTION: &str =
@@ -372,6 +375,16 @@ fn footprint_graphics_layer(layer: &str) -> Option<&'static str> {
     }
 }
 
+/// The lead and marking layers have KiCad destinations, but the importer
+/// writes only lead regions and marking circles there.
+fn unwritten_graphic(layer: &str) -> Omission {
+    if matches!(layer, "100" | "101") {
+        Omission::UnsupportedRecord
+    } else {
+        Omission::UnmappableLayer
+    }
+}
+
 /// Build and validate batches before replacing either library file.
 fn parse_easyeda_graphics(
     shapes: &[serde_json::Value],
@@ -399,9 +412,9 @@ fn parse_easyeda_graphics(
         };
         let parts: Vec<_> = record.split('~').collect();
         match parts.as_slice() {
-            ["TRACK", width, layer, _, path, ..] => {
-                let Some(layer) = footprint_graphics_layer(layer) else {
-                    coverage.omit(index, Omission::UnmappableLayer);
+            ["TRACK", width, source_layer, _, path, ..] => {
+                let Some(layer) = footprint_graphics_layer(source_layer) else {
+                    coverage.omit(index, unwritten_graphic(source_layer));
                     continue;
                 };
                 let invalid = || format!("Invalid TRACK geometry on {layer}");
@@ -448,27 +461,59 @@ fn parse_easyeda_graphics(
                 }
                 coverage.omit(index, Omission::MalformedRecord);
             }
-            ["CIRCLE", x, y, radius, width, layer, ..] => {
-                let Some(layer) = footprint_graphics_layer(layer) else {
-                    coverage.omit(index, Omission::UnmappableLayer);
+            ["CIRCLE", x, y, radius, width, source_layer, ..] => {
+                let marking = *source_layer == "101";
+                let layer = if marking {
+                    Some("User.5")
+                } else {
+                    footprint_graphics_layer(source_layer)
+                };
+                let Some(layer) = layer else {
+                    coverage.omit(index, unwritten_graphic(source_layer));
                     continue;
                 };
-                let (Ok(x), Ok(y), Ok(radius), Ok(width)) =
-                    (x.parse(), y.parse(), radius.parse(), width.parse())
+                let converted = (|| {
+                    let (Ok(x), Ok(y), Ok(radius), Ok(width)) =
+                        (x.parse(), y.parse(), radius.parse(), width.parse())
+                    else {
+                        return Err(format!("Invalid CIRCLE geometry on {layer}"));
+                    };
+                    add(
+                        layer,
+                        FootprintGraphic::Circle {
+                            stroke_width_mm: mm(width),
+                            center: point(x, y),
+                            radius_mm: mm(radius),
+                            fill: Fill::None,
+                        },
+                    )
+                })();
+                match converted {
+                    Ok(()) => coverage.convert(index),
+                    Err(_) if marking => coverage.omit(index, Omission::MalformedRecord),
+                    Err(reason) => return Err(reason),
+                }
+            }
+            ["SOLIDREGION", "100", "", path, "solid", ..] => {
+                let Some(points) = region_contour::parse_contour(path, [pkg_head_x, pkg_head_y])
                 else {
-                    return Err(format!("Invalid CIRCLE geometry on {layer}"));
+                    coverage.omit(index, Omission::UnsupportedGeometry);
+                    continue;
                 };
                 add(
-                    layer,
-                    FootprintGraphic::Circle {
-                        stroke_width_mm: mm(width),
-                        center: point(x, y),
-                        radius_mm: mm(radius),
-                        fill: Fill::None,
+                    "User.4",
+                    FootprintGraphic::Poly {
+                        points: points.into_iter().map(|(x, y)| Point { x, y }).collect(),
+                        stroke_width_mm: 0.0,
+                        fill: Fill::Solid,
                     },
                 )?;
                 coverage.convert(index);
             }
+            ["SOLIDREGION", "100", _, _, _, ..] => {
+                coverage.omit(index, Omission::UnsupportedGeometry);
+            }
+            ["SOLIDREGION", "100", ..] => coverage.omit(index, Omission::MalformedRecord),
             ["TRACK" | "CIRCLE", ..] => coverage.omit(index, Omission::MalformedRecord),
             _ => {}
         }
@@ -2100,7 +2145,7 @@ mod tests {
             json!("ARC~1~3~~M 100 100 A 10 10 0 0 1 120 100~~gge34"),
             json!("ARC~1~3~~M 120 100 A 10 10 0 0 1 140 100~~gge35"),
             json!("TRACK~1~87~~110 120 130 140~gge36~0"),
-            json!("CIRCLE~140~150~5~1~101~gge37~0"),
+            json!("RECT~140~150~5~1~101~gge37~0"),
             json!("HOLE~120~130~bad~gge38~0"),
             json!("SVGNODE~{}"),
             // Malformed records the parsers detect.
@@ -2124,12 +2169,12 @@ mod tests {
                      "count": 2, "reason": "unsupported_record", "purpose": "artwork"},
                     {"record_type": "CIRCLE", "source_layer_id": null, "source_layer_name": null,
                      "count": 1, "reason": "malformed_record", "purpose": "unknown"},
-                    {"record_type": "CIRCLE", "source_layer_id": "101", "source_layer_name": "ComponentPolarityLayer",
-                     "count": 1, "reason": "unmappable_layer", "purpose": "artwork"},
                     {"record_type": "HOLE", "source_layer_id": null, "source_layer_name": null,
                      "count": 2, "reason": "malformed_record", "purpose": "mechanical"},
                     {"record_type": "PAD", "source_layer_id": null, "source_layer_name": null,
                      "count": 2, "reason": "malformed_record", "purpose": "electrical"},
+                    {"record_type": "RECT", "source_layer_id": "101", "source_layer_name": "ComponentPolarityLayer",
+                     "count": 1, "reason": "unsupported_record", "purpose": "artwork"},
                     {"record_type": "TRACK", "source_layer_id": null, "source_layer_name": null,
                      "count": 1, "reason": "malformed_record", "purpose": "unknown"},
                     {"record_type": "TRACK", "source_layer_id": "3", "source_layer_name": "TopSilkLayer",
@@ -2437,6 +2482,292 @@ mod tests {
         let width = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max)
             - xs.iter().copied().fold(f64::INFINITY, f64::min);
         assert!(width < 2.0, "{xs:?}");
+    }
+
+    #[tokio::test]
+    async fn served_import_preserves_lead_artwork_and_markings_on_user_layers() {
+        use copperpour_sexp::SexpNode;
+
+        fn existing_geometry(footprint: &SexpNode) -> Vec<Vec<&SexpNode>> {
+            footprint
+                .children()
+                .unwrap()
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item.head(),
+                        Some("pad" | "fp_rect" | "fp_circle" | "fp_line" | "fp_poly" | "zone")
+                    ) && !matches!(item.find_str("layer"), Some("User.4" | "User.5"))
+                })
+                .map(|item| {
+                    item.children()
+                        .unwrap()
+                        .iter()
+                        .filter(|child| child.head() != Some("uuid"))
+                        .collect()
+                })
+                .collect()
+        }
+
+        /// The artwork on User.4 and User.5 without UUIDs, in a fixed order.
+        /// KiCad writes a solid fill as `yes` and no fill as `no`.
+        fn user_artwork(footprint: &SexpNode) -> Vec<String> {
+            let mut items: Vec<_> = footprint
+                .children()
+                .unwrap()
+                .iter()
+                .filter(|item| matches!(item.find_str("layer"), Some("User.4" | "User.5")))
+                .map(|item| {
+                    let xy = |node: &SexpNode| (node.get_f64(1).unwrap(), node.get_f64(2).unwrap());
+                    let geometry: Vec<_> = match item.head() {
+                        Some("fp_poly") => item
+                            .find("pts")
+                            .unwrap()
+                            .find_all("xy")
+                            .into_iter()
+                            .map(xy)
+                            .collect(),
+                        Some("fp_circle") => vec![
+                            xy(item.find("center").unwrap()),
+                            xy(item.find("end").unwrap()),
+                        ],
+                        other => panic!("unexpected {other:?} on a user layer"),
+                    };
+                    let filled = match item.find_str("fill") {
+                        Some("solid" | "yes") => true,
+                        Some("none" | "no") => false,
+                        other => panic!("unexpected fill {other:?}"),
+                    };
+                    format!(
+                        "{:?} {geometry:?} stroke {:?} filled {filled} {:?}",
+                        item.head(),
+                        item.find("stroke").unwrap().find_f64("width"),
+                        item.find_str("layer"),
+                    )
+                })
+                .collect();
+            items.sort();
+            items
+        }
+
+        let artwork: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/easyeda-lead-marking-artwork.json"
+        ))
+        .unwrap();
+        // The fixtures are keyed by the source part. Each import is cached
+        // under a mock ID, as the bundles go to the shared EasyEDA cache.
+        // Provenance in tests/fixtures/easyeda_artwork_kicad10.README.md.
+        for (
+            lcsc_id,
+            cache_id,
+            fixture,
+            lead_count,
+            first_lead,
+            mark_center,
+            cutout_count,
+            kicad,
+        ) in [
+            (
+                "C2834716",
+                "C9999984",
+                include_str!("../../tests/fixtures/easyeda-c2834716-holes.json"),
+                20,
+                [
+                    (-9.249, -4.0),
+                    (-8.749, -4.0),
+                    (-8.749, -2.3),
+                    (-9.249, -2.3),
+                ],
+                (11.0, 4.0),
+                0,
+                include_str!("../../tests/fixtures/easyeda_artwork_c2834716_kicad10.kicad_mod"),
+            ),
+            (
+                "C6186",
+                "C9999983",
+                include_str!("../../tests/fixtures/easyeda-c6186-body.json"),
+                4,
+                [(2.65, -1.925), (2.65, -2.675), (3.4, -2.675), (3.4, -1.925)],
+                (3.4, 3.25),
+                4,
+                include_str!("../../tests/fixtures/easyeda_artwork_c6186_kicad10.kicad_mod"),
+            ),
+        ] {
+            let source: serde_json::Value = serde_json::from_str(fixture).unwrap();
+            let mut bundle = mock_bundle("https://example.com/mock.pdf");
+            let package = &mut bundle["packageDetail"]["dataStr"];
+            package["head"]["x"] = source["head"]["x"].clone();
+            package["head"]["y"] = source["head"]["y"].clone();
+            package["shape"] = source["shape"].clone();
+            package["layers"] = artwork[lcsc_id]["layers"].clone();
+            let extra = artwork[lcsc_id]["shape"].as_array().unwrap();
+            package["shape"]
+                .as_array_mut()
+                .unwrap()
+                .extend(extra.iter().cloned());
+
+            let mut baseline_bundle = bundle.clone();
+            baseline_bundle["packageDetail"]["dataStr"]["shape"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|record| {
+                    let fields: Vec<_> = record.as_str().unwrap().split('~').collect();
+                    !matches!(
+                        fields.as_slice(),
+                        ["SOLIDREGION", "100", ..] | ["CIRCLE", _, _, _, _, "101", ..]
+                    )
+                });
+            let baseline_dir = tempfile::tempdir().unwrap();
+            let baseline =
+                served_import_bundle(baseline_dir.path(), cache_id, baseline_bundle, None).await;
+            assert!(!baseline.is_error, "{:?}", baseline.content);
+            let baseline_body = body_of(&baseline);
+            let baseline_path = baseline_body["footprint_path"].as_str().unwrap();
+            let baseline_saved =
+                copperpour_sexp::parse_sexp(&std::fs::read_to_string(baseline_path).unwrap())
+                    .unwrap();
+
+            let project = tempfile::tempdir().unwrap();
+            let result = served_import_bundle(project.path(), cache_id, bundle, None).await;
+            assert!(!result.is_error, "{:?}", result.content);
+            let body = body_of(&result);
+            let omissions = if cutout_count == 0 {
+                json!([])
+            } else {
+                json!([{
+                    "record_type": "SOLIDREGION",
+                    "source_layer_id": "100",
+                    "source_layer_name": "LeadShapeLayer",
+                    "count": cutout_count,
+                    "reason": "unsupported_geometry",
+                    "purpose": "artwork",
+                }])
+            };
+            assert_eq!(
+                body["footprint_coverage"]["omissions"], omissions,
+                "{lcsc_id}"
+            );
+
+            let path = body["footprint_path"].as_str().unwrap();
+            let saved =
+                copperpour_sexp::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let leads: Vec<_> = saved
+                .find_all("fp_poly")
+                .into_iter()
+                .filter(|poly| poly.find_str("layer") == Some("User.4"))
+                .collect();
+            assert_eq!(leads.len(), lead_count, "{lcsc_id}");
+            assert!(leads
+                .iter()
+                .all(|lead| lead.find_str("fill") == Some("solid")));
+            let vertices: Vec<_> = leads[0]
+                .find("pts")
+                .unwrap()
+                .find_all("xy")
+                .into_iter()
+                .map(|point| (point.get_f64(1).unwrap(), point.get_f64(2).unwrap()))
+                .collect();
+            assert_eq!(vertices, first_lead, "{lcsc_id}");
+
+            let circles = saved.find_all("fp_circle");
+            let markings: Vec<_> = circles
+                .iter()
+                .copied()
+                .filter(|circle| circle.find_str("layer") == Some("User.5"))
+                .collect();
+            assert_eq!(markings.len(), 1);
+            let marker = markings[0];
+            let center = marker.find("center").unwrap();
+            let end = marker.find("end").unwrap();
+            assert_eq!(
+                (center.get_f64(1), center.get_f64(2)),
+                (Some(mark_center.0), Some(mark_center.1))
+            );
+            assert!((end.get_f64(1).unwrap() - center.get_f64(1).unwrap() - 0.03).abs() < 1e-6);
+            assert_eq!(end.get_f64(2), center.get_f64(2));
+            assert_eq!(marker.find("stroke").unwrap().find_f64("width"), Some(0.06));
+            assert_eq!(marker.find_str("fill"), Some("none"));
+            if lcsc_id == "C2834716" {
+                assert!(circles
+                    .iter()
+                    .any(|circle| circle.find_str("layer") == Some("F.SilkS")));
+            }
+            assert_eq!(
+                existing_geometry(&saved),
+                existing_geometry(&baseline_saved),
+                "{lcsc_id}"
+            );
+            // KiCad's resave keeps the artwork as written.
+            let kicad = copperpour_sexp::parse_sexp(kicad).unwrap();
+            let written = user_artwork(&saved);
+            assert_eq!(written.len(), lead_count + 1, "{lcsc_id}");
+            assert_eq!(written, user_artwork(&kicad), "{lcsc_id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn served_import_reports_malformed_marking_and_preserves_silk_fallback() {
+        let project = tempfile::tempdir().unwrap();
+        let mut bundle = mock_bundle("https://example.com/mock.pdf");
+        bundle["packageDetail"]["dataStr"]["shape"] = json!([
+            "PAD~RECT~100~100~2~4~1~~1~0",
+            "CIRCLE~140~150~0~1~101~gge32~0",
+            "CIRCLE~120~150~1~1~101~gge31~0",
+            // Lead regions outside the supported subset.
+            "SOLIDREGION~100~~M 100 100 Q 110 110 120 100 L 110 90 Z~solid~gge33~~~~0",
+            "SOLIDREGION~100~GND~M 100 100 L 110 100 110 110 100 110 Z~solid~gge34~~~~0",
+            "SOLIDREGION~100~~M 100 100 L 110 100 110 110 100 110 Z~cutout~gge35~~~~0",
+            "SOLIDREGION~100~~M 100 100 L 110 100",
+            // Tracks on either layer and circles on the lead layer.
+            "TRACK~1~101~~120 120 130 120~gge36~0",
+            "TRACK~1~100~~120 120 130 120~gge37~0",
+            "CIRCLE~140~150~1~1~100~gge38~0",
+        ]);
+        let result = served_import_bundle(project.path(), "C9999988", bundle, None).await;
+        assert!(!result.is_error, "{:?}", result.content);
+        let body = body_of(&result);
+        assert_eq!(
+            body["footprint_coverage"]["omissions"],
+            json!([
+                {"record_type": "CIRCLE", "source_layer_id": "100", "source_layer_name": null,
+                 "count": 1, "reason": "unsupported_record", "purpose": "artwork"},
+                {"record_type": "CIRCLE", "source_layer_id": "101", "source_layer_name": null,
+                 "count": 1, "reason": "malformed_record", "purpose": "artwork"},
+                {"record_type": "SOLIDREGION", "source_layer_id": "100", "source_layer_name": null,
+                 "count": 3, "reason": "unsupported_geometry", "purpose": "artwork"},
+                {"record_type": "SOLIDREGION", "source_layer_id": "100", "source_layer_name": null,
+                 "count": 1, "reason": "malformed_record", "purpose": "artwork"},
+                {"record_type": "TRACK", "source_layer_id": "100", "source_layer_name": null,
+                 "count": 1, "reason": "unsupported_record", "purpose": "artwork"},
+                {"record_type": "TRACK", "source_layer_id": "101", "source_layer_name": null,
+                 "count": 1, "reason": "unsupported_record", "purpose": "artwork"}
+            ])
+        );
+        assert_eq!(
+            body["footprint_coverage"]["fallbacks"][0]["kind"],
+            "silkscreen"
+        );
+        let saved = copperpour_sexp::parse_sexp(
+            &std::fs::read_to_string(body["footprint_path"].as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(saved
+            .find_all("fp_rect")
+            .iter()
+            .any(|rect| rect.find_str("layer") == Some("F.SilkS")));
+        assert_eq!(
+            saved
+                .find_all("fp_circle")
+                .iter()
+                .filter(|circle| circle.find_str("layer") == Some("User.5"))
+                .count(),
+            1
+        );
+        // No lead region was written.
+        assert!(!saved
+            .find_all("fp_poly")
+            .iter()
+            .any(|poly| poly.find_str("layer") == Some("User.4")));
     }
 
     #[tokio::test]
