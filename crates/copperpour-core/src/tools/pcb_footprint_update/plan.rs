@@ -330,8 +330,10 @@ pub(super) fn snapshot_routed_nets(
     Ok(routed)
 }
 
-pub(super) fn plan_response(plan: &UpdatePlan, applied: bool) -> CallToolResult {
-    CallToolResult::json(&json!({
+pub(super) fn plan_response(plan: &UpdatePlan, applied: bool, board: &Path) -> CallToolResult {
+    use crate::outcome::{self, OutcomeStatus};
+
+    let result = CallToolResult::json(&json!({
         "status": if applied {
             "applied"
         } else {
@@ -358,7 +360,29 @@ pub(super) fn plan_response(plan: &UpdatePlan, applied: bool) -> CallToolResult 
         } else {
             None
         }
-    }))
+    }));
+    let refused = plan.status == PlanStatus::Conflict;
+    let requested = if applied {
+        plan.coverage.changed.applied
+    } else {
+        1
+    };
+    outcome::attach(
+        result,
+        outcome::summary(
+            if refused {
+                OutcomeStatus::Failed
+            } else {
+                OutcomeStatus::Complete
+            },
+            board.display().to_string(),
+            "live_editor",
+            requested,
+            if refused { 0 } else { requested },
+            usize::from(refused),
+            refused.then(outcome::retry_whole_request),
+        ),
+    )
 }
 
 pub(super) fn parse_filters(

@@ -282,6 +282,13 @@ async fn a_reset_the_board_does_not_hold_is_uncertain() {
         .as_str()
         .unwrap()
         .contains("Reference field of SW1"));
+    assert_eq!(body["commit_acknowledged"], true);
+    assert_eq!(body["unverified_footprints"][0]["reference"], "SW1");
+    assert_eq!(body["outcome"]["status"], "uncertain");
+    assert_eq!(body["outcome"]["requested"], 1);
+    assert_eq!(body["outcome"]["completed"], 0);
+    assert_eq!(body["outcome"]["failed"], 1);
+    assert_eq!(body["outcome"]["retry"]["scope"], "inspect_target");
     assert_eq!(mock.capture.lock().unwrap().update_batches, vec![1]);
 }
 
@@ -355,32 +362,40 @@ async fn apply_sends_one_batch_in_one_commit() {
 #[tokio::test]
 async fn failed_update_drops_the_single_commit() {
     let (_temp, board, items) = plan_fixture();
-    let mock = spawn_planner_mock(&board, items[2].clone(), true);
-    let context = test_context(mock.kicad.address());
-    let dry_run =
-        handle_update_footprints_from_library(&serde_json::json!({ "board": board }), &context)
-            .await
-            .unwrap();
+    let mock = spawn_planner_mock_keeping(&board, items, true, true);
+    let handler = served(mock.kicad.address()).await;
+    let dry_run = served_call(&handler, json!({ "board": board })).await;
     let revision = result_json(&dry_run)["plan_revision"]
         .as_str()
         .unwrap()
         .to_string();
 
-    let failed = handle_update_footprints_from_library(
-        &serde_json::json!({
+    let failed = served_call(
+        &handler,
+        json!({
             "board": board,
             "dry_run": false,
             "expected_plan_revision": revision
         }),
-        &context,
     )
-    .await
-    .unwrap();
+    .await;
 
-    assert_eq!(result_json(&failed)["status"], "conflict");
+    let body = result_json(&failed);
+    assert_eq!(body["status"], "conflict");
+    assert_eq!(body["outcome"]["status"], "failed");
+    assert_eq!(body["outcome"]["source"], "live_editor");
+    assert_eq!(body["outcome"]["requested"], 2);
+    assert_eq!(body["outcome"]["completed"], 0);
+    assert_eq!(body["outcome"]["retry"]["scope"], "whole_request");
+    let replanned = result_json(&served_call(&handler, json!({"board": board})).await);
+    assert_eq!(
+        replanned["plan_revision"],
+        result_json(&dry_run)["plan_revision"]
+    );
+    assert_eq!(replanned["coverage"]["changed"]["planned"], 2);
     let capture = mock.capture.lock().unwrap();
     assert_eq!(capture.begin_count, 1);
-    assert_eq!(capture.update_batches, vec![1]);
+    assert_eq!(capture.update_batches, vec![2]);
     assert_eq!(
         capture.commit_actions,
         vec![kiapi::common::commands::CommitAction::CmaDrop]

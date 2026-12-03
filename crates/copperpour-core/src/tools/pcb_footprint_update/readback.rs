@@ -1,21 +1,12 @@
 use super::apply::{text_effects, TextEffects};
-use super::normalize::{degrees_modulo, field_text, normalized_items};
-use super::plan::{ChangedDomain, PlannedUpdate, PreservedState};
+use super::normalize::{changed_domains, degrees_modulo, field_text, normalized_items};
+use super::plan::{ChangedDomain, PlannedUpdate, PreservedState, UpdatePlan};
 use crate::mcp::protocol::CallToolResult;
+use anyhow::Context;
 use copperpour_ipc::gen::kiapi;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-
-pub(super) fn text_effects_uncertain(board: &Path, missing: &[String]) -> CallToolResult {
-    uncertain_after_commit(
-        board,
-        format!(
-            "the board read after the commit does not hold the reset text effects of {}",
-            missing.join(", ")
-        ),
-    )
-}
 
 /// The update KiCad committed, though `reason` keeps the board from proving
 /// it applied.
@@ -92,6 +83,89 @@ pub(super) fn net_ties_not_held(
         })
         .map(|change| change.reference.clone())
         .collect()
+}
+
+/// Confirm the changed library domains, independently of instance
+/// preservation. KiCad may accept a replacement without keeping its changes.
+fn verify_changed_domains(
+    observed: &prost_types::Any,
+    item: &prost_types::Any,
+    change: &PlannedUpdate,
+) -> anyhow::Result<()> {
+    use kiapi::board::types::FootprintInstance;
+
+    let observed = FootprintInstance::decode(observed.value.as_slice())?;
+    let expected = FootprintInstance::decode(item.value.as_slice())?;
+    let differences = changed_domains(&observed, &expected)
+        .with_context(|| format!("could not compare library changes on {}", change.reference))?;
+    // Text effects and net ties have separate comparisons.
+    let missing: Vec<_> = differences
+        .intersection(&change.changed_domains)
+        .filter(|domain| !matches!(domain, ChangedDomain::TextEffects | ChangedDomain::NetTies))
+        .collect();
+    anyhow::ensure!(
+        missing.is_empty(),
+        "updated footprint '{}' (KIID '{}') does not hold the planned library changes in {missing:?}",
+        change.reference,
+        change.kiid
+    );
+    Ok(())
+}
+
+pub(super) fn verify_refresh(
+    footprints: &[prost_types::Any],
+    plan: &mut UpdatePlan,
+    expects_parent_fields: bool,
+) -> Vec<(usize, String)> {
+    let by_kiid: BTreeMap<_, _> = footprints
+        .iter()
+        .filter_map(|item| {
+            let instance =
+                kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).ok()?;
+            Some((instance.id?.value, item))
+        })
+        .collect();
+    let mut failures = Vec::new();
+    for (index, (change, expected)) in plan
+        .changes
+        .iter_mut()
+        .zip(&plan.prepared_items)
+        .enumerate()
+    {
+        let result = (|| {
+            let observed = by_kiid.get(&change.kiid).copied().ok_or_else(|| {
+                format!(
+                    "updated footprint '{}' (KIID '{}') was not found in post-commit readback",
+                    change.reference, change.kiid
+                )
+            })?;
+            let observed_items = std::slice::from_ref(observed);
+            let effects = text_effects_not_held(observed_items, std::slice::from_ref(change));
+            if !effects.is_empty() {
+                return Err(format!(
+                    "the board read after the commit does not hold the reset text effects of {}",
+                    effects.join(", ")
+                ));
+            }
+            if !net_ties_not_held(observed_items, std::slice::from_ref(change)).is_empty() {
+                return Err(format!(
+                    "the board read after the commit does not hold the library's \
+                     net-tie pad groups on {}",
+                    change.reference
+                ));
+            }
+            verify_post_commit_readback(
+                observed_items,
+                std::slice::from_mut(change),
+                expects_parent_fields,
+            )?;
+            verify_changed_domains(observed, expected, change).map_err(|error| format!("{error:#}"))
+        })();
+        if let Err(reason) = result {
+            failures.push((index, reason));
+        }
+    }
+    failures
 }
 
 /// Verifies every updated footprint against the fresh post-commit board
