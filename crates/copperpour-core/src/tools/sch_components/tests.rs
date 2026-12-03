@@ -1076,7 +1076,7 @@ async fn add_component_with_nonexistent_lib_id_errors_with_suggestion() {
 }
 
 #[tokio::test]
-async fn add_component_with_unknown_library_says_so() {
+async fn add_component_with_unresolved_library_keeps_registration_hints() {
     let (dir, _env) = stub_symbol_dir();
     let path = dir.path().join("nolib.kicad_sch");
     let ctx = test_ctx();
@@ -1097,8 +1097,12 @@ async fn add_component_with_unknown_library_says_so() {
     assert!(result.is_error);
     let msg = format!("{:?}", result.content);
     assert!(
-        msg.contains("Library 'Transistor_FET_xyzzy' not found"),
-        "distinguishes missing library from missing symbol: {msg}"
+        msg.contains("Could not resolve or prepare library symbol 'Transistor_FET_xyzzy:IRF830'"),
+        "{msg}"
+    );
+    assert!(
+        msg.contains("register_symbol_library") && msg.contains("KICAD10_SYMBOL_DIR"),
+        "{msg}"
     );
 }
 

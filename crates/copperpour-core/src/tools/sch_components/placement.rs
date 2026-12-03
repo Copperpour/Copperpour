@@ -108,6 +108,7 @@ pub(crate) async fn handle_add_schematic_component(
         &source,
         extras,
         &mut in_use,
+        "add_schematic_component",
     ) {
         Ok(placed) => placed,
         Err(error) => return Ok(failed_component_placement(error, &sch_path)),
@@ -384,6 +385,7 @@ pub(crate) fn place_one_component(
     src: &dyn cse::library::SymbolLibrarySource,
     extras: ComponentPlacementExtras<'_>,
     in_use: &mut crate::tools::sch_annotate::DesignatorsInUse,
+    operation: &str,
 ) -> Result<PlacedComponent, CallToolResult> {
     let rotation = rotation
         .filter(|value| !value.is_null())
@@ -395,7 +397,9 @@ pub(crate) fn place_one_component(
 
     // Embed the library symbol definition
     if !cse::library::ensure_lib_symbol(sch, lib_id, src) {
-        return Err(crate::tools::lib_symbol_not_found_error(lib_id, src));
+        return Err(crate::tools::lib_symbol_not_found_error(
+            lib_id, src, operation,
+        ));
     }
     let metadata = cse::library::symbol_metadata(sch, lib_id);
     let fields = PlacementFields::resolve(lib_id, &metadata, value, footprint);
