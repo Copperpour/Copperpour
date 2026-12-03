@@ -120,9 +120,11 @@ pub(crate) enum ClosedBoardError {
 
 impl ClosedBoardError {
     /// The result to hand back: something the caller can act on, with the
-    /// board untouched. Read, parse, writer and I/O errors return `Err` so dispatch
+    /// board untouched. Missing (`NotFound`) and non-UTF-8 (`InvalidData`)
+    /// board reads return an `Ok` refusal (`file_not_found` / `malformed_file`);
+    /// remaining read, parse, writer and I/O errors return `Err` so dispatch
     /// classifies readback mismatches, revision conflicts, KiCad editor locks,
-    /// and remaining I/O failures the same way as for other board writers.
+    /// and other I/O failures the same way as for other board writers.
     pub(crate) fn into_result(self, board_path: &Path) -> anyhow::Result<CallToolResult> {
         Ok(match self {
             Self::ReferenceNotFound(reference) => CallToolResult::error_kind(
@@ -176,31 +178,25 @@ impl ClosedBoardError {
                 },
                 format!("Refusing to flip: {reason}. The board file was not modified."),
             ),
-            // Missing board files are a caller-actionable refusal before any
-            // write. Remaining writer and I/O errors go back to dispatch so it
-            // classifies readback mismatches, revision conflicts, KiCad editor
-            // locks, and other I/O failures uniformly (#418, #419, #1025).
-            Self::Io(error) if is_board_file_not_found(&error) => CallToolResult::error_kind(
-                crate::mcp::error::ToolErrorKind::file_not_found(board_path),
-                format!(
-                    "Board file '{}' was not found. Nothing was modified; check the board path \
-                     and retry.",
-                    board_path.display()
-                ),
-            ),
-            Self::Io(error) => return Err(error),
+            // Missing or non-UTF-8 board files are a caller-actionable refusal
+            // before any write. Remaining writer and I/O errors go back to
+            // dispatch so it classifies readback mismatches, revision
+            // conflicts, KiCad editor locks, and other I/O failures uniformly
+            // (#418, #419, #1025, #1127).
+            Self::Io(error) => {
+                if let Some(refusal) = crate::tools::sexp_read_refusal_in_chain(
+                    &error,
+                    board_path,
+                    "Board file",
+                    "Cannot read board",
+                ) {
+                    refusal
+                } else {
+                    return Err(error);
+                }
+            }
         })
     }
-}
-
-fn is_board_file_not_found(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        matches!(
-            cause.downcast_ref::<copperpour_sexp::SexpError>(),
-            Some(copperpour_sexp::SexpError::Io(io_err))
-                if io_err.kind() == std::io::ErrorKind::NotFound
-        )
-    })
 }
 
 pub(super) fn update_closed_board_footprint(

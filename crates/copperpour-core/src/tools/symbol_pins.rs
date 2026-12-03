@@ -17,10 +17,8 @@ use crate::tools::symbol_rename::symbols;
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::writer::{
-    apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, read_consistent,
-    SexpEdit,
+    apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, SexpEdit,
 };
-use copperpour_sexp::SexpError;
 use serde_json::json;
 use std::path::Path;
 
@@ -521,16 +519,11 @@ async fn handle_edit_symbol_pin(
         Ok(request) => request,
         Err(error) => return Ok(error),
     };
-    let source = match read_consistent(&path) {
-        Ok(source) => source,
-        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::file_not_found(&path),
-                format!("Symbol library not found: {}", path.display()),
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let source =
+        match super::read_file_or_refusal(&path, "Symbol library", "Cannot read symbol library")? {
+            Ok(source) => source,
+            Err(refusal) => return Ok(refusal),
+        };
     let (target, replacement, changes) = match prepare_edit(&path, &source, &request) {
         Ok(edit) => edit,
         Err(error) => return Ok(error),
@@ -665,16 +658,11 @@ async fn handle_edit_symbol_pins(
         Ok(batch) => batch,
         Err(error) => return Ok(error),
     };
-    let source = match read_consistent(&path) {
-        Ok(source) => source,
-        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::file_not_found(&path),
-                format!("Symbol library not found: {}", path.display()),
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let source =
+        match super::read_file_or_refusal(&path, "Symbol library", "Cannot read symbol library")? {
+            Ok(source) => source,
+            Err(refusal) => return Ok(refusal),
+        };
     let (edited, replacement) = match prepare_batch(&path, &source, symbol, &requests) {
         Ok(batch) => batch,
         Err(error) => return Ok(error),
@@ -1497,16 +1485,11 @@ async fn handle_delete_symbol_pin(
         Ok(request) => request,
         Err(error) => return Ok(error),
     };
-    let source = match read_consistent(&path) {
-        Ok(source) => source,
-        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::file_not_found(&path),
-                format!("Symbol library not found: {}", path.display()),
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let source =
+        match super::read_file_or_refusal(&path, "Symbol library", "Cannot read symbol library")? {
+            Ok(source) => source,
+            Err(refusal) => return Ok(refusal),
+        };
     let (removed, replacement, derived) = match prepare_delete(&path, &source, &request) {
         Ok(delete) => delete,
         Err(error) => return Ok(error),

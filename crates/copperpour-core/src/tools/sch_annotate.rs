@@ -1451,14 +1451,9 @@ fn annotate_file_with_persistence(
     options: AnnotateOptions,
     persist: impl FnOnce(&Path, &str, &str) -> Result<(), SexpError>,
 ) -> CallToolResult {
-    let content = match read_consistent(path) {
-        Ok(content) => content,
-        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return CallToolResult::error_kind(
-                ToolErrorKind::file_not_found(path),
-                format!("Schematic not found: {}", path.display()),
-            );
-        }
+    let content = match super::read_file_or_refusal(path, "Schematic", "Cannot read schematic") {
+        Ok(Ok(content)) => content,
+        Ok(Err(refusal)) => return refusal,
         Err(error) => {
             return CallToolResult::error_kind(
                 ToolErrorKind::HandlerError {

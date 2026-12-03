@@ -1,0 +1,522 @@
+//! Regression tests for [`super::read_file_or_refusal`] and
+//! [`super::read_optional_file_or_refusal`] and their migrated callers (#1127).
+
+use super::{
+    read_file_or_refusal, read_optional_file_or_refusal, sexp_read_refusal_in_chain, ServerConfig,
+};
+use crate::mcp::handler::McpHandler;
+use crate::mcp::protocol::{CallToolResult, ToolContent};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+const NON_UTF8_BYTES: &[u8] = &[0xff, 0xfe, 0x00, 0x28];
+
+fn parse_body(result: &CallToolResult) -> Value {
+    let text = match result.content.first() {
+        Some(ToolContent::Text { text }) => text,
+        other => panic!("expected text content block, got {other:?}"),
+    };
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("invalid JSON body ({error}): {text}"))
+}
+
+fn sexp_fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../copperpour-sexp/tests/fixtures")
+        .join(name)
+}
+
+async fn make_handler() -> McpHandler {
+    McpHandler::new(ServerConfig {
+        kicad_cli: String::new(),
+        kicad_binary: String::new(),
+        ipc_address: String::new(),
+        project_dir: None,
+        jlcpcb_db_path: None,
+        auto_load_toolsets: true,
+        eager_toolsets: true,
+    })
+    .await
+    .unwrap()
+}
+
+async fn call_tool(handler: &McpHandler, name: &str, arguments: Value) -> CallToolResult {
+    let response = handler
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1127,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        }))
+        .await
+        .expect("tools/call receives a response");
+    assert!(response.error.is_none(), "{name} RPC error: {response:?}");
+    serde_json::from_value(response.result.expect("a result")).unwrap()
+}
+
+#[test]
+fn read_file_or_refusal_classifies_ok_not_found_invalid_data_and_other_io() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let valid = dir.path().join("valid.kicad_pcb");
+    std::fs::write(&valid, "(kicad_pcb)\n").unwrap();
+    let text = read_file_or_refusal(&valid, "Board file", "Cannot read board")
+        .unwrap()
+        .unwrap();
+    assert_eq!(text, "(kicad_pcb)\n");
+
+    let missing = dir.path().join("missing.kicad_pcb");
+    let not_found = read_file_or_refusal(&missing, "Board file", "Cannot read board")
+        .unwrap()
+        .unwrap_err();
+    assert!(not_found.is_error);
+    let body = parse_body(&not_found);
+    assert_eq!(body["error"]["kind"], "file_not_found");
+    assert_eq!(body["error"]["path"], missing.display().to_string());
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("Board file not found"),
+        "{body:?}"
+    );
+
+    let broken = dir.path().join("broken.kicad_pcb");
+    std::fs::write(&broken, NON_UTF8_BYTES).unwrap();
+    let malformed = read_file_or_refusal(&broken, "Board file", "Cannot read board")
+        .unwrap()
+        .unwrap_err();
+    assert!(malformed.is_error);
+    let body = parse_body(&malformed);
+    assert_eq!(body["error"]["kind"], "malformed_file");
+    assert_eq!(body["error"]["path"], broken.display().to_string());
+    assert!(!body["error"]["reason"].as_str().unwrap().is_empty());
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("Cannot read board"),
+        "{body:?}"
+    );
+
+    // Non-NotFound / non-InvalidData I/O errors (reading a directory) propagate as Err.
+    let err = read_file_or_refusal(dir.path(), "Board file", "Cannot read board")
+        .expect_err("directory read should propagate as anyhow::Error");
+    assert!(!err.to_string().is_empty());
+}
+
+#[test]
+fn read_optional_file_or_refusal_returns_none_for_missing_and_malformed_for_invalid_data() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let missing = dir.path().join("absent.kicad_dru");
+    let absent = read_optional_file_or_refusal(&missing, "Cannot read custom rules file")
+        .unwrap()
+        .unwrap();
+    assert_eq!(absent, None);
+
+    let broken = dir.path().join("broken.kicad_dru");
+    std::fs::write(&broken, NON_UTF8_BYTES).unwrap();
+    let malformed = read_optional_file_or_refusal(&broken, "Cannot read custom rules file")
+        .unwrap()
+        .unwrap_err();
+    assert!(malformed.is_error);
+    let body = parse_body(&malformed);
+    assert_eq!(body["error"]["kind"], "malformed_file");
+    assert_eq!(body["error"]["path"], broken.display().to_string());
+}
+
+#[test]
+fn sexp_read_refusal_in_chain_classifies_not_found_invalid_data_and_ignores_others() {
+    let path = Path::new("/tmp/test-board.kicad_pcb");
+
+    let nf_err: anyhow::Error = copperpour_sexp::SexpError::Io(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "missing",
+    ))
+    .into();
+    let nf = sexp_read_refusal_in_chain(&nf_err, path, "Board file", "Cannot read board")
+        .expect("NotFound should map to file_not_found");
+    let body = parse_body(&nf);
+    assert_eq!(body["error"]["kind"], "file_not_found");
+    assert_eq!(body["error"]["path"], path.display().to_string());
+
+    let bad_err: anyhow::Error = copperpour_sexp::SexpError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "stream did not contain valid UTF-8",
+    ))
+    .into();
+    let bad = sexp_read_refusal_in_chain(&bad_err, path, "Board file", "Cannot read board")
+        .expect("InvalidData should map to malformed_file");
+    let body = parse_body(&bad);
+    assert_eq!(body["error"]["kind"], "malformed_file");
+    assert_eq!(body["error"]["path"], path.display().to_string());
+
+    let conflict: anyhow::Error = copperpour_sexp::SexpError::Conflict {
+        path: path.to_path_buf(),
+    }
+    .into();
+    assert!(
+        sexp_read_refusal_in_chain(&conflict, path, "Board file", "Cannot read board").is_none()
+    );
+
+    let perm: anyhow::Error = copperpour_sexp::SexpError::Io(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "denied",
+    ))
+    .into();
+    assert!(sexp_read_refusal_in_chain(&perm, path, "Board file", "Cannot read board").is_none());
+}
+
+#[tokio::test]
+async fn migrated_tools_refuse_non_utf8_files_as_malformed_file_via_served_dispatch() {
+    let handler = make_handler().await;
+    let dir = tempfile::tempdir().unwrap();
+
+    let sym = dir.path().join("bad.kicad_sym");
+    std::fs::write(&sym, NON_UTF8_BYTES).unwrap();
+    let sym_s = sym.display().to_string();
+
+    let fp = dir.path().join("bad.kicad_mod");
+    std::fs::write(&fp, NON_UTF8_BYTES).unwrap();
+    let fp_s = fp.display().to_string();
+
+    let step_out = dir.path().join("out.step");
+    let step_s = step_out.display().to_string();
+
+    let sch = dir.path().join("bad.kicad_sch");
+    std::fs::write(&sch, NON_UTF8_BYTES).unwrap();
+    let sch_s = sch.display().to_string();
+
+    let pcb = dir.path().join("bad.kicad_pcb");
+    std::fs::write(&pcb, NON_UTF8_BYTES).unwrap();
+    let pcb_s = pcb.display().to_string();
+
+    // Project-local footprint library backed by a committed KiCad-saved fixture
+    // so `place_component` resolves the footprint and reaches the board read
+    // without depending on installed KiCad libraries.
+    let local_pretty = dir.path().join("LocalLib1127.pretty");
+    std::fs::create_dir_all(&local_pretty).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/socket_kicad10.kicad_mod"),
+        local_pretty.join("R.kicad_mod"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("fp-lib-table"),
+        "(fp_lib_table\n  (version 7)\n  (lib (name \"LocalLib1127\")(type \"KiCad\")(uri \"${KIPRJMOD}/LocalLib1127.pretty\")(options \"\")(descr \"\"))\n)\n",
+    )
+    .unwrap();
+
+    // Valid KiCad fixture board with a non-UTF-8 sibling .kicad_dru file.
+    let valid_pcb = dir.path().join("rules_board.kicad_pcb");
+    std::fs::copy(sexp_fixture("ecc83-pp.kicad_pcb"), &valid_pcb).unwrap();
+    let valid_pcb_s = valid_pcb.display().to_string();
+    let dru = dir.path().join("rules_board.kicad_dru");
+    std::fs::write(&dru, NON_UTF8_BYTES).unwrap();
+    let dru_s = dru.display().to_string();
+
+    let cases: Vec<(&str, Value, &str)> = vec![
+        (
+            "set_symbol_properties",
+            json!({ "library_path": sym_s, "symbol_name": "R", "value": "10k" }),
+            &sym_s,
+        ),
+        (
+            "set_symbol_graphics",
+            json!({
+                "library_path": sym_s,
+                "symbol_name": "R",
+                "revision": "rev-1",
+                "unit": 1,
+                "body_style": 1,
+                "mode": "delete",
+                "index": 0
+            }),
+            &sym_s,
+        ),
+        (
+            "add_symbol_pin",
+            json!({
+                "library_path": sym_s,
+                "symbol_name": "R",
+                "number": "1",
+                "name": "A",
+                "type": "passive",
+                "x": 0.0,
+                "y": 0.0
+            }),
+            &sym_s,
+        ),
+        (
+            "edit_symbol_pin",
+            json!({
+                "library_path": sym_s,
+                "symbol_name": "R",
+                "pin_number": "1",
+                "name": "B"
+            }),
+            &sym_s,
+        ),
+        (
+            "edit_symbol_pins",
+            json!({
+                "library_path": sym_s,
+                "symbol_name": "R",
+                "pins": [{ "pin_number": "1", "name": "B" }]
+            }),
+            &sym_s,
+        ),
+        (
+            "delete_symbol_pin",
+            json!({
+                "library_path": sym_s,
+                "symbol_name": "R",
+                "pin_number": "1"
+            }),
+            &sym_s,
+        ),
+        (
+            "rename_symbol",
+            json!({
+                "library_path": sym_s,
+                "symbol_name": "R",
+                "new_name": "R_NEW"
+            }),
+            &sym_s,
+        ),
+        (
+            "set_footprint_graphics",
+            json!({
+                "footprint_path": fp_s,
+                "selector": { "layer": "F.SilkS" },
+                "mode": "delete"
+            }),
+            &fp_s,
+        ),
+        (
+            "set_footprint_metadata",
+            json!({
+                "footprint_path": fp_s,
+                "description": "Updated"
+            }),
+            &fp_s,
+        ),
+        (
+            "set_footprint_models",
+            json!({
+                "footprint_path": fp_s,
+                "mode": "delete"
+            }),
+            &fp_s,
+        ),
+        (
+            "create_3d_model",
+            json!({
+                "output": step_s,
+                "body": { "footprint_path": fp_s, "height_mm": 1.0 }
+            }),
+            &fp_s,
+        ),
+        ("annotate_schematic", json!({ "schematic": sch_s }), &sch_s),
+        (
+            "score_placement",
+            json!({ "board": pcb_s, "board_source": "saved" }),
+            &pcb_s,
+        ),
+        (
+            "get_placement_overview",
+            json!({ "board": pcb_s, "board_source": "saved" }),
+            &pcb_s,
+        ),
+        (
+            "check_clearance",
+            json!({ "board": pcb_s, "ref1": "R1", "ref2": "R2", "board_source": "saved" }),
+            &pcb_s,
+        ),
+        (
+            "set_custom_rule",
+            json!({
+                "board": valid_pcb_s,
+                "name": "test_rule",
+                "constraints": [{ "type": "clearance", "min": 0.2 }]
+            }),
+            &dru_s,
+        ),
+        (
+            "delete_custom_rule",
+            json!({ "board": valid_pcb_s, "name": "test_rule" }),
+            &dru_s,
+        ),
+        ("list_custom_rules", json!({ "board": valid_pcb_s }), &dru_s),
+        (
+            "get_solder_mask_settings",
+            json!({ "board": pcb_s }),
+            &pcb_s,
+        ),
+        (
+            "add_mounting_hole",
+            json!({
+                "board": pcb_s,
+                "x": 10.0,
+                "y": 10.0,
+                "drill_diameter": 2.2,
+                "reference": "H1"
+            }),
+            &pcb_s,
+        ),
+        (
+            "move_component",
+            json!({ "board": pcb_s, "reference": "R1", "x": 10.0, "y": 20.0 }),
+            &pcb_s,
+        ),
+        (
+            "rotate_component",
+            json!({ "board": pcb_s, "reference": "R1", "rotation": 90.0 }),
+            &pcb_s,
+        ),
+        (
+            "set_component_placements",
+            json!({
+                "board": pcb_s,
+                "placements": [{ "reference": "R1", "x": 10.0, "y": 20.0, "rotation": 0.0 }]
+            }),
+            &pcb_s,
+        ),
+        (
+            "flip_component",
+            json!({ "board": pcb_s, "reference": "R1", "layer": "B.Cu" }),
+            &pcb_s,
+        ),
+        (
+            "place_component",
+            json!({
+                "board": pcb_s,
+                "footprint": "LocalLib1127:R",
+                "reference": "R2",
+                "x": 10.0,
+                "y": 20.0
+            }),
+            &pcb_s,
+        ),
+        (
+            "repeat_layout",
+            json!({ "board": pcb_s, "anchor_reference": "R1" }),
+            &pcb_s,
+        ),
+    ];
+
+    for (name, args, expected_path) in cases {
+        let result = call_tool(&handler, name, args).await;
+        assert!(result.is_error, "{name} should refuse");
+        let body = parse_body(&result);
+        assert_eq!(
+            body["error"]["kind"], "malformed_file",
+            "{name} expected malformed_file, got {body}"
+        );
+        assert_eq!(
+            body["error"]["path"], expected_path,
+            "{name} reported wrong path: {body}"
+        );
+    }
+
+    // Refusals must leave every non-UTF-8 file untouched on disk.
+    for path in [&sym, &fp, &sch, &pcb, &dru] {
+        assert_eq!(std::fs::read(path).unwrap(), NON_UTF8_BYTES);
+    }
+    assert!(!step_out.exists());
+}
+
+#[tokio::test]
+async fn migrated_tools_preserve_not_found_behavior_via_served_dispatch() {
+    let handler = make_handler().await;
+    let dir = tempfile::tempdir().unwrap();
+
+    let missing_sym = dir.path().join("missing.kicad_sym");
+    let missing_fp = dir.path().join("missing.kicad_mod");
+    let missing_sch = dir.path().join("missing.kicad_sch");
+    let missing_pcb = dir.path().join("missing.kicad_pcb");
+    let step_out = dir.path().join("out.step");
+
+    let valid_pcb = dir.path().join("no_dru.kicad_pcb");
+    std::fs::copy(sexp_fixture("ecc83-pp.kicad_pcb"), &valid_pcb).unwrap();
+    let missing_dru = dir.path().join("no_dru.kicad_dru");
+
+    let cases: Vec<(&str, Value, &Path)> = vec![
+        (
+            "rename_symbol",
+            json!({
+                "library_path": missing_sym.display().to_string(),
+                "symbol_name": "R",
+                "new_name": "R2"
+            }),
+            &missing_sym,
+        ),
+        (
+            "create_3d_model",
+            json!({
+                "output": step_out.display().to_string(),
+                "body": { "footprint_path": missing_fp.display().to_string(), "height_mm": 1.0 }
+            }),
+            &missing_fp,
+        ),
+        (
+            "annotate_schematic",
+            json!({ "schematic": missing_sch.display().to_string() }),
+            &missing_sch,
+        ),
+        (
+            "score_placement",
+            json!({ "board": missing_pcb.display().to_string(), "board_source": "saved" }),
+            &missing_pcb,
+        ),
+        (
+            "delete_custom_rule",
+            json!({ "board": valid_pcb.display().to_string(), "name": "r1" }),
+            &missing_dru,
+        ),
+        (
+            "add_mounting_hole",
+            json!({
+                "board": missing_pcb.display().to_string(),
+                "x": 10.0,
+                "y": 10.0,
+                "drill_diameter": 2.2,
+                "reference": "H1"
+            }),
+            &missing_pcb,
+        ),
+        (
+            "move_component",
+            json!({
+                "board": missing_pcb.display().to_string(),
+                "reference": "R1",
+                "x": 10.0,
+                "y": 20.0
+            }),
+            &missing_pcb,
+        ),
+    ];
+
+    for (name, args, expected_path) in cases {
+        let result = call_tool(&handler, name, args).await;
+        assert!(result.is_error, "{name} should refuse");
+        let body = parse_body(&result);
+        assert_eq!(
+            body["error"]["kind"], "file_not_found",
+            "{name} expected file_not_found, got {body}"
+        );
+        assert_eq!(body["error"]["path"], expected_path.display().to_string());
+    }
+
+    // list_custom_rules treats an absent .kicad_dru as empty, not file_not_found.
+    let list_result = call_tool(
+        &handler,
+        "list_custom_rules",
+        json!({ "board": valid_pcb.display().to_string() }),
+    )
+    .await;
+    assert!(!list_result.is_error, "{list_result:?}");
+    let list_body = parse_body(&list_result);
+    assert_eq!(list_body["exists"], false);
+    assert_eq!(list_body["count"], 0);
+}

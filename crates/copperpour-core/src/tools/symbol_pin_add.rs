@@ -392,15 +392,13 @@ async fn handle_add_symbol_pin(
         Ok(pin) => pin,
         Err(error) => return Ok(error),
     };
-    let source = match read_consistent(&path) {
+    let source = match crate::tools::read_file_or_refusal(
+        &path,
+        "Symbol library",
+        "Cannot read symbol library",
+    )? {
         Ok(source) => source,
-        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::file_not_found(&path),
-                format!("Symbol library not found: {}", path.display()),
-            ));
-        }
-        Err(error) => return Err(error.into()),
+        Err(refusal) => return Ok(refusal),
     };
     let (replacement, derived) = match prepare_add(&path, &source, symbol, &pin) {
         Ok(add) => add,

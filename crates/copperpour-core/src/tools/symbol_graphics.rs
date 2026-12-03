@@ -28,9 +28,7 @@ use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::writer::{
     apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks,
 };
-use copperpour_sexp::{
-    parse_sexp, read_consistent, DocumentRevision, SexpEdit, SexpError, SexpNode,
-};
+use copperpour_sexp::{parse_sexp, DocumentRevision, SexpEdit, SexpNode};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -579,16 +577,11 @@ async fn handle_set_symbol_graphics(
         Ok(request) => request,
         Err(refusal) => return Ok(refusal),
     };
-    let source = match read_consistent(&path) {
-        Ok(source) => source,
-        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::file_not_found(&path),
-                format!("Symbol library not found: {}", path.display()),
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let source =
+        match super::read_file_or_refusal(&path, "Symbol library", "Cannot read symbol library")? {
+            Ok(source) => source,
+            Err(refusal) => return Ok(refusal),
+        };
     if DocumentRevision::of(&source).to_string() != request.revision {
         return Ok(stale(
             &request,

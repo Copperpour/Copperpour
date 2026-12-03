@@ -8,7 +8,7 @@ use crate::tools::footprint_metadata::quote_string;
 use crate::tools::symbol_fields::{header, symbol_block, unusable, write_checked};
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_sexp::writer::find_direct_child_blocks;
-use copperpour_sexp::{apply_edits, parse_sexp, SexpEdit, SexpError, SexpNode};
+use copperpour_sexp::{apply_edits, parse_sexp, SexpEdit, SexpNode};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -72,16 +72,11 @@ async fn handle_rename_symbol(
             "it is already the symbol's name, so there is nothing to rename",
         ));
     }
-    let source = match copperpour_sexp::read_consistent(&path) {
-        Ok(source) => source,
-        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CallToolResult::error_kind(
-                crate::mcp::error::ToolErrorKind::file_not_found(&path),
-                format!("Symbol library not found: {}", path.display()),
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let source =
+        match super::read_file_or_refusal(&path, "Symbol library", "Cannot read symbol library")? {
+            Ok(source) => source,
+            Err(refusal) => return Ok(refusal),
+        };
     if let Err(error) = symbol_block(&source, old_name) {
         return Ok(error);
     }

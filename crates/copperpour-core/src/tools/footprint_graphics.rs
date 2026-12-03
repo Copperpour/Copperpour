@@ -5,7 +5,7 @@ use crate::tools::{ToolContext, ToolDef};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::writer::{
     apply_edits, find_balanced_block, find_block_with_leading_whitespace, find_direct_child_blocks,
-    read_consistent, write_atomic_if_unchanged, SexpEdit,
+    write_atomic_if_unchanged, SexpEdit,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -301,18 +301,11 @@ pub(crate) async fn handle_set_footprint_graphics(
         }
     };
 
-    let source = match read_consistent(&path) {
-        Ok(source) => source,
-        Err(copperpour_sexp::SexpError::Io(error))
-            if error.kind() == std::io::ErrorKind::NotFound =>
-        {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::file_not_found(&path),
-                format!("Footprint file not found: {}", path.display()),
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let source =
+        match super::read_file_or_refusal(&path, "Footprint file", "Cannot read footprint file")? {
+            Ok(source) => source,
+            Err(refusal) => return Ok(refusal),
+        };
     let prepared = match prepare_mutation(&source, selector, mode, &graphics) {
         Ok(prepared) => prepared,
         Err(FootprintGraphicsError::InvalidArgument { field, reason }) => {

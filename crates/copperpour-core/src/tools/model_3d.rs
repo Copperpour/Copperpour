@@ -4,7 +4,7 @@ use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::model_3d::{self, BoxSolid};
 use crate::tool;
 use crate::tools::{get_path, invalid_arg, require_f64, require_str, ToolContext, ToolDef};
-use copperpour_sexp::{parse_sexp, writer::read_consistent, SexpNode};
+use copperpour_sexp::{parse_sexp, SexpNode};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -273,17 +273,18 @@ fn footprint_rectangle(path: &Path) -> Result<([f64; 2], [f64; 2], Value), CallT
             "must name a saved .kicad_mod library footprint",
         ));
     }
-    let text = read_consistent(path).map_err(|e| {
-        if matches!(&e, copperpour_sexp::SexpError::Io(io) if io.kind() == std::io::ErrorKind::NotFound) {
-            return CallToolResult::error_kind(ToolErrorKind::file_not_found(path),format!("Footprint not found: {}",path.display()));
+    let text = match super::read_file_or_refusal(path, "Footprint file", "Cannot read footprint") {
+        Ok(Ok(text)) => text,
+        Ok(Err(refusal)) => return Err(refusal),
+        Err(error) => {
+            return Err(CallToolResult::error_kind(
+                ToolErrorKind::HandlerError {
+                    reason: error.to_string(),
+                },
+                error.to_string(),
+            ));
         }
-        CallToolResult::error_kind(
-            ToolErrorKind::HandlerError {
-                reason: e.to_string(),
-            },
-            e.to_string(),
-        )
-    })?;
+    };
     let root = parse_sexp(&text).map_err(|e| invalid_arg("footprint_path", &e.to_string()))?;
     if root.head() != Some("footprint") {
         return Err(invalid_arg(

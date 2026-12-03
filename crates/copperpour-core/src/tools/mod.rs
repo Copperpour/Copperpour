@@ -84,6 +84,8 @@ pub mod project;
 #[cfg(test)]
 mod project_file_writer_tests;
 #[cfg(test)]
+mod read_file_or_refusal_tests;
+#[cfg(test)]
 mod readback_mismatch_tests;
 mod reference_hint;
 #[cfg(test)]
@@ -2119,6 +2121,122 @@ pub(crate) fn readback_mismatch_result(path: &std::path::Path, operation: &str) 
         "the file was replaced, but directory sync or readback could not verify it. \
          Another program may have saved it in between",
     )
+}
+
+fn malformed_file_refusal(
+    path: &std::path::Path,
+    malformed_action: &str,
+    reason: String,
+) -> CallToolResult {
+    let message = format!("{malformed_action} '{}': {reason}", path.display());
+    CallToolResult::error_kind(
+        crate::mcp::error::ToolErrorKind::MalformedFile {
+            path: path.display().to_string(),
+            reason,
+        },
+        message,
+    )
+}
+
+/// Read a KiCad text file via [`copperpour_sexp::writer::read_consistent`],
+/// returning `Ok(Ok(None))` when the file does not exist and
+/// `Ok(Err(malformed_file))` when it holds non-UTF-8 bytes
+/// (`ErrorKind::InvalidData`).
+///
+/// Other I/O or lock errors propagate as `Err` (`handler_error`).
+///
+/// Do **not** use this helper for post-write readback: a failure after
+/// replacement must return `mutation_outcome_uncertain`, not `file_not_found`
+/// or `malformed_file`.
+pub(crate) fn read_optional_file_or_refusal(
+    path: &std::path::Path,
+    malformed_action: &str,
+) -> anyhow::Result<Result<Option<String>, CallToolResult>> {
+    match copperpour_sexp::writer::read_consistent(path) {
+        Ok(text) => Ok(Ok(Some(text))),
+        Err(copperpour_sexp::SexpError::Io(error))
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(Ok(None))
+        }
+        Err(copperpour_sexp::SexpError::Io(error))
+            if error.kind() == std::io::ErrorKind::InvalidData =>
+        {
+            Ok(Err(malformed_file_refusal(
+                path,
+                malformed_action,
+                error.to_string(),
+            )))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Read a required KiCad text file via [`copperpour_sexp::writer::read_consistent`],
+/// classifying missing files as `file_not_found` and non-UTF-8 files
+/// (`ErrorKind::InvalidData`) as `malformed_file`.
+///
+/// Other I/O or lock errors propagate as `Err` (`handler_error`).
+///
+/// Do **not** use this helper for post-write readback: a failure after
+/// replacement must return `mutation_outcome_uncertain`, not `file_not_found`
+/// or `malformed_file`.
+pub(crate) fn read_file_or_refusal(
+    path: &std::path::Path,
+    label: &str,
+    malformed_action: &str,
+) -> anyhow::Result<Result<String, CallToolResult>> {
+    match read_optional_file_or_refusal(path, malformed_action)? {
+        Ok(Some(text)) => Ok(Ok(text)),
+        Ok(None) => Ok(Err(CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::file_not_found(path),
+            format!("{label} not found: '{}'", path.display()),
+        ))),
+        Err(refusal) => Ok(Err(refusal)),
+    }
+}
+
+/// Classify a [`copperpour_sexp::SexpError::Io`] anywhere in `error`'s cause
+/// chain as `file_not_found` (`NotFound`) or `malformed_file` (`InvalidData`).
+///
+/// Returns `None` for any other error so the caller can keep handling
+/// conflicts, readback mismatches, parse errors, or generic `handler_error`.
+///
+/// Do **not** use this helper for post-write readback: a failure after
+/// replacement must return `mutation_outcome_uncertain`.
+pub(crate) fn sexp_read_refusal_in_chain(
+    error: &anyhow::Error,
+    path: &std::path::Path,
+    label: &str,
+    malformed_action: &str,
+) -> Option<CallToolResult> {
+    for cause in error.chain() {
+        if let Some(copperpour_sexp::SexpError::Io(io_err)) =
+            cause.downcast_ref::<copperpour_sexp::SexpError>()
+        {
+            match io_err.kind() {
+                std::io::ErrorKind::NotFound => {
+                    return Some(CallToolResult::error_kind(
+                        crate::mcp::error::ToolErrorKind::file_not_found(path),
+                        format!(
+                            "{label} not found: '{}'. Nothing was modified; check the path \
+                             and retry.",
+                            path.display()
+                        ),
+                    ));
+                }
+                std::io::ErrorKind::InvalidData => {
+                    return Some(malformed_file_refusal(
+                        path,
+                        malformed_action,
+                        io_err.to_string(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 /// A durable multi-file transaction conflict carried in `error`, with its
