@@ -552,6 +552,7 @@ async fn a_pad_position_carries_the_source_of_the_reading() {
 enum FootprintInventoryReply {
     MissingBody,
     UnexpectedItemType,
+    DocumentNotFound,
     ValidEmpty,
 }
 
@@ -591,6 +592,17 @@ fn spawn_kicad_with_inventory_reply(
                                 &kiapi::board::types::Track::default(),
                                 "kiapi.board.types.Track",
                             )],
+                        },
+                        "kiapi.common.commands.GetItemsResponse",
+                    ))
+                }
+                FootprintInventoryReply::DocumentNotFound => {
+                    Some(copperpour_ipc::builders::pack_any(
+                        &kiapi::common::commands::GetItemsResponse {
+                            header: None,
+                            status: kiapi::common::types::ItemRequestStatus::IrsDocumentNotFound
+                                as i32,
+                            items: vec![],
                         },
                         "kiapi.common.commands.GetItemsResponse",
                     ))
@@ -706,6 +718,10 @@ async fn live_pad_readers_refuse_incomplete_inventory_and_keep_missing_footprint
         (
             FootprintInventoryReply::UnexpectedItemType,
             "unexpected inventory item type",
+        ),
+        (
+            FootprintInventoryReply::DocumentNotFound,
+            "IRS_DOCUMENT_NOT_FOUND",
         ),
     ] {
         let server = spawn_kicad_with_inventory_reply(&board, reply);

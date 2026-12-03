@@ -1001,6 +1001,7 @@ async fn route_pad_to_pad_refuses_incomplete_footprint_inventory_without_copper(
     enum InventoryMode {
         MissingBody,
         UnexpectedItemType,
+        DocumentNotFound,
         ValidEmpty,
     }
 
@@ -1024,6 +1025,11 @@ async fn route_pad_to_pad_refuses_incomplete_footprint_inventory_without_copper(
             InventoryMode::UnexpectedItemType,
             "handler_error",
             "unexpected inventory item type",
+        ),
+        (
+            InventoryMode::DocumentNotFound,
+            "handler_error",
+            "IRS_DOCUMENT_NOT_FOUND",
         ),
         (
             InventoryMode::ValidEmpty,
@@ -1076,6 +1082,15 @@ async fn route_pad_to_pad_refuses_incomplete_footprint_inventory_without_copper(
                                 &kiapi::board::types::Track::default(),
                                 "kiapi.board.types.Track",
                             )],
+                        },
+                        "kiapi.common.commands.GetItemsResponse",
+                    )),
+                    InventoryMode::DocumentNotFound => Some(pack_any(
+                        &kiapi::common::commands::GetItemsResponse {
+                            header: None,
+                            status: kiapi::common::types::ItemRequestStatus::IrsDocumentNotFound
+                                as i32,
+                            items: vec![],
                         },
                         "kiapi.common.commands.GetItemsResponse",
                     )),
@@ -1132,7 +1147,15 @@ async fn route_pad_to_pad_refuses_incomplete_footprint_inventory_without_copper(
             "expected '{expected_fragment}' in {body}"
         );
         match mode {
-            InventoryMode::MissingBody | InventoryMode::UnexpectedItemType => {
+            InventoryMode::MissingBody
+            | InventoryMode::UnexpectedItemType
+            | InventoryMode::DocumentNotFound => {
+                if matches!(mode, InventoryMode::DocumentNotFound) {
+                    assert_eq!(
+                        body["recovery"]["evidence"]["status"], "IRS_DOCUMENT_NOT_FOUND",
+                        "{body}"
+                    );
+                }
                 assert_eq!(body["recovery"]["cause"], "preflight_refusal", "{body}");
                 assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
             }
