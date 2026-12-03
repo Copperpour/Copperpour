@@ -1081,17 +1081,19 @@ pub(super) async fn handle_get_symbol_info(
     }
 
     // The attributes a placement takes (#1081): a root symbol's own; a derived
-    // symbol's from its parent when that is a root, else the defaults a
-    // derived symbol holds (`LIB_SYMBOL::Flatten` reads them from the
-    // immediate parent; KiCad writes them for root symbols only).
+    // symbol's from its immediate parent, root or derived, each one the parent
+    // omits at its default (#1088). KiCad reads these tokens on any library
+    // symbol (`SCH_IO_KICAD_SEXPR_PARSER::parseLibSymbol`) and `LIB_SYMBOL::Flatten`
+    // takes them from the immediate parent; KiCad writes them for root symbols
+    // only, so a derived parent carries them only in a hand-edited or generated
+    // library.
     let parent = sym_node.find_str("extends");
     let attribute_source = match parent {
         None => Some(sym_node),
         Some(parent) => root
             .find_all("symbol")
             .into_iter()
-            .find(|s| s.get(1).and_then(|n| n.as_str()) == Some(parent))
-            .filter(|s| s.find("extends").is_none()),
+            .find(|s| s.get(1).and_then(|n| n.as_str()) == Some(parent)),
     };
     let mut attributes = serde_json::Map::new();
     for (flag, default) in crate::tools::symbol_fields::SYMBOL_FLAGS {
