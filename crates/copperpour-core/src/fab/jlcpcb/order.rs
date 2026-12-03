@@ -461,9 +461,15 @@ pub(crate) async fn upload(
         // Observe the first HTTP response. Following a redirect could send
         // the files again and turn a later connection failure into a false
         // claim that the original request was never sent.
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(UploadFailure::before_send)?;
+        .redirect(reqwest::redirect::Policy::none());
+    // Test endpoints must stay local even when the test runner has a proxy.
+    #[cfg(test)]
+    let client = if base.starts_with("http://127.0.0.1:") {
+        client.no_proxy()
+    } else {
+        client
+    };
+    let client = client.build().map_err(UploadFailure::before_send)?;
     let request = client
         .post(format!("{base}/api/pcb_order/{order_id}/save"))
         .header("Accept", "*/*")
