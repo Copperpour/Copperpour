@@ -22,6 +22,10 @@ use crate::sourcing::easyeda::{fetch_easyeda_3d_assets, fetch_easyeda_bundle};
 #[path = "easyeda_body_outline.rs"]
 mod body_outline;
 
+#[path = "easyeda_coverage.rs"]
+mod footprint_coverage;
+use footprint_coverage::{Coverage, Omission};
+
 pub(crate) const EASYEDA_ATTRIBUTION: &str =
     "JLCEDA/EasyEDA Official Library (https://easyeda.com / https://lceda.cn/)";
 
@@ -236,20 +240,29 @@ pub(crate) fn parse_easyeda_symbol_graphics(
 }
 
 /// Parse footprint pads from EasyEDA shape array.
-pub(crate) fn parse_easyeda_footprint_pads(
+fn parse_easyeda_footprint_pads(
     shapes: &[serde_json::Value],
     pkg_head_x: f64,
     pkg_head_y: f64,
+    coverage: &mut Coverage,
 ) -> Vec<serde_json::Value> {
     let mut pads = Vec::new();
 
-    for shape_val in shapes {
+    for (index, shape_val) in shapes.iter().enumerate() {
         let Some(s) = shape_val.as_str() else {
             continue;
         };
         if let Some(fields) = s.strip_prefix("HOLE~") {
-            pads.extend(parse_easyeda_footprint_hole(fields, pkg_head_x, pkg_head_y));
+            if let Some(hole) = parse_easyeda_footprint_hole(fields, pkg_head_x, pkg_head_y) {
+                pads.push(hole);
+                coverage.convert(index);
+            } else {
+                coverage.omit(index, Omission::MalformedRecord);
+            }
             continue;
+        }
+        if matches!(s, "PAD" | "HOLE") {
+            coverage.omit(index, Omission::MalformedRecord);
         }
         if !s.starts_with("PAD~") {
             continue;
@@ -257,6 +270,7 @@ pub(crate) fn parse_easyeda_footprint_pads(
 
         let parts: Vec<&str> = s.split('~').collect();
         if parts.len() < 9 {
+            coverage.omit(index, Omission::MalformedRecord);
             continue;
         }
 
@@ -311,6 +325,7 @@ pub(crate) fn parse_easyeda_footprint_pads(
         }
 
         pads.push(pad);
+        coverage.convert(index);
     }
 
     pads
@@ -362,6 +377,7 @@ fn parse_easyeda_graphics(
     shapes: &[serde_json::Value],
     pkg_head_x: f64,
     pkg_head_y: f64,
+    coverage: &mut Coverage,
 ) -> Result<BTreeMap<&'static str, Vec<FootprintGraphic>>, String> {
     let mm = |units: f64| (units * 254.0).round() / 1000.0;
     let point = |x: f64, y: f64| Point {
@@ -377,11 +393,15 @@ fn parse_easyeda_graphics(
         Ok(())
     };
 
-    for record in shapes.iter().filter_map(serde_json::Value::as_str) {
+    for (index, record) in shapes.iter().enumerate() {
+        let Some(record) = record.as_str() else {
+            continue;
+        };
         let parts: Vec<_> = record.split('~').collect();
         match parts.as_slice() {
             ["TRACK", width, layer, _, path, ..] => {
                 let Some(layer) = footprint_graphics_layer(layer) else {
+                    coverage.omit(index, Omission::UnmappableLayer);
                     continue;
                 };
                 let invalid = || format!("Invalid TRACK geometry on {layer}");
@@ -405,8 +425,10 @@ fn parse_easyeda_graphics(
                         .validate("TRACK point")
                         .map_err(|reason| format!("{}: {reason}", invalid()))?;
                 }
+                coverage.omit(index, Omission::MalformedRecord);
                 for &[start, end] in points.array_windows() {
                     if start != end {
+                        coverage.convert(index);
                         add(
                             layer,
                             FootprintGraphic::Line {
@@ -424,9 +446,11 @@ fn parse_easyeda_graphics(
                 if let Some(layer) = footprint_graphics_layer(layer) {
                     return Err(format!("Invalid TRACK geometry on {layer}"));
                 }
+                coverage.omit(index, Omission::MalformedRecord);
             }
             ["CIRCLE", x, y, radius, width, layer, ..] => {
                 let Some(layer) = footprint_graphics_layer(layer) else {
+                    coverage.omit(index, Omission::UnmappableLayer);
                     continue;
                 };
                 let (Ok(x), Ok(y), Ok(radius), Ok(width)) =
@@ -443,7 +467,9 @@ fn parse_easyeda_graphics(
                         fill: Fill::None,
                     },
                 )?;
+                coverage.convert(index);
             }
+            ["TRACK" | "CIRCLE", ..] => coverage.omit(index, Omission::MalformedRecord),
             _ => {}
         }
     }
@@ -593,11 +619,13 @@ where
     let pkg_head_x = pkg_head["x"].as_f64().unwrap_or(0.0);
     let pkg_head_y = pkg_head["y"].as_f64().unwrap_or(0.0);
 
-    let pkg_shapes = bundle["packageDetail"]["dataStr"]["shape"]
+    let pkg_data = &bundle["packageDetail"]["dataStr"];
+    let pkg_shapes = pkg_data["shape"]
         .as_array()
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
-    let pads = parse_easyeda_footprint_pads(&pkg_shapes, pkg_head_x, pkg_head_y);
+    let mut coverage = Coverage::new(pkg_shapes);
+    let pads = parse_easyeda_footprint_pads(pkg_shapes, pkg_head_x, pkg_head_y, &mut coverage);
 
     // Mechanical holes alone are not a footprint the symbol pins can land on.
     if pads.iter().all(|pad| pad["type"] == "np_thru_hole") {
@@ -606,22 +634,28 @@ where
         )));
     }
 
-    let footprint_graphics = match parse_easyeda_graphics(&pkg_shapes, pkg_head_x, pkg_head_y) {
-        Ok(graphics) => graphics,
-        Err(reason) => return Ok(import_plan_blocked(reason)),
-    };
+    let footprint_graphics =
+        match parse_easyeda_graphics(pkg_shapes, pkg_head_x, pkg_head_y, &mut coverage) {
+            Ok(graphics) => graphics,
+            Err(reason) => return Ok(import_plan_blocked(reason)),
+        };
 
-    let (mut source_body, mut body_report) = match body_outline::parse(
-        &pkg_shapes,
+    let (mut source_body, mut body_report, mut body_fallback) = match body_outline::parse(
+        pkg_shapes,
         [pkg_head_x, pkg_head_y],
+        &mut coverage,
     ) {
-        body_outline::BodyOutline::Absent => (None, None),
-        body_outline::BodyOutline::Rectangle(corners) => (
-            Some(crate::tools::library::SourceBody {
-                corners,
-                layer: "F.Fab",
-                written: false,
-            }),
+        body_outline::BodyOutline::Absent => (None, None, Some("no_source_body")),
+        body_outline::BodyOutline::Rectangle { record, corners } => (
+            Some((
+                record,
+                crate::tools::library::SourceBody {
+                    corners,
+                    layer: "F.Fab",
+                    written: false,
+                },
+            )),
+            None,
             None,
         ),
         body_outline::BodyOutline::Unsupported { record_count } => (
@@ -632,6 +666,7 @@ where
                 "record_count": record_count,
                 "reason": "expected one solid axis-aligned rectangle drawn with absolute M and L segments and a closing Z"
             })),
+            Some("unsupported_source_body"),
         ),
     };
 
@@ -701,18 +736,21 @@ where
     let fp_res = crate::tools::library::create_footprint_with_source(
         &fp_args,
         crate::tools::library::CourtyardSides::CopperPads,
-        (!footprint_graphics.is_empty()).then_some(&mut verified_footprint),
-        source_body.as_mut(),
+        Some(&mut verified_footprint),
+        source_body.as_mut().map(|(_, body)| body),
     )
     .await?;
     if fp_res.is_error {
         return Ok(fp_res);
     }
     // Report the layer the footprint writer used for the source body.
-    if let Some(body) = source_body {
+    if let Some((record, body)) = source_body {
         body_report = Some(if body.written {
+            coverage.convert(record);
             json!({"status": "converted", "source_layer": 99, "layer": body.layer})
         } else {
+            coverage.omit(record, Omission::UnsupportedGeometry);
+            body_fallback = Some("unsupported_source_body");
             json!({
                 "status": "unsupported",
                 "source_layer": 99,
@@ -794,7 +832,7 @@ where
     // but schematic placement has not started. Preserve the original error kind.
     let model_3d_report = if include_3d {
         match attach_easyeda_3d_model_with(
-            &pkg_shapes,
+            pkg_shapes,
             [pkg_head_x, pkg_head_y],
             &project_dir,
             &footprint_name,
@@ -869,6 +907,12 @@ where
         "source_attribution": EASYEDA_ATTRIBUTION
     });
 
+    body["footprint_coverage"] = coverage.report(
+        pkg_shapes,
+        &pkg_data["layers"],
+        &verified_footprint,
+        body_fallback,
+    );
     if let Some(report) = body_report {
         body["footprint_body_outline"] = report;
     }
@@ -1671,7 +1715,8 @@ mod tests {
 
         let pkg_head_x = 3926.228;
         let pkg_head_y = 2997.5;
-        let pads = parse_easyeda_footprint_pads(&shapes, pkg_head_x, pkg_head_y);
+        let mut coverage = Coverage::new(&shapes);
+        let pads = parse_easyeda_footprint_pads(&shapes, pkg_head_x, pkg_head_y, &mut coverage);
 
         assert_eq!(pads.len(), 2);
 
@@ -1932,6 +1977,7 @@ mod tests {
         assert!(result.is_error, "{:?}", result.content);
         let body = body_of(&result);
         assert_eq!(body["success"], false);
+        assert!(body.get("footprint_coverage").is_none());
         assert_eq!(body["error"]["kind"], "conflict");
         assert!(body["message"].as_str().unwrap().contains("changed"));
         let graphics = &body["footprint_graphics"];
@@ -2039,6 +2085,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn served_import_counts_omitted_source_records_on_mixed_layers() {
+        let project = tempfile::tempdir().unwrap();
+        let mut bundle = mock_bundle("https://example.com/mock.pdf");
+        let pkg = &mut bundle["packageDetail"]["dataStr"];
+        pkg["layers"] = json!([
+            "3~TopSilkLayer~yellow",
+            "4~UnusedBottomSilk",
+            "87~UnmappedLayer",
+            "101~ComponentPolarityLayer"
+        ]);
+        pkg["shape"].as_array_mut().unwrap().extend([
+            json!("TRACK~1~3~~110 120 130 140 140 150~gge33~0"),
+            json!("ARC~1~3~~M 100 100 A 10 10 0 0 1 120 100~~gge34"),
+            json!("ARC~1~3~~M 120 100 A 10 10 0 0 1 140 100~~gge35"),
+            json!("TRACK~1~87~~110 120 130 140~gge36~0"),
+            json!("CIRCLE~140~150~5~1~101~gge37~0"),
+            json!("HOLE~120~130~bad~gge38~0"),
+            json!("SVGNODE~{}"),
+            // Malformed records the parsers detect.
+            json!("TRACK~1~3~~10 10 10 10~gge39~0"),
+            json!("TRACK~1~87"),
+            json!("TRACK~1"),
+            json!("CIRCLE~1~2"),
+            json!("PAD"),
+            json!("PAD~RECT~1~2"),
+            json!("HOLE"),
+        ]);
+        let result = served_import_bundle(project.path(), "C9999986", bundle, None).await;
+        assert!(!result.is_error, "{:?}", result.content);
+        let body = body_of(&result);
+        let coverage = &body["footprint_coverage"];
+        assert_eq!(
+            coverage,
+            &json!({
+                "omissions": [
+                    {"record_type": "ARC", "source_layer_id": "3", "source_layer_name": "TopSilkLayer",
+                     "count": 2, "reason": "unsupported_record", "purpose": "artwork"},
+                    {"record_type": "CIRCLE", "source_layer_id": null, "source_layer_name": null,
+                     "count": 1, "reason": "malformed_record", "purpose": "unknown"},
+                    {"record_type": "CIRCLE", "source_layer_id": "101", "source_layer_name": "ComponentPolarityLayer",
+                     "count": 1, "reason": "unmappable_layer", "purpose": "artwork"},
+                    {"record_type": "HOLE", "source_layer_id": null, "source_layer_name": null,
+                     "count": 2, "reason": "malformed_record", "purpose": "mechanical"},
+                    {"record_type": "PAD", "source_layer_id": null, "source_layer_name": null,
+                     "count": 2, "reason": "malformed_record", "purpose": "electrical"},
+                    {"record_type": "TRACK", "source_layer_id": null, "source_layer_name": null,
+                     "count": 1, "reason": "malformed_record", "purpose": "unknown"},
+                    {"record_type": "TRACK", "source_layer_id": "3", "source_layer_name": "TopSilkLayer",
+                     "count": 1, "reason": "malformed_record", "purpose": "artwork"},
+                    {"record_type": "TRACK", "source_layer_id": "87", "source_layer_name": "UnmappedLayer",
+                     "count": 1, "reason": "unmappable_layer", "purpose": "unknown"},
+                    {"record_type": "TRACK", "source_layer_id": "87", "source_layer_name": "UnmappedLayer",
+                     "count": 1, "reason": "malformed_record", "purpose": "unknown"}
+                ],
+                "fallbacks": [{"kind": "fabrication_body", "layer": "F.Fab", "reason": "no_source_body"}]
+            })
+        );
+        let path = body["footprint_path"].as_str().unwrap();
+        let saved = copperpour_sexp::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(saved.find_all("pad").len(), 2);
+        // The extra track is one source record that produced two saved segments,
+        // and the zero-length track wrote none.
+        assert_eq!(saved.find_all("fp_line").len(), 3);
+        assert!(saved.find_all("fp_arc").is_empty());
+        assert!(saved.find_all("fp_circle").is_empty());
+        assert_eq!(
+            saved.find_all("fp_poly")[0].find_str("layer"),
+            Some("F.Fab")
+        );
+    }
+
+    #[tokio::test]
+    async fn served_import_reports_verified_fallbacks_without_omissions() {
+        let project = tempfile::tempdir().unwrap();
+        let mut bundle = mock_bundle("https://example.com/mock.pdf");
+        bundle["packageDetail"]["dataStr"]["shape"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|record| record.as_str().unwrap().starts_with("PAD~"));
+        let result = served_import_bundle(project.path(), "C9999987", bundle, None).await;
+        assert!(!result.is_error, "{:?}", result.content);
+        let body = body_of(&result);
+        assert_eq!(
+            body["footprint_coverage"],
+            json!({
+                "omissions": [],
+                "fallbacks": [
+                    {"kind": "silkscreen", "layer": "F.SilkS", "reason": "no_usable_source_silk"},
+                    {"kind": "fabrication_body", "layer": "F.Fab", "reason": "no_source_body"}
+                ]
+            })
+        );
+        let path = body["footprint_path"].as_str().unwrap();
+        let saved = copperpour_sexp::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(saved.find_all("pad").len(), 2);
+        assert!(saved
+            .find_all("fp_rect")
+            .iter()
+            .any(|rect| rect.find_str("layer") == Some("F.SilkS")));
+        assert_eq!(
+            saved.find_all("fp_poly")[0].find_str("layer"),
+            Some("F.Fab")
+        );
+    }
+
+    #[tokio::test]
     async fn served_import_uses_source_body_in_place_of_the_generated_fab_outline() {
         use copperpour_sexp::SexpNode;
 
@@ -2121,6 +2273,13 @@ mod tests {
             assert!(!baseline.is_error, "{:?}", baseline.content);
             let baseline_body = body_of(&baseline);
             assert!(baseline_body.get("footprint_body_outline").is_none());
+            assert!(
+                baseline_body["footprint_coverage"]["fallbacks"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!({"kind": "fabrication_body", "layer": "F.Fab", "reason": "no_source_body"})),
+                "{lcsc_id}"
+            );
             let baseline_path = baseline_body["footprint_path"].as_str().unwrap();
             let baseline_saved =
                 copperpour_sexp::parse_sexp(&std::fs::read_to_string(baseline_path).unwrap())
@@ -2136,6 +2295,25 @@ mod tests {
             let body = body_of(&result);
             assert_eq!(body["footprint_body_outline"]["status"], "converted");
             assert_eq!(body["footprint_body_outline"]["layer"], "F.Fab");
+            // The written body is neither an omission nor a fallback.
+            let coverage = &body["footprint_coverage"];
+            assert!(
+                !coverage["omissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|omission| omission["record_type"] == "SOLIDREGION"
+                        && omission["source_layer_id"] == "99"),
+                "{lcsc_id}: {coverage}"
+            );
+            assert!(
+                !coverage["fallbacks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|fallback| fallback["kind"] == "fabrication_body"),
+                "{lcsc_id}: {coverage}"
+            );
 
             let path = body["footprint_path"].as_str().unwrap();
             let saved =
@@ -2216,6 +2394,21 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("back"));
+        // The unwritten body is an omission, and the generated outline and
+        // silk on the back are the fallbacks.
+        assert_eq!(
+            body["footprint_coverage"],
+            json!({
+                "omissions": [
+                    {"record_type": "SOLIDREGION", "source_layer_id": "99", "source_layer_name": null,
+                     "count": 1, "reason": "unsupported_geometry", "purpose": "artwork"}
+                ],
+                "fallbacks": [
+                    {"kind": "silkscreen", "layer": "B.SilkS", "reason": "no_usable_source_silk"},
+                    {"kind": "fabrication_body", "layer": "B.Fab", "reason": "unsupported_source_body"}
+                ]
+            })
+        );
 
         let path = body["footprint_path"].as_str().unwrap();
         let saved = copperpour_sexp::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -2223,6 +2416,11 @@ mod tests {
             .find_all("pad")
             .iter()
             .all(|pad| pad.find_str("layers") == Some("B.Cu")));
+        // The generated silk rectangle is still saved on the back.
+        assert!(saved
+            .find_all("fp_rect")
+            .iter()
+            .any(|rect| rect.find_str("layer") == Some("B.SilkS")));
         // The generated pad-based outline stays; no front body is added.
         let polygons = saved.find_all("fp_poly");
         assert_eq!(polygons.len(), 1);
@@ -2256,6 +2454,18 @@ mod tests {
         assert_eq!(body["footprint_body_outline"]["status"], "unsupported");
         assert_eq!(body["footprint_body_outline"]["source_layer"], 99);
         assert_eq!(body["footprint_body_outline"]["record_count"], 1);
+        assert_eq!(
+            body["footprint_coverage"],
+            json!({
+                "omissions": [
+                    {"record_type": "SOLIDREGION", "source_layer_id": "99", "source_layer_name": null,
+                     "count": 1, "reason": "unsupported_geometry", "purpose": "artwork"}
+                ],
+                "fallbacks": [
+                    {"kind": "fabrication_body", "layer": "F.Fab", "reason": "unsupported_source_body"}
+                ]
+            })
+        );
         let path = body["footprint_path"].as_str().unwrap();
         let saved = copperpour_sexp::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
         let polygons = saved.find_all("fp_poly");
@@ -2520,6 +2730,12 @@ mod tests {
             .collect();
         assert_eq!(holes.len(), 2, "only the two usable holes are written");
         assert!(holes.iter().all(|x| x.abs() == 10.0), "{holes:?}");
+        // The skipped hole is reported, not dropped silently.
+        assert_eq!(
+            body_of(&result)["footprint_coverage"]["omissions"],
+            json!([{"record_type": "HOLE", "source_layer_id": null, "source_layer_name": null,
+                    "count": 1, "reason": "malformed_record", "purpose": "mechanical"}])
+        );
     }
 
     #[tokio::test]

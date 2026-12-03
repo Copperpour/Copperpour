@@ -1,35 +1,57 @@
 use serde_json::Value;
 use svgtypes::{PathParser, PathSegment};
 
+use super::footprint_coverage::{Coverage, Omission};
+
 pub(super) enum BodyOutline {
     Absent,
     Unsupported {
         record_count: usize,
     },
-    /// Opposite corners, in millimetres from the package origin.
-    Rectangle([(f64, f64); 2]),
+    /// Opposite corners, in millimetres from the package origin. The caller
+    /// records the source record's coverage once the footprint writer says
+    /// whether it wrote the body.
+    Rectangle {
+        record: usize,
+        corners: [(f64, f64); 2],
+    },
 }
 
 /// ComponentShapeLayer describes the physical body in the EasyEDA preview.
 /// Keep one solid, axis-aligned rectangle for the fabrication outline.
-pub(super) fn parse(shapes: &[Value], origin: [f64; 2]) -> BodyOutline {
-    let mut records = shapes
+pub(super) fn parse(shapes: &[Value], origin: [f64; 2], coverage: &mut Coverage) -> BodyOutline {
+    let records: Vec<_> = shapes
         .iter()
-        .filter_map(Value::as_str)
-        .filter_map(|record| record.strip_prefix("SOLIDREGION~99~"));
-    let Some(record) = records.next() else {
+        .enumerate()
+        .filter_map(|(index, record)| {
+            Some((index, record.as_str()?.strip_prefix("SOLIDREGION~99~")?))
+        })
+        .collect();
+    if records.is_empty() {
         return BodyOutline::Absent;
-    };
-    let record_count = 1 + records.count();
-    if record_count == 1 {
+    }
+    if let [(index, record)] = records.as_slice() {
         let fields: Vec<_> = record.split('~').collect();
         if let ["", path, "solid", ..] = fields.as_slice() {
             if let Some(corners) = parse_rectangle(path, origin) {
-                return BodyOutline::Rectangle(corners);
+                return BodyOutline::Rectangle {
+                    record: *index,
+                    corners,
+                };
             }
         }
     }
-    BodyOutline::Unsupported { record_count }
+    for (index, record) in &records {
+        let reason = if record.split('~').count() < 3 {
+            Omission::MalformedRecord
+        } else {
+            Omission::UnsupportedGeometry
+        };
+        coverage.omit(*index, reason);
+    }
+    BodyOutline::Unsupported {
+        record_count: records.len(),
+    }
 }
 
 /// More points than any rectangle drawn with a few extra edge points needs.
@@ -146,18 +168,54 @@ mod tests {
         let origin = [100.0, 100.0];
         let path = "M 100 100 L 120 100 120 120 100 120 Z";
         let region = |fill: &str| Value::from(format!("SOLIDREGION~99~~{path}~{fill}~gge1~~~~0"));
+        let track = Value::from("TRACK~1~99~~100 100 120 100~gge2~0");
+        let parse_with_coverage = |shapes: &[Value]| {
+            let mut coverage = Coverage::new(shapes);
+            let outline = parse(shapes, origin, &mut coverage);
+            let outcomes: Vec<_> = (0..shapes.len()).map(|i| coverage.omission(i)).collect();
+            (outline, outcomes)
+        };
+
+        // The caller records the converted body once it is written.
+        let (outline, outcomes) = parse_with_coverage(&[track.clone(), region("solid")]);
         assert!(matches!(
-            parse(&[region("solid")], origin),
-            BodyOutline::Rectangle([(0.0, 0.0), (5.08, 5.08)])
+            outline,
+            BodyOutline::Rectangle {
+                record: 1,
+                corners: [(0.0, 0.0), (5.08, 5.08)]
+            }
         ));
+        assert_eq!(outcomes, [Some(Omission::UnsupportedRecord); 2]);
+
+        let (outline, outcomes) = parse_with_coverage(&[region("solid"), track, region("solid")]);
         assert!(matches!(
-            parse(&[region("solid"), region("solid")], origin),
+            outline,
             BodyOutline::Unsupported { record_count: 2 }
         ));
+        assert_eq!(
+            outcomes,
+            [
+                Some(Omission::UnsupportedGeometry),
+                Some(Omission::UnsupportedRecord),
+                Some(Omission::UnsupportedGeometry)
+            ]
+        );
+
+        let (outline, outcomes) = parse_with_coverage(&[region("cutout")]);
         assert!(matches!(
-            parse(&[region("cutout")], origin),
+            outline,
             BodyOutline::Unsupported { record_count: 1 }
         ));
-        assert!(matches!(parse(&[], origin), BodyOutline::Absent));
+        assert_eq!(outcomes, [Some(Omission::UnsupportedGeometry)]);
+
+        let (outline, outcomes) =
+            parse_with_coverage(&[Value::from(format!("SOLIDREGION~99~~{path}"))]);
+        assert!(matches!(
+            outline,
+            BodyOutline::Unsupported { record_count: 1 }
+        ));
+        assert_eq!(outcomes, [Some(Omission::MalformedRecord)]);
+
+        assert!(matches!(parse_with_coverage(&[]).0, BodyOutline::Absent));
     }
 }
