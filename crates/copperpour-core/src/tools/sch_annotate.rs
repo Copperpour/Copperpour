@@ -1254,6 +1254,7 @@ fn placements_on_other_sheets(
 pub(crate) struct DesignatorsInUse {
     schematic: std::path::PathBuf,
     project: String,
+    operation: &'static str,
     /// The argument that named the designator, which a refusal names.
     argument: &'static str,
     /// The other sheets' placements, and the files that could not be read.
@@ -1261,10 +1262,16 @@ pub(crate) struct DesignatorsInUse {
 }
 
 impl DesignatorsInUse {
-    pub(crate) fn new(schematic: &Path, project: &str, argument: &'static str) -> Self {
+    pub(crate) fn new(
+        schematic: &Path,
+        project: &str,
+        operation: &'static str,
+        argument: &'static str,
+    ) -> Self {
         Self {
             schematic: schematic.to_path_buf(),
             project: project.to_string(),
+            operation,
             argument,
             other_sheets: None,
         }
@@ -1286,16 +1293,9 @@ impl DesignatorsInUse {
         if parse_designator(reference).number.is_none() {
             return Ok(());
         }
-        let tree = parse_sexp(&sheet.to_source()).map_err(|error| {
-            CallToolResult::error(format!(
-                "the schematic could not be read for its designators: {error}"
-            ))
-        })?;
-        let own = placed_symbols(&tree).map_err(|error| {
-            CallToolResult::error(format!(
-                "the schematic could not be read for its designators: {error}"
-            ))
-        })?;
+        let tree = parse_sexp(&sheet.to_source())
+            .map_err(|error| self.designator_read_refusal(error.to_string()))?;
+        let own = placed_symbols(&tree).map_err(|error| self.designator_read_refusal(error))?;
         let (others, _) =
             self.other_sheets.get_or_insert_with(
                 || match crate::tools::resolve_schematic_ownership(&self.schematic) {
@@ -1372,6 +1372,17 @@ impl DesignatorsInUse {
                  not one. {remedy}"
             ),
         ))
+    }
+
+    fn designator_read_refusal(&self, reason: String) -> CallToolResult {
+        let message = format!("the schematic could not be read for its designators: {reason}");
+        CallToolResult::error_kind(
+            ToolErrorKind::PlanBlocked {
+                operation: self.operation.into(),
+                reasons: vec![format!("{}: {reason}", self.schematic.display())],
+            },
+            message,
+        )
     }
 
     /// Name the sheet files whose designators could not be read, in

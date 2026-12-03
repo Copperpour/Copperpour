@@ -88,6 +88,7 @@ pub(crate) async fn handle_add_schematic_component(
     let mut in_use = crate::tools::sch_annotate::DesignatorsInUse::new(
         &sch_path,
         &context.project_name,
+        "add_schematic_component",
         "reference",
     );
 

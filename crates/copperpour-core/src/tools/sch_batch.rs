@@ -787,8 +787,12 @@ async fn handle_batch_place_components(
     let catalog = crate::sourcing::LcscCatalog::resolve(args, _ctx);
     let mut errors: Vec<String> = Vec::new();
     let mut failures: Vec<Value> = Vec::new();
-    let mut in_use =
-        super::sch_annotate::DesignatorsInUse::new(&sch_path, &context.project_name, "reference");
+    let mut in_use = super::sch_annotate::DesignatorsInUse::new(
+        &sch_path,
+        &context.project_name,
+        "batch_place_components",
+        "reference",
+    );
 
     for (index, comp) in components.iter().enumerate() {
         let Some(lib_id) = comp["lib_id"].as_str() else {
@@ -887,7 +891,11 @@ async fn handle_batch_place_components(
             Err(error) => {
                 let kind = crate::mcp::error::extract_error_kind(&error)
                     .unwrap_or_else(|| "placement_failed".to_string());
-                let message = error_text(&error);
+                let message = if kind == "plan_blocked" {
+                    placement_error_message(&error)
+                } else {
+                    error_text(&error)
+                };
                 errors.push(message.clone());
                 failures.push(json!({
                     "index": index,
