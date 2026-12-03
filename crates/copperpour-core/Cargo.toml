@@ -36,6 +36,7 @@ toml.workspace = true
 dirs.workspace = true
 rusqlite = { workspace = true, optional = true }
 usvg.workspace = true
+svgtypes = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }
 tempfile = "3"
 
@@ -47,7 +48,7 @@ default = ["jlcpcb", "freerouting", "native-bridge", "issue-reporting"]
 # JLCPCB / LCSC parts catalog: the local cache, its download, the LCSC and
 # EasyEDA lookups, and the order upload (#208). JLCPCB fabrication and assembly
 # output don't need it.
-jlcpcb = ["dep:rusqlite", "dep:reqwest", "dep:zip"]
+jlcpcb = ["dep:rusqlite", "dep:reqwest", "dep:zip", "dep:svgtypes"]
 # Freerouting discovery and headless routing: a Java subprocess, no network.
 freerouting = ["dep:zip"]
 # The KiCad plugin's native Specctra export bridge: HTTP to localhost only.

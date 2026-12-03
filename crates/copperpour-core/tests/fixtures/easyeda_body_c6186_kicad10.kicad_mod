@@ -1,0 +1,141 @@
+(footprint "MOCK-PKG-40P"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(descr "MOCK-PKG-40P [Source: JLCEDA/EasyEDA Official Library (https://easyeda.com / https://lceda.cn/)]")
+	(property "Reference" "REF**"
+		(at 0.04 -4.1 0)
+		(layer "F.SilkS")
+		(uuid "486958e8-b66f-4e70-9067-77f015fe2e49")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "MOCK-PKG-40P"
+		(at 0.04 4.1 0)
+		(layer "F.Fab")
+		(uuid "079b8cf9-d2fd-40af-9732-0fe7a3f236c7")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "2e20933f-fba7-4e89-baa9-4b3f093806a0")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "32bd8943-bed7-4816-bbc2-423b37246d8b")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(attr smd)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_line
+		(start -1.571 -3.326)
+		(end 1.371 -3.326)
+		(stroke
+			(width 0.152)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "8575af0c-81c0-4951-8ec0-1745ae8c3e85")
+	)
+	(fp_line
+		(start -1.571 3.326)
+		(end -1.571 -3.326)
+		(stroke
+			(width 0.152)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "faa91cc9-e035-45fe-8db5-6b7d1a634969")
+	)
+	(fp_line
+		(start 1.371 -3.326)
+		(end 1.371 3.326)
+		(stroke
+			(width 0.152)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "289a2982-d73d-43f4-a8f3-3ef0ca1ed08e")
+	)
+	(fp_line
+		(start 1.371 3.326)
+		(end -1.571 3.326)
+		(stroke
+			(width 0.152)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "83c93d30-e43a-4e21-8a34-4544add0d921")
+	)
+	(fp_rect
+		(start -4.39 -3.1)
+		(end 4.47 3.1)
+		(stroke
+			(width 0.05)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "47b6d0c3-1daa-4cb4-82c6-01846de6a463")
+	)
+	(fp_poly
+		(pts
+			(xy -1.85 -3.25) (xy 1.65 -3.25) (xy 1.65 2.375) (xy 0.775 3.25) (xy -1.85 3.25)
+		)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.Fab")
+		(uuid "4e47c898-efa0-489f-8762-eb18d6f0e07a")
+	)
+	(pad "1" smd rect
+		(at 2.97 2.3)
+		(size 2.5 1.1)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "f0a9e3fe-e60d-4b0c-b50e-0a2e5ae5c79b")
+	)
+	(pad "2" smd rect
+		(at 2.97 0)
+		(size 2.5 1.1)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "78e3d2f9-b36c-4fb1-b59c-f580aca01d05")
+	)
+	(pad "3" smd rect
+		(at 2.97 -2.3)
+		(size 2.5 1.1)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "46a4808e-0f40-46f0-83f3-14c73132b83f")
+	)
+	(pad "4" smd rect
+		(at -2.97 0)
+		(size 2.34 3.6)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(uuid "e3a665ec-d404-4fb6-9c83-820082646281")
+	)
+	(embedded_fonts no)
+)

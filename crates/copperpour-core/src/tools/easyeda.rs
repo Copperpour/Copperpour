@@ -19,6 +19,9 @@ use crate::tools::{invalid_arg, opt_bool_flag, opt_f64, opt_str, require_str, To
 // The EasyEDA download moved to `sourcing::easyeda` (#209).
 use crate::sourcing::easyeda::{fetch_easyeda_3d_assets, fetch_easyeda_bundle};
 
+#[path = "easyeda_body_outline.rs"]
+mod body_outline;
+
 pub(crate) const EASYEDA_ATTRIBUTION: &str =
     "JLCEDA/EasyEDA Official Library (https://easyeda.com / https://lceda.cn/)";
 
@@ -608,6 +611,30 @@ where
         Err(reason) => return Ok(import_plan_blocked(reason)),
     };
 
+    let (mut source_body, mut body_report) = match body_outline::parse(
+        &pkg_shapes,
+        [pkg_head_x, pkg_head_y],
+    ) {
+        body_outline::BodyOutline::Absent => (None, None),
+        body_outline::BodyOutline::Rectangle(corners) => (
+            Some(crate::tools::library::SourceBody {
+                corners,
+                layer: "F.Fab",
+                written: false,
+            }),
+            None,
+        ),
+        body_outline::BodyOutline::Unsupported { record_count } => (
+            None,
+            Some(json!({
+                "status": "unsupported",
+                "source_layer": 99,
+                "record_count": record_count,
+                "reason": "expected one solid axis-aligned rectangle drawn with absolute M and L segments and a closing Z"
+            })),
+        ),
+    };
+
     // 1. Create Symbol Library and Symbol
     let sym_lib_path = project_dir.join(format!("{library_name}.kicad_sym"));
     let symbol_desc = format!("{} [Source: {}]", description, EASYEDA_ATTRIBUTION);
@@ -675,10 +702,24 @@ where
         &fp_args,
         crate::tools::library::CourtyardSides::CopperPads,
         (!footprint_graphics.is_empty()).then_some(&mut verified_footprint),
+        source_body.as_mut(),
     )
     .await?;
     if fp_res.is_error {
         return Ok(fp_res);
+    }
+    // Report the layer the footprint writer used for the source body.
+    if let Some(body) = source_body {
+        body_report = Some(if body.written {
+            json!({"status": "converted", "source_layer": 99, "layer": body.layer})
+        } else {
+            json!({
+                "status": "unsupported",
+                "source_layer": 99,
+                "record_count": 1,
+                "reason": "every copper pad is on the back, so the generated outline is on B.Fab; layer-99 artwork maps to F.Fab"
+            })
+        });
     }
 
     let mut applied_layers = Vec::new();
@@ -714,7 +755,12 @@ where
                 "unattempted_layers": batches.map(|(layer, _)| layer).collect::<Vec<_>>(),
                 "recovery": "Inspect the reported library files and verify their graphics before retrying."
             });
-            return Ok(import_partial_failure(body, &sym_lib_path, &fp_path));
+            return Ok(import_partial_failure(
+                body,
+                &sym_lib_path,
+                &fp_path,
+                body_report.as_ref(),
+            ));
         }
         applied_layers.push(layer);
     }
@@ -766,6 +812,7 @@ where
                     body_of(&result),
                     &sym_lib_path,
                     &fp_path,
+                    body_report.as_ref(),
                 ))
             }
         }
@@ -822,6 +869,9 @@ where
         "source_attribution": EASYEDA_ATTRIBUTION
     });
 
+    if let Some(report) = body_report {
+        body["footprint_body_outline"] = report;
+    }
     if let Some(placement) = placement_readback {
         body["placement"] = placement;
     }
@@ -1330,8 +1380,12 @@ fn import_partial_failure(
     mut body: serde_json::Value,
     symbol_path: &std::path::Path,
     footprint_path: &std::path::Path,
+    body_outline: Option<&serde_json::Value>,
 ) -> CallToolResult {
     body["success"] = json!(false);
+    if let Some(report) = body_outline {
+        body["footprint_body_outline"] = report.clone();
+    }
     body["imported"] = json!({
         "symbol_path": symbol_path.display().to_string(),
         "footprint_path": footprint_path.display().to_string(),
@@ -1693,6 +1747,15 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .extend(shapes.iter().map(|shape| json!(shape)));
+        served_import_bundle(project, lcsc_id, bundle, expected_pending_kind).await
+    }
+
+    async fn served_import_bundle(
+        project: &std::path::Path,
+        lcsc_id: &str,
+        bundle: serde_json::Value,
+        expected_pending_kind: Option<&str>,
+    ) -> CallToolResult {
         let cache_dir = easyeda_cache_dir().unwrap();
         std::fs::create_dir_all(&cache_dir).unwrap();
         let cache_file = cache_dir.join(format!("{lcsc_id}.json"));
@@ -1937,6 +2000,7 @@ mod tests {
             &[
                 "TRACK~2~4~~110 90 130 80~gge31~0",
                 "CIRCLE~140~150~5~1~12~gge32~0",
+                "SOLIDREGION~99~~M 95 95 L 110 95 110 105 95 105 Z~solid~gge50",
             ],
             Some("mutation_outcome_uncertain"),
         )
@@ -1948,6 +2012,7 @@ mod tests {
         let graphics = &body["footprint_graphics"];
         assert_eq!(graphics["stage"], "write_footprint_graphics");
         assert_eq!(graphics["status"], "uncertain");
+        assert_eq!(body["footprint_body_outline"]["status"], "converted");
         assert_eq!(graphics["layer"], "F.Fab");
         assert_eq!(graphics["applied_layers"], json!(["B.SilkS"]));
         assert_eq!(graphics["unattempted_layers"], json!(["F.SilkS"]));
@@ -1971,6 +2036,232 @@ mod tests {
             .iter()
             .any(|circle| circle.find_str("layer") == Some("F.Fab")));
         assert!(!project.path().join("fp-lib-table").exists());
+    }
+
+    #[tokio::test]
+    async fn served_import_uses_source_body_in_place_of_the_generated_fab_outline() {
+        use copperpour_sexp::SexpNode;
+
+        fn preserved_items(root: &SexpNode) -> Vec<Vec<&SexpNode>> {
+            root.children()
+                .unwrap()
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item.head(),
+                        Some("pad" | "fp_rect" | "fp_circle" | "fp_line")
+                    )
+                })
+                .map(|item| {
+                    item.children()
+                        .unwrap()
+                        .iter()
+                        .filter(|child| child.head() != Some("uuid"))
+                        .collect()
+                })
+                .collect()
+        }
+
+        /// The body, pads, and courtyard, without UUIDs, in a fixed order:
+        /// KiCad sorts graphics and pads when it saves.
+        fn body_pads_and_courtyard(root: &SexpNode) -> Vec<String> {
+            let mut items: Vec<_> = root
+                .children()
+                .unwrap()
+                .iter()
+                .filter(|item| match item.head() {
+                    Some("fp_poly" | "pad") => true,
+                    Some("fp_rect") => item.find_str("layer").is_some_and(|l| l.ends_with("CrtYd")),
+                    _ => false,
+                })
+                .map(|item| {
+                    let children: Vec<_> = item
+                        .children()
+                        .unwrap()
+                        .iter()
+                        .filter(|child| child.head() != Some("uuid"))
+                        .collect();
+                    format!("{children:?}")
+                })
+                .collect();
+            items.sort();
+            items
+        }
+
+        // Provenance in tests/fixtures/easyeda_body_kicad10.README.md.
+        for (lcsc_id, fixture, expected_vertices, kicad) in [
+            (
+                "C9999989",
+                include_str!("../../tests/fixtures/easyeda-c2834716-holes.json"),
+                [(-11.0, 2.5), (-11.0, -2.5), (11.0, -2.5), (11.0, 2.5)],
+                include_str!("../../tests/fixtures/easyeda_body_c2834716_kicad10.kicad_mod"),
+            ),
+            (
+                "C9999985",
+                include_str!("../../tests/fixtures/easyeda-c6186-body.json"),
+                [(-1.85, 3.25), (-1.85, -3.25), (1.65, -3.25), (1.65, 3.25)],
+                include_str!("../../tests/fixtures/easyeda_body_c6186_kicad10.kicad_mod"),
+            ),
+        ] {
+            let source: serde_json::Value = serde_json::from_str(fixture).unwrap();
+            let mut bundle = mock_bundle("https://example.com/mock.pdf");
+            let package = &mut bundle["packageDetail"]["dataStr"];
+            package["head"]["x"] = source["head"]["x"].clone();
+            package["head"]["y"] = source["head"]["y"].clone();
+            package["shape"] = source["shape"].clone();
+
+            let mut baseline_bundle = bundle.clone();
+            baseline_bundle["packageDetail"]["dataStr"]["shape"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|record| !record.as_str().unwrap().starts_with("SOLIDREGION~99~"));
+            let baseline_dir = tempfile::tempdir().unwrap();
+            let baseline =
+                served_import_bundle(baseline_dir.path(), lcsc_id, baseline_bundle, None).await;
+            assert!(!baseline.is_error, "{:?}", baseline.content);
+            let baseline_body = body_of(&baseline);
+            assert!(baseline_body.get("footprint_body_outline").is_none());
+            let baseline_path = baseline_body["footprint_path"].as_str().unwrap();
+            let baseline_saved =
+                copperpour_sexp::parse_sexp(&std::fs::read_to_string(baseline_path).unwrap())
+                    .unwrap();
+            let generated = baseline_saved.find_all("fp_poly");
+            assert_eq!(generated.len(), 1);
+            assert_eq!(generated[0].find_str("layer"), Some("F.Fab"));
+            assert_eq!(generated[0].find("pts").unwrap().find_all("xy").len(), 5);
+
+            let project = tempfile::tempdir().unwrap();
+            let result = served_import_bundle(project.path(), lcsc_id, bundle, None).await;
+            assert!(!result.is_error, "{:?}", result.content);
+            let body = body_of(&result);
+            assert_eq!(body["footprint_body_outline"]["status"], "converted");
+            assert_eq!(body["footprint_body_outline"]["layer"], "F.Fab");
+
+            let path = body["footprint_path"].as_str().unwrap();
+            let saved =
+                copperpour_sexp::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let polygons = saved.find_all("fp_poly");
+            assert_eq!(polygons.len(), 1, "{lcsc_id}");
+            let outline = polygons[0];
+            assert_eq!(outline.find_str("layer"), Some("F.Fab"));
+            assert_eq!(outline.find_str("fill"), Some("no"));
+            let vertices: Vec<_> = outline
+                .find("pts")
+                .unwrap()
+                .find_all("xy")
+                .into_iter()
+                .map(|point| (point.get_f64(1).unwrap(), point.get_f64(2).unwrap()))
+                .collect();
+            // The rectangle keeps three source corners; pin 1 gets a chamfer.
+            assert_eq!(vertices.len(), 5, "{lcsc_id}");
+            let kept = expected_vertices
+                .iter()
+                .filter(|corner| vertices.contains(corner))
+                .count();
+            assert_eq!(kept, 3, "{lcsc_id}");
+            let span = |pick: fn(&(f64, f64)) -> f64| {
+                let values = vertices.iter().map(pick);
+                (
+                    values.clone().fold(f64::INFINITY, f64::min),
+                    values.fold(f64::NEG_INFINITY, f64::max),
+                )
+            };
+            let expected_span = |pick: fn(&(f64, f64)) -> f64| {
+                let values = expected_vertices.iter().map(pick);
+                (
+                    values.clone().fold(f64::INFINITY, f64::min),
+                    values.fold(f64::NEG_INFINITY, f64::max),
+                )
+            };
+            assert_eq!(span(|p| p.0), expected_span(|p| p.0), "{lcsc_id}");
+            assert_eq!(span(|p| p.1), expected_span(|p| p.1), "{lcsc_id}");
+            assert_eq!(
+                preserved_items(&saved),
+                preserved_items(&baseline_saved),
+                "{lcsc_id}"
+            );
+            // The source body is not the pad-derived outline it replaces.
+            assert_ne!(generated[0].find("pts"), outline.find("pts"), "{lcsc_id}");
+            // KiCad's resave keeps the body, pads, and courtyard as written.
+            let kicad = copperpour_sexp::parse_sexp(kicad).unwrap();
+            assert_eq!(
+                body_pads_and_courtyard(&saved),
+                body_pads_and_courtyard(&kicad),
+                "{lcsc_id}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn served_import_keeps_generated_back_fab_outline_for_back_only_pads() {
+        let project = tempfile::tempdir().unwrap();
+        let mut bundle = mock_bundle("https://example.com/mock.pdf");
+        let shapes = bundle["packageDetail"]["dataStr"]["shape"]
+            .as_array_mut()
+            .unwrap();
+        for shape in shapes.iter_mut() {
+            let record = shape.as_str().unwrap();
+            if record.starts_with("PAD~") {
+                *shape = json!(record.replacen("~1~~", "~2~~", 1));
+            }
+        }
+        shapes.push(json!(
+            "SOLIDREGION~99~~M 95 95 L 110 95 110 105 95 105 Z~solid~gge50"
+        ));
+        let result = served_import_bundle(project.path(), "C9999984", bundle, None).await;
+        assert!(!result.is_error, "{:?}", result.content);
+        let body = body_of(&result);
+        assert_eq!(body["footprint_body_outline"]["status"], "unsupported");
+        assert!(body["footprint_body_outline"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("back"));
+
+        let path = body["footprint_path"].as_str().unwrap();
+        let saved = copperpour_sexp::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert!(saved
+            .find_all("pad")
+            .iter()
+            .all(|pad| pad.find_str("layers") == Some("B.Cu")));
+        // The generated pad-based outline stays; no front body is added.
+        let polygons = saved.find_all("fp_poly");
+        assert_eq!(polygons.len(), 1);
+        assert_eq!(polygons[0].find_str("layer"), Some("B.Fab"));
+        assert_eq!(polygons[0].find("pts").unwrap().find_all("xy").len(), 5);
+        // The pad envelope spans 1.524 mm in x; the 3.81 mm source body is unused.
+        let xs: Vec<_> = polygons[0]
+            .find("pts")
+            .unwrap()
+            .find_all("xy")
+            .into_iter()
+            .map(|point| point.get_f64(1).unwrap())
+            .collect();
+        let width = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+            - xs.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!(width < 2.0, "{xs:?}");
+    }
+
+    #[tokio::test]
+    async fn served_import_reports_unsupported_body_and_keeps_generated_outline() {
+        let project = tempfile::tempdir().unwrap();
+        let result = served_import_shapes(
+            project.path(),
+            "C9999990",
+            &["SOLIDREGION~99~~M 100 100 Q 110 110 120 100 L 110 90 Z~solid~gge50"],
+            None,
+        )
+        .await;
+        assert!(!result.is_error, "{:?}", result.content);
+        let body = body_of(&result);
+        assert_eq!(body["footprint_body_outline"]["status"], "unsupported");
+        assert_eq!(body["footprint_body_outline"]["source_layer"], 99);
+        assert_eq!(body["footprint_body_outline"]["record_count"], 1);
+        let path = body["footprint_path"].as_str().unwrap();
+        let saved = copperpour_sexp::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let polygons = saved.find_all("fp_poly");
+        assert_eq!(polygons.len(), 1);
+        assert_eq!(polygons[0].find_str("layer"), Some("F.Fab"));
+        assert_eq!(polygons[0].find("pts").unwrap().find_all("xy").len(), 5);
     }
 
     /// Without a datasheet from EasyEDA, the import takes the catalog's, and

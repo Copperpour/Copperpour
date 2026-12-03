@@ -87,6 +87,7 @@ winreg = "0.56"
 
 # SVG parsing (import_svg_logo)
 usvg = "0.48"
+svgtypes = "0.16"
 
 # Rasterization for the visual-feedback tools (copperpour-render). resvg and
 # tiny-skia are pinned EXACTLY: visual baselines compare pixel output across
