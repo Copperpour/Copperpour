@@ -100,9 +100,12 @@ Always call `get_active_toolsets()` first to see what is already loaded.
 
 Follow this sequence for a clean PCB workflow:
 
-1. **Board outline** — `set_board_size` or draw Edge.Cuts geometry. Both outline tools
-   append, so resize with `delete_graphics(layer='Edge.Cuts')` first — a second call
-   without it leaves two overlapping outlines and a DRC failure. An outline of lines
+1. **Board outline** — `set_board_size` or draw Edge.Cuts geometry. `set_board_size`
+   replaces every Edge.Cuts line segment, line-drawn cut-outs included, and refuses
+   when Edge.Cuts holds other shapes.
+   `add_board_outline` appends, so clear the old outline with
+   `delete_graphics(layer='Edge.Cuts')` first — a second call without it leaves two
+   overlapping outlines and a DRC failure. An outline of lines
    and arcs, cut-outs included, is `replace_board_outline`: a dry run, then
    `dry_run: false` with the revision it returned as `expected_plan_revision`; it
    deletes the old Edge.Cuts shapes itself. Take its dimensions from a drawing or the

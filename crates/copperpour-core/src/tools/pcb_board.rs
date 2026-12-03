@@ -1451,10 +1451,13 @@ pub fn tools() -> Vec<ToolDef> {
     let mut tools = vec![
         tool!(
             "set_board_size",
-            "Add a rectangular board outline of the given dimensions on the Edge.Cuts layer. \
-             This appends: on a board that already has an outline it leaves two overlapping \
-             rectangles and a DRC failure, so resizing means calling \
-             delete_graphics(layer='Edge.Cuts') first.",
+            "Set a rectangular board outline of the given dimensions on the Edge.Cuts layer. \
+             Every board-level line segment on Edge.Cuts is replaced, line-drawn cut-outs and \
+             notches included, so one call resizes the board; 'replaced_segments' in the result \
+             says how many segments went. If Edge.Cuts holds any other shape (an arc, circle, \
+             rectangle, polygon or curve), or on a saved file text or a text box, the call is \
+             refused before anything is written: change the outline with replace_board_outline, \
+             or call delete_graphics(layer='Edge.Cuts') first if the rectangle is really wanted.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1631,9 +1634,11 @@ pub fn tools() -> Vec<ToolDef> {
              deleting anything, and the UUIDs it reports can be passed straight back as 'uuids'. \
              Footprints, zones, tracks, vias, and graphics belonging to a footprint are never \
              touched, and neither are reference images (KiCad's API cannot identify one). \
-             This is how a board outline is resized: add_board_outline and set_board_size \
-             append, so calling one twice without deleting the old Edge.Cuts graphics first \
-             leaves two overlapping outlines. Acts on the board open in KiCad when it is \
+             This clears an outline before add_board_outline, which appends: calling it twice \
+             without deleting the old Edge.Cuts graphics first leaves two overlapping \
+             outlines. set_board_size replaces every Edge.Cuts line segment itself, \
+             line-drawn cut-outs included, and refuses when Edge.Cuts holds other shapes. \
+             Acts on the board open in KiCad when it is \
              reachable, else on the file — 'source' says which.",
             json!({
                 "type": "object",
@@ -5775,10 +5780,11 @@ mod svg_logo_tests {
     }
 }
 
-/// `add_board_outline` and `set_board_size` only ever appended, so an outline
-/// was write-once: a second call left two overlapping rectangles and a DRC
-/// failure, and shrinking a board meant deleting the old edges by hand in
-/// KiCad. `delete_graphics` is the missing delete verb.
+/// `add_board_outline` appends (and `set_board_size` did until
+/// mixelpixx/Konnect#314), so an outline was write-once: a second call left two
+/// overlapping rectangles and a DRC failure, and shrinking a board meant
+/// deleting the old edges by hand in KiCad. `delete_graphics` is the missing
+/// delete verb.
 #[cfg(test)]
 mod delete_graphics_tests {
     use super::board_mock::{ctx_talking_to, spawn_kicad_holding_board};
