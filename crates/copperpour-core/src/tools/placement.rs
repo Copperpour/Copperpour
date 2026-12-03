@@ -827,6 +827,22 @@ fn outline_unproven_refusal(operation: &str, bbox: (f64, f64, f64, f64)) -> Call
     )
 }
 
+fn outline_missing_refusal(operation: &str) -> CallToolResult {
+    let reason = "No usable board-level Edge.Cuts outline was found. These planners only read \
+        board-level graphics from the saved board. For a footprint-owned outline, use explicit \
+        move_component calls and validate with KiCad DRC. If the board has no outline at all, use \
+        set_board_size to add an axis-aligned rectangle. If set_board_size returns source: \"ipc\", \
+        save the board with save_project before rerunning the planner. Repair existing board-level \
+        geometry before retrying if a rectangular outline is appropriate for the design.";
+    CallToolResult::error_kind(
+        ToolErrorKind::PlanBlocked {
+            operation: operation.into(),
+            reasons: vec![reason.into()],
+        },
+        format!("{operation} refused to plan. {reason}"),
+    )
+}
+
 /// Apply Set placements to board content via the SAME transform the closed-
 /// board move tools use, by way of a temp file — the plan preview and the
 /// real apply cannot disagree, because they are the same code.
@@ -1178,10 +1194,14 @@ async fn handle_bga_fanout(
     let pitch = match detect_grid_pitch(&pads) {
         Some(p) => p,
         None => {
-            return Ok(CallToolResult::error(format!(
-                "{reference}'s pads do not form a regular grid; fanout planning \
-                 needs a BGA-style pad array"
-            )))
+            let reason = format!("{reference}'s pads do not form a regular grid");
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::InvalidArgument {
+                    field: "reference".into(),
+                    reason: reason.clone(),
+                },
+                format!("{reason}. Choose a footprint with a regular BGA-style pad array."),
+            ));
         }
     };
     let track_width = if pitch <= 0.65 { 0.1 } else { 0.15 };
@@ -1276,7 +1296,7 @@ async fn handle_bga_fanout(
             )
         })
         .collect();
-    let created = match super::with_board_ipc_classified(ctx, &board, move |c, _| {
+    let created = match super::with_bound_board_ipc_classified(ctx, &board, move |c, _| {
         c.apply_fanout(
             &net_stubs,
             &via_list,
@@ -1288,13 +1308,11 @@ async fn handle_bga_fanout(
     })
     .await?
     {
-        Ok(created) => created,
-        Err(failure) => {
-            return Ok(CallToolResult::error(format!(
-                "fanout not applied: {failure}. The plan is unchanged; apply requires \
-                 the board open in a running KiCad."
-            )))
+        Ok(super::BoardBinding::Bound(created)) => created,
+        Ok(super::BoardBinding::Unserved { absence, message }) => {
+            return Ok(super::ipc_unserved_result(absence, &message));
         }
+        Err(failure) => return Ok(super::ipc_failure_result(failure)),
     };
     let mut response = plan;
     response["applied"] = json!(true);
@@ -1330,9 +1348,7 @@ async fn handle_auto_place(
             return Ok(outline_unproven_refusal("auto_place_from_schematic", bbox));
         }
         OutlineShape::Missing => {
-            return Ok(CallToolResult::error(
-                "auto placement needs a board outline; add Edge.Cuts first (set_board_size)",
-            ));
+            return Ok(outline_missing_refusal("auto_place_from_schematic"));
         }
     };
 
@@ -1702,9 +1718,7 @@ async fn handle_force_directed(
             ));
         }
         OutlineShape::Missing => {
-            return Ok(CallToolResult::error(
-                "force-directed refinement needs a board outline (Edge.Cuts)",
-            ));
+            return Ok(outline_missing_refusal("refine_placement_force_directed"));
         }
     };
     let (board_w, board_h) = (ox1 - ox0, oy1 - oy0);
@@ -5210,6 +5224,238 @@ mod tests {
         .await
         .unwrap();
         assert!(result.is_error);
+    }
+
+    #[tokio::test]
+    async fn served_placement_refusals_report_structured_error_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = fixture_copy(&dir);
+        let without_outline = std::fs::read_to_string(&board)
+            .unwrap()
+            .replace("(layer \"Edge.Cuts\")", "(layer \"Dwgs.User\")");
+        let no_outline = write_variant(&dir, "no_outline.kicad_pcb", without_outline);
+        let footprint_outline = dir.path().join("mech1.kicad_pcb");
+        std::fs::copy(footprint_outline_fixture("mech1"), &footprint_outline).unwrap();
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            ipc_address: format!("ipc://{}", dir.path().join("no-editor.sock").display()),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let mut cases = vec![
+            (
+                "plan_bga_fanout",
+                &board,
+                json!({"board": board, "reference": "R1"}),
+                "invalid_argument",
+                "field",
+                "reference",
+            ),
+            (
+                "plan_bga_fanout",
+                &board,
+                json!({"board": board, "reference": "U2", "apply": true}),
+                "editor_unavailable",
+                "editor",
+                "pcb",
+            ),
+        ];
+        for path in [&no_outline, &footprint_outline] {
+            for name in [
+                "auto_place_from_schematic",
+                "refine_placement_force_directed",
+            ] {
+                cases.push((
+                    name,
+                    path,
+                    json!({"board": path, "dry_run": false}),
+                    "plan_blocked",
+                    "operation",
+                    name,
+                ));
+            }
+        }
+        for (id, (name, path, arguments, kind, field, value)) in cases.into_iter().enumerate() {
+            let before = std::fs::read(path).unwrap();
+            let response = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                }))
+                .await
+                .unwrap()
+                .result
+                .unwrap();
+            assert_eq!(response["isError"], true, "{name}: {response}");
+            let payload = response["content"][0]["text"].as_str().unwrap();
+            let body: serde_json::Value = serde_json::from_str(payload)
+                .unwrap_or_else(|_| panic!("{name} returned a plain-text refusal: {payload}"));
+            assert_eq!(body["error"]["kind"], kind, "{name}: {body}");
+            assert_eq!(body["error"][field], value, "{name}: {body}");
+            if kind == "editor_unavailable" {
+                assert!(body["recovery"].is_object(), "{body}");
+            }
+            if kind == "plan_blocked" {
+                let reason = body["error"]["reasons"][0].as_str().unwrap();
+                for expected in [
+                    "board-level Edge.Cuts",
+                    "These planners only read board-level graphics from the saved board.",
+                    "For a footprint-owned outline, use explicit move_component calls",
+                    "If the board has no outline at all, use set_board_size",
+                    "If set_board_size returns source: \"ipc\", save the board with save_project \
+                     before rerunning the planner.",
+                ] {
+                    assert!(
+                        reason.contains(expected),
+                        "{name} on {}: {reason:?} is missing {expected:?}",
+                        path.display()
+                    );
+                }
+            }
+            assert_eq!(std::fs::read(path).unwrap(), before, "{name} wrote to disk");
+        }
+    }
+
+    #[tokio::test]
+    async fn bga_fanout_apply_reports_an_endpoint_without_a_pcb_editor() {
+        use copperpour_ipc::gen::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
+
+        let dir = tempfile::tempdir().unwrap();
+        let board = fixture_copy(&dir);
+        let before = std::fs::read(&board).unwrap();
+        let server = crate::test_support::MockIpcServer::spawn("fanout-no-editor", |request| {
+            assert!(request
+                .message
+                .unwrap()
+                .type_url
+                .ends_with("GetOpenDocuments"));
+            ApiResponse {
+                status: Some(ApiResponseStatus {
+                    status: ApiStatusCode::AsUnhandled as i32,
+                    error_message: "No PCB editor here".into(),
+                }),
+                header: None,
+                message: None,
+            }
+        });
+        let ctx = crate::tools::pcb_board::board_mock::ctx_talking_to(server.address().to_string());
+        let result = handle_bga_fanout(
+            &json!({"board": board, "reference": "U2", "apply": true}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let body = text_of(&result).await;
+        assert!(result.is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "editor_unavailable", "{body}");
+        assert_eq!(body["recovery"]["cause"], "no_pcb_editor_at_endpoint");
+        assert_eq!(body["recovery"]["mutation_outcome"], "none");
+        assert_eq!(std::fs::read(&board).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn bga_fanout_apply_reports_an_unconfirmed_publish() {
+        use crate::tools::pcb_board::board_mock::{board_document, ctx_talking_to};
+        use copperpour_ipc::builders::pack_any;
+        use copperpour_ipc::gen::kiapi::common::{
+            commands as cmd, types, ApiResponse, ApiResponseStatus, ApiStatusCode,
+        };
+        use prost::Message;
+        use std::sync::{Arc, Mutex};
+
+        let dir = tempfile::tempdir().unwrap();
+        let board = fixture_copy(&dir);
+        let before = std::fs::read(&board).unwrap();
+        let document = board_document(&board.to_string_lossy());
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let observed = commands.clone();
+        let server =
+            crate::test_support::MockIpcServer::spawn("fanout-unknown-publish", move |request| {
+                let command = request.message.unwrap();
+                let name = command.type_url.rsplit('.').next().unwrap();
+                observed.lock().unwrap().push(name.to_string());
+                let bytes = command.value.as_slice();
+                let message = match name {
+                    "GetOpenDocuments" => pack_any(
+                        &cmd::GetOpenDocumentsResponse {
+                            documents: vec![document.clone()],
+                        },
+                        "kiapi.common.commands.GetOpenDocumentsResponse",
+                    ),
+                    "BeginCommit" => pack_any(
+                        &cmd::BeginCommitResponse {
+                            id: Some(types::Kiid {
+                                value: "fanout".into(),
+                            }),
+                        },
+                        "kiapi.common.commands.BeginCommitResponse",
+                    ),
+                    "CreateItems" => {
+                        let create = cmd::CreateItems::decode(bytes).unwrap();
+                        assert_eq!(create.header.unwrap().document, Some(document.clone()));
+                        assert_eq!(create.items.len(), 20);
+                        let accepted = cmd::ItemCreationResult {
+                            status: Some(cmd::ItemStatus {
+                                code: cmd::ItemStatusCode::IscOk as i32,
+                                error_message: String::new(),
+                            }),
+                            item: None,
+                        };
+                        pack_any(
+                            &cmd::CreateItemsResponse {
+                                header: None,
+                                status: types::ItemRequestStatus::IrsOk as i32,
+                                created_items: vec![accepted; 20],
+                            },
+                            "kiapi.common.commands.CreateItemsResponse",
+                        )
+                    }
+                    "EndCommit" => {
+                        let end = cmd::EndCommit::decode(bytes).unwrap();
+                        assert_eq!(end.action(), cmd::CommitAction::CmaCommit);
+                        assert_eq!(end.id.unwrap().value, "fanout");
+                        assert_eq!(end.header.unwrap().document, Some(document.clone()));
+                        // KiCad received the publish, but the reply cannot establish its outcome.
+                        return ApiResponse::default();
+                    }
+                    _ => panic!("unexpected command {name}"),
+                };
+                ApiResponse {
+                    status: Some(ApiResponseStatus {
+                        status: ApiStatusCode::AsOk as i32,
+                        error_message: String::new(),
+                    }),
+                    header: None,
+                    message: Some(message),
+                }
+            });
+        let ctx = ctx_talking_to(server.address().to_string());
+        let result = handle_bga_fanout(
+            &json!({"board": board, "reference": "U2", "apply": true}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let body = text_of(&result).await;
+        assert!(result.is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "ipc_outcome_unknown", "{body}");
+        assert_eq!(body["error"]["board_state"], "unknown");
+        assert_eq!(body["error"]["retry_safe"], false);
+        assert_eq!(body["recovery"]["mutation_outcome"], "unknown");
+        assert_eq!(
+            *commands.lock().unwrap(),
+            [
+                "GetOpenDocuments",
+                "BeginCommit",
+                "GetOpenDocuments",
+                "CreateItems",
+                "EndCommit"
+            ]
+        );
+        assert_eq!(std::fs::read(&board).unwrap(), before);
     }
 
     const EDGE_MOUNTED_FIXTURE: &str = concat!(
