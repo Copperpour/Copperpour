@@ -577,15 +577,17 @@ pub(crate) enum CourtyardSides {
 
 pub(crate) async fn handle_create_footprint(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    create_footprint(args, ctx, CourtyardSides::AllPads).await
+    create_footprint_with_source(args, CourtyardSides::AllPads, None).await
 }
 
-pub(crate) async fn create_footprint(
+/// Create a footprint with the given courtyard rule. When `verified_source`
+/// is given, it receives the text written once the write is verified.
+pub(in crate::tools) async fn create_footprint_with_source(
     args: &serde_json::Value,
-    _ctx: &ToolContext,
     courtyard_sides: CourtyardSides,
+    verified_source: Option<&mut String>,
 ) -> anyhow::Result<CallToolResult> {
     let output = get_path(args, "output")?;
     // Both are schema-required. Defaulting them meant a call with neither
@@ -894,6 +896,7 @@ pub(crate) async fn create_footprint(
     text.push_str(&model_sexp);
     text.push(')');
     let content = copperpour_sexp::prettify(&text);
+    let expected_source = verified_source.as_ref().map(|_| content.clone());
 
     // Ensure parent directory exists
     if let Some(parent) = output.parent() {
@@ -909,6 +912,9 @@ pub(crate) async fn create_footprint(
         return Ok(refusal);
     }
 
+    if let (Some(verified_source), Some(expected_source)) = (verified_source, expected_source) {
+        *verified_source = expected_source;
+    }
     let mut response = json!({
         "success": true,
         "footprint": name,

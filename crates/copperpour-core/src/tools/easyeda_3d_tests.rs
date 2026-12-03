@@ -246,7 +246,8 @@ async fn model_conflict_and_post_write_uncertainty_survive_import_response() {
         )
         .await
         .unwrap_err();
-        let final_result = import_3d_failure(result, &dir.path().join("parts.kicad_sym"), &fp);
+        let final_result =
+            import_partial_failure(body_of(&result), &dir.path().join("parts.kicad_sym"), &fp);
         assert!(final_result.is_error);
         let body = body_of(&final_result);
         assert_eq!(

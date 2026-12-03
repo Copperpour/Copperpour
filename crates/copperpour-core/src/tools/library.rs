@@ -24,9 +24,8 @@ mod symbol_info_pins_tests;
 #[cfg(test)]
 mod symbol_tests;
 
-// The EasyEDA importer, behind `jlcpcb`, is the only other caller.
 #[cfg(feature = "jlcpcb")]
-pub(crate) use footprint_ops::{create_footprint, CourtyardSides};
+pub(super) use footprint_ops::{create_footprint_with_source, CourtyardSides};
 pub(crate) use footprint_ops::{handle_create_footprint, skip_sexp_token, PadFabricationProperty};
 use footprint_ops::{handle_edit_footprint_pad, PAD_LAYER_NAMES};
 pub(crate) use lib_tables::{
