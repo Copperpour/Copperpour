@@ -5540,22 +5540,37 @@ impl KiCadIpcClient {
                     chamfered_corners: pad.metadata.chamfered_corners,
                     ..Default::default()
                 };
-                let drill = pad
-                    .drill_x
-                    .map(|drill_x| kiapi::board::types::DrillProperties {
-                        start_layer: kiapi::board::types::BoardLayer::BlFCu as i32,
-                        end_layer: kiapi::board::types::BoardLayer::BlBCu as i32,
-                        diameter: Some(crate::builders::vec2(
-                            drill_x,
-                            pad.drill_y.unwrap_or(drill_x),
-                        )),
-                        shape: if pad.drill_oval {
-                            kiapi::board::types::DrillShape::DsOblong as i32
+                // Every pad gets a drill, a pad without a hole a zero-size
+                // one from F.Cu to B.Cu, as KiCad reports it for SMD pads on
+                // either side (`c_0603_ipc.README.md`). `PAD::Deserialize`
+                // sets the pad's layer from the drill's start layer
+                // (`SetLayer( m_padStack.StartLayer() )`, pcbnew/pad.cpp), and
+                // `GetPrincipalLayer` returns it for SMD and connector pads:
+                // with no drill it was UNDEFINED_LAYER, and KiCad's DRC
+                // crashed on it (#1129). F.Cu to B.Cu is also what a pad
+                // loaded from a file holds: the parser leaves PADSTACK's
+                // default drill layers (pcbnew/padstack.cpp).
+                let (diameter, shape) = match pad.drill_x {
+                    Some(drill_x) => (
+                        crate::builders::vec2(drill_x, pad.drill_y.unwrap_or(drill_x)),
+                        if pad.drill_oval {
+                            kiapi::board::types::DrillShape::DsOblong
                         } else {
-                            kiapi::board::types::DrillShape::DsCircle as i32
+                            kiapi::board::types::DrillShape::DsCircle
                         },
-                        ..Default::default()
-                    });
+                    ),
+                    None => (
+                        crate::builders::vec2(0.0, 0.0),
+                        kiapi::board::types::DrillShape::DsCircle,
+                    ),
+                };
+                let drill = Some(kiapi::board::types::DrillProperties {
+                    start_layer: kiapi::board::types::BoardLayer::BlFCu as i32,
+                    end_layer: kiapi::board::types::BoardLayer::BlBCu as i32,
+                    diameter: Some(diameter),
+                    shape: shape as i32,
+                    ..Default::default()
+                });
                 let stack = kiapi::board::types::PadStack {
                     r#type: kiapi::board::types::PadStackType::PstNormal as i32,
                     layers,
