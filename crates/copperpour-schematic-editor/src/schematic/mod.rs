@@ -464,41 +464,39 @@ impl Schematic {
                 }
                 Some("symbol") => match Symbol::from_sexp(child) {
                     Ok(s) => symbols.push(s),
-                    Err(e) => eprintln!("[copperpour-schematic-editor] skipping symbol: {e}"),
+                    Err(e) => warn_skipped_element("symbol", &e),
                 },
                 Some("wire") => match Wire::from_sexp(child) {
                     Ok(w) => wires.push(w),
-                    Err(e) => eprintln!("[copperpour-schematic-editor] skipping wire: {e}"),
+                    Err(e) => warn_skipped_element("wire", &e),
                 },
                 Some("label") | Some("net_label") => match Label::from_sexp(child) {
                     Ok(l) => labels.push(l),
-                    Err(e) => eprintln!("[copperpour-schematic-editor] skipping label: {e}"),
+                    Err(e) => warn_skipped_element("label", &e),
                 },
                 Some("global_label") => match GlobalLabel::from_sexp(child) {
                     Ok(g) => glob_labels.push(g),
-                    Err(e) => eprintln!("[copperpour-schematic-editor] skipping global_label: {e}"),
+                    Err(e) => warn_skipped_element("global_label", &e),
                 },
                 Some("hierarchical_label") => match HierarchicalLabel::from_sexp(child) {
                     Ok(h) => hier_labels.push(h),
-                    Err(e) => {
-                        eprintln!("[copperpour-schematic-editor] skipping hierarchical_label: {e}")
-                    }
+                    Err(e) => warn_skipped_element("hierarchical_label", &e),
                 },
                 Some("junction") => match Junction::from_sexp(child) {
                     Ok(j) => junctions.push(j),
-                    Err(e) => eprintln!("[copperpour-schematic-editor] skipping junction: {e}"),
+                    Err(e) => warn_skipped_element("junction", &e),
                 },
                 Some("text") => match Text::from_sexp(child) {
                     Ok(t) => texts.push(t),
-                    Err(e) => eprintln!("[copperpour-schematic-editor] skipping text: {e}"),
+                    Err(e) => warn_skipped_element("text", &e),
                 },
                 Some("no_connect") => match NoConnect::from_sexp(child) {
                     Ok(nc) => no_connects.push(nc),
-                    Err(e) => eprintln!("[copperpour-schematic-editor] skipping no_connect: {e}"),
+                    Err(e) => warn_skipped_element("no_connect", &e),
                 },
                 Some("sheet") => match Sheet::from_sexp(child) {
                     Ok(s) => sheets.push(s),
-                    Err(e) => eprintln!("[copperpour-schematic-editor] skipping sheet: {e}"),
+                    Err(e) => warn_skipped_element("sheet", &e),
                 },
                 _ => {
                     raw_other.push(child.clone());
@@ -633,6 +631,15 @@ impl std::fmt::Debug for Schematic {
     }
 }
 
+fn warn_skipped_element(kind: &str, error: &impl std::fmt::Display) {
+    use std::io::Write;
+    // Avoid `eprintln!`: a closed or broken stderr pipe panics (#1128).
+    let _ = writeln!(
+        std::io::stderr(),
+        "[copperpour-schematic-editor] skipping {kind}: {error}"
+    );
+}
+
 fn dist(ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
     let (dx, dy) = (ax - bx, ay - by);
     (dx * dx + dy * dy).sqrt()
@@ -691,6 +698,50 @@ mod tests {
                     if reason == "permission denied"
             ),
             "{mapped:?}"
+        );
+    }
+
+    const BROKEN_STDERR_CHILD_ENV: &str = "COPPERPOUR_SCH_BROKEN_STDERR_CHILD";
+
+    #[test]
+    fn broken_stderr_skipped_element_child() {
+        if std::env::var_os(BROKEN_STDERR_CHILD_ENV).is_none() {
+            return;
+        }
+        // Derive a targeted malformed-element variant from a KiCad-resaved
+        // fixture so `Schematic::from_source` exercises `warn_skipped_element`.
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../copperpour-core/tests/fixtures/alternate_pin_contact_kicad10.kicad_sch");
+        let base = std::fs::read_to_string(&fixture).expect("read KiCad fixture");
+        let close = base.rfind(')').expect("fixture closing paren");
+        let mut mutated = String::with_capacity(base.len() + 16);
+        mutated.push_str(&base[..close]);
+        mutated.push_str("\n\t(wire)\n");
+        mutated.push_str(&base[close..]);
+        let _ = super::Schematic::from_source(fixture, &mutated)
+            .expect("parse schematic with skipped wire");
+    }
+
+    #[test]
+    fn skipped_element_warning_survives_broken_stderr_pipe() {
+        let (stderr_reader, stderr_writer) = std::io::pipe().expect("create stderr pipe");
+        drop(stderr_reader);
+
+        let exe = std::env::current_exe().expect("test binary path");
+        let status = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "schematic::tests::broken_stderr_skipped_element_child",
+                "--nocapture",
+            ])
+            .env(BROKEN_STDERR_CHILD_ENV, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::from(stderr_writer))
+            .status()
+            .expect("run child test with broken stderr");
+        assert!(
+            status.success(),
+            "Schematic::from_source panicked on broken stderr pipe: {status}"
         );
     }
 }

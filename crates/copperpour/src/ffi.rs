@@ -256,12 +256,7 @@ unsafe fn kicad_plugin_init_inner(config_path: *const c_char) -> c_int {
     // `main.rs` installs a subscriber before reporting resolution. `try_init`
     // leaves a subscriber the host already installed alone, which is the case
     // that matters when KiCad loads this cdylib.
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(&config.log_level));
-    let _ = tracing_subscriber::fmt::Subscriber::builder()
-        .with_writer(std::io::stderr)
-        .with_env_filter(filter)
-        .try_init();
+    crate::logging::try_init_stderr_tracing(&config.log_level);
     ipc_source.log(&config.ipc_address);
     crate::config::log_config_resolution(&config_resolution);
 
@@ -301,7 +296,11 @@ unsafe fn kicad_plugin_init_inner(config_path: *const c_char) -> c_int {
                 }
             },
             Err(e) => {
-                eprintln!("kicad_plugin_init: failed to create handler: {}", e);
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "kicad_plugin_init: failed to create handler: {}",
+                    e
+                );
             }
         }
     });
@@ -317,12 +316,18 @@ async fn run_embedded_stdio(handler: copperpour_core::mcp::handler::McpHandler) 
             // Defense in depth: embedded handlers never enable this request.
             // If that invariant regresses, consume and refuse the handoff
             // instead of replacing the KiCad host process.
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "kicad_plugin_init: refused an embedded reload request for {}",
                 plan.binary_path.display()
             );
         }
-        Err(error) => eprintln!("kicad_plugin_init: stdio transport failed: {error}"),
+        Err(error) => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "kicad_plugin_init: stdio transport failed: {error}"
+            );
+        }
     }
 }
 

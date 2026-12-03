@@ -3453,3 +3453,256 @@ fn stdio_ignores_unhandled_notifications_and_returns_method_not_found_for_unknow
         "{unknown}"
     );
 }
+
+fn spawn_with_broken_stderr(dir: &std::path::Path) -> (Child, ChildStdin, BufReader<ChildStdout>) {
+    let (stderr_reader, stderr_writer) = std::io::pipe().expect("create stderr pipe");
+    // Close the read end before the child starts so every stderr write fails
+    // with `BrokenPipe` (`EPIPE` / `ERROR_BROKEN_PIPE`), reproducing #1128.
+    drop(stderr_reader);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_copperpour"))
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env("USERPROFILE", dir)
+        .env("APPDATA", dir)
+        .env("XDG_CONFIG_HOME", dir.join(".config"))
+        .env("COPPERPOUR_STATE_DIR", dir.join(".copperpour-state"))
+        .env_remove("RUST_LOG")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(stderr_writer))
+        .spawn()
+        .expect("spawn copperpour with broken stderr pipe");
+    let stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    (child, stdin, stdout)
+}
+
+#[test]
+fn stdio_survives_broken_stderr_pipe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut child, mut stdin, mut stdout) = spawn_with_broken_stderr(tmp.path());
+
+    writeln!(
+        stdin,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "broken-stderr-test", "version": "0"}
+            }
+        })
+    )
+    .unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "list_toolboxes", "arguments": {}}
+        })
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+
+    let mut line = String::new();
+    let n = stdout.read_line(&mut line).unwrap();
+    assert!(n > 0, "server exited before initialize response");
+    let init: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(init["result"]["serverInfo"]["name"], "copperpour");
+
+    line.clear();
+    let n = stdout.read_line(&mut line).unwrap();
+    assert!(n > 0, "server exited before tools/call response");
+    let call: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(call["id"], json!(2), "{call}");
+    assert_ne!(call["result"]["isError"], json!(true), "{call}");
+
+    // Closing stdin triggers the EOF shutdown log; the server must exit 0
+    // rather than panicking (exit 101) when writing that log to broken stderr.
+    drop(stdin);
+    let status = child.wait().expect("wait for copperpour");
+    assert!(
+        status.success(),
+        "copperpour panicked or failed with broken stderr pipe: {status}"
+    );
+}
+
+#[test]
+fn stdio_survives_broken_stderr_pipe_with_invalid_config_log_level() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("copperpour.toml"),
+        "log_level = \"not a valid directive = [\"\n",
+    )
+    .unwrap();
+    let (mut child, mut stdin, mut stdout) = spawn_with_broken_stderr(tmp.path());
+
+    writeln!(
+        stdin,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "broken-stderr-invalid-log-test", "version": "0"}
+            }
+        })
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+
+    let mut line = String::new();
+    let n = stdout.read_line(&mut line).unwrap();
+    assert!(n > 0, "server exited before initialize response");
+    let init: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(init["result"]["serverInfo"]["name"], "copperpour");
+
+    drop(stdin);
+    let status = child.wait().expect("wait for copperpour");
+    assert!(
+        status.success(),
+        "copperpour panicked on invalid log_level with broken stderr pipe: {status}"
+    );
+}
+
+#[test]
+fn stdio_warns_on_invalid_config_log_level_and_falls_back_to_info() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("copperpour.toml"),
+        "log_level = \"debug,foo=[\"\n",
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_copperpour"))
+        .current_dir(tmp.path())
+        .env("HOME", tmp.path())
+        .env("USERPROFILE", tmp.path())
+        .env("APPDATA", tmp.path())
+        .env("XDG_CONFIG_HOME", tmp.path().join(".config"))
+        .env("COPPERPOUR_STATE_DIR", tmp.path().join(".copperpour-state"))
+        .env_remove("RUST_LOG")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn copperpour with invalid log_level");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    writeln!(
+        stdin,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "invalid-log-warning-test", "version": "0"}
+            }
+        })
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+
+    let mut line = String::new();
+    let n = stdout.read_line(&mut line).unwrap();
+    assert!(n > 0, "server exited before initialize response");
+    let init: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(init["result"]["serverInfo"]["name"], "copperpour");
+
+    drop(stdin);
+    let output = child.wait_with_output().expect("wait for copperpour");
+    assert!(output.status.success(), "copperpour exited with failure");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Ignoring invalid log_level value \"debug,foo=[\""),
+        "expected warning naming rejected log_level in stderr, got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("falling back to \"info\""),
+        "expected fallback to info in stderr, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn stdio_warns_on_invalid_rust_log_even_when_config_log_level_is_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("copperpour.toml"),
+        "log_level = \"error\"\n",
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_copperpour"))
+        .current_dir(tmp.path())
+        .env("HOME", tmp.path())
+        .env("USERPROFILE", tmp.path())
+        .env("APPDATA", tmp.path())
+        .env("XDG_CONFIG_HOME", tmp.path().join(".config"))
+        .env("COPPERPOUR_STATE_DIR", tmp.path().join(".copperpour-state"))
+        .env("RUST_LOG", "foo=[")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn copperpour with invalid RUST_LOG and error log_level");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    writeln!(
+        stdin,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "invalid-rust-log-warning-test", "version": "0"}
+            }
+        })
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+
+    let mut line = String::new();
+    let n = stdout.read_line(&mut line).unwrap();
+    assert!(n > 0, "server exited before initialize response");
+    let init: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(init["result"]["serverInfo"]["name"], "copperpour");
+
+    drop(stdin);
+    let output = child.wait_with_output().expect("wait for copperpour");
+    assert!(output.status.success(), "copperpour exited with failure");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Ignoring invalid RUST_LOG value \"foo=[\""),
+        "expected warning naming rejected RUST_LOG in stderr, got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("falling back to config log_level"),
+        "expected fallback to config log_level in stderr, got:\n{stderr}"
+    );
+}
