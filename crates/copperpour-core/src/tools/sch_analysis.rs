@@ -11,8 +11,8 @@ use crate::tools::sch_connectivity::{
 };
 use crate::tools::{
     get_path, invalid_arg, is_power_symbol_reference, opt_f64, opt_positive_f64,
-    placed_pins_by_reference, require_f64, require_str, resolved_placed_pins_by_reference,
-    PlacedPins, ToolContext, ToolDef, UNRESOLVED_PIN_GEOMETRY,
+    placed_pins_or_unresolved, require_f64, require_str, resolved_placed_pins_by_reference,
+    unresolved_symbols_reason, PlacedPins, ToolContext, ToolDef, UNRESOLVED_PIN_GEOMETRY,
 };
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
@@ -485,9 +485,21 @@ async fn handle_get_component_nets(
     {
         return Ok(component_not_found_error(&sch_path, &reference));
     }
+    // Every placed symbol, or a refusal naming the unresolved ones: one of
+    // them contributes no pins, and an unresolved power symbol leaves a pin's
+    // net unnamed (#1147).
+    let placed = match placed_pins_or_unresolved(&tree) {
+        Ok(placed) => placed,
+        Err(unresolved) => {
+            return Ok(malformed_schematic_error(
+                &sch_path,
+                unresolved_symbols_reason(&format!("list the nets of '{reference}'"), &unresolved),
+            ))
+        }
+    };
     let mut g = net_graph_for(&tree, &wires, &labels);
     let pin_nets = PinNetNames::build(&tree, &mut g, UnitNotation::for_schematic(&sch_path));
-    let pins: Vec<serde_json::Value> = placed_pins_by_reference(&tree)
+    let pins: Vec<serde_json::Value> = placed
         .into_iter()
         .filter(|(instance, _)| instance.reference == reference)
         .flat_map(|(_, pins)| pins)
@@ -513,6 +525,21 @@ async fn handle_get_net_components(
         Err(e) => return Ok(e),
     };
     let (_, tree) = read_schematic(&sch_path)?;
+    // Every placed symbol, or a refusal naming the unresolved ones (#1147).
+    // Checked before the net name: `saved_net_labels` skips a power symbol
+    // whose definition is missing, so the net it names would read as unknown.
+    let placed = match placed_pins_or_unresolved(&tree) {
+        Ok(placed) => placed,
+        Err(unresolved) => {
+            return Ok(malformed_schematic_error(
+                &sch_path,
+                unresolved_symbols_reason(
+                    &format!("list the components on net '{net}'"),
+                    &unresolved,
+                ),
+            ))
+        }
+    };
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
     if let Some(refusal) = unknown_net(&net, &labels) {
@@ -520,7 +547,7 @@ async fn handle_get_net_components(
     }
     let mut g = net_graph_for(&tree, &wires, &labels);
     let net_roots = g.roots_named(&net);
-    let result: Vec<serde_json::Value> = placed_pins_by_reference(&tree)
+    let result: Vec<serde_json::Value> = placed
         .into_iter()
         .filter_map(|(instance, pins)| {
             let connected: Vec<_> = pins
@@ -792,12 +819,15 @@ fn reaches_beyond_this_sheet(kind: &LabelKind) -> bool {
 /// Component pins on each net a global label or power symbol names, for one
 /// sheet. Those names join nets across the whole project, so these counts are
 /// what another sheet adds to a net `find_single_pin_nets` sees on its own.
-fn global_net_pin_counts(tree: &copperpour_sexp::SexpNode) -> HashMap<String, usize> {
+/// `None` when a placed symbol of that sheet has no library definition: its
+/// pins would be missing from the counts (#1147).
+fn global_net_pin_counts(tree: &copperpour_sexp::SexpNode) -> Option<HashMap<String, usize>> {
+    let placed = resolved_placed_pins_by_reference(tree)?;
     let wires = extract_wires(tree);
     let labels = saved_net_labels(tree);
     let mut graph = net_graph_for(tree, &wires, &labels);
     let mut pins_by_root: HashMap<(i64, i64), usize> = HashMap::new();
-    for (instance, pins) in placed_pins_by_reference(tree) {
+    for (instance, pins) in placed {
         if is_power_symbol_reference(&instance.reference) {
             continue;
         }
@@ -815,13 +845,15 @@ fn global_net_pin_counts(tree: &copperpour_sexp::SexpNode) -> HashMap<String, us
                 .insert(root);
         }
     }
-    roots_by_net
-        .into_iter()
-        .map(|(net, roots)| {
-            let pins = roots.iter().filter_map(|root| pins_by_root.get(root)).sum();
-            (net, pins)
-        })
-        .collect()
+    Some(
+        roots_by_net
+            .into_iter()
+            .map(|(net, roots)| {
+                let pins = roots.iter().filter_map(|root| pins_by_root.get(root)).sum();
+                (net, pins)
+            })
+            .collect(),
+    )
 }
 
 /// What the rest of a project adds to the nets global labels and power
@@ -862,7 +894,7 @@ fn project_pins(sch_path: &std::path::Path) -> Option<ProjectPins> {
             if file.canonical == own {
                 own_instances += placed;
             } else if placed > 0 {
-                for (net, pins) in global_net_pin_counts(&file.tree) {
+                for (net, pins) in global_net_pin_counts(&file.tree)? {
                     *elsewhere.entry(net).or_default() += pins * placed;
                 }
             }
@@ -936,7 +968,18 @@ async fn handle_find_single_pin_nets(
     // Every connection point, under the graph root that carries it. A sheet
     // holds hundreds and reports a handful, so nothing is rendered until a net
     // qualifies.
-    let placed = placed_pins_by_reference(&tree);
+    // Every placed symbol, or a refusal naming the unresolved ones: a symbol
+    // with no library definition contributes no pins, so its nets would look
+    // like single-pin nets (#1147).
+    let placed = match placed_pins_or_unresolved(&tree) {
+        Ok(placed) => placed,
+        Err(unresolved) => {
+            return Ok(malformed_schematic_error(
+                &sch_path,
+                unresolved_symbols_reason("find the single-pin nets", &unresolved),
+            ))
+        }
+    };
     let mut pins_by_root: HashMap<(i64, i64), Vec<Connection>> = HashMap::new();
     for (instance, pins) in &placed {
         if is_power_symbol_reference(&instance.reference) {
@@ -1075,7 +1118,20 @@ async fn handle_get_connected_items(
     {
         return Ok(component_not_found_error(&sch_path, &reference));
     }
-    let placed_pins = placed_pins_by_reference(&tree);
+    // Every placed symbol, or a refusal naming the unresolved ones: one of
+    // them could be what this component connects to (#1147).
+    let placed_pins = match placed_pins_or_unresolved(&tree) {
+        Ok(placed) => placed,
+        Err(unresolved) => {
+            return Ok(malformed_schematic_error(
+                &sch_path,
+                unresolved_symbols_reason(
+                    &format!("list the items connected to '{reference}'"),
+                    &unresolved,
+                ),
+            ))
+        }
+    };
     let mut g = net_graph_for(&tree, &wires, &labels);
 
     // The nets this component's pins are on, held by identity: a net can carry
@@ -4441,5 +4497,159 @@ mod trace_from_point_tests {
         let tight = at_within(100.35, 96.52, json!(0.01)).await;
         assert!(pins(&tight).is_empty(), "{tight}");
         assert_eq!(count(&tight, "junctions_here"), 0, "{tight}");
+    }
+}
+
+/// A placed symbol whose library definition is missing from `lib_symbols`
+/// contributes no pins, so the connectivity readers' answers would come back
+/// short with nothing to say so. Each refuses, naming the symbol (#1147).
+#[cfg(test)]
+mod unresolved_symbol_tests {
+    use super::tool_call_support::{call_at, call_result_at};
+    use super::*;
+
+    /// KiCad 10.0.7's own save of a root sheet with R1, R2, C1, C2, F1 and two
+    /// `+3V3` power symbols (`annotate_nested_hierarchy`, see its README).
+    const ROOT: &str =
+        include_str!("../../tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch");
+
+    /// `ROOT` with its first `+3V3` power symbol's `lib_id` naming nothing in
+    /// `lib_symbols`, written to a sheet of its own.
+    fn stale_root() -> (tempfile::TempDir, std::path::PathBuf) {
+        let stale = ROOT.replacen("(lib_id \"power:+3V3\")", "(lib_id \"power:Missing\")", 1);
+        assert_ne!(stale, ROOT, "the fixture places a +3V3 symbol");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested_pages.kicad_sch");
+        std::fs::write(&path, stale).unwrap();
+        (dir, path)
+    }
+
+    fn refusal(result: &CallToolResult) -> serde_json::Value {
+        assert!(result.is_error, "{result:?}");
+        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+            panic!("expected text: {result:?}");
+        };
+        serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
+    }
+
+    /// Each reader answers on the sheet as KiCad saved it, and refuses once a
+    /// power symbol's definition is missing, whichever component it is asked
+    /// about: an unresolved power symbol can leave a pin's net unnamed.
+    #[tokio::test]
+    async fn every_connectivity_reader_refuses_an_unresolved_symbol() {
+        let cases = [
+            (
+                "get_component_nets",
+                json!({ "reference": "R1" }),
+                "list the nets of 'R1'",
+            ),
+            (
+                "get_connected_items",
+                json!({ "reference": "R1" }),
+                "list the items connected to 'R1'",
+            ),
+            (
+                "get_net_components",
+                json!({ "net": "+3V3" }),
+                "list the components on net '+3V3'",
+            ),
+            (
+                "find_single_pin_nets",
+                json!({}),
+                "find the single-pin nets",
+            ),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("nested_pages.kicad_sch");
+        std::fs::write(&fresh, ROOT).unwrap();
+        for (tool, args, _) in &cases {
+            call_at(&fresh, tool, args.clone()).await;
+        }
+
+        let (_dir, path) = stale_root();
+        let before = std::fs::read_to_string(&path).unwrap();
+        for (tool, args, what) in cases {
+            let body = refusal(&call_result_at(&path, tool, args).await);
+            assert_eq!(body["error"]["kind"], "malformed_file", "{tool}: {body}");
+            assert_eq!(
+                body["error"]["path"],
+                copperpour_sexp::paths::display_path(&path),
+                "{tool}: {body}"
+            );
+            let reason = body["error"]["reason"].as_str().unwrap();
+            assert!(
+                reason.contains(&format!("Cannot {what}")),
+                "{tool}: {reason}"
+            );
+            assert!(reason.contains(UNRESOLVED_PIN_GEOMETRY), "{tool}: {reason}");
+            assert!(
+                reason.contains("(lib_id 'power:Missing')"),
+                "{tool} names the symbol: {reason}"
+            );
+            assert!(
+                reason.contains("#PWR0"),
+                "{tool} names the reference: {reason}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    /// A missing definition takes out every instance of a power symbol, and
+    /// with them every name for its net. The net is still real, so asking for
+    /// it refuses as a malformed sheet rather than an unknown net.
+    #[tokio::test]
+    async fn a_net_named_only_by_unresolved_power_symbols_is_refused_as_malformed() {
+        let stale = ROOT.replacen("(symbol \"power:+3V3\"", "(symbol \"power:Gone\"", 1);
+        assert_ne!(stale, ROOT, "the fixture embeds the +3V3 definition");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested_pages.kicad_sch");
+        std::fs::write(&path, stale).unwrap();
+
+        let body =
+            refusal(&call_result_at(&path, "get_net_components", json!({ "net": "+3V3" })).await);
+        assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+        let reason = body["error"]["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("Cannot list the components on net '+3V3'"),
+            "{reason}"
+        );
+        assert!(reason.contains("(lib_id 'power:+3V3')"), "{reason}");
+        for reference in ["#PWR01", "#PWR02"] {
+            assert!(reason.contains(reference), "names {reference}: {reason}");
+        }
+    }
+
+    /// An unresolved symbol on another sheet of the project would undercount
+    /// what that sheet adds to a net, so the project-wide check gives way to
+    /// the per-sheet answer and its flag, as when the project cannot be read.
+    #[tokio::test]
+    async fn an_unresolved_symbol_elsewhere_leaves_the_net_unverified() {
+        const FIXTURE: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/annotate_nested_hierarchy"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        for entry in std::fs::read_dir(FIXTURE).unwrap().flatten() {
+            std::fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
+        }
+        let cell = dir.path().join("cell.kicad_sch");
+        let checked = call_at(&cell, "find_single_pin_nets", json!({})).await;
+        assert_eq!(checked["sheets_checked"], 3, "{checked}");
+
+        let bank = dir.path().join("bank.kicad_sch");
+        let source = std::fs::read_to_string(&bank).unwrap();
+        let stale = source.replacen("(lib_id \"Device:R\")", "(lib_id \"Device:Missing\")", 1);
+        assert_ne!(stale, source, "bank places a resistor");
+        std::fs::write(&bank, stale).unwrap();
+
+        let report = call_at(&cell, "find_single_pin_nets", json!({})).await;
+        let rail = report["nets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|net| net["net"] == "+3V3")
+            .unwrap_or_else(|| panic!("+3V3 still reaches no pin on cell: {report}"));
+        assert_eq!(rail["cross_sheet_unverified"], true, "{report}");
+        assert!(report.get("sheets_checked").is_none(), "{report}");
     }
 }
