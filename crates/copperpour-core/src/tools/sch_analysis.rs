@@ -14,15 +14,18 @@ use crate::tools::{
     placed_pins_or_unresolved, require_f64, require_str, resolved_placed_pins_by_reference,
     unresolved_symbols_reason, PlacedPins, ToolContext, ToolDef, UNRESOLVED_PIN_GEOMETRY,
 };
+#[cfg(test)]
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     geometry::{point_on_segment, points_coincident},
+    parse_sexp,
     schematic::{
         extract_all_net_labels, extract_buses, extract_labels, extract_sheet_pins,
-        extract_symbol_instances, extract_wires, find_lib_symbol, read_schematic,
+        extract_symbol_instances, extract_wires, find_lib_symbol, parse_at,
         symbol_geometry_for_instance, Label, LabelKind, LibPin, SymbolBounds, SymbolInstance, Wire,
     },
     text_bounds::{text_extents, TextExtent, TextOwner},
+    SexpNode,
 };
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -206,14 +209,64 @@ pub fn tools() -> Vec<ToolDef> {
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
 
+const MAX_PARSE_REASON_CHARS: usize = 200;
+
+fn bound_parse_reason(reason: &str) -> String {
+    if reason.chars().count() <= MAX_PARSE_REASON_CHARS {
+        return reason.to_owned();
+    }
+    let truncated: String = reason.chars().take(MAX_PARSE_REASON_CHARS).collect();
+    format!("{truncated}...")
+}
+
+/// Read and parse a saved KiCad schematic sheet, classifying missing files as
+/// `file_not_found` and non-UTF-8, unparseable, or non-`kicad_sch` files as
+/// `malformed_file`. Other I/O or lock errors propagate to MCP dispatch.
+fn read_schematic_or_refusal(
+    sch_path: &std::path::Path,
+) -> anyhow::Result<Result<SexpNode, CallToolResult>> {
+    let content =
+        match crate::tools::read_file_or_refusal(sch_path, "Schematic", "Cannot read schematic")? {
+            Ok(content) => content,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+    let tree = match parse_sexp(&content) {
+        Ok(tree) => tree,
+        Err(error) => {
+            return Ok(Err(malformed_schematic_error(
+                sch_path,
+                format!(
+                    "Cannot parse schematic '{}': {}",
+                    sch_path.display(),
+                    bound_parse_reason(&error.to_string())
+                ),
+            )));
+        }
+    };
+    if tree.head() != Some("kicad_sch") {
+        return Ok(Err(malformed_schematic_error(
+            sch_path,
+            format!(
+                "Cannot read schematic '{}': expected a (kicad_sch ...) document",
+                sch_path.display()
+            ),
+        )));
+    }
+    Ok(Ok(tree))
+}
+
 async fn handle_list_wires(
     args: &serde_json::Value,
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    let sch = cse::Schematic::load(&sch_path)?;
-    let items: Vec<serde_json::Value> = sch.wires.iter()
-        .map(|w| json!({ "x1": w.start.0, "y1": w.start.1, "x2": w.end.0, "y2": w.end.1, "uuid": w.uuid }))
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
+    let items: Vec<serde_json::Value> = extract_wires(&tree)
+        .into_iter()
+        .map(|w| json!({ "x1": w.x1, "y1": w.y1, "x2": w.x2, "y2": w.y2, "uuid": w.uuid.unwrap_or_default() }))
         .collect();
     Ok(CallToolResult::json(
         &json!({ "count": items.len(), "wires": items }),
@@ -225,7 +278,10 @@ async fn handle_list_nets(
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     // Power symbols name nets too — the tool has always said so.
     let mut nets: Vec<String> = extract_all_net_labels(&tree)
         .into_iter()
@@ -258,28 +314,41 @@ async fn handle_list_labels(
     let sch_path = get_path(args, "schematic")?;
     // The typed editor supplies a default for an absent global label shape.
     // Read the saved clause directly so the listing cannot invent one.
-    let content = copperpour_sexp::writer::read_consistent(&sch_path)?;
-    let root = cse::sexp::parser::parse(&content)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let mut local = Vec::new();
     let mut global = Vec::new();
     let mut hierarchical = Vec::new();
-    for node in root.args() {
-        let (kind, labels) = match node.tag() {
+    for node in tree.children().map(|items| &items[1..]).unwrap_or(&[]) {
+        let (kind, labels) = match node.head() {
             Some("label" | "net_label") => ("NetLabel", &mut local),
             Some("global_label") => ("GlobalLabel", &mut global),
             Some("hierarchical_label") => ("HierarchicalLabel", &mut hierarchical),
             _ => continue,
         };
-        let Some(net) = node.value() else { continue };
-        let Some(at) = node.find("at").and_then(cse::At::from_sexp) else {
+        let Some(net) = node.get(1).and_then(SexpNode::as_str) else {
             continue;
         };
+        let Some((x, y, rotation)) = parse_at(node) else {
+            continue;
+        };
+        let uuid = node
+            .find("uuid")
+            .and_then(|u| u.get(1))
+            .and_then(SexpNode::as_str)
+            .unwrap_or("");
         let mut entry = json!({
-            "net": net, "type": kind, "x": at.x, "y": at.y,
-            "rotation": at.rotation.unwrap_or(0.0), "uuid": node.get_value("uuid").unwrap_or(""),
+            "net": net, "type": kind, "x": x, "y": y,
+            "rotation": rotation, "uuid": uuid,
         });
         if kind != "NetLabel" {
-            if let Some(shape) = node.get_value("shape") {
+            if let Some(shape) = node
+                .find("shape")
+                .and_then(|s| s.get(1))
+                .and_then(SexpNode::as_str)
+            {
                 entry["shape"] = json!(shape);
             }
         }
@@ -335,7 +404,10 @@ async fn handle_get_net_connections(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     // Every placed symbol, or a refusal: a symbol whose library entry is
     // missing contributes no pins, and the list would come back short.
     let Some(placed) = resolved_placed_pins_by_reference(&tree) else {
@@ -395,7 +467,10 @@ async fn handle_get_net_connectivity(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
     if let Some(refusal) = unknown_net(&net, &labels) {
@@ -444,7 +519,10 @@ async fn handle_get_pin_connections(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let pin = match PlacedPins::new(&tree).resolve(&reference, &pin_number) {
         Ok(pin) => pin,
         Err(refusal) => {
@@ -475,7 +553,10 @@ async fn handle_get_component_nets(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let instances = extract_symbol_instances(&tree);
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
@@ -524,7 +605,10 @@ async fn handle_get_net_components(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     // Every placed symbol, or a refusal naming the unresolved ones (#1147).
     // Checked before the net name: `saved_net_labels` skips a power symbol
     // whose definition is missing, so the net it names would read as unknown.
@@ -595,7 +679,10 @@ async fn handle_trace_from_point(
         Ok(value) => value.unwrap_or(0.05),
         Err(e) => return Ok(e),
     };
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let wires = extract_wires(&tree);
     let buses = extract_buses(&tree);
     // Use raw marks for the proximity report and saved pin tips for net membership.
@@ -665,7 +752,10 @@ async fn handle_find_orphan_items(
         Err(refusal) => return Ok(refusal),
     };
 
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let wires = extract_wires(&tree);
     let buses = extract_buses(&tree);
     // Every net name, so the index is the same one every other tool builds. A
@@ -744,7 +834,10 @@ async fn handle_find_shorted_nets(
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
     let mut g = net_graph_for(&tree, &wires, &labels);
@@ -960,7 +1053,10 @@ async fn handle_find_single_pin_nets(
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
     let mut graph = net_graph_for(&tree, &wires, &labels);
@@ -1108,7 +1204,10 @@ async fn handle_get_connected_items(
         Err(e) => return Ok(e),
     };
 
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let instances = extract_symbol_instances(&tree);
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
@@ -1223,7 +1322,10 @@ pub(super) async fn handle_check_overlaps(
             "Argument 'tolerance' must be a finite, non-negative number.",
         ));
     }
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let wires = extract_wires(&tree);
     let (mut all, bounds_resolved, bounds_unresolved) = overlap_findings(&tree, &wires, tol);
     let pin_text = pin_text_findings(&tree, &wires);
@@ -4651,5 +4753,240 @@ mod unresolved_symbol_tests {
             .unwrap_or_else(|| panic!("+3V3 still reaches no pin on cell: {report}"));
         assert_eq!(rail["cross_sheet_unverified"], true, "{report}");
         assert!(report.get("sheets_checked").is_none(), "{report}");
+    }
+}
+
+#[cfg(test)]
+mod schematic_read_refusal_tests {
+    use super::*;
+    use serde_json::json;
+
+    const ECC83_BYTES: &[u8] = include_bytes!("../../tests/fixtures/ecc83_multiunit.kicad_sch");
+    const BOARD_BYTES: &[u8] = include_bytes!("../../tests/fixtures/test.kicad_pcb");
+    const ROTATED_LABEL_BYTES: &[u8] =
+        include_bytes!("../../tests/fixtures/move_label_by_uuid_kicad10.kicad_sch");
+
+    fn all_analysis_calls(path: &std::path::Path) -> Vec<(&'static str, serde_json::Value)> {
+        let p = path.display().to_string();
+        vec![
+            ("list_schematic_wires", json!({ "schematic": p })),
+            ("list_schematic_nets", json!({ "schematic": p })),
+            ("list_schematic_labels", json!({ "schematic": p })),
+            (
+                "get_net_connections",
+                json!({ "schematic": p, "net": "GND" }),
+            ),
+            (
+                "get_net_connectivity",
+                json!({ "schematic": p, "net": "GND" }),
+            ),
+            (
+                "get_pin_connections",
+                json!({ "schematic": p, "reference": "U1", "pin_number": "1" }),
+            ),
+            (
+                "get_pin_net_name",
+                json!({ "schematic": p, "reference": "U1", "pin_number": "1" }),
+            ),
+            (
+                "get_component_nets",
+                json!({ "schematic": p, "reference": "U1" }),
+            ),
+            (
+                "get_net_components",
+                json!({ "schematic": p, "net": "GND" }),
+            ),
+            (
+                "trace_from_point",
+                json!({ "schematic": p, "x": 100.0, "y": 100.0 }),
+            ),
+            ("find_orphan_items", json!({ "schematic": p })),
+            ("find_shorted_nets", json!({ "schematic": p })),
+            ("find_single_pin_nets", json!({ "schematic": p })),
+            (
+                "get_connected_items",
+                json!({ "schematic": p, "reference": "U1" }),
+            ),
+            ("check_schematic_overlaps", json!({ "schematic": p })),
+        ]
+    }
+
+    async fn served_error(
+        handler: &crate::mcp::handler::McpHandler,
+        tool: &str,
+        arguments: serde_json::Value,
+    ) -> serde_json::Value {
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments }
+            }))
+            .await
+            .unwrap();
+        let result: CallToolResult = serde_json::from_value(response.result.unwrap()).unwrap();
+        assert!(result.is_error, "{tool}: expected error, got {result:?}");
+        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+            panic!("{tool}: expected text content: {result:?}");
+        };
+        serde_json::from_str(text).unwrap_or_else(|e| panic!("{tool}: {e}: {text}"))
+    }
+
+    #[tokio::test]
+    async fn missing_schematic_returns_file_not_found_across_all_analysis_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("does_not_exist.kicad_sch");
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        for (tool, args) in all_analysis_calls(&missing) {
+            let body = served_error(&handler, tool, args).await;
+            assert_eq!(body["error"]["kind"], "file_not_found", "{tool}: {body}");
+            assert_eq!(
+                body["error"]["path"],
+                missing.display().to_string(),
+                "{tool}: {body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_schematics_return_malformed_file_across_all_analysis_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let truncated = dir.path().join("truncated.kicad_sch");
+        std::fs::write(&truncated, &ECC83_BYTES[..200]).unwrap();
+
+        let non_utf8 = dir.path().join("non_utf8.kicad_sch");
+        let mut bad_utf8 = Vec::with_capacity(ECC83_BYTES.len() + 2);
+        bad_utf8.extend_from_slice(&ECC83_BYTES[..120]);
+        bad_utf8.extend_from_slice(&[0xff, 0xfe]);
+        bad_utf8.extend_from_slice(&ECC83_BYTES[120..]);
+        std::fs::write(&non_utf8, &bad_utf8).unwrap();
+
+        let wrong_root = dir.path().join("wrong_root.kicad_sch");
+        std::fs::write(&wrong_root, BOARD_BYTES).unwrap();
+
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        for (label, path) in [
+            ("truncated", &truncated),
+            ("non_utf8", &non_utf8),
+            ("wrong_root", &wrong_root),
+        ] {
+            for (tool, args) in all_analysis_calls(path) {
+                let body = served_error(&handler, tool, args).await;
+                assert_eq!(
+                    body["error"]["kind"], "malformed_file",
+                    "{label}/{tool}: {body}"
+                );
+                assert_eq!(
+                    body["error"]["path"],
+                    path.display().to_string(),
+                    "{label}/{tool}: {body}"
+                );
+                let reason = body["error"]["reason"].as_str().unwrap_or("");
+                assert!(!reason.is_empty(), "{label}/{tool}: empty reason: {body}");
+                if label == "wrong_root" {
+                    assert!(
+                        reason.contains("kicad_sch"),
+                        "{label}/{tool}: expected kicad_sch mention: {body}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn directory_path_still_surfaces_handler_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        for (tool, args) in [
+            (
+                "get_net_connections",
+                json!({ "schematic": dir.path().display().to_string(), "net": "GND" }),
+            ),
+            (
+                "get_connected_items",
+                json!({ "schematic": dir.path().display().to_string(), "reference": "U1" }),
+            ),
+            (
+                "get_component_nets",
+                json!({ "schematic": dir.path().display().to_string(), "reference": "U1" }),
+            ),
+        ] {
+            let body = served_error(&handler, tool, args).await;
+            assert_eq!(body["error"]["kind"], "handler_error", "{tool}: {body}");
+        }
+    }
+
+    #[test]
+    fn parse_error_reason_is_bounded_at_200_chars() {
+        let exact = "a".repeat(200);
+        assert_eq!(bound_parse_reason(&exact), exact);
+
+        let long = "b".repeat(260);
+        let bounded = bound_parse_reason(&long);
+        assert_eq!(bounded.chars().count(), 203);
+        assert!(bounded.ends_with("..."), "{bounded}");
+    }
+
+    #[tokio::test]
+    async fn list_schematic_labels_preserves_saved_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("move_label_by_uuid_kicad10.kicad_sch");
+        std::fs::write(&path, ROTATED_LABEL_BYTES).unwrap();
+
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "list_schematic_labels",
+                    "arguments": { "schematic": path.display().to_string() }
+                }
+            }))
+            .await
+            .unwrap();
+        let result: CallToolResult = serde_json::from_value(response.result.unwrap()).unwrap();
+        assert!(!result.is_error, "{result:?}");
+        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+            panic!("expected text content: {result:?}");
+        };
+        let body: serde_json::Value = serde_json::from_str(text).unwrap();
+        let sig = body["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["uuid"] == "b731831b-6493-4eb9-8e60-2f1b77956bad")
+            .unwrap_or_else(|| panic!("missing SIG_TEST label: {body}"));
+        assert_eq!(sig["net"], "SIG_TEST", "{sig}");
+        assert_eq!(sig["type"], "GlobalLabel", "{sig}");
+        assert_eq!(sig["shape"], "input", "{sig}");
+        assert_eq!(sig["x"], 50.8, "{sig}");
+        assert_eq!(sig["y"], 50.8, "{sig}");
+        assert_eq!(sig["rotation"], 180.0, "{sig}");
     }
 }
