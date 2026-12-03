@@ -60,6 +60,12 @@ API migration: none — <reason>
 <!-- Complete for affected tool behavior using docs/RELIABILITY_CONTRACT.md.
 Keep answers short. Remove this table for documentation-only/mechanical changes;
 mark individual inapplicable rows with a reason. Do not invent runtime evidence.
+For new or changed failure paths, cite the served test and result under
+"Invalid/unsupported inputs and structured errors". Include the stable kind,
+diagnostic and isolated report-store check for expected refusals. When
+unexpected-failure classification changes, cite a test that verifies an
+unexpected failure is still captured. Record any affected partial or
+uncertain outcome evidence in the mutation/recovery rows.
 -->
 
 | Behavior | Contract and evidence for this change |
@@ -91,7 +97,9 @@ mark individual inapplicable rows with a reason. Do not invent runtime evidence.
   has been reviewed on the new exact head. An unchanged unique diff may use a
   focused refresh review; changed behavior received substantive re-review.
 - [ ] New names follow `docs/NAMING_CONVENTIONS.md`; public renames include compatibility handling.
-- [ ] Each changed behavior and each new refusal has a test ([Tests and fixtures](https://github.com/Copperpour/Copperpour/blob/main/CONTRIBUTING.md#tests-and-fixtures)); failures use a typed error kind.
+- [ ] Each changed behavior and each new refusal has a test ([Tests and fixtures](https://github.com/Copperpour/Copperpour/blob/main/CONTRIBUTING.md#tests-and-fixtures)).
+- [ ] New or changed failure paths include served evidence required by the
+  [failure reporting contract](https://github.com/Copperpour/Copperpour/blob/main/docs/RELIABILITY_CONTRACT.md#failure-classification-and-reporting).
 - [ ] File mutations are atomic and preserve unrelated content.
 - [ ] IPC mutations verify the requested board; atomic/partial behavior and safe recovery are explicit under the reliability contract.
 - [ ] If tools were added/removed: `tool-directory.md` rows updated; tool counts left for the release (CONTRIBUTING.md).

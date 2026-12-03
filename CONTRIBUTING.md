@@ -138,10 +138,12 @@ The `PR shape` CI job checks the items marked **(CI)**.
    CI checks only tool code (`crates/copperpour-core/src/{tools,router,mcp}/`);
    a change to CLI flags, environment variables, config keys or the plugin
    needs a note too, and review checks it.
-5. **Errors.** Failures use a typed `ToolErrorKind` from [DEV.md](DEV.md#structured-errors),
-   not `handler_error`. Several matching targets are `ambiguous_target` with
-   `candidates` the caller can pass back; a changed file is `conflict`; an
-   unproven write is `mutation_outcome_uncertain`.
+5. **Errors.** Expected refusals use a specific `ToolErrorKind` from
+   [DEV.md](DEV.md#structured-errors). Several matching targets are `ambiguous_target` with
+   `candidates` the caller can pass back; a changed file is `conflict`. An
+   unproven write stays reportable as `mutation_outcome_uncertain`. Reviewers require served
+   [failure-classification and reporting evidence](docs/RELIABILITY_CONTRACT.md#failure-classification-and-reporting)
+   for new or changed failure paths.
 6. **Writes.** File and IPC writes follow the [reliability contract](docs/RELIABILITY_CONTRACT.md):
    revision-checked writes, the requested board only, and a readback of what
    was written.
