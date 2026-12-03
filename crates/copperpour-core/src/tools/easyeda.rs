@@ -243,6 +243,10 @@ pub(crate) fn parse_easyeda_footprint_pads(
         let Some(s) = shape_val.as_str() else {
             continue;
         };
+        if let Some(fields) = s.strip_prefix("HOLE~") {
+            pads.extend(parse_easyeda_footprint_hole(fields, pkg_head_x, pkg_head_y));
+            continue;
+        }
         if !s.starts_with("PAD~") {
             continue;
         }
@@ -306,6 +310,38 @@ pub(crate) fn parse_easyeda_footprint_pads(
     }
 
     pads
+}
+
+fn parse_easyeda_footprint_hole(
+    fields: &str,
+    origin_x: f64,
+    origin_y: f64,
+) -> Option<serde_json::Value> {
+    let mut fields = fields.split('~');
+    let x = fields.next()?.parse::<f64>().ok()?;
+    let y = fields.next()?.parse::<f64>().ok()?;
+    let radius = fields.next()?.parse::<f64>().ok()?;
+
+    let to_mm = |units: f64| (units * 0.254 * 1000.0).round() / 1000.0;
+    let x = to_mm(x - origin_x);
+    let y = to_mm(y - origin_y);
+    // Standalone footprint HOLE stores a radius in 10 mil units, as in KiCad's
+    // EasyEDA importer (pcb_io_easyeda_parser.cpp). KiCad drills use diameter.
+    let diameter = to_mm(radius * 2.0);
+    if !x.is_finite() || !y.is_finite() || !diameter.is_finite() || diameter <= 0.0 {
+        return None;
+    }
+
+    Some(json!({
+        "number": "",
+        "type": "np_thru_hole",
+        "shape": "circle",
+        "x": x,
+        "y": y,
+        "width": diameter,
+        "height": diameter,
+        "drill": diameter
+    }))
 }
 
 /// Parse silkscreen and fab graphic lines from EasyEDA tracks and circles.
@@ -546,7 +582,8 @@ where
         .unwrap_or_default();
     let pads = parse_easyeda_footprint_pads(&pkg_shapes, pkg_head_x, pkg_head_y);
 
-    if pads.is_empty() {
+    // Mechanical holes alone are not a footprint the symbol pins can land on.
+    if pads.iter().all(|pad| pad["type"] == "np_thru_hole") {
         return Ok(import_plan_blocked(format!(
             "No footprint pads could be parsed for part '{lcsc_id}'"
         )));
@@ -614,7 +651,14 @@ where
         "replace_existing": true
     });
 
-    let fp_res = crate::tools::library::handle_create_footprint(&fp_args, ctx).await?;
+    // Standalone holes are mechanical, so they leave the courtyard on the
+    // copper pad sides.
+    let fp_res = crate::tools::library::create_footprint(
+        &fp_args,
+        ctx,
+        crate::tools::library::CourtyardSides::CopperPads,
+    )
+    .await?;
     if fp_res.is_error {
         return Ok(fp_res);
     }
@@ -1711,6 +1755,166 @@ mod tests {
         // Verify library tables exist
         assert!(project_dir.join("sym-lib-table").is_file());
         assert!(project_dir.join("fp-lib-table").is_file());
+    }
+
+    /// Import the C2834716 package fixture, with `extra_shapes` appended, as
+    /// `lcsc_id` into a new project. Returns the project and the result.
+    async fn import_holes_fixture(
+        lcsc_id: &str,
+        keep_pads: bool,
+        extra_shapes: &[&str],
+    ) -> (tempfile::TempDir, CallToolResult) {
+        let project = tempfile::tempdir().unwrap();
+        let mut bundle = mock_bundle("https://example.com/mock.pdf");
+        let package = holes_fixture();
+        let mut shapes: Vec<_> = package["shape"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|shape| keep_pads || !shape.as_str().unwrap().starts_with("PAD~"))
+            .cloned()
+            .collect();
+        shapes.extend(extra_shapes.iter().map(|shape| json!(shape)));
+        let package_data = &mut bundle["packageDetail"]["dataStr"];
+        package_data["head"]["x"] = package["head"]["x"].clone();
+        package_data["head"]["y"] = package["head"]["y"].clone();
+        package_data["shape"] = json!(shapes);
+        let cache_dir = easyeda_cache_dir().unwrap();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let cache_file = cache_dir.join(format!("{lcsc_id}.json"));
+        std::fs::write(&cache_file, bundle.to_string()).unwrap();
+
+        let result = handle_import_jlcpcb_part(
+            &json!({
+                "project_dir": project.path(),
+                "lcsc_id": lcsc_id,
+                "library_name": "test_jlc"
+            }),
+            &test_ctx(),
+        )
+        .await;
+        let _ = std::fs::remove_file(&cache_file);
+        (project, result.unwrap())
+    }
+
+    fn holes_fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../tests/fixtures/easyeda-c2834716-holes.json"
+        ))
+        .unwrap()
+    }
+
+    fn imported_holes_footprint(project: &tempfile::TempDir) -> copperpour_sexp::SexpNode {
+        let path = project
+            .path()
+            .join("test_jlc.pretty/MOCK-PKG-40P.kicad_mod");
+        copperpour_sexp::parser::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// The distinct courtyard layers of the footprint's graphics.
+    fn courtyard_layers(footprint: &copperpour_sexp::SexpNode) -> Vec<&str> {
+        let mut layers: Vec<_> = footprint
+            .children()
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|item| item.find_str("layer"))
+            .filter(|layer| layer.ends_with("CrtYd"))
+            .collect();
+        layers.sort_unstable();
+        layers.dedup();
+        layers
+    }
+
+    #[tokio::test]
+    async fn import_writes_standalone_easyeda_holes() {
+        use copperpour_sexp::schematic::parse_at;
+
+        let (project, result) = import_holes_fixture("C9999994", true, &[]).await;
+        assert!(!result.is_error, "{:?}", result.content);
+
+        let footprint = imported_holes_footprint(&project);
+        // The locating holes are mechanical: the SMD connector keeps a front
+        // courtyard only, as KiCad's own SMD connectors with NPTHs do.
+        assert_eq!(courtyard_layers(&footprint), ["F.CrtYd"]);
+        let pads = footprint.find_all("pad");
+        assert_eq!(pads.len(), 22);
+        let (holes, contacts): (Vec<_>, Vec<_>) = pads
+            .into_iter()
+            .partition(|pad| pad.get(2).and_then(|node| node.as_str()) == Some("np_thru_hole"));
+        let mut contact_numbers: Vec<_> = contacts
+            .into_iter()
+            .map(|pad| {
+                assert_eq!(pad.get(2).and_then(|node| node.as_str()), Some("smd"));
+                assert!(pad.find("drill").is_none());
+                pad.get(1)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .parse::<u32>()
+                    .unwrap()
+            })
+            .collect();
+        contact_numbers.sort_unstable();
+        assert_eq!(contact_numbers, (1..=20).collect::<Vec<_>>());
+
+        let mut centers = Vec::new();
+        for pad in holes {
+            assert_eq!(pad.get(1).and_then(|node| node.as_str()), Some(""));
+            assert_eq!(pad.get(3).and_then(|node| node.as_str()), Some("circle"));
+            let (x, y, _) = parse_at(pad).unwrap();
+            assert_eq!(y, 0.0);
+            centers.push(x);
+            assert_eq!(pad.find_f64("drill"), Some(1.2));
+            let size = pad.find("size").unwrap();
+            assert_eq!((size.get_f64(1), size.get_f64(2)), (Some(1.2), Some(1.2)));
+        }
+        centers.sort_by(f64::total_cmp);
+        assert_eq!(centers, [-10.0, 10.0]);
+        // Circle records still go to the graphics parser. Persisting the
+        // resulting graphics is covered separately by #1155.
+        let package = holes_fixture();
+        let (_, fab_graphics) = parse_easyeda_graphics(
+            package["shape"].as_array().unwrap(),
+            package["head"]["x"].as_f64().unwrap(),
+            package["head"]["y"].as_f64().unwrap(),
+        );
+        assert_eq!(fab_graphics.len(), 2);
+        for (circle, x) in fab_graphics.iter().zip([-10.0, 10.0]) {
+            assert_eq!(circle["type"], "circle");
+            assert_eq!(circle["center"], json!({ "x": x, "y": 0.0 }));
+        }
+    }
+
+    #[tokio::test]
+    async fn import_skips_unusable_easyeda_holes() {
+        // A zero radius would reach the footprint writer's drill check, which
+        // refuses it after the symbol is written.
+        let (project, result) =
+            import_holes_fixture("C9999992", true, &["HOLE~3976.385~2994.095~0~gge900~0"]).await;
+        assert!(!result.is_error, "{:?}", result.content);
+
+        let footprint = imported_holes_footprint(&project);
+        let holes: Vec<_> = footprint
+            .find_all("pad")
+            .into_iter()
+            .filter(|pad| pad.get(2).and_then(|node| node.as_str()) == Some("np_thru_hole"))
+            .map(|pad| copperpour_sexp::schematic::parse_at(pad).unwrap().0)
+            .collect();
+        assert_eq!(holes.len(), 2, "only the two usable holes are written");
+        assert!(holes.iter().all(|x| x.abs() == 10.0), "{holes:?}");
+    }
+
+    #[tokio::test]
+    async fn import_refuses_package_with_holes_but_no_pads() {
+        let (project, result) = import_holes_fixture("C9999991", false, &[]).await;
+        assert!(result.is_error);
+        let ToolContent::Text { text } = &result.content[0] else {
+            panic!("expected text response");
+        };
+        let body: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert!(!project.path().join("test_jlc.kicad_sym").exists());
+        assert!(!project.path().join("test_jlc.pretty").exists());
     }
 
     #[tokio::test]
