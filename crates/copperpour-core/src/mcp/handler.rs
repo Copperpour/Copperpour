@@ -417,37 +417,50 @@ impl McpHandler {
     /// Process one JSON-RPC message and return an optional response.
     /// Returns `None` for notifications (no response required).
     pub async fn handle_message(&self, msg: Value) -> Option<JsonRpcResponse> {
-        // Distinguish request (has "method") from response (has "result"/"error")
-        msg.get("method")?;
-
-        // JSON-RPC 2.0 §4.1: a message without an "id" member is a notification
-        // and must never receive a response. Capture the member before serde
-        // deserialization because `Option<Value>` cannot distinguish an omitted
-        // "id" from `"id": null`.
-        let id = msg.get("id").cloned();
-
-        let req: JsonRpcRequest = match serde_json::from_value(msg) {
-            Ok(r) => r,
-            Err(e) => {
+        let Value::Object(mut msg) = msg else {
+            return None;
+        };
+        // Messages without a method include responses from the client.
+        let method = msg.remove("method")?;
+        // Member presence distinguishes a notification from a request with a null ID.
+        let id = msg.remove("id");
+        let version = msg.remove("jsonrpc").filter(|version| version == "2.0");
+        let envelope = match (version, method) {
+            (Some(Value::String(version)), Value::String(method)) => match id.as_ref() {
+                None | Some(Value::String(_) | Value::Number(_) | Value::Null) => {
+                    Ok((version, method))
+                }
+                _ => Err("id must be a string, number, or null"),
+            },
+            (Some(_), _) => Err("method must be a string"),
+            _ => Err("jsonrpc must be the string \"2.0\""),
+        };
+        let (jsonrpc, method) = match envelope {
+            Ok(fields) => fields,
+            Err(reason) => {
                 let Some(id) = id else {
-                    debug!("Ignoring invalid notification: {}", e);
+                    debug!(reason, "Ignoring invalid notification");
                     return None;
                 };
-                // JSON-RPC 2.0 §4/§5: an id must be a String, Number, or Null;
-                // when the id cannot be detected, the response id MUST be Null.
                 let response_id = match id {
-                    Value::String(_) | Value::Number(_) | Value::Null => id,
+                    Value::String(_) | Value::Number(_) => id,
                     _ => Value::Null,
                 };
                 return Some(JsonRpcResponse::error(
                     response_id,
                     JsonRpcError {
                         code: INVALID_REQUEST,
-                        message: format!("Invalid request: {}", e),
+                        message: format!("Invalid request: {reason}"),
                         data: None,
                     },
                 ));
             }
+        };
+        let req = JsonRpcRequest {
+            jsonrpc,
+            id: id.clone().filter(|value| !value.is_null()),
+            method,
+            params: msg.remove("params").filter(|value| !value.is_null()),
         };
 
         let Some(id) = id else {
@@ -6710,10 +6723,11 @@ mod jsonrpc_notification_tests {
     async fn malformed_notification_without_id_receives_no_response() {
         let handler = handler().await;
 
-        // Id-less messages that fail to deserialize into `JsonRpcRequest`
+        // Id-less messages with an invalid request envelope
         // must still receive no response (JSON-RPC 2.0 §4.1).
         for msg in [
             json!({"jsonrpc": "2.0", "method": 5}),
+            json!({"jsonrpc": "1.0", "method": "ping"}),
             json!({"method": "ping"}),
         ] {
             let response = handler.handle_message(msg.clone()).await;
@@ -6738,7 +6752,7 @@ mod jsonrpc_notification_tests {
         // Non-spec `id` types (object, array, bool) fall back to `id: null`.
         for invalid_id in [json!({"a": 1}), json!([2]), json!(true)] {
             let resp = handler
-                .handle_message(json!({"jsonrpc": "2.0", "id": invalid_id, "method": 5}))
+                .handle_message(json!({"jsonrpc": "2.0", "id": invalid_id, "method": "ping"}))
                 .await
                 .expect("malformed request with non-spec id must receive INVALID_REQUEST");
             assert_eq!(
@@ -6746,6 +6760,16 @@ mod jsonrpc_notification_tests {
                 Value::Null,
                 "invalid id {invalid_id} must be normalized to null"
             );
+            assert!(resp.result.is_none());
+            assert_eq!(resp.error.expect("error payload").code, -32600);
+        }
+
+        for version in [json!("1.0"), json!(2.0)] {
+            let resp = handler
+                .handle_message(json!({"jsonrpc": version, "id": 7, "method": "ping"}))
+                .await
+                .expect("requests must declare JSON-RPC 2.0");
+            assert_eq!(resp.id, json!(7));
             assert!(resp.result.is_none());
             assert_eq!(resp.error.expect("error payload").code, -32600);
         }
