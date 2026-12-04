@@ -1,8 +1,8 @@
 # DRC source synchronization ([#58](https://github.com/Copperpour/Copperpour/issues/58))
 
-Both DRC tools share `tools::drc`, which owns source selection and execution
-ordering. Their existing summary/filter formats remain separate. `cli::run_drc`
-continues to own KiCad report parsing, parity and UUID ownership enrichment.
+Both DRC tools share `tools::drc` for source selection, execution ordering,
+provenance and coverage. `run_drc` adds per-rule counts and a rule filter.
+`cli::run_drc` owns KiCad report parsing, parity and UUID ownership enrichment.
 
 ```json
 {"board":"/absolute/path/clock.kicad_pcb","sync_live_board":true,"refill_zones":true}
@@ -22,9 +22,10 @@ before each operation; another open board is never substituted.
 | Wrong/ambiguous/stale target before mutation | Existing structured target error; no other document touched and no CLI invocation. |
 | Unavailable/rejected initial IPC observation | `editor_unavailable`; no mutation and no CLI invocation. |
 | Failed refill/save or unprovable persistence | `mutation_outcome_uncertain`; stop before CLI; inspect/reconcile editor and file before retry. |
-| CLI failure after save or source changed during DRC | No accepted DRC result; structured uncertainty with recovery instructions. Already applied work is not replayed. |
+| CLI failure after save or source changed during synchronized DRC | No accepted DRC result; structured uncertainty with recovery instructions. Already applied work is not replayed. |
+| Source changed during saved-file DRC | `conflict`; no accepted DRC result or published report. Retry when the saved board is stable. |
 | Wrong-typed/unknown options | Served schema validation rejects before the handler; no write. |
-| Optional report output | Canonical source-board aliases and obvious directory/non-directory-ancestor destinations are refused before mutation. Reports publish through atomic sibling-file replacement, preserving the source board behind distinct hard-link paths. Later publication failure preserves the completed `source_evidence` receipt and board path, and tells the caller not to repeat refill/save. |
+| Optional report output | The destination cannot replace the board, its project, custom rules, or a schematic sheet, or create parents at their paths. It is checked again before directory creation and replacement. Reports publish by atomic sibling-file replacement with readback. On a later error, `report_publication` distinguishes refusal from unverified publication; the DRC source receipt survives. |
 | Standalone refill | Exact target -> refill -> readiness; success does not mean saved. Failure is an MCP error, not a success containing `success:false`. |
 
 KiCad explicitly acknowledges `RefillZones` immediately and returns `AS_BUSY`
@@ -37,15 +38,36 @@ Native snapshot comparison uses parsed S-expressions, not byte formatting or
 requested values echoed as proof. Only direct footprint `version`, `generator`
 and `generator_version` metadata are normalized: KiCad's IPC serializer includes
 standalone-footprint metadata which the saved board omits. Board version and all
-geometry, connectivity, model and UUID fields remain checked. The saved bytes are
-also checked after CLI.
-This detects a changed final source, but cannot prove the absence of transient
-concurrent changes; callers must finish their mutations first. For the
-system-wide board-state source contract across read, analysis, and export tools,
-see [KiCad integration](KICAD_INTEGRATION.md#board-state-source-contract). The
-shared outcome-envelope migration remains tracked separately in
-[the reliability inventory](reliability-legacy-inventory.json); response
-bounding does not complete that migration.
+geometry, connectivity, model and UUID fields remain checked.
+
+Both modes compare the PCB's saved bytes before and after the CLI check.
+`sources` identifies the saved board and `kicad_cli` analysis, and
+`source_evidence.board_sha256` identifies the stable PCB bytes in the tool
+summary and optional report. The digest covers the PCB. When parity was checked,
+`source_evidence.schematic` identifies its separate saved root. The CLI always
+reads from disk; changes outside the verified
+save are excluded even when `sync_live_board` succeeds. This comparison
+detects changed final bytes and cannot prove that a concurrent rewrite did not
+restore the original bytes. Finish other edits before running DRC.
+See [KiCad integration](KICAD_INTEGRATION.md#board-state-source-contract) for
+the shared provenance vocabulary.
+
+`outcome` counts the three reported categories plus report publication when
+requested. `partial` identifies missing categories, skipped creepage, unavailable
+ownership enrichment, a malformed `ignored_checks` list, or failed report
+publication. Ownership and the ignored-checks list do not change the category counts.
+`complete` means the configured check completed, regardless of how many
+violations it found. Checks disabled by the project's rules are not run; see
+`ignored_checks`. `failed` means no DRC result was accepted and no live change
+is in doubt. `uncertain` means live work may have occurred and
+the caller must inspect the board before retrying. `zone_refill_requested`
+records a request KiCad accepted before synchronization failed; it is not
+a verified fill. When save verification
+succeeded before the failure, `last_verified_save` identifies that snapshot
+and whether live refill completed. If the saved file still matches, the caller
+can run a new saved-file DRC against the current project files without repeating
+the live steps. A matching PCB digest does not pin the rules or schematic to
+their earlier contents.
 
 ## Bounded responses and complete reports
 
@@ -55,7 +77,9 @@ Both DRC tools display at most `limit` severity-filtered violations (default 50;
 category, in the existing order: design-rule violations, unconnected items, then
 schematic parity. Existing totals and `run_drc` error/warning counts are computed
 before bounding. Missing categories remain `null` and appear in
-`categories_not_reported`.
+`categories_not_reported`. A present malformed findings category fails the check,
+even when that category could have been omitted. This keeps other DRC consumers
+from accepting a partial list as a clean check.
 
 The optional `output` report includes every reported category and severity,
 regardless of `limit` or `severity`. Bounding does not reduce the checks KiCad runs
@@ -94,10 +118,10 @@ binding, busy completion, failed save, unproven persistence, file-only control,
 standalone refill and a readiness deadline without replay.
 
 The ignored live regression requires a **disposable copy**, already open in
-KiCad, with a named net. It creates/saves a via, deletes it without saving,
-proves file-only DRC still reports its UUID, adds an unfilled native copper zone,
-and proves both synchronized tools remove the UUID and compute actual copper
-after refill/save. The fixture needs a line-based board outline and named-net
+KiCad, with a named net. For each tool, it saves a new via, deletes it without
+saving, and adds a new unfilled zone. Saved-only DRC still reports that via's
+UUID. Synchronized DRC omits it and persists copper fill on the exact new
+zone. The fixture needs a line-based board outline and named-net
 copper inside that outline. Set `COPPERPOUR_LIVE_KICAD_BOARD`, `KICAD_API_SOCKET`,
 and `COPPERPOUR_TEST_KICAD_CLI`, then run:
 
@@ -108,7 +132,6 @@ cargo test -p copperpour-core --locked --lib live_drc_drops_deleted_via_uuid_aft
 Never point that test at a tracked fixture or working project. Tests do not own
 the GUI; the operator must close the disposable KiCad instance afterwards.
 
-Local evidence: Windows, KiCad 10.0.6, disposable native J1 ownership fixture:
-the live stale-UUID regression passed for both DRC entry points, including IPC
-refill completion and verified save. This does not establish macOS/Linux live
-compatibility; those observations remain community validation debt.
+Historical evidence: the Windows KiCad 10.0.6 run used the disposable native J1
+ownership fixture and one stale deletion. The second synchronized call inherited
+the first call's save; that run does not cover the independent trials above.

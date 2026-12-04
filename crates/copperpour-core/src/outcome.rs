@@ -22,8 +22,10 @@ pub const ADOPTED_OUTCOME_TOOLS: &[&str] = &[
     "batch_place_components",
     "connect_pins",
     "delete_zone",
+    "get_drc_violations",
     "move_schematic_objects_between_sheets",
     "run_design_review",
+    "run_drc",
     "update_footprints_from_library",
 ];
 
@@ -173,7 +175,7 @@ mod tests {
     use super::*;
     use serde::Deserialize;
 
-    const LEGACY_BASELINE_CEILING: usize = 1;
+    const LEGACY_BASELINE_CEILING: usize = 0;
 
     #[derive(Debug, Deserialize)]
     struct ReliabilityBaseline {
