@@ -916,6 +916,31 @@ impl PadZoneSettings {
         Ok(settings)
     }
 
+    /// What KiCad holds for a front/inner/back pad of a footprint flipped to
+    /// the back, whose front copper now has the shape `front_shape`: none of
+    /// the pad's settings, and the padstack's default spoke angle for that
+    /// shape. `PADSTACK::FlipLayers` moves the front copper's settings, the
+    /// pad's own, to the back with the rest of its copper, where KiCad's API
+    /// does not report them; once the board is saved and loaded, the front
+    /// holds the angle `PADSTACK::DefaultThermalSpokeAngleForShape` gives,
+    /// which `formatPadLayer` writes when it differs from the parser's
+    /// default (`padstacks_ipc.README.md`).
+    pub(crate) fn of_flipped_front_inner_back(front_shape: i32) -> Self {
+        use kiapi::board::types::PadStackShape;
+        let ninety = [
+            PadStackShape::PssOval,
+            PadStackShape::PssRectangle,
+            PadStackShape::PssRoundrect,
+            PadStackShape::PssChamferedrect,
+        ]
+        .into_iter()
+        .any(|shape| shape as i32 == front_shape);
+        Self {
+            spoke_angle: Some(if ninety { 90.0 } else { 45.0 }),
+            ..Self::default()
+        }
+    }
+
     /// The pad stack's zone settings for a pad of `shape`, as KiCad holds
     /// them once it has loaded the pad from a file: the pad's connection, or
     /// inherited, and always a spoke angle, the pad's or the parser's default
@@ -1747,8 +1772,10 @@ fn check_graphic(
     Ok(())
 }
 
-/// Read the native metadata represented by the typed normal padstack. KiCad
-/// stores the nested drill offset on the copper geometry, in pad-local axes.
+/// Read the native metadata the typed padstack carries. KiCad stores the
+/// nested drill offset on the copper geometry, in pad-local axes. A
+/// `(padstack …)` gives the inner and back copper of a front/inner/back
+/// padstack (#1047).
 pub(super) fn pad_metadata(
     pad: &SexpNode,
     shape: &str,
@@ -1828,24 +1855,14 @@ pub(super) fn pad_metadata(
                     bail!("pad 'chamfer_ratio' must be between 0 and 0.5");
                 }
             }
-            "chamfer" => {
-                let mut corners = kiapi::board::types::ChamferedRectCorners::default();
-                for corner in &clause.children().unwrap_or_default()[1..] {
-                    let flag = match corner.as_str() {
-                        Some("top_left") => &mut corners.top_left,
-                        Some("top_right") => &mut corners.top_right,
-                        Some("bottom_left") => &mut corners.bottom_left,
-                        Some("bottom_right") => &mut corners.bottom_right,
-                        _ => bail!("pad 'chamfer' contains an unknown corner"),
-                    };
-                    if std::mem::replace(flag, true) {
-                        bail!("pad 'chamfer' contains a duplicate corner");
-                    }
-                }
-                metadata.chamfered_corners = (corners != Default::default()).then_some(corners);
-            }
+            "chamfer" => metadata.chamfered_corners = chamfered_corners(clause)?,
             _ => unreachable!("pad metadata clauses are matched above"),
         }
+    }
+    match pad.find_all("padstack").as_slice() {
+        [] => {}
+        [padstack] => metadata.front_inner_back = Some(front_inner_back(padstack)?),
+        _ => bail!("duplicate pad clause 'padstack'"),
     }
     if shape == "trapezoid" {
         // KiCad omits a zero delta from the file and includes it in IPC.
@@ -1866,6 +1883,168 @@ pub(super) fn pad_metadata(
         }
     }
     Ok(metadata)
+}
+
+/// The corners a `(chamfer …)` names, `None` for none.
+fn chamfered_corners(
+    clause: &SexpNode,
+) -> Result<Option<kiapi::board::types::ChamferedRectCorners>> {
+    let mut corners = kiapi::board::types::ChamferedRectCorners::default();
+    for corner in &clause.children().unwrap_or_default()[1..] {
+        let flag = match corner.as_str() {
+            Some("top_left") => &mut corners.top_left,
+            Some("top_right") => &mut corners.top_right,
+            Some("bottom_left") => &mut corners.bottom_left,
+            Some("bottom_right") => &mut corners.bottom_right,
+            _ => bail!("pad 'chamfer' contains an unknown corner"),
+        };
+        if std::mem::replace(flag, true) {
+            bail!("pad 'chamfer' contains a duplicate corner");
+        }
+    }
+    Ok((corners != Default::default()).then_some(corners))
+}
+
+/// The inner and back copper of a `(padstack (mode front_inner_back) …)`, as
+/// KiCad 10 writes it (`PCB_IO_KICAD_SEXPR::format( const PAD* )`: one
+/// `(layer "Inner" …)` and one `(layer "B.Cu" …)`, each from
+/// `formatPadLayer`). `check_padstack` reports what placement and the refresh
+/// do not carry; what is left and malformed is refused here.
+fn front_inner_back(padstack: &SexpNode) -> Result<copperpour_ipc::IpcFrontInnerBack> {
+    let (mut mode, mut inner, mut back) = (None, None, None);
+    for child in padstack.children().unwrap_or_default().iter().skip(1) {
+        match child.head() {
+            Some("mode") => {
+                if mode
+                    .replace(child.get(1).and_then(SexpNode::as_str))
+                    .is_some()
+                {
+                    bail!("duplicate pad stack clause 'mode'");
+                }
+            }
+            Some("layer") => {
+                let name = child
+                    .get(1)
+                    .and_then(SexpNode::as_str)
+                    .context("pad stack layer has no name")?;
+                let slot = match name {
+                    "Inner" => &mut inner,
+                    "B.Cu" => &mut back,
+                    other => bail!("pad stack layer '{other}' is not supported"),
+                };
+                if slot.replace(padstack_layer(child)?).is_some() {
+                    bail!("duplicate pad stack layer '{name}'");
+                }
+            }
+            _ => bail!("pad stack contains an unsupported clause"),
+        }
+    }
+    match mode {
+        Some(Some("front_inner_back")) => {}
+        Some(Some(other)) => bail!("pad stack mode '{other}' is not supported"),
+        _ => bail!("pad stack has no mode"),
+    }
+    Ok(copperpour_ipc::IpcFrontInnerBack {
+        inner: inner.context("front/inner/back pad stack has no 'Inner' layer")?,
+        back: back.context("front/inner/back pad stack has no 'B.Cu' layer")?,
+        flipped: false,
+    })
+}
+
+/// One `(layer …)` of a pad stack, as KiCad's `parsePadstack` reads it: the
+/// layer starts with no offset and no trapezoid delta, and a `roundrect` with
+/// a chamfer is a chamfered rectangle. Its `thermal_bridge_angle`, which
+/// `formatPadLayer` writes for a trapezoid, sets the front copper's angle,
+/// and `parsePAD` overwrites that at the end of the pad (with the pad's own
+/// angle or its shape's default), so it changes nothing and is only checked.
+fn padstack_layer(layer: &SexpNode) -> Result<kiapi::board::types::PadStackLayer> {
+    use kiapi::board::types::PadStackShape;
+
+    let (mut shape, mut size, mut offset, mut delta) = (None, None, None, None);
+    let (mut rounding, mut chamfer_ratio, mut corners) = (None, None, None);
+    let mut seen = BTreeSet::new();
+    for clause in layer.children().unwrap_or_default().iter().skip(2) {
+        let tag = clause
+            .head()
+            .context("pad stack layer contains a non-list")?;
+        if !seen.insert(tag) {
+            bail!("duplicate pad stack layer clause '{tag}'");
+        }
+        match tag {
+            "shape" => {
+                shape = Some(
+                    match clause.children() {
+                        Some([_, value]) => value.as_str(),
+                        _ => None,
+                    }
+                    .context("pad stack layer 'shape' must be one word")?,
+                )
+            }
+            "size" => size = Some(pad_metadata_vector(clause, "pad stack size")?),
+            "offset" => offset = Some(pad_metadata_vector(clause, "pad stack offset")?),
+            "rect_delta" => delta = Some(pad_metadata_vector(clause, "pad stack rect_delta")?),
+            "roundrect_rratio" => rounding = Some(pad_metadata_scalar(clause, tag)?),
+            "chamfer_ratio" => chamfer_ratio = Some(pad_metadata_scalar(clause, tag)?),
+            "chamfer" => corners = chamfered_corners(clause)?,
+            "thermal_bridge_angle" => {
+                pad_metadata_scalar(clause, tag)?;
+            }
+            other => bail!("pad stack layer clause '{other}' is not supported"),
+        }
+    }
+    let shape = shape.context("pad stack layer has no shape")?;
+    let size = size.context("pad stack layer has no size")?;
+    let chamfered = corners.is_some() || chamfer_ratio.is_some_and(|ratio| ratio != 0.0);
+    let shape = match shape {
+        "circle" => PadStackShape::PssCircle,
+        "rect" => PadStackShape::PssRectangle,
+        "oval" => PadStackShape::PssOval,
+        "trapezoid" => PadStackShape::PssTrapezoid,
+        "roundrect" if chamfered => PadStackShape::PssChamferedrect,
+        "roundrect" => PadStackShape::PssRoundrect,
+        other => bail!("pad stack layer shape '{other}' is not supported"),
+    };
+    if delta.is_some_and(|delta| delta.x_nm != 0 && delta.y_nm != 0)
+        || (delta.is_some() && shape != PadStackShape::PssTrapezoid)
+    {
+        bail!("pad stack 'rect_delta' requires a trapezoid and at most one nonzero axis");
+    }
+    if shape == PadStackShape::PssTrapezoid {
+        // KiCad omits a zero delta from the file and includes it in IPC.
+        delta.get_or_insert_with(Default::default);
+    }
+    if matches!(
+        shape,
+        PadStackShape::PssRoundrect | PadStackShape::PssChamferedrect
+    ) {
+        // `formatCornerProperties` always writes the ratio for these shapes.
+        let ratio = rounding.context("rounded pad stack layer requires 'roundrect_rratio'")?;
+        if !(0.0..=0.5).contains(&ratio) {
+            bail!("pad 'roundrect_rratio' must be between 0 and 0.5");
+        }
+    }
+    if chamfered
+        && (shape != PadStackShape::PssChamferedrect
+            || corners.is_none()
+            || !chamfer_ratio.is_some_and(|ratio| (0.0..=0.5).contains(&ratio)))
+    {
+        bail!(
+            "pad stack chamfering requires a roundrect with both 'chamfer_ratio' (0 to 0.5) and \
+             'chamfer'"
+        );
+    }
+    Ok(kiapi::board::types::PadStackLayer {
+        shape: shape as i32,
+        size: Some(size),
+        corner_rounding_ratio: rounding.unwrap_or(0.0),
+        chamfer_ratio: chamfer_ratio.unwrap_or(0.0),
+        chamfered_corners: corners,
+        // As the builder fills a non-custom pad's front copper.
+        custom_anchor_shape: shape as i32,
+        trapezoid_delta: delta,
+        offset: Some(offset.unwrap_or_default()),
+        ..Default::default()
+    })
 }
 
 fn pad_metadata_scalar(clause: &SexpNode, tag: &str) -> Result<f64> {
@@ -1966,6 +2145,12 @@ fn check_pad(
         if Margin::ALL.iter().any(|margin| margin.name() == tag) {
             continue;
         }
+        // A front/inner/back pad stack, which placement and the refresh
+        // carry (#1047).
+        if tag == "padstack" {
+            check_padstack(child, custom, on_unsupported)?;
+            continue;
+        }
         if !matches!(
             tag,
             "at" | "size"
@@ -2003,6 +2188,66 @@ fn check_pad(
                     break;
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// Report what of a pad's `(padstack …)` placement and the refresh leave out.
+/// They carry the front/inner/back mode, and each layer's shape, size,
+/// offset, trapezoid delta, rounding and chamfer (`front_inner_back`). KiCad's
+/// API holds one set of zone, thermal and clearance settings per pad, the
+/// front copper's (`PADSTACK::Serialize`; `PadStackLayer.zone_settings` is
+/// reserved), so a layer with its own is left out, and so are the custom
+/// mode, which names each copper layer, and custom-shaped copper.
+fn check_padstack(
+    padstack: &SexpNode,
+    custom_front: bool,
+    on_unsupported: &mut dyn FnMut(&str, &str) -> Result<()>,
+) -> Result<()> {
+    let mut report = |what: &str| {
+        on_unsupported(
+            &format!("{what} is not carried by typed placement"),
+            &format!("{what} is not supported by typed library refresh"),
+        )
+    };
+    if custom_front {
+        report("a custom pad with a pad stack")?;
+    }
+    for child in padstack.children().unwrap_or_default().iter().skip(1) {
+        match child.head() {
+            Some("mode") => match child.get(1).and_then(SexpNode::as_str) {
+                Some("front_inner_back") => {}
+                mode => report(&format!("pad stack mode '{}'", mode.unwrap_or("")))?,
+            },
+            Some("layer") => {
+                for clause in child.children().unwrap_or_default().iter().skip(2) {
+                    match clause.head() {
+                        Some("shape")
+                            if clause.get(1).and_then(SexpNode::as_str) == Some("custom") =>
+                        {
+                            report("a custom-shaped pad stack layer")?
+                        }
+                        Some(
+                            "shape"
+                            | "size"
+                            | "offset"
+                            | "rect_delta"
+                            | "roundrect_rratio"
+                            | "chamfer_ratio"
+                            | "chamfer"
+                            | "thermal_bridge_angle",
+                        ) => {}
+                        Some("options" | "primitives") => {
+                            report("a custom-shaped pad stack layer")?
+                        }
+                        Some(tag) => report(&format!("pad stack layer clause '{tag}'"))?,
+                        None => {}
+                    }
+                }
+            }
+            Some(tag) => report(&format!("pad stack clause '{tag}'"))?,
+            None => {}
         }
     }
     Ok(())

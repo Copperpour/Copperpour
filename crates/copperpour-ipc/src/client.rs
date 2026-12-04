@@ -5704,8 +5704,29 @@ impl KiCadIpcClient {
                     shape: shape as i32,
                     ..Default::default()
                 });
+                // A front/inner/back stack names its three entries F_Cu,
+                // In1_Cu and B_Cu, in that order, as KiCad's
+                // `PADSTACK::Serialize` reports them (`ForEachUniqueLayer`).
+                let (stack_type, copper_layers) = match &pad.metadata.front_inner_back {
+                    None => (kiapi::board::types::PadStackType::PstNormal, vec![copper]),
+                    Some(layers) => {
+                        let (mut front, mut back) = if layers.flipped {
+                            (layers.back.clone(), copper)
+                        } else {
+                            (copper, layers.back.clone())
+                        };
+                        let mut inner = layers.inner.clone();
+                        front.layer = kiapi::board::types::BoardLayer::BlFCu as i32;
+                        inner.layer = kiapi::board::types::BoardLayer::BlIn1Cu as i32;
+                        back.layer = kiapi::board::types::BoardLayer::BlBCu as i32;
+                        (
+                            kiapi::board::types::PadStackType::PstFrontInnerBack,
+                            vec![front, inner, back],
+                        )
+                    }
+                };
                 let stack = kiapi::board::types::PadStack {
-                    r#type: kiapi::board::types::PadStackType::PstNormal as i32,
+                    r#type: stack_type as i32,
                     layers,
                     drill,
                     unconnected_layer_removal: pad
@@ -5713,7 +5734,7 @@ impl KiCadIpcClient {
                         .unconnected_layer_removal
                         .unwrap_or(kiapi::board::types::UnconnectedLayerRemoval::UlrKeep)
                         as i32,
-                    copper_layers: vec![copper],
+                    copper_layers,
                     angle: Some(kiapi::common::types::Angle {
                         value_degrees: rotation + pad.rotation,
                     }),
