@@ -288,7 +288,9 @@ type NetClassNames = BTreeMap<String, String>;
 /// 6 adds each component's non-plated holes, `holes`.
 /// 7 adds the pad-only custom rules the export accepted and the rules file's
 /// hash, `router_invariant_rules`.
-pub(crate) const MANIFEST_SCHEMA_VERSION: u32 = 7;
+/// 8 adds `dsn_pin_names`: `kicad` when an adopted KiCad-native DSN named a
+/// repeated pad number's pins in its own order (#386).
+pub(crate) const MANIFEST_SCHEMA_VERSION: u32 = 8;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Manifest {
@@ -308,6 +310,30 @@ struct Manifest {
     /// Absent before schema 5, which had no rule areas (#81).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rule_areas: Vec<ManifestRuleArea>,
+    /// Whose names the pins of a repeated pad number carry. Absent, and
+    /// Copperpour's, unless an adopted native DSN renamed one (#386).
+    #[serde(default, skip_serializing_if = "DsnPinNames::is_copperpour")]
+    dsn_pin_names: DsnPinNames,
+}
+
+/// Who named the DSN pins of a pad number that several pads share. Both give
+/// the first pad the number and the others `@1`, `@2`; Copperpour orders them
+/// by pad UUID, KiCad's exporter by its in-memory pad order, which the saved
+/// file does not record (#386).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum DsnPinNames {
+    #[default]
+    Copperpour,
+    /// Matched to the physical pads by position when the native DSN was
+    /// adopted.
+    Kicad,
+}
+
+impl DsnPinNames {
+    fn is_copperpour(&self) -> bool {
+        *self == Self::Copperpour
+    }
 }
 
 /// How many copper zones of one net cover one copper layer.

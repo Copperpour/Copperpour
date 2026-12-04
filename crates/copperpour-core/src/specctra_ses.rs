@@ -92,6 +92,10 @@ struct Manifest {
     /// break them, and the rules file's hash; from schema 7.
     #[serde(default)]
     router_invariant_rules: Option<RouterInvariantRules>,
+    /// `kicad` when an adopted native DSN named a repeated pad number's pins;
+    /// from schema 8 (#386).
+    #[serde(default)]
+    dsn_pin_names: crate::specctra::DsnPinNames,
 }
 
 #[derive(Debug, Deserialize)]
@@ -282,6 +286,13 @@ fn validate_manifest(board_path: &Path, board_source: &str, manifest: &Manifest)
             manifest.schema_version
         );
     }
+    if manifest.dsn_pin_names == crate::specctra::DsnPinNames::Kicad && manifest.schema_version < 8
+    {
+        bail!(
+            "manifest records KiCad's DSN pin names under schema {}, before 8",
+            manifest.schema_version
+        );
+    }
     if manifest.coordinate_unit != "um" || manifest.resolution != 10 {
         bail!(
             "unsupported manifest coordinate system: {} resolution {}",
@@ -375,13 +386,21 @@ fn validate_manifest(board_path: &Path, board_source: &str, manifest: &Manifest)
 /// schema 2), number and net, under the DSN name the export gives it. A
 /// stale, missing, ambiguous or edited mapping is refused here, before any
 /// routing is planned (#338).
+///
+/// Names KiCad's native DSN gave a repeated pad number's pins follow its
+/// in-memory pad order, which the board file does not record; adoption
+/// matched them to the pads by position (#386). Each such pin is then checked
+/// by its pad's UUID, number and net, and each number's pins by their names
+/// together: the same `<number>`, `<number>@1`, … the board gives that
+/// number. Routing never uses a pin's name.
 fn validate_pins_against_board(board_source: &str, manifest: &Manifest) -> Result<()> {
     let board = crate::specctra::board_pin_identities(board_source)
         .context("read the live board's pads")?;
     let with_uuids = manifest.schema_version >= 2;
+    let kicad_names = manifest.dsn_pin_names == crate::specctra::DsnPinNames::Kicad;
     let key = |pin: &crate::specctra::PinIdentity| {
         (
-            pin.dsn_pin.clone(),
+            (!kicad_names).then(|| pin.dsn_pin.clone()),
             pin.pad_number.clone(),
             with_uuids.then(|| pin.pad_uuid.clone()),
             pin.net.clone(),
@@ -413,7 +432,7 @@ fn validate_pins_against_board(board_source: &str, manifest: &Manifest) -> Resul
             .iter()
             .map(|pin| {
                 (
-                    pin.dsn_pin.clone(),
+                    (!kicad_names).then(|| pin.dsn_pin.clone()),
                     pin.pad_number.clone(),
                     pin.pad_uuid.clone(),
                     pin.net.clone(),
@@ -422,7 +441,15 @@ fn validate_pins_against_board(board_source: &str, manifest: &Manifest) -> Resul
             .collect::<Vec<_>>();
         expected.sort();
         recorded.sort();
-        if expected != recorded {
+        let names_match = !kicad_names
+            || numbered_names(live.pins.iter().map(|pin| (&pin.pad_number, &pin.dsn_pin)))
+                == numbered_names(
+                    component
+                        .pads
+                        .iter()
+                        .map(|pin| (&pin.pad_number, &pin.dsn_pin)),
+                );
+        if expected != recorded || !names_match {
             bail!(
                 "routing manifest pins of {} do not match its pads on the live board",
                 component.reference
@@ -468,6 +495,15 @@ fn validate_pins_against_board(board_source: &str, manifest: &Manifest) -> Resul
         }
     }
     Ok(())
+}
+
+/// `(pad number, DSN pin)` pairs, sorted: which names each number's pins have.
+fn numbered_names<'a>(
+    pins: impl Iterator<Item = (&'a String, &'a String)>,
+) -> Vec<(&'a String, &'a String)> {
+    let mut names = pins.collect::<Vec<_>>();
+    names.sort();
+    names
 }
 
 fn locked_routing_counts(board_source: &str) -> Result<(usize, usize)> {

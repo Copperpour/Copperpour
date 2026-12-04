@@ -281,8 +281,13 @@ physical pads, and the DSN keeps them apart: the first, by pad UUID, is named
 by its number and the others get `@1`, `@2` (`J1-MP`, `J1-MP@1`), as KiCad's
 own export names them. The reverse manifest records each pin's pad UUID, and
 SES planning checks every pin against the live board's pads before applying
-anything. KiCad names repeated pads by file order instead, so a board with
-them is not adopted from the native bridge (#338).
+anything (#338). KiCad's native export orders the `@` names by the pads'
+order in memory, which the saved board does not record: KiCad sorts the pads
+when it saves. Adopting a native DSN therefore matches each pad of a repeated
+number to the native pin at its position, refuses two pads at one position, and
+gives the manifest KiCad's names with `dsn_pin_names: "kicad"` (schema 8).
+SES planning then checks such pins by pad UUID, number and net, and each
+number's names together (#386).
 
 ## Configuration
 
