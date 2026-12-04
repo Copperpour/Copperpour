@@ -33,8 +33,8 @@ use footprints::{
 use live_board::{
     acknowledged_apply_drc, acknowledged_apply_evidence, build_mutation_items, connected_zone_pads,
     copper_net_updates, create_sync_items_in, footprint_shapes, footprints_still_on_board,
-    kicad_version, read_copper_items, snapshot_board, updates_not_carried,
-    verify_board_matches_what_was_sent,
+    kicad_version, read_copper_items, references_with_open_polygons, snapshot_board,
+    updates_not_carried, verify_board_matches_what_was_sent,
 };
 use netlist::{apply_saved_symbol_flags, parse_exported_netlist, saved_hierarchy_files};
 use plan::{
@@ -1015,6 +1015,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
             let copper_updates = copper_net_updates(&plan, &snapshot)?;
             // What we are about to send, so the board can be held to it.
             let expected = footprint_shapes(creates.iter().chain(updates.iter()));
+            let open_polygons = references_with_open_polygons(creates.iter().chain(updates.iter()));
             let mut update_started = false;
             let commit = client.run_commit_recovering_checked_in(snapshot.document.clone(), "Update PCB from saved schematic", |client| {
                 update_started = true;
@@ -1042,6 +1043,10 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                     options.limit,
                     update_started,
                 ));
+            }
+            // The commit sent them, so this holds whatever a readback finds.
+            if !open_polygons.is_empty() {
+                plan.diagnostics.push(reopen_for_drc(open_polygons));
             }
             // The commit stands whatever a readback finds, so one that cannot
             // finish is reported on the applied response with `is_error`, never
@@ -1757,4 +1762,18 @@ fn readback_unchecked(what: &str, error: &anyhow::Error) -> SyncDiagnostic {
         ),
         None,
     )
+}
+
+/// The note for the footprints the commit sent with a polygon KiCad holds
+/// open until the board is saved and reopened (#949). `reference` keeps its
+/// single-part meaning, as in `footprint_conflict`.
+fn reopen_for_drc(references: Vec<String>) -> SyncDiagnostic {
+    let single = (references.len() == 1).then(|| references[0].clone());
+    let mut note = conflict(
+        crate::tools::pcb_footprint_update::REOPEN_FOR_DRC,
+        crate::tools::pcb_footprint_update::reopen_for_drc_message(references.len()),
+        single.as_deref(),
+    );
+    note.references = references;
+    note
 }

@@ -37,6 +37,45 @@ use readback::{uncertain_after_commit, verify_refresh};
 #[cfg(test)]
 use owned_groups::owned_group_reasons_in;
 
+/// The code of the note a reply carries for footprints it sent with a polygon
+/// KiCad holds open until the board is saved and reopened (#949).
+pub(crate) const REOPEN_FOR_DRC: &str = "lib_footprint_mismatch_until_reopen";
+
+/// That note's message, the same in every tool that sends library
+/// footprints: placement, this refresh and the sync's add and replace.
+pub(crate) fn reopen_for_drc_message(footprints: usize) -> String {
+    let subject = if footprints == 1 {
+        "The footprint this note names"
+    } else {
+        "Each footprint this note names"
+    };
+    format!(
+        "{subject} holds a polygon whose last point repeats its first. KiCad keeps it as an \
+         open outline until the board is saved and reopened, so the PCB Editor's DRC can \
+         report lib_footprint_mismatch for the footprint until then: save the board, reopen \
+         it, then run DRC. kicad-cli pcb drc on the saved board is not affected."
+    )
+}
+
+/// The note for one footprint sent with such a polygon, in the refresh's
+/// diagnostic shape, for the replies that build their diagnostics as JSON
+/// (placement and `repair_corrupted_footprints`).
+pub(crate) fn reopen_for_drc_note(reference: &str) -> serde_json::Value {
+    json!({
+        "code": REOPEN_FOR_DRC,
+        "message": reopen_for_drc_message(1),
+        "reference": reference,
+    })
+}
+
+/// Whether the footprint `item` sent to KiCad holds such a polygon
+/// ([`copperpour_ipc::builders::footprint_holds_open_polygon`]).
+pub(crate) fn sends_open_polygon(item: &prost_types::Any) -> bool {
+    use prost::Message;
+    kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
+        .is_ok_and(|footprint| copperpour_ipc::builders::footprint_holds_open_polygon(&footprint))
+}
+
 pub(crate) fn tool() -> ToolDef {
     tool!(
         "update_footprints_from_library",
