@@ -37,6 +37,7 @@ pub(crate) use lib_tables::{
 use lib_tables::{handle_list_footprint_libraries, handle_list_symbol_libraries};
 #[cfg(test)]
 pub(crate) use lib_tables::{project_root_for, quote_lib_table_string};
+pub(crate) use search_and_info::resolve_symbol_lib_path;
 pub(crate) use search_and_info::symbol_info;
 use search_and_info::{
     handle_get_footprint_info, handle_get_symbol_info, handle_list_library_footprints,
