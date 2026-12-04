@@ -868,6 +868,7 @@ async fn handle_batch_place_components(
             &src,
             extras,
             &mut in_use,
+            "batch_place_components",
         ) {
             Ok(placed) => {
                 if autoplace {

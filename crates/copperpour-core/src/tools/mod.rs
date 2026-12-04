@@ -3850,12 +3850,17 @@ mod arg_helper_tests {
 pub(crate) fn require_user_path(
     path: Option<std::path::PathBuf>,
     what: &str,
+    operation: &str,
 ) -> Result<std::path::PathBuf, CallToolResult> {
     path.ok_or_else(|| {
-        CallToolResult::error(format!(
-            "Cannot locate {what}: {}.",
-            crate::app_dirs::NO_USER_DIR
-        ))
+        let message = format!("Cannot locate {what}: {}.", crate::app_dirs::NO_USER_DIR);
+        CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::PlanBlocked {
+                operation: operation.to_owned(),
+                reasons: vec![message.clone()],
+            },
+            message,
+        )
     })
 }
 
@@ -3887,18 +3892,34 @@ fn kicad_config_base() -> Option<std::path::PathBuf> {
 
 // ─── lib_symbols embedding ──────────────────────────────────────────────────
 
-/// Structured "this lib_id doesn't exist" error, with did-you-mean hints —
-/// silently accepting an unresolvable lib_id writes a netlist-invisible
-/// component with an empty pin list (#34).
+/// Refuse the requested edit when the symbol could not be resolved or embedded.
+/// The preparation helpers do not establish which prerequisite failed.
 pub fn lib_symbol_not_found_error(
     lib_id: &str,
     src: &dyn copperpour_schematic_editor::library::SymbolLibrarySource,
+    operation: &str,
 ) -> CallToolResult {
-    CallToolResult::error(lib_symbol_not_found_message(lib_id, src))
+    let library = lib_id.split(':').next().unwrap_or(lib_id);
+    let mut message =
+        format!("Could not resolve or prepare library symbol '{lib_id}' from library '{library}'.");
+    if !copperpour_schematic_editor::library::library_exists(library, src) {
+        message.push_str(&format!(
+            " Check the project or global sym-lib-table and the installed \
+             '{library}.kicad_symdir'/'{library}.kicad_sym'. Register the library with \
+             register_symbol_library, or set KICAD10_SYMBOL_DIR for a non-standard install."
+        ));
+    }
+    append_symbol_suggestions(&mut message, lib_id, src);
+    CallToolResult::error_kind(
+        crate::mcp::error::ToolErrorKind::PlanBlocked {
+            operation: operation.to_owned(),
+            reasons: vec![message.clone()],
+        },
+        message,
+    )
 }
 
-/// The text of [`lib_symbol_not_found_error`], for a caller that reports it
-/// per item rather than failing the whole call.
+/// Legacy text for library refresh to report a definition it could not resolve.
 pub(crate) fn lib_symbol_not_found_message(
     lib_id: &str,
     src: &dyn copperpour_schematic_editor::library::SymbolLibrarySource,
@@ -3920,14 +3941,22 @@ pub(crate) fn lib_symbol_not_found_message(
             lib_id, library
         )
     };
+    append_symbol_suggestions(&mut msg, lib_id, src);
+    msg
+}
+
+fn append_symbol_suggestions(
+    message: &mut String,
+    lib_id: &str,
+    src: &dyn copperpour_schematic_editor::library::SymbolLibrarySource,
+) {
     let suggestions = copperpour_schematic_editor::library::suggest_symbols(lib_id, 3, src);
     if !suggestions.is_empty() {
-        msg.push_str(&format!(
+        message.push_str(&format!(
             " Did you mean: {}? (KiCAD 10 renamed several older symbol names)",
             suggestions.join(", ")
         ));
     }
-    msg
 }
 
 /// Insert a symbol definition into the schematic's lib_symbols section.

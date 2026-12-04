@@ -561,6 +561,7 @@ pub(crate) async fn handle_register_footprint_library(
         &lib_path,
         global_fp_lib_table(),
         "fp-lib-table",
+        "register_footprint_library",
     ) {
         Ok(target) => target,
         Err(e) => return Ok(e),
@@ -604,7 +605,11 @@ pub(super) async fn handle_list_footprint_libraries(
     // as zero libraries — "0" is the symptom of the bug this PR fixes, so the
     // two must not look alike.
     if scope == "global" || scope == "all" {
-        let table = match crate::tools::require_user_path(global_fp_lib_table(), GLOBAL_TABLE) {
+        let table = match crate::tools::require_user_path(
+            global_fp_lib_table(),
+            GLOBAL_TABLE,
+            "list_footprint_libraries",
+        ) {
             Ok(table) => table,
             Err(refusal) => return Ok(refusal),
         };
@@ -797,9 +802,10 @@ pub(super) fn lib_table_target(
     lib_path: &Path,
     global_table: Option<PathBuf>,
     table_filename: &str,
+    operation: &str,
 ) -> Result<(PathBuf, String), CallToolResult> {
     let (table_path, table_dir) =
-        lib_table_target_path(scope, project, global_table, table_filename)?;
+        lib_table_target_path(scope, project, global_table, table_filename, operation)?;
     // Global scope keeps its portable URI even when the caller passed
     // `project` (which only feeds the unregister preflight): KiCad does not
     // expand `${KIPRJMOD}` in a global table.
@@ -831,9 +837,10 @@ pub(super) fn lib_table_target_path(
     project: Option<&str>,
     global_table: Option<PathBuf>,
     table_filename: &str,
+    operation: &str,
 ) -> Result<(PathBuf, Option<PathBuf>), CallToolResult> {
     if scope == "global" {
-        let table = crate::tools::require_user_path(global_table, GLOBAL_TABLE)?;
+        let table = crate::tools::require_user_path(global_table, GLOBAL_TABLE, operation)?;
         let check_dir = match project {
             Some(project) => Some(project_table_dir(project)?),
             None => None,
@@ -883,6 +890,7 @@ pub(crate) async fn handle_register_symbol_library(
         &lib_path,
         global_sym_lib_table(),
         "sym-lib-table",
+        "register_symbol_library",
     ) {
         Ok(target) => target,
         Err(e) => return Ok(e),
@@ -928,7 +936,11 @@ pub(super) async fn handle_list_symbol_libraries(
     // Same as the footprint listing: an unreadable table is an error, not a
     // zero count.
     if scope == "global" || scope == "all" {
-        let table = match crate::tools::require_user_path(global_sym_lib_table(), GLOBAL_TABLE) {
+        let table = match crate::tools::require_user_path(
+            global_sym_lib_table(),
+            GLOBAL_TABLE,
+            "list_symbol_libraries",
+        ) {
             Ok(table) => table,
             Err(refusal) => return Ok(refusal),
         };
@@ -1549,6 +1561,7 @@ async fn unregister_library_table_entry(
         args["project"].as_str(),
         global_table,
         table_filename,
+        operation,
     ) {
         Ok(target) => target,
         Err(e) => return Ok(e),

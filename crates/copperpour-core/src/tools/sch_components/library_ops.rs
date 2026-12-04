@@ -665,9 +665,15 @@ pub(super) async fn handle_replace_component(
                 .unwrap_or(1)
                 .max(1)
         });
-    let unit_count = embedded_unit_count
-        .or_else(|| cse::library::symbol_unit_count(&new_lib_id, &src))
-        .unwrap_or(1);
+    let Some(unit_count) =
+        embedded_unit_count.or_else(|| cse::library::symbol_unit_count(&new_lib_id, &src))
+    else {
+        return Ok(crate::tools::lib_symbol_not_found_error(
+            &new_lib_id,
+            &src,
+            "replace_component",
+        ));
+    };
     if let Some(unit) = new_unit {
         if unit < 1 || unit > unit_count {
             return Ok(invalid_unit_error(unit, &new_lib_id, unit_count));
@@ -759,7 +765,11 @@ pub(super) async fn handle_replace_component(
     // a replace that can't embed its definition would leave the component
     // netlist-invisible (#34).
     if !crate::tools::ensure_lib_symbol_in_schematic(&mut content, &new_lib_id, &src) {
-        return Ok(crate::tools::lib_symbol_not_found_error(&new_lib_id, &src));
+        return Ok(crate::tools::lib_symbol_not_found_error(
+            &new_lib_id,
+            &src,
+            "replace_component",
+        ));
     }
     // The listed fields take the new symbol's text (#994).
     let field_updates = match super::update_fields::apply_update_fields(

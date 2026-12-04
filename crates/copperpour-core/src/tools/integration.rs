@@ -243,6 +243,7 @@ fn require_db_path(args: &serde_json::Value, ctx: &ToolContext) -> Result<PathBu
     super::require_user_path(
         resolve_db_path(args, ctx),
         "the JLCPCB database (set jlcpcb_db_path in the server config)",
+        "download_jlcpcb_database",
     )
 }
 
