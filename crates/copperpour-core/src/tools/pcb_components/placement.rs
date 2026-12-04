@@ -253,6 +253,7 @@ pub(super) async fn handle_place_component(
     let attempt = attempt_ipc_write(ctx, &board, "placement", move |c| {
         let (carried, older_kicad) = prepared_ipc.resolve_kicad_carried(c)?;
         let item = prepared_ipc.ipc_item(&footprint_ipc, &reference_ipc, x, y, carried)?;
+        let open_polygon = crate::tools::pcb_footprint_update::sends_open_polygon(&item);
         let placed = c.place_footprint_item(&requested_board, &reference_ipc, item)?;
         let placed = if on_back {
             match flip_new_footprint_to_back(c, &reference_ipc)? {
@@ -264,12 +265,12 @@ pub(super) async fn handle_place_component(
         };
         let document = c.find_open_board(&requested_board)?;
         let models = c.footprint_3d_model_snapshot_in(document, &reference_ipc)?;
-        Ok(Ok((placed, models.models, older_kicad)))
+        Ok(Ok((placed, models.models, older_kicad, open_polygon)))
     })
     .await?;
 
     match attempt {
-        BoardWrite::Ipc(Ok((fp, models, older_kicad))) => {
+        BoardWrite::Ipc(Ok((fp, models, older_kicad, open_polygon))) => {
             let mut response = json!({
                 "placed": fp.reference,
                 "footprint": fp.footprint,
@@ -289,6 +290,12 @@ pub(super) async fn handle_place_component(
             let not_carried = prepared.not_carried(older_kicad.as_ref());
             if !not_carried.is_empty() {
                 response["not_carried"] = json!(not_carried);
+            }
+            if open_polygon {
+                response["diagnostics"] =
+                    json!([crate::tools::pcb_footprint_update::reopen_for_drc_note(
+                        &fp.reference
+                    )]);
             }
             Ok(CallToolResult::json(&response))
         }
@@ -1219,12 +1226,13 @@ pub(super) async fn handle_duplicate_component(
     let ipc_reference = new_reference.clone();
     let fp_id = src.footprint.clone();
     let dup_board = board.clone();
-    let (fp, not_carried) = ipc!(ctx, args, |c| {
+    let (fp, not_carried, open_polygon) = ipc!(ctx, args, |c| {
         let (carried, older_kicad) = prepared.resolve_kicad_carried(c)?;
         let item = prepared.ipc_item(&fp_id, &ipc_reference, x, y, carried)?;
+        let open_polygon = crate::tools::pcb_footprint_update::sends_open_polygon(&item);
         let fp = c.place_footprint_item(&dup_board, &ipc_reference, item)?;
         let not_carried = prepared.not_carried(older_kicad.as_ref());
-        Ok((fp, not_carried))
+        Ok((fp, not_carried, open_polygon))
     });
     let mut response = json!({
         "duplicated_from": reference,
@@ -1233,6 +1241,11 @@ pub(super) async fn handle_duplicate_component(
     });
     if !not_carried.is_empty() {
         response["not_carried"] = json!(not_carried);
+    }
+    if open_polygon {
+        response["diagnostics"] = json!([crate::tools::pcb_footprint_update::reopen_for_drc_note(
+            &fp.reference
+        )]);
     }
     Ok(CallToolResult::json(&response))
 }

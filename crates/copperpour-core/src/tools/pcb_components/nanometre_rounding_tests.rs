@@ -167,6 +167,129 @@ async fn a_placed_library_pad_reaches_kicad_at_the_library_size() {
     assert_eq!((position.x_nm, position.y_nm), (24_487_500, 20_000_000));
 }
 
+/// #949: placing KiCad 10.0.8's stock PQFN-8, whose exposed-pad outline
+/// repeats its first point, sends that outline open, so the reply notes that
+/// the PCB Editor's DRC sees the footprint as matching only after a save and
+/// reopen. The R_0805, which has no polygon, gets no note.
+#[tokio::test]
+async fn a_placement_notes_a_polygon_that_repeats_its_first_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(
+        dir.path(),
+        "Package_DFN_QFN",
+        "PQFN-8-EP_6x5mm_P1.27mm_Generic",
+        include_str!("../../../tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod"),
+    );
+    let (is_error, text) = served(
+        &board,
+        Arc::new(Mutex::new(ItemStore::default())),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "U1",
+            "x": 20.0,
+            "y": 20.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let response: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        response["diagnostics"],
+        json!([{
+            "code": "lib_footprint_mismatch_until_reopen",
+            "message": crate::tools::pcb_footprint_update::reopen_for_drc_message(1),
+            "reference": "U1",
+        }]),
+        "{response}"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let board = super::tests::fallback_fixture(dir.path());
+    let (is_error, text) = served(
+        &board,
+        Arc::new(Mutex::new(ItemStore::default())),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": "Resistor_SMD:R_0805_2012Metric",
+            "reference": "R1",
+            "x": 25.4,
+            "y": 20.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let response: Value = serde_json::from_str(&text).unwrap();
+    assert!(response.get("diagnostics").is_none(), "{response}");
+}
+
+/// #949: `duplicate_component` builds the copy from the library as placement
+/// does, so a duplicate of the PQFN-8 notes the new reference, and a
+/// duplicate of the R_0805 carries no note.
+#[tokio::test]
+async fn a_duplicate_notes_a_polygon_that_repeats_its_first_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let (pqfn8, pqfn8_id) = issue_318_fixture(
+        dir.path(),
+        "Package_DFN_QFN",
+        "PQFN-8-EP_6x5mm_P1.27mm_Generic",
+        include_str!("../../../tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod"),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let r0805 = super::tests::fallback_fixture(dir.path());
+    for (board, footprint, reference, copy, note) in [
+        (&pqfn8, pqfn8_id.as_str(), "U1", "U2", true),
+        (&r0805, "Resistor_SMD:R_0805_2012Metric", "R1", "R2", false),
+    ] {
+        let store = Arc::new(Mutex::new(ItemStore::default()));
+        let (is_error, text) = served(
+            board,
+            store.clone(),
+            "place_component",
+            json!({
+                "board": board.to_string_lossy(),
+                "footprint": footprint,
+                "reference": reference,
+                "x": 20.0,
+                "y": 20.0,
+            }),
+        )
+        .await;
+        assert!(!is_error, "{text}");
+        let (is_error, text) = served(
+            board,
+            store.clone(),
+            "duplicate_component",
+            json!({
+                "board": board.to_string_lossy(),
+                "reference": reference,
+                "new_reference": copy,
+                "x": 30.0,
+                "y": 20.0,
+            }),
+        )
+        .await;
+        assert!(!is_error, "{text}");
+        assert_eq!(store.lock().unwrap().items.len(), 2, "{copy}");
+        let response: Value = serde_json::from_str(&text).unwrap();
+        if note {
+            assert_eq!(
+                response["diagnostics"],
+                json!([{
+                    "code": "lib_footprint_mismatch_until_reopen",
+                    "message": crate::tools::pcb_footprint_update::reopen_for_drc_message(1),
+                    "reference": copy,
+                }]),
+                "{response}"
+            );
+        } else {
+            assert!(response.get("diagnostics").is_none(), "{response}");
+        }
+    }
+}
+
 /// Helper: write a single-footprint `.pretty` library + `fp-lib-table` + empty
 /// `.kicad_pcb` in `dir`, returning `(board_path, lib_id)`.
 fn issue_318_fixture(
@@ -1221,6 +1344,16 @@ async fn repair_corrupted_footprints_carries_pad_solder_margins() {
                 !out["not_carried"].to_string().contains("solder"),
                 "{version:?}: {out}"
             );
+            // The repair restores the exposed-pad outline, which repeats its
+            // first point, so only the apply that sent it notes it (#949).
+            let notes = if status == "applied" {
+                json!([crate::tools::pcb_footprint_update::reopen_for_drc_note(
+                    "U6"
+                )])
+            } else {
+                json!([])
+            };
+            assert_eq!(out["diagnostics"], notes, "{version:?}: {out}");
         }
         assert_eq!(
             placed_margins(&held_footprint(&store)),

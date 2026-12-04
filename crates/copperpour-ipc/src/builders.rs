@@ -785,6 +785,18 @@ pub fn board_arc(
 /// `import_svg_logo` to place flattened SVG artwork as filled board graphics
 /// (stroke width 0) and by footprint placement for `fp_poly` outlines and
 /// non-cardinal-rotation rectangles, which keep their stroke width.
+///
+/// An outline whose last point repeats its first goes out open, so KiCad
+/// keeps that point, as it does when it loads the footprint from its file
+/// (#949). KiCad 10.0.8's `UnpackPolyLine` (`common/api/api_utils.cpp`)
+/// appends the nodes, then calls `SetClosed( closed )`, and on a closed chain
+/// `SHAPE_LINE_CHAIN::SetClosed` runs `mergeFirstLastPointIfNeeded`, which
+/// drops that point. KiCad's parity check (`shapeNeedsUpdate`) compares point
+/// counts, so a footprint sent closed is reported as `lib_footprint_mismatch`.
+/// The file parser (`parsePCB_SHAPE`) starts from `EDA_SHAPE::SetPolyPoints( {} )`,
+/// a closed outline from `SHAPE_POLY_SET::NewOutline`, and only appends, so the
+/// merge never runs there; a board saved after an open send holds the same
+/// points as KiCad's own save.
 pub fn board_polygon(
     layer: &str,
     width_mm: f64,
@@ -793,19 +805,24 @@ pub fn board_polygon(
 ) -> kiapi::board::types::BoardGraphicShape {
     let polygons = outlines
         .iter()
-        .map(|pts| kiapi::common::types::PolygonWithHoles {
-            outline: Some(kiapi::common::types::PolyLine {
-                nodes: pts
-                    .iter()
-                    .map(|&(x, y)| kiapi::common::types::PolyLineNode {
-                        geometry: Some(kiapi::common::types::poly_line_node::Geometry::Point(
-                            vec2(x, y),
-                        )),
-                    })
-                    .collect(),
-                closed: true,
-            }),
-            holes: vec![],
+        .map(|pts| {
+            let nodes: Vec<kiapi::common::types::PolyLineNode> = pts
+                .iter()
+                .map(|&(x, y)| kiapi::common::types::PolyLineNode {
+                    geometry: Some(kiapi::common::types::poly_line_node::Geometry::Point(vec2(
+                        x, y,
+                    ))),
+                })
+                .collect();
+            // Compared in nanometres, as KiCad compares the points it merges.
+            let repeats_first = nodes.len() > 1 && nodes.first() == nodes.last();
+            kiapi::common::types::PolygonWithHoles {
+                outline: Some(kiapi::common::types::PolyLine {
+                    nodes,
+                    closed: !repeats_first,
+                }),
+                holes: vec![],
+            }
         })
         .collect();
 
@@ -816,6 +833,52 @@ pub fn board_polygon(
             polygons,
         }),
     )
+}
+
+/// Whether `footprint` holds a polygon outline sent open, as [`board_polygon`]
+/// sends one whose last point repeats its first (#949), among its graphics or
+/// its custom pads' primitives.
+///
+/// KiCad holds such an outline open until the board is saved and reopened.
+/// Its library parity check (`shapeNeedsUpdate` for graphics and
+/// `primitiveNeedsUpdate` for pad primitives, KiCad 10.0.8
+/// `pcbnew/drc/drc_test_provider_library_parity.cpp`) compares outlines with
+/// `SHAPE_LINE_CHAIN::CompareGeometry`, whose `Simplify` drops a closed
+/// outline's repeated point but keeps an open one's, so the PCB Editor's DRC
+/// can report `lib_footprint_mismatch` for the footprint until then.
+pub fn footprint_holds_open_polygon(footprint: &kiapi::board::types::FootprintInstance) -> bool {
+    use prost::Message;
+
+    fn open(shape: &kiapi::board::types::BoardGraphicShape) -> bool {
+        matches!(
+            shape.shape.as_ref().and_then(|shape| shape.geometry.as_ref()),
+            Some(kiapi::common::types::graphic_shape::Geometry::Polygon(set))
+                if set.polygons.iter().any(|polygon| {
+                    polygon.outline.as_ref().is_some_and(|outline| !outline.closed)
+                })
+        )
+    }
+    let Some(definition) = footprint.definition.as_ref() else {
+        return false;
+    };
+    definition.items.iter().any(|item| {
+        if any_is(item, "kiapi.board.types.BoardGraphicShape") {
+            kiapi::board::types::BoardGraphicShape::decode(item.value.as_slice())
+                .is_ok_and(|shape| open(&shape))
+        } else if any_is(item, "kiapi.board.types.Pad") {
+            kiapi::board::types::Pad::decode(item.value.as_slice()).is_ok_and(|pad| {
+                pad.pad_stack.as_ref().is_some_and(|stack| {
+                    stack
+                        .copper_layers
+                        .iter()
+                        .flat_map(|layer| &layer.custom_shapes)
+                        .any(open)
+                })
+            })
+        } else {
+            false
+        }
+    })
 }
 
 /// Styling flags and stroke width for a [`kiapi::board::types::BoardText`].
@@ -1491,6 +1554,102 @@ pub(crate) mod tests {
             }
             _ => panic!("expected Polygon geometry"),
         }
+    }
+
+    /// #949: an outline whose last point repeats its first goes out open
+    /// with every point, so KiCad keeps the point; any other stays closed.
+    /// Equal is judged in nanometres, as KiCad merges points.
+    #[test]
+    fn polygon_repeating_its_first_point_goes_out_open_with_every_point() {
+        let outline = |points: Vec<(f64, f64)>| match board_polygon("F.SilkS", 0.0, true, &[points])
+            .shape
+            .unwrap()
+            .geometry
+            .unwrap()
+        {
+            Geometry::Polygon(poly_set) => poly_set.polygons[0].outline.clone().unwrap(),
+            _ => panic!("expected Polygon geometry"),
+        };
+        let repeated = outline(vec![
+            (-3.18, 7.52),
+            (-3.18, 8.0),
+            (-3.66, 7.52),
+            (-3.18, 7.52),
+        ]);
+        assert!(!repeated.closed);
+        assert_eq!(repeated.nodes.len(), 4);
+        assert_eq!(repeated.nodes.first(), repeated.nodes.last());
+        let within_a_nanometre = outline(vec![
+            (-3.18, 7.52),
+            (-3.18, 8.0),
+            (-3.66, 7.52),
+            (-3.180_000_000_1, 7.52),
+        ]);
+        assert!(!within_a_nanometre.closed);
+        assert_eq!(within_a_nanometre.nodes.len(), 4);
+        let plain = outline(vec![(-3.18, 7.52), (-3.18, 8.0), (-3.66, 7.52)]);
+        assert!(plain.closed);
+        assert_eq!(plain.nodes.len(), 3);
+        let one_point = outline(vec![(1.0, 2.0)]);
+        assert!(one_point.closed);
+    }
+
+    /// #949: a footprint holds an open polygon when one of its graphics, or
+    /// a custom pad's primitive, repeats its first point; KiCad's parity
+    /// check compares both the same way.
+    #[test]
+    fn a_footprint_holds_an_open_polygon_in_its_graphics_or_its_pad_primitives() {
+        let repeated = vec![(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.0, 0.0)];
+        let plain = vec![(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)];
+        let graphic = |points: &Vec<(f64, f64)>| {
+            pack_any(
+                &board_polygon("F.SilkS", 0.12, true, std::slice::from_ref(points)),
+                "kiapi.board.types.BoardGraphicShape",
+            )
+        };
+        let pad = |points: &Vec<(f64, f64)>| {
+            pack_any(
+                &kiapi::board::types::Pad {
+                    pad_stack: Some(kiapi::board::types::PadStack {
+                        copper_layers: vec![kiapi::board::types::PadStackLayer {
+                            custom_shapes: vec![board_polygon(
+                                "F.Cu",
+                                0.0,
+                                true,
+                                std::slice::from_ref(points),
+                            )],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                "kiapi.board.types.Pad",
+            )
+        };
+        let footprint = |items: Vec<prost_types::Any>| kiapi::board::types::FootprintInstance {
+            definition: Some(kiapi::board::types::Footprint {
+                items,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(footprint_holds_open_polygon(&footprint(vec![
+            graphic(&plain),
+            graphic(&repeated),
+        ])));
+        assert!(footprint_holds_open_polygon(&footprint(vec![
+            graphic(&plain),
+            pad(&repeated),
+        ])));
+        assert!(!footprint_holds_open_polygon(&footprint(vec![
+            graphic(&plain),
+            pad(&plain),
+        ])));
+        assert!(!footprint_holds_open_polygon(&footprint(Vec::new())));
+        assert!(!footprint_holds_open_polygon(
+            &kiapi::board::types::FootprintInstance::default()
+        ));
     }
 
     #[test]

@@ -621,13 +621,24 @@ pub(super) async fn handle_repair_corrupted_footprints(
                 );
             }
 
+            // Each footprint the repair sent with a polygon KiCad holds open
+            // until the board is saved and reopened (#949).
+            let reopen = repairs
+                .iter()
+                .filter(|repair| {
+                    crate::tools::pcb_footprint_update::sends_open_polygon(&repair.repaired_item)
+                })
+                .map(|repair| {
+                    crate::tools::pcb_footprint_update::reopen_for_drc_note(&repair.reference)
+                })
+                .collect::<Vec<_>>();
             let mut response = json!({
                 "status": "applied",
                 "plan_revision": plan_revision,
                 "candidate_count": repairs.len(),
                 "repaired_count": repairs.len(),
                 "candidates": candidates,
-                "diagnostics": [],
+                "diagnostics": reopen,
                 "applied": true,
                 "undo": "Ctrl-Z reverses the complete repair."
             });

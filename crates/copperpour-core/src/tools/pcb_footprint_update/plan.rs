@@ -184,6 +184,9 @@ pub(super) struct PlannedUpdate {
     /// Not reported; post-commit readback derives observed `preserved.pad_nets` from this.
     #[serde(skip)]
     pub(super) old_nets: BTreeMap<String, kiapi::board::types::Net>,
+    /// Not reported in the change; an applied response notes it (#949).
+    #[serde(skip)]
+    pub(super) sends_open_polygon: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -335,9 +338,27 @@ pub(super) fn snapshot_routed_nets(
     Ok(routed)
 }
 
+/// The note for each planned change a committed refresh sent with a polygon
+/// KiCad holds open until the board is reopened (#949).
+pub(super) fn reopen_notes(plan: &UpdatePlan) -> impl Iterator<Item = UpdateDiagnostic> + '_ {
+    plan.changes
+        .iter()
+        .filter(|change| change.sends_open_polygon)
+        .map(|change| UpdateDiagnostic {
+            code: super::REOPEN_FOR_DRC.to_string(),
+            message: super::reopen_for_drc_message(1),
+            reference: Some(change.reference.clone()),
+        })
+}
+
 pub(super) fn plan_response(plan: &UpdatePlan, applied: bool, board: &Path) -> CallToolResult {
     use crate::outcome::{self, OutcomeStatus};
 
+    // Only an apply has sent the footprints, so only it notes each one KiCad
+    // holds with an open polygon until the board is reopened (#949).
+    let reopen = reopen_notes(plan).filter(|_| applied);
+    let diagnostics: Vec<UpdateDiagnostic> =
+        plan.diagnostics.iter().cloned().chain(reopen).collect();
     let result = CallToolResult::json(&json!({
         "status": if applied {
             "applied"
@@ -359,7 +380,7 @@ pub(super) fn plan_response(plan: &UpdatePlan, applied: bool, board: &Path) -> C
             "conflicts": plan.coverage.conflicts
         },
         "changes": plan.changes,
-        "diagnostics": plan.diagnostics,
+        "diagnostics": diagnostics,
         "undo": if applied {
             Some("Ctrl-Z reverses the whole footprint library update.")
         } else {
@@ -732,6 +753,7 @@ pub(super) fn plan_updates(
                 expected_pads: prepared.expected_pads,
                 expected_rule_areas: prepared.expected_rule_areas,
                 old_nets: prepared.old_nets,
+                sends_open_polygon: prepared.sends_open_polygon,
             });
             prepared_items.push(prepared.item);
         }
