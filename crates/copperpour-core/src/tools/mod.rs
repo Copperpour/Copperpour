@@ -2152,7 +2152,19 @@ pub(crate) fn read_optional_file_or_refusal(
     path: &std::path::Path,
     malformed_action: &str,
 ) -> anyhow::Result<Result<Option<String>, CallToolResult>> {
-    match copperpour_sexp::writer::read_consistent(path) {
+    classify_optional_file_read(
+        copperpour_sexp::writer::read_consistent(path),
+        path,
+        malformed_action,
+    )
+}
+
+fn classify_optional_file_read(
+    read: Result<String, copperpour_sexp::SexpError>,
+    path: &std::path::Path,
+    malformed_action: &str,
+) -> anyhow::Result<Result<Option<String>, CallToolResult>> {
+    match read {
         Ok(text) => Ok(Ok(Some(text))),
         Err(copperpour_sexp::SexpError::Io(error))
             if error.kind() == std::io::ErrorKind::NotFound =>
@@ -2186,7 +2198,21 @@ pub(crate) fn read_file_or_refusal(
     label: &str,
     malformed_action: &str,
 ) -> anyhow::Result<Result<String, CallToolResult>> {
-    match read_optional_file_or_refusal(path, malformed_action)? {
+    classify_required_file_read(
+        copperpour_sexp::writer::read_consistent(path),
+        path,
+        label,
+        malformed_action,
+    )
+}
+
+fn classify_required_file_read(
+    read: Result<String, copperpour_sexp::SexpError>,
+    path: &std::path::Path,
+    label: &str,
+    malformed_action: &str,
+) -> anyhow::Result<Result<String, CallToolResult>> {
+    match classify_optional_file_read(read, path, malformed_action)? {
         Ok(Some(text)) => Ok(Ok(text)),
         Ok(None) => Ok(Err(CallToolResult::error_kind(
             crate::mcp::error::ToolErrorKind::file_not_found(path),

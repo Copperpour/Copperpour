@@ -25,10 +25,12 @@ use copperpour_sexp::{
         symbol_geometry_for_instance, Label, LabelKind, LibPin, SymbolBounds, SymbolInstance, Wire,
     },
     text_bounds::{text_extents, TextExtent, TextOwner},
-    SexpNode,
+    DocumentReadError, SexpError, SexpNode,
 };
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::ErrorKind;
+use std::path::Path;
 
 pub fn tools() -> Vec<ToolDef> {
     vec![
@@ -221,15 +223,30 @@ fn bound_parse_reason(reason: &str) -> String {
 
 /// Read and parse a saved KiCad schematic sheet, classifying missing files as
 /// `file_not_found` and non-UTF-8, unparseable, or non-`kicad_sch` files as
-/// `malformed_file`. Other I/O or lock errors propagate to MCP dispatch.
-fn read_schematic_or_refusal(
-    sch_path: &std::path::Path,
-) -> anyhow::Result<Result<SexpNode, CallToolResult>> {
-    let content =
-        match crate::tools::read_file_or_refusal(sch_path, "Schematic", "Cannot read schematic")? {
-            Ok(content) => content,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
+/// `malformed_file`. A directory is `invalid_argument` only when the document
+/// read fails on the directory; a failed lock is handled as before.
+fn read_schematic_or_refusal(sch_path: &Path) -> anyhow::Result<Result<SexpNode, CallToolResult>> {
+    let read = match copperpour_sexp::read_consistent_with_stage(sch_path) {
+        Err(DocumentReadError::Document(error)) if is_directory_read_error(sch_path, &error) => {
+            return Ok(Err(invalid_arg(
+                "schematic",
+                &format!(
+                    "expected a schematic file, got a directory: '{}'",
+                    sch_path.display()
+                ),
+            )));
+        }
+        read => read.map_err(SexpError::from),
+    };
+    let content = match super::classify_required_file_read(
+        read,
+        sch_path,
+        "Schematic",
+        "Cannot read schematic",
+    )? {
+        Ok(content) => content,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
     let tree = match parse_sexp(&content) {
         Ok(tree) => tree,
         Err(error) => {
@@ -253,6 +270,20 @@ fn read_schematic_or_refusal(
         )));
     }
     Ok(Ok(tree))
+}
+
+fn is_directory_read_error(path: &Path, error: &SexpError) -> bool {
+    match error {
+        SexpError::Io(error) => match error.kind() {
+            ErrorKind::IsADirectory => true,
+            // An unreadable directory, or one opened as a file on Windows, can give access denied.
+            ErrorKind::PermissionDenied => path.is_dir(),
+            _ => false,
+        },
+        // Paths such as `.` and filesystem roots have no document filename.
+        SexpError::InvalidValue(_) if path.file_name().is_none() => path.is_dir(),
+        _ => false,
+    }
 }
 
 async fn handle_list_wires(
@@ -4903,35 +4934,6 @@ mod schematic_read_refusal_tests {
                     );
                 }
             }
-        }
-    }
-
-    #[tokio::test]
-    async fn directory_path_still_surfaces_handler_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
-            eager_toolsets: true,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-
-        for (tool, args) in [
-            (
-                "get_net_connections",
-                json!({ "schematic": dir.path().display().to_string(), "net": "GND" }),
-            ),
-            (
-                "get_connected_items",
-                json!({ "schematic": dir.path().display().to_string(), "reference": "U1" }),
-            ),
-            (
-                "get_component_nets",
-                json!({ "schematic": dir.path().display().to_string(), "reference": "U1" }),
-            ),
-        ] {
-            let body = served_error(&handler, tool, args).await;
-            assert_eq!(body["error"]["kind"], "handler_error", "{tool}: {body}");
         }
     }
 

@@ -95,6 +95,175 @@ async fn call_initialize(handler: &McpHandler) -> Value {
 }
 
 #[tokio::test]
+async fn schematic_analysis_directory_is_invalid_without_a_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let schematic = dir.path().join("sheet.kicad_sch");
+    std::fs::create_dir(&schematic).unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) =
+        call_tool(&handler, "load_toolset", json!({"name": "sch_analysis"})).await;
+    assert!(!is_error, "{body}");
+
+    for path in [schematic.clone(), schematic.join("..")] {
+        let (is_error, body) =
+            call_tool(&handler, "list_schematic_wires", json!({"schematic": path})).await;
+        let reason = format!(
+            "expected a schematic file, got a directory: '{}'",
+            path.display()
+        );
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "schematic");
+        assert_eq!(body["error"]["reason"], reason);
+        assert_eq!(
+            body["message"],
+            format!("Argument 'schematic' is invalid: {reason}")
+        );
+        assert!(handler.issue_reporter().list_pending().is_empty());
+    }
+
+    assert_eq!(std::fs::read_dir(schematic).unwrap().count(), 0);
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() {
+    use std::fs::{self, File, Permissions};
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    // The cooperative reader takes its lock directory from the environment.
+    // Set it only for this test's subprocess, outside the parallel test runner.
+    const CHILD_FIXTURE: &str = "COPPERPOUR_TEST_SCHEMATIC_PERMISSION_FIXTURE";
+    let Some(fixture) = std::env::var_os(CHILD_FIXTURE) else {
+        let fixture = tempfile::tempdir().unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "schematic_analysis_permission_denied_distinguishes_document_and_lock",
+                "--nocapture",
+            ])
+            .env(CHILD_FIXTURE, fixture.path())
+            .env("COPPERPOUR_STATE_DIR", fixture.path())
+            .env("HOME", fixture.path())
+            .env("XDG_CONFIG_HOME", fixture.path())
+            .env("XDG_DATA_HOME", fixture.path())
+            .env("XDG_CACHE_HOME", fixture.path())
+            .env("XDG_STATE_HOME", fixture.path())
+            .env("COPPERPOUR_ISSUE_REPORTING", "1")
+            .env("DO_NOT_TRACK", "1")
+            .output()
+            .unwrap();
+        // A failed assertion in the child can leave one of these unreadable.
+        for name in ["directory.kicad_sch", "locks"] {
+            let path = fixture.path().join(name);
+            if path.exists() {
+                fs::set_permissions(path, Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        fixture.close().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains("1 passed;"), "{stdout}");
+        print!("{stdout}");
+        return;
+    };
+
+    let fixture = PathBuf::from(fixture);
+    let file = fixture.join("file.kicad_sch");
+    fs::write(&file, include_bytes!("fixtures/ecc83_multiunit.kicad_sch")).unwrap();
+    fs::set_permissions(&file, Permissions::from_mode(0o000)).unwrap();
+    match File::open(&file) {
+        Ok(_) => {
+            println!("Skipping permission test: the mode-000 file remains readable");
+            return;
+        }
+        Err(error) => assert_eq!(error.kind(), ErrorKind::PermissionDenied),
+    }
+
+    let directory = fixture.join("directory.kicad_sch");
+    fs::create_dir(&directory).unwrap();
+    fs::set_permissions(&directory, Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        File::open(&directory).unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        fixture.join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) =
+        call_tool(&handler, "load_toolset", json!({"name": "sch_analysis"})).await;
+    assert!(!is_error, "{body}");
+    let args = json!({"schematic": directory});
+
+    let (is_error, body) = call_tool(&handler, "list_schematic_wires", args.clone()).await;
+    fs::set_permissions(&directory, Permissions::from_mode(0o700)).unwrap();
+    assert!(is_error, "{body}");
+    assert_eq!(
+        body["error"]["kind"], "invalid_argument",
+        "directory: {body}"
+    );
+    assert_eq!(body["error"]["field"], "schematic");
+    assert!(handler.issue_reporter().list_pending().is_empty());
+
+    // The same directory must still give a reportable failure if opening the
+    // cooperative lock state fails before the document can be read.
+    let locks = fixture.join("locks");
+    fs::set_permissions(&locks, Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        File::open(&locks).unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    let (is_error, body) = call_tool(&handler, "list_schematic_wires", args).await;
+    fs::set_permissions(&locks, Permissions::from_mode(0o700)).unwrap();
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "handler_error", "lock: {body}");
+    let pending = handler.issue_reporter().list_pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].count, 1);
+    assert_eq!(
+        pending[0].payload.error_kind.as_deref(),
+        Some("handler_error")
+    );
+
+    let (is_error, body) =
+        call_tool(&handler, "list_schematic_wires", json!({"schematic": file})).await;
+    assert!(is_error, "{body}");
+    assert_eq!(
+        body["error"]["kind"], "handler_error",
+        "regular file: {body}"
+    );
+    let pending = handler.issue_reporter().list_pending();
+    assert_eq!(pending.iter().map(|report| report.count).sum::<u32>(), 2);
+    assert!(pending.iter().all(|report| {
+        report.payload.tool.as_deref() == Some("list_schematic_wires")
+            && report.payload.error_kind.as_deref() == Some("handler_error")
+    }));
+    assert!(events.lock().unwrap().is_empty());
+    println!("Verified directory refusal and captured both permission failures");
+}
+
+#[tokio::test]
 async fn report_issue_validates_categories_and_conditional_required_fields() {
     let dir = tempfile::tempdir().unwrap();
     let (handler, events) = make_handler(

@@ -5,8 +5,8 @@
 `get_pin_net_name`, `get_component_nets`, `get_net_components`,
 `trace_from_point`, `find_orphan_items`, `find_shorted_nets`,
 `find_single_pin_nets`, `get_connected_items`, and `check_schematic_overlaps`
-no longer return generic `handler_error` when the requested `.kicad_sch` file
-is missing or malformed:
+no longer return generic `handler_error` when the requested path is missing
+or points to a malformed schematic or a directory:
 
 - Missing schematic files return `file_not_found` with `error.path` and
   `error.absolute_path`. Check the path and retry.
@@ -14,8 +14,10 @@ is missing or malformed:
   documents whose root expression is not `(kicad_sch ...)` return
   `malformed_file` with `error.path` and a bounded `error.reason`. Repair the
   file or pass a valid `.kicad_sch` sheet and retry.
-- Other I/O or lock failures (such as passing a directory path) continue to
-  return `handler_error`.
+- A directory passed as `schematic` returns `invalid_argument` with
+  `error.field = "schematic"` and a reason that names the directory. Pass the
+  path to a saved `.kicad_sch` file and retry.
+- Other I/O or lock failures are classified as before.
 
 `list_schematic_wires` now uses the same S-expression wire extractor as the
 other schematic analysis tools: non-standard `(wire (start ...) (end ...))`
