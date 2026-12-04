@@ -425,6 +425,8 @@ create_footprint(
   around the pads and the body, and the silk 0.11 mm outside the body, broken
   where it would come within 0.2 mm of a pad; without a body, both follow the
   pads. It writes the KiCad 10 format KiCad's own footprint editor writes.
+- For back-only copper pads, `create_footprint` draws on `B.CrtYd`, `B.SilkS`,
+  and `B.Fab` and mirrors Reference on `B.SilkS` and Value on `B.Fab`.
 
 ### Footprint Layers
 
