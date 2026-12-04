@@ -3194,6 +3194,52 @@ pub(crate) fn resolved_placed_pins_by_reference(
 pub(crate) const UNRESOLVED_PIN_GEOMETRY: &str =
     "one or more placed symbols have unresolved library pin geometry";
 
+/// [`placed_pins_by_reference`] when every placed symbol resolved, else each
+/// placed symbol that did not, as `R1 (lib_id 'Device:R')`, once per symbol
+/// and in sheet order (#1147).
+///
+/// The same rule as [`resolved_placed_pins_by_reference`], for callers whose
+/// refusal names what is missing: a symbol whose library definition is not
+/// embedded contributes no pins, so its pins, and the net a power symbol
+/// names, would be missing from the answer with nothing to say so.
+pub(crate) fn placed_pins_or_unresolved(
+    tree: &copperpour_sexp::SexpNode,
+) -> Result<PlacedPinsByReference, Vec<String>> {
+    let mut placed = Vec::new();
+    let mut unresolved: Vec<String> = Vec::new();
+    for (instance, pins) in placed_symbols_with_pins(tree, false) {
+        match pins {
+            Some(pins) => placed.push((instance, pins)),
+            None => {
+                let named = match &instance.lib_name {
+                    Some(lib_name) => format!(
+                        "{} (lib_id '{}', lib_name '{lib_name}')",
+                        instance.reference, instance.lib_id
+                    ),
+                    None => format!("{} (lib_id '{}')", instance.reference, instance.lib_id),
+                };
+                if !unresolved.contains(&named) {
+                    unresolved.push(named);
+                }
+            }
+        }
+    }
+    if unresolved.is_empty() {
+        Ok(placed)
+    } else {
+        Err(unresolved)
+    }
+}
+
+/// The reason a sheet cannot answer `what`, naming each placed symbol whose
+/// library definition `lib_symbols` lacks ([`placed_pins_or_unresolved`]).
+pub(crate) fn unresolved_symbols_reason(what: &str, unresolved: &[String]) -> String {
+    format!(
+        "Cannot {what}: {UNRESOLVED_PIN_GEOMETRY}; lib_symbols has no definition for {}",
+        unresolved.join(", ")
+    )
+}
+
 /// All symbol pin connection points in a parsed schematic tree. These drive
 /// junction insertion, and a dot dropped on a phantom pin where two wires
 /// cross would short them — hence [`placed_pins`]' unit-awareness.
