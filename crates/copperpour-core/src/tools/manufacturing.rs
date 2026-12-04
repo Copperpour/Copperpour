@@ -767,7 +767,7 @@ async fn remove_stale_hand_fitted_bom(hand_bom: &std::path::Path) -> anyhow::Res
     }
 }
 
-/// A refusal of the order link: nothing was uploaded, and why.
+/// The order did not reach upload. Local export and staging may have run.
 #[cfg(feature = "jlcpcb")]
 fn order_not_uploaded(reason: impl Into<String>, detail: serde_json::Value) -> CallToolResult {
     let reason = reason.into();
@@ -775,7 +775,16 @@ fn order_not_uploaded(reason: impl Into<String>, detail: serde_json::Value) -> C
     if let serde_json::Value::Object(extra) = detail {
         body.as_object_mut().unwrap().extend(extra);
     }
-    CallToolResult::error(body.to_string())
+    crate::outcome::extend(
+        CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::PlanBlocked {
+                operation: "generate_jlcpcb_order_link".into(),
+                reasons: vec![reason.clone()],
+            },
+            reason,
+        ),
+        body,
+    )
 }
 
 #[cfg(feature = "jlcpcb")]
@@ -949,6 +958,10 @@ async fn upload_order_package(
     let boundary = format!("----CopperpourOrder{}", uuid::Uuid::new_v4().simple());
     let body = order::multipart_body(&files, &options, &boundary);
     let base = order::order_base(args);
+    #[cfg(test)]
+    let loopback = order_link_tests::ORDER_ENDPOINT.try_with(Clone::clone).ok();
+    #[cfg(test)]
+    let base = loopback.as_deref().unwrap_or(base);
     info!(board = %board.display(), order_id = %order_id, "Uploading the JLCPCB order");
     let answer = match order::upload(base, &order_id, &boundary, body).await {
         Ok(answer) => answer,
@@ -1670,6 +1683,11 @@ mod order_link_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
+    // Keep the served test on loopback without adding its test URL to the schema.
+    tokio::task_local! {
+        pub(super) static ORDER_ENDPOINT: String;
+    }
+
     fn ctx() -> ToolContext {
         ToolContext::new(
             crate::tools::ServerConfig {
@@ -1687,6 +1705,25 @@ mod order_link_tests {
             }
             other => panic!("expected text content, got {other:?}"),
         }
+    }
+
+    fn assert_upload_blocked(result: &CallToolResult) -> serde_json::Value {
+        let refusal = body(result);
+        assert!(result.is_error, "{refusal}");
+        assert_eq!(refusal["uploaded"], false, "{refusal}");
+        assert_eq!(refusal["upload_outcome"], "not_sent", "{refusal}");
+        assert_eq!(refusal["message"], refusal["reason"], "{refusal}");
+        assert_eq!(
+            refusal["error"],
+            json!({
+                "kind": "plan_blocked",
+                "operation": "generate_jlcpcb_order_link",
+                "reasons": [refusal["reason"]]
+            }),
+            "{refusal}"
+        );
+        assert!(refusal.get("recovery").is_none(), "{refusal}");
+        refusal
     }
 
     /// A local order endpoint: it counts the requests, keeps the last one,
@@ -1747,10 +1784,10 @@ mod order_link_tests {
 
     const ORDER_BOARD: &str = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
 
-    fn prepared_package(complete: bool) -> PackageBuild {
+    fn prepared_package() -> PackageBuild {
         PackageBuild {
             body: json!({
-                "warnings": if complete { vec![] } else { vec!["Gerber export failed"] },
+                "warnings": [],
                 "board_source": "saved_file",
                 "sources": {
                     "board": "saved_board",
@@ -1760,7 +1797,7 @@ mod order_link_tests {
                 },
             })
             .to_string(),
-            complete,
+            complete: true,
             board_files: Vec::new(),
             bom: None,
             cpl: None,
@@ -1769,7 +1806,7 @@ mod order_link_tests {
         }
     }
 
-    async fn prepared_order(source: &str, complete: bool, base: &str) -> CallToolResult {
+    async fn prepared_order(source: &str, base: &str) -> CallToolResult {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("order.kicad_pcb");
         std::fs::write(&board, source).unwrap();
@@ -1779,19 +1816,42 @@ mod order_link_tests {
             &board,
             false,
             true,
-            prepared_package(complete),
+            prepared_package(),
         )
         .await
         .unwrap()
     }
 
     #[tokio::test]
-    async fn an_incomplete_package_refuses_before_any_request() {
+    async fn a_served_incomplete_package_refuses_before_any_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("order.kicad_pcb");
+        std::fs::write(&board, ORDER_BOARD).unwrap();
+        let cli = cli::test_support::noop_cli(dir.path());
         let (base, count, _) = endpoint().await;
-        let result = prepared_order(ORDER_BOARD, false, &base).await;
-        let refusal = body(&result);
-        assert!(result.is_error, "{refusal}");
-        assert_eq!(refusal["uploaded"], false, "{refusal}");
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            kicad_cli: cli.display().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let response = ORDER_ENDPOINT
+            .scope(
+                base,
+                handler.handle_message(json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "generate_jlcpcb_order_link", "arguments": {
+                        "board": board, "include_assembly": false, "skip_drc": true
+                    }}
+                })),
+            )
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        let result: CallToolResult = serde_json::from_value(response).unwrap();
+        let refusal = assert_upload_blocked(&result);
         assert!(
             refusal["reason"]
                 .as_str()
@@ -1799,8 +1859,63 @@ mod order_link_tests {
                 .contains("package is incomplete"),
             "{refusal}"
         );
-        assert_eq!(refusal["warnings"], json!(["Gerber export failed"]));
+        assert!(
+            refusal["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| {
+                    warning
+                        .as_str()
+                        .unwrap()
+                        .starts_with("Gerber export failed:")
+                }),
+            "{refusal}"
+        );
         assert_eq!(count.load(Ordering::SeqCst), 0);
+        assert_eq!(std::fs::read_to_string(board).unwrap(), ORDER_BOARD);
+    }
+
+    #[tokio::test]
+    async fn unavailable_drc_evidence_blocks_the_upload_before_any_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("order.kicad_pcb");
+        std::fs::write(&board, ORDER_BOARD).unwrap();
+        let (base, count, _) = endpoint().await;
+        // The DRC output is the fourth argument on both platforms.
+        let incomplete_cli = cli::test_support::write_script(
+            dir.path(),
+            "incomplete-drc",
+            "#!/bin/sh\nprintf '%s\\n' '{\"violations\":[]}' > \"$4\"\n",
+            "@echo {\"violations\":[]}>\"%~4\"\r\n",
+        );
+        let mut ctx = ctx();
+        for (cli_path, reason) in [
+            (dir.path().join("missing-kicad-cli"), "DRC could not run:"),
+            (
+                incomplete_cli,
+                "kicad-cli did not report DRC's unconnected items",
+            ),
+        ] {
+            ctx.config.kicad_cli = cli_path.display().to_string();
+            let result = upload_order_package(
+                &json!({ "_order_base_url": base }),
+                &ctx,
+                &board,
+                false,
+                false,
+                prepared_package(),
+            )
+            .await
+            .unwrap();
+            let refusal = assert_upload_blocked(&result);
+            assert!(
+                refusal["reason"].as_str().unwrap().starts_with(reason),
+                "{refusal}"
+            );
+            assert_eq!(count.load(Ordering::SeqCst), 0);
+            assert_eq!(std::fs::read_to_string(&board).unwrap(), ORDER_BOARD);
+        }
     }
 
     #[tokio::test]
@@ -1819,7 +1934,7 @@ mod order_link_tests {
             &board,
             false,
             true,
-            prepared_package(true),
+            prepared_package(),
         )
         .await
         .unwrap();
@@ -2084,10 +2199,8 @@ mod order_link_tests {
         let tree = copperpour_sexp::parse_sexp(&source).unwrap();
         assert_eq!(board_outline_size(&tree), Some((0.0, 0.0)));
         let (base, count, _) = endpoint().await;
-        let result = prepared_order(&source, true, &base).await;
-        let refusal = body(&result);
-        assert!(result.is_error, "{refusal}");
-        assert_eq!(refusal["uploaded"], false);
+        let result = prepared_order(&source, &base).await;
+        let refusal = assert_upload_blocked(&result);
         assert!(
             refusal["reason"].as_str().unwrap().contains("outline"),
             "{refusal}"
@@ -2098,7 +2211,7 @@ mod order_link_tests {
     #[tokio::test]
     async fn an_http_error_after_receiving_the_files_reports_sent() {
         let (base, count, request) = endpoint_with_status(Some("500 Internal Server Error")).await;
-        let result = prepared_order(ORDER_BOARD, true, &base).await;
+        let result = prepared_order(ORDER_BOARD, &base).await;
         let refusal = body(&result);
         assert!(result.is_error, "{refusal}");
         assert_eq!(refusal["uploaded"], true, "{refusal}");
@@ -2121,7 +2234,7 @@ mod order_link_tests {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("order.kicad_pcb");
         std::fs::write(&board, ORDER_BOARD).unwrap();
-        let mut package = prepared_package(true);
+        let mut package = prepared_package();
         package.body = json!({
             "warnings": [],
             "board_source": "saved_file",
@@ -2154,7 +2267,7 @@ mod order_link_tests {
     #[tokio::test]
     async fn a_lost_response_after_receiving_the_files_reports_uncertainty() {
         let (base, count, _) = endpoint_with_status(None).await;
-        let result = prepared_order(ORDER_BOARD, true, &base).await;
+        let result = prepared_order(ORDER_BOARD, &base).await;
         let refusal = body(&result);
         assert!(result.is_error, "{refusal}");
         assert!(refusal.get("uploaded").is_some(), "{refusal}");
@@ -2175,7 +2288,7 @@ mod order_link_tests {
         socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
         let address = socket.local_addr().unwrap();
         let base = format!("http://{address}");
-        let result = prepared_order(ORDER_BOARD, true, &base).await;
+        let result = prepared_order(ORDER_BOARD, &base).await;
         let bind_error = std::net::TcpListener::bind(address)
             .expect_err("the upload endpoint's port must stay reserved");
         assert_eq!(bind_error.kind(), std::io::ErrorKind::AddrInUse);
@@ -2213,10 +2326,9 @@ mod order_link_tests {
         json!({ "severity": severity, "description": rule, "rule": rule, "pos": null, "items": [] })
     }
 
-    /// Errors refuse, warnings don't, and a report without unconnected items
-    /// can't tell an unrouted board from a routed one.
+    /// Errors refuse the upload; warnings don't.
     #[test]
-    fn drc_errors_or_no_unconnected_report_refuse_the_upload() {
+    fn drc_errors_refuse_the_upload() {
         assert!(drc_refusal(&report(
             json!([violation("warning", "silk_overlap")]),
             json!([])
@@ -2230,18 +2342,9 @@ mod order_link_tests {
             json!([violation("error", "unconnected_items")]),
         ))
         .unwrap();
-        let refusal = body(&refused);
-        assert_eq!(refusal["uploaded"], false, "{refusal}");
+        let refusal = assert_upload_blocked(&refused);
         assert_eq!(refusal["drc_error_count"], 2, "{refusal}");
         assert_eq!(refusal["drc_errors"][0]["rule"], "clearance", "{refusal}");
-        let unreported = body(&drc_refusal(&report(json!([]), json!(null))).unwrap());
-        assert!(
-            unreported["reason"]
-                .as_str()
-                .unwrap()
-                .contains("unconnected items"),
-            "{unreported}"
-        );
     }
 
     /// DRC checks the board that was exported, the live snapshot with its
@@ -2384,9 +2487,7 @@ mod order_link_tests {
         )
         .await
         .unwrap();
-        let refusal = body(&result);
-        assert!(result.is_error, "{refusal}");
-        assert_eq!(refusal["uploaded"], false, "{refusal}");
+        let refusal = assert_upload_blocked(&result);
         assert_eq!(refusal["drc_error_count"], 4, "{refusal}");
         assert_eq!(count.load(Ordering::SeqCst), 0, "no request may be made");
     }
