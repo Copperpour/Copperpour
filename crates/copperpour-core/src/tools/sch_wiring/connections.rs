@@ -13,6 +13,7 @@ use super::wires::cse_wires_to_sexp;
 use super::wires::new_wire_junctions;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
+use crate::outcome::{self, OutcomeStatus};
 use crate::tools::sch_connectivity::schematic_pin_endpoint;
 use crate::tools::{
     get_path, opt_f64, opt_str, require_f64, require_str, NamedPin, PlacedPins, StubDirection,
@@ -24,6 +25,7 @@ use copperpour_sexp::{
     parser::parse_sexp,
     schematic::{extract_wires, parse_at, read_schematic},
     writer::{read_consistent, write_atomic_if_unchanged},
+    SexpError,
 };
 use serde_json::json;
 
@@ -329,6 +331,7 @@ pub(super) async fn handle_connect_pins(
     args: &serde_json::Value,
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
+    const OPERATION: &str = "connect_pins";
     let sch_path = get_path(args, "schematic")?;
     let ref1 = match require_str(args, "ref1") {
         Ok(v) => v.to_string(),
@@ -347,18 +350,42 @@ pub(super) async fn handle_connect_pins(
         Err(e) => return Ok(e),
     };
 
-    // Parse the schematic tree
-    let (content, tree) = read_schematic(&sch_path)?;
+    let target = sch_path.display().to_string();
+    let refused = |result| outcome::refused_before_write(result, &target, 1);
+    let complete = |body, source| {
+        outcome::attach(
+            CallToolResult::json(&body),
+            outcome::summary(OutcomeStatus::Complete, &target, source, 1, 1, 0, None),
+        )
+    };
+
+    let (content, tree) = match read_schematic(&sch_path) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            return Ok(outcome::attach(
+                connect_pins_legacy_error(error),
+                outcome::summary(
+                    OutcomeStatus::Failed,
+                    &target,
+                    "preflight",
+                    1,
+                    0,
+                    1,
+                    Some(outcome::retry_whole_request()),
+                ),
+            ));
+        }
+    };
     let pins = PlacedPins::new(&tree);
     // No coordinate form here: an ambiguous pin is wired by its endpoint.
     const RECOVERY: &str = "Call add_schematic_connection with the endpoint of the one you mean.";
     let from = match pins.resolve(&ref1, &pin1) {
         Ok(pin) => pin,
-        Err(refusal) => return Ok(refusal.result("connect", RECOVERY)),
+        Err(refusal) => return Ok(refused(refusal.result("connect", RECOVERY))),
     };
     let to = match pins.resolve(&ref2, &pin2) {
         Ok(pin) => pin,
-        Err(refusal) => return Ok(refusal.result("connect", RECOVERY)),
+        Err(refusal) => return Ok(refused(refusal.result("connect", RECOVERY))),
     };
     // Route wire(s) between the two pin endpoints
     let instance_paths = std::cell::OnceCell::new();
@@ -366,27 +393,63 @@ pub(super) async fn handle_connect_pins(
         instance_paths
             .get_or_init(|| contact_instance_paths(&sch_path, &tree))
             .as_deref()
-    })? {
-        Ok(PinRoute::Drawn(routed)) => routed,
-        Ok(PinRoute::AlreadyConnected { x, y }) => {
-            return Ok(CallToolResult::json(&json!({
-                "already_connected": true, "x": x, "y": y,
-            })));
+    }) {
+        Ok(Ok(PinRoute::Drawn(routed))) => routed,
+        Ok(Ok(PinRoute::AlreadyConnected { x, y })) => {
+            return Ok(complete(
+                json!({"already_connected": true, "x": x, "y": y}),
+                "saved_file",
+            ));
         }
-        Err(refusal) => return Ok(refusal.result("connect_pins")),
+        Ok(Err(refusal)) => return Ok(refused(refusal.result(OPERATION))),
+        Err(error) => return Ok(refused(connect_pins_legacy_error(error))),
     };
 
-    write_atomic_if_unchanged(&sch_path, &content, &routed.content)?;
+    if let Err(error) = write_atomic_if_unchanged(&sch_path, &content, &routed.content) {
+        if let SexpError::ReadbackMismatch { path } = &error {
+            return Ok(outcome::attach(
+                crate::tools::readback_mismatch_result(path, OPERATION),
+                outcome::summary(
+                    OutcomeStatus::Uncertain,
+                    &target,
+                    "saved_file",
+                    1,
+                    0,
+                    1,
+                    Some(outcome::inspect_before_retry()),
+                ),
+            ));
+        }
+        // For this writer all other errors precede replacement.
+        let result = match &error {
+            SexpError::Conflict { path } => crate::tools::revision_conflict_result(path, OPERATION),
+            _ => crate::tools::kicad_editor_lock(&error)
+                .map(|lock| crate::mcp::handler::editor_lock_result(&lock))
+                .or_else(|| crate::tools::non_regular_write_refusal(&error, OPERATION))
+                .unwrap_or_else(|| connect_pins_legacy_error(error)),
+        };
+        return Ok(refused(result));
+    }
 
     let (x1, y1) = routed.path[0];
     let (x2, y2) = *routed.path.last().expect("a drawn route has an endpoint");
-    Ok(CallToolResult::json(&json!({
-        "connected": {
-            "from": { "ref": ref1, "pin": pin1, "x": x1, "y": y1 },
-            "to":   { "ref": ref2, "pin": pin2, "x": x2, "y": y2 }
-        },
-        "path": routed.path
-    })))
+    Ok(complete(
+        json!({
+            "connected": {
+                "from": { "ref": ref1, "pin": pin1, "x": x1, "y": y1 },
+                "to":   { "ref": ref2, "pin": pin2, "x": x2, "y": y2 }
+            },
+            "path": routed.path
+        }),
+        "saved_file_readback",
+    ))
+}
+
+// Keep the served error for failures that previously reached dispatch unclassified.
+fn connect_pins_legacy_error(error: impl std::fmt::Display) -> CallToolResult {
+    let reason = error.to_string();
+    let message = format!("Tool error: {reason}");
+    CallToolResult::error_kind(ToolErrorKind::HandlerError { reason }, message)
 }
 
 pub(super) async fn handle_add_schematic_connection(

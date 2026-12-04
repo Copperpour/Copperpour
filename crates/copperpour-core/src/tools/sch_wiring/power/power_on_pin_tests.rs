@@ -346,6 +346,19 @@ async fn connect_pins_refuses_a_pin_two_symbols_share_at_either_end() {
         )
         .await;
         assert_r4_is_ambiguous(&refused, &path);
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("Call add_schematic_connection with the endpoint of the one you mean."),
+            "{refused}"
+        );
+        assert_eq!(refused["outcome"]["status"], "failed", "{refused}");
+        assert_eq!(refused["outcome"]["completed"], 0, "{refused}");
+        assert_eq!(
+            refused["outcome"]["retry"]["scope"], "whole_request",
+            "{refused}"
+        );
     }
 }
 

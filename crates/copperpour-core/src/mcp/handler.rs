@@ -886,40 +886,9 @@ impl McpHandler {
                 }
                 Err(e) if kicad_editor_lock(&e).is_some() => {
                     let lock = kicad_editor_lock(&e).expect("guard matched");
-                    let locked = lock.path;
-                    let path = locked.display().to_string();
-                    if locked
-                        .extension()
-                        .is_some_and(|extension| extension.eq_ignore_ascii_case("kicad_pcb"))
-                    {
-                        let reason = board_lock_reason(&lock).to_string();
-                        (
-                            CallToolResult::error_kind(
-                                ToolErrorKind::UnsafeFileFallback {
-                                    path: path.clone(),
-                                    reason: reason.clone(),
-                                },
-                                format!(
-                                    "Board '{path}' cannot be replaced safely ({reason}): a KiCad editor lock appeared before the committed write, so saved-file authority cannot be proven. Copperpour did not modify it. Close or recover Pcbnew, reconcile any unsaved work, and save the authoritative state. Retry only after confirming that no KiCad process owns the board and the lock is gone."
-                                ),
-                            ),
-                            CallStatus::Error,
-                            Some("unsafe_file_fallback".to_string()),
-                        )
-                    } else {
-                        (
-                            CallToolResult::error_kind(
-                                ToolErrorKind::Conflict {
-                                    paths: vec![path.clone()],
-                                },
-                                format!(
-                                    "Schematic '{path}' has a KiCad editor lock. Close Eeschema, or resolve a stale lock only after confirming no editor owns the file, then retry."
-                                ),
-                            ),
-                            CallStatus::Error,
-                            Some("conflict".to_string()),
-                        )
-                    }
+                    let result = editor_lock_result(&lock);
+                    let kind = extract_error_kind(&result);
+                    (result, CallStatus::Error, kind)
                 }
                 // The file changed after the tool read it, and the writer
                 // refused before replacing it: a refusal, as a structured
@@ -1060,6 +1029,36 @@ fn board_lock_reason(lock: &crate::tools::LockedDocument<'_>) -> &'static str {
 /// The KiCad editor lock anywhere in `error`'s chain.
 fn kicad_editor_lock(error: &anyhow::Error) -> Option<crate::tools::LockedDocument<'_>> {
     error.chain().find_map(crate::tools::kicad_editor_lock)
+}
+
+/// Keep the same editor-lock diagnostics when a tool attaches its own outcome.
+pub(crate) fn editor_lock_result(lock: &crate::tools::LockedDocument<'_>) -> CallToolResult {
+    let path = lock.path.display().to_string();
+    if lock
+        .path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("kicad_pcb"))
+    {
+        let reason = board_lock_reason(lock).to_string();
+        CallToolResult::error_kind(
+            ToolErrorKind::UnsafeFileFallback {
+                path: path.clone(),
+                reason: reason.clone(),
+            },
+            format!(
+                "Board '{path}' cannot be replaced safely ({reason}): a KiCad editor lock appeared before the committed write, so saved-file authority cannot be proven. Copperpour did not modify it. Close or recover Pcbnew, reconcile any unsaved work, and save the authoritative state. Retry only after confirming that no KiCad process owns the board and the lock is gone."
+            ),
+        )
+    } else {
+        CallToolResult::error_kind(
+            ToolErrorKind::Conflict {
+                paths: vec![path.clone()],
+            },
+            format!(
+                "Schematic '{path}' has a KiCad editor lock. Close Eeschema, or resolve a stale lock only after confirming no editor owns the file, then retry."
+            ),
+        )
+    }
 }
 
 /// Classify a durable multi-file transaction conflict that propagated out of a

@@ -14,6 +14,20 @@ async fn setup(source: &str) -> (McpHandler, tempfile::TempDir, PathBuf) {
     (handler().await, dir, path)
 }
 
+fn assert_connect_complete_at(result: serde_json::Value, path: &std::path::Path, x: f64, y: f64) {
+    assert_eq!(
+        result,
+        json!({
+            "is_error": false, "already_connected": true, "x": x, "y": y,
+            "outcome": {
+                "status": "complete", "target": path.display().to_string(),
+                "source": "saved_file",
+                "requested": 1, "completed": 1, "failed": 0, "retry": null
+            }
+        }),
+    );
+}
+
 fn assert_blocked(result: &serde_json::Value, operation: &str, reason: &str) {
     assert_eq!(result["is_error"], true, "{result}");
     assert_eq!(result["error"]["kind"], "plan_blocked", "{result}");
@@ -64,10 +78,7 @@ async fn connect_pins_reports_coincident_tips_without_writing() {
         std::fs::read(&path).unwrap() == source.as_bytes(),
         "sheet changed"
     );
-    assert_eq!(
-        result,
-        json!({"is_error": false, "already_connected": true, "x": 55.88, "y": 50.8})
-    );
+    assert_connect_complete_at(result, &path, 55.88, 50.8);
     batch_legacy_contact(&handler, &path, true).await;
 }
 
@@ -86,10 +97,7 @@ async fn connect_pins_reports_tips_that_touch_after_kicad_truncates_the_angle() 
         std::fs::read(&path).unwrap() == source.as_bytes(),
         "sheet changed"
     );
-    assert_eq!(
-        result,
-        json!({"is_error": false, "already_connected": true, "x": 55.88, "y": 50.8})
-    );
+    assert_connect_complete_at(result, &path, 55.88, 50.8);
     batch_legacy_contact(&handler, &path, true).await;
 }
 
@@ -457,10 +465,7 @@ async fn assert_contact_at(
 ) {
     let pair = json!({"ref1": from, "pin1": "1", "ref2": to, "pin2": "1"});
     let single = serve(handler, "connect_pins", path, pair.clone()).await;
-    assert_eq!(
-        single,
-        json!({"is_error": false, "already_connected": true, "x": x, "y": y})
-    );
+    assert_connect_complete_at(single, path, x, y);
     assert_eq!(std::fs::read(path).unwrap(), source.as_bytes());
 
     let batch = serve(
