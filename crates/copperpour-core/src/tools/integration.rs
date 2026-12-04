@@ -3107,19 +3107,57 @@ mod jlcpcb_cache_tests {
     }
 
     /// With no database at all the tool degrades to its old behaviour — web
-    // lookup (unreachable in tests), then null with a note naming what was
-    // tried rather than blaming only the API (#255).
+    /// lookup, then null with a note naming what was tried rather than
+    /// blaming only the API (#255).
     #[tokio::test]
     async fn a_catalog_miss_falls_through_and_the_note_names_the_sources() {
-        let ctx = test_ctx(); // jlcpcb_db_path: None → default path absent
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let result = handle_get_datasheet_url(&json!({ "lcsc_id": "C99999999" }), &ctx)
-            .await
-            .unwrap();
-        let body = response_json(&result);
-        assert_eq!(body["datasheet_url"], serde_json::Value::Null);
-        let note = body["note"].as_str().unwrap();
-        assert!(note.contains("local catalog"), "{note}");
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("jlcpcb.db");
+        // A local API that has no datasheet and says what it was asked.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_url = format!("http://{}/detail", listener.local_addr().unwrap());
+        let api = async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.expect("request headers"));
+            }
+            let body = r#"{"result":null}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            let request = String::from_utf8(request).unwrap();
+            request.split_whitespace().nth(1).unwrap().to_owned()
+        };
+        let args = json!({ "lcsc_id": "C99999999", "_api_base_url": api_url });
+        let ctx = ctx_with_catalog(&db_path);
+        let lookup = handle_get_datasheet_url(&args, &ctx);
+
+        let (target, result) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(api, lookup)
+        })
+        .await
+        .expect("the lookup asked the API");
+        assert_eq!(target, "/detail?productCode=C99999999");
+        let body = response_json(&result.unwrap());
+        assert_eq!(
+            body.get("datasheet_url"),
+            Some(&serde_json::Value::Null),
+            "{body}"
+        );
+        assert_eq!(
+            body["note"],
+            format!(
+                "Datasheet not found via local catalog (no catalog at {}; run \
+                 download_jlcpcb_database to build it) or LCSC API",
+                db_path.display()
+            ),
+            "{body}"
+        );
     }
 
     fn ctx_with_catalog(path: &Path) -> ToolContext {

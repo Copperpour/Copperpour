@@ -1306,17 +1306,39 @@ mod required_argument_dispatch_tests {
     #[tokio::test]
     async fn a_compiled_out_tool_is_unknown_and_an_empty_toolset_unlisted() {
         let handler = handler().await;
-        for (tool, compiled_in) in [
-            ("search_jlcpcb_parts", cfg!(feature = "jlcpcb")),
-            ("download_jlcpcb_database", cfg!(feature = "jlcpcb")),
-            ("check_freerouting", cfg!(feature = "freerouting")),
+        // A compiled-in download finds an existing catalog instead of fetching
+        // one, and the Freerouting check a missing JAR instead of searching.
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = dir.path().join("jlcpcb.db");
+        std::fs::write(&catalog, "").unwrap();
+        for (tool, args, compiled_in) in [
+            ("search_jlcpcb_parts", json!({}), cfg!(feature = "jlcpcb")),
+            (
+                "download_jlcpcb_database",
+                json!({ "output_path": catalog }),
+                cfg!(feature = "jlcpcb"),
+            ),
+            (
+                "check_freerouting",
+                json!({ "jar_path": dir.path().join("freerouting.jar") }),
+                cfg!(feature = "freerouting"),
+            ),
         ] {
-            let (_, _, kind) = handler.dispatch_tool(tool, &json!({})).await;
+            let (result, _, kind) = handler.dispatch_tool(tool, &args).await;
             assert_eq!(
                 kind.as_deref() == Some("unknown_tool"),
                 !compiled_in,
                 "{tool}"
             );
+            if compiled_in && tool == "download_jlcpcb_database" {
+                let Some(crate::mcp::protocol::ToolContent::Text { text }) = result.content.first()
+                else {
+                    panic!("{tool}: expected text, got {:?}", result.content);
+                };
+                let body: Value = serde_json::from_str(text).unwrap();
+                assert_eq!(body["status"], "already_exists", "{body}");
+                assert_eq!(body["path"], json!(catalog), "{body}");
+            }
         }
         let listed = crate::router::registry::ALL_TOOLSETS
             .iter()
