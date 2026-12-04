@@ -944,7 +944,7 @@ fn uncertain_result(board_path: &Path, uuid: &str, reason: &str) -> CallToolResu
     )
 }
 
-fn revision(board_path: &Path, source: &str, snapshot: &str) -> anyhow::Result<String> {
+pub(super) fn revision(board_path: &Path, source: &str, snapshot: &str) -> anyhow::Result<String> {
     let canonical = board_path.canonicalize()?;
     let mut digest = Sha256::new();
     digest.update(source.as_bytes());

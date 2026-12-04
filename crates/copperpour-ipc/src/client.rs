@@ -5896,35 +5896,27 @@ impl KiCadIpcClient {
         )
     }
 
-    /// Measure every item of an exact open board (#688).
-    ///
-    /// KiCad answers `GetBoundingBox` only for the KIIDs a request names: an
-    /// empty list returns no boxes on every board (measured on KiCad 10.0.5),
-    /// which is how this read used to report an empty board for all of them.
-    /// So each class of board item is listed with `GetItems`, one class per
-    /// request, and every KIID is measured in one `BBM_ITEM_ONLY` request
-    /// through [`Self::get_item_boxes_in`], which requires exactly one box
-    /// back for each.
+    /// Every item of an exact open board by KIID: each class of board item
+    /// listed with `GetItems`, one class per request (#688), but for the
+    /// classes `skip` names by response key, which a caller reads by their own
+    /// messages (#653).
     ///
     /// A class KiCad declines to list (`AS_BAD_REQUEST`) is named in
     /// `unavailable` with KiCad's answer instead of vanishing from the read.
     /// KiCad 10.0.5 declines tables and generators; KiCad 10.0.7+ lists tables
-    /// as `kiapi.board.types.Table` (so they are measured) and still declines
-    /// generators. Generators have no message in the bundled protocol yet, so a
-    /// KiCad that lists them is reported too, with how many it listed. Any other
-    /// failure still fails the read.
-    ///
-    /// `BBM_ITEM_ONLY` leaves a footprint's text out of its box: board extents
-    /// mean board geometry, and footprint text can sit tens of millimetres off
-    /// a real board.
+    /// as `kiapi.board.types.Table` and still declines generators. Generators
+    /// have no message in the bundled protocol yet, so a KiCad that lists them
+    /// is reported too, with how many it listed. Any other failure still fails
+    /// the read.
     ///
     /// KiCad 10.0.5 can list a KIID more than once (zones it generates on load
-    /// share them). Each KIID is measured once, and the response says how many
+    /// share them). Each KIID is listed once, and the answer says how many
     /// were shared rather than failing the read.
-    pub fn get_board_bounds_in(
+    pub fn list_board_items_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
-    ) -> Result<IpcBoardBounds> {
+        skip: &[&str],
+    ) -> Result<IpcBoardItems> {
         use kiapi::board::types as board;
         use kiapi::common::types::KiCadObjectType as Kind;
 
@@ -5984,10 +5976,13 @@ impl KiCadIpcClient {
 
         let mut ids = Vec::new();
         let mut seen = BTreeSet::new();
-        let mut measured = std::collections::BTreeMap::new();
+        let mut listed = std::collections::BTreeMap::new();
         let mut shared_kiid_count = 0;
         let mut unavailable = Vec::new();
         for (kind, message, key) in CLASSES {
+            if skip.contains(&key) {
+                continue;
+            }
             let items = match self.list_class_in(document.clone(), kind, key)? {
                 Listed::Items(items) => items,
                 Listed::Refused(reason) => {
@@ -6024,13 +6019,13 @@ impl KiCadIpcClient {
                     _ => unreachable!("unhandled board bounds class {kind:?}"),
                 }?;
                 if seen.insert(id.clone()) {
-                    ids.push(id);
+                    ids.push((key.to_string(), id));
                 } else {
                     shared_kiid_count += 1;
                 }
             }
             if !items.is_empty() {
-                measured.insert(key.to_string(), items.len());
+                listed.insert(key.to_string(), items.len());
             }
         }
         for (kind, key) in UNREADABLE {
@@ -6046,7 +6041,33 @@ impl KiCadIpcClient {
                 reason,
             });
         }
+        Ok(IpcBoardItems {
+            ids,
+            listed,
+            shared_kiid_count,
+            unavailable,
+        })
+    }
 
+    /// Measure every item of an exact open board (#688).
+    ///
+    /// KiCad answers `GetBoundingBox` only for the KIIDs a request names: an
+    /// empty list returns no boxes on every board (measured on KiCad 10.0.5),
+    /// which is how this read used to report an empty board for all of them.
+    /// So every item is listed by [`Self::list_board_items_in`], and every
+    /// KIID is measured in one `BBM_ITEM_ONLY` request through
+    /// [`Self::get_item_boxes_in`], which requires exactly one box back for
+    /// each.
+    ///
+    /// `BBM_ITEM_ONLY` leaves a footprint's text out of its box: board extents
+    /// mean board geometry, and footprint text can sit tens of millimetres off
+    /// a real board.
+    pub fn get_board_bounds_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+    ) -> Result<IpcBoardBounds> {
+        let listed = self.list_board_items_in(document.clone(), &[])?;
+        let ids: Vec<String> = listed.ids.into_iter().map(|(_, id)| id).collect();
         let boxes = self.get_item_boxes_in(document, &ids)?;
         let mut extents: Option<IpcBoardExtents> = None;
         for bounds in boxes.values() {
@@ -6081,13 +6102,13 @@ impl KiCadIpcClient {
         }
         Ok(IpcBoardBounds {
             extents,
-            measured,
-            shared_kiid_count,
-            unavailable,
+            measured: listed.listed,
+            shared_kiid_count: listed.shared_kiid_count,
+            unavailable: listed.unavailable,
         })
     }
 
-    /// List one class for [`Self::get_board_bounds_in`], separating KiCad's
+    /// List one class for [`Self::list_board_items_in`], separating KiCad's
     /// refusal of the class from a failure of the read.
     fn list_class_in(
         &self,

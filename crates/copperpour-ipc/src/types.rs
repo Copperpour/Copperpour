@@ -925,6 +925,23 @@ pub struct IpcBoardBounds {
     pub unavailable: Vec<IpcUnavailableItemClass>,
 }
 
+/// What [`crate::client::KiCadIpcClient::list_board_items_in`] listed on a
+/// live board.
+#[derive(Debug, Clone)]
+pub struct IpcBoardItems {
+    /// Each KIID once, in the order KiCad listed it, with the name a response
+    /// reports its class under.
+    pub ids: Vec<(String, String)>,
+    /// How many items of each class KiCad listed, by that name. Classes with
+    /// no items are absent.
+    pub listed: std::collections::BTreeMap<String, usize>,
+    /// Items KiCad listed under a KIID it had already listed.
+    pub shared_kiid_count: usize,
+    /// Classes KiCad would not list, or listed in a form this protocol cannot
+    /// read, so their items have no KIID in `ids`.
+    pub unavailable: Vec<IpcUnavailableItemClass>,
+}
+
 /// A class of board items a live bounds read could not measure, and why. A
 /// class is named here rather than left out, so an answer never reads as
 /// complete when it is not (#688).
