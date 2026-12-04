@@ -155,7 +155,10 @@ column comes from `extract_error_kind()`, so JSONL logs share the vocabulary.
 | `ambiguous_open_board` | KiCad's open-document list is not a complete set of comparable board identities — carries `path`; neither live nor file path may run |
 | `invalid_configuration` | `config.json` or `.copperpour/project.json` exists but is unusable — carries `path`, `reason` (`malformed_json:` / `unreadable:`); defaults are never substituted, since the next save would overwrite the user's settings |
 | `malformed_file` | Referenced KiCad file exists and was read, but its structure is malformed so the operation refused to mutate it — carries `path`, `reason` |
-| `handler_error` | Catch-all for unmigrated `anyhow::Error` |
+| `handler_error` | Catch-all for unclassified handler failures |
+
+Use the [failure classification and reporting contract](docs/RELIABILITY_CONTRACT.md#failure-classification-and-reporting)
+when adding or changing a failure path.
 
 In a handler:
 
@@ -178,8 +181,10 @@ required fields, malformed values, bounds and closed-object violations return
 
 Use checked readers from `tools/mod.rs` in handlers, including direct-call
 paths. `get_path` returns a typed `MissingArgument` marker for dispatch to
-downcast. An argument naming a missing file or unusable path remains a file
-or handler error. Classify errors by typed marker, as with
+downcast. Return a specific typed error for a known path refusal, such as
+`file_not_found` for a missing file. Reserve the catch-all for unclassified
+failures and preserve typed partial or uncertain outcomes. Classify errors
+by typed marker, as with
 `copperpour_ipc::TransportUnreachable`, and use `project.rs::handle_get_project_info`
 as a structured-error example.
 

@@ -95,6 +95,36 @@ every PR is not required. Hosted CI and material safety evidence remain
 mandatory. Name secondary environments not observed and
 use the existing validation-debt process.
 
+### Failure classification and reporting
+
+Expected refusals return a stable, specific error kind and a useful diagnostic
+without triggering a bug report. Unexpected failures remain reportable.
+Review new or changed failure paths through the served MCP `tools/call`
+boundary, including raw error responses, propagated `Err` or `?`, and
+catch-all conversions.
+
+When issue-report capture is enabled, dispatch captures served results
+classified as `handler_error` or `mutation_outcome_uncertain`, except from
+`report_issue` and `discard_pending_reports`. Panics are captured separately
+from tool results. For an isolated served handler and a recording transport,
+see [`tests/issue_reporting.rs`](../crates/copperpour-core/tests/issue_reporting.rs).
+
+- For an expected refusal, assert `isError`, the served `error.kind` and the
+  diagnostic. Use a build with `issue-reporting` and an isolated report
+  store. Verify capture is active under the test's configuration and
+  environment, with automatic sending off. Verify the request neither adds
+  a pending report nor increments an existing report's count. A notice
+  about an older report is not evidence of new capture, and the absence
+  of a notice does not prove no capture.
+- When unexpected-failure classification changes, exercise a relevant
+  unexpected failure through the served boundary and verify capture still
+  works using isolated state or a recording transport. Reportability does
+  not require submitting a report.
+- For affected partial or uncertain outcomes, verify that the served result
+  still reports applied or possibly applied work and the existing recovery
+  boundary. Do not recast these outcomes as expected refusals or hide them
+  to avoid capture.
+
 ## Adoption and enforcement
 
 These are review requirements for new and changed behavior. Fixing one tool
