@@ -963,3 +963,127 @@ async fn served_apply_on_pre_10_0_6_requires_child_parents_when_before_had_them(
         "{body}"
     );
 }
+
+/// The readback compares every text effect it records: one field changed
+/// alone is a mismatch, and differences below the nanometre rounding are not
+/// (#1082).
+#[test]
+fn each_compared_text_effect_alone_is_a_readback_mismatch() {
+    let expected = TextEffects {
+        position_mm: [145.0, 95.0],
+        angle_degrees: 30.0,
+        size_mm: [1.0, 1.2],
+        thickness_mm: Some(0.15),
+        bold: false,
+        italic: false,
+        mirrored: false,
+        keep_upright: false,
+        horizontal_alignment: "HA_CENTER",
+        vertical_alignment: "VA_CENTER",
+    };
+    assert!(effects_match(&expected.clone(), &expected));
+    assert!(effects_match(
+        &TextEffects {
+            position_mm: [145.000_000_000_1, 95.0],
+            size_mm: [1.0, 1.200_000_000_1],
+            ..expected.clone()
+        },
+        &expected
+    ));
+    let one_field_changed = [
+        (
+            "position x",
+            TextEffects {
+                position_mm: [145.001, 95.0],
+                ..expected.clone()
+            },
+        ),
+        (
+            "position y",
+            TextEffects {
+                position_mm: [145.0, 95.001],
+                ..expected.clone()
+            },
+        ),
+        (
+            "width",
+            TextEffects {
+                size_mm: [1.1, 1.2],
+                ..expected.clone()
+            },
+        ),
+        (
+            "height",
+            TextEffects {
+                size_mm: [1.0, 1.3],
+                ..expected.clone()
+            },
+        ),
+        (
+            "thickness",
+            TextEffects {
+                thickness_mm: Some(0.2),
+                ..expected.clone()
+            },
+        ),
+        (
+            "no thickness",
+            TextEffects {
+                thickness_mm: None,
+                ..expected.clone()
+            },
+        ),
+        (
+            "angle",
+            TextEffects {
+                angle_degrees: 31.0,
+                ..expected.clone()
+            },
+        ),
+        (
+            "bold",
+            TextEffects {
+                bold: true,
+                ..expected.clone()
+            },
+        ),
+        (
+            "italic",
+            TextEffects {
+                italic: true,
+                ..expected.clone()
+            },
+        ),
+        (
+            "mirrored",
+            TextEffects {
+                mirrored: true,
+                ..expected.clone()
+            },
+        ),
+        (
+            "keep upright",
+            TextEffects {
+                keep_upright: true,
+                ..expected.clone()
+            },
+        ),
+        (
+            "horizontal alignment",
+            TextEffects {
+                horizontal_alignment: "HA_LEFT",
+                ..expected.clone()
+            },
+        ),
+        (
+            "vertical alignment",
+            TextEffects {
+                vertical_alignment: "VA_TOP",
+                ..expected.clone()
+            },
+        ),
+    ];
+    for (what, observed) in one_field_changed {
+        assert!(!effects_match(&observed, &expected), "{what}");
+    }
+}

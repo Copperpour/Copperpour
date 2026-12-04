@@ -859,3 +859,38 @@ fn parser_rejects_lossy_user_text_variants() {
         assert!(error.to_string().contains(expected), "{error:#}");
     }
 }
+
+/// A board footprint with two custom properties of one name is refused: the
+/// merge could not tell which one the library's property replaces or which
+/// placed text to keep (#1082).
+#[test]
+fn two_custom_properties_of_one_name_are_refused() {
+    let library = parse_library_footprint("Test:Socket", KICAD_LIBRARY_FOOTPRINT).unwrap();
+    for name in ["InstanceNote", "AssemblyVendor"] {
+        let mut current = current_instance(kiapi::board::types::BoardLayer::BlFCu);
+        current.definition.as_mut().unwrap().items.extend([
+            builders::pack_any(
+                &field(name, "first", 105.0, 55.0, false),
+                "kiapi.board.types.Field",
+            ),
+            builders::pack_any(
+                &field(name, "second", 106.0, 56.0, false),
+                "kiapi.board.types.Field",
+            ),
+        ]);
+        let Err(error) = build_updated_instance(
+            &current,
+            &library,
+            two_layers(),
+            &BTreeMap::from([("ROW1".to_string(), 11), ("COL1".to_string(), 12)]),
+            &BTreeSet::new(),
+            Resets::default(),
+        ) else {
+            panic!("two properties named '{name}' were merged");
+        };
+        assert!(
+            format!("{error:#}").contains(&format!("more than one custom property named '{name}'")),
+            "{error:#}"
+        );
+    }
+}
