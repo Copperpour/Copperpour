@@ -8934,6 +8934,46 @@ mod footprint_graphics_tests {
         assert_eq!(flags, [(true, true), (false, true)]);
     }
 
+    /// #949: a library polygon whose last point repeats its first reaches
+    /// KiCad open with that point, placed and turned, so KiCad keeps it, as
+    /// placement, the refresh and the sync's replace all build it here.
+    #[test]
+    fn a_polygon_repeating_its_first_point_is_sent_open_with_every_point() {
+        use kiapi::common::types::graphic_shape::Geometry;
+        let poly = |points: Vec<(f64, f64)>| IpcGraphicDefinition::Poly {
+            points,
+            layer: "B.SilkS".to_string(),
+            width: 0.12,
+            line_style: crate::IpcLineStyle::Solid,
+            filled: true,
+        };
+        let graphics = vec![
+            poly(vec![
+                (-3.18, 7.52),
+                (-3.18, 8.0),
+                (-3.66, 7.52),
+                (-3.18, 7.52),
+            ]),
+            poly(vec![(-3.18, 7.52), (-3.18, 8.0), (-3.66, 7.52)]),
+        ];
+        let fp = build(&graphics, 100.0, 50.0, 30.0);
+        let outlines: Vec<_> = shapes(&fp)
+            .iter()
+            .map(
+                |shape| match shape.shape.as_ref().unwrap().geometry.as_ref().unwrap() {
+                    Geometry::Polygon(set) => set.polygons[0].outline.clone().unwrap(),
+                    other => panic!("expected a polygon, got {other:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(outlines.len(), 2);
+        assert!(!outlines[0].closed);
+        assert_eq!(outlines[0].nodes.len(), 4);
+        assert_eq!(outlines[0].nodes.first(), outlines[0].nodes.last());
+        assert!(outlines[1].closed);
+        assert_eq!(outlines[1].nodes.len(), 3);
+    }
+
     /// KiCad keeps a footprint text's angle as placed, 180° here, and turns
     /// keep-upright text for reading on its own; flipping it here would turn
     /// `(unlocked yes)` text upside down.

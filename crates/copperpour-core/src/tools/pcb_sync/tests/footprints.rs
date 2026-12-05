@@ -2306,6 +2306,18 @@ async fn a_footprint_whose_properties_cannot_be_read_is_placed_and_reported() {
     assert_eq!(served.sent_footprints().len(), 1);
 }
 
+/// The note an applied sync carries for the footprints it sent with a
+/// polygon whose last point repeats its first (#949).
+fn reopen_note(references: &[&str]) -> serde_json::Value {
+    serde_json::json!({
+        "code": "lib_footprint_mismatch_until_reopen",
+        "message": crate::tools::pcb_footprint_update::reopen_for_drc_message(references.len()),
+        "reference": (references.len() == 1).then(|| references[0]),
+        "references": references,
+        "footprint_id": null,
+    })
+}
+
 /// On KiCad 10.0.7+, an added footprint's pads go out with the library's
 /// fabrication properties, as KiCad 10.0.8 itself reports the same stock
 /// footprint placed from its library: eight `PFP_HEATSINK` pads numbered
@@ -2320,7 +2332,12 @@ async fn an_added_footprint_carries_its_pad_fabrication_properties() {
     let applied = served.apply(&netlist).await;
 
     assert_eq!(applied["status"], "applied", "{applied:#}");
-    assert_eq!(applied["diagnostics"], serde_json::json!([]), "{applied:#}");
+    // Its exposed-pad outline repeats its first point (#949).
+    assert_eq!(
+        applied["diagnostics"],
+        serde_json::json!([reopen_note(&["U1"])]),
+        "{applied:#}"
+    );
     let kicad = FootprintInstance::decode(
         include_bytes!("../../../../tests/fixtures/issue_283_u1.ipc.bin").as_slice(),
     )
@@ -2352,9 +2369,15 @@ async fn pad_fabrication_properties_an_older_kicad_cannot_take_are_reported() {
     assert_eq!(plan["status"], "ready", "{plan:#}");
     let applied = served.apply(&netlist).await;
 
-    for response in [&plan, &applied] {
+    // Only the apply sent the footprint, so only it carries the note (#949).
+    assert_eq!(
+        applied["diagnostics"][2],
+        reopen_note(&["U1"]),
+        "{applied:#}"
+    );
+    for (response, count) in [(&plan, 2), (&applied, 3)] {
         let diagnostics = response["diagnostics"].as_array().unwrap();
-        assert_eq!(diagnostics.len(), 2, "{response:#}");
+        assert_eq!(diagnostics.len(), count, "{response:#}");
         assert_eq!(diagnostics[0]["code"], "not_carried");
         assert_eq!(diagnostics[0]["footprint_id"], THERMAL_DFN);
         assert_eq!(diagnostics[0]["references"], serde_json::json!(["U1"]));
@@ -2376,16 +2399,22 @@ async fn pad_fabrication_properties_an_older_kicad_cannot_take_are_reported() {
 /// which is no difference: with and without pad properties.
 #[tokio::test]
 async fn a_pad_reported_without_a_property_is_no_readback_difference() {
-    for (reference, footprint_id, pads) in [
-        ("C1", STOCK_0603, ["1", "2"]),
-        ("U1", THERMAL_DFN, ["1", "15"]),
+    for (reference, footprint_id, pads, notes) in [
+        ("C1", STOCK_0603, ["1", "2"], serde_json::json!([])),
+        // Its exposed-pad outline repeats its first point (#949).
+        (
+            "U1",
+            THERMAL_DFN,
+            ["1", "15"],
+            serde_json::json!([reopen_note(&["U1"])]),
+        ),
     ] {
         let served = ServedSync::reading_back(Readback::UnknownPadPropertiesAsNone).await;
         let applied = served
             .apply(&exported_netlist(&[(reference, footprint_id, &pads)]))
             .await;
         assert_eq!(applied["status"], "applied", "{applied:#}");
-        assert_eq!(applied["diagnostics"], serde_json::json!([]), "{applied:#}");
+        assert_eq!(applied["diagnostics"], notes, "{applied:#}");
     }
 }
 
@@ -2480,9 +2509,11 @@ async fn pad_fabrication_properties_the_board_lost_are_reported() {
 
     assert_eq!(applied["status"], "applied", "{applied:#}");
     let diagnostics = applied["diagnostics"].as_array().unwrap();
-    assert_eq!(diagnostics.len(), 1, "{applied:#}");
-    assert_eq!(diagnostics[0]["code"], "board_readback_differs");
-    let message = diagnostics[0]["message"].as_str().unwrap();
+    assert_eq!(diagnostics.len(), 2, "{applied:#}");
+    // Noted whatever the readback finds: the commit sent it (#949).
+    assert_eq!(diagnostics[0], reopen_note(&["U1"]));
+    assert_eq!(diagnostics[1]["code"], "board_readback_differs");
+    let message = diagnostics[1]["message"].as_str().unwrap();
     assert!(
         message.contains(
             "U1: pad fabrication properties sent but not on the board \
