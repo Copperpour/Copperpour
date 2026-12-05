@@ -3,10 +3,10 @@
 use super::board::{rule_area_inventory, zone_inventory};
 use super::outline::closed_outline;
 use super::{
-    class_name, CopperZoneModel, FootprintModel, LockedRouting, Manifest, ManifestComponent,
-    ManifestHole, ManifestLayer, ManifestNet, ManifestNonCopperPad, ManifestPadstack, ManifestPin,
-    PadShape, PadstackKey, RuleAreaModel, RuleKey, Side, SupportedProfile, DSN_RESOLUTION,
-    MANIFEST_SCHEMA_VERSION,
+    class_name, CopperZoneModel, DsnPinNames, FootprintModel, LockedRouting, Manifest,
+    ManifestComponent, ManifestHole, ManifestLayer, ManifestNet, ManifestNonCopperPad,
+    ManifestPadstack, ManifestPin, PadShape, PadstackKey, RuleAreaModel, RuleKey, Side,
+    SupportedProfile, DSN_RESOLUTION, MANIFEST_SCHEMA_VERSION,
 };
 use anyhow::{bail, Context, Result};
 use specctra::read::{ListTokenizer, ReadDsn};
@@ -584,6 +584,7 @@ pub(super) fn build_manifest(
         padstacks,
         zones: zone_inventory(zones),
         rule_areas: rule_area_inventory(rule_areas),
+        dsn_pin_names: DsnPinNames::Copperpour,
     })
     .context("serialize routing manifest")
 }

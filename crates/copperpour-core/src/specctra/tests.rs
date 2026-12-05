@@ -852,19 +852,214 @@ fn freerouting_routes_to_oval_pads_and_the_planner_accepts_it() {
     }
 }
 
-/// KiCad names repeated pads by file order, and adoption of its DSN
-/// isn't proven for them: it is refused, naming the footprint (#338).
+/// KiCad's native DSN of the `MP` board as KiCad 10.0.8 exported it while
+/// holding J1's `MP` pads in the other order: it names the pad at +1.8 mm
+/// `MP`, and Copperpour's UUID order the one at -1.8 mm. Saved, that board is
+/// the fixture's text (#386). See the fixture's README.
+const DUPLICATE_MP_REORDERED_NATIVE: &str =
+    include_str!("../../tests/fixtures/specctra_duplicate_mp.native-kicad-10-reordered.dsn");
+/// Freerouting 2.6.0's session for that native DSN.
+const DUPLICATE_MP_REORDERED_SES: &str = include_str!(
+    "../../tests/fixtures/specctra_duplicate_mp.native-kicad-10-reordered.freerouting-2.6.0.ses"
+);
+
+/// The `MP` board written to a temporary directory, and its export with
+/// KiCad's native DSN adopted.
+fn adopt_duplicate_mp(
+    source: &str,
+    native: &str,
+) -> (tempfile::TempDir, std::path::PathBuf, Result<ExportBundle>) {
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("board.kicad_pcb");
+    std::fs::write(&board, source).unwrap();
+    let adopted = prepare_export(&board, source, &native_fixture_rules())
+        .and_then(|snapshot| snapshot.adopt_native(native.to_string()));
+    (temp, board, adopted)
+}
+
+/// KiCad's exporter names a repeated pad number's pins in its in-memory pad
+/// order, which the saved board does not record. Adoption matches each pin to
+/// its pad by position, whichever order KiCad held them in, and keeps each
+/// pin's pad UUID (#386).
 #[test]
-fn native_adoption_refuses_repeated_pad_numbers() {
+fn native_adoption_maps_repeated_pad_numbers_by_position() {
     let native = include_str!("../../tests/fixtures/specctra_duplicate_mp.native-kicad-10.dsn");
-    assert!(native.contains("(pins R1-2 R2-1 J1-2 J1-MP J1-MP@1)"));
-    let error = adopt_native_dsn(export_board(DUPLICATE_MP).unwrap(), native.to_string())
-        .unwrap_err()
-        .to_string();
+    assert!(native.contains("MP -1800 -1875)") && native.contains("MP@1 1800 -1875)"));
+    let (_temp, _board, same) = adopt_duplicate_mp(DUPLICATE_MP, native);
+    let same = same.unwrap();
+    assert_eq!(
+        j1_pins(&same),
+        j1_pins(&export_board(DUPLICATE_MP).unwrap())
+    );
+    let manifest: serde_json::Value = serde_json::from_str(&same.manifest).unwrap();
+    assert!(manifest.get("dsn_pin_names").is_none(), "{manifest}");
+
+    let reordered = DUPLICATE_MP_REORDERED_NATIVE;
+    assert!(reordered.contains("MP 1800 -1875)") && reordered.contains("MP@1 -1800 -1875)"));
+    let (_temp, board, adopted) = adopt_duplicate_mp(DUPLICATE_MP, reordered);
+    let adopted = adopted.unwrap();
+    assert_eq!(adopted.dsn, reordered);
+    assert_eq!(
+        j1_pins(&adopted),
+        [
+            pin(
+                "1",
+                "95236974-fb55-4796-a22a-73703cb8f5cf",
+                "J1-1",
+                Some("VCC")
+            ),
+            pin(
+                "2",
+                "3078e2f7-2337-4b75-95e4-f648e3e3ed38",
+                "J1-2",
+                Some("GND")
+            ),
+            pin("MP", MP_UUIDS[0], "J1-MP@1", Some("GND")),
+            pin("MP", MP_UUIDS[1], "J1-MP", Some("GND")),
+        ]
+    );
+    let manifest: serde_json::Value = serde_json::from_str(&adopted.manifest).unwrap();
+    assert_eq!(manifest["schema_version"], MANIFEST_SCHEMA_VERSION);
+    assert_eq!(manifest["dsn_pin_names"], "kicad");
+    let gnd = manifest["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|net| net["name"] == "GND")
+        .unwrap();
+    assert_eq!(
+        gnd["pins"],
+        serde_json::json!(["J1-2", "J1-MP", "J1-MP@1", "R1-2", "R2-1"])
+    );
+
+    // Freerouting's session for that DSN plans against the board.
+    let plan = crate::specctra_ses::parse_import_plan(
+        &board,
+        DUPLICATE_MP,
+        &adopted.manifest,
+        DUPLICATE_MP_REORDERED_SES,
+    )
+    .unwrap();
+    assert_eq!(plan.tracks.len(), 12);
+    assert!(plan.vias.is_empty());
+}
+
+/// When a repeated number's pads are on different nets, each net lists its
+/// pad under KiCad's name: here the pad at +1.8 mm, KiCad's `MP`, is on VCC
+/// (#386). Both files are KiCad 10.0.8's; see the `MP` fixture's README.
+#[test]
+fn native_adoption_renames_repeated_pads_in_their_nets() {
+    let (_temp, _board, adopted) = adopt_duplicate_mp(
+        include_str!("../../tests/fixtures/specctra_duplicate_mp_split_nets.kicad_pcb"),
+        include_str!(
+            "../../tests/fixtures/specctra_duplicate_mp_split_nets.native-kicad-10-reordered.dsn"
+        ),
+    );
+    let adopted = adopted.unwrap();
+    assert_eq!(
+        j1_pins(&adopted)[2..],
+        [
+            pin("MP", MP_UUIDS[0], "J1-MP@1", Some("GND")),
+            pin("MP", MP_UUIDS[1], "J1-MP", Some("VCC")),
+        ]
+    );
+    let manifest: serde_json::Value = serde_json::from_str(&adopted.manifest).unwrap();
+    let pins = |name: &str| {
+        manifest["nets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|net| net["name"] == name)
+            .unwrap()["pins"]
+            .clone()
+    };
+    assert_eq!(
+        pins("VCC"),
+        serde_json::json!(["J1-1", "J1-MP", "R1-1", "R2-2"])
+    );
+    assert_eq!(
+        pins("GND"),
+        serde_json::json!(["J1-2", "J1-MP@1", "R1-2", "R2-1"])
+    );
+}
+
+/// Two pads of one number at one position cannot be told apart, and a native
+/// pin of a repeated number that no pad sits under is not matched (#386).
+#[test]
+fn native_adoption_refuses_unmatched_repeated_pads() {
+    // KiCad 10.0.8's board and DSN with both `MP` pads at -1.8 mm.
+    let (_temp, _board, adopted) = adopt_duplicate_mp(
+        include_str!("../../tests/fixtures/specctra_duplicate_mp_stacked.kicad_pcb"),
+        include_str!("../../tests/fixtures/specctra_duplicate_mp_stacked.native-kicad-10.dsn"),
+    );
+    let error = format!("{:#}", adopted.unwrap_err());
     assert!(
-        error.contains("does not map repeated pad numbers yet: J1 has more than one pad 'MP'"),
+        error.contains("cannot tell J1's pads 'MP' apart: two of them sit at (-1800, -1875) um"),
         "{error}"
     );
+
+    let moved = DUPLICATE_MP_REORDERED_NATIVE.replace("MP 1800 -1875)", "MP 1700 -1875)");
+    let (_temp, _board, adopted) = adopt_duplicate_mp(DUPLICATE_MP, &moved);
+    let error = format!("{:#}", adopted.unwrap_err());
+    assert!(
+        error.contains("native DSN has no single pin 'MP' of J1 at (1800, -1875) um"),
+        "{error}"
+    );
+}
+
+/// A manifest that carries KiCad's names is checked by each pin's pad and by
+/// each number's names together, and needs schema 8 (#386).
+#[test]
+fn kicad_pin_names_are_checked_against_the_live_board() {
+    let (_temp, board, adopted) = adopt_duplicate_mp(DUPLICATE_MP, DUPLICATE_MP_REORDERED_NATIVE);
+    let adopted: serde_json::Value = serde_json::from_str(&adopted.unwrap().manifest).unwrap();
+    let plan = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut manifest = adopted.clone();
+        edit(&mut manifest);
+        crate::specctra_ses::parse_import_plan(
+            &board,
+            DUPLICATE_MP,
+            &manifest.to_string(),
+            DUPLICATE_MP_REORDERED_SES,
+        )
+        .map(|_| ())
+        .map_err(|error| format!("{error:#}"))
+    };
+    assert_eq!(plan(&|_| {}), Ok(()));
+    let error = plan(&|m| m["schema_version"] = 7.into()).unwrap_err();
+    assert!(
+        error.contains("KiCad's DSN pin names under schema 7, before 8"),
+        "{error}"
+    );
+    for (dsn_pin, key, value) in [
+        ("J1-MP@1", "dsn_pin", "J1-MP@2"),
+        ("J1-MP", "pad_uuid", "00000000-0000-4000-8000-000000000000"),
+        ("J1-MP", "net", "VCC"),
+    ] {
+        let error = plan(&|m| j1_manifest_pin(m, dsn_pin)[key] = value.into()).unwrap_err();
+        assert!(
+            error.contains("routing manifest pins of J1 do not match its pads on the live board"),
+            "{dsn_pin} {key}: {error}"
+        );
+    }
+}
+
+/// J1's pin named `dsn_pin` in a manifest.
+fn j1_manifest_pin<'a>(
+    manifest: &'a mut serde_json::Value,
+    dsn_pin: &str,
+) -> &'a mut serde_json::Value {
+    manifest["components"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|component| component["reference"] == "J1")
+        .unwrap()["pads"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|pin| pin["dsn_pin"] == dsn_pin)
+        .unwrap()
 }
 
 #[test]
