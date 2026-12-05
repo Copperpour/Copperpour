@@ -6,8 +6,8 @@ use super::plan::{
     pad_missing_conflict,
 };
 use super::{
-    BoardState, ExportedDesign, LiveSnapshot, PlannedChange, PreparedFootprint, SymbolField,
-    SymbolSheet, SyncDiagnostic, SyncPlan,
+    BoardState, ExportedDesign, LiveSnapshot, PadPin, PlannedChange, PreparedFootprint,
+    SymbolField, SymbolSheet, SyncDiagnostic, SyncPlan,
 };
 use crate::tools::library::PadFabricationProperty;
 use crate::tools::library_footprint::{carries_net_ties, CarriedByKiCad};
@@ -32,6 +32,7 @@ pub(super) fn update_footprint_item(
         dnp,
         exclude_from_bom,
         pad_nets,
+        pad_pins,
         fields,
         sheet,
         ..
@@ -55,6 +56,7 @@ pub(super) fn update_footprint_item(
         *dnp,
         *exclude_from_bom,
         pad_nets,
+        pad_pins,
         net_codes,
     )?;
 
@@ -64,6 +66,8 @@ pub(super) fn update_footprint_item(
     ))
 }
 
+/// Set the footprint's reference, value, symbol path, DNP and Exclude from
+/// BOM, each pad's net, and the pin of each pad `pad_pins` names (#895).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_footprint_fields(
     footprint: &mut copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
@@ -73,6 +77,7 @@ pub(super) fn apply_footprint_fields(
     dnp: bool,
     exclude_from_bom: bool,
     pad_nets: &BTreeMap<String, String>,
+    pad_pins: &BTreeMap<String, PadPin>,
     net_codes: &BTreeMap<String, i32>,
 ) -> Result<()> {
     use copperpour_ipc::gen::kiapi;
@@ -135,6 +140,12 @@ pub(super) fn apply_footprint_fields(
                     .map(|value| kiapi::board::types::NetCode { value }),
                 name: name.clone(),
             });
+        // KiCad builds each pad afresh from the footprint it is sent
+        // (`FOOTPRINT::Deserialize`, KiCad 10.0.8 `pcbnew/footprint.cpp:631-676`),
+        // and `PAD::Deserialize` skips an unknown type, so an empty pin clears one.
+        if let Some(pin) = pad_pins.get(&pad.number) {
+            pad.symbol_pin = Some(pin.symbol_pin());
+        }
         *child = copperpour_ipc::builders::pack_any(&pad, "kiapi.board.types.Pad");
     }
     for number in pad_nets.keys() {
@@ -1012,7 +1023,8 @@ fn library_pad_numbers(part: &PreparedFootprint) -> BTreeSet<String> {
 /// Leave out of each addition's and replacement's pad nets the pins KiCad
 /// left unconnected that its library footprint has no pad for
 /// (`nets_for_pads`), as `plan_sync` leaves them out of an update, so the
-/// apply sets the net of each pad the new footprint has and of no other.
+/// apply sets the net of each pad the new footprint has and of no other; and
+/// out of their pad pins every pin it has no pad for.
 /// An addition or replacement whose footprint was not read is skipped
 /// already, and left as it is. The pads reassigned are counted again, as
 /// `skip_parts` counts them, since `plan_sync` counted a replacement's
@@ -1024,28 +1036,36 @@ pub(super) fn leave_out_unconnected_pins(
     board: &BoardState,
 ) {
     for change in &mut plan.changes {
-        let (pad_nets, unconnected_pins, available) = match change {
+        let (pad_nets, unconnected_pins, pad_pins, available) = match change {
             PlannedChange::Add {
                 footprint_id,
                 pad_nets,
                 unconnected_pins,
+                pad_pins,
                 ..
             } => match prepared.get(footprint_id) {
-                Some(part) => (pad_nets, unconnected_pins, library_pad_numbers(part)),
+                Some(part) => (
+                    pad_nets,
+                    unconnected_pins,
+                    pad_pins,
+                    library_pad_numbers(part),
+                ),
                 None => continue,
             },
             PlannedChange::Update {
                 replace_footprint: Some(replace),
                 pad_nets,
                 unconnected_pins,
+                pad_pins,
                 ..
             } => match replacements.get(&replace.to) {
-                Some(library) => (pad_nets, unconnected_pins, library.pad_numbers()),
+                Some(library) => (pad_nets, unconnected_pins, pad_pins, library.pad_numbers()),
                 None => continue,
             },
             PlannedChange::Update { .. } | PlannedChange::Delete { .. } => continue,
         };
         *pad_nets = nets_for_pads(pad_nets, unconnected_pins, &available);
+        pad_pins.retain(|number, _| available.contains(number));
     }
     plan.counts.pads_reassigned.planned = plan
         .changes
@@ -1135,6 +1155,7 @@ pub(super) fn build_added_footprint(
         dnp,
         exclude_from_bom,
         pad_nets,
+        pad_pins,
         position,
         fields,
         sheet,
@@ -1194,6 +1215,7 @@ pub(super) fn build_added_footprint(
         *dnp,
         *exclude_from_bom,
         pad_nets,
+        pad_pins,
         net_codes,
     )?;
     Ok(copperpour_ipc::builders::pack_any(

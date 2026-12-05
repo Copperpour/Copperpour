@@ -30,6 +30,7 @@ fn syncing_a_footprint_leaves_its_graphics_as_graphics() {
         exclude_from_bom: false,
         pad_nets: BTreeMap::from([("1".to_string(), "GND".to_string())]),
         unconnected_pins: BTreeSet::new(),
+        pad_pins: BTreeMap::new(),
         preserve: PreservedBoardState {
             position: Point { x: 25.0, y: 30.0 },
             rotation: 0.0,
@@ -201,6 +202,7 @@ fn a_footprint_carries_its_symbol_s_exclude_from_bom() {
             exclude_from_bom,
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &BTreeMap::new(),
         )
         .unwrap();
         let instance = footprint.attributes.as_ref().unwrap();
@@ -235,6 +237,7 @@ fn a_newly_added_footprint_keeps_its_graphics_too() {
         false,
         false,
         &BTreeMap::from([("1".to_string(), "VCC".to_string())]),
+        &BTreeMap::new(),
         &BTreeMap::from([("VCC".to_string(), 3)]),
     )
     .unwrap();
@@ -314,6 +317,7 @@ fn an_undecodable_pad_is_reported_not_skipped() {
         false,
         &BTreeMap::from([("1".to_string(), "VCC".to_string())]),
         &BTreeMap::new(),
+        &BTreeMap::new(),
     )
     .expect_err("an unreadable pad must not pass silently");
     let text = format!("{error:#}");
@@ -374,6 +378,7 @@ fn update_item_changes_only_schematic_owned_fields() {
         exclude_from_bom: false,
         pad_nets: BTreeMap::from([("1".to_string(), "VCC".to_string())]),
         unconnected_pins: BTreeSet::new(),
+        pad_pins: BTreeMap::new(),
         preserve: PreservedBoardState {
             position: Point { x: 25.0, y: 30.0 },
             rotation: 90.0,
@@ -1130,6 +1135,12 @@ async fn an_added_footprint_needs_no_pad_for_a_pin_kicad_left_unconnected() {
         serde_json::json!({ "1": "VCC", "2": "GND" }),
         "{plan:#}"
     );
+    let passive = serde_json::json!({ "pin_function": "", "pin_type": "passive" });
+    assert_eq!(
+        plan["changes"][0]["pad_pins"],
+        serde_json::json!({ "1": passive, "2": passive }),
+        "{plan:#}"
+    );
     let applied = served.apply(&netlist).await;
     assert_eq!(applied["status"], "applied", "{applied:#}");
     assert_eq!(served.sent_footprints().len(), 1);
@@ -1390,12 +1401,35 @@ async fn the_readback_names_units_the_board_did_not_keep() {
     );
 }
 
+/// A board that did not keep the pins of a footprint's pads is reported
+/// for those pads (#895).
+#[tokio::test]
+async fn the_readback_names_pins_the_board_did_not_keep() {
+    let served = ServedSync::reading_back(Readback::WithoutPadPins).await;
+    let applied = served
+        .apply(&exported_netlist(&[("C1", STOCK_0603, &["1", "2"])]))
+        .await;
+
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    let diagnostics = applied["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{applied:#}");
+    assert_eq!(diagnostics[0]["code"], "board_readback_differs");
+    let message = diagnostics[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "C1: pad pins sent but not on the board [1 \"\" \"passive\", 2 \"\" \
+                 \"passive\"], on the board but not sent []"
+        ),
+        "{message}"
+    );
+}
+
 /// The schematic names the stock 0603 for R1, which the board has as
 /// KiCad's R_0402. As KiCad's Update PCB does, the sync replaces it in
-/// place: same KIID, position, rotation and side, each pad's net and
-/// schematic pin by number, the new footprint's custom properties instead
-/// of the old library's, and the schematic's value. The next dry run has
-/// nothing to do.
+/// place: same KIID, position, rotation and side, each pad's net by
+/// number, the netlist's pin on each pad instead of the old one, the new
+/// footprint's custom properties instead of the old library's, and the
+/// schematic's value. The next dry run has nothing to do.
 #[tokio::test]
 async fn a_footprint_the_schematic_names_differently_is_replaced_in_place() {
     use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
@@ -1458,15 +1492,15 @@ async fn a_footprint_the_schematic_names_differently_is_replaced_in_place() {
             (
                 pad.number.clone(),
                 pad.net.map(|net| net.name).unwrap_or_default(),
-                pad.symbol_pin.map(|pin| pin.name).unwrap_or_default(),
+                PadPin::of(pad.symbol_pin.as_ref()),
             )
         })
         .collect::<Vec<_>>();
     assert_eq!(
         pads,
         vec![
-            ("1".to_string(), "VCC".to_string(), "P1".to_string()),
-            ("2".to_string(), "GND".to_string(), "P2".to_string()),
+            ("1".to_string(), "VCC".to_string(), pad_pin("", "passive")),
+            ("2".to_string(), "GND".to_string(), pad_pin("", "passive")),
         ]
     );
     let properties = custom_property_names(&held);
@@ -2429,6 +2463,7 @@ fn the_schematic_decides_dnp_over_the_library() {
         exclude_from_bom: false,
         pad_nets: BTreeMap::new(),
         unconnected_pins: BTreeSet::new(),
+        pad_pins: BTreeMap::new(),
         position: Point { x: 10.0, y: 10.0 },
         fields: Vec::new(),
         sheet: SymbolSheet::default(),
@@ -2716,8 +2751,8 @@ async fn a_footprint_that_owns_them_and_lacks_only_its_sheet_is_left_out() {
     assert!(
         message.starts_with(
             "R1 differs from the schematic only in its sheet name, sheet file, \
-                 footprint filters or symbol-unit mapping, and owns 1 group, 1 point and \
-                 variant 'NoTimer'"
+                 footprint filters, symbol-unit mapping or pad pins, and owns 1 group, 1 \
+                 point and variant 'NoTimer'"
         ),
         "{message}"
     );
@@ -2864,6 +2899,107 @@ async fn an_added_footprint_carries_its_symbol_units() {
     );
 }
 
+/// #895: a footprint whose pads lack their schematic pins, or carry
+/// others, is updated to the netlist's pins alone, as KiCad's Update PCB
+/// sets them (`updateComponentPadConnections`). It keeps its place, and
+/// the next dry run has nothing to do.
+#[tokio::test]
+async fn a_footprint_without_its_pins_is_updated_to_them() {
+    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+
+    for held_pin in [PadPin::default(), pad_pin("P1", "input")] {
+        let item = with_pad_pins(
+            with_r1_units(captured_resistor(
+                OWNS_NONE,
+                "R1",
+                "symbol-uuid",
+                "10k",
+                "/Power/",
+            )),
+            &held_pin,
+        );
+        let before = FootprintInstance::decode(item.value.as_slice()).unwrap();
+        let served = served_children(vec![item]).await;
+        let netlist = r1_at_10k();
+
+        let plan = served.dry_run(&netlist).await;
+        assert_eq!(plan["status"], "ready", "{plan:#}");
+        assert_eq!(plan["coverage"]["footprints_updated"]["planned"], 1);
+        assert_eq!(plan["coverage"]["pads_reassigned"]["planned"], 0);
+        assert_eq!(plan["changes"][0]["kind"], "update", "{plan:#}");
+        let passive = serde_json::json!({ "pin_function": "", "pin_type": "passive" });
+        assert_eq!(
+            plan["changes"][0]["pad_pins"],
+            serde_json::json!({ "1": passive, "2": passive }),
+            "{plan:#}"
+        );
+
+        let applied = served.apply(&netlist).await;
+        assert_eq!(applied["diagnostics"], serde_json::json!([]), "{applied:#}");
+        let held =
+            FootprintInstance::decode(served.held.lock().unwrap()[0].value.as_slice()).unwrap();
+        assert_eq!(
+            held_pad_pins(&held),
+            BTreeMap::from([
+                ("1".to_string(), pad_pin("", "passive")),
+                ("2".to_string(), pad_pin("", "passive")),
+            ])
+        );
+        assert_eq!(held.position, before.position);
+        assert_eq!(served.dry_run(&netlist).await["status"], "noop");
+    }
+}
+
+/// A footprint that owns a group, a point and a variant and lacks only
+/// its pads' pins is left out, as one that lacks only its sheet is (#895).
+#[tokio::test]
+async fn a_footprint_that_owns_them_and_lacks_only_its_pins_is_left_out() {
+    let served = served_children(vec![with_r1_units(captured_resistor(
+        OWNS_ALL_THREE,
+        "R1",
+        "symbol-uuid",
+        "10k",
+        "/Power/",
+    ))])
+    .await;
+
+    let plan = served.dry_run(&r1_at_10k()).await;
+
+    assert_eq!(plan["status"], "noop", "{plan:#}");
+    assert_eq!(
+        plan["diagnostics"][0]["code"],
+        "footprint_sheet_not_updated"
+    );
+    assert_eq!(plan["diagnostics"][0]["reference"], "R1");
+}
+
+/// Each added footprint's pads carry their schematic pins, and the plan
+/// lists them with the addition (#895).
+#[tokio::test]
+async fn an_added_footprint_carries_its_pins() {
+    let served = ServedSync::reading_back(Readback::AsSent).await;
+    let netlist = exported_netlist(&[("C1", STOCK_0603, &["1", "2"])]);
+
+    let plan = served.dry_run(&netlist).await;
+    let passive = serde_json::json!({ "pin_function": "", "pin_type": "passive" });
+    assert_eq!(
+        plan["changes"][0]["pad_pins"],
+        serde_json::json!({ "1": passive, "2": passive }),
+        "{plan:#}"
+    );
+    let applied = served.apply(&netlist).await;
+
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    assert_eq!(applied["diagnostics"], serde_json::json!([]), "{applied:#}");
+    assert_eq!(
+        held_pad_pins(&served.sent_footprints()[0]),
+        BTreeMap::from([
+            ("1".to_string(), pad_pin("", "passive")),
+            ("2".to_string(), pad_pin("", "passive")),
+        ])
+    );
+}
+
 /// KiCad before 10.0.8 neither serves a footprint's units nor takes them
 /// (#682). The sync is as before: a footprint that lacks only its units
 /// plans nothing, and a footprint added or updated is sent without them,
@@ -2872,13 +3008,13 @@ async fn an_added_footprint_carries_its_symbol_units() {
 async fn symbol_units_an_older_kicad_cannot_take_are_noted() {
     use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
 
-    let unchanged = served_children(vec![captured_resistor(
+    let unchanged = served_children(vec![with_r1_pins(captured_resistor(
         OWNS_NONE,
         "R1",
         "symbol-uuid",
         "10k",
         "/Power/",
-    )])
+    ))])
     .await;
     unchanged.report_kicad_version(10, 0, 7);
     let plan = unchanged.dry_run(&r1_at_10k()).await;

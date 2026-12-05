@@ -209,6 +209,71 @@ fn a_component_without_units_has_none() {
     assert_eq!(design.components[0].sheet.symbol_units, Vec::new());
 }
 
+/// #895: each pin's function and type, by number, as KiCad's netlist
+/// reader takes them with the pin's net. A pin with a no-connect flag has
+/// `+no_connect` in its type.
+#[test]
+fn each_component_carries_its_pins_as_update_pcb_reads_them() {
+    let units = parse_exported_netlist(SYMBOL_UNITS).unwrap();
+    let keyed = parse_exported_netlist(MULTI_UNIT_KEYED).unwrap();
+    let pin = |design: &ExportedDesign, reference: &str, number: &str| {
+        exported(design, reference).pad_pins[number].clone()
+    };
+
+    assert_eq!(exported(&units, "U1").pad_pins.len(), 8);
+    assert_eq!(pin(&units, "U1", "3"), pad_pin("+_3", "input"));
+    assert_eq!(pin(&units, "U1", "8"), pad_pin("V+_8", "power_in"));
+    assert_eq!(pin(&units, "U1", "1"), pad_pin("", "output"));
+    assert_eq!(pin(&units, "R1", "2"), pad_pin("", "passive"));
+    assert_eq!(
+        pin(&keyed, "P1", "2"),
+        pad_pin("Pin_2_2", "passive+no_connect")
+    );
+}
+
+/// A pin reaches KiCad's API as KiCad's own pad sends it: the type named
+/// before any `+`, and `no_connect` for a `+no_connect` suffix
+/// (`parsePinType`), and comes back spelled the same. KiCad reads a type
+/// its API cannot name as none, so such a pin is read as none and plans no
+/// update KiCad cannot make; KiCad's netlister writes no such type, so
+/// `frobnicate` stands in for one a later KiCad might add.
+#[test]
+fn a_pin_is_carried_as_kicads_api_carries_it() {
+    use copperpour_ipc::gen::kiapi::common::types::ElectricalPinType;
+
+    let carried = |pin_type: &str| {
+        let pin = pad_pin("Pin_2_2", pin_type).symbol_pin();
+        assert_eq!(pin.name, "Pin_2_2");
+        (
+            ElectricalPinType::try_from(pin.r#type).unwrap(),
+            pin.no_connect,
+        )
+    };
+    assert_eq!(
+        carried("passive+no_connect"),
+        (ElectricalPinType::EptPassive, true)
+    );
+    assert_eq!(
+        carried("no_connect"),
+        (ElectricalPinType::EptNoConnect, false)
+    );
+    assert_eq!(carried("free"), (ElectricalPinType::EptFree, false));
+    assert_eq!(carried(""), (ElectricalPinType::EptUnknown, false));
+    for (name, _) in PIN_TYPES {
+        for pin_type in [name.to_string(), format!("{name}+no_connect")] {
+            assert_eq!(
+                PadPin::from_netlist("F", &pin_type),
+                pad_pin("F", &pin_type)
+            );
+        }
+    }
+    assert_eq!(
+        PadPin::from_netlist("F", "frobnicate+no_connect"),
+        pad_pin("F", "")
+    );
+    assert_eq!(PadPin::of(None), PadPin::default());
+}
+
 /// #507: one footprint-less symbol failed the whole sync with "KiCad
 /// netlist node is missing footprint" — nothing about which component,
 /// every other component blocked with it.

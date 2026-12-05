@@ -3,7 +3,7 @@
 use super::netlist::{netlist_identity, normalize_symbol_path};
 use super::{
     AcknowledgedNetChange, BoardState, Bounds, CopperItem, CopperKind, CopperNetChange,
-    ExportedDesign, FootprintWithoutSymbol, NetChange, PlanStatus, PlannedChange, Point,
+    ExportedDesign, FootprintWithoutSymbol, NetChange, PadPin, PlanStatus, PlannedChange, Point,
     PreparedFootprint, PreservedBoardState, ReplacedFootprint, SyncCounts, SyncDiagnostic,
     SyncPlan, UnassignedBoardState, UnassignedFootprint, WithoutSymbolReason,
 };
@@ -298,6 +298,7 @@ pub(super) fn plan_sync_acknowledging(
                 exclude_from_bom: component.exclude_from_bom,
                 pad_nets: component.pad_nets.clone(),
                 unconnected_pins: component.unconnected_pins.clone(),
+                pad_pins: component.pad_pins.clone(),
                 position,
                 fields: component.fields.clone(),
                 sheet: component.sheet.clone(),
@@ -453,6 +454,22 @@ pub(super) fn plan_sync_acknowledging(
             })
             .cloned()
             .collect::<Vec<_>>();
+        // KiCad's Update PCB gives each pad its pin's function and type
+        // (#895). A replacement keeps the old pads' pins by number
+        // (`replace_footprint`), so every pin and every old pad is compared;
+        // `leave_out_unconnected_pins` keeps those the new footprint has.
+        let pad_pins = match replace_footprint {
+            None => changed_pad_pins(
+                &component.pad_pins,
+                &footprint.pad_pins,
+                &footprint.pad_numbers,
+            ),
+            Some(_) => changed_pad_pins(
+                &component.pad_pins,
+                &footprint.pad_pins,
+                component.pad_pins.keys().chain(footprint.pad_pins.keys()),
+            ),
+        };
         let preserved_symbol_path = footprint
             .symbol_path
             .as_deref()
@@ -465,7 +482,7 @@ pub(super) fn plan_sync_acknowledging(
             || footprint.exclude_from_bom != component.exclude_from_bom
             || changed_pads > 0
             || !changed_fields.is_empty();
-        if differs_beyond_sheet || footprint.sheet != component.sheet {
+        if differs_beyond_sheet || footprint.sheet != component.sheet || !pad_pins.is_empty() {
             changes.push(PlannedChange::Update {
                 kiid: footprint.kiid.clone(),
                 reference: component.reference.clone(),
@@ -475,6 +492,7 @@ pub(super) fn plan_sync_acknowledging(
                 exclude_from_bom: component.exclude_from_bom,
                 pad_nets,
                 unconnected_pins: component.unconnected_pins.clone(),
+                pad_pins,
                 preserve: PreservedBoardState {
                     position: footprint.position,
                     rotation: footprint.rotation,
@@ -689,6 +707,25 @@ pub(super) fn nets_for_pads(
         .iter()
         .filter(|(number, _)| available.contains(*number) || !unconnected_pins.contains(*number))
         .map(|(number, net)| (number.clone(), net.clone()))
+        .collect()
+}
+
+/// Each of the pads `numbers` whose pin in `held` differs from the
+/// schematic's `pins`, with the pin it takes: its number's, or an empty one
+/// where no pin has its number, as KiCad's Update PCB sets and clears them
+/// (`updateComponentPadConnections`, KiCad 10.0.8, #895).
+pub(super) fn changed_pad_pins<'a>(
+    pins: &BTreeMap<String, PadPin>,
+    held: &BTreeMap<String, PadPin>,
+    numbers: impl IntoIterator<Item = &'a String>,
+) -> BTreeMap<String, PadPin> {
+    let none = PadPin::default();
+    numbers
+        .into_iter()
+        .filter_map(|number| {
+            let pin = pins.get(number).unwrap_or(&none);
+            (held.get(number).unwrap_or(&none) != pin).then(|| (number.clone(), pin.clone()))
+        })
         .collect()
 }
 
