@@ -264,6 +264,75 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
 }
 
 #[tokio::test]
+async fn set_custom_rule_disallow_refusals_add_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        &board,
+    )
+    .unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) =
+        call_tool(&handler, "load_toolset", json!({"name": "verification"})).await;
+    assert!(!is_error, "{body}");
+
+    for (constraints, field, reason) in [
+        (
+            json!([{"type": "disallow"}]),
+            "constraints[0].items",
+            "disallow needs items, one or more of the item types it disallows: track, via, \
+             through_via, blind_via, buried_via, micro_via, pad, zone, text, graphic, hole, \
+             footprint",
+        ),
+        (
+            json!([{"type": "disallow", "items": []}]),
+            "constraints[0].items",
+            "[] has less than 1 item",
+        ),
+        (
+            json!([{"type": "disallow", "items": ["trace"]}]),
+            "constraints[0].items[0]",
+            "\"trace\" is not one of \"track\", \"via\" or 10 other candidates",
+        ),
+        (
+            json!([{"type": "disallow", "items": ["track"], "min": 0.1}]),
+            "constraints[0].min",
+            "disallow takes no min, opt or max; it takes the item types it disallows in items",
+        ),
+        (
+            json!([{"type": "clearance", "min": 0.1, "items": ["track"]}]),
+            "constraints[0].items",
+            "clearance takes no items; only disallow does",
+        ),
+    ] {
+        let (is_error, body) = call_tool(
+            &handler,
+            "set_custom_rule",
+            json!({"board": board, "name": "keepout", "constraints": constraints}),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], field, "{body}");
+        assert_eq!(body["error"]["reason"], reason, "{body}");
+        assert!(handler.issue_reporter().list_pending().is_empty());
+    }
+
+    assert!(!board.with_extension("kicad_dru").exists());
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn report_issue_validates_categories_and_conditional_required_fields() {
     let dir = tempfile::tempdir().unwrap();
     let (handler, events) = make_handler(

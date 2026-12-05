@@ -34,9 +34,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The constraint types a caller may write: those whose values are min, opt
-/// and max, and the two that take none (`VALUELESS_TYPES`). Lengths are
-/// written in mm; `track_angle` and `via_count` are among KiCad's unitless
-/// types.
+/// and max, the two that take none (`VALUELESS_TYPES`), and `disallow`, which
+/// takes item types (`DISALLOW_ITEMS`). Lengths are written in mm;
+/// `track_angle` and `via_count` are among KiCad's unitless types.
 const CALLER_TYPES: &[&str] = &[
     "annular_width",
     "bridged_mask",
@@ -46,6 +46,7 @@ const CALLER_TYPES: &[&str] = &[
     "creepage",
     "diff_pair_gap",
     "diff_pair_uncoupled",
+    "disallow",
     "edge_clearance",
     "hole_clearance",
     "hole_size",
@@ -234,14 +235,19 @@ pub(super) fn tool() -> ToolDef {
                 "constraints": {
                     "type": "array",
                     "minItems": 1,
-                    "description": "The rule's constraints. Values are in mm, except track_angle in degrees and via_count as a count. bridged_mask and via_dangling take no value, and one given a value is refused: KiCad's DRC reads only the rule's severity. disallow, zone_connection, min_resolved_spokes and assertion take other arguments, and solder_paste_rel_margin is not a length, so this tool does not write them",
+                    "description": "The rule's constraints. Values are in mm, except track_angle in degrees and via_count as a count. bridged_mask and via_dangling take no value, and one given a value is refused: KiCad's DRC reads only the rule's severity. disallow takes no value but items, the item types it disallows; items on any other type is refused. zone_connection, min_resolved_spokes and assertion take other arguments, and solder_paste_rel_margin is not a length, so this tool does not write them",
                     "items": {
                         "type": "object",
                         "properties": {
                             "type": { "type": "string", "enum": CALLER_TYPES },
                             "min": { "type": "number" },
                             "opt": { "type": "number" },
-                            "max": { "type": "number" }
+                            "max": { "type": "number" },
+                            "items": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": { "type": "string", "enum": DISALLOW_ITEMS }
+                            }
                         },
                         "required": ["type"],
                         "additionalProperties": false
@@ -310,6 +316,7 @@ pub(super) fn list_tool() -> ToolDef {
 struct Constraint {
     kind: String,
     values: Vec<(&'static str, f64)>,
+    items: Vec<String>,
 }
 
 /// The rule a call asks for.
@@ -349,9 +356,39 @@ impl Request {
                     ));
                 }
             }
+            let items: Option<Vec<String>> = item["items"].as_array().map(|items| {
+                items
+                    .iter()
+                    .filter_map(|name| name.as_str().map(str::to_string))
+                    .collect()
+            });
+            if kind == "disallow" {
+                if let Some((key, _)) = values.first() {
+                    return Err(invalid_arg(
+                        &format!("constraints[{index}].{key}"),
+                        "disallow takes no min, opt or max; it takes the item types it \
+                         disallows in items",
+                    ));
+                }
+                if items.is_none() {
+                    return Err(invalid_arg(
+                        &format!("constraints[{index}].items"),
+                        &format!(
+                            "disallow needs items, one or more of the item types it disallows: {}",
+                            DISALLOW_ITEMS.join(", ")
+                        ),
+                    ));
+                }
+            } else if items.is_some() {
+                return Err(invalid_arg(
+                    &format!("constraints[{index}].items"),
+                    &format!("{kind} takes no items; only disallow does"),
+                ));
+            }
             constraints.push(Constraint {
                 kind: kind.to_string(),
                 values,
+                items: items.unwrap_or_default(),
             });
         }
         Ok(Self {
@@ -381,6 +418,9 @@ impl Request {
                 "mm"
             };
             text += &format!("\n  (constraint {}", constraint.kind);
+            for item in &constraint.items {
+                text += &format!(" {item}");
+            }
             for (key, value) in &constraint.values {
                 text += &format!(" ({key} {value}{unit})");
             }
@@ -2556,7 +2596,7 @@ mod tests {
     async fn a_constraint_type_with_other_arguments_is_refused_by_the_schema() {
         let (_dir, board) = board_with(Some(RULES));
         let mut request = dp_pairs(&board);
-        request["constraints"] = json!([{"type": "disallow"}]);
+        request["constraints"] = json!([{"type": "zone_connection"}]);
         let body = call(request).await;
         assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
         assert_eq!(rules_of(&board).unwrap(), RULES);
@@ -2584,6 +2624,27 @@ mod tests {
         );
     }
 
+    /// The form of KiCad's own example, a copper keepout
+    /// (`pcbnew/dialogs/panel_setup_rules_help_9more_examples.md`).
+    #[tokio::test]
+    async fn a_disallow_constraint_is_written_with_its_items() {
+        let (_dir, board) = board_with(Some(RULES));
+        let body = call(json!({
+            "board": board, "name": "copper keepout",
+            "condition": "A.intersectsArea('zone3')",
+            "constraints": [{"type": "disallow", "items": ["track", "via", "zone"]}]
+        }))
+        .await;
+        assert_ne!(body["is_error"], true, "{body}");
+        let written = "(rule \"copper keepout\"\n  (condition \"A.intersectsArea('zone3')\")\n  \
+                       (constraint disallow track via zone))";
+        assert_eq!(body["current"], json!(written));
+        assert_eq!(
+            rules_of(&board).unwrap(),
+            format!("{}\n\n{written}\n", RULES.trim_end())
+        );
+    }
+
     #[tokio::test]
     async fn a_value_on_a_constraint_that_takes_none_is_refused() {
         for (field, constraints) in [
@@ -2599,6 +2660,10 @@ mod tests {
                 "constraints[0].opt",
                 json!([{"type": "via_dangling", "opt": 1, "max": 2}]),
             ),
+            (
+                "constraints[0].min",
+                json!([{"type": "disallow", "items": ["track"], "min": 0.1}]),
+            ),
         ] {
             let (_dir, board) = board_with(Some(RULES));
             let mut request = dp_pairs(&board);
@@ -2608,6 +2673,41 @@ mod tests {
             assert_eq!(body["error"]["field"], field, "{body}");
             assert_eq!(rules_of(&board).unwrap(), RULES);
         }
+    }
+
+    /// disallow needs one or more of the item types KiCad's parser reads.
+    #[tokio::test]
+    async fn a_disallow_constraint_without_kicads_items_is_refused() {
+        for (field, items) in [
+            ("constraints[0].items", None),
+            ("constraints[0].items", Some(json!([]))),
+            ("constraints[0].items[1]", Some(json!(["track", "trace"]))),
+        ] {
+            let (_dir, board) = board_with(Some(RULES));
+            let mut request = dp_pairs(&board);
+            request["constraints"] = json!([{"type": "disallow"}]);
+            if let Some(items) = items {
+                request["constraints"][0]["items"] = items;
+            }
+            let body = call(request).await;
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+            assert_eq!(body["error"]["field"], field, "{body}");
+            assert_eq!(rules_of(&board).unwrap(), RULES);
+        }
+    }
+
+    #[tokio::test]
+    async fn items_on_a_constraint_other_than_disallow_are_refused() {
+        let (_dir, board) = board_with(Some(RULES));
+        let mut request = dp_pairs(&board);
+        request["constraints"] = json!([
+            {"type": "disallow", "items": ["via"]},
+            {"type": "clearance", "min": 0.1, "items": ["track"]}
+        ]);
+        let body = call(request).await;
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "constraints[1].items", "{body}");
+        assert_eq!(rules_of(&board).unwrap(), RULES);
     }
 
     #[tokio::test]
@@ -3130,6 +3230,25 @@ mod tests {
             json!({
                 "board": board, "name": "bridging", "severity": "ignore",
                 "constraints": [{"type": "bridged_mask"}, {"type": "via_dangling"}]
+            }),
+        )
+        .await;
+        assert_ne!(body["is_error"], true, "{body}");
+        assert_eq!(body["kicad_checked"], true, "{body}");
+    }
+
+    /// Live, as above: kicad-cli loads a disallow constraint naming every
+    /// item type the schema offers.
+    #[tokio::test]
+    #[ignore = "needs a real kicad-cli"]
+    async fn live_kicad_cli_loads_a_disallow_constraint_of_every_item() {
+        let cli = std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".to_string());
+        let (_dir, board) = board_with(None);
+        let body = call_with(
+            &cli,
+            json!({
+                "board": board, "name": "keepout",
+                "constraints": [{"type": "disallow", "items": DISALLOW_ITEMS}]
             }),
         )
         .await;
