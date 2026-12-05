@@ -2713,8 +2713,137 @@ async fn a_footprint_that_gains_them_after_the_dry_run_is_refused_at_apply() {
         }))
         .await;
 
-    assert_refused(&applied, REFUSED_FOR);
+    // The item read still lists no point, so the update would not send it.
+    assert_refused(
+        &applied,
+        "R1 owns 1 group, 1 point and variant 'NoTimer' (KiCad's item read lists 0 points \
+         where the board KiCad wrote has 1; run the dry run again)",
+    );
     assert_eq!(served.sent("UpdateItems"), 0);
+}
+
+/// From KiCad 10.0.7 an update re-sends the point the item read lists, which
+/// KiCad keeps (#1195), so a footprint that owns one is updated, whether its
+/// value differs or only its sheet. Only that update asks KiCad's version.
+#[tokio::test]
+async fn a_footprint_that_owns_a_point_is_updated_on_kicad_10_0_7() {
+    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+
+    for (value, sheet_name) in [("1k", "/Power/"), ("10k", "")] {
+        let served = served_point_owner(7, true, value, sheet_name).await;
+
+        let (plan, applied) = dry_run_then_apply_netlist(&served, &r1_at_10k_without_units()).await;
+
+        assert_eq!(plan["status"], "ready", "{plan:#}");
+        assert_eq!(plan["diagnostics"], serde_json::json!([]), "{plan:#}");
+        assert_eq!(applied["status"], "applied", "{applied:#}");
+        assert_eq!(applied["diagnostics"], serde_json::json!([]), "{applied:#}");
+        assert_eq!(applied["outcome"]["status"], "complete", "{applied:#}");
+        assert_eq!(served.sent("GetVersion"), 2, "once per planning pass");
+        let held = served.held.lock().unwrap();
+        let sent = FootprintInstance::decode(held[0].value.as_slice()).unwrap();
+        assert!(
+            sent.definition.unwrap().items.contains(&owned_point()),
+            "the update re-sends the point"
+        );
+    }
+
+    // An update of a footprint that owns none asks nothing, though U1, on
+    // the same board, owns a point.
+    let served = served_children(vec![captured_resistor(
+        OWNS_NONE,
+        "R1",
+        "symbol-uuid",
+        "1k",
+        "/Power/",
+    )])
+    .await;
+    let (_, applied) = dry_run_then_apply_netlist(&served, &r1_at_10k_without_units()).await;
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    assert_eq!(served.sent("GetVersion"), 0);
+}
+
+/// Before KiCad 10.0.7 the update would drop the point, so it is refused, or
+/// left out when only the sheet differs, as before, naming the version. A
+/// plan made there is stale on 10.0.7, where the update goes ahead.
+#[tokio::test]
+async fn a_footprint_that_owns_a_point_is_refused_before_kicad_10_0_7() {
+    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+
+    let netlist = r1_at_10k_without_units();
+    let owns = "owns 1 point (KiCad's API carries points from KiCad 10.0.7; this KiCad is \
+                10.0.6), which KiCad drops";
+
+    let served = served_point_owner(6, false, "1k", "/Power/").await;
+    let (plan, applied) = dry_run_then_apply_netlist(&served, &netlist).await;
+    assert_refused(&plan, &format!("R1 {owns}"));
+    assert_refused(&applied, &format!("R1 {owns}"));
+    assert_eq!(served.sent("BeginCommit"), 0, "refused before the commit");
+
+    let served = served_point_owner(6, false, "10k", "").await;
+    let (_, plan) = served.dry_run_result(&netlist).await;
+    assert_eq!(plan["status"], "noop", "{plan:#}");
+    assert_eq!(
+        plan["diagnostics"][0]["code"],
+        "footprint_sheet_not_updated"
+    );
+    let message = plan["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains(&format!("and {owns}")), "{message}");
+    served.report_kicad_version(10, 0, 7);
+    {
+        // KiCad 10.0.7 lists the point.
+        let mut held = served.held.lock().unwrap();
+        let mut r1 = FootprintInstance::decode(held[0].value.as_slice()).unwrap();
+        r1.definition.as_mut().unwrap().items.push(owned_point());
+        held[0] = copperpour_ipc::builders::pack_any(&r1, "kiapi.board.types.FootprintInstance");
+    }
+    let (_, applied) = served
+        .call(serde_json::json!({
+            "schematic": served.schematic.to_string_lossy(),
+            "board": served.board.to_string_lossy(),
+            "dry_run": false,
+            "expected_plan_revision": plan["plan_revision"],
+        }))
+        .await;
+    assert_eq!(applied["status"], "conflict", "{applied:#}");
+    let codes = applied["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic["code"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(codes.contains(&"stale_plan_revision"), "{applied:#}");
+    assert_eq!(served.sent("UpdateItems"), 0);
+}
+
+/// A replacement takes the new footprint's points, not the placed one's,
+/// so replacing a footprint that owns a point is refused as before.
+#[tokio::test]
+async fn replacing_a_footprint_that_owns_a_point_is_still_refused() {
+    let mut r1 = r1_with_pins_and_an_old_property();
+    r1.id = Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+        value: OWNS_A_POINT.to_string(),
+    });
+    r1.definition.as_mut().unwrap().items.push(owned_point());
+    let served = served_children(vec![copperpour_ipc::builders::pack_any(
+        &r1,
+        "kiapi.board.types.FootprintInstance",
+    )])
+    .await;
+    served.hold_board_text(POINT_OWNER_BOARD);
+
+    let plan = served.dry_run(&r1_on(STOCK_0603)).await;
+
+    assert_eq!(plan["status"], "conflict", "{plan:#}");
+    let diagnostics = plan["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{plan:#}");
+    assert_eq!(diagnostics[0]["code"], "footprint_children_not_carried");
+    let message = diagnostics[0]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("R1 owns 1 point, which KiCad drops"),
+        "{message}"
+    );
+    assert_eq!(served.sent("BeginCommit"), 0);
 }
 
 /// The board text is read for updates only: R1 already holds 10k.
@@ -2819,8 +2948,8 @@ async fn a_footprint_that_owns_them_and_lacks_only_its_sheet_is_left_out() {
     assert!(
         message.starts_with(
             "R1 differs from the schematic only in its sheet name, sheet file, \
-                 footprint filters or symbol-unit mapping, and owns 1 group, 1 point and \
-                 variant 'NoTimer'"
+                 footprint filters or symbol-unit mapping, and owns 1 group and variant \
+                 'NoTimer'"
         ),
         "{message}"
     );

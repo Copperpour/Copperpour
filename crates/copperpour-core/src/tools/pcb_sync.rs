@@ -873,7 +873,14 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                         return Ok((result, ToolFailureCapture::ReportDiagnostic));
                     }
                 };
-                let found = updates_not_carried(&plan, &snapshot.state.footprints, &board_text);
+                let found = updates_not_carried(
+                    &plan,
+                    &snapshot.state.footprints,
+                    &board_text,
+                    &snapshot.items,
+                    || kicad_version(client, &mut asked_version),
+                )
+                .map_err(planning_read_error)?;
                 preflight.extend(found.refused);
                 if found.unknown {
                     refuse_plan(&mut plan, preflight);

@@ -979,7 +979,7 @@ pub(super) fn kicad_version(
 }
 
 /// What a footprint owns that KiCad's API cannot carry through an update (#836).
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct NotCarried {
     pub(super) groups: usize,
     pub(super) points: usize,
@@ -1061,14 +1061,20 @@ pub(super) fn not_carried_by_kiid(board_text: &str) -> Result<BTreeMap<String, N
 /// left out with a diagnostic that refuses nothing (#237), by KIID.
 ///
 /// KiCad's API updates a footprint by replacing it with a new one built from
-/// the `FootprintInstance` sent (`handleCreateUpdateItemsInternal`, KiCad
-/// 10.0.6), and that message carries none of these (`FOOTPRINT::Serialize`).
-/// No item read lists them, so `board_text` is the board as KiCad writes it.
+/// the `FootprintInstance` sent (`handleCreateUpdateItemsInternal`), and that
+/// message carries no groups or variants (`FOOTPRINT::Serialize`). No item
+/// read lists them, so `board_text` is the board as KiCad writes it. From
+/// KiCad 10.0.7 it carries points, and the item read in `items` lists them,
+/// so an update that re-sends a footprint's own definition keeps them
+/// (#1195); a replacement takes the new footprint's instead. `version` is
+/// asked only for an update of a footprint that owns a point.
 pub(super) fn updates_not_carried(
     plan: &SyncPlan,
     footprints: &[BoardFootprint],
     board_text: &str,
-) -> UpdatesNotCarried {
+    items: &BTreeMap<String, prost_types::Any>,
+    mut version: impl FnMut() -> Result<copperpour_ipc::IpcKiCadVersion>,
+) -> Result<UpdatesNotCarried> {
     let owned = not_carried_by_kiid(board_text);
     let footprint_id = |kiid: &str| {
         // The plan was made from these footprints, so the update's is among them.
@@ -1085,6 +1091,7 @@ pub(super) fn updates_not_carried(
             kiid,
             reference,
             sheet_only,
+            replace_footprint,
             ..
         } = change
         else {
@@ -1093,32 +1100,62 @@ pub(super) fn updates_not_carried(
         let found = owned.as_ref().map(|owned| owned.get(kiid));
         unknown |= !matches!(found, Ok(Some(_)));
         let message = match found {
-            Ok(Some(found)) if *found == NotCarried::default() => continue,
-            Ok(Some(found)) if *sheet_only => {
-                left_out.push((
-                    kiid.clone(),
-                    footprint_conflict(
-                        "footprint_sheet_not_updated",
-                        format!(
-                            "{reference} differs from the schematic only in its sheet name, \
-                             sheet file, footprint filters or symbol-unit mapping, and owns {}, \
-                             which KiCad drops when its API updates a footprint; it is left out \
-                             of this sync, and KiCad's Update PCB from Schematic sets them in \
-                             place",
-                            found.described()
+            Ok(Some(found)) => {
+                let mut found = found.clone();
+                let mut why = None;
+                if found.points > 0 && replace_footprint.is_none() {
+                    let kicad = version()?;
+                    if !crate::tools::library_footprint::carries_kicad_10_0_7_fields(&kicad) {
+                        why = Some(format!(
+                            "KiCad's API carries points from KiCad 10.0.7; this KiCad is {}",
+                            kicad.full_version
+                        ));
+                    } else {
+                        // Read apart from the board text, so a point added
+                        // in between is not in the item the update sends.
+                        let listed = items.get(kiid).map_or(0, listed_points);
+                        if listed == found.points {
+                            found.points = 0;
+                        } else {
+                            why = Some(format!(
+                                "KiCad's item read lists {listed} points where the board KiCad \
+                                 wrote has {}; run the dry run again",
+                                found.points
+                            ));
+                        }
+                    }
+                }
+                if found == NotCarried::default() {
+                    continue;
+                }
+                let owns = match why {
+                    Some(why) => format!("{} ({why})", found.described()),
+                    None => found.described(),
+                };
+                if *sheet_only {
+                    left_out.push((
+                        kiid.clone(),
+                        footprint_conflict(
+                            "footprint_sheet_not_updated",
+                            format!(
+                                "{reference} differs from the schematic only in its sheet name, \
+                                 sheet file, footprint filters or symbol-unit mapping, and owns \
+                                 {owns}, which KiCad drops when its API updates a footprint; it \
+                                 is left out of this sync, and KiCad's Update PCB from Schematic \
+                                 sets them in place"
+                            ),
+                            footprint_id(kiid),
+                            vec![reference.clone()],
                         ),
-                        footprint_id(kiid),
-                        vec![reference.clone()],
-                    ),
-                ));
-                continue;
+                    ));
+                    continue;
+                }
+                format!(
+                    "{reference} owns {owns}, which KiCad drops when its API updates a \
+                     footprint; update {reference} with KiCad's Update PCB from Schematic, \
+                     which edits it in place"
+                )
             }
-            Ok(Some(found)) => format!(
-                "{reference} owns {}, which KiCad drops when its API updates a footprint; \
-                 update {reference} with KiCad's Update PCB from Schematic, which edits it \
-                 in place",
-                found.described()
-            ),
             Ok(None) => format!(
                 "{reference} ({kiid}) is not in the board KiCad wrote, so what an update \
                  would drop is unknown; run the dry run again"
@@ -1132,12 +1169,28 @@ pub(super) fn updates_not_carried(
             vec![reference.clone()],
         ));
     }
-    UpdatesNotCarried {
+    Ok(UpdatesNotCarried {
         refused: diagnostics,
         left_out,
         unknown,
         malformed_snapshot: owned.is_err(),
-    }
+    })
+}
+
+/// How many reference points KiCad's item read lists in `item`, a footprint.
+fn listed_points(item: &prost_types::Any) -> usize {
+    copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
+        .ok()
+        .and_then(|footprint| footprint.definition)
+        .map_or(0, |definition| {
+            definition
+                .items
+                .iter()
+                .filter(|child| {
+                    copperpour_ipc::builders::any_is(child, "kiapi.board.types.ReferencePoint")
+                })
+                .count()
+        })
 }
 
 /// What [`updates_not_carried`] found in the board KiCad wrote.

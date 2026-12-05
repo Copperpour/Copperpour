@@ -209,7 +209,8 @@ pub fn tools() -> Vec<ToolDef> {
              cannot be built is skipped and every other part is still synced, as KiCad's \
              Update PCB reports its errors and commits the rest: a library footprint that \
              cannot be placed, a connected pad its footprint does not have, an update of a \
-             footprint that owns groups, points or variants, which KiCad's API would drop, \
+             footprint that owns groups or variants, or points before KiCad 10.0.7, which \
+             KiCad's API would drop, \
              or a replacement footprint that cannot be read or rebuilt, lacks a connected \
              pad or would drop a pad that carries a net. Skipped parts are listed under \
              `skipped_footprints` in the dry run and the apply, each with its diagnostic \
