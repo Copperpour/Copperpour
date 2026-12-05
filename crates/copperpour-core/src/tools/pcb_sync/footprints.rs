@@ -239,7 +239,13 @@ pub(super) fn prepare_footprint_source(
         crate::tools::pcb_components::extract_graphic_definitions(source)
     }
     .map_err(unsupported)?;
-    let (width, height) = footprint_dimensions(&pads, &graphics);
+    let extent = footprint_extent(
+        &pads,
+        &graphics,
+        &fields,
+        &points,
+        library_fields.as_ref().ok(),
+    );
     Ok(PreparedFootprint {
         pads,
         graphics,
@@ -255,8 +261,7 @@ pub(super) fn prepare_footprint_source(
         points,
         net_ties,
         unsupported: unsupported_features,
-        width,
-        height,
+        extent,
     })
 }
 
@@ -1063,23 +1068,78 @@ pub(super) fn leave_out_unconnected_pins(
         .sum();
 }
 
-fn footprint_dimensions(
+/// The box, footprint-local in mm, around everything an added footprint
+/// sends: its anchor, where symbol fields are added; pads, each as the disc
+/// its copper on any layer, or its hole, can reach at any rotation; drawings,
+/// the courtyard included; field anchors, with the builder's defaults; and
+/// reference points. Staging packs these boxes, and each staged box is held
+/// to the coordinates KiCad keeps (#1199).
+fn footprint_extent(
     pads: &[copperpour_ipc::IpcPadDefinition],
     graphics: &[copperpour_ipc::IpcGraphicDefinition],
-) -> (f64, f64) {
-    use copperpour_ipc::IpcGraphicDefinition as Graphic;
+    fields: &copperpour_ipc::IpcFieldPlacement,
+    points: &[crate::tools::library_footprint::LibraryPoint],
+    properties: Option<&crate::tools::library_footprint::LibraryProperties>,
+) -> super::Bounds {
+    use copperpour_ipc::builders::nm_to_mm;
+    use copperpour_ipc::{IpcGraphicDefinition as Graphic, IpcPadPrimitive as Primitive};
 
-    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
-    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut extent = super::Bounds::default();
     let mut include = |x: f64, y: f64| {
-        min_x = min_x.min(x);
-        min_y = min_y.min(y);
-        max_x = max_x.max(x);
-        max_y = max_y.max(y);
+        extent.min_x = extent.min_x.min(x);
+        extent.min_y = extent.min_y.min(y);
+        extent.max_x = extent.max_x.max(x);
+        extent.max_y = extent.max_y.max(y);
+    };
+    let length = |vector: &copperpour_ipc::gen::kiapi::common::types::Vector2| {
+        nm_to_mm(vector.x_nm).hypot(nm_to_mm(vector.y_nm))
+    };
+    let farthest = |points: &[(f64, f64)]| {
+        points
+            .iter()
+            .map(|(x, y)| x.hypot(*y))
+            .fold(0.0_f64, f64::max)
     };
     for pad in pads {
-        include(pad.x - pad.size_x / 2.0, pad.y - pad.size_y / 2.0);
-        include(pad.x + pad.size_x / 2.0, pad.y + pad.size_y / 2.0);
+        let trapezoid = pad.metadata.trapezoid_delta.as_ref().map_or(0.0, length);
+        let mut reach = (pad.size_x.hypot(pad.size_y) + trapezoid) / 2.0;
+        for primitive in pad.custom.iter().flat_map(|custom| &custom.primitives) {
+            reach = reach.max(match primitive {
+                Primitive::Segment { start, end, width } => farthest(&[*start, *end]) + width / 2.0,
+                Primitive::Rectangle {
+                    start, end, width, ..
+                } => farthest(&[*start, *end, (start.0, end.1), (end.0, start.1)]) + width / 2.0,
+                Primitive::Arc {
+                    start,
+                    mid,
+                    end,
+                    width,
+                } => {
+                    let (x0, y0, x1, y1) = copperpour_sexp::geometry::arc_bbox(*start, *mid, *end);
+                    farthest(&[(x0, y0), (x1, y1), (x0, y1), (x1, y0)]) + width / 2.0
+                }
+                Primitive::Circle {
+                    center,
+                    radius,
+                    width,
+                    ..
+                } => center.0.hypot(center.1) + radius + width / 2.0,
+                Primitive::Polygon { points, width, .. } => farthest(points) + width / 2.0,
+            });
+        }
+        let mut reach = length(&pad.metadata.offset) + reach;
+        if let Some(layers) = &pad.metadata.front_inner_back {
+            for layer in [&layers.inner, &layers.back] {
+                let part = |vector: &Option<_>| vector.as_ref().map_or(0.0, length);
+                reach = reach.max(
+                    part(&layer.offset) + (part(&layer.size) + part(&layer.trapezoid_delta)) / 2.0,
+                );
+            }
+        }
+        let drill = pad.drill_x.unwrap_or(0.0).hypot(pad.drill_y.unwrap_or(0.0)) / 2.0;
+        let reach = reach.max(drill);
+        include(pad.x - reach, pad.y - reach);
+        include(pad.x + reach, pad.y + reach);
     }
     for graphic in graphics {
         match graphic {
@@ -1088,16 +1148,16 @@ fn footprint_dimensions(
                 include(end.0, end.1);
             }
             Graphic::Circle { center, end, .. } => {
-                let radius = ((end.0 - center.0).powi(2) + (end.1 - center.1).powi(2)).sqrt();
+                let radius = (end.0 - center.0).hypot(end.1 - center.1);
                 include(center.0 - radius, center.1 - radius);
                 include(center.0 + radius, center.1 + radius);
             }
             Graphic::Arc {
                 start, mid, end, ..
             } => {
-                include(start.0, start.1);
-                include(mid.0, mid.1);
-                include(end.0, end.1);
+                let (x0, y0, x1, y1) = copperpour_sexp::geometry::arc_bbox(*start, *mid, *end);
+                include(x0, y0);
+                include(x1, y1);
             }
             Graphic::Poly { points, .. } => {
                 for point in points {
@@ -1110,10 +1170,33 @@ fn footprint_dimensions(
             }
         }
     }
-    if !min_x.is_finite() {
-        return (10.0, 10.0);
+    // `build_footprint_item` puts a missing Reference and Value here.
+    let (reference, value) = (
+        fields.reference_at.unwrap_or((0.0, -1.0, 0.0)),
+        fields.value_at.unwrap_or((0.0, 1.0, 0.0)),
+    );
+    for (x, y, _) in [reference, value] {
+        include(x, y);
     }
-    ((max_x - min_x).max(1.0), (max_y - min_y).max(1.0))
+    for point in points {
+        include(point.x, point.y);
+    }
+    if let Some(properties) = properties {
+        let anchors = [
+            &properties.reference,
+            &properties.value,
+            &properties.datasheet,
+            &properties.description,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(&properties.custom)
+        .filter_map(|field| field.text.as_ref()?.text.as_ref()?.position);
+        for at in anchors {
+            include(nm_to_mm(at.x_nm), nm_to_mm(at.y_nm));
+        }
+    }
+    extent
 }
 
 /// One footprint the plan adds, as `CreateItems` receives it: built from the

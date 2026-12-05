@@ -448,6 +448,98 @@ fn schematic_sync_apply_then_dry_run_is_noop() {
     assert_eq!(after["status"], "noop", "apply did not converge: {after}");
 }
 
+/// #1199: a board drawn next to KiCad's coordinate limit leaves no room to
+/// stage an addition, so the sync refuses its plan as `plan_blocked` in the
+/// dry run and the apply, and KiCad's footprints stay as they were. The
+/// schematic is KiCad 10's `batch_connect_kicad10.kicad_sch`, whose U1 and
+/// U2 use the stock `Package_DIP:DIP-8_W7.62mm`.
+#[test]
+#[ignore = "requires a running KiCad GUI and a disposable open board"]
+fn schematic_sync_refuses_staging_past_the_coordinate_limit() {
+    let board = std::path::PathBuf::from(
+        test_env("LIVE_KICAD_BOARD")
+            .expect("COPPERPOUR_LIVE_KICAD_BOARD must name the disposable open board"),
+    );
+    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let schematic = board.with_file_name("coordinate_limit.kicad_sch");
+    std::fs::write(
+        &schematic,
+        include_bytes!("../../copperpour-core/tests/fixtures/batch_connect_kicad10.kicad_sch"),
+    )
+    .unwrap();
+
+    let ipc = KiCadIpcClient::new(&socket);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let document = loop {
+        match ipc.find_open_board(&board) {
+            Ok(document) => break document,
+            Err(error)
+                if error.to_string().contains("AS_NOT_READY")
+                    && std::time::Instant::now() < deadline => {}
+            Err(error) => panic!("KiCad did not open the disposable board: {error:#}"),
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    let mut mcp = McpProcess::spawn(&socket);
+    for toolset in ["pcb_board", "sch_export"] {
+        mcp.tool("load_toolset", json!({"name": toolset}));
+    }
+    // The board's measured extent now ends past x = 2140 mm, so the first
+    // staged part would reach past 2147.48 mm.
+    let added = tool_body(&mcp.tool(
+        "add_board_text",
+        json!({"board": board, "text": "edge", "x": 2140.0, "y": 50.0, "layer": "F.Fab", "size": 1.5}),
+    ));
+    assert_eq!(added["source"], "ipc", "{added}");
+    let footprints = |ipc: &KiCadIpcClient| {
+        ipc.get_items_in(
+            document.clone(),
+            kiapi::common::types::KiCadObjectType::KotPcbFootprint,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|item| item.value)
+        .collect::<Vec<_>>()
+    };
+    let before = footprints(&ipc);
+
+    let sync = |mcp: &mut McpProcess, arguments: Value| {
+        let response = mcp.request(
+            "tools/call",
+            json!({"name": "update_pcb_from_schematic", "arguments": arguments}),
+        );
+        let result = &response["result"];
+        assert_eq!(result["isError"], true, "{result}");
+        tool_body(result)
+    };
+    let planned = sync(
+        &mut mcp,
+        json!({"schematic": schematic, "board": board, "dry_run": true}),
+    );
+    let applied = sync(
+        &mut mcp,
+        json!({
+            "schematic": schematic,
+            "board": board,
+            "dry_run": false,
+            "expected_plan_revision": planned["plan_revision"]
+        }),
+    );
+
+    for body in [&planned, &applied] {
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(body["status"], "conflict", "{body}");
+        let refused = body["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|note| note["code"] == "staging_out_of_range")
+            .count();
+        assert_eq!(refused, 2, "U1 and U2: {body}");
+    }
+    assert_eq!(footprints(&ipc), before);
+}
+
 #[test]
 #[ignore = "requires a running KiCad GUI and a disposable open board"]
 fn footprint_library_update_apply_then_dry_run_is_noop() {
