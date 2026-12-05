@@ -64,7 +64,8 @@ Check `recovery.evidence.rejected_items` for the item statuses KiCad reported. `
 
 The apply was aborted after a late IPC reply, not published. Copperpour confirmed
 the known commit was dropped and compared a fresh serialized live snapshot
-with the exact target's pre-apply snapshot. This reports `board_state: unchanged`,
+with the exact target's pre-apply snapshot, which it had checked was one
+complete S-expression with a `kicad_pcb` root. This reports `board_state: unchanged`,
 `drop_confirmed: true`, and `retry_safe: false`. Review the live board and run a
 fresh dry run before deciding whether to apply again; do not replay the old
 apply automatically or edit the saved file as a workaround.
