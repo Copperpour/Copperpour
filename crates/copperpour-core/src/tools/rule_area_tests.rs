@@ -211,6 +211,85 @@ fn a_changed_rule_area_plans_rule_areas() {
     assert_eq!(changed, BTreeSet::from([ChangedDomain::RuleAreas]));
 }
 
+/// #1200 beside #1047: a footprint with both a rule area and its own zone
+/// connection is refreshed with both, and each is compared on its own. A
+/// changed rule area plans `rule_areas` either way; the library's zone
+/// connection plans `clearance_overrides` and reaches the footprint only with
+/// `reset_clearance_overrides`, as KiCad's `ExchangeFootprint` does. The
+/// rebuilt and read-back rule area is KiCad's with only the changed keepout.
+/// Inline because no stock footprint has both: the clause goes where KiCad
+/// writes it, before `(attr …)`.
+#[test]
+fn a_rule_area_and_a_footprint_zone_connection_are_both_refreshed() {
+    use kiapi::board::types::ZoneConnectionStyle;
+    let (reference, capture, source) = CAPTURES[7];
+    assert_eq!(source.matches("\t(attr smd)").count(), 1, "{reference}");
+    assert_eq!(
+        source.matches("(tracks not_allowed)").count(),
+        1,
+        "{reference}"
+    );
+    let both = source
+        .replace("\t(attr smd)", "\t(zone_connect 2)\r\n\t(attr smd)")
+        .replace("(tracks not_allowed)", "(tracks allowed)");
+    let current = decode(capture);
+    let library = parse_library_footprint(&library_id(&current), &both).unwrap();
+    // KiCad's rule area with tracks allowed: the only change the library made.
+    let mut expected = current.clone();
+    for item in &mut expected.definition.as_mut().unwrap().items {
+        if item.type_url.ends_with("kiapi.board.types.Zone") {
+            let mut zone = kiapi::board::types::Zone::decode(item.value.as_slice()).unwrap();
+            let Some(kiapi::board::types::zone::Settings::RuleAreaSettings(settings)) =
+                zone.settings.as_mut()
+            else {
+                panic!("{reference}: KiCad's zone is not a rule area");
+            };
+            assert!(settings.keepout_tracks, "{reference}");
+            settings.keepout_tracks = false;
+            *item = copperpour_ipc::builders::pack_any(&zone, "kiapi.board.types.Zone");
+        }
+    }
+    for (clearance_overrides, domains, connection) in [
+        (
+            false,
+            BTreeSet::from([ChangedDomain::RuleAreas]),
+            ZoneConnectionStyle::ZcsInherited,
+        ),
+        (
+            true,
+            BTreeSet::from([ChangedDomain::RuleAreas, ChangedDomain::ClearanceOverrides]),
+            ZoneConnectionStyle::ZcsFull,
+        ),
+    ] {
+        let prepared = build_updated_instance(
+            &current,
+            &library,
+            CopperStack::new(4).unwrap(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            Resets {
+                clearance_overrides,
+                ..Resets::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(prepared.changed_domains, domains, "{clearance_overrides}");
+        assert_eq!(
+            prepared.expected_rule_areas,
+            Some(zones(&expected)),
+            "{clearance_overrides}"
+        );
+        let updated =
+            kiapi::board::types::FootprintInstance::decode(prepared.item.value.as_slice()).unwrap();
+        assert_eq!(
+            updated.overrides.unwrap_or_default().zone_connection,
+            connection as i32,
+            "{clearance_overrides}"
+        );
+        assert_eq!(zones(&updated), zones(&expected), "{clearance_overrides}");
+    }
+}
+
 /// What a footprint zone cannot carry is refused by the refresh and left out
 /// of placement, with the reason: a copper zone, an outline with arcs, a
 /// layer wildcard other than `*.Cu`, and a clause KiCad's API has no place

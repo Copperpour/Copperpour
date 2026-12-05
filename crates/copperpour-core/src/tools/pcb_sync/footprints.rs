@@ -222,6 +222,8 @@ pub(super) fn prepare_footprint_source(
         crate::tools::library_footprint::pad_margins(&root, &pad_nodes).map_err(unsupported)?;
     let margins =
         crate::tools::library_footprint::SolderMargins::of_footprint(&root).map_err(unsupported)?;
+    let zone_connection =
+        crate::tools::library_footprint::footprint_zone_connection(&root).map_err(unsupported)?;
     let points = crate::tools::library_footprint::points(&root).map_err(unsupported)?;
     let net_ties = crate::tools::library_footprint::net_ties(&root).map_err(unsupported)?;
     let unsupported_features =
@@ -252,6 +254,7 @@ pub(super) fn prepare_footprint_source(
         pad_zones,
         pad_margins,
         margins,
+        zone_connection,
         points,
         net_ties,
         unsupported: unsupported_features,
@@ -261,8 +264,9 @@ pub(super) fn prepare_footprint_source(
 }
 
 /// Give a footprint built from pads, drawings and fields the rest of what its
-/// library carries: the instance attributes and solder margins, the
-/// definition's description and keywords, and its 3D models. Without them a
+/// library carries: the instance attributes, solder margins and zone
+/// connection, the definition's description and keywords, and its 3D
+/// models. Without them a
 /// synced SMD part had no `smd` attribute, so KiCad treated it as unspecified,
 /// and `export_3d`'s default left every one of them out of the STEP (#789).
 ///
@@ -273,7 +277,11 @@ fn apply_library_data(
     part: &PreparedFootprint,
 ) -> Result<()> {
     footprint.attributes = Some(part.attributes.clone());
-    crate::tools::library_footprint::apply_footprint_margins(footprint, &part.margins);
+    crate::tools::library_footprint::apply_footprint_overrides(
+        footprint,
+        &part.margins,
+        part.zone_connection,
+    );
     let definition = footprint
         .definition
         .as_mut()
