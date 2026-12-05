@@ -41,6 +41,56 @@ pub(crate) fn assert_recovery_targets(dir: &Path, first_applied: bool) {
     assert_eq!(std::fs::read(dir.join("b.txt")).unwrap(), b"external");
 }
 
+/// Give `handler` an issue reporter with capture on, automatic sending off,
+/// an empty store of its own and a transport that counts what it would send.
+#[cfg(feature = "issue-reporting")]
+pub(crate) fn isolated_issue_reporter(
+    handler: &crate::mcp::handler::McpHandler,
+) -> (
+    tempfile::TempDir,
+    std::sync::Arc<crate::issue_reporting::IssueReporter>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use crate::issue_reporting::{IssueReporter, IssueReportingConfig};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+
+    struct RecordingTransport(Arc<AtomicUsize>);
+
+    impl sentry::Transport for RecordingTransport {
+        fn send_envelope(&self, _: sentry::Envelope) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    impl sentry::TransportFactory for RecordingTransport {
+        fn create_transport(&self, _: &sentry::ClientOptions) -> Arc<dyn sentry::Transport> {
+            Arc::new(Self(self.0.clone()))
+        }
+    }
+
+    let store = tempfile::tempdir().unwrap();
+    let sent = Arc::new(AtomicUsize::new(0));
+    let reporter = Arc::new(IssueReporter::with_overrides(
+        IssueReportingConfig {
+            enabled: true,
+            capture: true,
+            automatic: false,
+        },
+        None,
+        Some(store.path().to_path_buf()),
+        Some(crate::issue_reporting::DEFAULT_SENTRY_DSN.to_string()),
+        Some(Arc::new(RecordingTransport(sent.clone()))),
+        "stdio".to_string(),
+        None,
+    ));
+    handler.set_issue_reporter(reporter.clone());
+    let config = reporter.effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    assert!(reporter.list_pending().is_empty());
+    (store, reporter, sent)
+}
+
 /// An already-listening in-process KiCad IPC double.
 ///
 /// The guard owns the endpoint for its entire lifetime. Dropping it closes the

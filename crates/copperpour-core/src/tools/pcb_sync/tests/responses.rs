@@ -447,42 +447,7 @@ async fn sync_distinguishes_an_invalid_recovery_snapshot_from_an_unknown_commit(
 fn isolated_sync_reporter(
     served: &ServedSync,
 ) -> (tempfile::TempDir, Arc<IssueReporter>, Arc<AtomicUsize>) {
-    use crate::issue_reporting::IssueReportingConfig;
-
-    struct RecordingTransport(Arc<AtomicUsize>);
-
-    impl sentry::Transport for RecordingTransport {
-        fn send_envelope(&self, _: sentry::Envelope) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    impl sentry::TransportFactory for RecordingTransport {
-        fn create_transport(&self, _: &sentry::ClientOptions) -> Arc<dyn sentry::Transport> {
-            Arc::new(Self(self.0.clone()))
-        }
-    }
-
-    let store = tempfile::tempdir().unwrap();
-    let sent = Arc::new(AtomicUsize::new(0));
-    let reporter = Arc::new(IssueReporter::with_overrides(
-        IssueReportingConfig {
-            enabled: true,
-            capture: true,
-            automatic: false,
-        },
-        None,
-        Some(store.path().to_path_buf()),
-        Some(crate::issue_reporting::DEFAULT_SENTRY_DSN.to_string()),
-        Some(Arc::new(RecordingTransport(sent.clone()))),
-        "stdio".to_string(),
-        None,
-    ));
-    served.handler.set_issue_reporter(reporter.clone());
-    let config = reporter.effective_config();
-    assert!(config.enabled && config.capture && !config.automatic);
-    assert!(reporter.list_pending().is_empty());
-    (store, reporter, sent)
+    crate::test_support::isolated_issue_reporter(&served.handler)
 }
 
 #[cfg(feature = "issue-reporting")]
