@@ -3890,20 +3890,23 @@ pub(crate) fn require_user_path(
     })
 }
 
-/// Find the KiCAD user config directory by probing for installed version directories.
-/// Checks versions in descending order: 10.0, 9.0, 8.0, then bare "kicad".
-/// `None` when the user's home directory is unknown.
+/// KiCad's user config dir: the newest `MAJOR.MINOR` under the base (#138); `None` without a home dir.
 pub fn kicad_config_dir() -> Option<std::path::PathBuf> {
-    let base = kicad_config_base()?;
-    let versions = ["10.0", "9.0", "8.0"];
-    for ver in &versions {
-        let dir = base.join(ver);
-        if dir.is_dir() {
-            return Some(dir);
-        }
-    }
-    // Fallback: bare kicad dir or 10.0 (will be created on first use)
-    Some(base.join("10.0"))
+    let base = match std::env::var_os("KICAD_CONFIG_HOME").map(std::path::PathBuf::from) {
+        // KiCad appends its version dir to an absolute KICAD_CONFIG_HOME too.
+        Some(home) if home.is_absolute() => home,
+        _ => kicad_config_base()?,
+    };
+    Some(select_kicad_config_dir(&base))
+}
+
+/// The highest `MAJOR.MINOR` subdir of `base` (10.99 beats 10.0, 11.0 beats 10.99), else `base/10.0`.
+fn select_kicad_config_dir(base: &std::path::Path) -> std::path::PathBuf {
+    crate::kicad_install::version_subdirs_newest_first(base)
+        .into_iter()
+        .next()
+        .map(|(_, dir)| dir)
+        .unwrap_or_else(|| base.join("10.0"))
 }
 
 /// Platform-specific base directory for KiCAD configs.
@@ -3914,6 +3917,67 @@ fn kicad_config_base() -> Option<std::path::PathBuf> {
     return crate::app_dirs::home_dir().map(|home| home.join("Library/Preferences/kicad"));
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     return crate::app_dirs::home_dir().map(|home| home.join(".config").join("kicad"));
+}
+
+#[cfg(test)]
+mod kicad_config_dir_tests {
+    use super::select_kicad_config_dir;
+
+    fn base_with(dirs: &[&str]) -> tempfile::TempDir {
+        let base = tempfile::tempdir().unwrap();
+        for dir in dirs {
+            std::fs::create_dir_all(base.path().join(dir)).unwrap();
+        }
+        base
+    }
+
+    #[test]
+    fn a_stable_dir_alone_is_selected() {
+        let base = base_with(&["9.0", "10.0"]);
+        assert_eq!(
+            select_kicad_config_dir(base.path()),
+            base.path().join("10.0")
+        );
+    }
+
+    #[test]
+    fn a_nightly_dir_beats_an_older_stable_dir() {
+        let base = base_with(&["10.0", "10.99", "9.0"]);
+        assert_eq!(
+            select_kicad_config_dir(base.path()),
+            base.path().join("10.99")
+        );
+    }
+
+    #[test]
+    fn the_next_major_beats_the_nightly() {
+        let base = base_with(&["10.99", "11.0"]);
+        assert_eq!(
+            select_kicad_config_dir(base.path()),
+            base.path().join("11.0")
+        );
+    }
+
+    #[test]
+    fn non_version_names_and_files_are_ignored() {
+        let base = base_with(&["9.0", "99", "10.0.bak", "colors", "11.x", "v12.0"]);
+        std::fs::write(base.path().join("12.0"), "not a dir").unwrap();
+        assert_eq!(
+            select_kicad_config_dir(base.path()),
+            base.path().join("9.0")
+        );
+    }
+
+    #[test]
+    fn an_empty_or_missing_base_falls_back_to_10_0() {
+        let base = base_with(&[]);
+        assert_eq!(
+            select_kicad_config_dir(base.path()),
+            base.path().join("10.0")
+        );
+        let missing = base.path().join("missing");
+        assert_eq!(select_kicad_config_dir(&missing), missing.join("10.0"));
+    }
 }
 
 // ─── lib_symbols embedding ──────────────────────────────────────────────────
