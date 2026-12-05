@@ -5,14 +5,17 @@ use super::footprints::{
 };
 use super::plan::{footprint_conflict, listed};
 use super::{
-    AcknowledgedApply, BoardFootprint, BoardState, Bounds, CopperItem, CopperKind, CopperNetChange,
-    FootprintWithoutSymbol, LiveSnapshot, PlanStatus, PlannedChange, Point, PreparedFootprint,
-    RoutedCopper, StagingEvidence, SymbolSheet, SyncDiagnostic, SyncPlan,
+    BoardFootprint, BoardState, Bounds, CopperItem, CopperKind, FootprintWithoutSymbol,
+    LiveSnapshot, PlanStatus, PlannedChange, Point, PreparedFootprint, RoutedCopper,
+    StagingEvidence, SymbolSheet, SyncDiagnostic, SyncPlan,
 };
 use crate::tools::library::PadFabricationProperty;
 use crate::tools::library_footprint::{reported_fab_property, CarriedByKiCad};
 use anyhow::bail;
 use anyhow::{Context, Result};
+use copperpour_ipc::gen::kiapi::common::types::{
+    DocumentSpecifier, LibraryIdentifier, LockedState, Vector2,
+};
 use copperpour_sexp::SexpNode;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,10 +42,17 @@ pub(super) fn create_sync_items_in(
 /// graphic became a pad, so pads went up by exactly the number of drawings, and
 /// drawings went to zero. The attributes and models are what #789's sync used
 /// to leave off.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub(super) struct FootprintShape {
     pub(super) pads: usize,
     pub(super) drawings: usize,
+    unreadable_pads: usize,
+    kiid: Option<String>,
+    library_id: Option<LibraryIdentifier>,
+    position_nm: Option<Vector2>,
+    rotation: Option<f64>,
+    layer: i32,
+    locked: bool,
     attributes: AttributeSet,
     /// Sorted, so the comparison does not depend on the order KiCad lists them.
     model_files: Vec<String>,
@@ -53,10 +63,13 @@ pub(super) struct FootprintShape {
     pad_properties: Vec<(String, PadFabricationProperty)>,
     /// Each pad's zone connection style, by number, sorted.
     pad_zones: Vec<(String, i32)>,
+    pad_nets: Vec<(String, String)>,
+    pad_pin_functions: Vec<(String, String, i32, bool)>,
     /// Number of reference points on the footprint.
     reference_points: usize,
     /// Its sheet name, sheet file and footprint filters (#237).
     sheet: SymbolSheet,
+    symbol_path: Option<String>,
 }
 
 /// What a field shows: its text, its layer, whether it is visible and
@@ -162,27 +175,39 @@ impl AttributeSet {
 /// Tally the pads and drawings of each footprint in a set of packed items,
 /// keyed by reference.
 pub(super) fn footprint_shapes<'a>(
-    items: impl Iterator<Item = &'a prost_types::Any>,
+    items: impl Iterator<Item = &'a prost_types::Any> + 'a,
 ) -> BTreeMap<String, FootprintShape> {
+    footprint_shape_rows(items).collect()
+}
+
+fn footprint_shape_rows<'a>(
+    items: impl Iterator<Item = &'a prost_types::Any> + 'a,
+) -> impl Iterator<Item = (String, FootprintShape)> + 'a {
     use copperpour_ipc::gen::kiapi;
     use prost::Message;
 
-    let mut out = BTreeMap::new();
-    for item in items {
-        let Ok(footprint) = kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
-        else {
-            continue;
-        };
-        let Some(definition) = footprint.definition.as_ref() else {
-            continue;
-        };
+    items.filter_map(|item| {
+        let footprint =
+            kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).ok()?;
+        let definition = footprint.definition.as_ref()?;
         let reference = field_text(&footprint.reference_field);
         if reference.is_empty() {
-            continue;
+            return None;
         }
         let mut shape = FootprintShape {
+            kiid: footprint
+                .id
+                .as_ref()
+                .filter(|id| !id.value.is_empty())
+                .map(|id| id.value.clone()),
+            library_id: definition.id.clone(),
+            position_nm: footprint.position,
+            rotation: footprint.orientation.map(|angle| angle.value_degrees),
+            layer: footprint.layer,
+            locked: footprint.locked == LockedState::LsLocked as i32,
             attributes: AttributeSet::of(footprint.attributes.as_ref()),
             sheet: SymbolSheet::of(&footprint),
+            symbol_path: board_symbol_path(footprint.symbol_path.as_ref()),
             ..Default::default()
         };
         for (name, field) in [
@@ -200,6 +225,20 @@ pub(super) fn footprint_shapes<'a>(
                 "kiapi.board.types.Pad" => {
                     shape.pads += 1;
                     if let Ok(pad) = kiapi::board::types::Pad::decode(child.value.as_slice()) {
+                        if let Some(net) = pad.net.as_ref().filter(|net| !net.name.is_empty()) {
+                            shape.pad_nets.push((pad.number.clone(), net.name.clone()));
+                        }
+                        if let Some(pin) = pad
+                            .symbol_pin
+                            .filter(|pin| !pin.name.is_empty() || pin.r#type != 0 || pin.no_connect)
+                        {
+                            shape.pad_pin_functions.push((
+                                pad.number.clone(),
+                                pin.name,
+                                pin.r#type,
+                                pin.no_connect,
+                            ));
+                        }
                         if let Some(property) = reported_fab_property(pad.fab_property) {
                             shape.pad_properties.push((pad.number.clone(), property));
                         }
@@ -210,6 +249,8 @@ pub(super) fn footprint_shapes<'a>(
                         {
                             shape.pad_zones.push((pad.number, zone.zone_connection));
                         }
+                    } else {
+                        shape.unreadable_pads += 1;
                     }
                 }
                 "kiapi.board.types.ReferencePoint" => shape.reference_points += 1,
@@ -236,9 +277,10 @@ pub(super) fn footprint_shapes<'a>(
         shape.model_files.sort();
         shape.pad_properties.sort();
         shape.pad_zones.sort();
-        out.insert(reference, shape);
-    }
-    out
+        shape.pad_nets.sort();
+        shape.pad_pin_functions.sort();
+        Some((reference, shape))
+    })
 }
 
 /// Read the board back and hold it to what was just sent.
@@ -253,7 +295,7 @@ pub(super) fn footprint_shapes<'a>(
 /// in place it should never fire. `delete_footprint` already re-queries after
 /// mutating; this follows it.
 ///
-/// **It fails the call only on a gained pad.** KiCad has no business inventing
+/// **It cannot verify an absent footprint or one with a gained pad.** KiCad has no business inventing
 /// one, so that is unambiguous and is #244's exact signature. A *drop* in
 /// drawings is reported instead of refused, because it has a benign
 /// explanation this check cannot yet rule out — KiCad re-creates a footprint's
@@ -262,38 +304,104 @@ pub(super) fn footprint_shapes<'a>(
 /// would fall without anything being wrong. Turning a working sync into an
 /// error over that is worse than the warning. Tighten it once it has been
 /// watched against a live KiCad; see the note on #244.
-pub(super) fn verify_board_matches_what_was_sent(
-    client: &copperpour_ipc::KiCadIpcClient,
-    document: &copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
-    expected: &BTreeMap<String, FootprintShape>,
-) -> Result<Vec<String>> {
-    use copperpour_ipc::gen::kiapi;
+#[derive(Default)]
+pub(super) struct FootprintReadback<'a> {
+    pub verified: BTreeSet<&'a str>,
+    pub differences: Vec<String>,
+    pub uncertain: Vec<String>,
+}
 
+pub(super) fn verify_board_matches_what_was_sent<'a>(
+    items: &[prost_types::Any],
+    expected: &'a BTreeMap<String, FootprintShape>,
+    root_uuid: Option<&str>,
+) -> FootprintReadback<'a> {
+    let mut readback = FootprintReadback::default();
     if expected.is_empty() {
-        return Ok(Vec::new());
+        return readback;
     }
-    let items = client.get_items_in(
-        document.clone(),
-        kiapi::common::types::KiCadObjectType::KotPcbFootprint,
-    )?;
-    let actual = footprint_shapes(items.iter());
+    let mut actual = BTreeMap::<_, Vec<_>>::new();
+    for (reference, shape) in footprint_shape_rows(items.iter()) {
+        actual.entry(reference).or_default().push(shape);
+    }
 
-    let mut corrupted = Vec::new();
-    let mut suspicious = Vec::new();
+    let suspicious = &mut readback.differences;
     for (reference, want) in expected {
-        // A reference the read-back cannot see is its own problem, but not this
-        // check's: KiCad may name it differently after a rename, and failing
-        // here would turn a successful sync into an error over bookkeeping.
-        let Some(got) = actual.get(reference) else {
+        let before = suspicious.len();
+        let mut matches = actual.get(reference).into_iter().flatten().filter(|shape| {
+            want.kiid
+                .as_ref()
+                .is_none_or(|kiid| shape.kiid.as_ref() == Some(kiid))
+        });
+        let Some(got) = matches.next() else {
+            let detail = want.kiid.as_ref().map_or_else(
+                || format!("the footprint '{reference}' was not found in the live board readback"),
+                |kiid| {
+                    format!(
+                        "the live board readback has no '{reference}' with updated KIID '{kiid}'"
+                    )
+                },
+            );
+            readback.uncertain.push(detail);
             continue;
         };
+        // KiCad assigns the instance ID of additions. An update must retain
+        // the ID from the snapshot, even when its library definition changes.
+        if matches.next().is_some() {
+            readback
+                .uncertain
+                .push(format!("the live footprint '{reference}' is ambiguous"));
+            continue;
+        }
+        if got.kiid.is_none() {
+            readback
+                .uncertain
+                .push(format!("the live footprint '{reference}' has no KIID"));
+            continue;
+        }
+        if got.unreadable_pads != 0 {
+            readback.uncertain.push(format!(
+                "the live footprint '{reference}' has {} unreadable pad(s)",
+                got.unreadable_pads
+            ));
+            continue;
+        }
+        if got.pads > want.pads {
+            readback.uncertain.push(format!(
+                "{reference}: KiCad's board gained pads this sync never sent (sent {}, read {}). \
+                 Inspect the footprint before saving it.",
+                want.pads, got.pads
+            ));
+            continue;
+        }
+        if got.library_id != want.library_id {
+            suspicious.push(format!(
+                "{reference}: sent library ID {:?}, board now has {:?}",
+                want.library_id, got.library_id
+            ));
+        }
+        let Some((observed, expected)) = got.rotation.zip(want.rotation) else {
+            readback.uncertain.push(format!(
+                "the footprint '{reference}' has no verified orientation"
+            ));
+            continue;
+        };
+        let rotation_delta = (observed - expected + 180.0).rem_euclid(360.0) - 180.0;
+        if got.position_nm != want.position_nm
+            || !rotation_delta.is_finite()
+            || rotation_delta.abs() > 1e-6
+            || got.layer != want.layer
+            || got.locked != want.locked
+        {
+            suspicious.push(format!(
+                "{reference}: position, rotation, side or lock differs from the sent footprint"
+            ));
+        }
         let detail = format!(
             "{reference}: sent {} pads and {} drawings, board now has {} and {}",
             want.pads, want.drawings, got.pads, got.drawings
         );
-        if got.pads > want.pads {
-            corrupted.push(detail);
-        } else if (got.pads, got.drawings) != (want.pads, want.drawings) {
+        if (got.pads, got.drawings) != (want.pads, want.drawings) {
             suspicious.push(detail);
         }
         if got.attributes != want.attributes {
@@ -322,6 +430,17 @@ pub(super) fn verify_board_matches_what_was_sent(
                 got.pad_zones.len()
             ));
         }
+        if got.pad_nets != want.pad_nets {
+            suspicious.push(format!(
+                "{reference}: sent pad nets {:?}, board now has {:?}",
+                want.pad_nets, got.pad_nets
+            ));
+        }
+        if got.pad_pin_functions != want.pad_pin_functions {
+            suspicious.push(format!(
+                "{reference}: pad pin functions differ from the sent footprint"
+            ));
+        }
         if got.reference_points != want.reference_points {
             suspicious.push(format!(
                 "{reference}: sent {} reference point(s), board now has {}",
@@ -342,6 +461,20 @@ pub(super) fn verify_board_matches_what_was_sent(
                 got.sheet.listed()
             ));
         }
+        let got_path = got
+            .symbol_path
+            .as_deref()
+            .map(|path| super::netlist::normalize_symbol_path(path, root_uuid));
+        let want_path = want
+            .symbol_path
+            .as_deref()
+            .map(|path| super::netlist::normalize_symbol_path(path, root_uuid));
+        if got_path != want_path {
+            suspicious.push(format!(
+                "{reference}: sent schematic link {:?}, board now has {:?}",
+                want.symbol_path, got.symbol_path
+            ));
+        }
         // Only the fields that were sent: KiCad fills in a Datasheet and a
         // Description of its own when none was sent, and those are not a loss.
         for (name, sent) in &want.fields {
@@ -358,31 +491,20 @@ pub(super) fn verify_board_matches_what_was_sent(
                 )),
             }
         }
+        if before == suspicious.len() {
+            readback.verified.insert(reference.as_str());
+        }
     }
-    if !corrupted.is_empty() {
-        bail!(
-            "KiCad's board gained pads this sync never sent, so the footprints on \
-             it are not the ones that were planned — inspect the board and do not \
-             save it: {}",
-            corrupted.join("; ")
-        );
-    }
-    Ok(suspicious)
+    readback
 }
 
-/// What an apply that took acknowledged net changes leaves for DRC (#38): the
-/// routed copper on each net they name, counted before the commit and read
-/// back after it, and kicad-cli's DRC of the board KiCad now holds under the
-/// project's rules, checked as `apply_specctra_ses` checks its candidate. The
-/// board file is not saved.
+/// Routed copper on the acknowledged nets, before and after the commit (#38).
 pub(super) fn acknowledged_apply_evidence(
     client: &copperpour_ipc::KiCadIpcClient,
     snapshot: &LiveSnapshot,
     plan: &SyncPlan,
-    runtime: &tokio::runtime::Handle,
-    cli: &str,
-    board: &Path,
-) -> Result<AcknowledgedApply> {
+    copper: &CopperInventory,
+) -> Result<Vec<RoutedCopper>> {
     let nets = plan
         .diagnostics
         .iter()
@@ -391,23 +513,34 @@ pub(super) fn acknowledged_apply_evidence(
         .flat_map(|change| [change.from.as_str(), change.to.as_str()])
         .filter(|net| !net.is_empty())
         .collect::<BTreeSet<_>>();
-    let (after, unreadable_zone) = read_routed_copper(client, &snapshot.document)?;
-    if unreadable_zone {
+    let before = snapshot.routed_copper.as_ref().context(
+        "a copper zone's net could not be read before the commit, so the routing tally is unknown",
+    )?;
+    if !copper.unreadable_zones.is_empty() {
         bail!(
-            "KiCad read back a copper zone whose net cannot be read, so the copper on the \
-             named nets is not known"
+            "a copper zone's net could not be read after the commit, so the routing tally is unknown"
         );
     }
-    let routed_copper = nets
+    let after = read_routed_copper(client, &snapshot.document, &copper.entries)?;
+    Ok(nets
         .into_iter()
         .map(|net| RoutedCopper {
             net: net.to_string(),
-            before_count: snapshot.routed_copper.get(net).copied().unwrap_or(0),
+            before_count: before.get(net).copied().unwrap_or(0),
             after_count: after.get(net).copied().unwrap_or(0),
         })
-        .collect();
+        .collect())
+}
 
-    let text = client.save_document_to_string_in(snapshot.document.clone())?;
+/// Run DRC on the live board under the project's rules without saving the board.
+pub(super) fn acknowledged_apply_drc(
+    client: &copperpour_ipc::KiCadIpcClient,
+    document: &DocumentSpecifier,
+    runtime: &tokio::runtime::Handle,
+    cli: &str,
+    board: &Path,
+) -> Result<(serde_json::Value, Option<String>)> {
+    let text = client.save_verified_board_snapshot_in(document.clone())?;
     let dir = tempfile::tempdir()?;
     let candidate = dir.path().join("synced.kicad_pcb");
     std::fs::write(&candidate, text).with_context(|| format!("write {}", candidate.display()))?;
@@ -415,32 +548,41 @@ pub(super) fn acknowledged_apply_evidence(
         crate::tools::cli::run_drc_as_project(cli, &candidate, board, false),
     )?;
     let violations = report.violations.len();
-    let unconnected_items = report.unconnected_items.as_ref().map_or(0, Vec::len);
-    let schematic_parity_violations = report.schematic_parity.as_ref().map_or(0, Vec::len);
-    Ok(AcknowledgedApply {
-        routed_copper,
-        drc: serde_json::json!({
-            "clean": violations == 0
-                && unconnected_items == 0
-                && schematic_parity_violations == 0,
+    let unconnected_items = report.unconnected_items.as_ref().map(Vec::len);
+    let schematic_parity_violations = report.schematic_parity.as_ref().map(Vec::len);
+    let mut missing = Vec::new();
+    if unconnected_items.is_none() {
+        missing.push("DRC report has no unconnected-items result");
+    }
+    if schematic_parity_violations.is_none() {
+        missing.push(
+            report
+                .schematic_parity_diagnostic
+                .as_deref()
+                .unwrap_or("DRC report has no schematic parity result"),
+        );
+    }
+    Ok((
+        serde_json::json!({
+            "clean": project_rules_applied && violations == 0
+                && unconnected_items == Some(0) && schematic_parity_violations == Some(0),
             "violations": violations,
             "unconnected_items": unconnected_items,
             "schematic_parity_violations": schematic_parity_violations,
             "project_rules_applied": project_rules_applied,
             "creepage_skipped": report.creepage_skipped
         }),
-    })
+        (!missing.is_empty()).then(|| missing.join("; ")),
+    ))
 }
 
 pub(super) fn snapshot_board(
     client: &copperpour_ipc::KiCadIpcClient,
-    board: &Path,
+    document: DocumentSpecifier,
 ) -> Result<LiveSnapshot> {
     use copperpour_ipc::gen::kiapi;
-    use kiapi::common::types::KiCadObjectType as ObjectType;
 
-    let document = client.find_open_board(board)?;
-    let footprint_items = client.get_items_in(document.clone(), ObjectType::KotPcbFootprint)?;
+    let footprint_items = client.get_footprints_verified_in(document.clone())?;
     let mut footprints = Vec::new();
     let mut items = BTreeMap::new();
     let mut pad_owners = BTreeMap::new();
@@ -472,10 +614,10 @@ pub(super) fn snapshot_board(
         .iter()
         .map(|net| (net.name.clone(), net.netcode))
         .collect::<BTreeMap<_, _>>();
-    let (routed_copper, unreadable_zone) = read_routed_copper(client, &document)?;
-    let (copper, copper_items) = read_copper_items(client, &document)?;
+    let copper = read_copper_items(client, &document)?;
+    let routed_copper = read_routed_copper(client, &document, &copper.entries)?;
     let mut routed_nets = routed_copper.clone();
-    if unreadable_zone {
+    if !copper.unreadable_zones.is_empty() {
         // A zone whose net cannot be read could pour any net, so every pad-net
         // reassignment fails closed.
         for net in net_codes.keys() {
@@ -506,34 +648,39 @@ pub(super) fn snapshot_board(
         staging,
         items,
         net_codes,
-        routed_copper,
-        copper,
-        copper_items,
+        routed_copper: copper.unreadable_zones.is_empty().then_some(routed_copper),
+        copper: copper.entries,
+        copper_items: copper.items,
         pad_owners,
         document,
     })
 }
 
-/// The board's vias and copper zones, in KiCad's order, with each item as
-/// KiCad listed it, by KIID (#862). A rule area is not copper, and a zone
-/// whose net cannot be read is left out: `read_routed_copper` already marks
-/// every net routed for it.
-fn read_copper_items(
+/// The same via and zone inventory drives both move verification and the
+/// routed-net tally. Rule areas do not carry a net.
+pub(super) struct CopperInventory {
+    pub entries: Vec<CopperItem>,
+    items: BTreeMap<String, prost_types::Any>,
+    pub unreadable_zones: BTreeSet<String>,
+}
+
+pub(super) fn read_copper_items(
     client: &copperpour_ipc::KiCadIpcClient,
     document: &copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
-) -> Result<(Vec<CopperItem>, BTreeMap<String, prost_types::Any>)> {
+) -> Result<CopperInventory> {
     use copperpour_ipc::gen::kiapi;
     use kiapi::common::types::KiCadObjectType as ObjectType;
 
     let mut copper = Vec::new();
     let mut items = BTreeMap::new();
-    for item in client.get_items_in(document.clone(), ObjectType::KotPcbVia)? {
-        let Ok(via) = kiapi::board::types::Via::decode(item.value.as_slice()) else {
-            continue;
-        };
-        let Some(kiid) = via.id.map(|id| id.value).filter(|id| !id.is_empty()) else {
-            continue;
-        };
+    let mut unreadable_zones = BTreeSet::new();
+    for (kiid, via) in client.read_item_inventory_in_order::<kiapi::board::types::Via>(
+        document,
+        ObjectType::KotPcbVia,
+        "kiapi.board.types.Via",
+        |via| via.id.as_ref(),
+    )? {
+        let item = copperpour_ipc::builders::pack_any(&via, "kiapi.board.types.Via");
         copper.push(CopperItem {
             kind: CopperKind::Via,
             kiid: kiid.clone(),
@@ -542,15 +689,20 @@ fn read_copper_items(
         });
         items.insert(kiid, item);
     }
-    for item in client.get_items_in(document.clone(), ObjectType::KotPcbZone)? {
-        let ZoneNet::Copper(net) = zone_net(item.value.as_slice()) else {
-            continue;
-        };
-        let Ok(zone) = kiapi::board::types::Zone::decode(item.value.as_slice()) else {
-            continue;
-        };
-        let Some(kiid) = zone.id.map(|id| id.value).filter(|id| !id.is_empty()) else {
-            continue;
+    for (kiid, zone) in client.read_item_inventory_in_order::<kiapi::board::types::Zone>(
+        document,
+        ObjectType::KotPcbZone,
+        "kiapi.board.types.Zone",
+        |zone| zone.id.as_ref(),
+    )? {
+        let item = copperpour_ipc::builders::pack_any(&zone, "kiapi.board.types.Zone");
+        let net = match zone_net_from_settings(zone.settings) {
+            ZoneNet::Copper(net) => net,
+            ZoneNet::RuleArea => continue,
+            ZoneNet::Unreadable => {
+                unreadable_zones.insert(kiid);
+                continue;
+            }
         };
         copper.push(CopperItem {
             kind: CopperKind::Zone,
@@ -560,43 +712,44 @@ fn read_copper_items(
         });
         items.insert(kiid, item);
     }
-    Ok((copper, items))
+    Ok(CopperInventory {
+        entries: copper,
+        items,
+        unreadable_zones,
+    })
 }
 
-/// Each net's routed copper: how many tracks, arcs, vias and copper zones
-/// carry it, and whether a zone's net could not be read.
+/// Each net's routed copper: count tracks and arcs and reuse the exact via
+/// and zone observations used to plan or verify moves.
 fn read_routed_copper(
     client: &copperpour_ipc::KiCadIpcClient,
     document: &copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
-) -> Result<(BTreeMap<String, usize>, bool)> {
+    copper: &[CopperItem],
+) -> Result<BTreeMap<String, usize>> {
     use copperpour_ipc::gen::kiapi;
     use kiapi::common::types::KiCadObjectType as ObjectType;
 
     let mut routed_nets = BTreeMap::new();
-    for item in client.get_items_in(document.clone(), ObjectType::KotPcbTrace)? {
-        if let Ok(track) = kiapi::board::types::Track::decode(item.value.as_slice()) {
-            record_routed_net(&mut routed_nets, track.net.as_ref());
-        }
+    for (_, track) in client.read_item_inventory_in_order::<kiapi::board::types::Track>(
+        document,
+        ObjectType::KotPcbTrace,
+        "kiapi.board.types.Track",
+        |track| track.id.as_ref(),
+    )? {
+        record_routed_net(&mut routed_nets, track.net.as_ref());
     }
-    for item in client.get_items_in(document.clone(), ObjectType::KotPcbArc)? {
-        if let Ok(arc) = kiapi::board::types::Arc::decode(item.value.as_slice()) {
-            record_routed_net(&mut routed_nets, arc.net.as_ref());
-        }
+    for (_, arc) in client.read_item_inventory_in_order::<kiapi::board::types::Arc>(
+        document,
+        ObjectType::KotPcbArc,
+        "kiapi.board.types.Arc",
+        |arc| arc.id.as_ref(),
+    )? {
+        record_routed_net(&mut routed_nets, arc.net.as_ref());
     }
-    for item in client.get_items_in(document.clone(), ObjectType::KotPcbVia)? {
-        if let Ok(via) = kiapi::board::types::Via::decode(item.value.as_slice()) {
-            record_routed_net(&mut routed_nets, via.net.as_ref());
-        }
+    for item in copper.iter().filter(|item| !item.net.is_empty()) {
+        *routed_nets.entry(item.net.clone()).or_insert(0) += 1;
     }
-    let mut unreadable_zone = false;
-    for item in client.get_items_in(document.clone(), ObjectType::KotPcbZone)? {
-        match zone_net(item.value.as_slice()) {
-            ZoneNet::Copper(net) => record_routed_net(&mut routed_nets, Some(&net)),
-            ZoneNet::RuleArea => {}
-            ZoneNet::Unreadable => unreadable_zone = true,
-        }
-    }
-    Ok((routed_nets, unreadable_zone))
+    Ok(routed_nets)
 }
 
 /// Convert one live KiCad footprint into the planner's board-side view.
@@ -786,12 +939,19 @@ pub(crate) enum ZoneNet {
 }
 
 pub(crate) fn zone_net(bytes: &[u8]) -> ZoneNet {
-    use copperpour_ipc::gen::kiapi::board::types::{zone::Settings, Zone};
-    match Zone::decode(bytes).map(|zone| zone.settings) {
-        Ok(Some(Settings::CopperSettings(copper))) => {
+    use copperpour_ipc::gen::kiapi::board::types::Zone;
+    zone_net_from_settings(Zone::decode(bytes).ok().and_then(|zone| zone.settings))
+}
+
+fn zone_net_from_settings(
+    settings: Option<copperpour_ipc::gen::kiapi::board::types::zone::Settings>,
+) -> ZoneNet {
+    use copperpour_ipc::gen::kiapi::board::types::zone::Settings;
+    match settings {
+        Some(Settings::CopperSettings(copper)) => {
             copper.net.map_or(ZoneNet::Unreadable, ZoneNet::Copper)
         }
-        Ok(Some(Settings::RuleAreaSettings(_))) => ZoneNet::RuleArea,
+        Some(Settings::RuleAreaSettings(_)) => ZoneNet::RuleArea,
         _ => ZoneNet::Unreadable,
     }
 }
@@ -976,6 +1136,7 @@ pub(super) fn updates_not_carried(
         refused: diagnostics,
         left_out,
         unknown,
+        malformed_snapshot: owned.is_err(),
     }
 }
 
@@ -990,6 +1151,8 @@ pub(super) struct UpdatesNotCarried {
     /// is not the part's, so the plan is refused whole rather than skipping
     /// each update.
     pub(super) unknown: bool,
+    /// The snapshot itself did not parse, rather than a footprint being absent.
+    pub(super) malformed_snapshot: bool,
 }
 
 /// The pads connected to copper zones, read for `plan_copper_nets` (#862).
@@ -1119,34 +1282,9 @@ pub(super) fn copper_net_updates(
         .collect()
 }
 
-/// Each moved via or zone KiCad reads back on another net than the plan's,
-/// with the net it reads back on (`""` when it is gone).
-pub(super) fn copper_not_moved<'a>(
-    client: &copperpour_ipc::KiCadIpcClient,
-    document: &copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
-    moved: &'a [CopperNetChange],
-) -> Result<Vec<(&'a CopperNetChange, String)>> {
-    if moved.is_empty() {
-        return Ok(Vec::new());
-    }
-    let (copper, _) = read_copper_items(client, document)?;
-    Ok(moved
-        .iter()
-        .filter_map(|change| {
-            let net = copper
-                .iter()
-                .find(|item| item.kiid == change.kiid)
-                .map(|item| item.net.clone())
-                .unwrap_or_default();
-            (net != change.to).then_some((change, net))
-        })
-        .collect())
-}
-
 /// Each of `deletions` KiCad still lists after the commit.
 pub(super) fn footprints_still_on_board(
-    client: &copperpour_ipc::KiCadIpcClient,
-    document: &copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+    items: &[prost_types::Any],
     deletions: &[FootprintWithoutSymbol],
 ) -> Result<Vec<FootprintWithoutSymbol>> {
     use copperpour_ipc::gen::kiapi;
@@ -1154,19 +1292,17 @@ pub(super) fn footprints_still_on_board(
     if deletions.is_empty() {
         return Ok(Vec::new());
     }
-    let listed = client
-        .get_items_in(
-            document.clone(),
-            kiapi::common::types::KiCadObjectType::KotPcbFootprint,
-        )?
+    let listed = items
         .iter()
-        .filter_map(|item| {
-            kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
-                .ok()
-                .and_then(|footprint| footprint.id)
+        .map(|item| {
+            let footprint = kiapi::board::types::FootprintInstance::decode(item.value.as_slice())?;
+            footprint
+                .id
                 .map(|id| id.value)
+                .filter(|id| !id.is_empty())
+                .context("live footprint inventory has an empty or missing KIID")
         })
-        .collect::<BTreeSet<_>>();
+        .collect::<Result<BTreeSet<_>>>()?;
     Ok(deletions
         .iter()
         .filter(|footprint| listed.contains(&footprint.kiid))

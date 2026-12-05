@@ -434,6 +434,11 @@ fn schematic_sync_apply_then_dry_run_is_noop() {
     let applied: Value =
         serde_json::from_str(applied["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(applied["status"], "applied", "{applied}");
+    assert_eq!(applied["outcome"]["status"], "complete");
+    assert_eq!(
+        applied["outcome"]["source"],
+        "saved_schematic_hierarchy_and_live_editor"
+    );
 
     let after = mcp.tool(
         "update_pcb_from_schematic",

@@ -1,4 +1,11 @@
 use super::*;
+#[cfg(feature = "issue-reporting")]
+use crate::issue_reporting::IssueReporter;
+use copperpour_ipc::gen::kiapi::common::ApiStatusCode;
+#[cfg(feature = "issue-reporting")]
+use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "issue-reporting")]
+use std::sync::Arc;
 
 /// #688 through the served boundary: a part the board lacks is staged
 /// 5 mm to the right of what KiCad holds, measured item by item.
@@ -140,11 +147,19 @@ async fn a_board_whose_every_class_was_listed_is_complete_or_empty() {
 #[test]
 fn a_plan_that_never_reached_the_board_reports_no_staging() {
     let plan = plan_adding(Vec::new());
-    let body =
-        match &sync_response(&plan, "conflict", 1, false, &ResponseOptions::default()).content[0] {
-            ToolContent::Text { text } => serde_json::from_str::<serde_json::Value>(text).unwrap(),
-            _ => panic!("sync response was not JSON text"),
-        };
+    let body = match &sync_response(
+        &plan,
+        "conflict",
+        1,
+        &ResponseOptions::default(),
+        Path::new("test.kicad_pcb"),
+        SyncExecution::Preview,
+    )
+    .content[0]
+    {
+        ToolContent::Text { text } => serde_json::from_str::<serde_json::Value>(text).unwrap(),
+        _ => panic!("sync response was not JSON text"),
+    };
     assert_eq!(body["staging"], serde_json::Value::Null);
 }
 
@@ -197,6 +212,8 @@ async fn a_preflight_refusal_has_the_same_diagnostic_fields_through_the_served_d
 #[tokio::test]
 async fn sync_reports_create_rejection_after_acknowledged_drop() {
     let served = ServedSync::reading_back(Readback::RefuseCreation).await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = isolated_sync_reporter(&served);
     let netlist = exported_netlist(&[("C1", STOCK_0603, &["1", "2"])]);
     let before = std::fs::read(&served.board).unwrap();
     let plan = served.dry_run(&netlist).await;
@@ -210,10 +227,17 @@ async fn sync_reports_create_rejection_after_acknowledged_drop() {
         )
         .await;
     assert!(is_error);
+    assert_eq!(result["error"]["kind"], "handler_error");
+    #[cfg(feature = "issue-reporting")]
+    assert_queued_handler_error(&reporter, &sent);
     let recovery = &result["recovery"];
     assert_eq!(recovery["cause"], "kicad_api_rejection", "{result}");
     assert_eq!(recovery["mutation_outcome"], "unknown");
     assert_eq!(recovery["evidence"]["rollback"], "confirmed");
+    assert_eq!(result["outcome"]["status"], "uncertain");
+    assert_eq!(result["outcome"]["retry"]["scope"], "inspect_target");
+    assert_eq!(result["plan_revision"], plan["plan_revision"]);
+    assert_eq!(result["changes"][0]["reference"], "C1");
     assert_eq!(
         recovery["evidence"]["rejected_items"][0]["status"],
         "ISC_INVALID_DATA"
@@ -223,6 +247,913 @@ async fn sync_reports_create_rejection_after_acknowledged_drop() {
     assert_eq!(served.sent("UpdateItems"), 0);
     assert!(served.held.lock().unwrap().is_empty());
     assert_eq!(std::fs::read(&served.board).unwrap(), before);
+}
+
+#[tokio::test]
+async fn sync_captures_a_create_item_rejection_when_drop_is_unconfirmed() {
+    let served = ServedSync::reading_back(Readback::RefuseCreation).await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let netlist = additions(1);
+    let plan = served.dry_run(&netlist).await;
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::DropWrongReplyType);
+    let (is_error, reply) = served
+        .sync(
+            &netlist,
+            json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+
+    assert!(is_error, "{reply:#}");
+    assert_eq!(reply["error"]["kind"], "ipc_outcome_unknown");
+    assert_eq!(reply["recovery"]["evidence"]["rollback"], "unconfirmed");
+    assert_eq!(reply["outcome"]["status"], "uncertain");
+    assert_eq!(reply["update_started"], true);
+    assert_eq!(reply["outcome"]["retry"]["safe"], false);
+    assert_eq!(reply["outcome"]["retry"]["scope"], "inspect_target");
+    assert_eq!(served.sent("CreateItems"), 1);
+    assert_eq!(served.sent("UpdateItems"), 0);
+    assert_eq!(served.sent("EndCommit"), 1);
+    #[cfg(feature = "issue-reporting")]
+    assert_queued_uncertainty(&reporter, &sent, &reply);
+}
+
+#[tokio::test]
+async fn sync_does_not_verify_a_footprint_with_an_unreadable_pad() {
+    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    let mut footprint =
+        FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
+    // Keep an existing footprint whose unconnected pads lack the optional
+    // metadata that could independently expose an unreadable child.
+    for child in &mut footprint.definition.as_mut().unwrap().items {
+        if copperpour_ipc::builders::any_is(child, "kiapi.board.types.Pad") {
+            let mut pad = Pad::decode(child.value.as_slice()).unwrap();
+            pad.net = None;
+            pad.symbol_pin = None;
+            pad.fab_property = 0;
+            if let Some(stack) = &mut pad.pad_stack {
+                stack.zone_settings = None;
+            }
+            child.value = pad.encode_to_vec();
+        }
+    }
+    let served = ServedSync::holding(HeldBoard {
+        footprints: vec![copperpour_ipc::builders::pack_any(
+            &footprint,
+            "kiapi.board.types.FootprintInstance",
+        )],
+        ..HeldBoard::default()
+    })
+    .await;
+    let mut netlist = r1_on_beside_c1("Resistor_SMD:R_0402").replace("\"10k\"", "\"22k\"");
+    netlist.truncate(netlist.find("\n  (nets").unwrap());
+    netlist.push_str("\n  (nets))");
+    let plan = served.dry_run(&netlist).await;
+    assert_eq!(plan["status"], "ready", "{plan:#}");
+    assert_eq!(plan["coverage"]["footprints_added"]["planned"], 1);
+    assert_eq!(plan["coverage"]["footprints_updated"]["planned"], 1);
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::UpdatedFootprintUnreadablePad);
+    let (is_error, reply) = served
+        .sync(
+            &netlist,
+            json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+
+    assert!(is_error, "{reply:#}");
+    assert_eq!(reply["status"], "applied");
+    assert_eq!(reply["outcome"]["status"], "uncertain");
+    assert_eq!(reply["outcome"]["retry"]["scope"], "inspect_target");
+    assert_eq!(reply["coverage"]["footprints_updated"]["applied"], 0);
+    // The independently readable C1 still earns credit.
+    assert_eq!(reply["coverage"]["footprints_added"]["applied"], 1);
+    assert!(
+        reply["diagnostics"].as_array().unwrap().iter().any(|note| {
+            note["code"] == "apply_readback_unchecked"
+                && note["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("'R1' has 1 unreadable pad")
+        }),
+        "{reply:#}"
+    );
+}
+
+#[tokio::test]
+async fn sync_cannot_verify_a_footprint_missing_after_the_commit() {
+    let netlist = additions(1);
+    for (readback, reason) in [
+        (
+            Readback::NoCreatedFootprints,
+            "not found in the live board readback",
+        ),
+        (Readback::WithoutOrientation, "no verified orientation"),
+    ] {
+        let served = ServedSync::reading_back(readback).await;
+        let plan = served.dry_run(&netlist).await;
+        let (is_error, applied) = served
+            .sync(
+                &netlist,
+                json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+            )
+            .await;
+
+        assert!(is_error, "{applied:#}");
+        assert_eq!(applied["status"], "applied");
+        assert_eq!(applied["outcome"]["status"], "uncertain");
+        assert_eq!(applied["coverage"]["footprints_added"]["applied"], 0);
+        assert_eq!(applied["coverage"]["footprints_added"]["planned"], 1);
+        assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
+        let diagnostic = applied["diagnostics"].as_array().unwrap().last().unwrap();
+        assert_eq!(diagnostic["code"], "apply_readback_unchecked");
+        assert!(diagnostic["message"].as_str().unwrap().contains(reason));
+        assert_eq!(served.sent("EndCommit"), 1);
+    }
+}
+
+#[tokio::test]
+async fn sync_distinguishes_an_invalid_recovery_snapshot_from_an_unknown_commit() {
+    let netlist = additions(1);
+    for (fault, began, started) in [
+        (SyncReplyFault::PreCommitSnapshot, false, false),
+        (SyncReplyFault::BeginWrongReplyType, true, false),
+        (SyncReplyFault::BeginMissingId, true, false),
+        (SyncReplyFault::PublishWrongReplyType, true, true),
+    ] {
+        let served = ServedSync::new().await;
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, sent) = isolated_sync_reporter(&served);
+        let before = std::fs::read(&served.board).unwrap();
+        let plan = served.dry_run(&netlist).await;
+        assert_eq!(plan["status"], "ready");
+        *served.reply_fault.lock().unwrap() = Some(fault);
+        let (is_error, applied) = served
+            .sync(
+                &netlist,
+                json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+            )
+            .await;
+
+        assert!(is_error, "{applied:#}");
+        #[cfg(feature = "issue-reporting")]
+        {
+            if began {
+                assert_queued_uncertainty(&reporter, &sent, &applied);
+            } else {
+                assert!(reporter.list_pending().is_empty(), "{applied:#}");
+                assert_eq!(sent.load(Ordering::SeqCst), 0);
+            }
+        }
+        assert_eq!(served.sent("BeginCommit"), usize::from(began));
+        assert_eq!(served.sent("CreateItems"), usize::from(started));
+        assert_eq!(served.sent("UpdateItems"), 0);
+        assert_eq!(served.sent("DeleteItems"), 0);
+        assert_eq!(served.sent("EndCommit"), usize::from(started));
+        assert_eq!(std::fs::read(&served.board).unwrap(), before);
+        if began {
+            assert_eq!(applied["error"]["kind"], "ipc_outcome_unknown");
+            assert_eq!(applied["outcome"]["status"], "uncertain");
+            assert_eq!(applied["outcome"]["retry"]["safe"], false);
+            assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
+            assert_eq!(applied["plan_revision"], plan["plan_revision"]);
+            assert_eq!(applied["update_started"], started);
+            if fault == SyncReplyFault::BeginMissingId {
+                assert!(applied["error"]["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("without a commit identifier"));
+            }
+            let after = served.dry_run(&netlist).await;
+            assert_eq!(after["status"], if started { "noop" } else { "ready" });
+            assert_eq!(after["outcome"]["status"], "complete");
+            assert_eq!(served.sent("CreateItems"), usize::from(started));
+        } else {
+            assert_eq!(applied["status"], "conflict");
+            assert_eq!(applied["outcome"]["status"], "failed");
+            assert_eq!(applied["outcome"]["retry"]["scope"], "whole_request");
+            assert!(
+                applied["diagnostics"][0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("unexpected SaveDocumentToString response type"),
+                "{applied:#}"
+            );
+            assert!(served.sent_footprints().is_empty());
+        }
+    }
+}
+
+#[cfg(feature = "issue-reporting")]
+fn isolated_sync_reporter(
+    served: &ServedSync,
+) -> (tempfile::TempDir, Arc<IssueReporter>, Arc<AtomicUsize>) {
+    use crate::issue_reporting::IssueReportingConfig;
+
+    struct RecordingTransport(Arc<AtomicUsize>);
+
+    impl sentry::Transport for RecordingTransport {
+        fn send_envelope(&self, _: sentry::Envelope) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    impl sentry::TransportFactory for RecordingTransport {
+        fn create_transport(&self, _: &sentry::ClientOptions) -> Arc<dyn sentry::Transport> {
+            Arc::new(Self(self.0.clone()))
+        }
+    }
+
+    let store = tempfile::tempdir().unwrap();
+    let sent = Arc::new(AtomicUsize::new(0));
+    let reporter = Arc::new(IssueReporter::with_overrides(
+        IssueReportingConfig {
+            enabled: true,
+            capture: true,
+            automatic: false,
+        },
+        None,
+        Some(store.path().to_path_buf()),
+        Some(crate::issue_reporting::DEFAULT_SENTRY_DSN.to_string()),
+        Some(Arc::new(RecordingTransport(sent.clone()))),
+        "stdio".to_string(),
+        None,
+    ));
+    served.handler.set_issue_reporter(reporter.clone());
+    let config = reporter.effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    assert!(reporter.list_pending().is_empty());
+    (store, reporter, sent)
+}
+
+#[cfg(feature = "issue-reporting")]
+fn assert_queued_uncertainty(
+    reporter: &IssueReporter,
+    sent: &AtomicUsize,
+    reply: &serde_json::Value,
+) {
+    let reports = reporter.list_pending();
+    assert_eq!(reports.len(), 1, "expected one pending report: {reply:#}");
+    assert_eq!(reports[0].count, 1);
+    assert_eq!(
+        reports[0].payload.tool.as_deref(),
+        Some("update_pcb_from_schematic")
+    );
+    assert_eq!(
+        reports[0].payload.error_kind.as_deref(),
+        Some("ipc_outcome_unknown")
+    );
+    assert_eq!(reports[0].payload.category, "wrong_result");
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(feature = "issue-reporting")]
+fn assert_queued_handler_error(reporter: &IssueReporter, sent: &AtomicUsize) {
+    let reports = reporter.list_pending();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].count, 1);
+    assert_eq!(
+        reports[0].payload.tool.as_deref(),
+        Some("update_pcb_from_schematic")
+    );
+    assert_eq!(
+        reports[0].payload.error_kind.as_deref(),
+        Some("handler_error")
+    );
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn sync_refuses_an_outcome_unknown_recovery_snapshot_before_begin() {
+    let served = ServedSync::new().await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    #[cfg(feature = "issue-reporting")]
+    {
+        // Prove capture works in this store independently of notice delivery.
+        reporter.capture_tool_error(
+            "capture_control",
+            "handler_error",
+            "synthetic positive control",
+            None,
+            None,
+            Vec::new(),
+        );
+        let reports = reporter.list_pending();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].count, 1);
+    }
+    let netlist = additions(1);
+    let before = std::fs::read(&served.board).unwrap();
+    let plan = served.dry_run(&netlist).await;
+    assert_eq!(plan["status"], "ready", "{plan:#}");
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::RecoverySnapshotMissingStatus);
+    let (is_error, refused) = served
+        .sync(
+            &netlist,
+            json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+
+    assert!(is_error, "{refused:#}");
+    assert_eq!(refused["status"], "conflict", "{refused:#}");
+    assert_eq!(refused["outcome"]["status"], "failed");
+    #[cfg(feature = "issue-reporting")]
+    {
+        let reports = reporter.list_pending();
+        assert_eq!(reports.len(), 1, "the refusal added a report");
+        assert_eq!(reports[0].payload.tool.as_deref(), Some("capture_control"));
+        assert_eq!(reports[0].count, 1, "the refusal incremented a report");
+        assert_eq!(sent.load(Ordering::SeqCst), 0);
+    }
+    assert_eq!(refused["error"]["kind"], "plan_blocked");
+    assert_eq!(refused["error"]["operation"], "update_pcb_from_schematic");
+    let reason = refused["diagnostics"][0]["message"].as_str().unwrap();
+    assert_eq!(refused["error"]["reasons"], json!([reason]));
+    assert_eq!(refused["diagnostics"][0]["code"], "preflight_conflict");
+    assert!(
+        reason.contains("pre-commit recovery snapshot"),
+        "{refused:#}"
+    );
+    assert!(
+        reason.contains("response is missing its status"),
+        "{refused:#}"
+    );
+    assert!(!reason.contains("Do not retry"), "{refused:#}");
+    assert_eq!(served.sent("SaveDocumentToString"), 1);
+    assert_eq!(served.sent("BeginCommit"), 0);
+    assert_eq!(served.sent("CreateItems"), 0);
+    assert_eq!(served.sent("EndCommit"), 0);
+    assert_eq!(std::fs::read(&served.board).unwrap(), before);
+}
+
+#[tokio::test]
+async fn sync_keeps_a_command_level_begin_rejection_kindless() {
+    let served = ServedSync::new().await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let netlist = additions(1);
+    let before = std::fs::read(&served.board).unwrap();
+    let plan = served.dry_run(&netlist).await;
+    assert_eq!(plan["status"], "ready", "{plan:#}");
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::BeginRejected);
+    let (is_error, refused) = served
+        .sync(
+            &netlist,
+            json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+
+    assert!(is_error, "{refused:#}");
+    assert_eq!(refused["status"], "conflict");
+    assert!(refused.get("error").is_none(), "{refused:#}");
+    assert_eq!(refused["outcome"]["status"], "failed");
+    assert_eq!(refused["diagnostics"][0]["code"], "preflight_conflict");
+    let reason = refused["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(reason.contains("test rejected begin commit"), "{refused:#}");
+    assert_eq!(served.sent("BeginCommit"), 1);
+    assert_eq!(served.sent("CreateItems"), 0);
+    assert_eq!(served.sent("UpdateItems"), 0);
+    assert_eq!(served.sent("EndCommit"), 0);
+    assert_eq!(std::fs::read(&served.board).unwrap(), before);
+    #[cfg(feature = "issue-reporting")]
+    assert_queued_handler_error(&reporter, &sent);
+}
+
+#[tokio::test]
+async fn sync_inspects_a_started_batch_after_a_rejected_update() {
+    let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let netlist = r1_on_beside_c1(STOCK_0603);
+    let before = std::fs::read(&served.board).unwrap();
+    let plan = served.dry_run(&netlist).await;
+    assert_eq!(plan["status"], "ready", "{plan:#}");
+    assert_eq!(plan["coverage"]["footprints_added"]["planned"], 1);
+    assert_eq!(plan["coverage"]["footprints_updated"]["planned"], 1);
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::UpdateRejected {
+        status: ApiStatusCode::AsBadRequest,
+        wrong_create_reply_type: false,
+    });
+    let (is_error, applied) = served
+        .sync(
+            &netlist,
+            json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+
+    assert!(is_error, "{applied:#}");
+    assert_eq!(
+        applied["error"]["kind"], "ipc_outcome_unknown",
+        "{applied:#}"
+    );
+    assert_eq!(applied["outcome"]["status"], "uncertain");
+    assert_eq!(applied["update_started"], true);
+    assert_eq!(applied["outcome"]["retry"]["safe"], false);
+    assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
+    #[cfg(feature = "issue-reporting")]
+    {
+        assert_queued_uncertainty(&reporter, &sent, &applied);
+        assert!(!reporter.list_pending()[0]
+            .payload
+            .summary
+            .contains(UPDATE_REJECTION_DIAGNOSTIC));
+    }
+    let reason = applied["error"]["reason"].as_str().unwrap();
+    assert!(reason.contains(UPDATE_REJECTION_DIAGNOSTIC), "{applied:#}");
+    assert!(reason.contains("changes dropped"), "{applied:#}");
+    {
+        let commands = served.commands.lock().unwrap();
+        let writes: Vec<_> = commands
+            .iter()
+            .map(String::as_str)
+            .filter(|name| {
+                matches!(
+                    *name,
+                    "BeginCommit" | "CreateItems" | "UpdateItems" | "EndCommit"
+                )
+            })
+            .collect();
+        assert_eq!(
+            writes,
+            ["BeginCommit", "CreateItems", "UpdateItems", "EndCommit"]
+        );
+    }
+
+    // The drop was acknowledged, but the mock still lists the created footprint.
+    let fresh = served.dry_run(&netlist).await;
+    assert_eq!(fresh["status"], "ready", "{fresh:#}");
+    assert_eq!(fresh["coverage"]["footprints_added"]["planned"], 0);
+    assert_eq!(fresh["coverage"]["footprints_updated"]["planned"], 1);
+    assert_eq!(served.sent("CreateItems"), 1);
+    assert_eq!(std::fs::read(&served.board).unwrap(), before);
+}
+
+#[tokio::test]
+async fn sync_captures_started_update_rejections() {
+    use ApiStatusCode::{AsBadRequest, AsUnhandled};
+
+    let reject_update = |status, wrong_create_reply_type| SyncReplyFault::UpdateRejected {
+        status,
+        wrong_create_reply_type,
+    };
+    for (fault, creates, netlist) in [
+        (
+            reject_update(AsBadRequest, false),
+            0usize,
+            r1_on(STOCK_0603),
+        ),
+        (
+            reject_update(AsUnhandled, false),
+            1,
+            r1_on_beside_c1(STOCK_0603),
+        ),
+        (
+            reject_update(AsBadRequest, true),
+            1,
+            r1_on_beside_c1(STOCK_0603),
+        ),
+        (
+            SyncReplyFault::ItemUpdateRejected,
+            1,
+            r1_on_beside_c1(STOCK_0603),
+        ),
+    ] {
+        let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, sent) = isolated_sync_reporter(&served);
+        let plan = served.dry_run(&netlist).await;
+        assert_eq!(plan["status"], "ready", "{plan:#}");
+        assert_eq!(plan["coverage"]["footprints_added"]["planned"], creates);
+        assert_eq!(plan["coverage"]["footprints_updated"]["planned"], 1);
+        *served.reply_fault.lock().unwrap() = Some(fault);
+        let (is_error, reply) = served
+            .sync(
+                &netlist,
+                json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+            )
+            .await;
+
+        assert!(is_error, "{reply:#}");
+        assert_eq!(reply["error"]["kind"], "ipc_outcome_unknown");
+        assert_eq!(reply["outcome"]["status"], "uncertain");
+        let reason = reply["error"]["reason"].as_str().unwrap();
+        assert!(reason.contains(UPDATE_REJECTION_DIAGNOSTIC), "{reply:#}");
+        assert_eq!(served.sent("CreateItems"), creates);
+        assert_eq!(served.sent("UpdateItems"), 1);
+        assert_eq!(reply["update_started"], true, "{fault:?}: {reply:#}");
+        assert_eq!(reply["outcome"]["retry"]["safe"], false);
+        assert_eq!(reply["outcome"]["retry"]["scope"], "inspect_target");
+        #[cfg(feature = "issue-reporting")]
+        assert_queued_uncertainty(&reporter, &sent, &reply);
+    }
+}
+
+#[tokio::test]
+async fn sync_captures_a_copper_update_rejection_after_create() {
+    let served = served_with_gnd_copper().await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let netlist =
+        r1_on_beside_c1("Resistor_SMD:R_0402").replace("(name \"GND\")", "(name \"NEW_NET\")");
+    let (plan, acknowledged) = acknowledged_dry_run(&served, &netlist).await;
+    assert_eq!(plan["status"], "ready", "{plan:#}");
+    assert_eq!(plan["coverage"]["footprints_added"]["planned"], 1);
+    assert_eq!(plan["coverage"]["footprints_updated"]["planned"], 1);
+    assert!(!copper_moves(&plan).is_empty(), "{plan:#}");
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::CopperUpdateRejected);
+    let (is_error, reply) = apply_acknowledged(&served, &netlist, &plan, &acknowledged).await;
+
+    assert!(is_error, "{reply:#}");
+    assert_eq!(reply["error"]["kind"], "ipc_outcome_unknown");
+    assert_eq!(reply["outcome"]["status"], "uncertain");
+    assert_eq!(reply["update_started"], true);
+    assert_eq!(reply["outcome"]["retry"]["safe"], false);
+    assert_eq!(reply["outcome"]["retry"]["scope"], "inspect_target");
+    let reason = reply["error"]["reason"].as_str().unwrap();
+    assert!(reason.contains(UPDATE_REJECTION_DIAGNOSTIC), "{reply:#}");
+    assert_eq!(served.sent("CreateItems"), 1);
+    assert_eq!(served.sent("UpdateItems"), 2);
+    #[cfg(feature = "issue-reporting")]
+    assert_queued_uncertainty(&reporter, &sent, &reply);
+}
+
+#[tokio::test]
+async fn sync_captures_started_create_and_delete_command_rejections() {
+    let netlist = r1_on_beside_c1(STOCK_0603);
+    let deleting = json!({"delete_footprints_without_symbols": true});
+    for command in ["CreateItems", "DeleteItems"] {
+        let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, sent) = isolated_sync_reporter(&served);
+        let (_, plan) = served.sync(&netlist, deleting.clone()).await;
+        assert_eq!(plan["status"], "ready", "{plan:#}");
+        assert_eq!(plan["coverage"]["footprints_added"]["planned"], 1);
+        assert_eq!(plan["coverage"]["footprints_deleted"]["planned"], 1);
+        *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::CommandRejected(command));
+        let (is_error, reply) = served
+            .sync(
+                &netlist,
+                json!({
+                    "dry_run": false,
+                    "expected_plan_revision": plan["plan_revision"],
+                    "delete_footprints_without_symbols": true,
+                }),
+            )
+            .await;
+
+        assert!(is_error, "{reply:#}");
+        assert_eq!(reply["error"]["kind"], "ipc_outcome_unknown");
+        assert_eq!(reply["outcome"]["status"], "uncertain");
+        assert_eq!(reply["update_started"], true);
+        assert_eq!(reply["outcome"]["retry"]["safe"], false);
+        assert_eq!(reply["outcome"]["retry"]["scope"], "inspect_target");
+        let reason = reply["error"]["reason"].as_str().unwrap();
+        assert!(reason.contains("test rejected command"), "{reply:#}");
+        assert_eq!(served.sent("BeginCommit"), 1);
+        assert_eq!(served.sent("CreateItems"), 1);
+        assert_eq!(
+            served.sent("DeleteItems"),
+            usize::from(command == "DeleteItems")
+        );
+        assert_eq!(served.sent("EndCommit"), 1);
+        #[cfg(feature = "issue-reporting")]
+        assert_queued_uncertainty(&reporter, &sent, &reply);
+    }
+}
+
+#[tokio::test]
+async fn sync_refuses_an_unverified_preservation_snapshot_before_writing() {
+    for (fault, detail) in [
+        (
+            SyncReplyFault::PreCommitSnapshot,
+            "unexpected SaveDocumentToString response type",
+        ),
+        (
+            SyncReplyFault::CommandMissingPayload("SaveDocumentToString"),
+            "no SaveDocumentToString response payload",
+        ),
+        (
+            SyncReplyFault::CommandMissingStatus("SaveDocumentToString"),
+            "response is missing its status",
+        ),
+    ] {
+        let served = ServedSync::holding(HeldBoard {
+            footprints: vec![schematic_backed_resistor()],
+            zones: Vec::new(),
+            nets: vec!["VCC", "GND"],
+        })
+        .await;
+        let before = std::fs::read(&served.board).unwrap();
+        let netlist = r1_on(STOCK_0603);
+        let plan = served.dry_run(&netlist).await;
+        assert_eq!(plan["status"], "ready", "{plan:#}");
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, sent) = isolated_sync_reporter(&served);
+        *served.reply_fault.lock().unwrap() = Some(fault);
+        let (is_error, refused) = served
+            .sync(
+                &netlist,
+                json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+            )
+            .await;
+
+        assert!(is_error, "{refused:#}");
+        assert_eq!(refused["status"], "conflict", "{refused:#}");
+        assert!(refused.get("error").is_none(), "{refused:#}");
+        assert_eq!(refused["outcome"]["status"], "failed");
+        assert_eq!(refused["outcome"]["retry"]["scope"], "whole_request");
+        assert_eq!(
+            refused["diagnostics"][0]["code"],
+            "board_snapshot_unavailable"
+        );
+        let reason = refused["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(reason.contains(detail), "{refused:#}");
+        assert!(!reason.contains("Do not retry"), "{refused:#}");
+        assert_eq!(served.sent("BeginCommit"), 0);
+        assert_eq!(served.sent("UpdateItems"), 0);
+        assert_eq!(std::fs::read(&served.board).unwrap(), before);
+        #[cfg(feature = "issue-reporting")]
+        assert_queued_handler_error(&reporter, &sent);
+    }
+}
+
+#[tokio::test]
+async fn sync_reports_malformed_preservation_snapshot_text_before_writing() {
+    let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let before = std::fs::read(&served.board).unwrap();
+    served.hold_board_text("(kicad_pcb (footprint");
+    let (is_error, reply) = served.dry_run_result(&r1_on(STOCK_0603)).await;
+
+    assert!(is_error, "{reply:#}");
+    assert_eq!(reply["status"], "conflict");
+    assert_eq!(reply["outcome"]["status"], "failed");
+    assert_eq!(
+        reply["diagnostics"][0]["code"],
+        "footprint_children_not_carried"
+    );
+    assert!(
+        reply["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("what an update of R1 would drop is unknown"),
+        "{reply:#}"
+    );
+    assert_eq!(served.sent("SaveDocumentToString"), 1);
+    assert_eq!(served.sent("BeginCommit"), 0);
+    assert_eq!(served.sent("UpdateItems"), 0);
+    assert_eq!(std::fs::read(&served.board).unwrap(), before);
+    #[cfg(feature = "issue-reporting")]
+    assert_queued_handler_error(&reporter, &sent);
+}
+
+#[tokio::test]
+async fn sync_reports_an_uncertain_board_snapshot_read_as_a_no_write_failure() {
+    assert_no_write_planning_failure("GetNets").await;
+}
+
+#[tokio::test]
+async fn sync_reports_an_uncertain_board_binding_read_as_a_no_write_failure() {
+    let served = ServedSync::new().await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    *served.reply_fault.lock().unwrap() =
+        Some(SyncReplyFault::CommandMissingStatus("GetOpenDocuments"));
+    let (is_error, reply) = served.dry_run_result(&additions(1)).await;
+    assert!(is_error, "{reply:#}");
+    assert_eq!(reply["status"], "conflict");
+    assert_eq!(reply["outcome"]["status"], "failed");
+    assert_eq!(reply["outcome"]["retry"]["scope"], "whole_request");
+    let reason = reply["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(reason.contains("identify the open board"), "{reply:#}");
+    assert!(reason.contains("missing its status"), "{reply:#}");
+    assert!(
+        !reason.contains("Do not retry") && !reason.contains("Do not repeat"),
+        "{reply:#}"
+    );
+    assert_eq!(served.sent("GetOpenDocuments"), 1);
+    assert_eq!(served.sent("BeginCommit"), 0);
+    assert_eq!(served.sent("CreateItems"), 0);
+    #[cfg(feature = "issue-reporting")]
+    assert_queued_handler_error(&reporter, &sent);
+}
+
+#[cfg(feature = "issue-reporting")]
+#[tokio::test]
+async fn sync_deduplicates_distinct_planning_failures_separately() {
+    let served = ServedSync::new().await;
+    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let netlist = additions(1);
+    for command in ["GetNets", "GetOpenDocuments", "GetNets"] {
+        *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::CommandMissingStatus(command));
+        let (is_error, reply) = served.dry_run_result(&netlist).await;
+        assert!(is_error, "{reply:#}");
+        assert_eq!(reply["outcome"]["status"], "failed");
+        assert!(reply.get("error").is_none(), "{reply:#}");
+    }
+
+    let reports = reporter.list_pending();
+    assert_eq!(reports.len(), 2, "{reports:#?}");
+    let mut counts = reports
+        .iter()
+        .map(|report| report.count)
+        .collect::<Vec<_>>();
+    counts.sort_unstable();
+    assert_eq!(counts, [1, 2]);
+    assert!(reports.iter().all(|report| {
+        report.payload.tool.as_deref() == Some("update_pcb_from_schematic")
+            && report.payload.error_kind.as_deref() == Some("handler_error")
+    }));
+    // Neither served fingerprint should match dispatch's generic fallback.
+    reporter.capture_tool_error(
+        "update_pcb_from_schematic",
+        "handler_error",
+        "tool returned an error",
+        None,
+        None,
+        Vec::new(),
+    );
+    assert_eq!(reporter.list_pending().len(), 3);
+    assert_eq!(served.sent("BeginCommit"), 0);
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn sync_reports_an_uncertain_enabled_layers_read_as_a_no_write_failure() {
+    assert_no_write_planning_failure("GetBoardEnabledLayers").await;
+}
+
+async fn assert_no_write_planning_failure(command: &'static str) {
+    let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let before = std::fs::read(&served.board).unwrap();
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::CommandMissingStatus(command));
+    let (is_error, reply) = served.dry_run_result(&r1_on(STOCK_0603)).await;
+    assert!(is_error, "{reply:#}");
+    assert_eq!(reply["status"], "conflict");
+    assert!(reply.get("error").is_none(), "{reply:#}");
+    assert_eq!(reply["outcome"]["status"], "failed");
+    assert_eq!(reply["outcome"]["retry"]["scope"], "whole_request");
+    let reason = reply["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        reason.contains(command) && reason.contains("missing its status"),
+        "{reply:#}"
+    );
+    assert!(
+        !reason.contains("Do not retry") && !reason.contains("Do not repeat"),
+        "{reply:#}"
+    );
+    assert!(!reason.starts_with('{'), "{reply:#}");
+    assert_eq!(served.sent(command), 1);
+    assert_eq!(served.sent("BeginCommit"), 0);
+    assert_eq!(served.sent("UpdateItems"), 0);
+    assert_eq!(std::fs::read(&served.board).unwrap(), before);
+    #[cfg(feature = "issue-reporting")]
+    assert_queued_handler_error(&reporter, &sent);
+}
+
+#[tokio::test]
+async fn sync_captures_a_create_reply_without_a_payload() {
+    let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let netlist = r1_on_beside_c1(STOCK_0603);
+    let plan = served.dry_run(&netlist).await;
+    assert_eq!(plan["coverage"]["footprints_updated"]["planned"], 1);
+    *served.reply_fault.lock().unwrap() =
+        Some(SyncReplyFault::CommandMissingPayload("CreateItems"));
+    let (is_error, reply) = served
+        .sync(
+            &netlist,
+            json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+    assert!(is_error, "{reply:#}");
+    assert_eq!(reply["error"]["kind"], "ipc_outcome_unknown");
+    assert!(reply["error"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("no CreateItems response payload"));
+    assert_eq!(reply["outcome"]["status"], "uncertain");
+    assert_eq!(reply["update_started"], true);
+    assert_eq!(reply["outcome"]["retry"]["safe"], false);
+    assert_eq!(reply["outcome"]["retry"]["scope"], "inspect_target");
+    assert_eq!(served.sent("CreateItems"), 1);
+    assert_eq!(served.sent("UpdateItems"), 0);
+    #[cfg(feature = "issue-reporting")]
+    assert_queued_uncertainty(&reporter, &sent, &reply);
+}
+
+#[cfg(feature = "issue-reporting")]
+#[tokio::test]
+async fn sync_capture_policy_does_not_leak_into_the_next_tool_call() {
+    let served = ServedSync::new().await;
+    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let netlist = additions(1);
+    let plan = served.dry_run(&netlist).await;
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::BeginWrongReplyType);
+    let (_, sync_reply) = served
+        .sync(
+            &netlist,
+            json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+    assert_queued_uncertainty(&reporter, &sent, &sync_reply);
+
+    let board_info = |board, source| {
+        json!({
+            "jsonrpc": "2.0", "id": 790, "method": "tools/call",
+            "params": {"name": "get_board_info", "arguments": {"board": board, "board_source": source}}
+        })
+    };
+    *served.reply_fault.lock().unwrap() =
+        Some(SyncReplyFault::CommandMissingStatus("GetTitleBlockInfo"));
+    let result = served
+        .handler
+        .handle_message(board_info(&served.board, "live"))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(result["isError"], true, "{result:#}");
+    let body: serde_json::Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["error"]["kind"], "ipc_outcome_unknown");
+    assert_queued_uncertainty(&reporter, &sent, &sync_reply);
+
+    let absent = served.board.with_file_name("absent.kicad_pcb");
+    let result = served
+        .handler
+        .handle_message(board_info(&absent, "saved"))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(result["isError"], true, "{result:#}");
+    let body: serde_json::Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["error"]["kind"], "handler_error");
+    let reports = reporter.list_pending();
+    assert_eq!(reports.len(), 2);
+    assert!(reports.iter().any(|report| report.count == 1
+        && report.payload.tool.as_deref() == Some("get_board_info")
+        && report.payload.error_kind.as_deref() == Some("handler_error")));
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn sync_requires_a_fresh_plan_after_recovering_a_late_create() {
+    let served = ServedSync::new().await;
+    let netlist = additions(1);
+    let before = std::fs::read(&served.board).unwrap();
+    let plan = served.dry_run(&netlist).await;
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::LateCreate);
+    let (is_error, body) = served
+        .sync(
+            &netlist,
+            json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+
+    assert!(is_error, "{body:#}");
+    assert_eq!(body["error"]["kind"], "ipc_batch_recovered");
+    assert_eq!(body["recovery"]["mutation_outcome"], "unchanged");
+    assert_eq!(body["outcome"]["status"], "failed");
+    assert_eq!(body["outcome"]["completed"], 0);
+    assert_eq!(body["outcome"]["retry"]["safe"], false);
+    assert!(body["recovery"]["retry_prerequisites"][0]
+        .as_str()
+        .unwrap()
+        .contains("fresh dry run"));
+    assert!(served.sent_footprints().is_empty());
+    assert_eq!(std::fs::read(&served.board).unwrap(), before);
+    let after = served.dry_run(&netlist).await;
+    assert_eq!(after["status"], "ready");
+    assert_eq!(after["changes"], plan["changes"]);
+    assert_eq!(served.sent("CreateItems"), 1);
+    assert_eq!(served.sent("EndCommit"), 1);
+}
+
+#[tokio::test]
+async fn sync_reports_a_footprint_whose_link_or_pad_net_did_not_land() {
+    let netlist = additions(1);
+    for (readback, detail) in [
+        (Readback::WithoutSymbolPath, "schematic link"),
+        (Readback::WithoutFirstPadNet, "pad nets"),
+    ] {
+        let served = ServedSync::reading_back(readback).await;
+        let applied = served.apply(&netlist).await;
+        assert_eq!(applied["status"], "applied");
+        let diagnostics = applied["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1, "{applied:#}");
+        assert_eq!(diagnostics[0]["code"], "board_readback_differs");
+        assert!(diagnostics[0]["message"].as_str().unwrap().contains(detail));
+        assert_eq!(applied["outcome"]["status"], "partial");
+        assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
+        assert_eq!(served.sent("EndCommit"), 1);
+    }
 }
 
 #[tokio::test]
@@ -286,6 +1217,7 @@ async fn the_verdict_and_plan_revision_come_before_the_changes() {
     );
     let changes = text.find(r#""changes":["#).expect("changes");
     for key in [
+        "outcome",
         "coverage",
         "changes_count",
         "changes_shown",
@@ -347,7 +1279,7 @@ async fn the_output_file_holds_the_whole_response() {
 /// The bound is the response's only: the revision hashes the whole plan
 /// and the apply sends all of it, and its file lists all of it.
 #[tokio::test]
-async fn a_bounded_dry_run_applies_its_whole_plan() {
+async fn reliability_contract_sync_preserves_bounded_and_full_apply_responses() {
     let served = ServedSync::new().await;
     let netlist = additions(3);
     let out = tempfile::tempdir().unwrap();
@@ -376,12 +1308,20 @@ async fn a_bounded_dry_run_applies_its_whole_plan() {
     assert!(!is_error, "{applied:#}");
     assert_eq!(applied["status"], "applied", "{applied:#}");
     assert_eq!(applied["coverage"]["footprints_added"]["applied"], 3);
+    assert_eq!(applied["outcome"]["status"], "complete");
+    assert_eq!(
+        applied["outcome"]["target"].as_str(),
+        Some(served.board.to_string_lossy().as_ref())
+    );
+    assert_eq!(applied["outcome"]["source"], SYNC_LIVE_SOURCE);
+    assert_eq!(applied["outcome"]["completed"], 3);
     assert_eq!(applied["changes"], serde_json::json!([]));
     assert_eq!(applied["changes_count"], 3);
     assert_eq!(served.sent_footprints().len(), 3);
     let whole: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&output).unwrap()).unwrap();
     assert_eq!(whole["status"], "applied", "{whole:#}");
+    assert_eq!(whole["outcome"], applied["outcome"]);
     assert_eq!(whole["changes"].as_array().unwrap().len(), 3);
 }
 
@@ -427,10 +1367,48 @@ async fn an_output_over_the_board_a_schematic_or_a_file_is_refused_first() {
             assert!(is_error, "{}: {refused:#}", output.display());
             assert_eq!(refused["error"]["kind"], "invalid_argument", "{refused:#}");
             assert_eq!(refused["error"]["field"], "output", "{refused:#}");
+            assert_eq!(refused["outcome"]["status"], "failed");
+            assert_eq!(refused["outcome"]["completed"], 0);
+            assert_eq!(refused["outcome"]["retry"]["scope"], "whole_request");
         }
     }
     assert!(served.sent_footprints().is_empty());
+    assert_eq!(served.sent("BeginCommit"), 0);
     assert_eq!(sources.map(|path| std::fs::read(path).unwrap()), before);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reliability_contract_sync_output_failure_does_not_repeat_the_committed_board_write() {
+    let served = ServedSync::new().await;
+    let netlist = additions(1);
+    let out = tempfile::tempdir().unwrap();
+    // The parent is usable at preflight, but the filesystem cannot publish
+    // a file with this long a single name.
+    let output = out.path().join("x".repeat(300));
+    let plan = served.dry_run(&netlist).await;
+    let (is_error, applied) = served
+        .sync(
+            &netlist,
+            json!({
+                "dry_run": false,
+                "expected_plan_revision": plan["plan_revision"],
+                "output": output
+            }),
+        )
+        .await;
+    assert!(is_error, "{applied:#}");
+    assert_eq!(applied["status"], "applied");
+    assert_eq!(applied["coverage"]["footprints_added"]["applied"], 1);
+    assert_eq!(applied["diagnostics"][0]["code"], "output_not_written");
+    assert_eq!(applied["outcome"]["status"], "partial");
+    assert_eq!(applied["outcome"]["requested"], 3);
+    assert_eq!(applied["outcome"]["completed"], 2);
+    assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
+    assert_eq!(served.dry_run(&netlist).await["status"], "noop");
+    assert_eq!(served.sent("BeginCommit"), 1);
+    assert_eq!(served.sent("CreateItems"), 1);
+    assert!(!output.exists());
 }
 
 /// A write that fails after the check, as on a full disk or a permission
@@ -456,17 +1434,20 @@ fn an_output_that_cannot_be_written_fails_the_call_and_keeps_an_applied_response
     };
     let path = output.display().to_string();
 
-    let dry_run = sync_response(&plan, "ready", 1, false, &options);
+    let board = Path::new("test.kicad_pcb");
+    let dry_run = sync_response(&plan, "ready", 1, &options, board, SyncExecution::Preview);
     assert!(dry_run.is_error);
     let refused = body(&dry_run);
     assert_eq!(refused["error"]["kind"], "handler_error", "{refused:#}");
     let reason = refused["error"]["reason"].as_str().unwrap();
     assert!(reason.contains(&path), "{reason}");
 
-    let applied = sync_response(&plan, "applied", 1, true, &options);
+    let applied = applied_response(&plan, 1, &options, board, false, false, false);
     assert!(applied.is_error);
     let applied = body(&applied);
     assert_eq!(applied["status"], "applied", "{applied:#}");
+    assert_eq!(applied["outcome"]["status"], "partial");
+    assert_eq!(applied["outcome"]["completed"], 2);
     assert_eq!(applied["changes_count"], 1);
     assert_eq!(applied["coverage"]["conflicts"]["planned"], 0);
     let diagnostics = applied["diagnostics"].as_array().unwrap();

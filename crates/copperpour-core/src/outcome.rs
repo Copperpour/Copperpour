@@ -27,6 +27,7 @@ pub const ADOPTED_OUTCOME_TOOLS: &[&str] = &[
     "run_design_review",
     "run_drc",
     "update_footprints_from_library",
+    "update_pcb_from_schematic",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

@@ -1139,9 +1139,9 @@ mod imp {
             self.handle_auto_capture(&sig, &payload.summary.clone(), payload, true)
         }
 
-        /// Capture a runtime `handler_error` or `mutation_outcome_uncertain`
-        /// result from tool dispatch. Returns a `pending_reports` notice if
-        /// one should be attached to this tool result (at most once per session).
+        /// Capture an eligible runtime failure from tool dispatch. Returns a
+        /// `pending_reports` notice if one should be attached to this result
+        /// (at most once per session).
         pub fn capture_tool_error(
             &self,
             tool: &str,
@@ -1161,7 +1161,7 @@ mod imp {
             let fingerprint = message_fingerprint(&scrub_text(error_message, &scrub));
             let sig = format!("{error_kind}:{tool}:{fingerprint}");
             let category = match error_kind {
-                "mutation_outcome_uncertain" => "wrong_result",
+                "mutation_outcome_uncertain" | "ipc_outcome_unknown" => "wrong_result",
                 _ => "bad_refusal",
             };
             let summary = format!("{tool} returned {error_kind} (message {fingerprint})");

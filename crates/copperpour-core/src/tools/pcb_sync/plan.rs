@@ -41,6 +41,7 @@ pub(super) fn plan_sync_acknowledging(
     // Reported beside the plan without refusing it, as KiCad's Update PCB
     // reports a warning.
     let mut notes = Vec::new();
+    let mut locked_omission = false;
     // Parts skipped rather than refusing the plan (`SyncPlan::refused_updates`).
     let mut refused_updates = Vec::new();
     let mut counts = SyncCounts::default();
@@ -337,6 +338,7 @@ pub(super) fn plan_sync_acknowledging(
         let replace_footprint = if footprint.footprint_id == component.footprint_id {
             None
         } else if footprint.locked {
+            locked_omission = true;
             notes.push(conflict(
                 "footprint_locked_not_replaced",
                 format!(
@@ -544,6 +546,7 @@ pub(super) fn plan_sync_acknowledging(
             continue;
         }
         if deleting {
+            locked_omission = true;
             notes.push(conflict(
                 "footprint_locked_not_deleted",
                 format!(
@@ -579,6 +582,7 @@ pub(super) fn plan_sync_acknowledging(
         counts,
         changes,
         diagnostics,
+        locked_omission,
         unassigned,
         // Set by the handler's preflight, which reads the library.
         skipped: Vec::new(),
@@ -870,7 +874,11 @@ pub(super) fn plan_copper_nets(
 /// Remove the updates identified by
 /// [`updates_not_carried`](super::live_board::updates_not_carried) and keep their
 /// diagnostics. A plan left with no change is a no-op.
-pub(super) fn leave_out_updates(plan: &mut SyncPlan, left_out: Vec<(String, SyncDiagnostic)>) {
+pub(super) fn leave_out_updates(
+    plan: &mut SyncPlan,
+    left_out: Vec<(String, SyncDiagnostic)>,
+) -> bool {
+    let before = plan.changes.len();
     for (kiid, diagnostic) in left_out {
         let planned = plan.changes.len();
         plan.changes.retain(
@@ -885,6 +893,7 @@ pub(super) fn leave_out_updates(plan: &mut SyncPlan, left_out: Vec<(String, Sync
     if plan.changes.is_empty() && plan.status == PlanStatus::Ready {
         plan.status = PlanStatus::Noop;
     }
+    plan.changes.len() < before
 }
 
 /// Take the parts these preflight diagnostics name off the plan and report

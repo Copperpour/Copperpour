@@ -105,8 +105,11 @@ catch-all conversions.
 
 When issue-report capture is enabled, dispatch captures served results
 classified as `handler_error` or `mutation_outcome_uncertain`, except from
-`report_issue` and `discard_pending_reports`. Panics are captured separately
-from tool results. For an isolated served handler and a recording transport,
+`report_issue` and `discard_pending_reports`. A tool can mark an uncertain
+result for capture when it cannot verify whether a mutation batch opened or
+what it changed. The mark applies only to the current tool call. Panics are
+captured separately from tool results.
+For an isolated served handler and a recording transport,
 see [`tests/issue_reporting.rs`](../crates/copperpour-core/tests/issue_reporting.rs).
 
 - For an expected refusal, assert `isError`, the served `error.kind` and the

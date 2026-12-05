@@ -12,7 +12,8 @@
     "move_schematic_objects_between_sheets",
     "run_design_review",
     "run_drc",
-    "update_footprints_from_library"
+    "update_footprints_from_library",
+    "update_pcb_from_schematic"
   ],
   "legacy_entry_ceiling": 0,
   "legacy_entries": []

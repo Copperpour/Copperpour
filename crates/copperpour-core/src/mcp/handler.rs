@@ -91,6 +91,38 @@ const CLIENTS_THAT_CACHE_TOOL_LIST: &[&str] = &["claude-ai", "local-agent-mode-"
 /// The meta-tool that runs another tool by name (see `dispatch_call_tool`).
 const CALL_TOOL: &str = "call_tool";
 
+/// Override the default capture policy for one served result.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ToolFailureCapture {
+    #[default]
+    Default,
+    /// Use the final diagnostic to fingerprint a kindless failure.
+    ReportDiagnostic,
+    ReportUncertain,
+}
+
+impl ToolFailureCapture {
+    pub(crate) fn apply_to_current_call(self) {
+        #[cfg(feature = "issue-reporting")]
+        let _ = TOOL_FAILURE_CAPTURE.try_with(|capture| capture.set(self));
+    }
+
+    #[cfg(feature = "issue-reporting")]
+    fn allows(self, kind: &str) -> bool {
+        match self {
+            Self::Default | Self::ReportDiagnostic => {
+                matches!(kind, "handler_error" | "mutation_outcome_uncertain")
+            }
+            Self::ReportUncertain => kind == "ipc_outcome_unknown",
+        }
+    }
+}
+
+#[cfg(feature = "issue-reporting")]
+tokio::task_local! {
+    static TOOL_FAILURE_CAPTURE: std::cell::Cell<ToolFailureCapture>;
+}
+
 /// Attach a one-time installed-guidance drift notice to a tool call response
 /// (#722). JSON-object responses receive a top-level `guidance_notice` field so
 /// callers parsing `content[0].text` as JSON remain valid; non-object responses
@@ -126,7 +158,7 @@ fn attach_pending_reports_notice(result: &mut CallToolResult, notice: Value) {
 }
 
 #[cfg(feature = "issue-reporting")]
-fn extract_result_message(result: &CallToolResult) -> String {
+fn extract_result_message(result: &CallToolResult, capture: ToolFailureCapture) -> String {
     for content in &result.content {
         if let ToolContent::Text { text } = content {
             if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) {
@@ -139,6 +171,16 @@ fn extract_result_message(result: &CallToolResult) -> String {
                     }
                     if let Some(msg) = err.get("message").and_then(Value::as_str) {
                         return msg.to_string();
+                    }
+                }
+                if matches!(capture, ToolFailureCapture::ReportDiagnostic) {
+                    if let Some(message) = map
+                        .get("diagnostics")
+                        .and_then(Value::as_array)
+                        .and_then(|diagnostics| diagnostics.last())
+                        .and_then(|diagnostic| diagnostic["message"].as_str())
+                    {
+                        return message.to_string();
                     }
                 }
                 // Never dump an arbitrary JSON tool result into a report.
@@ -640,10 +682,19 @@ impl McpHandler {
             "tool_call_start"
         );
 
-        let (mut result, status, error_kind) = self.dispatch_tool(&params.name, &args).await;
+        let dispatch = self.dispatch_tool(&params.name, &args);
+        #[cfg(feature = "issue-reporting")]
+        let ((mut result, status, error_kind), capture) = TOOL_FAILURE_CAPTURE
+            .scope(std::cell::Cell::default(), async {
+                let result = dispatch.await;
+                (result, TOOL_FAILURE_CAPTURE.with(std::cell::Cell::get))
+            })
+            .await;
+        #[cfg(not(feature = "issue-reporting"))]
+        let (mut result, status, error_kind) = dispatch.await;
         #[cfg(feature = "issue-reporting")]
         if let Some(kind) = error_kind.as_deref() {
-            if matches!(kind, "handler_error" | "mutation_outcome_uncertain")
+            if capture.allows(kind)
                 && !matches!(
                     recorded_name.as_str(),
                     "report_issue" | "discard_pending_reports"
@@ -658,7 +709,7 @@ impl McpHandler {
                     .iter()
                     .map(crate::issue_reporting::SanitizedCallRecord::from)
                     .collect();
-                let message = extract_result_message(&result);
+                let message = extract_result_message(&result, capture);
                 if let Some(pending_notice) = self.ctx.issue_reporter().capture_tool_error(
                     &recorded_name,
                     kind,
