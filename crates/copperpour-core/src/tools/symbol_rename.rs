@@ -131,7 +131,7 @@ async fn handle_rename_symbol(
 
 /// The name as KiCad stores it from its rename dialog: trimmed, then escaped
 /// with `EscapeString( …, CTX_LIBID )`. Or why it cannot be a symbol name.
-fn stored_name(requested: &str) -> Result<String, String> {
+pub(super) fn stored_name(requested: &str) -> Result<String, String> {
     if requested.trim() != requested {
         return Err(
             "it has spaces at either end, which KiCad's rename dialog trims; pass the name \

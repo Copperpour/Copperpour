@@ -26,7 +26,7 @@ load_toolset('library')    # search_symbols, search_footprints, create_symbol, c
                            # set_symbol_properties
 load_toolset('library_maintenance') # upgrade_library, rename_footprint, rename_symbol,
                                     # edit_symbol_pins, delete_symbol_pin,
-                                    # set_symbol_graphics
+                                    # set_symbol_graphics, derive_symbol
 load_toolset('pcb_components') # update_footprints_from_library for placed instances
 ```
 
@@ -344,6 +344,21 @@ reaches another item; list again after every save, KiCad's included, since
 KiCad may order a unit's items differently when it saves. The answer gives the
 new `revision`. A derived symbol is refused: edit its root. Move the Reference
 and Value with `set_symbol_properties`' `field_placements` after the body grows.
+
+### Derive a Symbol From Another
+
+A new part that looks exactly like one the library has (another MOSFET, another
+Schottky diode) is a derived symbol: `derive_symbol(library_path, parent, name)`
+(toolset `library_maintenance`) adds a symbol that extends `parent`, as KiCad's
+New Symbol dialog does with "Derive from existing symbol". It has the parent's
+drawing, units and pins, and its own fields: copies of the parent's mandatory
+fields, the Footprint and Datasheet empty unless `keep_footprint` /
+`keep_datasheet`, the parent's custom fields only with `transfer_user_fields`
+(empty unless `keep_user_field_content`). Give the part's `value`, `footprint`,
+`datasheet`, `description` and `fields` in the same call. The parent must be in
+the same library; a name the library already has, and a parent whose chain of
+`extends` loops, are refused. As in KiCad's dialog, a space in the name becomes `_`.
+The answer is the new symbol as `get_symbol_info` reports it, with the root's pins.
 
 ### Symbol Layout Guidelines
 

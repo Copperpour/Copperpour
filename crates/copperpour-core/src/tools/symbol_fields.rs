@@ -210,7 +210,7 @@ impl SymbolFields {
         out
     }
 
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         *self == Self::default()
     }
 
@@ -310,6 +310,20 @@ fn parse_symbol_edits(
     args: &serde_json::Value,
     fields: &mut SymbolFields,
 ) -> Result<(), CallToolResult> {
+    parse_mandatory_fields(args, fields)?;
+    fields.renames = parse_rename_fields(args, fields)?;
+    fields.removals = parse_remove_fields(args, fields)?;
+    fields.field_order = parse_field_order(args, fields)?;
+    fields.placements = parse_field_placements(args, fields)?;
+    Ok(())
+}
+
+/// `reference_prefix`, `value` and `datasheet`, which `set_symbol_properties`
+/// and `derive_symbol` take beside [`parse_symbol_fields`]'s.
+pub(super) fn parse_mandatory_fields(
+    args: &serde_json::Value,
+    fields: &mut SymbolFields,
+) -> Result<(), CallToolResult> {
     fields.reference = opt_string(args, "reference_prefix")?;
     // KiCad's Symbol Properties dialog refuses a Reference with no prefix
     // left once trailing digits and '?' are taken off
@@ -342,10 +356,6 @@ fn parse_symbol_edits(
             datasheet
         }
     });
-    fields.renames = parse_rename_fields(args, fields)?;
-    fields.removals = parse_remove_fields(args, fields)?;
-    fields.field_order = parse_field_order(args, fields)?;
-    fields.placements = parse_field_placements(args, fields)?;
     Ok(())
 }
 
@@ -896,7 +906,7 @@ struct PreparedEdit {
     flags: serde_json::Map<String, serde_json::Value>,
 }
 
-pub(super) struct Property {
+pub(crate) struct Property {
     pub(super) name: String,
     pub(super) private: bool,
     value: String,
@@ -1649,7 +1659,7 @@ fn name_and_value_spans(
 }
 
 /// A hidden field in KiCad's own layout, so a resave leaves it as written.
-fn hidden_property(name: &str, value: &str, indent: &str, unit: &str) -> String {
+pub(super) fn hidden_property(name: &str, value: &str, indent: &str, unit: &str) -> String {
     let [i1, i2, i3] = [1, 2, 3].map(|depth| format!("{indent}{}", unit.repeat(depth)));
     format!(
         "(property {} {}\n{i1}(at 0 0 0)\n{i1}(show_name no)\n{i1}(do_not_autoplace no)\n\
@@ -1657,6 +1667,27 @@ fn hidden_property(name: &str, value: &str, indent: &str, unit: &str) -> String 
         quote_string(name),
         quote_string(value)
     )
+}
+
+/// [`prepare_edit`] for a caller outside this module: the edited library and
+/// its per-field changes (#834).
+pub(super) fn prepare_symbol_fields(
+    path: &Path,
+    source: &str,
+    symbol: &str,
+    fields: &SymbolFields,
+) -> Result<(String, serde_json::Map<String, serde_json::Value>), CallToolResult> {
+    prepare_edit(path, source, symbol, fields).map(|edit| (edit.replacement, edit.changes))
+}
+
+/// [`readback_mismatch`] for a caller outside this module.
+pub(super) fn symbol_fields_mismatch(
+    written: &str,
+    before: &str,
+    symbol: &str,
+    fields: &SymbolFields,
+) -> Option<String> {
+    readback_mismatch(written, before, symbol, fields)
 }
 
 /// Why `written` does not hold every requested field of `symbol`, or `None`
