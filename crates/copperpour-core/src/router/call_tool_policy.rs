@@ -129,6 +129,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "query_vias",
     // pcb_copper
     "get_teardrop_settings",
+    "query_pcb_items",
     // placement
     "get_placement_overview",
     "score_placement",

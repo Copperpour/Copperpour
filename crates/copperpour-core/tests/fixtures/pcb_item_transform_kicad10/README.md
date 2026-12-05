@@ -112,6 +112,7 @@ The board holds no teardrop zone. pcbnew 10.0.8's Python enables teardrops on a 
 | `pad_polygons_F_Cu.ipc.bin` | `PadShapeAsPolygonResponse` | `GetPadShapeAsPolygon`: the 8 pads, on F.Cu |
 | `pad_polygons_B_Cu.ipc.bin` | `PadShapeAsPolygonResponse` | `GetPadShapeAsPolygon`: the 8 pads, on B.Cu |
 | `footprint_boxes.ipc.bin` | `GetBoundingBoxResponse` | `GetBoundingBox`: the 3 footprints, `BBM_ITEM_ONLY` |
+| `item_boxes.ipc.bin` | `GetBoundingBoxResponse` | `GetBoundingBox`: the 48 items of the `GetItems` captures and the 9 groups, `BBM_ITEM_ONLY` |
 
 Each `GetItems` asks for one type. The other requests name their items in UUID order and
 their layers F.Cu then B.Cu.
@@ -944,6 +945,6 @@ if __name__ == "__main__":
 Open a copy of `pcb_item_transform_kicad10.kicad_pcb` in the PCB Editor with the API
 enabled. Send each request in the captures table for that board: `GetItems` with one type;
 `GetPadShapeAsPolygon` and `CheckPadstackPresenceOnLayers` naming the pads, and the pads and
-vias, in UUID order; `GetBoundingBox` naming the footprints in UUID order. Write each response
-message's serialized bytes unchanged. The `parent` KIID of the items outside a footprint
-changes each time KiCad opens the board.
+vias, in UUID order; `GetBoundingBox` naming the footprints, then every item and group, in
+UUID order. Write each response message's serialized bytes unchanged. The `parent` KIID of
+the items outside a footprint changes each time KiCad opens the board.

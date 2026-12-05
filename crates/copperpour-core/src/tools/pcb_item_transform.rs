@@ -1026,7 +1026,10 @@ fn resolve(
 
 /// The board's groups by UUID, as `GetItems` lists them; KiCad does not list
 /// a tuning pattern among them.
-fn read_groups(client: &KiCadIpcClient, document: &DocumentSpecifier) -> anyhow::Result<Groups> {
+pub(super) fn read_groups(
+    client: &KiCadIpcClient,
+    document: &DocumentSpecifier,
+) -> anyhow::Result<Groups> {
     let mut groups = Groups::new();
     for any in client.get_items_of_types_in(document.clone(), &[Kot::KotPcbGroup])? {
         anyhow::ensure!(
@@ -1045,7 +1048,7 @@ fn read_groups(client: &KiCadIpcClient, document: &DocumentSpecifier) -> anyhow:
     Ok(groups)
 }
 
-fn group_id(group: &Group) -> String {
+pub(super) fn group_id(group: &Group) -> String {
     group
         .id
         .as_ref()
