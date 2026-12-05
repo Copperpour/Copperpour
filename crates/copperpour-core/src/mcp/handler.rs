@@ -3608,13 +3608,14 @@ mod schema_validation_dispatch_tests {
         assert!(load.error.is_none(), "{load:?}");
         let directory = tempfile::tempdir().unwrap();
 
-        for (mode, pad_layers, second_layers, plated, expected_courtyards) in [
+        for (mode, pad_layers, second_layers, plated, expected_courtyards, drawing_side) in [
             (
                 None,
                 json!(["B.Cu", "B.Mask"]),
                 json!(["B.Cu"]),
                 false,
                 ["B.CrtYd"].as_slice(),
+                "B",
             ),
             (
                 Some("none"),
@@ -3622,6 +3623,7 @@ mod schema_validation_dispatch_tests {
                 json!(["B.Cu"]),
                 false,
                 &["B.CrtYd"],
+                "B",
             ),
             (
                 Some("pin1_only"),
@@ -3629,6 +3631,7 @@ mod schema_validation_dispatch_tests {
                 json!(["F.Cu"]),
                 false,
                 &["F.CrtYd"],
+                "F",
             ),
             (
                 Some("outline"),
@@ -3636,6 +3639,7 @@ mod schema_validation_dispatch_tests {
                 json!(["F.Cu"]),
                 false,
                 &["B.CrtYd", "F.CrtYd"],
+                "F",
             ),
             (
                 None,
@@ -3643,6 +3647,7 @@ mod schema_validation_dispatch_tests {
                 json!(["B.Cu"]),
                 false,
                 &["B.CrtYd", "F.CrtYd"],
+                "F",
             ),
             (
                 None,
@@ -3650,6 +3655,15 @@ mod schema_validation_dispatch_tests {
                 json!(["F.Cu"]),
                 true,
                 &["B.CrtYd", "F.CrtYd"],
+                "F",
+            ),
+            (
+                None,
+                json!(["B.Paste", "B.Mask"]),
+                json!(["B.Paste", "B.Mask"]),
+                false,
+                &["F.CrtYd"],
+                "F",
             ),
         ] {
             let output = directory.path().join("created.kicad_mod");
@@ -3695,18 +3709,52 @@ mod schema_validation_dispatch_tests {
                 .collect();
             assert_eq!(courtyards, expected_courtyards, "{arguments:?}");
             let outline = matches!(mode, None | Some("outline"));
-            assert_eq!(rectangles.contains(&"F.SilkS"), outline, "{mode:?}");
+            let silk_layer = format!("{drawing_side}.SilkS");
+            assert_eq!(
+                rectangles.contains(&silk_layer.as_str()),
+                outline,
+                "{arguments:?}"
+            );
+            assert_eq!(
+                rectangles.len(),
+                expected_courtyards.len() + usize::from(outline),
+                "{arguments:?}"
+            );
             let marker = mode != Some("none");
             let dots = fp.find_all("fp_circle");
             assert_eq!(dots.len(), usize::from(marker), "{mode:?}");
             if let Some(dot) = dots.first() {
-                assert_eq!(layer(dot), Some("F.SilkS"));
+                assert_eq!(layer(dot), Some(silk_layer.as_str()), "{arguments:?}");
                 let center = dot.find("center").unwrap();
                 let x = center.get_f64(1).unwrap();
                 assert!((-1.11..0.0).contains(&x), "pin-1 dot center: {x}");
             }
-            assert_eq!(layer(fp.find("property").unwrap()), Some("F.SilkS"));
-            assert!(fp.find("fp_poly").is_some(), "fab chamfer for {mode:?}");
+            let fab_layer = format!("{drawing_side}.Fab");
+            let properties = fp.find_all("property");
+            for (name, expected_layer) in [("Reference", &silk_layer), ("Value", &fab_layer)] {
+                let field = properties
+                    .iter()
+                    .find(|field| field.get(1).and_then(SexpNode::as_str) == Some(name))
+                    .expect(name);
+                assert_eq!(
+                    layer(field),
+                    Some(expected_layer.as_str()),
+                    "{name}: {arguments:?}"
+                );
+                let justification = field.find("effects").unwrap().find("justify");
+                assert_eq!(
+                    justification
+                        .and_then(|justify| justify.get(1))
+                        .and_then(SexpNode::as_str),
+                    (drawing_side == "B").then_some("mirror"),
+                    "{name}: {arguments:?}"
+                );
+            }
+            assert_eq!(
+                layer(fp.find("fp_poly").unwrap()),
+                Some(fab_layer.as_str()),
+                "{arguments:?}"
+            );
             assert_eq!(error_json(&result)["pin1_marked"], marker);
 
             if mode == Some("none") {

@@ -5,31 +5,33 @@
 	(layer "F.Cu")
 	(property "Reference" "REF**"
 		(at 0 -1.75 0)
-		(layer "F.SilkS")
-		(uuid "01a2e6e2-27fa-4a3e-acbf-b7ba96136d64")
+		(layer "B.SilkS")
+		(uuid "b97d7ed7-3a98-4f7b-b3eb-8e572066152d")
 		(effects
 			(font
 				(size 1 1)
 				(thickness 0.15)
 			)
+			(justify mirror)
 		)
 	)
 	(property "Value" "Back"
 		(at 0 1.75 0)
-		(layer "F.Fab")
-		(uuid "701aec23-c6e3-4280-b026-18056540e2ec")
+		(layer "B.Fab")
+		(uuid "208a238f-6173-4be3-8e1d-7f3ec14daf69")
 		(effects
 			(font
 				(size 1 1)
 				(thickness 0.15)
 			)
+			(justify mirror)
 		)
 	)
 	(property "Datasheet" ""
 		(at 0 0 0)
 		(layer "F.Fab")
 		(hide yes)
-		(uuid "0b8fa223-6bb2-453b-a4e4-5de4da7d4638")
+		(uuid "8eada924-0a2f-470c-a674-5fbffdd43e88")
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -40,7 +42,7 @@
 		(at 0 0 0)
 		(layer "F.Fab")
 		(hide yes)
-		(uuid "04f280cb-f89d-4977-a097-575b69700d85")
+		(uuid "d4ff8a83-34c5-4090-8c8e-e7d1c77f812a")
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -58,7 +60,7 @@
 		)
 		(fill no)
 		(layer "B.CrtYd")
-		(uuid "0cb0b579-a59d-4df6-a941-5c18cb16a225")
+		(uuid "b72b763a-9295-476a-92b6-91c5b16cf222")
 	)
 	(fp_poly
 		(pts
@@ -69,20 +71,20 @@
 			(type solid)
 		)
 		(fill no)
-		(layer "F.Fab")
-		(uuid "258639be-132c-4c3f-b424-3aaa098f1229")
+		(layer "B.Fab")
+		(uuid "d57a989e-4468-4340-a00c-8470d8be3037")
 	)
 	(pad "1" smd rect
 		(at -2 0)
 		(size 1 1)
 		(layers "B.Cu" "B.Mask")
-		(uuid "7a232f79-94dc-4fa9-82f7-ad6952a168b9")
+		(uuid "cdaa030a-41e4-493b-b880-c579b45e69a6")
 	)
 	(pad "2" smd rect
 		(at 2 0)
 		(size 1 1)
 		(layers "B.Cu" "B.Mask")
-		(uuid "a9b2f609-63f5-4430-9b97-7927bca9005f")
+		(uuid "957e3dac-5adb-464d-9104-dcf29d354a44")
 	)
 	(embedded_fonts no)
 )
