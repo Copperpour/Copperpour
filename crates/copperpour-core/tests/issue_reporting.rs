@@ -95,6 +95,60 @@ async fn call_initialize(handler: &McpHandler) -> Value {
 }
 
 #[tokio::test]
+async fn add_layer_refusals_add_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        &board,
+    )
+    .unwrap();
+    let before = std::fs::read_to_string(&board).unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "pcb_board"})).await;
+    assert!(!is_error, "{body}");
+
+    for (layer_name, layer_type, field, message) in [
+        (
+            "F.Cu",
+            None,
+            "layer_name",
+            "'F.Cu' is already in the board's layer table. Nothing was written.",
+        ),
+        (
+            "User.1",
+            Some("signal"),
+            "layer_type",
+            "KiCad does not give User.1 the type 'signal'; it takes one of user, front, back. \
+             Nothing was written.",
+        ),
+    ] {
+        let mut arguments = json!({"board": board, "layer_name": layer_name});
+        if let Some(layer_type) = layer_type {
+            arguments["layer_type"] = json!(layer_type);
+        }
+        let (is_error, body) = call_tool(&handler, "add_layer", arguments).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], field, "{body}");
+        assert_eq!(body["message"], message, "{body}");
+        assert!(handler.issue_reporter().list_pending().is_empty());
+    }
+
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), before);
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn schematic_analysis_directory_is_invalid_without_a_report() {
     let dir = tempfile::tempdir().unwrap();
     let schematic = dir.path().join("sheet.kicad_sch");

@@ -1577,13 +1577,14 @@ pub fn tools() -> Vec<ToolDef> {
         .with_board_access(crate::tools::BoardAccess::MixedSource),
         tool!(
             "add_layer",
-            "Add a new inner copper or technical layer to the board layer stack.",
+            "Add a new inner copper or technical layer to the board layer stack, under the \
+             id KiCad gives its name. Refuses a layer the board already has.",
             json!({
                 "type": "object",
                 "properties": {
                     "board":       { "type": "string" },
                     "layer_name":  { "type": "string", "description": "KiCAD layer name (e.g. 'In1.Cu')" },
-                    "layer_type":  { "type": "string", "description": "Type: 'signal', 'power', 'mixed', 'jumper'", "default": "signal" }
+                    "layer_type":  { "type": "string", "description": "Copper: 'signal' (default), 'power', 'mixed', 'jumper'. User.1..User.45: 'user' (default), 'front', 'back'. Other layers: 'user'" }
                 },
                 "required": ["board", "layer_name"]
             }),
@@ -2862,14 +2863,14 @@ async fn handle_add_layer(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    let layer_type = args["layer_type"].as_str().unwrap_or("signal");
 
     // Fail closed on a name KiCad does not define. The layer set is closed, and
     // a board carrying an unknown name does not open at all — so writing one
     // returns success and hands back a file the user cannot load. Verified
     // against KiCAD 10: `(53 "User.8" user)` loads, `(53 "TestLayer" user)` is
-    // refused with "Failed to load board".
-    if !copperpour_sexp::layers::is_canonical_name(&layer_name) {
+    // refused with "Failed to load board". A canonical name has the id KiCad
+    // gives it, which is the one written.
+    let Some(new_id) = copperpour_sexp::layers::kicad_id(&layer_name) else {
         return Ok(CallToolResult::error_kind(
             ToolErrorKind::InvalidArgument {
                 field: "layer_name".to_string(),
@@ -2881,6 +2882,31 @@ async fn handle_add_layer(
                  User.1..User.45, and the technical layers (Edge.Cuts, F.Mask, …). \
                  To give a layer your own label, add the canonical layer and set its \
                  user name — `(53 \"User.8\" user \"{layer_name}\")`."
+            ),
+        ));
+    };
+
+    // The types KiCad 10 writes for the layer (`formatBoardLayers`): a copper
+    // type on copper, `user`, `front` or `back` on `User.<n>`, and `user` on
+    // the rest. The first is the default.
+    let layer_types: &[&str] = if copperpour_sexp::layers::is_copper_name(&layer_name) {
+        &["signal", "power", "mixed", "jumper"]
+    } else if layer_name.starts_with("User.") {
+        &["user", "front", "back"]
+    } else {
+        &["user"]
+    };
+    let layer_type = args["layer_type"].as_str().unwrap_or(layer_types[0]);
+    if !layer_types.contains(&layer_type) {
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: "layer_type".to_string(),
+                reason: format!("KiCad does not give {layer_name} the type '{layer_type}'"),
+            },
+            format!(
+                "KiCad does not give {layer_name} the type '{layer_type}'; it takes one of \
+                 {}. Nothing was written.",
+                layer_types.join(", ")
             ),
         ));
     }
@@ -2918,10 +2944,7 @@ async fn handle_add_layer(
         }
     };
 
-    // Determine the next available inner copper ID (first unused ID in 1-30 range).
-    // The ids have to be read by shape — see copperpour_sexp::layers. Reading them
-    // with find_all("") returned nothing, so every call allocated id 1 and
-    // duplicated In1.Cu on any board that already had an inner layer.
+    // A layer the table already has is refused, not written a second time.
     let tree = match parse_sexp(&content) {
         Ok(tree) => tree,
         Err(error) => {
@@ -2935,22 +2958,18 @@ async fn handle_add_layer(
             ));
         }
     };
-    let used_ids: std::collections::HashSet<i32> = copperpour_sexp::layers::layers(&tree)
+    if copperpour_sexp::layers::layers(&tree)
         .iter()
-        .map(|l| l.id)
-        .collect();
-    let new_id = match (1..=30).find(|id| !used_ids.contains(id)) {
-        Some(id) => id,
-        None => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::PlanBlocked {
-                    operation: "add_layer".to_string(),
-                    reasons: vec!["No free inner copper layer id: 1-30 are all in use".to_string()],
-                },
-                "No free inner copper layer id: 1-30 are all in use".to_string(),
-            ))
-        }
-    };
+        .any(|layer| layer.name == layer_name)
+    {
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: "layer_name".to_string(),
+                reason: format!("'{layer_name}' is already in the board's layer table"),
+            },
+            format!("'{layer_name}' is already in the board's layer table. Nothing was written."),
+        ));
+    }
     // Insert after the last entry rather than immediately before the close, so
     // the newline and indent that already sit in front of `)` stay in front of
     // it and the block keeps KiCad's own layout.
@@ -4146,18 +4165,63 @@ mod layers_block_tests {
         assert!(checked > 90, "only {checked} layers checked");
     }
 
-    #[test]
-    fn ids_in_use_are_seen_so_a_new_layer_does_not_collide() {
-        // The regression this PR is about: with the ids unreadable, the free-id
-        // search always returned 1 and duplicated an existing In1.Cu.
-        let four_layer = "(kicad_pcb\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t\t(1 \"In1.Cu\" signal)\n\t\t(2 \"B.Cu\" signal)\n\t)\n)";
-        let tree = parse_sexp(four_layer).unwrap();
-        let used: std::collections::HashSet<i32> = copperpour_sexp::layers::layers(&tree)
-            .iter()
-            .map(|l| l.id)
-            .collect();
-        assert!(used.contains(&1));
-        assert_eq!((1..=30).find(|id| !used.contains(id)), Some(3));
+    /// #907 through the served dispatch: five layers added to a KiCad 10 board
+    /// get the ids and types KiCad 10.0.8 writes for them when it resaves the
+    /// board (`add_layer_kicad10.README.md`).
+    #[tokio::test]
+    async fn add_layer_writes_the_ids_and_types_kicad_writes() {
+        let kicad = include_str!("../../tests/fixtures/add_layer_kicad10.kicad_pcb");
+        let table = |content: &str| {
+            copperpour_sexp::layers::layers(&parse_sexp(content).unwrap())
+                .into_iter()
+                .map(|layer| (layer.name, (layer.id, layer.kind)))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::write(
+            &board,
+            include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        )
+        .unwrap();
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        for (layer_name, layer_type) in [
+            ("User.1", None),
+            ("In1.Cu", None),
+            ("In2.Cu", Some("power")),
+            ("Eco1.User", None),
+            ("User.2", Some("front")),
+        ] {
+            let mut arguments = json!({"board": board, "layer_name": layer_name});
+            if let Some(layer_type) = layer_type {
+                arguments["layer_type"] = json!(layer_type);
+            }
+            let response = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0",
+                    "id": 907,
+                    "method": "tools/call",
+                    "params": {"name": "add_layer", "arguments": arguments}
+                }))
+                .await
+                .unwrap();
+            let result = response.result.unwrap();
+            assert_ne!(result["isError"], json!(true), "{result}");
+            let body: serde_json::Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            let (id, kind) = &table(kicad)[layer_name];
+            assert_eq!(body["id"], json!(id), "{layer_name}");
+            assert_eq!(body["type"], json!(kind), "{layer_name}");
+        }
+        assert_eq!(
+            table(&std::fs::read_to_string(&board).unwrap()),
+            table(kicad)
+        );
     }
 }
 
@@ -8700,26 +8764,24 @@ mod structured_error_kind_tests {
             .unwrap()
             .contains("No (layers) section found"));
 
-        // 3. add_layer: all inner copper IDs 1..=30 in use -> plan_blocked
-        let full_layers = dir.path().join("full_layers.kicad_pcb");
-        let mut entries = String::from("    (0 \"F.Cu\" signal)\n");
-        for id in 1..=30 {
-            entries.push_str(&format!("    ({id} \"In{id}.Cu\" signal)\n"));
+        // 3. add_layer: a layer the table has, or a type KiCad does not give
+        // the layer -> invalid_argument, nothing written
+        let before = std::fs::read_to_string(&valid_board).unwrap();
+        for (layer_name, layer_type, field) in [
+            ("F.Cu", None, "layer_name"),
+            ("User.1", Some("signal"), "layer_type"),
+            ("Edge.Cuts", Some("front"), "layer_type"),
+            ("In1.Cu", Some("user"), "layer_type"),
+        ] {
+            let mut arguments = json!({ "board": valid_board, "layer_name": layer_name });
+            if let Some(layer_type) = layer_type {
+                arguments["layer_type"] = json!(layer_type);
+            }
+            let err = call_served(&handler, "add_layer", arguments.clone()).await;
+            assert_eq!(err["error"]["kind"], "invalid_argument", "{arguments}");
+            assert_eq!(err["error"]["field"], field, "{arguments}");
+            assert_eq!(std::fs::read_to_string(&valid_board).unwrap(), before);
         }
-        entries.push_str("    (31 \"B.Cu\" signal)\n");
-        std::fs::write(
-            &full_layers,
-            format!("(kicad_pcb (version 20241229) (generator \"pcbnew\")\n  (layers\n{entries}  )\n)\n"),
-        )
-        .unwrap();
-        let err = call_served(
-            &handler,
-            "add_layer",
-            json!({ "board": full_layers, "layer_name": "User.1" }),
-        )
-        .await;
-        assert_eq!(err["error"]["kind"], "plan_blocked");
-        assert_eq!(err["error"]["operation"], "add_layer");
 
         // 4. add_layer: unbalanced (layers) block -> malformed_file
         let unbalanced_layers = dir.path().join("unbalanced_layers.kicad_pcb");
