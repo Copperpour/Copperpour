@@ -2832,10 +2832,12 @@ const FOOTPRINT_CHILDREN: &str =
     include_str!("../../../tests/fixtures/footprint_children_kicad10.kicad_pcb");
 const OWNS_ALL_THREE: &str = "c7901245-d0c4-476f-8215-85f1183d04de";
 const OWNS_NONE: &str = "20a44d6b-d6bb-4ec1-ac0c-f1d3d7e20db2";
-const REFUSED_FOR: &str = "R1 owns 1 group, 1 point and variant 'NoTimer'";
+/// KiCad 10.0.8, as the mock reports, carries U1's point (#1195).
+const REFUSED_FOR: &str = "R1 owns 1 group and variant 'NoTimer'";
 
 /// The captured R1 as `reference` at `value` under `kiid`, linked to the
 /// symbol `symbol` on `/Power/`, with `sheet_name` as its sheet name.
+/// Under [`OWNS_ALL_THREE`] it lists U1's point, as KiCad 10.0.7+ does.
 fn captured_resistor(
     kiid: &str,
     reference: &str,
@@ -2864,6 +2866,30 @@ fn captured_resistor(
     footprint.symbol_sheet_name = sheet_name.to_string();
     set_field_text(&mut footprint.reference_field, "Reference", reference);
     set_field_text(&mut footprint.value_field, "Value", value);
+    if kiid == OWNS_ALL_THREE {
+        // U1's point, as KiCad 10.0.8's item read listed it (#1195).
+        footprint
+            .definition
+            .get_or_insert_with(Default::default)
+            .items
+            .push(copperpour_ipc::builders::pack_any(
+                &kiapi::board::types::ReferencePoint {
+                    id: Some(kiapi::common::types::Kiid {
+                        value: "588e4492-d75b-4cd7-a5ae-cd630b95beb1".to_string(),
+                    }),
+                    layer: kiapi::board::types::BoardLayer::BlFFab as i32,
+                    position: Some(kiapi::common::types::Vector2 {
+                        x_nm: 72_190_000,
+                        y_nm: 67_690_000,
+                    }),
+                    size: Some(kiapi::common::types::Distance {
+                        value_nm: 1_270_000,
+                    }),
+                    ..Default::default()
+                },
+                "kiapi.board.types.ReferencePoint",
+            ));
+    }
     copperpour_ipc::builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
 }
 
@@ -2915,7 +2941,15 @@ fn r1_at_10k() -> String {
 
 /// A dry run, then the apply of its plan revision, whatever its status.
 async fn dry_run_then_apply(served: &ServedSync) -> (serde_json::Value, serde_json::Value) {
-    let (_, plan) = served.dry_run_result(&r1_at_10k()).await;
+    dry_run_then_apply_netlist(served, &r1_at_10k()).await
+}
+
+/// As [`dry_run_then_apply`], for `netlist`.
+async fn dry_run_then_apply_netlist(
+    served: &ServedSync,
+    netlist: &str,
+) -> (serde_json::Value, serde_json::Value) {
+    let (_, plan) = served.dry_run_result(netlist).await;
     let (_, applied) = served
         .call(serde_json::json!({
             "schematic": served.schematic.to_string_lossy(),
@@ -2925,6 +2959,76 @@ async fn dry_run_then_apply(served: &ServedSync) -> (serde_json::Value, serde_js
         }))
         .await;
     (plan, applied)
+}
+
+/// [`r1_at_10k`] without its units, so that no units ask KiCad's version.
+fn r1_at_10k_without_units() -> String {
+    let netlist = r1_at_10k().replacen(
+        "\n      (units (unit (name \"A\") (pins (pin (num \"1\")) (pin (num \"2\")))))",
+        "",
+        1,
+    );
+    assert!(!netlist.contains("(units"), "{netlist}");
+    netlist
+}
+
+// ─── #1195: KiCad 10.0.7+ carries a footprint's points through an update ───
+
+/// A board KiCad 10.0.8 wrote, where U2, the stock DIP-8, owns a point and
+/// no group or variant. Provenance in `tests/fixtures/issue_240_ipc.README.md`.
+const POINT_OWNER_BOARD: &str = include_str!("../../../tests/fixtures/issue_240.kicad_pcb");
+const OWNS_A_POINT: &str = "83a1c1ab-7932-487b-8ebc-9a7a98d9cd20";
+
+/// U2's point, as KiCad 10.0.8's item read of the same board lists it.
+fn owned_point() -> prost_types::Any {
+    use copperpour_ipc::gen::kiapi;
+
+    let listed = kiapi::common::commands::GetItemsResponse::decode(
+        include_bytes!("../../../tests/fixtures/issue_240_footprints.ipc.bin").as_slice(),
+    )
+    .unwrap();
+    let points = listed
+        .items
+        .iter()
+        .filter_map(|item| {
+            kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).ok()
+        })
+        .filter(|footprint| footprint.id.as_ref().map(|id| id.value.as_str()) == Some(OWNS_A_POINT))
+        .flat_map(|footprint| footprint.definition.unwrap().items)
+        .filter(|child| child.type_url.ends_with("kiapi.board.types.ReferencePoint"))
+        .collect::<Vec<_>>();
+    assert_eq!(points.len(), 1, "U2 lists one point");
+    points[0].clone()
+}
+
+/// KiCad 10.0.`patch` holding the captured R1 at `value` on sheet
+/// `sheet_name` under [`OWNS_A_POINT`], its point listed when `lists_point`,
+/// as KiCad 10.0.7+ lists it.
+async fn served_point_owner(
+    patch: u32,
+    lists_point: bool,
+    value: &str,
+    sheet_name: &str,
+) -> ServedSync {
+    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+
+    let r1 = captured_resistor(OWNS_A_POINT, "R1", "symbol-uuid", value, sheet_name);
+    let mut footprint = FootprintInstance::decode(r1.value.as_slice()).unwrap();
+    if lists_point {
+        footprint
+            .definition
+            .get_or_insert_with(Default::default)
+            .items
+            .push(owned_point());
+    }
+    let served = served_children(vec![copperpour_ipc::builders::pack_any(
+        &footprint,
+        "kiapi.board.types.FootprintInstance",
+    )])
+    .await;
+    served.hold_board_text(POINT_OWNER_BOARD);
+    served.report_kicad_version(10, 0, patch);
+    served
 }
 
 fn assert_refused(body: &serde_json::Value, because: &str) {

@@ -984,6 +984,64 @@ async fn sync_reports_an_uncertain_enabled_layers_read_as_a_no_write_failure() {
     assert_no_write_planning_failure("GetBoardEnabledLayers").await;
 }
 
+/// A point the item read does not list refuses its update as a footprint's
+/// group does: the same expected refusal, before any write, reported to no
+/// one (#1195).
+#[tokio::test]
+async fn a_point_the_item_read_does_not_list_is_refused_as_a_group_is() {
+    let mut replies = Vec::new();
+    for (served, because) in [
+        (
+            served_point_owner(7, false, "1k", "/Power/").await,
+            "R1 owns 1 point (KiCad's item read lists 0 points where the board KiCad wrote \
+             has 1; run the dry run again), which KiCad drops",
+        ),
+        (served_r1(OWNS_ALL_THREE, "1k").await, REFUSED_FOR),
+    ] {
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, _sent) = isolated_sync_reporter(&served);
+        let (is_error, plan) = served.dry_run_result(&r1_at_10k_without_units()).await;
+        assert_refused(&plan, because);
+        assert_eq!(served.sent("BeginCommit"), 0);
+        #[cfg(feature = "issue-reporting")]
+        assert!(reporter.list_pending().is_empty(), "{plan:#}");
+        replies.push((
+            is_error,
+            plan["status"].clone(),
+            plan["outcome"]["status"].clone(),
+            plan["outcome"]["retry"].clone(),
+        ));
+    }
+    assert_eq!(replies[0], replies[1]);
+}
+
+/// The version read an update of a footprint that owns a point needs
+/// (#1195) fails as the sync's other planning reads do: before any write,
+/// and reported.
+#[tokio::test]
+async fn sync_reports_a_failed_version_read_for_a_point_as_a_no_write_failure() {
+    let served = served_point_owner(7, true, "1k", "/Power/").await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::CommandMissingStatus("GetVersion"));
+
+    let (is_error, reply) = served.dry_run_result(&r1_at_10k_without_units()).await;
+
+    assert!(is_error, "{reply:#}");
+    assert_eq!(reply["status"], "conflict");
+    assert_eq!(reply["outcome"]["status"], "failed");
+    assert_eq!(reply["outcome"]["retry"]["scope"], "whole_request");
+    let reason = reply["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        reason.contains("GetVersion") && reason.contains("missing its status"),
+        "{reply:#}"
+    );
+    assert_eq!(served.sent("GetVersion"), 1);
+    assert_eq!(served.sent("BeginCommit"), 0);
+    #[cfg(feature = "issue-reporting")]
+    assert_queued_handler_error(&reporter, &sent);
+}
+
 async fn assert_no_write_planning_failure(command: &'static str) {
     let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
     #[cfg(feature = "issue-reporting")]
