@@ -207,7 +207,7 @@ struct Point {
     y: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 struct Bounds {
     min_x: f64,
     min_y: f64,
@@ -523,6 +523,18 @@ struct SyncPlan {
     /// reports it.
     #[serde(skip)]
     acknowledged_apply: Option<AcknowledgedApply>,
+    /// Set on a plan refused before any edit as a typed error (#1199), which
+    /// `sync_response` reports with `message` and `error`, and as an error.
+    #[serde(skip)]
+    blocked: Option<Blocked>,
+}
+
+/// Why a plan was refused before any edit, as `sync_response` reports it.
+#[derive(Debug, Clone, PartialEq)]
+struct Blocked {
+    message: String,
+    /// `error.reasons`: one per refused part.
+    reasons: Vec<String>,
 }
 
 /// What added footprints were staged beside (#688).
@@ -623,8 +635,8 @@ struct PreparedFootprint {
     net_ties: Vec<copperpour_ipc::gen::kiapi::board::types::NetTieDefinition>,
     /// Library footprint clauses or children that typed placement leaves out.
     unsupported: Vec<String>,
-    width: f64,
-    height: f64,
+    /// The box around everything the footprint sends, footprint-local mm.
+    extent: Bounds,
 }
 
 pub(crate) async fn handle_update_pcb_from_schematic(
@@ -919,7 +931,19 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 &design.net_names,
                 &zone_pads.pads,
             );
-            restage_additions(&mut plan, &prepared, snapshot.state.bounds);
+            let out_of_range = restage_additions(&mut plan, &prepared, snapshot.state.bounds);
+            if !out_of_range.is_empty() {
+                plan.blocked = Some(Blocked {
+                    message: format!(
+                        "{} addition(s) would be staged past KiCad's coordinate limit; no PCB \
+                         change was sent.",
+                        out_of_range.len()
+                    ),
+                    reasons: out_of_range.iter().map(|found| found.message.clone()).collect(),
+                });
+                refuse_plan(&mut plan, out_of_range);
+                return default_capture(respond(&plan, "conflict"));
+            }
             refresh_revision_with_staging(&mut plan);
             let before_omissions = plan.diagnostics.len();
             plan.diagnostics
@@ -1321,6 +1345,11 @@ impl ResponseOptions {
 /// change.
 #[derive(Clone, Serialize)]
 struct SyncResponse<'a> {
+    /// With `error`, only on a plan refused before any edit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<crate::mcp::error::ToolErrorKind>,
     status: &'a str,
     plan_revision: &'a str,
     outcome: Value,
@@ -1377,6 +1406,16 @@ impl<'a> SyncResponse<'a> {
     ) -> Self {
         let changes = BoundedList::new(&plan.changes, limit);
         Self {
+            message: plan
+                .blocked
+                .as_ref()
+                .map(|blocked| blocked.message.as_str()),
+            error: plan.blocked.as_ref().map(|blocked| {
+                crate::mcp::error::ToolErrorKind::PlanBlocked {
+                    operation: "update_pcb_from_schematic".to_string(),
+                    reasons: blocked.reasons.clone(),
+                }
+            }),
             status,
             plan_revision: &plan.plan_revision,
             outcome: Value::Null,
@@ -1525,9 +1564,10 @@ fn sync_response(
     let mut response = SyncResponse::new(plan, status, hierarchy_files, applied, options.limit);
     response.outcome =
         execution.outcome(board, plan, status, options.output.as_ref().map(|_| true));
-    let result_with_error = |response: &SyncResponse<'_>, is_error| {
+    let result_with_error = |response: &SyncResponse<'_>, is_error: bool| {
         let mut result = CallToolResult::json(response);
-        result.is_error = is_error;
+        // A plan refused before any edit is a typed error (#1199).
+        result.is_error = is_error || plan.blocked.is_some();
         result
     };
     let Some(output) = &options.output else {

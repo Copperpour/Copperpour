@@ -21,7 +21,7 @@ use super::netlist::{apply_saved_symbol_flags, normalize_symbol_path, parse_expo
 use super::plan::{
     conflict, footprint_conflict, leave_out_updates, plan_copper_nets, plan_revision, plan_sync,
     plan_sync_acknowledging, planned_deletions, refresh_revision_with_staging, refuse_plan,
-    skip_parts,
+    restage_additions, skip_parts,
 };
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::tools::library::PadFabricationProperty;
@@ -940,6 +940,7 @@ fn plan_adding(changes: Vec<PlannedChange>) -> SyncPlan {
         copper_net_changes: Vec::new(),
         staging: None,
         acknowledged_apply: None,
+        blocked: None,
     }
 }
 
