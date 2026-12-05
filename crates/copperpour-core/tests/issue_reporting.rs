@@ -344,6 +344,62 @@ async fn report_issue_validates_categories_and_conditional_required_fields() {
 }
 
 #[tokio::test]
+async fn footprint_courtyards_refusals_add_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        &board,
+    )
+    .unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "placement"})).await;
+    assert!(!is_error, "{body}");
+
+    for (references, field, reason) in [
+        (
+            json!(["R1", "R9", "U1"]),
+            "references",
+            "not on this board: R9, U1",
+        ),
+        (json!([]), "references", "[] has less than 1 item"),
+        (
+            json!(["R1", "R1"]),
+            "references",
+            "[\"R1\",\"R1\"] has non-unique elements",
+        ),
+        (
+            json!([""]),
+            "references[0]",
+            "\"\" is shorter than 1 character",
+        ),
+    ] {
+        let (is_error, body) = call_tool(
+            &handler,
+            "list_footprint_courtyards",
+            json!({"board": board, "references": references, "board_source": "saved"}),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], field, "{body}");
+        assert_eq!(body["error"]["reason"], reason, "{body}");
+        assert!(handler.issue_reporter().list_pending().is_empty());
+    }
+
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn report_issue_refuses_when_disabled_and_sends_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (handler, events) = make_handler(

@@ -126,9 +126,9 @@ source selection runs through one shared module,
 ### Eligible read-only tools (`board_source`)
 
 `get_board_info`, `get_board_extents`, `get_layer_list`, `get_netclasses`,
-`list_zones`, `score_placement`, `get_placement_overview`, `check_clearance`,
-`get_component_pads`, and `get_pad_position` accept an optional `board_source`
-selector:
+`list_zones`, `score_placement`, `get_placement_overview`,
+`list_footprint_courtyards`, `check_clearance`, `get_component_pads`, and
+`get_pad_position` accept an optional `board_source` selector:
 
 - `"auto"` (default): uses the exact requested board open in KiCad over IPC when
   available; falls back to the saved `.kicad_pcb` file only when no live board
