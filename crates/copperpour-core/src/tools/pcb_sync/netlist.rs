@@ -4,11 +4,65 @@ use super::{
     DesignComponent, ExportedDesign, SkippedComponent, SymbolField, SymbolSheet, SymbolUnit,
     UnassignedComponent,
 };
+use crate::mcp::error::ToolErrorKind;
 use anyhow::{bail, Context, Result};
 use copperpour_sexp::paths::display_path;
 use copperpour_sexp::SexpNode;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+/// A saved schematic or exported netlist the sync will not plan from for
+/// what the design holds: the caller's to fix, not a fault, so the handler
+/// serves `kind` and dispatch does not report it. Every other error these
+/// readers return stays reportable.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub(super) struct DesignRefusal {
+    pub(super) kind: ToolErrorKind,
+    message: String,
+}
+
+impl DesignRefusal {
+    fn with_kind(kind: ToolErrorKind, message: String) -> anyhow::Error {
+        Self { kind, message }.into()
+    }
+
+    fn plan_blocked(message: String) -> anyhow::Error {
+        let reasons = vec![message.clone()];
+        Self::with_kind(
+            ToolErrorKind::PlanBlocked {
+                operation: "update_pcb_from_schematic".to_string(),
+                reasons,
+            },
+            message,
+        )
+    }
+
+    fn conflict(path: &Path, message: String) -> anyhow::Error {
+        let paths = vec![display_path(path)];
+        Self::with_kind(ToolErrorKind::Conflict { paths }, message)
+    }
+}
+
+/// A sheet that does not decode is the design's to fix; any other load
+/// failure stays reportable.
+fn load_refusal(
+    path: &Path,
+    error: copperpour_schematic_editor::SchematicLoadError,
+) -> anyhow::Error {
+    use copperpour_schematic_editor::{Error, SchematicLoadError};
+    let path = display_path(path);
+    let message = format!("cannot load schematic {path}");
+    match &error {
+        SchematicLoadError::Decode(_) => {}
+        SchematicLoadError::Document(Error::Io(io))
+            if io.kind() == std::io::ErrorKind::InvalidData => {}
+        _ => return anyhow::Error::new(error).context(message),
+    }
+    let reason = error.to_string();
+    let message = format!("{message}: {reason}");
+    DesignRefusal::with_kind(ToolErrorKind::MalformedFile { path, reason }, message)
+}
 
 /// Normalize a schematic symbol path for identity comparison by stripping at
 /// most one leading `/<root_sheet_uuid>` segment when it matches the requested
@@ -207,10 +261,6 @@ pub(super) fn parse_exported_netlist(source: &str) -> Result<ExportedDesign> {
         });
     }
 
-    if components.is_empty() && unassigned.is_empty() {
-        bail!("KiCad netlist contains zero components");
-    }
-
     let mut net_names = BTreeSet::new();
     if let Some(nets_node) = root.find("nets") {
         for net_node in nets_node.find_all("net") {
@@ -260,6 +310,24 @@ pub(super) fn parse_exported_netlist(source: &str) -> Result<ExportedDesign> {
                 }
             }
         }
+    }
+
+    // For a schematic with nothing on the board KiCad exports empty
+    // components and nets sections (`NETLIST_EXPORTER_XML::makeRoot`, which
+    // writes a net only for a pin). Any other export without a component is
+    // one this parser misread.
+    if components.is_empty() && unassigned.is_empty() {
+        let empty = |section| {
+            root.find(section)
+                .and_then(SexpNode::children)
+                .is_some_and(|items| items.len() == 1)
+        };
+        if root.head() == Some("export") && empty("components") && empty("nets") {
+            return Err(DesignRefusal::plan_blocked(
+                "KiCad netlist contains zero components".to_string(),
+            ));
+        }
+        bail!("KiCad netlist holds no component it can read");
     }
 
     Ok(ExportedDesign {
@@ -376,10 +444,13 @@ pub(super) fn saved_hierarchy_files(root: &Path) -> Result<Vec<PathBuf>> {
             .canonicalize()
             .with_context(|| format!("cannot resolve schematic {}", path.display()))?;
         if active.contains(&canonical) {
-            bail!(
-                "schematic hierarchy contains a cycle at {}",
-                display_path(&canonical)
-            );
+            return Err(DesignRefusal::conflict(
+                &canonical,
+                format!(
+                    "schematic hierarchy contains a cycle at {}",
+                    display_path(&canonical)
+                ),
+            ));
         }
         if !seen.insert(canonical.clone()) {
             return Ok(());
@@ -391,23 +462,33 @@ pub(super) fn saved_hierarchy_files(root: &Path) -> Result<Vec<PathBuf>> {
             .context("schematic path has no file name")?;
         let lock = canonical.with_file_name(format!("~{name}.lck"));
         if lock.exists() {
-            bail!(
-                "{} is open in the schematic editor; save and close the hierarchy before syncing",
-                display_path(&canonical)
-            );
+            return Err(DesignRefusal::conflict(
+                &canonical,
+                format!(
+                    "{} is open in the schematic editor; save and close the hierarchy before \
+                     syncing",
+                    display_path(&canonical)
+                ),
+            ));
         }
-        let schematic = copperpour_schematic_editor::Schematic::load(&canonical)
-            .with_context(|| format!("cannot load schematic {}", display_path(&canonical)))?;
+        let schematic = copperpour_schematic_editor::Schematic::load_with_stage(&canonical)
+            .map_err(|error| load_refusal(&canonical, error))?;
         files.push(canonical.clone());
         let parent = canonical.parent().unwrap_or_else(|| Path::new("."));
         for sheet in schematic.sheets.iter() {
             let child = parent.join(sheet.file());
-            if !child.exists() {
-                bail!(
-                    "hierarchical sheet {} referenced by {} does not exist",
-                    display_path(&child),
-                    display_path(&canonical)
-                );
+            let exists = child
+                .try_exists()
+                .with_context(|| format!("cannot check sheet {}", display_path(&child)))?;
+            if !exists {
+                return Err(DesignRefusal::with_kind(
+                    ToolErrorKind::file_not_found(&child),
+                    format!(
+                        "hierarchical sheet {} referenced by {} does not exist",
+                        display_path(&child),
+                        display_path(&canonical)
+                    ),
+                ));
             }
             visit(&child, seen, active, files)?;
         }
@@ -586,7 +667,7 @@ pub(super) fn apply_saved_symbol_flags(
     for reference in flags
         .iter()
         .map(|entry| entry.reference.as_str())
-        .collect::<HashSet<_>>()
+        .collect::<BTreeSet<_>>()
     {
         let entries = flags
             .iter()
@@ -597,7 +678,9 @@ pub(super) fn apply_saved_symbol_flags(
                 || entry.on_board != entries[0].on_board
                 || entry.dnp != entries[0].dnp
         }) {
-            bail!("multi-unit reference {reference} has inconsistent board/BOM/DNP flags");
+            return Err(DesignRefusal::plan_blocked(format!(
+                "multi-unit reference {reference} has inconsistent board/BOM/DNP flags"
+            )));
         }
     }
 
