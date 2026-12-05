@@ -4,6 +4,7 @@
 //! `get_teardrop_settings` and `set_teardrop_settings` read and change native
 //! pad and via teardrops (#555). `set_via_positions` batch-moves existing vias (#651).
 //! `transform_pcb_items` moves or turns board items as one rigid block (#652).
+//! `set_routing_lock` locks or unlocks tracks, arcs and vias by UUID, net or all (#1017).
 
 use crate::tools::ToolDef;
 
@@ -11,6 +12,7 @@ pub fn tools() -> Vec<ToolDef> {
     let mut tools = vec![
         super::pcb_copper_apply::tool(),
         super::pcb_via_positions::tool(),
+        super::pcb_routing_lock::tool(),
         super::pcb_item_transform::tool(),
     ];
     tools.extend(super::pcb_teardrops::tools());
