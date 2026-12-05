@@ -83,6 +83,13 @@ fn unit(name: &str, pin_numbers: &[&str]) -> SymbolUnit {
     }
 }
 
+fn pad_pin(pin_function: &str, pin_type: &str) -> PadPin {
+    PadPin {
+        pin_function: pin_function.to_string(),
+        pin_type: pin_type.to_string(),
+    }
+}
+
 /// Real `kicad-cli sch export netlist` output: `R1` never had a footprint
 /// assigned, so the export carries no `(footprint …)` node for it and
 /// still nets its pin 1 to `C1`. Provenance in
@@ -153,6 +160,7 @@ fn resistor(reference: &str, symbol_path: &str) -> DesignComponent {
             ("1".to_string(), "VCC".to_string()),
             ("2".to_string(), "GND".to_string()),
         ]),
+        pad_pins: BTreeMap::new(),
         unconnected_pins: BTreeSet::new(),
         fields: Vec::new(),
         sheet: SymbolSheet::default(),
@@ -171,6 +179,7 @@ fn board_resistor(reference: &str, symbol_path: Option<&str>) -> BoardFootprint 
             ("2".to_string(), "GND".to_string()),
         ]),
         pad_numbers: BTreeSet::from(["1".to_string(), "2".to_string()]),
+        pad_pins: BTreeMap::new(),
         position: Point { x: 1.0, y: 2.0 },
         rotation: 0.0,
         layer: "F.Cu".to_string(),
@@ -486,6 +495,7 @@ fn updated_with(
         exclude_from_bom: false,
         pad_nets: board.pad_nets.clone(),
         unconnected_pins: BTreeSet::new(),
+        pad_pins: BTreeMap::new(),
         preserve: PreservedBoardState {
             position: board.position,
             rotation: board.rotation,
@@ -913,6 +923,7 @@ fn planned_add(reference: &str, footprint_id: &str, pads: &[&str]) -> PlannedCha
             .map(|pad| (pad.to_string(), format!("{reference}-{pad}")))
             .collect(),
         unconnected_pins: BTreeSet::new(),
+        pad_pins: BTreeMap::new(),
         position: Point { x: 0.0, y: 0.0 },
         fields: Vec::new(),
         sheet: SymbolSheet::default(),
@@ -1079,6 +1090,9 @@ enum Readback {
     /// What was sent without its symbol units, as KiCad before 10.0.8
     /// reads it (#682).
     WithoutSymbolUnits,
+    /// What was sent without its pads' pins: the board the sync built
+    /// before #895.
+    WithoutPadPins,
 }
 
 impl ServedSync {
@@ -1822,6 +1836,7 @@ fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
             footprint.symbol_units.clear();
             copperpour_ipc::builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
         }
+        Readback::WithoutPadPins => with_pad_pins(item.clone(), &PadPin::default()),
         Readback::WithoutLibraryFields => {
             use copperpour_ipc::gen::kiapi::board::types::BoardLayer;
             let mut footprint =
@@ -2451,17 +2466,58 @@ async fn served_children(footprints: Vec<prost_types::Any>) -> ServedSync {
 }
 
 /// KiCad holding the captured R1 at `value` under `kiid`, a KIID of
-/// [`FOOTPRINT_CHILDREN`], with the sheet name and units KiCad's Update
-/// PCB gives it (#237, #682).
+/// [`FOOTPRINT_CHILDREN`], with the sheet name, units and pad pins KiCad's
+/// Update PCB gives it (#237, #682, #895).
 async fn served_r1(kiid: &str, value: &str) -> ServedSync {
-    served_children(vec![with_r1_units(captured_resistor(
+    served_children(vec![with_r1_pins(with_r1_units(captured_resistor(
         kiid,
         "R1",
         "symbol-uuid",
         value,
         "/Power/",
-    ))])
+    )))])
     .await
+}
+
+/// `item`, a footprint, its pads with the pins [`ONE_RESISTOR`]'s R1 has
+/// (#895).
+fn with_r1_pins(item: prost_types::Any) -> prost_types::Any {
+    with_pad_pins(item, &pad_pin("", "passive"))
+}
+
+/// `item`, a footprint, with `pin` on each of its pads.
+fn with_pad_pins(item: prost_types::Any, pin: &PadPin) -> prost_types::Any {
+    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+
+    let mut footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
+    for child in &mut footprint.definition.as_mut().unwrap().items {
+        if copperpour_ipc::builders::any_is(child, "kiapi.board.types.Pad") {
+            let mut pad = Pad::decode(child.value.as_slice()).unwrap();
+            pad.symbol_pin = Some(pin.symbol_pin());
+            *child = copperpour_ipc::builders::pack_any(&pad, "kiapi.board.types.Pad");
+        }
+    }
+    copperpour_ipc::builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
+}
+
+/// The pin of each pad of `footprint`, by number.
+fn held_pad_pins(
+    footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+) -> BTreeMap<String, PadPin> {
+    use copperpour_ipc::gen::kiapi::board::types::Pad;
+
+    footprint
+        .definition
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter(|child| copperpour_ipc::builders::any_is(child, "kiapi.board.types.Pad"))
+        .map(|child| {
+            let pad = Pad::decode(child.value.as_slice()).unwrap();
+            (pad.number, PadPin::of(pad.symbol_pin.as_ref()))
+        })
+        .collect()
 }
 
 /// `item`, a footprint, with the units [`ONE_RESISTOR`]'s R1 has (#682).

@@ -6,8 +6,8 @@ use super::footprints::{
 use super::plan::{footprint_conflict, listed};
 use super::{
     AcknowledgedApply, BoardFootprint, BoardState, Bounds, CopperItem, CopperKind, CopperNetChange,
-    FootprintWithoutSymbol, LiveSnapshot, PlanStatus, PlannedChange, Point, PreparedFootprint,
-    RoutedCopper, StagingEvidence, SymbolSheet, SyncDiagnostic, SyncPlan,
+    FootprintWithoutSymbol, LiveSnapshot, PadPin, PlanStatus, PlannedChange, Point,
+    PreparedFootprint, RoutedCopper, StagingEvidence, SymbolSheet, SyncDiagnostic, SyncPlan,
 };
 use crate::tools::library::PadFabricationProperty;
 use crate::tools::library_footprint::{reported_fab_property, CarriedByKiCad};
@@ -53,6 +53,8 @@ pub(super) struct FootprintShape {
     pad_properties: Vec<(String, PadFabricationProperty)>,
     /// Each pad's zone connection style, by number, sorted.
     pad_zones: Vec<(String, i32)>,
+    /// Each pad with a pin function or type, by number, sorted (#895).
+    pad_pins: Vec<(String, PadPin)>,
     /// Number of reference points on the footprint.
     reference_points: usize,
     /// Its sheet name, sheet file and footprint filters (#237).
@@ -200,6 +202,10 @@ pub(super) fn footprint_shapes<'a>(
                 "kiapi.board.types.Pad" => {
                     shape.pads += 1;
                     if let Ok(pad) = kiapi::board::types::Pad::decode(child.value.as_slice()) {
+                        let pin = PadPin::of(pad.symbol_pin.as_ref());
+                        if pin != PadPin::default() {
+                            shape.pad_pins.push((pad.number.clone(), pin));
+                        }
                         if let Some(property) = reported_fab_property(pad.fab_property) {
                             shape.pad_properties.push((pad.number.clone(), property));
                         }
@@ -236,6 +242,7 @@ pub(super) fn footprint_shapes<'a>(
         shape.model_files.sort();
         shape.pad_properties.sort();
         shape.pad_zones.sort();
+        shape.pad_pins.sort();
         out.insert(reference, shape);
     }
     out
@@ -320,6 +327,24 @@ pub(super) fn verify_board_matches_what_was_sent(
                 "{reference}: sent {} pad zone settings, board now has {}",
                 want.pad_zones.len(),
                 got.pad_zones.len()
+            ));
+        }
+        if got.pad_pins != want.pad_pins {
+            // Only the pads that differ, as for the fabrication properties.
+            let unlike = |a: &[(String, PadPin)], b: &[(String, PadPin)]| {
+                a.iter()
+                    .filter(|entry| !b.contains(entry))
+                    .map(|(number, pin)| {
+                        format!("{number} {:?} {:?}", pin.pin_function, pin.pin_type)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            suspicious.push(format!(
+                "{reference}: pad pins sent but not on the board [{}], on the board but not \
+                 sent [{}]",
+                unlike(&want.pad_pins, &got.pad_pins),
+                unlike(&got.pad_pins, &want.pad_pins)
             ));
         }
         if got.reference_points != want.reference_points {
@@ -621,6 +646,7 @@ pub(super) fn board_footprint_from_instance(
         .context("KiCad returned a footprint without a definition")?;
     let mut pad_nets = BTreeMap::new();
     let mut pad_numbers = BTreeSet::new();
+    let mut pad_pins = BTreeMap::new();
     for child in &definition.items {
         // Same discriminator as `apply_footprint_fields`, for the same
         // reason: a graphic can decode as an empty pad.
@@ -641,6 +667,7 @@ pub(super) fn board_footprint_from_instance(
             continue;
         };
         pad_numbers.insert(pad.number.clone());
+        pad_pins.insert(pad.number.clone(), PadPin::of(pad.symbol_pin.as_ref()));
         if let Some(net) = pad.net.filter(|net| !net.name.is_empty()) {
             pad_nets.insert(pad.number, net.name);
         }
@@ -682,6 +709,7 @@ pub(super) fn board_footprint_from_instance(
         symbol_path: board_symbol_path(footprint.symbol_path.as_ref()),
         pad_nets,
         pad_numbers,
+        pad_pins,
         position: Point {
             x: position
                 .map(|point| copperpour_ipc::builders::nm_to_mm(point.x_nm))
@@ -941,10 +969,10 @@ pub(super) fn updates_not_carried(
                         "footprint_sheet_not_updated",
                         format!(
                             "{reference} differs from the schematic only in its sheet name, \
-                             sheet file, footprint filters or symbol-unit mapping, and owns {}, \
-                             which KiCad drops when its API updates a footprint; it is left out \
-                             of this sync, and KiCad's Update PCB from Schematic sets them in \
-                             place",
+                             sheet file, footprint filters, symbol-unit mapping or pad pins, and \
+                             owns {}, which KiCad drops when its API updates a footprint; it is \
+                             left out of this sync, and KiCad's Update PCB from Schematic sets \
+                             them in place",
                             found.described()
                         ),
                         footprint_id(kiid),

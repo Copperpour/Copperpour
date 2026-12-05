@@ -22,6 +22,8 @@ use crate::tools::library_footprint::{
 use crate::tools::pcb_board::{attempt_ipc_write, BoardWrite};
 use crate::tools::{BoundedList, ToolContext};
 use anyhow::Result;
+use copperpour_ipc::gen::kiapi::board::types::SymbolPinInfo;
+use copperpour_ipc::gen::kiapi::common::types::ElectricalPinType;
 use footprints::{
     additions_missing_pads, carries_symbol_units, kicad_10_0_7_not_carried,
     leave_out_unconnected_pins, library_fields_not_carried, net_ties_not_carried,
@@ -113,6 +115,9 @@ struct DesignComponent {
     /// footprint marked, as KiCad's Update PCB marks it (#875).
     exclude_from_bom: bool,
     pad_nets: BTreeMap<String, String>,
+    /// Each pin's function and type, by number, which KiCad's Update PCB
+    /// gives the pad of that number (#895).
+    pad_pins: BTreeMap<String, PadPin>,
     /// The pins KiCad left unconnected: each alone on its net, which is an
     /// `unconnected-…` net or has a no-connect pin type. They connect
     /// nothing, so a footprint with no pad for one (a keyed header's key)
@@ -196,6 +201,87 @@ impl SymbolSheet {
     }
 }
 
+/// The schematic pin a pad stands for: its function, the pin's name made
+/// unique with its number (`+_3`), and its electrical type as KiCad's netlist
+/// spells it (`input`, `passive+no_connect`). KiCad's Update PCB gives each
+/// pad its pin's and clears both on a pad no pin has
+/// (`updateComponentPadConnections`, #895).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+struct PadPin {
+    pin_function: String,
+    pin_type: String,
+}
+
+/// KiCad's netlist name for each electrical type its API carries
+/// (`parsePinType` and `ToProtoEnum<ELECTRICAL_PINTYPE>`, KiCad 10.0.8
+/// `pcbnew/pad.cpp:160-173`, `common/api/api_enums.cpp:545-556`).
+const PIN_TYPES: [(&str, ElectricalPinType); 12] = [
+    ("input", ElectricalPinType::EptInput),
+    ("output", ElectricalPinType::EptOutput),
+    ("bidirectional", ElectricalPinType::EptBidirectional),
+    ("tri_state", ElectricalPinType::EptTristate),
+    ("passive", ElectricalPinType::EptPassive),
+    ("free", ElectricalPinType::EptFree),
+    ("unspecified", ElectricalPinType::EptUnspecified),
+    ("power_in", ElectricalPinType::EptPowerInput),
+    ("power_out", ElectricalPinType::EptPowerOutput),
+    ("open_collector", ElectricalPinType::EptOpenCollector),
+    ("open_emitter", ElectricalPinType::EptOpenEmitter),
+    ("no_connect", ElectricalPinType::EptNoConnect),
+];
+
+impl PadPin {
+    /// A netlist node's pin as KiCad holds it once its API has carried it, so
+    /// a type the API cannot name does not plan the same update again.
+    fn from_netlist(pin_function: &str, pin_type: &str) -> Self {
+        let sent = Self {
+            pin_function: pin_function.to_string(),
+            pin_type: pin_type.to_string(),
+        };
+        Self::of(Some(&sent.symbol_pin()))
+    }
+
+    /// The pin as KiCad's API carries it: the type named before any `+`, and
+    /// whether it ends in `+no_connect` (`parsePinType`). A type KiCad does not
+    /// name is unknown.
+    fn symbol_pin(&self) -> SymbolPinInfo {
+        let named = self.pin_type.split('+').next().unwrap_or_default();
+        let pin_type = PIN_TYPES
+            .iter()
+            .find(|(name, _)| *name == named)
+            .map_or(ElectricalPinType::EptUnknown, |(_, pin_type)| *pin_type);
+        SymbolPinInfo {
+            name: self.pin_function.clone(),
+            r#type: pin_type as i32,
+            no_connect: self.pin_type.ends_with("+no_connect"),
+        }
+    }
+
+    /// A pad's pin as KiCad's API reports it, spelled as `PAD::Deserialize`
+    /// spells it (KiCad 10.0.8 `pcbnew/pad.cpp:258-266`): an unknown type is
+    /// none, and `no_connect` is kept only with a type.
+    fn of(pin: Option<&SymbolPinInfo>) -> Self {
+        let Some(pin) = pin else {
+            return Self::default();
+        };
+        let pin_type = PIN_TYPES
+            .iter()
+            .find(|(_, pin_type)| *pin_type as i32 == pin.r#type)
+            .map(|(name, _)| {
+                if pin.no_connect {
+                    format!("{name}+no_connect")
+                } else {
+                    name.to_string()
+                }
+            })
+            .unwrap_or_default();
+        Self {
+            pin_function: pin.name.clone(),
+            pin_type,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 struct Point {
     x: f64,
@@ -221,6 +307,8 @@ struct BoardFootprint {
     /// Every pad the live footprint has, netted or not. `pad_nets` holds only
     /// pads that carry a net, so it cannot answer whether a pad exists.
     pad_numbers: BTreeSet<String>,
+    /// Each pad's pin, by number (#895).
+    pad_pins: BTreeMap<String, PadPin>,
     position: Point,
     rotation: f64,
     layer: String,
@@ -335,6 +423,8 @@ enum PlannedChange {
         /// need not have (`leave_out_unconnected_pins`).
         #[serde(skip)]
         unconnected_pins: BTreeSet<String>,
+        /// Every pin the footprint's pads receive, by pad number (#895).
+        pad_pins: BTreeMap<String, PadPin>,
         position: Point,
         /// Every symbol field the footprint receives.
         fields: Vec<SymbolField>,
@@ -354,14 +444,17 @@ enum PlannedChange {
         /// need not have (`leave_out_unconnected_pins`).
         #[serde(skip)]
         unconnected_pins: BTreeSet<String>,
+        /// Only the pads whose pin the footprint lacks or differs on, each
+        /// with the pin it takes; an empty pin clears one (#895).
+        pad_pins: BTreeMap<String, PadPin>,
         preserve: PreservedBoardState,
         /// Only the symbol fields whose value the footprint lacks or differs on.
         fields: Vec<SymbolField>,
         /// The sheet the footprint takes, whether or not it differs (#237).
         #[serde(flatten)]
         sheet: SymbolSheet,
-        /// The footprint differs from its symbol in its sheet or its units
-        /// alone (#237, #682).
+        /// The footprint differs from its symbol in its sheet, its units or
+        /// its pads' pins alone (#237, #682, #895).
         #[serde(skip)]
         sheet_only: bool,
         /// The schematic names another footprint: the placed one is rebuilt
