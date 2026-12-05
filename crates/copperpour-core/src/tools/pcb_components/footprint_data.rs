@@ -971,6 +971,8 @@ struct LibraryFootprintData {
     /// The library's net-tie pad groups, which KiCad's API keeps from
     /// 10.0.1 (#85).
     net_ties: Vec<copperpour_ipc::gen::kiapi::board::types::NetTieDefinition>,
+    /// The library's rule areas (#1047).
+    rule_areas: Vec<crate::tools::library_footprint::LibraryRuleArea>,
     unsupported: Vec<String>,
 }
 
@@ -1037,6 +1039,7 @@ impl PreparedFootprintPlacement {
             margins: crate::tools::library_footprint::SolderMargins::of_footprint(&root)?,
             points: crate::tools::library_footprint::points(&root)?,
             net_ties: crate::tools::library_footprint::net_ties(&root)?,
+            rule_areas: crate::tools::library_footprint::rule_areas(&root)?,
             unsupported: crate::tools::library_footprint::unsupported_features(&root)?,
         };
         let board_sexp = if let Some(dir) = project_dir {
@@ -1255,6 +1258,16 @@ impl PreparedFootprintPlacement {
         if carried.net_ties {
             definition.net_ties = library.net_ties.clone();
         }
+        // On the front, with every layer the library names: KiCad keeps them
+        // all until it saves the board, as for a footprint it placed itself.
+        crate::tools::library_footprint::apply_rule_areas(
+            definition,
+            &library.rule_areas,
+            &position,
+            self.front_rotation,
+            None,
+            false,
+        )?;
         if let Ok(properties) = &library.properties {
             apply_library_properties(&mut footprint, properties, reference, &self.value)?;
         }

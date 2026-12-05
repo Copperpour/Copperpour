@@ -1368,9 +1368,9 @@ async fn place_component_carries_net_tie_pad_groups() {
     }
 }
 
-/// Oracle test (#85): placing the stock Antenova antenna on KiCad 10.0.8
-/// sends the net-tie group KiCad reported for it in `issue_300_u8.ipc.bin`.
-/// Its keepout zone is still left out, and listed; its group is not.
+/// Oracle test (#85, #1047): placing the stock Antenova antenna on KiCad
+/// 10.0.8 sends the net-tie group and the keepout rule area KiCad reported
+/// for it in `issue_300_u8.ipc.bin`, and lists neither as left out.
 #[tokio::test]
 async fn place_component_carries_the_net_tie_kicad_reports() {
     let dir = tempfile::tempdir().unwrap();
@@ -1397,16 +1397,33 @@ async fn place_component_carries_the_net_tie_kicad_reports() {
     .await;
     assert!(!is_error, "{text}");
     let out: Value = serde_json::from_str(&text).unwrap();
-    assert!(out["not_carried"].to_string().contains("zone"), "{out}");
-    assert!(!out["not_carried"].to_string().contains("net_tie"), "{out}");
+    assert!(out.get("not_carried").is_none(), "{out}");
     let oracle = FootprintInstance::decode(
         include_bytes!("../../../tests/fixtures/issue_300_u8.ipc.bin").as_slice(),
     )
     .unwrap();
-    assert_eq!(
-        held_footprint(&store).definition.unwrap().net_ties,
-        oracle.definition.unwrap().net_ties
-    );
+    let held = held_footprint(&store).definition.unwrap();
+    let oracle = oracle.definition.unwrap();
+    assert_eq!(held.net_ties, oracle.net_ties);
+    // Without what KiCad assigns itself: ids, the parent and the empty fill
+    // it reports for a rule area.
+    let zones = |definition: &kiapi::board::types::Footprint| {
+        definition
+            .items
+            .iter()
+            .filter(|item| any_is(item, "kiapi.board.types.Zone"))
+            .map(|item| {
+                let mut zone = kiapi::board::types::Zone::decode(item.value.as_slice()).unwrap();
+                zone.id = None;
+                zone.parent = None;
+                zone.filled_polygons.clear();
+                zone.layers.sort_unstable();
+                zone
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(zones(&held).len(), 1);
+    assert_eq!(zones(&held), zones(&oracle));
 }
 
 /// On KiCad 10.0.0, which would keep each group as one pad,

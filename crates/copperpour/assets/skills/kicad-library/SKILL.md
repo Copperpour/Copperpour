@@ -87,6 +87,9 @@ update_footprints_from_library(
   changed group plans `net_ties`. KiCad 10.0.0's API cannot keep them, so there
   a net-tie footprint is refused, and placement leaves the groups out and lists
   them in `not_carried`.
+- Rule areas inside the footprint come from the library, as KiCad's update
+  takes them; a changed or removed one plans a rule-area change. A copper
+  zone in a footprint, or a rule area outline with arcs, is not carried.
 - A stale plan, unresolved library, removed connected pad, or unsupported
   library content returns a non-mutating conflict for the whole selection.
 
