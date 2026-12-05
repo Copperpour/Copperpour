@@ -530,9 +530,29 @@ pub(super) fn build_footprint_graphics(
     }
 }
 
+/// Which pads choose the courtyard sides.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CourtyardSides {
+    /// Every pad's sides, with any through hole counting as both sides.
+    AllPads,
+    /// Copper pads only. A non-plated hole marks no side, as in KiCad's own
+    /// SMD connector footprints with locating holes. Only the EasyEDA
+    /// importer uses it.
+    #[cfg_attr(not(feature = "jlcpcb"), allow(dead_code))]
+    CopperPads,
+}
+
 pub(crate) async fn handle_create_footprint(
     args: &serde_json::Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    create_footprint(args, ctx, CourtyardSides::AllPads).await
+}
+
+pub(crate) async fn create_footprint(
+    args: &serde_json::Value,
     _ctx: &ToolContext,
+    courtyard_sides: CourtyardSides,
 ) -> anyhow::Result<CallToolResult> {
     let output = get_path(args, "output")?;
     // Both are schema-required. Defaulting them meant a call with neither
@@ -627,10 +647,13 @@ pub(crate) async fn handle_create_footprint(
         } else {
             vec!["*.Cu", "*.Mask"]
         };
-        let both = matches!(pad_type.as_str(), "thru_hole" | "np_thru_hole")
-            || layer_names.contains(&"*.Cu");
-        front |= both || layer_names.contains(&"F.Cu");
-        back |= both || layer_names.contains(&"B.Cu");
+        let marks_sides = courtyard_sides == CourtyardSides::AllPads || pad_type != "np_thru_hole";
+        if marks_sides {
+            let both = matches!(pad_type.as_str(), "thru_hole" | "np_thru_hole")
+                || layer_names.contains(&"*.Cu");
+            front |= both || layer_names.contains(&"F.Cu");
+            back |= both || layer_names.contains(&"B.Cu");
+        }
         let layers = kicad_pad_layers(&layer_names);
 
         // KiCad keeps a pad's orientation in [0, 360) (`EDA_ANGLE::Normalize`).

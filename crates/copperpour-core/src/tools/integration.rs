@@ -110,7 +110,7 @@ pub fn tools() -> Vec<ToolDef> {
         #[cfg(feature = "jlcpcb")]
         tool!(
             "import_jlcpcb_part",
-            "Import a symbol and footprint directly from JLCPCB / EasyEDA by LCSC part number (e.g. 'C2856837'). Converts pins, pads, graphics, and custom properties (LCSC, MPN, Manufacturer, JLCPCB_Class, verified datasheet URL), saves to the project's KiCad symbol and footprint libraries, idempotently registers both in sym-lib-table and fp-lib-table, optionally downloads/attaches a 3D model (.step or VRML .wrl) with converted offset and rotation when include_3d is true, and optionally places the component onto the schematic. Requested 3D failures return an error with partial import paths and skip placement; inspect uncertain outcomes before retrying.",
+            "Import a symbol and footprint directly from JLCPCB / EasyEDA by LCSC part number (e.g. 'C2856837'). Converts pins, pads, standalone non-plated holes, graphics, and custom properties (LCSC, MPN, Manufacturer, JLCPCB_Class, verified datasheet URL), saves to the project's KiCad symbol and footprint libraries, idempotently registers both in sym-lib-table and fp-lib-table, optionally downloads/attaches a 3D model (.step or VRML .wrl) with converted offset and rotation when include_3d is true, and optionally places the component onto the schematic. Requested 3D failures return an error with partial import paths and skip placement; inspect uncertain outcomes before retrying.",
             json!({
                 "type": "object",
                 "properties": {
