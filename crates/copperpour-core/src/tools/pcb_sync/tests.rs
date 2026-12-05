@@ -975,7 +975,8 @@ fn exported_netlist(components: &[(&str, &str, &[&str])]) -> String {
 /// footprint with the KIID sent, as KiCad does.
 struct ServedSync {
     _temp: tempfile::TempDir,
-    _kicad: crate::test_support::MockIpcServer,
+    /// Taken by `stop_kicad`.
+    kicad: std::sync::Mutex<Option<crate::test_support::MockIpcServer>>,
     handler: crate::mcp::handler::McpHandler,
     schematic: PathBuf,
     board: PathBuf,
@@ -1062,6 +1063,13 @@ enum SyncReplyFault {
     CommandMissingStatus(&'static str),
     CommandMissingPayload(&'static str),
     BeginRejected,
+    /// The command answers `AS_BUSY` or `AS_NOT_READY` with KiCad's own
+    /// message: KiCad is held by a dialog, a tool or a zone fill, or is
+    /// still starting.
+    CommandUnready(
+        &'static str,
+        copperpour_ipc::gen::kiapi::common::ApiStatusCode,
+    ),
     UpdateRejected {
         status: copperpour_ipc::gen::kiapi::common::ApiStatusCode,
         wrong_create_reply_type: bool,
@@ -1310,6 +1318,18 @@ impl ServedSync {
                         reject(
                             kiapi::common::ApiStatusCode::AsBadRequest,
                             "test rejected command",
+                        )
+                    }
+                    (Some(SyncReplyFault::CommandUnready(command, status)), _)
+                        if command == name =>
+                    {
+                        reject(
+                            status,
+                            if status == kiapi::common::ApiStatusCode::AsBusy {
+                                "KiCad is busy and cannot respond to API requests right now"
+                            } else {
+                                "KiCad is not ready to reply"
+                            },
                         )
                     }
                     (Some(SyncReplyFault::UpdateRejected { status, .. }), "UpdateItems") => {
@@ -1908,7 +1928,7 @@ impl ServedSync {
         .expect("handler builds");
         Self {
             _temp: temp,
-            _kicad: kicad,
+            kicad: std::sync::Mutex::new(Some(kicad)),
             handler,
             schematic,
             board,
@@ -1930,6 +1950,11 @@ impl ServedSync {
             keeps_copper,
             fails_copper_readback,
         }
+    }
+
+    /// Stop the mock KiCad: nothing answers at its endpoint from now on.
+    fn stop_kicad(&self) {
+        drop(self.kicad.lock().unwrap().take());
     }
 
     /// Have `GetVersion` answer `major.minor.patch` from now on.

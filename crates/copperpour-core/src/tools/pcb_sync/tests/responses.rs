@@ -1480,3 +1480,180 @@ async fn a_negative_limit_or_an_empty_output_is_refused_by_the_schema() {
     }
     assert!(served.sent_footprints().is_empty());
 }
+
+/// A reporter in an isolated store with one synthetic report in it, so a
+/// refusal that files nothing is told apart from a store that captures
+/// nothing.
+#[cfg(feature = "issue-reporting")]
+fn capturing_sync_reporter(
+    served: &ServedSync,
+) -> (tempfile::TempDir, Arc<IssueReporter>, Arc<AtomicUsize>) {
+    let (store, reporter, sent) = isolated_sync_reporter(served);
+    reporter.capture_tool_error(
+        "capture_control",
+        "handler_error",
+        "synthetic positive control",
+        None,
+        None,
+        Vec::new(),
+    );
+    assert_eq!(reporter.list_pending().len(), 1);
+    (store, reporter, sent)
+}
+
+#[cfg(feature = "issue-reporting")]
+fn assert_no_new_report(reporter: &IssueReporter, sent: &AtomicUsize, reply: &serde_json::Value) {
+    let reports = reporter.list_pending();
+    assert_eq!(reports.len(), 1, "the refusal added a report: {reply:#}");
+    assert_eq!(reports[0].payload.tool.as_deref(), Some("capture_control"));
+    assert_eq!(reports[0].count, 1, "the refusal incremented a report");
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+}
+
+/// KiCad answering that it cannot take requests before any edit is a
+/// refusal with its kind, and is not reported (#1062): `AS_BUSY` to a
+/// planning read, whether the sync's snapshot read returns it early or a
+/// later read propagates it, and to `BeginCommit`; `AS_NOT_READY` to the
+/// board binding.
+#[tokio::test]
+async fn sync_refuses_an_unready_kicad_before_any_edit_without_a_report() {
+    use ApiStatusCode::{AsBusy, AsNotReady};
+    let netlist = additions(1);
+    let moving = netlist_moving_off("GND");
+    for (command, status, apply) in [
+        ("GetItems", AsBusy, false),
+        ("GetConnectedItems", AsBusy, false),
+        ("BeginCommit", AsBusy, true),
+        ("GetOpenDocuments", AsNotReady, false),
+    ] {
+        let served = if command == "GetConnectedItems" {
+            served_with_gnd_copper().await
+        } else {
+            ServedSync::new().await
+        };
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, sent) = capturing_sync_reporter(&served);
+        let before = std::fs::read(&served.board).unwrap();
+        let mut request = json!({});
+        let netlist = if command == "GetConnectedItems" {
+            let routed = served.dry_run(&moving).await;
+            request["acknowledged_net_changes"] = acknowledging_each(&routed);
+            moving.as_str()
+        } else {
+            netlist.as_str()
+        };
+        if apply {
+            let plan = served.dry_run(netlist).await;
+            assert_eq!(plan["status"], "ready", "{plan:#}");
+            request["dry_run"] = json!(false);
+            request["expected_plan_revision"] = plan["plan_revision"].clone();
+        }
+        *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::CommandUnready(command, status));
+        let (is_error, refused) = served.sync(netlist, request.clone()).await;
+
+        assert!(is_error, "{command}: {refused:#}");
+        assert_eq!(refused["error"]["kind"], "plan_blocked", "{refused:#}");
+        assert_eq!(refused["error"]["operation"], "update_pcb_from_schematic");
+        let message = refused["diagnostics"][0]["message"].as_str().unwrap();
+        assert_eq!(refused["error"]["reasons"], json!([message]));
+        let (premise, name) = if status == AsBusy {
+            ("KiCad is busy", "AS_BUSY")
+        } else {
+            ("KiCad is not ready", "AS_NOT_READY")
+        };
+        assert!(
+            message.starts_with(premise) && message.contains(name),
+            "{refused:#}"
+        );
+        assert_eq!(refused["recovery"]["mutation_outcome"], "none");
+        assert_eq!(refused["recovery"]["evidence"]["status"], name);
+        assert_eq!(refused["status"], "conflict");
+        assert_eq!(refused["outcome"]["status"], "failed");
+        assert_eq!(refused["outcome"]["retry"]["scope"], "whole_request");
+        assert_eq!(served.sent(command), 1, "{command}");
+        assert_eq!(served.sent("BeginCommit"), usize::from(apply));
+        for edit in ["CreateItems", "UpdateItems", "DeleteItems", "EndCommit"] {
+            assert_eq!(served.sent(edit), 0, "{command}: {edit}");
+        }
+        assert_eq!(std::fs::read(&served.board).unwrap(), before);
+        #[cfg(feature = "issue-reporting")]
+        assert_no_new_report(&reporter, &sent, &refused);
+        if apply {
+            // Nothing was applied: the plan the caller holds is still current.
+            *served.reply_fault.lock().unwrap() = None;
+            let again = served.dry_run(netlist).await;
+            assert_eq!(again["plan_revision"], request["expected_plan_revision"]);
+        }
+    }
+}
+
+/// What the board gate refuses before the sync reads the board keeps the
+/// gate's kind, and is not reported (#1062): KiCad never reached, KiCad
+/// holding another board, and a board seen live whose KiCad is gone.
+#[tokio::test]
+async fn sync_keeps_the_kind_of_a_board_gate_refusal_without_a_report() {
+    let netlist = additions(1);
+    for case in ["never reached", "another board", "lost"] {
+        let served = ServedSync::new().await;
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, sent) = capturing_sync_reporter(&served);
+        let mut request = json!({});
+        let other = served.board.with_file_name("other.kicad_pcb");
+        match case {
+            "never reached" => served.stop_kicad(),
+            "another board" => {
+                std::fs::copy(&served.board, &other).unwrap();
+                request["board"] = json!(other.to_string_lossy());
+            }
+            _ => {
+                assert_eq!(served.dry_run(&netlist).await["status"], "ready");
+                served.stop_kicad();
+            }
+        }
+        let before = std::fs::read(&served.board).unwrap();
+        let (is_error, refused) = served.sync(&netlist, request).await;
+
+        assert!(is_error, "{case}: {refused:#}");
+        let message = refused["diagnostics"][0]["message"].as_str().unwrap();
+        match case {
+            "lost" => {
+                assert_eq!(
+                    refused["error"]["kind"], "unsafe_file_fallback",
+                    "{refused:#}"
+                );
+                assert_eq!(refused["error"]["reason"], "board_previously_observed_live");
+                assert!(
+                    message.contains("Copperpour previously reached KiCad"),
+                    "{message}"
+                );
+            }
+            _ => {
+                assert_eq!(
+                    refused["error"]["kind"], "editor_unavailable",
+                    "{refused:#}"
+                );
+                assert_eq!(refused["error"]["editor"], "pcb");
+                let premise = refused["error"]["reason"].as_str().unwrap();
+                assert!(message.starts_with(premise), "{refused:#}");
+                assert!(message.contains("live-IPC-only"), "{message}");
+                let observed = if case == "never reached" {
+                    "KiCad IPC is unreachable."
+                } else {
+                    "KiCad is reachable but"
+                };
+                assert!(premise.starts_with(observed), "{refused:#}");
+            }
+        }
+        assert_eq!(refused["status"], "conflict");
+        assert_eq!(refused["diagnostics"][0]["code"], "preflight_conflict");
+        assert_eq!(refused["outcome"]["status"], "failed");
+        assert_eq!(refused["outcome"]["source"], "unresolved");
+        assert_eq!(served.sent("BeginCommit"), 0);
+        assert_eq!(std::fs::read(&served.board).unwrap(), before);
+        if case == "another board" {
+            assert_eq!(std::fs::read(&other).unwrap(), before);
+        }
+        #[cfg(feature = "issue-reporting")]
+        assert_no_new_report(&reporter, &sent, &refused);
+    }
+}
