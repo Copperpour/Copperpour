@@ -1,8 +1,7 @@
-//! Routing items (tracks, arcs and vias) as `set_routing_lock` selects, plans
-//! and reports them: the selection (`uuids`, `nets` or `all`, narrowed by
-//! `item_types`), the plan revision and `set_via_positions`' outcome envelope.
-//! Kept apart from the tool so other bulk edits of existing routing can share
-//! the same selection.
+//! Routing items (tracks, arcs and vias) as `set_routing_lock` and
+//! `delete_routing` select, plan and report them: the selection (`uuids`,
+//! `nets` or `all`, narrowed by `item_types`), the plan revision and
+//! `set_via_positions`' outcome envelope.
 
 use super::pcb_via_positions::envelope;
 use crate::hex::encode_hex;
@@ -102,6 +101,10 @@ impl Item {
             Item::Arc(item) => item.locked,
             Item::Via(item) => item.locked,
         }
+    }
+
+    pub(super) fn is_unlocked(&self) -> bool {
+        self.locked() == LockedState::LsUnlocked as i32
     }
 
     pub(super) fn with_locked(&self, state: LockedState) -> Self {
@@ -379,6 +382,20 @@ pub(super) fn read_first<T>(
         ))),
         Err(error) => Err(error),
     }
+}
+
+/// A read inside the commit, before any change is sent. Its reply may be lost
+/// (`IpcOutcomeUnknown`), but a read changes nothing, so the loss is raised as
+/// a plain failure: the commit helper then drops the open commit and requires
+/// KiCad to confirm the drop, rather than leaving the commit open.
+pub(super) fn read_inside<T>(read: anyhow::Result<T>) -> anyhow::Result<T> {
+    read.map_err(|error| {
+        if error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
+            anyhow::anyhow!("a read before the change got no usable reply: {error:#}")
+        } else {
+            error
+        }
+    })
 }
 
 /// A SHA-256 plan revision over `tag`, the document, the board text and

@@ -1,5 +1,5 @@
-//! A fake KiCad holding routing, for the `set_routing_lock` served-dispatch
-//! tests. It answers deletions too, so a test sees any stray one.
+//! A fake KiCad holding routing, shared by the `set_routing_lock` and
+//! `delete_routing` served-dispatch tests.
 use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::test_support::MockIpcServer;
@@ -366,13 +366,14 @@ fn answer(
             let request = commands::DeleteItems::decode(bytes).unwrap();
             state.deletes += 1;
             let mut deleted_items = Vec::new();
+            let refused = state.refuse || state.refuse_but_apply;
             for id in &request.item_ids {
-                if !state.refuse && !state.ignore {
+                if (!state.refuse && !state.ignore) || state.refuse_but_apply {
                     state.items.remove(&id.value);
                 }
                 deleted_items.push(commands::ItemDeletionResult {
                     id: Some(id.clone()),
-                    status: if state.refuse {
+                    status: if refused {
                         commands::ItemDeletionStatus::IdsImmutable
                     } else {
                         commands::ItemDeletionStatus::IdsOk
@@ -655,11 +656,18 @@ async fn malformed_selections_are_refused_before_kicad_is_asked() {
             "set_routing_lock",
             json!({"locked": true, "all": true, "colour": "red"}),
         ),
+        ("delete_routing", json!({"uuids": []})),
+        (
+            "delete_routing",
+            json!({"nets": ["GND"], "include_locked": "yes"}),
+        ),
+        ("delete_routing", json!({"all": true, "locked": true})),
         // Valid for the schema, refused by the handler's own check.
         (
             "set_routing_lock",
             json!({"locked": true, "all": true, "dry_run": false}),
         ),
+        ("delete_routing", json!({"all": true, "dry_run": false})),
     ] {
         let (error, body) = scene.call(tool, args.clone()).await;
         assert!(error, "{args}: {body}");
@@ -827,6 +835,10 @@ async fn a_board_kicad_does_not_hold_is_refused() {
             "set_routing_lock",
             json!({"locked": false, "nets": ["GND"]}),
         ),
+        (
+            "delete_routing",
+            json!({"all": true, "include_locked": true}),
+        ),
     ] {
         let mut args = args;
         args["board"] = json!(other);
@@ -868,6 +880,13 @@ async fn refusals_are_not_reported_and_an_uncertain_write_is() {
         (
             "set_routing_lock",
             json!({"locked": true, "all": true, "dry_run": false,
+                "expected_plan_revision": "sha256:0"}),
+            "stale_target",
+        ),
+        ("delete_routing", json!({"nets": ["ROW1"]}), "plan_blocked"),
+        (
+            "delete_routing",
+            json!({"all": true, "include_locked": true, "dry_run": false,
                 "expected_plan_revision": "sha256:0"}),
             "stale_target",
         ),

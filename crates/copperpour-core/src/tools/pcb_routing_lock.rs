@@ -5,7 +5,7 @@
 //! blind, buried or micro vias, locked or not.
 
 use super::pcb_routing_items::{
-    blocked, board_snapshot, parse_mode, parse_picked, read_first, revision, select,
+    blocked, board_snapshot, parse_mode, parse_picked, read_first, read_inside, revision, select,
     selection_properties, serve, stale, Item, Picked, Refusal, Selected,
 };
 use super::pcb_via_positions::uncertain;
@@ -107,20 +107,6 @@ fn read_back(
         "a changed item is missing from the readback"
     );
     Ok(items)
-}
-
-/// A read inside the commit, before any update is sent. Its reply may be lost
-/// (`IpcOutcomeUnknown`), but a read changes nothing, so the loss is raised as
-/// a plain failure: the commit helper then drops the open commit and requires
-/// KiCad to confirm the drop, rather than leaving the commit open.
-fn read_inside<T>(read: anyhow::Result<T>) -> anyhow::Result<T> {
-    read.map_err(|error| {
-        if error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
-            anyhow::anyhow!("a read before the update got no usable reply: {error:#}")
-        } else {
-            error
-        }
-    })
 }
 
 fn counts(items: &BTreeMap<String, Item>) -> Value {

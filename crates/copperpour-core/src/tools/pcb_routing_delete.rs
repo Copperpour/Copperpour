@@ -1,0 +1,413 @@
+//! Delete existing routing (tracks, arcs and vias) in one revision-bound live
+//! commit, returning what was deleted, per net, and a plan that recreates it
+//! with `apply_copper`. Together with `set_routing_lock` and the Specctra
+//! round trip it re-routes named nets: delete their copper, lock the rest,
+//! export, route, compare the plan's per-net figures with these, then apply
+//! the session or put the old copper back.
+
+use super::pcb_routing_items::{
+    blocked, board_snapshot, parse_mode, parse_picked, read_first, read_inside, revision, select,
+    selection_properties, serve, stale, Item, Picked, Refusal, Selected,
+};
+use super::pcb_via_positions::uncertain;
+use crate::mcp::protocol::CallToolResult;
+use crate::tool;
+use crate::tools::{opt_bool_flag, BoardAccess, ToolContext, ToolDef};
+use copperpour_ipc::builders::{layer_name, nm_to_mm};
+use copperpour_ipc::client::{IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
+use copperpour_ipc::gen::kiapi::board::types::{BoardLayer, ViaType};
+use copperpour_ipc::gen::kiapi::common::types::{DocumentSpecifier, Vector2};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+const OPERATION: &str = "delete_routing";
+
+pub(crate) fn tool() -> ToolDef {
+    let mut properties = selection_properties();
+    properties["board"] = json!({"type": "string",
+        "description": "Path of the .kicad_pcb KiCad holds open"});
+    properties["include_locked"] = json!({"type": "boolean", "default": false,
+        "description": "Also delete locked items; otherwise a locked item refuses the request"});
+    tool!(
+        "delete_routing",
+        "Delete existing tracks, arcs and vias on the board open in KiCad, in one live commit \
+         and undo step. Select them by `uuids`, by `nets` (every routing item on those nets), or \
+         with `all: true`; `item_types` narrows the selection to track, arc and/or via. A locked \
+         item refuses the request (plan_blocked) unless `include_locked: true`, as does a UUID \
+         that is not a track, arc or via of the requested kinds; requested nets with no routing \
+         are named. Dry run by default; apply requires its expected_plan_revision, and a board \
+         changed since the dry run is stale_target. The response gives, per net, the deleted \
+         copper (track count and length per layer, arc count, via count) and `restore_plan`, \
+         the deleted tracks and vias in `apply_copper`'s argument shape, so a rejected re-route \
+         can put them back; arcs, which `apply_copper` cannot create, and vias without a \
+         padstack are listed in `not_restorable`. After the commit every deleted UUID is read \
+         back as absent; an unconfirmed outcome is mutation_outcome_uncertain with the UUIDs to \
+         inspect. No save and no zone refill.",
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": ["board"],
+            "oneOf": [
+                {"required": ["uuids"]},
+                {"required": ["nets"]},
+                {"required": ["all"]}
+            ]
+        }),
+        |args, ctx| async move { handle_delete_routing(args, ctx).await }
+    )
+    .with_board_access(BoardAccess::LiveOnly)
+}
+
+#[derive(Debug)]
+struct Request {
+    picked: Picked,
+    include_locked: bool,
+    dry: bool,
+    expected: Option<String>,
+}
+
+fn parse(args: &Value) -> Refusal<Request> {
+    let picked = parse_picked(args)?;
+    let include_locked = opt_bool_flag(args, "include_locked")?.unwrap_or(false);
+    let (dry, expected) = parse_mode(args)?;
+    Ok(Request {
+        picked,
+        include_locked,
+        dry,
+        expected,
+    })
+}
+
+fn layer(raw: i32) -> String {
+    BoardLayer::try_from(raw)
+        .ok()
+        .and_then(layer_name)
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+fn mm(point: Option<Vector2>) -> (f64, f64) {
+    let point = point.unwrap_or_default();
+    (nm_to_mm(point.x_nm), nm_to_mm(point.y_nm))
+}
+
+fn distance(a: (f64, f64), b: (f64, f64)) -> f64 {
+    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+}
+
+/// Length of the circular arc through `start`, `mid` and `end`, or the
+/// chord sum when the three points are collinear.
+fn arc_length(start: (f64, f64), mid: (f64, f64), end: (f64, f64)) -> f64 {
+    let (ax, ay) = start;
+    let (bx, by) = mid;
+    let (cx, cy) = end;
+    let d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+    if d.abs() < 1e-12 {
+        return distance(start, mid) + distance(mid, end);
+    }
+    let ux = ((ax * ax + ay * ay) * (by - cy)
+        + (bx * bx + by * by) * (cy - ay)
+        + (cx * cx + cy * cy) * (ay - by))
+        / d;
+    let uy = ((ax * ax + ay * ay) * (cx - bx)
+        + (bx * bx + by * by) * (ax - cx)
+        + (cx * cx + cy * cy) * (bx - ax))
+        / d;
+    let radius = distance((ux, uy), start);
+    let angle = |(x, y): (f64, f64)| (y - uy).atan2(x - ux);
+    let (a0, a1, a2) = (angle(start), angle(mid), angle(end));
+    let sweep = |from: f64, to: f64| (to - from).rem_euclid(std::f64::consts::TAU);
+    // The arc runs from start to end through mid, in whichever direction holds mid.
+    let ccw = sweep(a0, a2);
+    let total = if sweep(a0, a1) <= ccw {
+        ccw
+    } else {
+        std::f64::consts::TAU - ccw
+    };
+    radius * total
+}
+
+fn round3(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+/// Per-net figures of `items`, and the plan that recreates the tracks and
+/// vias with `apply_copper`, plus the arcs it cannot.
+fn summarize(items: &BTreeMap<String, Item>) -> (Value, Value, Vec<String>) {
+    #[derive(Default)]
+    struct Net {
+        tracks: usize,
+        length: BTreeMap<String, f64>,
+        arcs: usize,
+        vias: usize,
+    }
+    let mut nets: BTreeMap<String, Net> = BTreeMap::new();
+    let mut tracks = Vec::new();
+    let mut vias = Vec::new();
+    let mut not_restorable = Vec::new();
+    for (id, item) in items {
+        let net = nets.entry(item.net().to_string()).or_default();
+        match item {
+            Item::Track(track) => {
+                let (start, end) = (mm(track.start), mm(track.end));
+                let name = layer(track.layer);
+                net.tracks += 1;
+                *net.length.entry(name.clone()).or_default() += distance(start, end);
+                tracks.push(json!({
+                    "start": {"x": start.0, "y": start.1},
+                    "end": {"x": end.0, "y": end.1},
+                    "layer": name,
+                    "net": item.net(),
+                    "width": nm_to_mm(track.width.map_or(0, |width| width.value_nm)),
+                }));
+            }
+            Item::Arc(arc) => {
+                let name = layer(arc.layer);
+                net.arcs += 1;
+                *net.length.entry(name).or_default() +=
+                    arc_length(mm(arc.start), mm(arc.mid), mm(arc.end));
+                not_restorable.push(id.clone());
+            }
+            Item::Via(via) => {
+                net.vias += 1;
+                let stack = via.pad_stack.as_ref();
+                let drill = stack.and_then(|stack| stack.drill.as_ref());
+                let diameter = drill
+                    .and_then(|drill| drill.diameter)
+                    .map(|diameter| nm_to_mm(diameter.x_nm));
+                let size = stack
+                    .and_then(|stack| stack.copper_layers.first())
+                    .and_then(|layer| layer.size)
+                    .map(|size| nm_to_mm(size.x_nm));
+                // apply_copper needs both; without KiCad's padstack there is
+                // nothing to recreate the via from.
+                let (Some(drill), Some(diameter), Some(size)) = (drill, diameter, size) else {
+                    not_restorable.push(id.clone());
+                    continue;
+                };
+                let (x, y) = mm(via.position);
+                let mut row = json!({
+                    "position": {"x": x, "y": y},
+                    "net": item.net(),
+                    "drill": diameter,
+                    "size": size,
+                });
+                let kind = match ViaType::try_from(via.r#type).ok() {
+                    Some(ViaType::VtBlind) | Some(ViaType::VtBlindBuried) => Some("blind"),
+                    Some(ViaType::VtBuried) => Some("buried"),
+                    Some(ViaType::VtMicro) => Some("micro"),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    row["via_type"] = json!(kind);
+                    row["start_layer"] = json!(layer(drill.start_layer));
+                    row["end_layer"] = json!(layer(drill.end_layer));
+                }
+                vias.push(row);
+            }
+        }
+    }
+    let per_net = nets
+        .into_iter()
+        .map(|(name, net)| {
+            let total: f64 = net.length.values().sum();
+            (
+                name,
+                json!({
+                    "track_count": net.tracks,
+                    "arc_count": net.arcs,
+                    "via_count": net.vias,
+                    "length_mm": round3(total),
+                    "length_mm_by_layer": net
+                        .length
+                        .into_iter()
+                        .map(|(layer, length)| (layer, round3(length)))
+                        .collect::<BTreeMap<_, _>>(),
+                }),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    (
+        json!(per_net),
+        json!({"tracks": tracks, "vias": vias}),
+        not_restorable,
+    )
+}
+
+/// The requested UUIDs that are still on the board.
+fn still_present(
+    client: &KiCadIpcClient,
+    document: &DocumentSpecifier,
+    ids: &[String],
+) -> anyhow::Result<Vec<String>> {
+    let mut present = Vec::new();
+    for any in client.get_items_by_id_in(document.clone(), ids)? {
+        if let Some(item) = Item::decode(&any)? {
+            if let Some(id) = item.id() {
+                present.push(id.to_string());
+            }
+        }
+    }
+    Ok(present)
+}
+
+fn apply(
+    client: &KiCadIpcClient,
+    document: &DocumentSpecifier,
+    path: &Path,
+    request: Request,
+) -> anyhow::Result<CallToolResult> {
+    // Reads before any commit: a lost reply sent nothing.
+    let contents = match read_first(OPERATION, board_snapshot(client, document))? {
+        Ok(contents) => contents,
+        Err(refusal) => return Ok(refusal),
+    };
+    let Selected {
+        items,
+        nets_without_routing,
+    } = match read_first(OPERATION, select(client, document, &request.picked))? {
+        Ok(Ok(selected)) => selected,
+        Ok(Err(reasons)) => return Ok(blocked(OPERATION, reasons)),
+        Err(refusal) => return Ok(refusal),
+    };
+    let locked: Vec<_> = items
+        .iter()
+        .filter(|(_, item)| !item.is_unlocked())
+        .map(|(id, _)| id.clone())
+        .collect();
+    if !locked.is_empty() && !request.include_locked {
+        return Ok(blocked(
+            OPERATION,
+            vec![format!(
+                "{} selected item(s) are locked or of unknown lock state; pass include_locked: \
+                 true to delete them, or unlock them first: {}",
+                locked.len(),
+                locked.join(", ")
+            )],
+        ));
+    }
+    let (per_net, restore_plan, not_restorable) = summarize(&items);
+    // The request's selector and every selected item: an apply whose
+    // selection or filter differs from the dry run is stale, even where it
+    // would delete the same items.
+    let rev = revision(
+        "delete_routing/2",
+        document,
+        &contents,
+        std::iter::once(request.picked.canonical())
+            .chain(items.values().map(|item| item.pack().value)),
+    );
+    let ids: Vec<_> = items.keys().cloned().collect();
+    let body = |dry_run: bool, source: &str| {
+        json!({
+            "dry_run": dry_run,
+            "plan_revision": rev,
+            "changed_count": ids.len(),
+            "deleted_uuids": ids,
+            "locked_deleted_count": locked.len(),
+            "nets": per_net,
+            "nets_without_routing": nets_without_routing,
+            "restore_plan": restore_plan,
+            "not_restorable": not_restorable,
+            "source": source,
+        })
+    };
+    if request.dry {
+        return Ok(CallToolResult::json(&body(true, "ipc_plan")));
+    }
+    if request.expected.as_deref() != Some(rev.as_str()) {
+        return Ok(stale(path, "routing deletion"));
+    }
+    if ids.is_empty() {
+        let mut result = body(false, "ipc_readback");
+        result["unchanged"] = json!(true);
+        return Ok(CallToolResult::json(&result));
+    }
+    let mut stale_inside = false;
+    let mut delete_attempted = false;
+    let committed =
+        client.run_commit_recovering_checked_in(document.clone(), "Delete routing", |scoped| {
+            let now = read_inside(select(scoped, document, &request.picked))?
+                .map(|selected| selected.items);
+            if read_inside(board_snapshot(scoped, document))? != contents
+                || now.as_ref() != Ok(&items)
+            {
+                stale_inside = true;
+                anyhow::bail!("live board changed before the deletion");
+            }
+            delete_attempted = true;
+            scoped.delete_items_in(document.clone(), ids.clone())
+        });
+    let inspect = |uuids: &[String], reason: String| {
+        uncertain(OPERATION, "routing item", path, uuids, reason)
+    };
+    if let Err(error) = committed {
+        if error.downcast_ref::<IpcBatchRecovered>().is_some() {
+            return Ok(crate::tools::ipc_recovered_result(&format!("{error:#}")));
+        }
+        if error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
+            return Ok(inspect(
+                &ids,
+                if delete_attempted {
+                    format!("deletion outcome cannot be confirmed: {error:#}")
+                } else {
+                    format!(
+                        "no deletion was sent, but KiCad's commit state is unknown (no reply \
+                         to BeginCommit or to the drop); the commit may still be open: {error:#}"
+                    )
+                },
+            ));
+        }
+        if stale_inside {
+            return Ok(stale(path, "routing deletion"));
+        }
+        if !delete_attempted {
+            return Ok(blocked(
+                OPERATION,
+                vec![format!(
+                    "pre-delete check failed; nothing was deleted: {error:#}"
+                )],
+            ));
+        }
+        return Ok(match still_present(client, document, &ids) {
+            Ok(present) if present.len() == ids.len() => blocked(
+                OPERATION,
+                vec![format!(
+                    "commit failed; every item verified present: {error:#}"
+                )],
+            ),
+            _ => inspect(
+                &ids,
+                format!("commit failed and the items' presence could not be verified: {error:#}"),
+            ),
+        });
+    }
+    match still_present(client, document, &ids) {
+        Ok(present) if present.is_empty() => {
+            let mut result = body(false, "ipc_readback");
+            result["undo"] = json!("One KiCad undo step; board not saved");
+            result["refill_required_before_drc"] = json!(true);
+            Ok(CallToolResult::json(&result))
+        }
+        Ok(present) => Ok(inspect(
+            &present,
+            format!(
+                "{} item(s) are still present after the commit",
+                present.len()
+            ),
+        )),
+        Err(error) => Ok(inspect(
+            &ids,
+            format!("deleted items cannot be read back: {error:#}"),
+        )),
+    }
+}
+
+async fn handle_delete_routing(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
+    serve(args, ctx, parse, apply).await
+}
+
+#[cfg(test)]
+#[path = "pcb_routing_delete_tests.rs"]
+mod tests;
