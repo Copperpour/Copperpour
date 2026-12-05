@@ -382,6 +382,15 @@ pub(crate) enum UploadOutcome {
     Uncertain,
 }
 
+/// What to do when the endpoint received the files but gave no usable link.
+pub(crate) const SENT_RECOVERY: &str =
+    "The files were sent. Keep order_id and inspect the response before starting another upload.";
+
+/// The endpoint an order's files are posted to.
+pub(crate) fn save_url(base: &str, order_id: &str) -> String {
+    format!("{base}/api/pcb_order/{order_id}/save")
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("{reason}")]
 pub(crate) struct UploadFailure {
@@ -397,7 +406,7 @@ impl UploadFailure {
             http_status: None,
             reason: format!(
                 "could not prepare the order upload: {:#}",
-                anyhow::Error::new(error)
+                anyhow::Error::new(error.without_url())
             ),
         }
     }
@@ -413,7 +422,7 @@ impl UploadFailure {
             http_status: None,
             reason: format!(
                 "the order upload request failed: {:#}",
-                anyhow::Error::new(error)
+                anyhow::Error::new(error.without_url())
             ),
         }
     }
@@ -437,7 +446,7 @@ impl UploadFailure {
     pub fn recovery(&self) -> &'static str {
         match self.outcome {
             UploadOutcome::NotSent => "Correct the failure before retrying the upload.",
-            UploadOutcome::Sent => "The files were sent. Keep order_id and inspect the response before starting another upload.",
+            UploadOutcome::Sent => SENT_RECOVERY,
             UploadOutcome::Uncertain => "The files may already have reached EasyEDA. Do not retry automatically; keep order_id and inspect the previous upload outcome first.",
         }
     }
@@ -471,7 +480,7 @@ pub(crate) async fn upload(
     };
     let client = client.build().map_err(UploadFailure::before_send)?;
     let request = client
-        .post(format!("{base}/api/pcb_order/{order_id}/save"))
+        .post(save_url(base, order_id))
         .header("Accept", "*/*")
         .header(
             "Content-Type",
@@ -488,7 +497,7 @@ pub(crate) async fn upload(
     let text = response.text().await.map_err(|error| {
         UploadFailure::response(
             status,
-            format!("the order endpoint answered {status}, but its response body could not be read: {:#}", anyhow::Error::new(error)),
+            format!("the order endpoint answered {status}, but its response body could not be read: {:#}", anyhow::Error::new(error.without_url())),
         )
     })?;
     if !status.is_success() {
