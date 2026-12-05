@@ -1904,6 +1904,51 @@ mod tests {
         );
     }
 
+    /// A dielectric KiCad reads with another epsilon_r, the same thickness,
+    /// is refused too: the probe compares epsilon_r and loss_tangent, not
+    /// only the thickness and the colors. The second round's difference,
+    /// a millionth, is beyond a tolerance widened a millionfold, so a
+    /// `PROPERTY_TOLERANCE` loosened to 1e-3 lets the write through and
+    /// fails here.
+    #[tokio::test]
+    async fn a_stack_kicad_reads_with_another_epsilon_r_is_not_written() {
+        for read in [4.7, 4.600001] {
+            let (dir, board) = board(WITH_STACKUP);
+            let kicad = dir.path().join("as-kicad-read.kicad_pcb");
+            std::fs::write(
+                &kicad,
+                fixture_text(WITH_STACKUP)
+                    .replace("(epsilon_r 4.6)", &format!("(epsilon_r {read})")),
+            )
+            .unwrap();
+            let cli = fake_kicad_cli(dir.path(), Some(&kicad), 0);
+            // The request restates the board's stack, as
+            // `the_stack_a_board_holds_is_written_as_kicad_wrote_it` shows it
+            // can, so the read-back differs in epsilon_r alone.
+            let mut request = two_layer(&board);
+            request["dielectrics"][0] =
+                json!({"type": "core", "thickness_mm": 1.488, "epsilon_r": 4.6});
+            let body = call_with(&cli.display().to_string(), request).await;
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{read}: {body}");
+            let message = body["message"].as_str().unwrap();
+            assert!(
+                message.contains("KiCad reads this stackup otherwise"),
+                "{read}: {message}"
+            );
+            assert!(
+                message.contains(&format!(
+                    "dielectric 1 epsilon_r is read as {read}, written as 4.6"
+                )),
+                "{read}: {message}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&board).unwrap(),
+                fixture_text(WITH_STACKUP),
+                "{read}"
+            );
+        }
+    }
+
     /// A copy KiCad saves with other layers, or with no stack to read, refuses
     /// the write as well.
     #[tokio::test]
