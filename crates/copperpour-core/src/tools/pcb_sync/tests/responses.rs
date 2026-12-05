@@ -619,6 +619,223 @@ async fn sync_keeps_a_command_level_begin_rejection_kindless() {
     assert_queued_handler_error(&reporter, &sent);
 }
 
+/// What the saved schematic or its netlist holds that the caller must fix
+/// is served with its kind before KiCad is asked anything, and is not
+/// reported (#1062). A netlist the sync cannot read is still reported.
+#[tokio::test]
+async fn sync_serves_a_design_refusal_with_its_kind_and_no_report() {
+    let fixture = |name: &str| {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        std::fs::read(fixtures.join(name)).unwrap()
+    };
+    let hierarchy = fixture("pcb_sync_root_prefix_kicad10/root.kicad_sch");
+    let truncated = &hierarchy[..hierarchy.len() / 2];
+    let multi_unit = String::from_utf8(fixture(
+        "pcb_sync_multi_unit_keyed_kicad10/kk_sync.kicad_sch",
+    ))
+    .unwrap();
+    // U1's unit 5 differs from its other units in one flag.
+    let start = multi_unit.find("(unit 5)").unwrap();
+    let unit_5 = &multi_unit[start..start + multi_unit[start..].find("(uuid").unwrap()];
+    let [bom, board, dnp] = [
+        ("(in_bom yes)", "(in_bom no)"),
+        ("(on_board yes)", "(on_board no)"),
+        ("(dnp no)", "(dnp yes)"),
+    ]
+    .map(|(from, to)| multi_unit.replacen(unit_5, &unit_5.replace(from, to), 1));
+    let valid = additions(1);
+    type Setup<'a> = &'a dyn Fn(&Path, &Path);
+    // What the project holds, the export, the kind, and the `error` field
+    // naming a file, with that file's name.
+    type Case<'a> = (
+        &'a str,
+        Setup<'a>,
+        &'a str,
+        &'a str,
+        Option<(&'a str, &'a str)>,
+    );
+    let cases: [Case; 9] = [
+        (
+            "open in the schematic editor",
+            &|_, dir| std::fs::write(dir.join("~carrier.kicad_sch.lck"), "{}").unwrap(),
+            valid.as_str(),
+            "conflict",
+            Some(("paths", "carrier.kicad_sch")),
+        ),
+        (
+            "does not exist",
+            &|schematic, _| std::fs::write(schematic, &hierarchy).unwrap(),
+            valid.as_str(),
+            "file_not_found",
+            Some(("path", "stage.kicad_sch")),
+        ),
+        (
+            "contains a cycle",
+            &|schematic, dir| {
+                std::fs::write(schematic, &hierarchy).unwrap();
+                std::fs::write(dir.join("stage.kicad_sch"), &hierarchy).unwrap();
+            },
+            valid.as_str(),
+            "conflict",
+            Some(("paths", "stage.kicad_sch")),
+        ),
+        (
+            "cannot load schematic",
+            &|schematic, _| std::fs::write(schematic, truncated).unwrap(),
+            valid.as_str(),
+            "malformed_file",
+            Some(("path", "carrier.kicad_sch")),
+        ),
+        (
+            "cannot load schematic",
+            &|schematic, _| std::fs::write(schematic, b"(kicad_sch \xff)").unwrap(),
+            valid.as_str(),
+            "malformed_file",
+            Some(("path", "carrier.kicad_sch")),
+        ),
+        (
+            "zero components",
+            &|_, _| {},
+            "(export (components) (nets))",
+            "plan_blocked",
+            None,
+        ),
+        (
+            "multi-unit reference U1 has inconsistent board/BOM/DNP flags",
+            &|schematic, _| std::fs::write(schematic, &bom).unwrap(),
+            MULTI_UNIT_KEYED,
+            "plan_blocked",
+            None,
+        ),
+        (
+            "multi-unit reference U1 has inconsistent board/BOM/DNP flags",
+            &|schematic, _| std::fs::write(schematic, &board).unwrap(),
+            MULTI_UNIT_KEYED,
+            "plan_blocked",
+            None,
+        ),
+        (
+            "multi-unit reference U1 has inconsistent board/BOM/DNP flags",
+            &|schematic, _| std::fs::write(schematic, &dnp).unwrap(),
+            MULTI_UNIT_KEYED,
+            "plan_blocked",
+            None,
+        ),
+    ];
+    for (reason, setup, netlist, kind, named) in cases {
+        let served = ServedSync::new().await;
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, sent) = isolated_sync_reporter(&served);
+        #[cfg(feature = "issue-reporting")]
+        reporter.capture_tool_error(
+            "update_pcb_from_schematic",
+            "handler_error",
+            "synthetic positive control",
+            None,
+            None,
+            Vec::new(),
+        );
+        let dir = served.schematic.parent().unwrap().canonicalize().unwrap();
+        setup(&served.schematic, &dir);
+
+        let apply = json!({"dry_run": false, "expected_plan_revision": "unplanned"});
+        let (is_error, refused) = served.sync(netlist, apply).await;
+
+        assert!(is_error, "{refused:#}");
+        assert_eq!(refused["error"]["kind"], kind, "{reason}: {refused:#}");
+        assert_eq!(refused["status"], "conflict");
+        assert_eq!(refused["outcome"]["status"], "failed");
+        assert_eq!(refused["outcome"]["retry"]["scope"], "whole_request");
+        assert_eq!(refused["outcome"]["retry"]["safe"], true);
+        assert_eq!(refused["diagnostics"][0]["code"], "preflight_conflict");
+        let message = refused["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(message.contains(reason), "{refused:#}");
+        match named {
+            Some((field, file)) => {
+                let path = copperpour_sexp::paths::display_path(&dir.join(file));
+                let path = if field == "paths" {
+                    json!([path])
+                } else {
+                    json!(path)
+                };
+                assert_eq!(refused["error"][field], path, "{refused:#}");
+                match kind {
+                    "file_not_found" => assert_eq!(refused["error"]["absolute_path"], path),
+                    "malformed_file" => assert!(message.ends_with(
+                        refused["error"]["reason"]
+                            .as_str()
+                            .filter(|r| !r.is_empty())
+                            .unwrap()
+                    )),
+                    _ => {}
+                }
+            }
+            None => {
+                assert_eq!(refused["error"]["operation"], "update_pcb_from_schematic");
+                let reasons = refused["error"]["reasons"].as_array().unwrap();
+                assert_eq!(reasons.len(), 1, "{refused:#}");
+                let refusal = reasons[0].as_str().unwrap();
+                assert!(
+                    refusal.contains(reason) && message.ends_with(refusal),
+                    "{refused:#}"
+                );
+            }
+        }
+        assert!(served.commands.lock().unwrap().is_empty());
+        #[cfg(feature = "issue-reporting")]
+        {
+            let reports = reporter.list_pending();
+            assert_eq!(reports.len(), 1, "the refusal added a report: {refused:#}");
+            assert_eq!(
+                reports[0].payload.error_kind.as_deref(),
+                Some("handler_error")
+            );
+            assert_eq!(reports[0].count, 1, "the refusal incremented a report");
+            assert_eq!(sent.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    // What the design does not cause stays reported: an export the parser
+    // cannot read, and a sheet whose file cannot be looked up.
+    let symlink_loop = |schematic: &Path, dir: &Path| {
+        std::fs::write(schematic, &hierarchy).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("stage.kicad_sch", dir.join("stage.kicad_sch")).unwrap();
+        #[cfg(not(unix))]
+        let _ = dir;
+    };
+    let mut unexpected: Vec<(Setup, &str, &str)> = [
+        "(export (components (garbage)) (nets))",
+        "(export (components) (nets (garbage)))",
+        "(export (components))",
+        "(kicad_pcb (components) (nets))",
+    ]
+    .map(|netlist| -> (Setup, &str, &str) {
+        (&|_, _| {}, netlist, "holds no component it can read")
+    })
+    .to_vec();
+    if cfg!(unix) {
+        unexpected.push((&symlink_loop, valid.as_str(), "cannot check sheet"));
+    }
+    for (setup, netlist, reason) in unexpected {
+        let served = ServedSync::new().await;
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, sent) = isolated_sync_reporter(&served);
+        setup(
+            &served.schematic,
+            &served.schematic.parent().unwrap().canonicalize().unwrap(),
+        );
+        let (is_error, failed) = served.sync(netlist, json!({})).await;
+        assert!(is_error, "{failed:#}");
+        assert!(failed.get("error").is_none(), "{failed:#}");
+        let message = failed["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(message.contains(reason), "{failed:#}");
+        assert!(served.commands.lock().unwrap().is_empty());
+        #[cfg(feature = "issue-reporting")]
+        assert_queued_handler_error(&reporter, &sent);
+    }
+}
+
 #[tokio::test]
 async fn sync_inspects_a_started_batch_after_a_rejected_update() {
     let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;

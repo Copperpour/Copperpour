@@ -1271,12 +1271,13 @@ impl ServedSync {
             ),
         );
         let boundary_fault = fault.clone();
-        let boundary_seen = seen.clone();
         let kicad = spawn_kicad_holding_board_with_reply_override(
             &board,
             refused,
             move |command| {
                 let name = command.type_url.rsplit('.').next().unwrap_or_default();
+                // Every command, the ones the shared mock answers included.
+                seen.lock().unwrap().push(name.to_string());
                 let reject = |status: kiapi::common::ApiStatusCode, diagnostic: &str| {
                     kiapi::common::ApiResponse {
                         status: Some(kiapi::common::ApiResponseStatus {
@@ -1334,12 +1335,9 @@ impl ServedSync {
                     }
                     _ => return None,
                 };
-                boundary_seen.lock().unwrap().push(name.to_string());
                 Some(reply)
             },
             move |command| {
-                let name = command.type_url.rsplit('.').next().unwrap_or_default();
-                seen.lock().unwrap().push(name.to_string());
                 let fault = *fault.lock().unwrap();
                 if command.type_url.ends_with("GetVersion") {
                     let (major, minor, patch) = *version.lock().unwrap();
