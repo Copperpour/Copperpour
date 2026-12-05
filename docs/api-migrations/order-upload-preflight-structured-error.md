@@ -10,5 +10,4 @@ same diagnostic as `reason`.
 The response keeps `isError: true`, `uploaded: false`, `upload_outcome:
 "not_sent"`, and any existing warning or DRC details. The refusal means
 nothing was sent to the order endpoint. Local export and staging may
-already have run. Transmission and quote-link errors keep their existing
-responses.
+already have run.

@@ -110,9 +110,10 @@ pub enum ToolErrorKind {
         before_kiids: Vec<String>,
         after_kiids: Vec<String>,
     },
-    /// A file mutation committed, but its immediate readback did not prove the
-    /// requested result. Callers must inspect or reload the named document
-    /// before retrying because the operation was not a no-op.
+    /// A file mutation committed, or a remote write was or may have been
+    /// sent, but its readback or answer did not prove the requested result.
+    /// Callers must inspect the named document or remote target before
+    /// retrying because the operation may not have been a no-op.
     MutationOutcomeUncertain {
         operation: String,
         path: String,
