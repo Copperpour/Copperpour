@@ -1129,6 +1129,8 @@ enum Readback {
     /// What was sent without its symbol units, as KiCad before 10.0.8
     /// reads it (#682).
     WithoutSymbolUnits,
+    /// What was sent with the footprint's own zone connection inherited.
+    WithoutZoneConnection,
 }
 
 impl ServedSync {
@@ -2241,6 +2243,19 @@ fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
             footprint.symbol_sheet_name.clear();
             footprint.symbol_sheet_filename.clear();
             footprint.symbol_footprint_filters.clear();
+            copperpour_ipc::builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
+        }
+        Readback::WithoutZoneConnection => {
+            let mut footprint =
+                copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+                    item.value.as_slice(),
+                )
+                .expect("a footprint");
+            footprint
+                .overrides
+                .get_or_insert_with(Default::default)
+                .zone_connection =
+                copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle::ZcsInherited as i32;
             copperpour_ipc::builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
         }
         Readback::WithoutSymbolUnits => {

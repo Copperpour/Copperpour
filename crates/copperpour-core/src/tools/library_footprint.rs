@@ -899,7 +899,7 @@ impl PadZoneSettings {
             }
             .with_context(|| format!("pad clause '{tag}' must hold exactly one number"))?;
             if tag == "zone_connect" {
-                settings.connection = Some(zone_connection(text)?);
+                settings.connection = Some(zone_connection("pad", text)?);
                 continue;
             }
             let value = text
@@ -983,7 +983,7 @@ pub(crate) fn pad_zones(pad_nodes: &[&SexpNode]) -> Result<Vec<PadZoneSettings>>
 /// KiCad's API value for `(zone_connect N)`. KiCad's parser casts N to
 /// `ZONE_CONNECTION` (`pcbnew/zones.h`), mapped as `api_pcb_enums.cpp` maps
 /// it.
-fn zone_connection(text: &str) -> Result<kiapi::board::types::ZoneConnectionStyle> {
+fn zone_connection(owner: &str, text: &str) -> Result<kiapi::board::types::ZoneConnectionStyle> {
     use kiapi::board::types::ZoneConnectionStyle as Style;
     Ok(match text.parse::<i64>() {
         Ok(-1) => Style::ZcsInherited,
@@ -991,8 +991,29 @@ fn zone_connection(text: &str) -> Result<kiapi::board::types::ZoneConnectionStyl
         Ok(1) => Style::ZcsThermal,
         Ok(2) => Style::ZcsFull,
         Ok(3) => Style::ZcsPthThermal,
-        _ => bail!("pad zone_connect '{text}' is not a zone connection KiCad defines"),
+        _ => bail!("{owner} zone_connect '{text}' is not a zone connection KiCad defines"),
     })
+}
+
+/// A library footprint's own `(zone_connect N)`, which KiCad's parser reads
+/// into the footprint (`parseFOOTPRINT_unchecked`, 10.0.8), or `None` when it
+/// has none and inherits. A clause given twice keeps its last value.
+pub(crate) fn footprint_zone_connection(
+    root: &SexpNode,
+) -> Result<Option<kiapi::board::types::ZoneConnectionStyle>> {
+    let mut connection = None;
+    for child in root.children().unwrap_or_default().iter().skip(2) {
+        if child.head() != Some("zone_connect") {
+            continue;
+        }
+        let text = match child.children() {
+            Some([_, value]) => value.as_str(),
+            _ => None,
+        }
+        .context("footprint clause 'zone_connect' must hold exactly one number")?;
+        connection = Some(zone_connection("footprint", text)?);
+    }
+    Ok(connection)
 }
 
 /// A library pad's or footprint's own solder mask and paste margins, as
@@ -1091,18 +1112,23 @@ pub(crate) fn pad_margins(root: &SexpNode, pad_nodes: &[&SexpNode]) -> Result<Ve
         .collect()
 }
 
-/// Give a placed footprint the library footprint's own margins, which KiCad
-/// reads from the instance's overrides (`FOOTPRINT::Deserialize`, 10.0.8).
-pub(crate) fn apply_footprint_margins(
+/// Give a placed footprint the library footprint's own margins and zone
+/// connection, which KiCad reads from the instance's overrides
+/// (`FOOTPRINT::Deserialize`, 10.0.8).
+pub(crate) fn apply_footprint_overrides(
     footprint: &mut kiapi::board::types::FootprintInstance,
     margins: &SolderMargins,
+    zone_connection: Option<kiapi::board::types::ZoneConnectionStyle>,
 ) {
-    if *margins == SolderMargins::default() {
+    if *margins == SolderMargins::default() && zone_connection.is_none() {
         return;
     }
     let overrides = footprint.overrides.get_or_insert_with(Default::default);
     overrides.solder_mask = margins.mask_overrides();
     overrides.solder_paste = margins.paste_overrides();
+    if let Some(connection) = zone_connection {
+        overrides.zone_connection = connection as i32;
+    }
 }
 
 /// Give a built pad's `stack` a library pad's own margins. KiCad's parser
@@ -1748,8 +1774,9 @@ fn check_supported_children(
                     )?;
                 }
             }
-            // The footprint's own margins, which placement and the refresh
-            // carry.
+            // The footprint's own margins and zone connection, which
+            // placement and the refresh carry.
+            "zone_connect" => {}
             tag if Margin::ALL
                 .iter()
                 .any(|margin| margin.footprint_tokens().contains(&tag)) => {}
@@ -2857,7 +2884,7 @@ mod tests {
             ),
         ] {
             let mut footprint = kiapi::board::types::FootprintInstance::default();
-            apply_footprint_margins(&mut footprint, &margins);
+            apply_footprint_overrides(&mut footprint, &margins, None);
             let overrides = footprint.overrides.unwrap();
             assert_eq!(
                 overrides.solder_mask.is_some(),
@@ -2892,6 +2919,38 @@ mod tests {
                     .map(|fraction| fraction.value),
                 ratio,
                 "{margins:?}"
+            );
+        }
+    }
+
+    /// #1200, inline because KiCad writes no `-1` and each clause once: a
+    /// footprint without `zone_connect`, or with `-1`, inherits, while an
+    /// explicit 0 is no connection; a pad's clause is not the footprint's,
+    /// and the last of two wins, as in KiCad's parser.
+    #[test]
+    fn a_footprints_own_zone_connection_is_read_as_kicad_reads_it() {
+        use kiapi::board::types::ZoneConnectionStyle as Style;
+        for (clauses, connection) in [
+            ("(pad \"1\" smd rect (zone_connect 2))", None),
+            ("(zone_connect -1)", Some(Style::ZcsInherited)),
+            ("(zone_connect 0)", Some(Style::ZcsNone)),
+            (
+                "(zone_connect 0) (zone_connect 3)",
+                Some(Style::ZcsPthThermal),
+            ),
+        ] {
+            let footprint = root(&format!("(footprint \"F\" (layer \"F.Cu\") {clauses})"));
+            assert_eq!(
+                footprint_zone_connection(&footprint).unwrap(),
+                connection,
+                "{clauses}"
+            );
+            let mut placed = kiapi::board::types::FootprintInstance::default();
+            apply_footprint_overrides(&mut placed, &SolderMargins::default(), connection);
+            assert_eq!(
+                placed.overrides.map(|overrides| overrides.zone_connection),
+                connection.map(|style| style as i32),
+                "{clauses}"
             );
         }
     }

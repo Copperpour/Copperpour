@@ -495,13 +495,16 @@ pub(super) fn build_updated_instance(
     }
     updated.attributes = Some(attributes);
     if resets.clearance_overrides {
-        // The refresh refuses a library footprint with its own clearance or
-        // zone connection, so the library's are none and inherited.
+        // The refresh refuses a library footprint with its own clearance,
+        // so the library's is none.
         updated.overrides = Some(kiapi::board::types::FootprintDesignRuleOverrides {
             solder_mask: library.margins.mask_overrides(),
             solder_paste: library.margins.paste_overrides(),
             copper_clearance: None,
-            zone_connection: kiapi::board::types::ZoneConnectionStyle::ZcsInherited as i32,
+            zone_connection: library
+                .zone_connection
+                .unwrap_or(kiapi::board::types::ZoneConnectionStyle::ZcsInherited)
+                as i32,
         });
     }
 
