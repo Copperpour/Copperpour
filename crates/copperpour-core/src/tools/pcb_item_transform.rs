@@ -1688,8 +1688,10 @@ fn select(items: &Items, keep: impl Fn(&Item) -> bool) -> Items {
 /// angles and justification, and a zone's fill, which moves with it. Checked
 /// against the board text pcbnew writes for every kind of the kinds fixture,
 /// and against KiCad 10.0.8's text after a turn of all of them.
-const GEOMETRY: [&str; 11] = [
+const GEOMETRY: [&str; 12] = [
     "at",
+    // KiCad 10.99's footprint root placement (#74).
+    "transform",
     "start",
     "mid",
     "end",

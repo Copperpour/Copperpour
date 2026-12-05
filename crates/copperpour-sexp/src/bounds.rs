@@ -288,9 +288,7 @@ const ANNOTATION_LAYERS: [&str; 4] = ["Cmts.User", "Dwgs.User", "Eco1.User", "Ec
 /// with per-layer shapes beyond its default one, and a footprint with no
 /// graphic, pad or zone at all (KiCad then measures its text instead).
 fn footprint_bbox(fp: &SexpNode, out: &mut BoardItemBounds) -> Option<Bbox> {
-    let at = fp.find("at")?;
-    let (fx, fy) = (finite(at.get_f64(1)?)?, finite(at.get_f64(2)?)?);
-    let rot = optional_finite_child(at, 3, 0.0)?;
+    let (fx, fy, rot) = crate::board::footprint_placement(fp).ok()?;
     let to_board = move |x: f64, y: f64| crate::geometry::transform_pad(x, y, fx, fy, rot);
 
     let private: Vec<&str> = fp

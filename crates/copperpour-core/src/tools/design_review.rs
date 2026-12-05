@@ -1937,9 +1937,7 @@ fn check_silkscreen_overlap(
                 .and_then(|p| p.get(2))
                 .and_then(|n| n.as_str())?
                 .to_string();
-            let at = fp.find("at")?;
-            let x = at.get_f64(1)?;
-            let y = at.get_f64(2)?;
+            let (x, y, _) = copperpour_sexp::board::footprint_placement(fp).ok()?;
             Some((reference, x, y))
         })
         .collect();

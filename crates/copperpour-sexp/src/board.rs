@@ -870,13 +870,94 @@ fn footprint_locked(fp: &SexpNode) -> bool {
     false
 }
 
-/// The footprint's root `(at x y [rot])`. The rotation defaults to 0 when
-/// absent — that is the file's own convention — but x/y are load-bearing.
+/// The footprint's board position and rotation, in either placement form.
 fn footprint_root_at(fp: &SexpNode) -> Option<(f64, f64, f64)> {
-    let at = fp.find("at")?;
-    let (x, y) = (at.get_f64(1)?, at.get_f64(2)?);
-    let rot = at.get_f64(3).unwrap_or(0.0);
-    (x.is_finite() && y.is_finite() && rot.is_finite()).then_some((x, y, rot))
+    footprint_placement(fp).ok()
+}
+
+/// Why [`footprint_placement`] cannot read a footprint's position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FootprintPlacementError {
+    /// Neither `(at …)` nor `(transform …)` is present.
+    Missing,
+    /// A placement is present but malformed, or uses what cannot be read as a rigid move.
+    Unsupported(String),
+}
+
+impl std::fmt::Display for FootprintPlacementError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => f.write_str("footprint has no position"),
+            Self::Unsupported(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for FootprintPlacementError {}
+
+/// A footprint's `(x, y, rotation)` from `(at x y [rot])` or KiCad 10.99's `(transform (translate x y) (rotate r) (scale 1 1))`.
+pub fn footprint_placement(fp: &SexpNode) -> Result<(f64, f64, f64), FootprintPlacementError> {
+    use FootprintPlacementError::{Missing, Unsupported};
+    let number = |node: &SexpNode, index: usize, what: &str| {
+        node.get_f64(index)
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| Unsupported(format!("footprint {what} is not a finite number")))
+    };
+    if let Some(flip) = fp.find("flip") {
+        // The flip form is unobserved in KiCad's files, so it is refused rather than guessed.
+        if flip.get(1).and_then(SexpNode::as_str) != Some("no") {
+            return Err(Unsupported(
+                "footprint (flip ...) placement is not supported; the side comes from its layer"
+                    .to_string(),
+            ));
+        }
+    }
+    match (fp.find("at"), fp.find("transform")) {
+        (Some(_), Some(_)) => Err(Unsupported(
+            "footprint has both (at ...) and (transform ...)".to_string(),
+        )),
+        (None, None) => Err(Missing),
+        (Some(at), None) => {
+            // An omitted angle is 0; a present one must be a finite number.
+            let rot = match at.get(3) {
+                Some(_) => number(at, 3, "rotation")?,
+                None => 0.0,
+            };
+            Ok((number(at, 1, "x")?, number(at, 2, "y")?, rot))
+        }
+        (None, Some(transform)) => {
+            let mut translate = None;
+            let mut rot = 0.0;
+            for child in transform.children().unwrap_or_default().iter().skip(1) {
+                match child.head() {
+                    Some("translate") => {
+                        translate = Some((number(child, 1, "x")?, number(child, 2, "y")?))
+                    }
+                    Some("rotate") => rot = number(child, 1, "rotation")?,
+                    Some("scale") => {
+                        let scale = (number(child, 1, "scale")?, number(child, 2, "scale")?);
+                        // A non-unit or negative scale resizes or mirrors the pads.
+                        if scale != (1.0, 1.0) {
+                            return Err(Unsupported(format!(
+                                "footprint transform scale {} {} is not supported; only (scale 1 1) is",
+                                scale.0, scale.1
+                            )));
+                        }
+                    }
+                    other => {
+                        return Err(Unsupported(format!(
+                            "footprint transform entry '{}' is not supported",
+                            other.unwrap_or("?")
+                        )))
+                    }
+                }
+            }
+            let (x, y) = translate.ok_or_else(|| {
+                Unsupported("footprint transform has no (translate x y)".to_string())
+            })?;
+            Ok((x, y, rot))
+        }
+    }
 }
 
 /// Which side the footprint's own `(layer …)` puts it on. A footprint layer
@@ -2067,6 +2148,118 @@ fn box_meets_rect_perimeter(
 mod tests {
     use super::*;
     use crate::parser::parse_sexp;
+
+    /// RV1 (front, 90°) and C1 (back, 90°) trimmed from a KiCad 10.99.0 nightly board (#74).
+    const NIGHTLY_TRANSFORM_BOARD: &str =
+        include_str!("../tests/fixtures/kicad_10_99_transform_footprints.kicad_pcb");
+
+    /// The same board with each footprint's `(transform ...)` written back as `(at x y rot)`.
+    fn with_at_placements(board: &str) -> String {
+        let mut out = String::new();
+        let mut rest = board;
+        while let Some(start) = rest.find("(transform") {
+            let end = start + rest[start..].find("\n\t\t)").unwrap() + "\n\t\t)".len();
+            let transform = parse_sexp(&rest[start..end]).unwrap();
+            let translate = transform.find("translate").unwrap();
+            let rotate = transform.find("rotate").unwrap();
+            out.push_str(&rest[..start]);
+            out.push_str(&format!(
+                "(at {} {} {})",
+                translate.get_f64(1).unwrap(),
+                translate.get_f64(2).unwrap(),
+                rotate.get_f64(1).unwrap()
+            ));
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn placement_of(footprint: &str) -> Result<(f64, f64, f64), FootprintPlacementError> {
+        footprint_placement(&parse_sexp(footprint).unwrap())
+    }
+
+    #[test]
+    fn nightly_transform_placements_read_like_at_placements() {
+        let nightly = parse_sexp(NIGHTLY_TRANSFORM_BOARD).unwrap();
+        let legacy_text = with_at_placements(NIGHTLY_TRANSFORM_BOARD);
+        assert!(!legacy_text.contains("(transform"));
+        let legacy = parse_sexp(&legacy_text).unwrap();
+        let placements = |tree: &SexpNode| -> Vec<_> {
+            footprints(tree)
+                .into_iter()
+                .map(|fp| (footprint_reference(fp).unwrap(), footprint_placement(fp)))
+                .collect()
+        };
+        let expected = vec![
+            ("RV1".to_string(), Ok((106.5, 139.5, 90.0))),
+            ("C1".to_string(), Ok((116.25, 144.0, 90.0))),
+        ];
+        assert_eq!(placements(&nightly), expected);
+        assert_eq!(placements(&legacy), expected);
+
+        let courtyards = footprint_courtyards(&nightly);
+        assert_eq!(courtyards.skipped, 0);
+        assert_eq!(courtyards, footprint_courtyards(&legacy));
+        let pads = |tree: &SexpNode| {
+            let index = PcbConnectivityIndex::build(tree);
+            index
+                .pads_by_net
+                .values()
+                .flatten()
+                .map(|pad| (pad.reference.clone(), pad.pad_number.clone(), pad.at))
+                .collect::<Vec<_>>()
+        };
+        assert!(!pads(&nightly).is_empty());
+        assert_eq!(pads(&nightly), pads(&legacy));
+    }
+
+    #[test]
+    fn transform_placements_refuse_what_is_not_a_rigid_move() {
+        let footprint =
+            |transform: &str| format!("(footprint \"R\" (layer \"F.Cu\") (transform {transform}))");
+        assert_eq!(
+            placement_of(&footprint("(translate 1 2)")),
+            Ok((1.0, 2.0, 0.0))
+        );
+        assert_eq!(
+            placement_of(&footprint("(translate 1 2) (rotate -0) (scale 1 1)")),
+            Ok((1.0, 2.0, 0.0))
+        );
+        for unsupported in [
+            "(translate 1 2) (scale -1 1)",
+            "(translate 1 2) (scale 2 2)",
+            "(translate 1 2) (skew 1 0)",
+            "(rotate 90)",
+            "(translate 1 nan)",
+        ] {
+            assert!(
+                matches!(
+                    placement_of(&footprint(unsupported)),
+                    Err(FootprintPlacementError::Unsupported(_))
+                ),
+                "{unsupported}"
+            );
+        }
+        assert!(matches!(
+            placement_of(
+                "(footprint \"R\" (layer \"B.Cu\") (flip yes) (transform (translate 1 2)))"
+            ),
+            Err(FootprintPlacementError::Unsupported(_))
+        ));
+        assert!(matches!(
+            placement_of("(footprint \"R\" (at 1 2) (transform (translate 1 2)))"),
+            Err(FootprintPlacementError::Unsupported(_))
+        ));
+        assert_eq!(
+            placement_of("(footprint \"R\" (layer \"F.Cu\"))"),
+            Err(FootprintPlacementError::Missing)
+        );
+        assert_eq!(
+            placement_of("(footprint \"R\" (at 3 4 45))"),
+            Ok((3.0, 4.0, 45.0))
+        );
+    }
 
     /// A board carrying two footprints of two pads each, in KiCad's own
     /// tab-indented layout.

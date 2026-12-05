@@ -239,6 +239,8 @@ const BEFORE_FOOTPRINT_MARGINS: &[&str] = &[
     "tedit",
     "uuid",
     "at",
+    // KiCad 10.99 writes the root placement as `(transform ...)` (#74).
+    "transform",
     "descr",
     "tags",
     "property",
