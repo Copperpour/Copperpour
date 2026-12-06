@@ -804,16 +804,29 @@ pub(crate) fn normalize_root_angle(degrees: f64) -> f64 {
 
 /// Render `(at x y angle)`, dropping a zero angle as KiCad's writer does and
 /// trimming trailing zeros from the decimals.
+fn format_number(v: f64) -> String {
+    let s = format!("{v:.6}");
+    let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+    if s == "-0" {
+        "0".to_string()
+    } else {
+        s
+    }
+}
+
+/// KiCad 10.99's root placement form, written as its pcbnew writes it.
+pub(super) fn format_transform(x: f64, y: f64, angle: f64) -> String {
+    let n = format_number;
+    format!(
+        "(transform\n\t\t\t(translate {} {})\n\t\t\t(rotate {})\n\t\t\t(scale 1 1)\n\t\t)",
+        n(x),
+        n(y),
+        n(angle)
+    )
+}
+
 pub(super) fn format_at(x: f64, y: f64, angle: f64) -> String {
-    let n = |v: f64| {
-        let s = format!("{v:.6}");
-        let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
-        if s == "-0" {
-            "0".to_string()
-        } else {
-            s
-        }
-    };
+    let n = format_number;
     if angle == 0.0 {
         format!("(at {} {})", n(x), n(y))
     } else {

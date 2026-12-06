@@ -497,10 +497,12 @@ pub(super) fn footprints(
             .find_str("uuid")
             .context("footprint has no UUID")?
             .to_string();
-        let at = footprint.find("at").context("footprint has no position")?;
-        let x_um = finite_um(at.get_f64(1), "footprint x")?;
-        let y_um = -finite_um(at.get_f64(2), "footprint y")?;
-        let rotation_degrees = finite_number(at.get_f64(3).or(Some(0.0)), "footprint rotation")?;
+        // KiCad 10.99 writes `(transform ...)` where older files write `(at ...)` (#74).
+        let (x, y, rotation) = copperpour_sexp::board::footprint_placement(footprint)
+            .map_err(|error| anyhow::anyhow!("footprint {reference}: {error}"))?;
+        let x_um = finite_um(Some(x), "footprint x")?;
+        let y_um = -finite_um(Some(y), "footprint y")?;
+        let rotation_degrees = finite_number(Some(rotation), "footprint rotation")?;
         // KiCad keeps a bottom footprint's pads mirrored about its local X
         // axis, and its Specctra export unflips them: the image is the front
         // one and the `place` is `back` at KiCad's rotation plus 180, which
