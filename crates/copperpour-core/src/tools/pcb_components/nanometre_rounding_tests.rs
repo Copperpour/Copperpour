@@ -670,6 +670,41 @@ async fn place_component_carries_pad_and_footprint_solder_margins() {
     }
 }
 
+/// #1200: `place_component` gives KiCad's stock solder jumper its own
+/// thermal zone connection, which no longer appears in `not_carried`.
+#[tokio::test]
+async fn place_component_carries_the_footprints_own_zone_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(
+        dir.path(),
+        "Jumper",
+        "Jumper",
+        include_str!("../../../tests/fixtures/solder_jumper_open_kicad10.kicad_mod"),
+    );
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served_with_version(
+        &board,
+        store.clone(),
+        (10, 0, 8),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "JP1",
+            "x": 10.0,
+            "y": 10.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let out: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(out.get("not_carried").is_none(), "{out}");
+    assert_eq!(
+        held_footprint(&store).overrides.unwrap().zone_connection,
+        kiapi::board::types::ZoneConnectionStyle::ZcsThermal as i32
+    );
+}
+
 /// `place_component_array` and `duplicate_component` build their
 /// footprints as `place_component` does, margins included.
 #[tokio::test]

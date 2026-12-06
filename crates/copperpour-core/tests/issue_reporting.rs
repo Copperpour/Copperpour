@@ -134,6 +134,68 @@ async fn schematic_analysis_directory_is_invalid_without_a_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+/// #1200, inline because the stock libraries carry no such value: a
+/// footprint whose own `zone_connect` is not a connection KiCad defines is
+/// refused as `malformed_file` before any board access, with no report.
+#[tokio::test]
+async fn place_component_malformed_footprint_zone_connect_is_refused_without_a_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let jumper = include_str!("fixtures/solder_jumper_open_kicad10.kicad_mod");
+    assert_eq!(jumper.matches("\t(zone_connect 1)").count(), 1);
+    let pretty = dir.path().join("Jumper.pretty");
+    std::fs::create_dir(&pretty).unwrap();
+    std::fs::write(
+        pretty.join("Jumper.kicad_mod"),
+        jumper.replace("\t(zone_connect 1)", "\t(zone_connect 7)"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("fp-lib-table"),
+        "(fp_lib_table\n  (version 7)\n  (lib (name \"Jumper\")(type \"KiCad\")(uri \"${KIPRJMOD}/Jumper.pretty\")(options \"\")(descr \"\")))\n",
+    )
+    .unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    let source = "(kicad_pcb (version 20241229) (generator \"pcbnew\"))\n";
+    std::fs::write(&board, source).unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) =
+        call_tool(&handler, "load_toolset", json!({"name": "pcb_components"})).await;
+    assert!(!is_error, "{body}");
+
+    let (is_error, body) = call_tool(
+        &handler,
+        "place_component",
+        json!({
+            "board": board,
+            "footprint": "Jumper:Jumper",
+            "reference": "JP1",
+            "x": 10.0,
+            "y": 10.0,
+        }),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("footprint zone_connect '7' is not a zone connection KiCad defines"),
+        "{body}"
+    );
+    assert!(handler.issue_reporter().list_pending().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), source);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() {

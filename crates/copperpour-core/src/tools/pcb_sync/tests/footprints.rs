@@ -3784,3 +3784,187 @@ async fn a_replacement_takes_the_new_footprints_solder_margins() {
         assert_eq!(served.dry_run(&netlist).await["status"], "noop", "{name}");
     }
 }
+
+/// #1200: KiCad's stock solder jumper sets its own thermal zone connection
+/// and none on its pads. An added jumper and one that replaces R1, whose
+/// board set a full connection, both carry the footprint's thermal
+/// connection on its overrides, as KiCad's Update PCB does, and nothing is
+/// listed in `not_carried`; the pads keep inheriting it. The next dry run
+/// has nothing to do. Beside the jumper, a footprint set to no connection
+/// whose pad 9 sets full keeps both: KiCad's pad override takes precedence
+/// (`PAD::GetZoneConnectionOverrides`); inline because KiCad's library
+/// writes this footprint full.
+#[tokio::test]
+async fn an_added_or_replacing_footprint_carries_its_own_zone_connection() {
+    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad, ZoneConnectionStyle};
+    const JUMPER: &str =
+        include_str!("../../../../tests/fixtures/solder_jumper_open_kicad10.kicad_mod");
+    const FULL: &str =
+        include_str!("../../../../tests/fixtures/solder_margins_zone_connect_kicad10.kicad_mod");
+    assert_eq!(FULL.matches("\n\t(zone_connect 2)").count(), 1);
+    let none_with_full_pad = FULL.replace("\n\t(zone_connect 2)", "\n\t(zone_connect 0)");
+    let assert_zones = |footprint: &FootprintInstance,
+                        own: ZoneConnectionStyle,
+                        full_pad: Option<&str>,
+                        case: &str| {
+        assert_eq!(
+            footprint.overrides.unwrap_or_default().zone_connection,
+            own as i32,
+            "{case}"
+        );
+        for item in &footprint.definition.as_ref().unwrap().items {
+            if item.type_url.ends_with("kiapi.board.types.Pad") {
+                let pad = Pad::decode(item.value.as_slice()).unwrap();
+                let zone = pad.pad_stack.unwrap().zone_settings.unwrap();
+                let expected = if full_pad == Some(pad.number.as_str()) {
+                    ZoneConnectionStyle::ZcsFull
+                } else {
+                    ZoneConnectionStyle::ZcsInherited
+                };
+                assert_eq!(
+                    zone.zone_connection, expected as i32,
+                    "{case} pad {}",
+                    pad.number
+                );
+            }
+        }
+    };
+    let by_reference = |footprints: &[FootprintInstance], reference: &str| {
+        footprints
+            .iter()
+            .find(|footprint| field_text(&footprint.reference_field) == reference)
+            .unwrap()
+            .clone()
+    };
+
+    let served = ServedSync::reading_back(Readback::AsSent).await;
+    margins_library(
+        &served,
+        &[("Jumper", JUMPER), ("NoneFullPad", &none_with_full_pad)],
+    );
+    let applied = served
+        .apply(&exported_netlist(&[
+            ("JP1", "Margins:Jumper", &["1", "2"]),
+            ("U1", "Margins:NoneFullPad", &["1", "9"]),
+        ]))
+        .await;
+    assert_eq!(applied["outcome"]["status"], "complete", "{applied:#}");
+    assert_eq!(applied["coverage"]["footprints_added"]["applied"], 2);
+    assert!(
+        !applied["diagnostics"].to_string().contains("zone"),
+        "{applied:#}"
+    );
+    let sent = served.sent_footprints();
+    assert_eq!(sent.len(), 2);
+    let thermal = ZoneConnectionStyle::ZcsThermal;
+    assert_zones(&by_reference(&sent, "JP1"), thermal, None, "added");
+    assert_zones(
+        &by_reference(&sent, "U1"),
+        ZoneConnectionStyle::ZcsNone,
+        Some("9"),
+        "added with a pad override",
+    );
+
+    let mut before =
+        FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
+    before
+        .overrides
+        .get_or_insert_with(Default::default)
+        .zone_connection = ZoneConnectionStyle::ZcsFull as i32;
+    let served = ServedSync::holding(HeldBoard {
+        footprints: vec![copperpour_ipc::builders::pack_any(
+            &before,
+            "kiapi.board.types.FootprintInstance",
+        )],
+        zones: Vec::new(),
+        nets: vec!["VCC", "GND"],
+    })
+    .await;
+    margins_library(&served, &[("Jumper", JUMPER)]);
+    let netlist = r1_on("Margins:Jumper");
+    let applied = served.apply(&netlist).await;
+    assert_eq!(applied["outcome"]["status"], "complete", "{applied:#}");
+    let held = FootprintInstance::decode(served.held.lock().unwrap()[0].value.as_slice()).unwrap();
+    assert_zones(&held, thermal, None, "replaced");
+    assert_eq!(served.dry_run(&netlist).await["status"], "noop");
+}
+
+/// A board that lost an added footprint's own zone connection is named in
+/// `board_readback_differs`, and the addition is not counted as done: the
+/// outcome is `partial`. C1, sent without one, reads back as KiCad reports
+/// it, inherited, and is verified.
+#[tokio::test]
+async fn the_readback_names_a_footprint_zone_connection_the_board_did_not_keep() {
+    let served = ServedSync::reading_back(Readback::WithoutZoneConnection).await;
+    margins_library(
+        &served,
+        &[(
+            "Jumper",
+            include_str!("../../../../tests/fixtures/solder_jumper_open_kicad10.kicad_mod"),
+        )],
+    );
+    let applied = served
+        .apply(&exported_netlist(&[
+            ("JP1", "Margins:Jumper", &["1", "2"]),
+            ("C1", STOCK_0603, &["1", "2"]),
+        ]))
+        .await;
+    assert_eq!(applied["outcome"]["status"], "partial", "{applied:#}");
+    assert_eq!(applied["coverage"]["footprints_added"]["planned"], 2);
+    assert_eq!(applied["coverage"]["footprints_added"]["applied"], 1);
+    let diagnostics = applied["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{applied:#}");
+    assert_eq!(diagnostics[0]["code"], "board_readback_differs");
+    let message = diagnostics[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "JP1: sent footprint zone connection ZCS_THERMAL, board now has ZCS_INHERITED"
+        ),
+        "{applied:#}"
+    );
+}
+
+/// The stock libraries carry no such value: a footprint whose own
+/// `zone_connect` is not a connection KiCad defines is skipped and named,
+/// as a malformed pad `zone_connect` is, and only the other part is
+/// created.
+#[tokio::test]
+async fn a_footprint_with_a_malformed_own_zone_connect_is_skipped_and_named() {
+    let jumper = include_str!("../../../../tests/fixtures/solder_jumper_open_kicad10.kicad_mod");
+    assert_eq!(jumper.matches("\t(zone_connect 1)").count(), 1);
+    let bad = jumper.replace("\t(zone_connect 1)", "\t(zone_connect 7)");
+    let served = ServedSync::reading_back(Readback::AsSent).await;
+    margins_library(&served, &[("good", jumper), ("bad", &bad)]);
+    let netlist = exported_netlist(&[
+        ("JP1", "Margins:bad", &["1", "2"]),
+        ("JP2", "Margins:good", &["1", "2"]),
+    ]);
+
+    let applied = served.apply(&netlist).await;
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    let skipped = &applied["skipped_footprints"];
+    assert_eq!(skipped.as_array().unwrap().len(), 1, "{applied:#}");
+    assert_eq!(skipped[0]["code"], "unsupported_library_footprint");
+    assert_eq!(skipped[0]["references"], serde_json::json!(["JP1"]));
+    assert!(
+        skipped[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("footprint zone_connect '7' is not a zone connection KiCad defines"),
+        "{applied:#}"
+    );
+    assert_eq!(applied["coverage"]["footprints_added"]["applied"], 1);
+    let sent = served.sent_footprints();
+    assert_eq!(sent.len(), 1, "{applied:#}");
+    assert_eq!(
+        sent[0]
+            .definition
+            .as_ref()
+            .unwrap()
+            .id
+            .as_ref()
+            .unwrap()
+            .entry_name,
+        "good"
+    );
+}

@@ -250,19 +250,53 @@ fn a_malformed_solder_margin_refuses_the_library_footprint() {
     }
 }
 
-/// The refresh refuses a library footprint with its own clearance or zone
-/// connection, so the library's, which `reset_clearance_overrides` gives
-/// the footprint, are always none and inherited.
+/// The refresh refuses a library footprint with its own clearance, so the
+/// library's, which `reset_clearance_overrides` gives the footprint, is
+/// always none.
 #[test]
-fn a_library_footprints_own_clearance_or_zone_connection_is_refused() {
-    for (source, clause) in [
-        (SOLDER_MARGINS_CLEARANCE, "clearance"),
-        (SOLDER_MARGINS_ZONE_CONNECT, "zone_connect"),
+fn a_library_footprints_own_clearance_is_refused() {
+    let error = parse_library_footprint("Margins:none", SOLDER_MARGINS_CLEARANCE).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "footprint child 'clearance' is not supported by typed library refresh"
+    );
+}
+
+/// #1200: a library footprint's own zone connection is refreshed, not
+/// refused. The footprint keeps its own (U1's inherited, U10's none set on
+/// the board) unless `reset_clearance_overrides` is set; then it takes the
+/// library's full connection and plans `clearance_overrides`, as KiCad's
+/// `ExchangeFootprint` does.
+#[test]
+fn a_library_footprints_own_zone_connection_is_kept_or_reset() {
+    use kiapi::board::types::ZoneConnectionStyle;
+    for (reference, own) in [
+        ("U1", ZoneConnectionStyle::ZcsInherited),
+        ("U10", ZoneConnectionStyle::ZcsNone),
     ] {
-        let error = parse_library_footprint("Margins:none", source).unwrap_err();
+        let (current, kept, domains) =
+            solder_margin_refresh(reference, SOLDER_MARGINS_ZONE_CONNECT, Resets::default());
+        assert!(
+            !domains.contains(&ChangedDomain::ClearanceOverrides),
+            "{reference}"
+        );
+        assert_eq!(kept.overrides, current.overrides, "{reference}");
         assert_eq!(
-            error.to_string(),
-            format!("footprint child '{clause}' is not supported by typed library refresh")
+            current.overrides.unwrap_or_default().zone_connection,
+            own as i32,
+            "{reference}"
+        );
+
+        let (_, reset, domains) =
+            solder_margin_refresh(reference, SOLDER_MARGINS_ZONE_CONNECT, CLEARANCE);
+        assert!(
+            domains.contains(&ChangedDomain::ClearanceOverrides),
+            "{reference}"
+        );
+        assert_eq!(
+            reset.overrides.unwrap().zone_connection,
+            ZoneConnectionStyle::ZcsFull as i32,
+            "{reference}"
         );
     }
 }

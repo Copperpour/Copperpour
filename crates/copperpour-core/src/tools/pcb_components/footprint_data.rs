@@ -980,6 +980,7 @@ struct LibraryFootprintData {
     pad_zones: Vec<crate::tools::library_footprint::PadZoneSettings>,
     pad_margins: Vec<crate::tools::library_footprint::SolderMargins>,
     margins: crate::tools::library_footprint::SolderMargins,
+    zone_connection: Option<copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle>,
     points: Vec<crate::tools::library_footprint::LibraryPoint>,
     /// The library's net-tie pad groups, which KiCad's API keeps from
     /// 10.0.1 (#85).
@@ -1050,6 +1051,7 @@ impl PreparedFootprintPlacement {
             pad_zones: crate::tools::library_footprint::pad_zones(&pad_nodes)?,
             pad_margins: crate::tools::library_footprint::pad_margins(&root, &pad_nodes)?,
             margins: crate::tools::library_footprint::SolderMargins::of_footprint(&root)?,
+            zone_connection: crate::tools::library_footprint::footprint_zone_connection(&root)?,
             points: crate::tools::library_footprint::points(&root)?,
             net_ties: crate::tools::library_footprint::net_ties(&root)?,
             rule_areas: crate::tools::library_footprint::rule_areas(&root)?,
@@ -1209,8 +1211,9 @@ impl PreparedFootprintPlacement {
 
     /// The F.Cu `FootprintInstance` the IPC path creates, with the library's
     /// 3D models, attributes, description and keywords, pad zone settings,
-    /// pad and footprint solder mask and paste margins, fields (Reference,
-    /// Value, Datasheet, Description and custom properties), and, as
+    /// pad and footprint solder mask and paste margins, the footprint's zone
+    /// connection, fields (Reference, Value, Datasheet, Description and
+    /// custom properties), and, as
     /// `carried` says, pad fabrication properties and reference points and
     /// net-tie pad groups on it.
     pub(crate) fn ipc_item(
@@ -1240,7 +1243,11 @@ impl PreparedFootprintPlacement {
             item.value.as_slice(),
         )?;
         footprint.attributes = Some(library.attributes.clone());
-        crate::tools::library_footprint::apply_footprint_margins(&mut footprint, &library.margins);
+        crate::tools::library_footprint::apply_footprint_overrides(
+            &mut footprint,
+            &library.margins,
+            library.zone_connection,
+        );
         let position = footprint
             .position
             .context("built footprint has no position")?;

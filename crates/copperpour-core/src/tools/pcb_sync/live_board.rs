@@ -65,6 +65,9 @@ pub(super) struct FootprintShape {
     pad_zones: Vec<(String, i32)>,
     pad_nets: Vec<(String, String)>,
     pad_pin_functions: Vec<(String, String, i32, bool)>,
+    /// The footprint's own zone connection, an unset one as inherited, as
+    /// KiCad reads it (`FromProtoEnum<ZONE_CONNECTION>`).
+    zone_connection: i32,
     /// Number of reference points on the footprint.
     reference_points: usize,
     /// Its sheet name, sheet file and footprint filters (#237).
@@ -228,6 +231,15 @@ fn footprint_shape_rows<'a>(
             attributes: AttributeSet::of(footprint.attributes.as_ref()),
             sheet: SymbolSheet::of(&footprint),
             symbol_path: board_symbol_path(footprint.symbol_path.as_ref()),
+            zone_connection: match footprint.overrides.as_ref().map(|o| o.zone_connection) {
+                Some(connection)
+                    if connection
+                        != kiapi::board::types::ZoneConnectionStyle::ZcsUnknown as i32 =>
+                {
+                    connection
+                }
+                _ => kiapi::board::types::ZoneConnectionStyle::ZcsInherited as i32,
+            },
             ..Default::default()
         };
         for (name, field) in [
@@ -459,6 +471,17 @@ pub(super) fn verify_board_matches_what_was_sent<'a>(
         if got.pad_pin_functions != want.pad_pin_functions {
             suspicious.push(format!(
                 "{reference}: pad pin functions differ from the sent footprint"
+            ));
+        }
+        if got.zone_connection != want.zone_connection {
+            let name = |connection| {
+                copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle::try_from(connection)
+                    .map_or("unknown", |style| style.as_str_name())
+            };
+            suspicious.push(format!(
+                "{reference}: sent footprint zone connection {}, board now has {}",
+                name(want.zone_connection),
+                name(got.zone_connection)
             ));
         }
         if got.reference_points != want.reference_points {
