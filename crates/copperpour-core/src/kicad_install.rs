@@ -260,6 +260,7 @@ fn push_existing_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
 }
 
 /// A release version such as `10.0.3`, `10.0.0-rc1` or `10.99.0-123-gabc` as `(major, minor)`.
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn parse_kicad_release_version(version: &str) -> Option<(u32, u32)> {
     let (major, rest) = version.trim().split_once('.')?;
     let minor_len = rest.bytes().take_while(u8::is_ascii_digit).count();
