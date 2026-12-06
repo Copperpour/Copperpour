@@ -21,7 +21,7 @@ use crate::tools::library::PadFabricationProperty;
 use crate::tools::library_footprint::{
     carries_kicad_10_0_7_fields, carries_net_ties, CarriedByKiCad,
 };
-use crate::tools::pcb_board::{attempt_ipc_write_in, BoardWrite};
+use crate::tools::pcb_board::{attempt_ipc_write_naming, BoardWrite};
 use crate::tools::{BoundedList, ToolContext};
 use anyhow::Result;
 use footprints::{
@@ -770,18 +770,24 @@ pub(crate) async fn handle_update_pcb_from_schematic(
     let drc_board = board.clone();
     let cli = ctx.config.kicad_cli.clone();
     let runtime = tokio::runtime::Handle::current();
-    let result = attempt_ipc_write_in(
+    let result = attempt_ipc_write_naming(
         ctx,
         &board,
         what,
+        sync_preflight_kind,
         move |client, document| {
             let default_capture = |result| Ok((result, ToolFailureCapture::Default));
             let snapshot = match snapshot_board(client, document) {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
+                    let error = planning_read_error(error);
+                    // KiCad that cannot take requests (`unready_refusal`) is
+                    // refused by the gate, with its kind.
+                    if copperpour_ipc::PreflightRefusal::from_error(&error).is_some() {
+                        return Err(error);
+                    }
                     let result = conflict_result(format!(
-                        "Cannot read the live board for planning: {:#}",
-                        planning_read_error(error)
+                        "Cannot read the live board for planning: {error:#}"
                     ));
                     return Ok((
                         sync_refused(result, &ipc_board, SYNC_LIVE_SOURCE),
@@ -1065,6 +1071,12 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 Ok(())
             });
             if let Err(error) = commit {
+                // Only before the update starts: after it, the refusal's
+                // "did not begin" would be wrong in the uncertain reason.
+                let error = match unready_refusal(&error, "did not begin its commit") {
+                    Some(refusal) if !update_started => error.context(refusal),
+                    _ => error,
+                };
                 return Ok(sync_commit_failure(
                     copperpour_ipc::IpcFailure::from_error(error),
                     &ipc_board,
@@ -1278,30 +1290,43 @@ pub(crate) async fn handle_update_pcb_from_schematic(
             capture.apply_to_current_call();
             result
         }
-        BoardWrite::File(reason) => refused(conflict_result(format!(
-            "{} update_pcb_from_schematic is live-IPC-only and never edits the board file \
-             directly. Open the requested board in KiCad and retry.",
-            reason.premise()
-        ))),
+        BoardWrite::File(reason) => {
+            let message = format!(
+                "{} update_pcb_from_schematic is live-IPC-only and never edits the board file \
+                 directly. Open the requested board in KiCad and retry.",
+                reason.premise()
+            );
+            let error = crate::mcp::error::ToolErrorKind::EditorUnavailable {
+                editor: "pcb".to_string(),
+                reason: reason.premise(),
+            };
+            refused(outcome::extend(
+                conflict_result(message),
+                json!({ "error": error }),
+            ))
+        }
         BoardWrite::Refused(result) => {
             let message = result
                 .content
                 .into_iter()
                 .find_map(|content| match content {
-                    ToolContent::Text { text } => Some(sync_board_gate_diagnostic(text)),
+                    ToolContent::Text { text } => Some(sync_board_gate_refusal(text)),
                     _ => None,
                 })
-                .unwrap_or_else(|| "KiCad refused the sync request".to_string());
-            refused(conflict_result(message))
+                .unwrap_or_else(|| conflict_result("KiCad refused the sync request".to_string()));
+            refused(message)
         }
     })
 }
 
-fn sync_board_gate_diagnostic(text: String) -> String {
+/// The sync's refusal for what the board gate refused. A refusal the gate
+/// classified keeps its `error` and `recovery`; a read whose reply was lost
+/// or that failed unclassified stays kindless and is reported.
+fn sync_board_gate_refusal(text: String) -> CallToolResult {
     let Ok(body) = serde_json::from_str::<Value>(&text) else {
-        return text;
+        return conflict_result(text);
     };
-    match body["error"]["kind"].as_str() {
+    let message = match body["error"]["kind"].as_str() {
         // The commit result is handled inside the bound operation. An
         // outcome-unknown refusal from the gate therefore describes a read.
         Some("ipc_outcome_unknown") => {
@@ -1317,11 +1342,63 @@ fn sync_board_gate_diagnostic(text: String) -> String {
             )
         }
         Some("handler_error") => {
+            // KiCad answered the board binding (`GetOpenDocuments`) with a
+            // status that says it cannot take requests yet.
+            if let Some(status) = body["recovery"]["evidence"]["status"]
+                .as_str()
+                .filter(|status| UNREADY_STATUSES.contains(status))
+            {
+                let reason = body["error"]["reason"].as_str().unwrap_or_default();
+                let (cause, advice) = unready(status);
+                let mut refusal = copperpour_ipc::PreflightRefusal::check_failed(format!(
+                    "{cause}, so the sync could not identify the open board: {reason}. {advice}"
+                ));
+                refusal.kicad_status = Some(status.to_string());
+                return ipc_preflight_refusal(refusal);
+            }
             ToolFailureCapture::ReportDiagnostic.apply_to_current_call();
             body["message"].as_str().map_or(text, str::to_owned)
         }
-        _ => text,
+        // The gate words a refusal as an unwritten edit; the sync's own
+        // refusal (`unready_refusal`) is worded for a dry run too.
+        Some("plan_blocked") => {
+            let reason = body["error"]["reasons"][0].as_str().unwrap_or_default();
+            return classified_refusal(reason.to_string(), &body);
+        }
+        Some(_) => {
+            let message = body["message"].as_str().map_or(text, str::to_owned);
+            return classified_refusal(message, &body);
+        }
+        None => text,
+    };
+    conflict_result(message)
+}
+
+/// The refusal before any plan with the `error` and `recovery` of `typed`,
+/// the result that classified it.
+fn classified_refusal(message: String, typed: &Value) -> CallToolResult {
+    let classified = ["error", "recovery"]
+        .into_iter()
+        .filter_map(|key| Some((key.to_string(), typed.get(key)?.clone())))
+        .collect();
+    outcome::extend(conflict_result(message), Value::Object(classified))
+}
+
+fn sync_preflight_kind(
+    refusal: &copperpour_ipc::PreflightRefusal,
+) -> crate::mcp::error::ToolErrorKind {
+    super::pcb_board::preflight_refusal_kind(SYNC_TOOL, refusal, |_, field| field.to_string())
+}
+
+/// The sync's refusal for a [`copperpour_ipc::PreflightRefusal`]: Copperpour
+/// stopped before any edit, with KiCad's status as recovery evidence when
+/// KiCad's answer is why.
+fn ipc_preflight_refusal(refusal: copperpour_ipc::PreflightRefusal) -> CallToolResult {
+    let mut fields = json!({ "error": sync_preflight_kind(&refusal) });
+    if refusal.kicad_status.is_some() {
+        fields["recovery"] = json!(super::ipc_recovery::for_preflight_refusal(&refusal));
     }
+    outcome::extend(conflict_result(refusal.reason), fields)
 }
 
 /// How many planned changes a response lists, and where the whole response
@@ -1487,6 +1564,7 @@ enum SyncExecution {
 }
 
 const SYNC_LIVE_SOURCE: &str = "saved_schematic_hierarchy_and_live_editor";
+const SYNC_TOOL: &str = "update_pcb_from_schematic";
 
 impl SyncExecution {
     fn outcome(self, board: &Path, plan: &SyncPlan, status: &str, report: Option<bool>) -> Value {
@@ -1630,12 +1708,55 @@ fn sync_response(
 
 /// A lost or malformed reply to a planning read says nothing about a mutation:
 /// sync has not sent one. Keep the command and cause without write recovery advice.
+/// KiCad answering that it cannot take requests is a refusal before any edit
+/// (`unready_refusal`).
 fn planning_read_error(error: anyhow::Error) -> anyhow::Error {
     if let Some(reply) = error.downcast_ref::<copperpour_ipc::client::IpcOutcomeUnknown>() {
         anyhow::anyhow!("{}", reply.read_failure())
+    } else if let Some(refusal) =
+        unready_refusal(&error, "could not read the live board for planning")
+    {
+        error.context(refusal)
     } else {
         error
     }
+}
+
+/// The statuses KiCad answers before it handles a command at all: `AS_BUSY`
+/// while a modal dialog, an interactive tool or a zone refill holds the
+/// editor, `AS_NOT_READY` while KiCad starts.
+const UNREADY_STATUSES: [&str; 2] = ["AS_BUSY", "AS_NOT_READY"];
+
+/// Why KiCad cannot take requests, and what the caller does about it.
+fn unready(status: &str) -> (&'static str, &'static str) {
+    if status == "AS_BUSY" {
+        (
+            "KiCad is busy",
+            "Finish the dialog, tool or zone fill that holds it, then retry.",
+        )
+    } else {
+        (
+            "KiCad is not ready",
+            "Wait until it has started, closing any startup dialog, then retry.",
+        )
+    }
+}
+
+/// KiCad's answer that it cannot take requests now, as a refusal: KiCad did
+/// nothing with the command.
+fn unready_refusal(error: &anyhow::Error, what: &str) -> Option<copperpour_ipc::PreflightRefusal> {
+    let status = copperpour_ipc::client::ApiStatusError::from_error(error)?;
+    UNREADY_STATUSES
+        .contains(&status.code_name.as_str())
+        .then(|| {
+            let (cause, advice) = unready(&status.code_name);
+            let mut refusal = copperpour_ipc::PreflightRefusal::check_incomplete(
+                format!("{cause}, so the sync {what}"),
+                error,
+            );
+            refusal.reason = format!("{}. {advice}", refusal.reason);
+            refusal
+        })
 }
 
 fn sync_refused(result: CallToolResult, board: &Path, source: &str) -> CallToolResult {
@@ -1688,17 +1809,8 @@ fn sync_commit_failure(
             ToolFailureCapture::ReportUncertain,
         ),
         IpcFailure::Preflight(refusal) => {
-            let reason = refusal.reason;
-            let error = crate::mcp::error::ToolErrorKind::PlanBlocked {
-                operation: "update_pcb_from_schematic".to_string(),
-                reasons: vec![reason.clone()],
-            };
             return (
-                sync_refused(
-                    outcome::extend(conflict_result(reason), json!({"error": error})),
-                    board,
-                    SYNC_LIVE_SOURCE,
-                ),
+                sync_refused(ipc_preflight_refusal(refusal), board, SYNC_LIVE_SOURCE),
                 ToolFailureCapture::Default,
             );
         }

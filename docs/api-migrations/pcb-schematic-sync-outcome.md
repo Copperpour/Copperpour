@@ -53,9 +53,9 @@ and `outcome.status: "failed"`. Its `error` has `kind: "plan_blocked"`,
 `operation: "update_pcb_from_schematic"`, and `reasons` with the snapshot
 diagnostic. No edits have been sent, so this refusal is not captured.
 Other pre-batch IPC failures that return `status: "conflict"`, such as a
-command-level `BeginCommit` rejection, omit `error`; see `diagnostics` instead.
-Command-level `BeginCommit` rejections remain eligible for `handler_error`
-capture, including `AS_BUSY`.
+command-level `BeginCommit` rejection with a status other than `AS_BUSY` or
+`AS_NOT_READY`, omit `error`; see `diagnostics` instead.
+These `BeginCommit` rejections remain eligible for `handler_error` capture.
 
 When an IPC failure leaves the commit uncertain, the `ipc_outcome_unknown`
 response uses `error`, `recovery` and `outcome` rather than `status`, `coverage`
