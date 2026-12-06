@@ -5,7 +5,7 @@ use serde_json::json;
 
 // KiCad 10.0.8 wrote each of these from a stock footprint; provenance in
 // tests/fixtures/pad_primitives_kicad10.README.md.
-const FIXTURES: [(&str, &str); 4] = [
+const FIXTURES: [(&str, &str); 5] = [
     (
         "vqfn20",
         include_str!("../../tests/fixtures/pad_primitives_vqfn20_kicad10.kicad_mod"),
@@ -22,7 +22,21 @@ const FIXTURES: [(&str, &str); 4] = [
         "fiducial",
         include_str!("../../tests/fixtures/pad_primitives_fiducial_kicad10.kicad_mod"),
     ),
+    (
+        "vqfn29",
+        include_str!("../../tests/fixtures/pad_primitives_vqfn29_kicad10.kicad_mod"),
+    ),
 ];
+
+/// `shape` as a caller's JSON gives it: each polygon without a last point
+/// that repeats its first ([`FootprintGraphic::validate_and_normalize`]).
+fn normalized(shape: &CustomPadShape) -> CustomPadShape {
+    let mut shape = shape.clone();
+    for primitive in &mut shape.primitives {
+        primitive.validate_and_normalize().unwrap();
+    }
+    shape
+}
 
 /// A custom pad's block, and the text of its `(options …)` and
 /// `(primitives …)` children.
@@ -88,7 +102,7 @@ fn every_custom_pad_kicad_wrote_is_written_back_byte_for_byte() {
             pads += 1;
         }
     }
-    assert_eq!(pads, 8 + 2 + 3 + 1, "every custom pad in the fixtures");
+    assert_eq!(pads, 8 + 2 + 3 + 1 + 4, "every custom pad in the fixtures");
 }
 
 /// The fixtures hold every primitive type, both anchors, and a polygon whose
@@ -163,12 +177,40 @@ fn a_shape_reads_back_from_its_json() {
     for (name, source) in FIXTURES {
         for pad in custom_pads(source) {
             let shape = shape(&pad.block).unwrap();
+            // A caller's JSON drops a polygon's repeated closing point, so
+            // the VQFN-29's pads come back without it (#1216).
             assert_eq!(
                 CustomPadShape::from_json(&shape.to_json()),
-                Ok(shape),
+                Ok(normalized(&shape)),
                 "{name}"
             );
         }
+    }
+}
+
+/// A polygon primitive whose last point repeats its first keeps it when the
+/// pad is read from a library or board, as KiCad wrote it, so the pad sent to
+/// KiCad matches its library pad: `primitiveNeedsUpdate`
+/// (`pcbnew/drc/drc_test_provider_library_parity.cpp`) compares vertex counts
+/// (#1216). The same polygon given as JSON still drops the point. The stock
+/// VQFN-29 is the one footprint in KiCad 10.0.8's library with such pads.
+#[test]
+fn a_polygon_closed_on_its_first_point_keeps_it_when_read() {
+    let (_, source) = FIXTURES[4];
+    let pads = custom_pads(source);
+    assert_eq!(pads.len(), 4);
+    for pad in pads {
+        let read = shape(&pad.block).unwrap();
+        let [FootprintGraphic::Poly { points, .. }] = read.primitives.as_slice() else {
+            panic!("one polygon per pad: {:?}", read.primitives);
+        };
+        assert_eq!(points.len(), 157);
+        assert_eq!(points.first(), points.last());
+        let given = CustomPadShape::from_json(&read.to_json()).unwrap();
+        let [FootprintGraphic::Poly { points, .. }] = given.primitives.as_slice() else {
+            panic!("one polygon per pad: {:?}", given.primitives);
+        };
+        assert_eq!(points.len(), 156);
     }
 }
 

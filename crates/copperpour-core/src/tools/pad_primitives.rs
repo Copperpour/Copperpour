@@ -424,7 +424,7 @@ fn read_primitive(item: &SexpNode) -> Result<FootprintGraphic, String> {
             None => Ok(Fill::None),
         }
     };
-    let mut primitive = match head {
+    let primitive = match head {
         "gr_line" => FootprintGraphic::Line {
             start: point("start")?,
             end: point("end")?,
@@ -477,7 +477,11 @@ fn read_primitive(item: &SexpNode) -> Result<FootprintGraphic, String> {
         }
         _ => unreachable!("every allowed head is handled above"),
     };
-    primitive.validate_and_normalize()?;
+    // As KiCad wrote it: a polygon keeps a last point that repeats its first,
+    // so the pad KiCad receives matches its library pad
+    // (`primitiveNeedsUpdate`, `pcbnew/drc/drc_test_provider_library_parity.cpp`,
+    // compares vertex counts; #1216).
+    primitive.validate_as_read()?;
     Ok(primitive)
 }
 

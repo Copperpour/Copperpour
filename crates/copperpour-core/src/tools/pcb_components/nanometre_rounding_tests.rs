@@ -290,6 +290,67 @@ async fn a_duplicate_notes_a_polygon_that_repeats_its_first_point() {
     }
 }
 
+/// #1216: placing KiCad 10.0.8's stock VQFN-29, whose four custom pads each
+/// hold a polygon that repeats its first point, sends those polygons open
+/// with all 157 points, so the reply carries #949's note.
+#[tokio::test]
+async fn a_placement_keeps_a_custom_pad_polygons_repeated_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, lib_id) = issue_318_fixture(
+        dir.path(),
+        "Package_DFN_QFN",
+        "Texas_RQM0029A_VQFN-29_4x4mm_P0.4mm",
+        include_str!("../../../tests/fixtures/pad_primitives_vqfn29_kicad10.kicad_mod"),
+    );
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let (is_error, text) = served(
+        &board,
+        store.clone(),
+        "place_component",
+        json!({
+            "board": board.to_string_lossy(),
+            "footprint": lib_id,
+            "reference": "U1",
+            "x": 20.0,
+            "y": 20.0,
+        }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let response: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        response["diagnostics"],
+        json!([{
+            "code": "lib_footprint_mismatch_until_reopen",
+            "message": crate::tools::pcb_footprint_update::reopen_for_drc_message(1),
+            "reference": "U1",
+        }]),
+        "{response}"
+    );
+    let outlines: Vec<_> = held_footprint(&store)
+        .definition
+        .unwrap()
+        .items
+        .iter()
+        .filter(|item| any_is(item, "kiapi.board.types.Pad"))
+        .map(|item| Pad::decode(item.value.as_slice()).unwrap())
+        .flat_map(|pad| pad.pad_stack.unwrap().copper_layers)
+        .flat_map(|layer| layer.custom_shapes)
+        .filter_map(|shape| match shape.shape.and_then(|shape| shape.geometry) {
+            Some(kiapi::common::types::graphic_shape::Geometry::Polygon(set)) => Some(set),
+            _ => None,
+        })
+        .flat_map(|set| set.polygons)
+        .filter_map(|polygon| polygon.outline)
+        .collect();
+    assert_eq!(outlines.len(), 4, "one outline per custom pad");
+    for outline in outlines {
+        assert!(!outline.closed);
+        assert_eq!(outline.nodes.len(), 157);
+        assert_eq!(outline.nodes.first(), outline.nodes.last());
+    }
+}
+
 /// Helper: write a single-footprint `.pretty` library + `fp-lib-table` + empty
 /// `.kicad_pcb` in `dir`, returning `(board_path, lib_id)`.
 fn issue_318_fixture(

@@ -147,6 +147,20 @@ pub(super) fn normalized_items(
                             shape.id = None;
                             shape.parent = None;
                             shape.net = None;
+                            // A polygon that repeats its first point is sent
+                            // open with every point and held open until the
+                            // board is reloaded, then closed; one placed
+                            // before #1216 was held closed without the point.
+                            // All are the same loop, as for graphics.
+                            if let Some(kiapi::common::types::graphic_shape::Geometry::Polygon(
+                                polyset,
+                            )) = shape
+                                .shape
+                                .as_mut()
+                                .and_then(|shape| shape.geometry.as_mut())
+                            {
+                                normalize_polyset(polyset);
+                            }
                         }
                     }
                     // KiCad holds a zone connection and a spoke angle for
