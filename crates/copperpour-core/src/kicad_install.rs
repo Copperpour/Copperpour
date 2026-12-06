@@ -259,13 +259,22 @@ fn push_existing_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
     }
 }
 
-/// A KiCad version directory or release name such as `10.99` or `10.0.3` as `(major, minor)`.
-pub(crate) fn parse_kicad_version(name: &str) -> Option<(u32, u32)> {
-    let mut parts = name.trim().split('.');
+/// A release version such as `10.0.3`, `10.0.0-rc1` or `10.99.0-123-gabc` as `(major, minor)`.
+pub(crate) fn parse_kicad_release_version(version: &str) -> Option<(u32, u32)> {
+    let (major, rest) = version.trim().split_once('.')?;
+    let minor_len = rest.bytes().take_while(u8::is_ascii_digit).count();
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let major = parts.next().filter(|s| digits(s))?.parse().ok()?;
-    let minor = parts.next().filter(|s| digits(s))?.parse().ok()?;
-    parts.all(digits).then_some((major, minor))
+    if !digits(major) || minor_len == 0 {
+        return None;
+    }
+    Some((major.parse().ok()?, rest[..minor_len].parse().ok()?))
+}
+
+/// A version directory name, exactly `MAJOR.MINOR` such as `10.99`, as `(major, minor)`.
+pub(crate) fn parse_kicad_version_dir(name: &str) -> Option<(u32, u32)> {
+    let (major, minor) = name.split_once('.')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(major) && digits(minor)).then_some((major.parse().ok()?, minor.parse().ok()?))
 }
 
 /// Subdirectories of `base` named `MAJOR.MINOR` (10.99 nightlies included), newest first.
@@ -277,9 +286,7 @@ pub(crate) fn version_subdirs_newest_first(base: &Path) -> Vec<((u32, u32), Path
         .filter(|entry| entry.path().is_dir())
         .filter_map(|entry| {
             let name = entry.file_name();
-            let version = parse_kicad_version(name.to_str()?)?;
-            // Only the two-part form KiCad uses for these directories.
-            (name.to_str()?.matches('.').count() == 1).then_some((version, entry.path()))
+            Some((parse_kicad_version_dir(name.to_str()?)?, entry.path()))
         })
         .collect();
     dirs.sort_by_key(|entry| std::cmp::Reverse(entry.0));
@@ -382,10 +389,10 @@ fn windows_registry_install_roots() -> Vec<PathBuf> {
                     continue;
                 }
                 // Any release or nightly (e.g. 10.99), ordered newest first below.
-                let Some(version) = parse_kicad_version(&display_version).or_else(|| {
+                let Some(version) = parse_kicad_release_version(&display_version).or_else(|| {
                     display_name
                         .split_whitespace()
-                        .find_map(parse_kicad_version)
+                        .find_map(parse_kicad_release_version)
                 }) else {
                     continue;
                 };
@@ -405,7 +412,7 @@ fn windows_registry_install_roots() -> Vec<PathBuf> {
                 continue;
             };
             for name in vendor.enum_keys().flatten() {
-                let version = parse_kicad_version(&name).unwrap_or((0, 0));
+                let version = parse_kicad_release_version(&name).unwrap_or((0, 0));
                 if version == (0, 0) && name != "KiCad" {
                     continue;
                 }
@@ -485,11 +492,25 @@ mod tests {
 
     #[test]
     fn version_names_parse_releases_and_nightlies() {
-        assert_eq!(parse_kicad_version("10.99"), Some((10, 99)));
-        assert_eq!(parse_kicad_version("10.0.3"), Some((10, 0)));
-        assert_eq!(parse_kicad_version("10"), None);
-        assert_eq!(parse_kicad_version("10.x"), None);
-        assert_eq!(parse_kicad_version("v10.0"), None);
+        assert_eq!(parse_kicad_release_version("10.99"), Some((10, 99)));
+        assert_eq!(parse_kicad_release_version("10.0.3"), Some((10, 0)));
+        assert_eq!(parse_kicad_release_version("10.0.0-rc1"), Some((10, 0)));
+        assert_eq!(
+            parse_kicad_release_version("10.99.0-123-gabc"),
+            Some((10, 99))
+        );
+        let display_name = "KiCad 10.0.0-rc1";
+        let from_name = display_name
+            .split_whitespace()
+            .find_map(parse_kicad_release_version);
+        assert_eq!(from_name, Some((10, 0)));
+        assert_eq!(parse_kicad_release_version("10"), None);
+        assert_eq!(parse_kicad_release_version("10.x"), None);
+        assert_eq!(parse_kicad_release_version("v10.0"), None);
+        assert_eq!(parse_kicad_version_dir("10.99"), Some((10, 99)));
+        assert_eq!(parse_kicad_version_dir("10.99.1"), None);
+        assert_eq!(parse_kicad_version_dir("10.99-foo"), None);
+        assert_eq!(parse_kicad_version_dir("10.0.0-rc1"), None);
     }
 
     #[test]
