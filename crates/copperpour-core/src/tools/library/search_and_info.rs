@@ -1049,9 +1049,32 @@ pub(super) async fn handle_get_symbol_info(
         }
     };
 
+    let mut answer = identity;
+    if let (Some(identity), serde_json::Value::Object(info)) = (
+        answer.as_object_mut(),
+        symbol_info(&content, &root, sym_node, sym_name),
+    ) {
+        identity.extend(info);
+    }
+    Ok(CallToolResult::text(
+        serde_json::to_string(&answer).unwrap(),
+    ))
+}
+
+/// What `get_symbol_info` reports about the top-level symbol `sym_node` of
+/// the library `root` parsed from `content`, without the keys that name the
+/// library: its name, pins (a derived symbol's are its root's), properties,
+/// attributes, graphics and the library's revision. `derive_symbol` answers
+/// with it too, so both report a symbol the same way (#834).
+pub(crate) fn symbol_info(
+    content: &str,
+    root: &SexpNode,
+    sym_node: &SexpNode,
+    sym_name: &str,
+) -> serde_json::Value {
     // Every pin, each with its unit and body style; a derived symbol shows its
     // root's pins, as KiCad does (#712).
-    let symbol_pins = resolve_symbol_pins(&root, sym_node);
+    let symbol_pins = resolve_symbol_pins(root, sym_node);
     let pins: Vec<serde_json::Value> = symbol_pins
         .iter()
         .map(|pin| {
@@ -1105,7 +1128,7 @@ pub(super) async fn handle_get_symbol_info(
         attributes.insert(flag.to_string(), json!(value));
     }
 
-    let mut answer = identity;
+    let mut answer = json!({});
     answer["name"] = json!(sym_name);
     answer["pin_count"] = json!(kicad_pin_count(&symbol_pins));
     answer["pins"] = json!(pins);
@@ -1116,7 +1139,7 @@ pub(super) async fn handle_get_symbol_info(
     }
     // The drawing, item by item, and the revision set_symbol_graphics takes
     // to name one of them (#867).
-    let (revision, graphics) = crate::tools::symbol_graphics::listed_graphics(&content, sym_name);
+    let (revision, graphics) = crate::tools::symbol_graphics::listed_graphics(content, sym_name);
     answer["revision"] = json!(revision);
     match graphics {
         Ok(graphics) => answer["graphics"] = json!(graphics),
@@ -1125,7 +1148,5 @@ pub(super) async fn handle_get_symbol_info(
     if !warnings.is_empty() {
         answer["warnings"] = json!(warnings);
     }
-    Ok(CallToolResult::text(
-        serde_json::to_string(&answer).unwrap(),
-    ))
+    answer
 }

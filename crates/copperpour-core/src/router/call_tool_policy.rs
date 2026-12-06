@@ -257,6 +257,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "delete_trace",
     "delete_via",
     "delete_zone",
+    "derive_symbol",
     "download_jlcpcb_database",
     "duplicate_component",
     "duplicate_sheet",

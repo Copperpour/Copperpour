@@ -226,6 +226,7 @@ mod tests {
                         "batch_edit_schematic_components/properties/edits/items/properties/fields" |
                         "batch_edit_schematic_components/properties/edits/items/properties/field_placements" |
                         "create_symbol/properties/fields" |
+                        "derive_symbol/properties/fields" |
                         "set_symbol_properties/properties/fields" |
                         "set_symbol_properties/properties/rename_fields" |
                         "set_symbol_properties/properties/field_placements" |
