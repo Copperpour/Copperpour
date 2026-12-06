@@ -382,12 +382,17 @@ pub(super) fn normalize_polyset(polyset: &mut kiapi::common::types::PolySet) {
 }
 
 pub(super) fn normalize_polyline(polyline: &mut kiapi::common::types::PolyLine) {
-    if !polyline.closed {
+    let repeats_first = polyline.nodes.len() > 1 && polyline.nodes.first() == polyline.nodes.last();
+    // An open outline whose last node repeats its first is the same loop:
+    // `board_polygon` sends a closed outline that way so KiCad keeps the
+    // point (#949), and KiCad holds it open until the board is reloaded.
+    if !polyline.closed && !repeats_first {
         return;
     }
-    // A closed outline whose last node repeats its first keeps it when KiCad
-    // loads it from a file, but loses it when KiCad stores it from the API.
-    if polyline.nodes.len() > 1 && polyline.nodes.first() == polyline.nodes.last() {
+    polyline.closed = true;
+    // KiCad keeps the repeated node when it loads the loop from a file or
+    // receives it open, and drops it when it receives the loop closed.
+    if repeats_first {
         polyline.nodes.pop();
     }
     if polyline.nodes.len() < 2 {

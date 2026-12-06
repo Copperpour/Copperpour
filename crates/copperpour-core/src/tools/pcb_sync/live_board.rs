@@ -180,6 +180,26 @@ pub(super) fn footprint_shapes<'a>(
     footprint_shape_rows(items).collect()
 }
 
+/// The references of the footprints among `items` that hold a polygon KiCad
+/// keeps open until the board is saved and reopened (#949), in the order
+/// they are sent.
+pub(super) fn references_with_open_polygons<'a>(
+    items: impl Iterator<Item = &'a prost_types::Any>,
+) -> Vec<String> {
+    use copperpour_ipc::gen::kiapi;
+    use prost::Message;
+
+    items
+        .filter_map(|item| {
+            let footprint =
+                kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).ok()?;
+            copperpour_ipc::builders::footprint_holds_open_polygon(&footprint)
+                .then(|| field_text(&footprint.reference_field))
+                .filter(|reference| !reference.is_empty())
+        })
+        .collect()
+}
+
 fn footprint_shape_rows<'a>(
     items: impl Iterator<Item = &'a prost_types::Any> + 'a,
 ) -> impl Iterator<Item = (String, FootprintShape)> + 'a {

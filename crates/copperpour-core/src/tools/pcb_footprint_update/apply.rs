@@ -24,6 +24,9 @@ pub(super) struct PreparedUpdate {
     pub(super) preserved: PreservedState,
     pub(super) text_effects: Vec<FieldEffectsChange>,
     pub(super) old_nets: BTreeMap<String, kiapi::board::types::Net>,
+    /// Whether `item` holds a polygon sent open (#949), so an applied
+    /// refresh notes that DRC sees it only after a save and reopen.
+    pub(super) sends_open_polygon: bool,
 }
 
 /// A field's text effects, in board millimetres and degrees. A `None`
@@ -572,6 +575,7 @@ pub(super) fn build_updated_instance(
         preserved,
         text_effects,
         old_nets,
+        sends_open_polygon: copperpour_ipc::builders::footprint_holds_open_polygon(&updated),
     })
 }
 

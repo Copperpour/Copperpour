@@ -169,6 +169,7 @@ fn a_field_missing_only_its_thickness_gets_the_library_thickness() {
         expected_pads: None,
         expected_rule_areas: None,
         old_nets: prepared.old_nets.clone(),
+        sends_open_polygon: prepared.sends_open_polygon,
     };
     let unchanged = builders::pack_any(&applied, "kiapi.board.types.FootprintInstance");
     assert_eq!(
