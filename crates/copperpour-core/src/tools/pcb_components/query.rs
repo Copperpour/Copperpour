@@ -341,9 +341,14 @@ pub(super) async fn handle_get_component_pads(
     let (fp_x, fp_y, fp_rot) = match copperpour_sexp::board::footprint_placement(fp_node) {
         Ok(placement) => placement,
         Err(error) => {
-            return Ok(CallToolResult::error(format!(
-                "Footprint '{reference}' placement cannot be read: {error}"
-            )))
+            let message = format!("Footprint '{reference}' placement cannot be read: {error}");
+            return Ok(CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::MalformedFile {
+                    path: board_path.display().to_string(),
+                    reason: message.clone(),
+                },
+                message,
+            ));
         }
     };
 
