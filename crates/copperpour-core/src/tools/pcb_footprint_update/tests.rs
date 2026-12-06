@@ -1,3 +1,4 @@
+mod board_gate;
 mod custom_pads;
 mod keep_upright;
 mod kicad_version_clauses;
