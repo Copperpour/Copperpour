@@ -2144,6 +2144,29 @@ fn box_meets_rect_perimeter(
     hits_left || hits_right || hits_top || hits_bottom
 }
 
+/// Test seam: `board` with each pcbnew-written `(transform ...)` spelled back as `(at x y rot)` (#74).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn with_at_placements(board: &str) -> String {
+    let mut out = String::new();
+    let mut rest = board;
+    while let Some(start) = rest.find("(transform") {
+        let end = start + rest[start..].find("\n\t\t)").unwrap() + "\n\t\t)".len();
+        let transform = crate::parser::parse_sexp(&rest[start..end]).unwrap();
+        let translate = transform.find("translate").unwrap();
+        let rotate = transform.find("rotate").unwrap();
+        out.push_str(&rest[..start]);
+        out.push_str(&format!(
+            "(at {} {} {})",
+            translate.get_f64(1).unwrap(),
+            translate.get_f64(2).unwrap(),
+            rotate.get_f64(1).unwrap()
+        ));
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2152,28 +2175,6 @@ mod tests {
     /// RV1 (front, 90°) and C1 (back, 90°) trimmed from a KiCad 10.99.0 nightly board (#74).
     const NIGHTLY_TRANSFORM_BOARD: &str =
         include_str!("../tests/fixtures/kicad_10_99_transform_footprints.kicad_pcb");
-
-    /// The same board with each footprint's `(transform ...)` written back as `(at x y rot)`.
-    fn with_at_placements(board: &str) -> String {
-        let mut out = String::new();
-        let mut rest = board;
-        while let Some(start) = rest.find("(transform") {
-            let end = start + rest[start..].find("\n\t\t)").unwrap() + "\n\t\t)".len();
-            let transform = parse_sexp(&rest[start..end]).unwrap();
-            let translate = transform.find("translate").unwrap();
-            let rotate = transform.find("rotate").unwrap();
-            out.push_str(&rest[..start]);
-            out.push_str(&format!(
-                "(at {} {} {})",
-                translate.get_f64(1).unwrap(),
-                translate.get_f64(2).unwrap(),
-                rotate.get_f64(1).unwrap()
-            ));
-            rest = &rest[end..];
-        }
-        out.push_str(rest);
-        out
-    }
 
     fn placement_of(footprint: &str) -> Result<(f64, f64, f64), FootprintPlacementError> {
         footprint_placement(&parse_sexp(footprint).unwrap())

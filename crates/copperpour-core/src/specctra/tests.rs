@@ -3596,6 +3596,57 @@ fn ses_import_plans_a_transform_placed_board() {
     assert_eq!(plan.vias.len(), 3);
 }
 
+/// The pcbnew 10.99 fixture exports the DSN and manifest its `(at ...)` twin does (#74).
+#[test]
+fn pcbnew_written_transform_board_exports_like_its_at_twin() {
+    let written = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/kicad_10_99_transform_footprints.kicad_pcb"
+    );
+    assert_eq!(written.matches("(transform").count(), 2);
+    let rules: IpcEffectiveRoutingRules = ["/POT_LOW", "/POT_WIPER", "/VIN", "GND"]
+        .into_iter()
+        .map(|net| (net.to_string(), rules()["GND"].clone()))
+        .collect();
+    let export = |board: &str| export_dsn(Path::new("board.kicad_pcb"), board, &rules);
+    // As written it has no outline and RV1 has unnumbered tabs: both forms refuse alike.
+    let as_written = export(written).unwrap_err().to_string();
+    let as_written_at = export(&copperpour_sexp::board::with_at_placements(written))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(as_written, as_written_at);
+    assert!(!as_written.contains("position"), "{as_written}");
+    // Test-only: add an Edge.Cuts box and drop RV1's oval tabs; placements stay as written.
+    let corners = [(80, 110), (150, 110), (150, 175), (80, 175)];
+    let outline: String = (0..4)
+        .map(|i| {
+            let ((x0, y0), (x1, y1)) = (corners[i], corners[(i + 1) % 4]);
+            format!(
+                "\t(gr_line (start {x0} {y0}) (end {x1} {y1}) (stroke (width 0.05) (type default)) \
+                 (layer \"Edge.Cuts\") (uuid \"33333333-3333-4333-8333-33333333333{i}\"))\n"
+            )
+        })
+        .collect();
+    let mut nightly = written.replacen("\t(footprint ", &format!("{outline}\t(footprint "), 1);
+    while let Some(start) = nightly.find("\t\t(pad \"\" thru_hole oval\n") {
+        let end = start + nightly[start..].find("\n\t\t)\n").unwrap() + "\n\t\t)\n".len();
+        nightly.replace_range(start..end, "");
+    }
+    assert_eq!(nightly.matches("(pad ").count(), 5);
+    assert_eq!(nightly.matches("(transform").count(), 2);
+    let legacy = copperpour_sexp::board::with_at_placements(&nightly);
+    assert!(!legacy.contains("(transform"));
+    let export = |board: &str| export(board).unwrap_or_else(|error| panic!("{error:#}"));
+    let (transformed, at) = (export(&nightly), export(&legacy));
+    assert!(transformed.dsn.contains("RV1") && transformed.dsn.contains("C1"));
+    assert_eq!(transformed.dsn, at.dsn);
+    let manifest = |json: &str| {
+        let mut value: serde_json::Value = serde_json::from_str(json).unwrap();
+        value.as_object_mut().unwrap().remove("source_sha256");
+        value
+    };
+    assert_eq!(manifest(&transformed.manifest), manifest(&at.manifest));
+}
+
 /// A footprint whose transform scales or mirrors is refused, naming it (#74).
 #[test]
 fn a_scaled_transform_placement_is_refused() {
