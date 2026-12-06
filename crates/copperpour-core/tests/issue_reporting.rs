@@ -844,3 +844,136 @@ async fn duplicate_pending_ids_send_once_and_capture_false_silences_initialize()
     assert!(!is_err, "{body}");
     assert_eq!(body["remaining_count"], 0);
 }
+
+const WRITER_ROLE: &str = "COPPERPOUR_TEST_PENDING_STORE_ROLE";
+const WRITER_DIR: &str = "COPPERPOUR_TEST_PENDING_STORE_DIR";
+const CAPTURES: u32 = 100;
+
+fn store_reporter(dir: PathBuf) -> IssueReporter {
+    IssueReporter::with_overrides(
+        IssueReportingConfig::default(),
+        None,
+        Some(dir),
+        None,
+        None,
+        "stdio".to_string(),
+        None,
+    )
+}
+
+/// In a process started by `spawn_writer`, run `role` on its store and
+/// return true.
+fn as_store_writer(role: impl FnOnce(&str, PathBuf)) -> bool {
+    let (Ok(name), Some(dir)) = (std::env::var(WRITER_ROLE), std::env::var_os(WRITER_DIR)) else {
+        return false;
+    };
+    role(&name, PathBuf::from(dir));
+    true
+}
+
+/// Run this test binary's `test` in another process as a `role` writer.
+fn spawn_writer(test: &str, role: &str, dir: &std::path::Path) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env(WRITER_ROLE, role)
+        .env(WRITER_DIR, dir)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+fn capture(reporter: &IssueReporter) {
+    assert!(reporter
+        .capture_panic("boom", Some("src/x.rs:1:1"))
+        .is_some());
+}
+
+#[test]
+fn pending_store_counts_every_capture_from_two_processes() {
+    const TEST: &str = "pending_store_counts_every_capture_from_two_processes";
+    let is_writer = as_store_writer(|_, dir| {
+        let reporter = store_reporter(dir);
+        for _ in 0..CAPTURES {
+            capture(&reporter);
+        }
+    });
+    if is_writer {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let writers = [
+        spawn_writer(TEST, "a", dir.path()),
+        spawn_writer(TEST, "b", dir.path()),
+    ];
+    let statuses = writers.map(|mut writer| writer.wait().unwrap());
+    assert!(statuses.iter().all(|s| s.success()), "{statuses:?}");
+    let counts: Vec<u32> = store_reporter(dir.path().to_path_buf())
+        .list_pending()
+        .iter()
+        .map(|r| r.count)
+        .collect();
+    assert_eq!(counts, [2 * CAPTURES]);
+}
+
+#[test]
+fn a_discarded_pending_report_stays_discarded_while_another_process_captures() {
+    const TEST: &str = "a_discarded_pending_report_stays_discarded_while_another_process_captures";
+    // Not a report: the store reads only `.json` files.
+    const DISCARDS_DONE: &str = "discards-done";
+    let is_writer = as_store_writer(|role, dir| {
+        let reporter = store_reporter(dir.clone());
+        if role == "capture" {
+            while !dir.join(DISCARDS_DONE).exists() {
+                capture(&reporter);
+            }
+            return;
+        }
+        let mut discarded = std::collections::HashSet::new();
+        while discarded.len() < 20 {
+            // Discard while the other process rewrites an existing report:
+            // the store writes a temporary file, then renames it over the report.
+            let names: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            if !names.iter().any(|n| n.ends_with(".tmp"))
+                || !names.iter().any(|n| n.ends_with(".json"))
+            {
+                continue;
+            }
+            for id in reporter.store().unwrap().remove(&[], true).unwrap().0 {
+                assert!(
+                    discarded.insert(id.clone()),
+                    "{id} came back after its discard"
+                );
+            }
+        }
+        std::fs::write(dir.join(DISCARDS_DONE), "").unwrap();
+    });
+    if is_writer {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut capturer = spawn_writer(TEST, "capture", dir.path());
+    let mut discarder = spawn_writer(TEST, "discard", dir.path());
+    let discarded = loop {
+        if let Some(status) = discarder.try_wait().unwrap() {
+            break status;
+        }
+        // The capturing process stops only once the discards are done.
+        if capturer.try_wait().unwrap().is_some() && !dir.path().join(DISCARDS_DONE).exists() {
+            discarder.kill().unwrap();
+            discarder.wait().unwrap();
+            panic!("the capturing process stopped first");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let done = dir.path().join(DISCARDS_DONE).exists();
+    if !done {
+        capturer.kill().unwrap();
+    }
+    let captured = capturer.wait().unwrap();
+    assert!(discarded.success() && done, "{discarded}");
+    assert!(captured.success());
+}
