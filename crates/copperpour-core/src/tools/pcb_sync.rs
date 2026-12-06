@@ -694,9 +694,10 @@ pub(crate) async fn handle_update_pcb_from_schematic(
     let hierarchy = match saved_hierarchy_files(&schematic) {
         Ok(files) => files,
         Err(error) => {
-            return Ok(refused(conflict_result(format!(
-                "saved schematic preflight failed: {error:#}"
-            ))))
+            return Ok(refused(preflight_refusal(
+                "saved schematic preflight failed",
+                error,
+            )))
         }
     };
     // Refused before the board is read, as `run_drc` refuses its report path.
@@ -746,15 +747,17 @@ pub(crate) async fn handle_update_pcb_from_schematic(
     let mut design = match parse_exported_netlist(&netlist_source) {
         Ok(design) => design,
         Err(error) => {
-            return Ok(refused(conflict_result(format!(
-                "netlist preflight failed: {error:#}"
-            ))))
+            return Ok(refused(preflight_refusal(
+                "netlist preflight failed",
+                error,
+            )))
         }
     };
     if let Err(error) = apply_saved_symbol_flags(&hierarchy, &mut design) {
-        return Ok(refused(conflict_result(format!(
-            "schematic flag preflight failed: {error:#}"
-        ))));
+        return Ok(refused(preflight_refusal(
+            "schematic flag preflight failed",
+            error,
+        )));
     }
 
     let what = if dry_run {
@@ -1736,6 +1739,17 @@ fn sync_commit_failure(
         ),
     );
     (result, capture)
+}
+
+/// A preflight failure of the saved schematic or its netlist. One that the
+/// design causes carries its `error` kind and is not reported; any other
+/// stays a kindless conflict, which dispatch reports as `handler_error`.
+fn preflight_refusal(stage: &str, error: anyhow::Error) -> CallToolResult {
+    let result = conflict_result(format!("{stage}: {error:#}"));
+    match error.downcast_ref::<netlist::DesignRefusal>() {
+        Some(refusal) => outcome::extend(result, json!({ "error": refusal.kind })),
+        None => result,
+    }
 }
 
 /// A refusal before any plan exists: the saved hierarchy, the netlist export
