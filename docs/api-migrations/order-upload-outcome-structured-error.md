@@ -20,4 +20,8 @@ fields. Every existing field keeps its name and meaning.
   includes `recovery` text. Do not retry automatically: EasyEDA may already
   hold the files. Keep `order_id` and inspect the earlier upload first.
 
-Both kinds remain reportable when issue-report capture is on.
+Both kinds remain reportable when issue-report capture is on. Repeats of one
+kind of upload failure add to one pending report's count, whatever the
+transport, operating system or EasyEDA text in `reason`. A lost response, an
+unreadable response body, a 4xx status, a 5xx status, another non-success
+status, and an answer without a usable link each keep their own report.

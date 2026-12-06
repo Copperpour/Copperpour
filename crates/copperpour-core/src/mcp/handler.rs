@@ -99,6 +99,13 @@ pub(crate) enum ToolFailureCapture {
     /// Use the final diagnostic to fingerprint a kindless failure.
     ReportDiagnostic,
     ReportUncertain,
+    /// Fingerprint the failure by this text instead of a served message whose
+    /// details vary between repeats of the same failure.
+    #[cfg_attr(
+        not(all(feature = "jlcpcb", feature = "issue-reporting")),
+        allow(dead_code)
+    )]
+    ReportAs(&'static str),
 }
 
 impl ToolFailureCapture {
@@ -110,7 +117,7 @@ impl ToolFailureCapture {
     #[cfg(feature = "issue-reporting")]
     fn allows(self, kind: &str) -> bool {
         match self {
-            Self::Default | Self::ReportDiagnostic => {
+            Self::Default | Self::ReportDiagnostic | Self::ReportAs(_) => {
                 matches!(kind, "handler_error" | "mutation_outcome_uncertain")
             }
             Self::ReportUncertain => kind == "ipc_outcome_unknown",
@@ -159,6 +166,9 @@ fn attach_pending_reports_notice(result: &mut CallToolResult, notice: Value) {
 
 #[cfg(feature = "issue-reporting")]
 fn extract_result_message(result: &CallToolResult, capture: ToolFailureCapture) -> String {
+    if let ToolFailureCapture::ReportAs(message) = capture {
+        return message.to_string();
+    }
     for content in &result.content {
         if let ToolContent::Text { text } = content {
             if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) {

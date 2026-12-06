@@ -828,6 +828,7 @@ fn order_upload_failed(
     failure: crate::fab::jlcpcb::order::UploadFailure,
 ) -> CallToolResult {
     use crate::fab::jlcpcb::order::UploadOutcome;
+    crate::mcp::handler::ToolFailureCapture::ReportAs(failure.class).apply_to_current_call();
     let reason = failure.to_string();
     let body = json!({
         "uploaded": failure.uploaded(),
@@ -1019,6 +1020,10 @@ async fn upload_order_package(
     let link = match order::order_link(&answer) {
         Ok(link) => link,
         Err(error) => {
+            crate::mcp::handler::ToolFailureCapture::ReportAs(
+                "the order endpoint's answer has no usable link",
+            )
+            .apply_to_current_call();
             let reason = format!("{error:#}");
             return Ok(order_outcome_uncertain(
                 base,
@@ -2451,6 +2456,85 @@ mod order_link_tests {
             .unwrap()
             .contains("Do not retry automatically"));
         assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    /// A repeated upload failure joins its report although the transport or
+    /// EasyEDA text differs; a different failure keeps its own report.
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn a_repeated_upload_failure_joins_its_report_whatever_its_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("order.kicad_pcb");
+        std::fs::write(&board, ORDER_BOARD).unwrap();
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            kicad_cli: super::package_export_option_tests::board_files_cli(dir.path(), true)
+                .display()
+                .to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let reporter = super::package_export_option_tests::isolated_reporter(&handler, dir.path());
+        let answer = |status: &str, length: usize, body: &str| {
+            Some(format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            ))
+        };
+        let (handler, board) = (&handler, &board);
+        let order = |response| async move {
+            let (base, _, _) = endpoint_responding(response).await;
+            let result = ORDER_ENDPOINT
+                .scope(
+                    base,
+                    super::package_export_option_tests::call_served(
+                        handler,
+                        "generate_jlcpcb_order_link",
+                        json!({ "board": board, "include_assembly": false, "skip_drc": true }),
+                    ),
+                )
+                .await;
+            let failure = body(&result);
+            assert_eq!(
+                failure["error"]["kind"], "mutation_outcome_uncertain",
+                "{failure}"
+            );
+            failure
+        };
+        let pairs = [
+            // The response is lost: closed before it, or bytes no HTTP
+            // client accepts.
+            (None, Some("garbled\r\n\r\n".to_owned()), "uncertain"),
+            (
+                answer("500 Internal Server Error", 1, "a"),
+                answer("503 Service Unavailable", 1, "b"),
+                "sent",
+            ),
+            (
+                answer("200 OK", 100, "{"),
+                answer("500 Internal Server Error", 100, "{"),
+                "sent",
+            ),
+            (answer("200 OK", 1, "a"), answer("200 OK", 2, "{}"), "sent"),
+        ];
+        for (first, second, outcome) in pairs {
+            let first = order(first).await;
+            let second = order(second).await;
+            assert_ne!(first["reason"], second["reason"]);
+            for failure in [first, second] {
+                assert_eq!(failure["upload_outcome"], outcome, "{failure}");
+            }
+            let reports = reporter.list_pending();
+            assert!(
+                reports.iter().all(|report| report.count == 2),
+                "{reports:#?}"
+            );
+        }
+        // A rejected request is neither the server failing nor a redirect.
+        order(answer("400 Bad Request", 1, "a")).await;
+        assert_eq!(reporter.list_pending().len(), 5);
+        order(answer("302 Found", 1, "a")).await;
+        assert_eq!(reporter.list_pending().len(), 6);
     }
 
     #[tokio::test]
