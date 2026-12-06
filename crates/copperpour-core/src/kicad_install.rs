@@ -205,10 +205,12 @@ fn discover_installation_roots() -> Vec<PathBuf> {
     for root in windows_registry_install_roots() {
         push_existing_unique(&mut roots, root);
     }
+    let fallbacks = WINDOWS_FALLBACK_BASES.map(Path::new);
     for root in windows_well_known_install_roots(
         std::env::var_os("LOCALAPPDATA").as_deref(),
         std::env::var_os("ProgramFiles").as_deref(),
         std::env::var_os("ProgramFiles(x86)").as_deref(),
+        &fallbacks,
     ) {
         push_existing_unique(&mut roots, root);
     }
@@ -311,11 +313,27 @@ fn gui_filename() -> &'static str {
     }
 }
 
+/// The KiCad folders searched on Windows beside the ones the environment
+/// names, for an install outside `%LOCALAPPDATA%` and `%ProgramFiles%`.
+#[cfg(target_os = "windows")]
+const WINDOWS_FALLBACK_BASES: [&str; 4] = [
+    r"C:\Program Files\KiCad",
+    r"C:\KiCad",
+    r"D:\KiCad",
+    r"D:\Program Files\KiCad",
+];
+
+/// The install roots to try on Windows, from the per-user and machine-wide
+/// program folders and then `fallbacks`: every version folder on disk first,
+/// newest across all of them, then each supported version below each base,
+/// then the bases themselves. The tests pass their own `fallbacks`, so the
+/// machine's real installs do not change the result.
 #[cfg(target_os = "windows")]
 fn windows_well_known_install_roots(
     local_app_data: Option<&std::ffi::OsStr>,
     program_files: Option<&std::ffi::OsStr>,
     program_files_x86: Option<&std::ffi::OsStr>,
+    fallbacks: &[&Path],
 ) -> Vec<PathBuf> {
     // A relative value would be searched below the working directory (#179).
     let absolute =
@@ -330,13 +348,8 @@ fn windows_well_known_install_roots(
     if let Some(path) = absolute(program_files_x86) {
         bases.push(path.join("KiCad"));
     }
-    for fallback in [
-        r"C:\Program Files\KiCad",
-        r"C:\KiCad",
-        r"D:\KiCad",
-        r"D:\Program Files\KiCad",
-    ] {
-        let fallback = PathBuf::from(fallback);
+    for fallback in fallbacks {
+        let fallback = fallback.to_path_buf();
         if !bases.contains(&fallback) {
             bases.push(fallback);
         }
@@ -534,7 +547,8 @@ mod tests {
         for version in ["10.0", "10.99"] {
             std::fs::create_dir_all(local.path().join("Programs/KiCad").join(version)).unwrap();
         }
-        let roots = windows_well_known_install_roots(Some(local.path().as_os_str()), None, None);
+        let roots =
+            windows_well_known_install_roots(Some(local.path().as_os_str()), None, None, &[]);
         assert_eq!(roots[0], local.path().join("Programs/KiCad/10.99"));
         assert_eq!(roots[1], local.path().join("Programs/KiCad/10.0"));
     }
@@ -551,23 +565,69 @@ mod tests {
         );
     }
 
+    /// The version folders on disk come first, newest across every base; at
+    /// one version the per-user install comes before the machine-wide one.
+    /// Each supported version below each base follows, also where no folder
+    /// is on disk. The fallback bases are the test's own (#1214), so a KiCad
+    /// installed on the machine running the test does not change the order.
     #[cfg(target_os = "windows")]
     #[test]
     fn per_user_roots_are_newest_first() {
-        use std::ffi::OsStr;
-
+        let local = tempfile::tempdir().unwrap();
+        let program_files = tempfile::tempdir().unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        let per_user = local.path().join("Programs").join("KiCad");
+        let machine = program_files.path().join("KiCad");
+        for dir in [
+            per_user.join("10.0"),
+            per_user.join("9.0"),
+            machine.join("10.0"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
         let roots = windows_well_known_install_roots(
-            Some(OsStr::new(r"C:\Users\casey\AppData\Local")),
-            Some(OsStr::new(r"C:\Program Files")),
+            Some(local.path().as_os_str()),
+            Some(program_files.path().as_os_str()),
             None,
+            &[fallback.path()],
         );
         assert_eq!(
-            roots[0],
-            PathBuf::from(r"C:\Users\casey\AppData\Local\Programs\KiCad\10.0")
+            roots[..3],
+            [
+                per_user.join("10.0"),
+                machine.join("10.0"),
+                per_user.join("9.0")
+            ]
         );
-        assert!(roots.contains(&PathBuf::from(
-            r"C:\Users\casey\AppData\Local\Programs\KiCad\9.0"
-        )));
+        assert!(roots.contains(&machine.join("9.0")), "{roots:?}");
+        assert!(roots.contains(&fallback.path().join("10.0")), "{roots:?}");
+        assert!(
+            roots
+                .iter()
+                .all(|root| [&per_user, &machine, &fallback.path().to_path_buf()]
+                    .iter()
+                    .any(|base| root.starts_with(base))),
+            "only the given bases: {roots:?}"
+        );
+    }
+
+    /// A fallback base is searched on disk too: a newer version there comes
+    /// before an older per-user one (#1176).
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_newer_version_in_a_fallback_base_comes_first() {
+        let local = tempfile::tempdir().unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(local.path().join("Programs/KiCad/10.0")).unwrap();
+        std::fs::create_dir_all(fallback.path().join("10.99")).unwrap();
+        let roots = windows_well_known_install_roots(
+            Some(local.path().as_os_str()),
+            None,
+            None,
+            &[fallback.path()],
+        );
+        assert_eq!(roots[0], fallback.path().join("10.99"));
+        assert_eq!(roots[1], local.path().join("Programs/KiCad/10.0"));
     }
 
     /// A relative `LOCALAPPDATA` or `ProgramFiles` is not searched below the
@@ -581,6 +641,7 @@ mod tests {
             Some(OsStr::new("relative")),
             Some(OsStr::new("Program Files")),
             Some(OsStr::new(r"C:\Program Files (x86)")),
+            &[],
         );
         assert!(roots.iter().all(|root| root.is_absolute()), "{roots:?}");
         assert!(roots.contains(&PathBuf::from(r"C:\Program Files (x86)\KiCad\10.0")));
