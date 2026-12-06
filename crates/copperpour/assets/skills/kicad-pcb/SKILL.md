@@ -247,6 +247,8 @@ an unproved outline is not completion evidence.
   `outline_unproven` like `outline_missing`, not like `pass`; validate a
   non-rectangular board's real fit with KiCad DRC and report `BLOCKED` for the
   unavailable containment proof.
+- `unscored` means no footprint was scored (`footprints_scored: 0`), so nothing
+  was checked. It is never a pass; read `footprints_skipped` for why.
 - `auto_place_from_schematic` returns a deterministic net-clustered starting
   plan for diagnosis. It never writes: `dry_run: false` returns structured
   **plan_blocked**.

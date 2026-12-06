@@ -991,6 +991,9 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         "outline_shape",
         "outline_unproven",
         "outline_missing",
+        // Structured placement-score counts behind the `unscored` verdict, not callable tools.
+        "footprints_scored",
+        "footprints_skipped",
         // Shared placement-plan response fields, not callable tools.
         "plan_status",
         "blocking_reasons",
