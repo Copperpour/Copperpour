@@ -3813,14 +3813,22 @@ pub(crate) fn require_user_path(
     })
 }
 
-/// KiCad's user config dir: the newest `MAJOR.MINOR` under the base (#138); `None` without a home dir.
+/// KiCad's user config dir: the newest `MAJOR.MINOR` under the base (#138); `None` when no base is known.
 pub fn kicad_config_dir() -> Option<std::path::PathBuf> {
-    let base = match std::env::var_os("KICAD_CONFIG_HOME").map(std::path::PathBuf::from) {
-        // KiCad appends its version dir to an absolute KICAD_CONFIG_HOME too.
-        Some(home) if home.is_absolute() => home,
-        _ => kicad_config_base()?,
-    };
+    let config_home = std::env::var_os("KICAD_CONFIG_HOME");
+    let base = choose_kicad_config_base(config_home.as_deref(), kicad_config_base())?;
     Some(select_kicad_config_dir(&base))
+}
+
+/// An absolute `KICAD_CONFIG_HOME` (KiCad appends its version dir to it too), else `platform_base`.
+fn choose_kicad_config_base(
+    config_home: Option<&std::ffi::OsStr>,
+    platform_base: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    match config_home.map(std::path::PathBuf::from) {
+        Some(home) if home.is_absolute() => Some(home),
+        _ => platform_base,
+    }
 }
 
 /// The highest `MAJOR.MINOR` subdir of `base` (10.99 beats 10.0, 11.0 beats 10.99), else `base/10.0`.
@@ -3844,7 +3852,42 @@ fn kicad_config_base() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod kicad_config_dir_tests {
-    use super::select_kicad_config_dir;
+    use super::{choose_kicad_config_base, select_kicad_config_dir};
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+
+    #[test]
+    fn an_absolute_kicad_config_home_wins() {
+        let home = tempfile::tempdir().unwrap();
+        let platform = PathBuf::from("/platform/kicad");
+        assert_eq!(
+            choose_kicad_config_base(Some(home.path().as_os_str()), Some(platform)),
+            Some(home.path().to_path_buf())
+        );
+        assert_eq!(
+            choose_kicad_config_base(Some(home.path().as_os_str()), None),
+            Some(home.path().to_path_buf())
+        );
+    }
+
+    #[test]
+    fn a_relative_or_unset_kicad_config_home_is_ignored() {
+        let platform = tempfile::tempdir().unwrap().path().join("kicad");
+        for config_home in [
+            Some(OsStr::new("relative/kicad")),
+            Some(OsStr::new("")),
+            None,
+        ] {
+            assert_eq!(
+                choose_kicad_config_base(config_home, Some(platform.clone())),
+                Some(platform.clone())
+            );
+        }
+        assert_eq!(
+            choose_kicad_config_base(Some(OsStr::new("relative/kicad")), None),
+            None
+        );
+    }
 
     fn base_with(dirs: &[&str]) -> tempfile::TempDir {
         let base = tempfile::tempdir().unwrap();
