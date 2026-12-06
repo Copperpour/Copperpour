@@ -396,18 +396,20 @@ pub(crate) fn save_url(base: &str, order_id: &str) -> String {
 pub(crate) struct UploadFailure {
     pub outcome: UploadOutcome,
     pub http_status: Option<u16>,
+    /// The failure without the transport or EasyEDA text in `reason`, which
+    /// varies between repeats, so repeats share one issue report.
+    pub class: &'static str,
     reason: String,
 }
 
 impl UploadFailure {
     fn before_send(error: reqwest::Error) -> Self {
+        let class = "could not prepare the order upload";
         Self {
             outcome: UploadOutcome::NotSent,
             http_status: None,
-            reason: format!(
-                "could not prepare the order upload: {:#}",
-                anyhow::Error::new(error.without_url())
-            ),
+            class,
+            reason: format!("{class}: {:#}", anyhow::Error::new(error.without_url())),
         }
     }
 
@@ -417,20 +419,20 @@ impl UploadFailure {
         } else {
             UploadOutcome::Uncertain
         };
+        let class = "the order upload request failed";
         Self {
             outcome,
             http_status: None,
-            reason: format!(
-                "the order upload request failed: {:#}",
-                anyhow::Error::new(error.without_url())
-            ),
+            class,
+            reason: format!("{class}: {:#}", anyhow::Error::new(error.without_url())),
         }
     }
 
-    fn response(status: reqwest::StatusCode, reason: String) -> Self {
+    fn response(status: reqwest::StatusCode, class: &'static str, reason: String) -> Self {
         Self {
             outcome: UploadOutcome::Sent,
             http_status: Some(status.as_u16()),
+            class,
             reason,
         }
     }
@@ -497,12 +499,20 @@ pub(crate) async fn upload(
     let text = response.text().await.map_err(|error| {
         UploadFailure::response(
             status,
+            "the order endpoint's response body could not be read",
             format!("the order endpoint answered {status}, but its response body could not be read: {:#}", anyhow::Error::new(error.without_url())),
         )
     })?;
     if !status.is_success() {
         return Err(UploadFailure::response(
             status,
+            if status.is_client_error() {
+                "the order endpoint answered a client error status"
+            } else if status.is_server_error() {
+                "the order endpoint answered a server error status"
+            } else {
+                "the order endpoint answered an unexpected status"
+            },
             format!("the order endpoint answered {status}: {}", excerpt(&text)),
         ));
     }
