@@ -1962,8 +1962,9 @@ impl KiCadIpcClient {
         )
     }
 
-    /// Recover a late write using an exact snapshot and require typed
-    /// acknowledgement of the commit boundaries.
+    /// Recover a late write using an exact snapshot, which must be one
+    /// `kicad_pcb` S-expression, and require typed acknowledgement of the
+    /// commit boundaries.
     pub fn run_commit_recovering_checked_in<T>(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
@@ -1996,13 +1997,30 @@ impl KiCadIpcClient {
             );
             self.recovery_snapshot_in(document.clone(), checked)
         };
+        // A checked rollback is proven by byte equality with this snapshot,
+        // so it must be a board: the post-drop read then is one too.
         let contents = if checked {
-            snapshot().map_err(|error| {
-                PreflightRefusal::check_failed(format!(
-                    "Cannot read the pre-commit recovery snapshot: {}",
-                    IpcOutcomeUnknown::format_read_error(&error)
-                ))
-            })?
+            snapshot()
+                .and_then(|contents| {
+                    let root = copperpour_sexp::parse_sexp(&contents)
+                        .context("the reply does not parse")?;
+                    // `parse_sexp` wraps several top-level forms, or a list
+                    // and a tail it cannot parse, in one list whose first
+                    // child is no atom; text that opens with an atom is
+                    // refused by the leading `(`.
+                    anyhow::ensure!(
+                        contents.trim_start().starts_with('(')
+                            && matches!(root.get(0), Some(copperpour_sexp::SexpNode::Atom(head)) if head == "kicad_pcb"),
+                        "the reply is not a kicad_pcb document"
+                    );
+                    Ok(contents)
+                })
+                .map_err(|error| {
+                    PreflightRefusal::check_failed(format!(
+                        "Cannot read the pre-commit recovery snapshot: {}",
+                        IpcOutcomeUnknown::format_read_error(&error)
+                    ))
+                })?
         } else {
             snapshot()?
         };

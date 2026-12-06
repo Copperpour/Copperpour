@@ -692,66 +692,86 @@ fn assert_queued_handler_error(reporter: &IssueReporter, sent: &AtomicUsize) {
 
 #[tokio::test]
 async fn sync_refuses_an_outcome_unknown_recovery_snapshot_before_begin() {
-    let served = ServedSync::new().await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = isolated_sync_reporter(&served);
-    #[cfg(feature = "issue-reporting")]
-    {
-        // Prove capture works in this store independently of notice delivery.
-        reporter.capture_tool_error(
-            "capture_control",
-            "handler_error",
-            "synthetic positive control",
+    // An add-only sync reads no other snapshot, so this one alone must be a board.
+    for (fault, held_text, detail) in [
+        (
+            Some(SyncReplyFault::RecoverySnapshotMissingStatus),
             None,
+            "response is missing its status",
+        ),
+        (
             None,
-            Vec::new(),
-        );
-        let reports = reporter.list_pending();
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].count, 1);
-    }
-    let netlist = additions(1);
-    let before = std::fs::read(&served.board).unwrap();
-    let plan = served.dry_run(&netlist).await;
-    assert_eq!(plan["status"], "ready", "{plan:#}");
-    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::RecoverySnapshotMissingStatus);
-    let (is_error, refused) = served
-        .sync(
-            &netlist,
-            json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
-        )
-        .await;
+            Some("(kicad_sch (version 20250114))"),
+            "not a kicad_pcb document",
+        ),
+        (
+            None,
+            Some("kicad_pcb (version 20250114)"),
+            "not a kicad_pcb document",
+        ),
+        (None, Some("(kicad_pcb (footprint"), "does not parse"),
+    ] {
+        let served = ServedSync::new().await;
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, sent) = isolated_sync_reporter(&served);
+        #[cfg(feature = "issue-reporting")]
+        {
+            // Prove capture works in this store independently of notice delivery.
+            reporter.capture_tool_error(
+                "capture_control",
+                "handler_error",
+                "synthetic positive control",
+                None,
+                None,
+                Vec::new(),
+            );
+            let reports = reporter.list_pending();
+            assert_eq!(reports.len(), 1);
+            assert_eq!(reports[0].count, 1);
+        }
+        let netlist = additions(1);
+        let before = std::fs::read(&served.board).unwrap();
+        let plan = served.dry_run(&netlist).await;
+        assert_eq!(plan["status"], "ready", "{plan:#}");
+        *served.reply_fault.lock().unwrap() = fault;
+        if let Some(text) = held_text {
+            served.hold_board_text(text);
+        }
+        let (is_error, refused) = served
+            .sync(
+                &netlist,
+                json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+            )
+            .await;
 
-    assert!(is_error, "{refused:#}");
-    assert_eq!(refused["status"], "conflict", "{refused:#}");
-    assert_eq!(refused["outcome"]["status"], "failed");
-    #[cfg(feature = "issue-reporting")]
-    {
-        let reports = reporter.list_pending();
-        assert_eq!(reports.len(), 1, "the refusal added a report");
-        assert_eq!(reports[0].payload.tool.as_deref(), Some("capture_control"));
-        assert_eq!(reports[0].count, 1, "the refusal incremented a report");
-        assert_eq!(sent.load(Ordering::SeqCst), 0);
+        assert!(is_error, "{refused:#}");
+        assert_eq!(refused["status"], "conflict", "{refused:#}");
+        assert_eq!(refused["outcome"]["status"], "failed");
+        #[cfg(feature = "issue-reporting")]
+        {
+            let reports = reporter.list_pending();
+            assert_eq!(reports.len(), 1, "the refusal added a report");
+            assert_eq!(reports[0].payload.tool.as_deref(), Some("capture_control"));
+            assert_eq!(reports[0].count, 1, "the refusal incremented a report");
+            assert_eq!(sent.load(Ordering::SeqCst), 0);
+        }
+        assert_eq!(refused["error"]["kind"], "plan_blocked");
+        assert_eq!(refused["error"]["operation"], "update_pcb_from_schematic");
+        let reason = refused["diagnostics"][0]["message"].as_str().unwrap();
+        assert_eq!(refused["error"]["reasons"], json!([reason]));
+        assert_eq!(refused["diagnostics"][0]["code"], "preflight_conflict");
+        assert!(
+            reason.contains("pre-commit recovery snapshot"),
+            "{refused:#}"
+        );
+        assert!(reason.contains(detail), "{refused:#}");
+        assert!(!reason.contains("Do not retry"), "{refused:#}");
+        assert_eq!(served.sent("SaveDocumentToString"), 1);
+        assert_eq!(served.sent("BeginCommit"), 0);
+        assert_eq!(served.sent("CreateItems"), 0);
+        assert_eq!(served.sent("EndCommit"), 0);
+        assert_eq!(std::fs::read(&served.board).unwrap(), before);
     }
-    assert_eq!(refused["error"]["kind"], "plan_blocked");
-    assert_eq!(refused["error"]["operation"], "update_pcb_from_schematic");
-    let reason = refused["diagnostics"][0]["message"].as_str().unwrap();
-    assert_eq!(refused["error"]["reasons"], json!([reason]));
-    assert_eq!(refused["diagnostics"][0]["code"], "preflight_conflict");
-    assert!(
-        reason.contains("pre-commit recovery snapshot"),
-        "{refused:#}"
-    );
-    assert!(
-        reason.contains("response is missing its status"),
-        "{refused:#}"
-    );
-    assert!(!reason.contains("Do not retry"), "{refused:#}");
-    assert_eq!(served.sent("SaveDocumentToString"), 1);
-    assert_eq!(served.sent("BeginCommit"), 0);
-    assert_eq!(served.sent("CreateItems"), 0);
-    assert_eq!(served.sent("EndCommit"), 0);
-    assert_eq!(std::fs::read(&served.board).unwrap(), before);
 }
 
 #[tokio::test]

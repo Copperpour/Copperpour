@@ -47,7 +47,8 @@ the sync may return a no-write `conflict` instead of the board gate's more
 specific refusal. Sync does not fall back to editing the saved board.
 
 A refusal when the recovery snapshot cannot be established before
-`BeginCommit` keeps `status: "conflict"`, the `preflight_conflict` diagnostic,
+`BeginCommit`, including a snapshot that is not one complete S-expression
+with a `kicad_pcb` root, keeps `status: "conflict"`, the `preflight_conflict` diagnostic,
 and `outcome.status: "failed"`. Its `error` has `kind: "plan_blocked"`,
 `operation: "update_pcb_from_schematic"`, and `reasons` with the snapshot
 diagnostic. No edits have been sent, so this refusal is not captured.
@@ -70,6 +71,6 @@ An item rejection with unconfirmed rollback is reportable as
 `ipc_outcome_unknown`. A typed `ItemRejection` with an acknowledged drop
 still returns `handler_error` and remains reportable.
 `ipc_batch_recovered` is not captured. It reports `failed` when KiCad acknowledges a drop
-and sends the same board snapshot text as before the batch. The comparison
-checks the reply and the bytes; it does not parse the recovery snapshot as a
-PCB. Review the live board and request a fresh plan before another apply.
+and sends the same board snapshot text as before the batch, which was checked
+to be one complete S-expression with a `kicad_pcb` root.
+Review the live board and request a fresh plan before another apply.
