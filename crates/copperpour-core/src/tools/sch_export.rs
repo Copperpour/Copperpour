@@ -244,9 +244,11 @@ pub fn tools() -> Vec<ToolDef> {
              symbols\", the plan deletes those in the same commit as `delete` changes \
              (`coverage.footprints_deleted`), never a board-only one; a locked one is kept \
              with a `footprint_locked_not_deleted` note that refuses nothing. \
-             Added footprints are staged beside the board as KiCad measured it; `staging` \
-             names the item classes KiCad would not list, so a partial or unmeasured board \
-             is never reported as complete or empty. `changes` lists the first `limit` \
+             Added footprints are staged in bounded columns beside the board as KiCad \
+             measured it; a plan that would stage one past KiCad's coordinate limit is \
+             refused as `plan_blocked` with a `staging_out_of_range` diagnostic, and no PCB \
+             change is sent. `staging` names the item classes KiCad would not list, so a \
+             partial or unmeasured board is never reported as complete or empty. `changes` lists the first `limit` \
              planned changes, `changes_count` all of them; `output` writes the whole \
              response to a file. `outcome` distinguishes refused requests, verified \
              completion, partial results and uncertain commits. Inspect the live board \

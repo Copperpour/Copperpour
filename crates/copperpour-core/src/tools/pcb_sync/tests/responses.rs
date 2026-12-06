@@ -28,7 +28,7 @@ async fn additions_are_staged_beside_the_board_kicad_holds() {
     let x = added["position"]["x"].as_f64().unwrap();
     let y = added["position"]["y"].as_f64().unwrap();
     // The staging column starts 5 mm past the board's right edge (150 mm)
-    // and the first part is centred half its width further on.
+    // and the first part's box starts there.
     assert!(x > 155.0 && x < 165.0, "staged at x = {x}: {plan:#}");
     // Stacked down from the board's top edge (80 mm), not from y = 0.
     assert!(y > 80.0 && y < 90.0, "staged at y = {y}: {plan:#}");
@@ -140,6 +140,174 @@ async fn a_board_whose_every_class_was_listed_is_complete_or_empty() {
         serde_json::json!({ "basis": "empty_board", "unavailable_item_classes": [] }),
         "{plan:#}"
     );
+}
+
+/// #1199: 853 additions beside the issue's 85.6 × 123.6 mm board went in
+/// one column to y = 5,600 mm, past the ±2,147.48 mm KiCad keeps, where KiCad
+/// moved them 2^32 nm onto other parts. They are packed in bounded columns
+/// now: every box is in range and none overlaps another.
+#[test]
+fn a_large_import_is_staged_in_range_without_overlaps() {
+    let (mut plan, prepared) = the_issues_853_additions();
+    let extent = prepared[STOCK_0603].extent;
+    // The box holds the fixture's courtyard, `(fp_rect (start -1.48 -0.73)
+    // (end 1.48 0.73))` on F.CrtYd.
+    assert!(extent.min_x <= -1.48 && extent.max_x >= 1.48, "{extent:?}");
+    assert!(extent.min_y <= -0.73 && extent.max_y >= 0.73, "{extent:?}");
+    let board = Bounds {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: 85.6,
+        max_y: 123.6,
+    };
+
+    let out_of_range = restage_additions(&mut plan, &prepared, board);
+
+    assert!(out_of_range.is_empty(), "{out_of_range:?}");
+    let boxes = plan
+        .changes
+        .iter()
+        .map(|change| match change {
+            PlannedChange::Add { position, .. } => (
+                position.x + extent.min_x,
+                position.y + extent.min_y,
+                position.x + extent.max_x,
+                position.y + extent.max_y,
+            ),
+            other => panic!("only additions were planned: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    const GAP: f64 = 5.0 - 1e-9;
+    for (index, a) in boxes.iter().enumerate() {
+        assert!(a.0 >= board.max_x + GAP && a.1 >= board.min_y, "{a:?}");
+        assert!(a.2.max(a.3) < 2_147.0, "{a:?}");
+        for b in &boxes[index + 1..] {
+            assert!(
+                b.0 - a.2 >= GAP || a.0 - b.2 >= GAP || b.1 - a.3 >= GAP || a.1 - b.3 >= GAP,
+                "{a:?} is within 5 mm of {b:?}"
+            );
+        }
+    }
+}
+
+/// A pad's copper counts in its footprint's box even where it reaches past
+/// every drawing. KiCad 10.0.8's stock `OptoDevice:Osram_SFH2201` has pad 1
+/// at x = -2.265 mm, a custom pad whose polygon reaches (0.4, 1.7) from it:
+/// past the courtyard's left edge at -2.925 mm.
+#[test]
+fn a_custom_pad_reaching_past_the_drawings_is_in_the_box() {
+    let part = prepare_footprint_source(include_str!(
+        "../../../../tests/fixtures/custom_pads_sfh2201_kicad10.kicad_mod"
+    ))
+    .unwrap();
+
+    let reach = 0.4_f64.hypot(1.7);
+    assert!(
+        part.extent.min_x <= -2.265 - reach + 1e-9,
+        "{:?}",
+        part.extent
+    );
+}
+
+/// Columns as tall as the coordinate limit allows are tried before a plan is
+/// refused: beside a board ending at x = 2,000 mm, the first columns for 853
+/// parts would reach x = 2,230 mm, while full-height ones fit (#1199).
+#[test]
+fn staging_runs_columns_to_the_limit_before_refusing() {
+    let (mut plan, prepared) = the_issues_853_additions();
+    let board = Bounds {
+        min_x: 1_900.0,
+        min_y: 0.0,
+        max_x: 2_000.0,
+        max_y: 100.0,
+    };
+
+    let out_of_range = restage_additions(&mut plan, &prepared, board);
+
+    assert!(out_of_range.is_empty(), "{out_of_range:?}");
+}
+
+/// #1199's import: 853 stock 0603s, the 0603 prepared from KiCad's own file.
+fn the_issues_853_additions() -> (SyncPlan, BTreeMap<String, PreparedFootprint>) {
+    let part = prepare_footprint_source(include_str!(
+        "../../../../tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+    ))
+    .unwrap();
+    let plan = plan_adding(
+        (0..853)
+            .map(|index| planned_add(&format!("C{index}"), STOCK_0603, &["1", "2"]))
+            .collect(),
+    );
+    (plan, BTreeMap::from([(STOCK_0603.to_string(), part)]))
+}
+
+/// A plan whose staged additions would pass KiCad's coordinate limit is
+/// refused before anything is sent (#1199), as a typed `plan_blocked` error
+/// that is not captured as a bug. The board ends at x = 2,140 mm, so the
+/// first part's anchor (about 2,146.5 mm) is in range but its box reaches past
+/// 2,147.48 mm.
+#[tokio::test]
+async fn staging_past_the_coordinate_limit_is_refused_before_the_commit() {
+    let served = ServedSync::holding_outline(Some((2_135.0, 0.0, 5.0, 5.0))).await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let netlist = exported_netlist(&[("C1", STOCK_0603, &["1", "2"])]);
+
+    let report = tempfile::tempdir().unwrap();
+    let output = report.path().join("sync.json");
+
+    let planned = served.dry_run_result(&netlist).await;
+    let applied = served
+        .sync(
+            &netlist,
+            serde_json::json!({
+                "dry_run": false,
+                "expected_plan_revision": planned.1["plan_revision"],
+                "output": output.to_string_lossy(),
+            }),
+        )
+        .await;
+
+    for (is_error, response) in [&planned, &applied] {
+        assert!(*is_error, "{response:#}");
+        assert_eq!(response["error"]["kind"], "plan_blocked", "{response:#}");
+        assert_eq!(response["error"]["operation"], "update_pcb_from_schematic");
+        assert_eq!(
+            response["message"],
+            "1 addition(s) would be staged past KiCad's coordinate limit; no PCB change was sent."
+        );
+        assert_eq!(response["status"], "conflict", "{response:#}");
+        assert_eq!(response["changes"], serde_json::json!([]), "{response:#}");
+        let diagnostic = &response["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "staging_out_of_range", "{response:#}");
+        assert_eq!(diagnostic["reference"], "C1");
+        assert_eq!(
+            response["error"]["reasons"],
+            serde_json::json!([diagnostic["message"]])
+        );
+        // The box starts 5 mm past the board, so the anchor is in range.
+        let message = diagnostic["message"].as_str().unwrap();
+        assert!(message.contains("across x 2145.000.."), "{message}");
+        assert_eq!(response["outcome"]["status"], "failed", "{response:#}");
+        assert_eq!(response["outcome"]["retry"]["scope"], "whole_request");
+        assert_eq!(response["outcome"]["retry"]["safe"], true);
+    }
+    // The file `output` asks for holds the refusal the apply returned.
+    let written: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&output).unwrap()).unwrap();
+    assert_eq!(written, applied.1);
+    assert_eq!(served.sent("BeginCommit"), 0);
+    assert_eq!(served.sent("CreateItems"), 0);
+    #[cfg(feature = "issue-reporting")]
+    {
+        assert!(reporter.list_pending().is_empty());
+        // Capture is on: an unexpected failure through the same handler is
+        // queued.
+        let (is_error, _) = served.dry_run_result("(export (version \"E\"))").await;
+        assert!(is_error);
+        assert_eq!(reporter.list_pending().len(), 1);
+        assert_eq!(sent.load(Ordering::SeqCst), 0);
+    }
 }
 
 /// A refusal before the board was read has no staging to report, and
