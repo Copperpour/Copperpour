@@ -11,6 +11,7 @@ mod parse_merge;
 mod planner;
 mod readback;
 mod reopen_note;
+mod rotated_graphics;
 mod rule_areas;
 mod solder_margins;
 mod testpoints_routed;

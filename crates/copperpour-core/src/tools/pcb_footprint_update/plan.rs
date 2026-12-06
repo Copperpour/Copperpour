@@ -166,6 +166,10 @@ pub(super) struct PlannedUpdate {
     #[serde(skip)]
     pub(super) kiid: String,
     pub(super) changed_domains: BTreeSet<ChangedDomain>,
+    /// The plan treats the saved graphics as equivalent, but the replacement
+    /// carries the immediate IPC coordinates. Verify those after the commit.
+    #[serde(skip)]
+    pub(super) verify_reloaded_graphics: bool,
     pub(super) preserved: PreservedState,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) text_effects: Vec<FieldEffectsChange>,
@@ -611,6 +615,9 @@ pub(super) fn plan_updates(
     }
 
     let mut hasher = Sha256::new();
+    // The earlier planner reported different changes for identical inputs.
+    // A revision from that planner cannot authorize this one.
+    hasher.update(b"footprint-refresh-plan-v2\0");
     hasher.update(serde_json::to_vec(filters).expect("filters serialize"));
     hasher.update(stack.count().to_le_bytes());
     let mut changes = Vec::new();
@@ -746,6 +753,7 @@ pub(super) fn plan_updates(
                     .map(|id| id.value.clone())
                     .unwrap_or_default(),
                 changed_domains: prepared.changed_domains,
+                verify_reloaded_graphics: prepared.verify_reloaded_graphics,
                 preserved: prepared.preserved,
                 text_effects: prepared.text_effects,
                 net_ties: library.net_ties.clone(),

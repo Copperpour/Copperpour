@@ -1,6 +1,7 @@
 use super::library_footprint::{LibraryFootprint, ReplacementFootprint};
 use super::normalize::{
-    changed_domains, degrees_in_turn, field_text, normalized_field_for_compare, normalized_items,
+    degrees_in_turn, field_text, normalized_field_for_compare, normalized_items,
+    planned_changed_domains,
 };
 use super::plan::{ChangedDomain, PreservedState};
 use crate::tools::library_footprint::{
@@ -21,6 +22,7 @@ pub(super) struct PreparedUpdate {
     /// has any.
     pub(super) expected_rule_areas: Option<Vec<Vec<u8>>>,
     pub(super) changed_domains: BTreeSet<ChangedDomain>,
+    pub(super) verify_reloaded_graphics: bool,
     pub(super) preserved: PreservedState,
     pub(super) text_effects: Vec<FieldEffectsChange>,
     pub(super) old_nets: BTreeMap<String, kiapi::board::types::Net>,
@@ -568,13 +570,14 @@ pub(super) fn build_updated_instance(
         let had = normalized_items(current_definition, "Zone")?;
         (!expected.is_empty() || !had.is_empty()).then_some(expected)
     };
-    let changed_domains = changed_domains(current, &updated)?;
+    let (changed_domains, verify_reloaded_graphics) = planned_changed_domains(current, &updated)?;
     let preserved = PreservedState::derive(current, &updated, &old_nets);
     Ok(PreparedUpdate {
         item: copperpour_ipc::builders::pack_any(&updated, "kiapi.board.types.FootprintInstance"),
         expected_pads,
         expected_rule_areas,
         changed_domains,
+        verify_reloaded_graphics,
         preserved,
         text_effects,
         old_nets,

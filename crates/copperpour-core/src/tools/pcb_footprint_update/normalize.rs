@@ -2,6 +2,8 @@ use super::plan::ChangedDomain;
 use crate::tools::library_footprint::default_thermal_spoke_angle;
 use anyhow::{Context, Result};
 use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::transform::rotate_point;
+use kiapi::common::types::{graphic_shape::Geometry, poly_line_node, Angle, Vector2};
 use prost::Message;
 use std::collections::BTreeSet;
 
@@ -9,6 +11,29 @@ pub(super) fn changed_domains(
     current: &kiapi::board::types::FootprintInstance,
     updated: &kiapi::board::types::FootprintInstance,
 ) -> Result<BTreeSet<ChangedDomain>> {
+    compare_domains(current, updated, None).map(|(domains, _)| domains)
+}
+
+pub(super) fn planned_changed_domains(
+    current: &kiapi::board::types::FootprintInstance,
+    updated: &kiapi::board::types::FootprintInstance,
+) -> Result<(BTreeSet<ChangedDomain>, bool)> {
+    let reload = updated
+        .position
+        .zip(updated.orientation)
+        .filter(|(_, angle)| angle.value_degrees.is_finite() && angle.value_degrees % 90.0 != 0.0);
+    let (mut domains, graphics_match_after_reload) = compare_domains(current, updated, reload)?;
+    if graphics_match_after_reload {
+        domains.remove(&ChangedDomain::Graphics);
+    }
+    Ok((domains, graphics_match_after_reload))
+}
+
+fn compare_domains(
+    current: &kiapi::board::types::FootprintInstance,
+    updated: &kiapi::board::types::FootprintInstance,
+    reload: Option<(Vector2, Angle)>,
+) -> Result<(BTreeSet<ChangedDomain>, bool)> {
     let mut changed = BTreeSet::new();
     let current_definition = current
         .definition
@@ -24,11 +49,19 @@ pub(super) fn changed_domains(
     if current_pads != updated_pads {
         changed.insert(ChangedDomain::Pads);
     }
-    let current_graphics = normalized_graphics(current_definition)?;
-    let updated_graphics = normalized_graphics(updated_definition)?;
-    if current_graphics != updated_graphics {
+    let current_graphics = normalized_graphics(current_definition, None)?;
+    let updated_graphics = normalized_graphics(updated_definition, None)?;
+    let graphics_match_after_reload = if current_graphics != updated_graphics {
         changed.insert(ChangedDomain::Graphics);
-    }
+        match reload {
+            Some(reload) => {
+                normalized_graphics(updated_definition, Some(reload))? == current_graphics
+            }
+            None => false,
+        }
+    } else {
+        false
+    };
     if normalized_items(current_definition, "Footprint3DModel")?
         != normalized_items(updated_definition, "Footprint3DModel")?
     {
@@ -70,7 +103,7 @@ pub(super) fn changed_domains(
     {
         changed.insert(ChangedDomain::RuleAreas);
     }
-    Ok(changed)
+    Ok((changed, graphics_match_after_reload))
 }
 
 pub(super) fn normalized_items(
@@ -217,8 +250,86 @@ pub(super) fn normalized_items(
     Ok(items)
 }
 
-pub(super) fn normalized_graphics(
+/// The PCB writer saves integer points in the footprint frame. The parser
+/// turns them back into board points. Each rotation rounds to nanometres.
+/// Work within KiCad's native integer coordinate range on both frames.
+fn reloaded_point(point: Vector2, origin: Vector2, angle: Angle) -> Option<Vector2> {
+    let native = |coordinate| i32::try_from(coordinate).ok();
+    let origin_x = native(origin.x_nm)?;
+    let origin_y = native(origin.y_nm)?;
+    let x = native(point.x_nm)?.checked_sub(origin_x)?;
+    let y = native(point.y_nm)?.checked_sub(origin_y)?;
+    let (x, y) = rotate_point(x.into(), y.into(), -angle.value_degrees);
+    let (x, y) = rotate_point(native(x)?.into(), native(y)?.into(), angle.value_degrees);
+    Some(Vector2 {
+        x_nm: native(x)?.checked_add(origin_x)?.into(),
+        y_nm: native(y)?.checked_add(origin_y)?.into(),
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn rotated_graphics_do_not_project_unrepresentable_points() {
+    // At 37°, the C1 vector (194653, 491907) reloads 1 nm lower on Y.
+    // Near the native range limit this would pull an invalid point into range.
+    let origin = Vector2 {
+        x_nm: 0,
+        y_nm: i64::from(i32::MAX) - 491_906,
+    };
+    let point = Vector2 {
+        x_nm: 194_653,
+        y_nm: i64::from(i32::MAX) + 1,
+    };
+    assert_eq!(
+        reloaded_point(
+            point,
+            origin,
+            Angle {
+                value_degrees: 37.0
+            }
+        ),
+        None
+    );
+}
+
+fn reload_graphic_points(geometry: &mut Geometry, origin: Vector2, angle: Angle) {
+    let reload = |point: &mut Vector2| {
+        if let Some(reloaded) = reloaded_point(*point, origin, angle) {
+            *point = reloaded;
+        }
+    };
+    let reload_points = |points: &mut [&mut Option<Vector2>]| {
+        for point in points.iter_mut().filter_map(|point| point.as_mut()) {
+            reload(point);
+        }
+    };
+    match geometry {
+        Geometry::Segment(segment) => reload_points(&mut [&mut segment.start, &mut segment.end]),
+        Geometry::Circle(circle) => {
+            reload_points(&mut [&mut circle.center, &mut circle.radius_point])
+        }
+        Geometry::Arc(arc) => reload_points(&mut [&mut arc.start, &mut arc.mid, &mut arc.end]),
+        Geometry::Polygon(polyset) => {
+            // The library builder emits a single outline of plain vertices.
+            for node in polyset
+                .polygons
+                .iter_mut()
+                .filter_map(|polygon| polygon.outline.as_mut())
+                .flat_map(|outline| &mut outline.nodes)
+            {
+                if let Some(poly_line_node::Geometry::Point(point)) = node.geometry.as_mut() {
+                    reload(point);
+                }
+            }
+        }
+        // The builder represents off-axis rectangles as polygons.
+        Geometry::Rectangle(_) | Geometry::Bezier(_) => {}
+    }
+}
+
+fn normalized_graphics(
     definition: &kiapi::board::types::Footprint,
+    reload: Option<(Vector2, Angle)>,
 ) -> Result<Vec<Vec<u8>>> {
     let mut graphics = definition
         .items
@@ -233,6 +344,11 @@ pub(super) fn normalized_graphics(
                             shape.net = None;
                             shape.locked = kiapi::common::types::LockedState::LsUnlocked as i32;
                             if let Some(graphic) = shape.shape.as_mut() {
+                                if let (Some((origin, angle)), Some(geometry)) =
+                                    (reload, graphic.geometry.as_mut())
+                                {
+                                    reload_graphic_points(geometry, origin, angle);
+                                }
                                 if let Some(stroke) = graphic
                                     .attributes
                                     .as_mut()
