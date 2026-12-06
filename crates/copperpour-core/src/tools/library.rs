@@ -374,7 +374,8 @@ pub fn tools() -> Vec<ToolDef> {
                                 "drill_offset": footprint_drill_offset_schema(false),
                                 "layers": {
                                     "type": "array",
-                                    "items": { "type": "string" },
+                                    "items": { "type": "string", "enum": PAD_LAYER_NAMES },
+                                    "minItems": 1,
                                     "description": "Explicit canonical KiCAD pad layers. Defaults to F.Cu/F.Paste/F.Mask for SMD and *.Cu/*.Mask otherwise."
                                 },
                                 "rotation": {

@@ -196,6 +196,57 @@ async fn place_component_malformed_footprint_zone_connect_is_refused_without_a_r
     assert_eq!(std::fs::read_to_string(&board).unwrap(), source);
 }
 
+/// #1223: a pad layer create_footprint cannot write is the caller's to
+/// correct, named by its place in the request, before any file is written.
+#[tokio::test]
+async fn create_footprint_unsupported_pad_layer_is_refused_without_a_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("House.pretty").join("TP.kicad_mod");
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
+    assert!(!is_error, "{body}");
+
+    let (is_error, body) = call_tool(
+        &handler,
+        "create_footprint",
+        json!({"output": output, "name": "TP", "pads": [{
+            "number": "1", "type": "smd", "shape": "rect", "x": 0, "y": 0,
+            "width": 1.5, "height": 1.5, "layers": ["F.Cu", "F.SilkS"]
+        }]}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "pads[0].layers[1]", "{body}");
+    assert!(!output.exists());
+    assert!(!output.parent().unwrap().exists());
+
+    let (is_error, body) = call_tool(
+        &handler,
+        "create_footprint",
+        json!({"output": output, "name": "TP", "pads": [{
+            "number": "1", "type": "smd", "shape": "rect", "x": 0, "y": 0,
+            "width": 1.5, "height": 1.5, "layers": []
+        }]}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "pads[0].layers", "{body}");
+    assert!(!output.parent().unwrap().exists());
+
+    assert!(handler.issue_reporter().list_pending().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() {
