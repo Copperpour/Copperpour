@@ -332,7 +332,7 @@ Add or remove the affected row in [the tool directory](tool-directory.md).
 
 ## Current Stats
 
-- **27 toolsets, 297 tools** + 12 meta-tools (6 routing + 2 observability + 1 guidance + 1 runtime
+- **27 toolsets, 307 tools** + 12 meta-tools (6 routing + 2 observability + 1 guidance + 1 runtime
   diagnostic + 2 issue reporting — see `tool-directory.md`). The standalone Unix executable adds
   `reload_server` over stdio only — not embedded, HTTP, mixed transport or Windows.
-- Baseline `tools/list`: 26 tools / ~2K tokens. Full catalogue: 309 tools (297 registered + 12 meta) / ~25K tokens.
+- Baseline `tools/list`: 26 tools / ~2K tokens. Full catalogue: 319 tools (307 registered + 12 meta) / ~25K tokens.
