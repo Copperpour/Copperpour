@@ -814,6 +814,106 @@ async fn changed_embedded_pin_numbers_block_a_same_identity_comparison() {
 }
 
 #[tokio::test]
+async fn a_sheet_port_rename_changes_the_pin_key_even_if_its_net_stays_the_same() {
+    let handler = handler().await;
+    let before = Sheet::input("sheet_pin_edges/sheet_pin_edges.kicad_sch");
+    let after = before.fork();
+    ok(
+        &handler,
+        &after,
+        "edit_sheet_pin",
+        json!({"sheet_name": "child", "pin_name": "A", "new_name": "RENAMED"}),
+    )
+    .await;
+    let result = compare(&handler, &before, &after, &[]).await;
+    assert_verdict(&result, "blocked");
+    assert_eq!(
+        result["reasons"],
+        json!(["the move changes which pins the sheet places"]),
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn disconnecting_ch1_out_reports_the_lost_sheet_pin() {
+    let handler = handler().await;
+    let before = Sheet::input("multichannel_mixer.kicad_sch");
+    let after = before.fork();
+    ok(
+        &handler,
+        &after,
+        "batch_delete",
+        json!({"uuids": ["2ef04f8e-711c-48e4-9835-d2e3e602ced5"]}),
+    )
+    .await;
+    let result = compare(&handler, &before, &after, &[]).await;
+    assert_verdict(&result, "blocked");
+    // Only the lost pin is compared: the baseline net list also names IC1
+    // pin 3 from the op-amp's unselected body style, which KiCad keeps on
+    // vbias.
+    let [reason] = result["reasons"].as_array().unwrap().as_slice() else {
+        panic!("expected exactly one reason: {result}");
+    };
+    let lost = reason
+        .as_str()
+        .and_then(|reason| reason.split_once(" would lose "));
+    assert_eq!(
+        lost.map(|(_, lost)| lost),
+        Some("[sheet 8b945230-5f99-4834-98ec-44a11b86c8e7 pin OUT]"),
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn removing_a_label_reports_the_name_derived_from_the_remaining_pins() {
+    let handler = handler().await;
+    let before = Sheet::input(SPARSE);
+    let after = before.fork();
+    let tree = before.tree();
+    let label = tree
+        .find_all("label")
+        .into_iter()
+        .find(|label| label.get(1).and_then(SexpNode::as_str) == Some("SIG_C"))
+        .unwrap();
+    let uuid = label.find_str("uuid").unwrap();
+    ok(&handler, &after, "batch_delete", json!({"uuids": [uuid]})).await;
+    let result = compare(&handler, &before, &after, &[]).await;
+    assert_verdict(&result, "blocked");
+    assert_eq!(
+        result["reasons"],
+        json!([
+            "the net of [R1 pin 2, R2 pin 1] would be renamed from SIG_C to Net-(R1-Pad2)",
+            "net SIG_C no longer has its baseline name and scope on the sheet"
+        ]),
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn adding_a_label_to_a_lone_pin_reports_its_unnamed_baseline() {
+    let handler = handler().await;
+    let unnamed = Sheet::input("route_elbows_kicad10.kicad_sch");
+    let named = unnamed.fork();
+    ok(
+        &handler,
+        &named,
+        "add_schematic_net_label",
+        json!({"net": "PROBE", "x": 50.8, "y": 54.61}),
+    )
+    .await;
+    let result = compare(&handler, &unnamed, &named, &[]).await;
+    assert_verdict(&result, "blocked");
+    assert_eq!(
+        result["reasons"],
+        json!([
+            "the net of [R1 pin 2] would be renamed from (unnamed) to PROBE",
+            "net PROBE has a new name or scope on the sheet"
+        ]),
+        "{result}"
+    );
+}
+
+#[tokio::test]
 async fn replacing_a_local_label_with_a_global_label_is_not_layout_only() {
     let handler = handler().await;
     let before = Sheet::input(SPARSE);
