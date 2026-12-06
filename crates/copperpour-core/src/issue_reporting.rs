@@ -619,7 +619,7 @@ mod imp {
             summary: &str,
             mut payload: IssueReportPayload,
         ) -> anyhow::Result<PendingReport> {
-            std::fs::create_dir_all(&self.dir)?;
+            let _lock = self.lock()?;
             let now = unix_ms();
             let mut existing = self.list();
 
@@ -660,6 +660,7 @@ mod imp {
             ids: &[String],
             all: bool,
         ) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+            let _lock = self.lock()?;
             let existing = self.list();
             let target_ids: Vec<String> = if all {
                 existing.iter().map(|r| r.id.clone()).collect()
@@ -686,6 +687,23 @@ mod imp {
                 removed.push(id);
             }
             Ok((removed, not_found))
+        }
+
+        /// Lock the store against other processes until the returned file is
+        /// dropped, so a read-update-write or discard can't interleave with
+        /// another and lose a count, duplicate a report or restore a discarded one.
+        fn lock(&self) -> anyhow::Result<std::fs::File> {
+            std::fs::create_dir_all(&self.dir)?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create(true).truncate(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let file = options.open(self.dir.join(".lock"))?;
+            file.lock()?;
+            Ok(file)
         }
 
         pub fn report_path(&self, id: &str) -> PathBuf {
@@ -1559,6 +1577,7 @@ mod imp {
                     .into_iter()
                     .flatten()
                     .flatten()
+                    .filter(|entry| entry.file_name() != ".lock")
                     .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
                     .collect();
                 written.extend(
