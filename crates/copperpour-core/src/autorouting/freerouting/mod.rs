@@ -866,11 +866,18 @@ pub(crate) async fn route_specctra_dsn(
             ));
         }
         FreeroutingJar::NotFound(roots) => {
-            return Ok(CallToolResult::error(format!(
+            let reason = format!(
                 "Freerouting JAR not found in {} searched locations; install Freerouting or \
                  pass jar_path. check_freerouting lists every location searched.",
                 roots.len()
-            )));
+            );
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::PlanBlocked {
+                    operation: "route_specctra_dsn".to_string(),
+                    reasons: vec![reason.clone()],
+                },
+                reason,
+            ));
         }
     };
     match mcp::route_local(&jar, &dsn, &ses_output, &settings, &project.sent).await {
@@ -888,10 +895,17 @@ pub(crate) async fn route_specctra_dsn(
 /// The `route_specctra_dsn` answer for a run that failed.
 ///
 /// Settings Freerouting did not apply are the caller's to fix, so they come
-/// back as `invalid_argument` on `router_settings`, found by downcasting.
-/// Every other failure (a crash, a timeout, a missing tool) stays a handler
-/// error.
+/// back as `invalid_argument` on `router_settings`, found by downcasting. So
+/// do the DSN and SES paths refused before Freerouting starts, each with its
+/// own kind. Every other failure (a crash, a timeout, a missing `java`) stays a
+/// handler error.
 fn routing_failed(error: anyhow::Error) -> anyhow::Result<CallToolResult> {
+    if let Some(refused) = mcp::InputRefused::in_error(&error) {
+        return Ok(CallToolResult::error_kind(
+            refused.kind.clone(),
+            format!("{refused}. Nothing was routed."),
+        ));
+    }
     if let Some(not_applied) = mcp::SettingsNotApplied::in_error(&error) {
         return Ok(CallToolResult::error_kind(
             ToolErrorKind::InvalidArgument {
