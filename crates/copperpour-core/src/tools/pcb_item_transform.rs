@@ -12,7 +12,9 @@ use crate::tools::{
     with_bound_board_ipc_classified, BoardAccess, BoardBinding, ToolContext, ToolDef,
 };
 use copperpour_ipc::builders::{any_is, any_type_name, nm_to_mm, pack_any};
-use copperpour_ipc::client::{diff_nodes, IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
+use copperpour_ipc::client::{
+    diff_nodes, IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient, DIFF_NODES_LIMIT,
+};
 use copperpour_ipc::gen::kiapi::{
     board::types::{
         Arc, BoardGraphicShape, BoardText, BoardTextBox, Field, FootprintInstance, Group, Net, Pad,
@@ -1717,19 +1719,41 @@ fn stripped(node: &SexpNode, drop: &[&str]) -> SexpNode {
     SexpNode::List(kept)
 }
 
-/// `now` with each rectangle's or polygon's head read as `was` has it at
-/// the same place: a rectangle turned off its axes is written as a polygon.
+/// `now` with each rectangle's or polygon's head read as `was` has it
+/// (matching children that carry a `uuid` by `uuid`, and others in order): a
+/// rectangle turned off its axes is written as a polygon, and KiCad may
+/// reorder a footprint's drawings on a turn.
 fn shape_heads_as(was: &SexpNode, now: &SexpNode) -> SexpNode {
     const PAIRS: [[&str; 2]; 2] = [["gr_rect", "gr_poly"], ["fp_rect", "fp_poly"]];
     let (SexpNode::List(was), SexpNode::List(now)) = (was, now) else {
         return now.clone();
     };
+    let mut was_by_uuid: BTreeMap<&str, std::collections::VecDeque<&SexpNode>> = BTreeMap::new();
+    let mut was_plain: Vec<&SexpNode> = Vec::new();
+    for child in was {
+        match child.find_str("uuid") {
+            Some(id) => {
+                was_by_uuid.entry(id).or_default().push_back(child);
+            }
+            None => was_plain.push(child),
+        }
+    }
+    let mut plain_index = 0usize;
     let mut out: Vec<_> = now
         .iter()
-        .enumerate()
-        .map(|(index, child)| match was.get(index) {
-            Some(held) => shape_heads_as(held, child),
-            None => child.clone(),
+        .map(|child| {
+            let held = match child.find_str("uuid") {
+                Some(id) => was_by_uuid.get_mut(id).and_then(|held| held.pop_front()),
+                None => {
+                    let item = was_plain.get(plain_index).copied();
+                    plain_index += 1;
+                    item
+                }
+            };
+            match held {
+                Some(held) => shape_heads_as(held, child),
+                None => child.clone(),
+            }
         })
         .collect();
     let heads = (
@@ -1749,7 +1773,9 @@ fn shape_heads_as(was: &SexpNode, now: &SexpNode) -> SexpNode {
 
 /// What the board text `after` a commit holds that a move of `moved` (UUIDs)
 /// from `before` does not explain: the UUIDs of the blocks that differ, and
-/// what differs, as paths. Top-level blocks are matched by their `uuid`:
+/// what differs, as paths. Top-level blocks (and UUID-bearing children inside
+/// them, via [`shape_heads_as`] and [`diff_nodes`]) are matched by their
+/// `uuid`:
 /// - a moved item's block must be unchanged once its geometry ([`GEOMETRY`],
 ///   at any depth) is left out and a polygon's head where a rectangle's was
 ///   is read as the rectangle's, a turn off the axes writing a rectangle as
@@ -1814,8 +1840,11 @@ fn board_text_changes(
             }
             (None, None) => continue,
         };
-        if was != now {
-            diff_nodes("kicad_pcb", &was, &now, &mut paths);
+        let mut block_paths = Vec::new();
+        diff_nodes("kicad_pcb", &was, &now, &mut block_paths);
+        if !block_paths.is_empty() {
+            let remaining = DIFF_NODES_LIMIT.saturating_sub(paths.len());
+            paths.extend(block_paths.into_iter().take(remaining));
             ids.push(id.clone());
         }
     }
