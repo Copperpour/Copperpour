@@ -81,6 +81,7 @@ pub(crate) mod pcb_sync;
 mod pcb_teardrops;
 pub(crate) mod pcb_text;
 mod pcb_via_positions;
+mod pcb_zone_stitching;
 mod placed_footprint_models;
 pub mod placement;
 pub mod project;

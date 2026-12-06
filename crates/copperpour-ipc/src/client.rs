@@ -4071,8 +4071,33 @@ impl KiCadIpcClient {
         pad_ids: &[String],
         layer: kiapi::board::types::BoardLayer,
     ) -> Result<Vec<kiapi::common::types::PolygonWithHoles>> {
+        let layer_label = crate::builders::layer_name(layer).unwrap_or(layer.as_str_name());
+        let mut by_pad = self.get_answered_pad_shapes_in(document, pad_ids, layer)?;
+        pad_ids
+            .iter()
+            .map(|id| {
+                by_pad.remove(id).with_context(|| {
+                    format!("KiCad returned no copper outline for pad {id} on {layer_label}")
+                })
+            })
+            .collect()
+    }
+
+    /// The copper outlines on `layer` KiCad answered for the pads in
+    /// `pad_ids`, keyed by pad KIID: as [`Self::get_pad_shapes_as_polygons_in`],
+    /// except that a pad KiCad left out is absent from the map rather than an
+    /// error, for a caller that can do without that one outline. A transport
+    /// or document failure, a reply pairing pads and outlines unevenly, a pad
+    /// answered twice or one not asked for are still errors.
+    pub fn get_answered_pad_shapes_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        pad_ids: &[String],
+        layer: kiapi::board::types::BoardLayer,
+    ) -> Result<std::collections::HashMap<String, kiapi::common::types::PolygonWithHoles>> {
+        let mut by_pad = std::collections::HashMap::new();
         if pad_ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(by_pad);
         }
         let layer_label = crate::builders::layer_name(layer).unwrap_or(layer.as_str_name());
         let command = kiapi::board::commands::GetPadShapeAsPolygon {
@@ -4093,26 +4118,19 @@ impl KiCadIpcClient {
             response.pads.len(),
             response.polygons.len()
         );
-        let mut by_pad = std::collections::HashMap::new();
         for (pad, polygon) in response.pads.into_iter().zip(response.polygons) {
+            anyhow::ensure!(
+                pad_ids.contains(&pad.value),
+                "KiCad returned an outline for pad {}, which was not asked for",
+                pad.value
+            );
             anyhow::ensure!(
                 by_pad.insert(pad.value.clone(), polygon).is_none(),
                 "KiCad answered pad {} twice for its outline on {layer_label}",
                 pad.value
             );
         }
-        let outlines = pad_ids
-            .iter()
-            .map(|id| {
-                by_pad.remove(id).with_context(|| {
-                    format!("KiCad returned no copper outline for pad {id} on {layer_label}")
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if let Some(extra) = by_pad.keys().next() {
-            anyhow::bail!("KiCad returned an outline for pad {extra}, which was not asked for");
-        }
-        Ok(outlines)
+        Ok(by_pad)
     }
 
     /// Whether each pad or via in `item_ids` has copper on each of `layers`
