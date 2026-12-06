@@ -1012,6 +1012,12 @@ struct ServedSync {
     zones: std::sync::Arc<std::sync::Mutex<Vec<prost_types::Any>>>,
     /// What `GetConnectedItems` answers, by the KIID asked about.
     connected: std::sync::Arc<std::sync::Mutex<BTreeMap<String, Vec<prost_types::Any>>>>,
+    /// The tracks the mock's board holds; unless `tracks_after_commit` is
+    /// set, its commit leaves their nets as they were (#1224).
+    tracks: std::sync::Arc<std::sync::Mutex<Vec<prost_types::Any>>>,
+    /// The tracks the mock lists once a commit has ended, when set: those
+    /// KiCad's commit moved with a pad (#1224).
+    tracks_after_commit: std::sync::Arc<std::sync::Mutex<Option<Vec<prost_types::Any>>>>,
     /// When set, `UpdateItems` answers OK and leaves vias and zones as
     /// they were.
     keeps_copper: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1227,6 +1233,13 @@ impl ServedSync {
             Vec<prost_types::Any>,
         >::new()));
         let connected_items = connected.clone();
+        let tracks_held =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::<prost_types::Any>::new()));
+        let held_tracks = tracks_held.clone();
+        let tracks_measured = tracks_held.clone();
+        let tracks_after_commit =
+            std::sync::Arc::new(std::sync::Mutex::new(None::<Vec<prost_types::Any>>));
+        let tracks_moved = tracks_after_commit.clone();
         let keeps_copper = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let ignores_copper = keeps_copper.clone();
         let fails_copper_readback = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1502,6 +1515,12 @@ impl ServedSync {
                                 "kiapi.board.types.Track",
                             )]
                         }
+                        _ if request.types == [traces] => match &*tracks_moved.lock().unwrap() {
+                            Some(tracks) if committed.load(std::sync::atomic::Ordering::SeqCst) => {
+                                tracks.clone()
+                            }
+                            _ => held_tracks.lock().unwrap().clone(),
+                        },
                         _ if request.types.contains(&tables) => held_tables
                             .iter()
                             .map(|(kiid, _)| {
@@ -1607,8 +1626,13 @@ impl ServedSync {
                                         )) == kiid
                                     },
                                 );
+                            let held_track = tracks_measured.lock().unwrap().iter().any(|track| {
+                                kiapi::board::types::Track::decode(track.value.as_slice())
+                                    .is_ok_and(|track| track.id.is_some_and(|id| id.value == kiid))
+                            });
                             assert!(
                                 held_via
+                                    || held_track
                                     || created_footprint
                                     || kiid == "trace-r1"
                                     || held_kiids.iter().any(|held| held == kiid),
@@ -1948,6 +1972,8 @@ impl ServedSync {
             vias: vias_held,
             zones: zones_held,
             connected,
+            tracks: tracks_held,
+            tracks_after_commit,
             keeps_copper,
             fails_copper_readback,
         }

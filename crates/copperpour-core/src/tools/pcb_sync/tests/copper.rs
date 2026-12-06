@@ -325,6 +325,14 @@ async fn an_acknowledged_routed_pad_net_change_is_applied_and_checked() {
     let noted = &plan["diagnostics"][0];
     assert_eq!(noted["code"], "routed_pad_net_change_acknowledged");
     assert_eq!(noted["net_change"], diagnostic["net_change"]);
+    // #1224: what KiCad 10.0.8 does with the copper connected to the pad.
+    assert!(
+        noted["message"]
+            .as_str()
+            .unwrap()
+            .contains("only when it reaches no pad keeping another net"),
+        "{plan:#}"
+    );
     assert!(plan.get("routed_copper").is_none(), "{plan:#}");
     assert!(plan.get("drc").is_none(), "{plan:#}");
 
@@ -364,6 +372,455 @@ async fn an_acknowledged_routed_pad_net_change_is_applied_and_checked() {
             "project_rules_applied": cfg!(unix),
             "creepage_skipped": false,
         }),
+        "{applied:#}"
+    );
+}
+
+/// A track on `net` with KIID `kiid`, as KiCad lists it (#1224).
+fn track_on(kiid: &str, net: &str) -> prost_types::Any {
+    let mut track = copperpour_ipc::builders::build_track(net, 1, "F.Cu", 0.25, 1.0, 1.0, 2.0, 1.0);
+    track.id = Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+        value: kiid.to_string(),
+    });
+    copperpour_ipc::builders::pack_any(&track, "kiapi.board.types.Track")
+}
+
+/// R1's capture again as R2, as the board KiCad wrote holds it
+/// (`specctra_two_resistors`), bound to its own symbol on the `/Power/` sheet.
+fn r2_on_the_power_sheet() -> prost_types::Any {
+    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    use copperpour_ipc::gen::kiapi::common::types::Kiid;
+    let mut r2 = FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
+    r2.id = Some(Kiid {
+        value: "22222222-2222-4222-8222-222222222222".to_string(),
+    });
+    r2.symbol_path.as_mut().unwrap().path[1].value = "r2-symbol-uuid".to_string();
+    set_field_text(&mut r2.reference_field, "Reference", "R2");
+    for child in &mut r2.definition.as_mut().unwrap().items {
+        if copperpour_ipc::builders::any_is(child, "kiapi.board.types.Pad") {
+            let mut pad = Pad::decode(child.value.as_slice()).unwrap();
+            pad.id = Some(Kiid {
+                value: format!("R2-pad-{}", pad.number),
+            });
+            *child = copperpour_ipc::builders::pack_any(&pad, "kiapi.board.types.Pad");
+        }
+    }
+    copperpour_ipc::builders::pack_any(&r2, "kiapi.board.types.FootprintInstance")
+}
+
+/// The acknowledged apply of `netlist` on `served`, and the `(code,
+/// reference, net_change, kiid)` of each copper item it names as left on an
+/// old net.
+async fn copper_named_after(
+    served: &ServedSync,
+    netlist: &str,
+) -> (serde_json::Value, Vec<[serde_json::Value; 4]>) {
+    let (plan, acknowledged) = acknowledged_dry_run(served, netlist).await;
+    assert_eq!(plan["status"], "ready", "{plan:#}");
+    let (is_error, applied) = apply_acknowledged(served, netlist, &plan, &acknowledged).await;
+    assert!(!is_error, "{applied:#}");
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    let named = applied["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|note| {
+            note["code"] == "connected_copper_on_old_net"
+                || note["code"] == "track_net_not_in_schematic"
+        })
+        .map(|note| {
+            [
+                note["code"].clone(),
+                note["reference"].clone(),
+                note["net_change"].clone(),
+                note["kiid"].clone(),
+            ]
+        })
+        .collect();
+    (applied, named)
+}
+
+/// The KIID of a pad as the board lists it.
+fn pad_kiid(pad: prost_types::Any) -> String {
+    copperpour_ipc::gen::kiapi::board::types::Pad::decode(pad.value.as_slice())
+        .unwrap()
+        .id
+        .unwrap()
+        .value
+}
+
+/// #1224: R1's pad 2 moves off GND, which R2's pad 2 keeps. A track and a
+/// via join the two pads, so KiCad lists them as connected to R1's pad
+/// before the commit, and its commit leaves them on GND, as its Update PCB
+/// does (KiCad 10.0.8). The apply names each with R1's change and stays
+/// complete.
+#[tokio::test]
+async fn connected_copper_kicad_leaves_on_the_old_net_is_named() {
+    let served = ServedSync::holding(HeldBoard {
+        footprints: vec![schematic_backed_resistor(), r2_on_the_power_sheet()],
+        zones: vec![zone_item(GND_POUR)],
+        nets: vec!["VCC", "GND"],
+    })
+    .await;
+    served.hold_drc_report(r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#);
+    let track = track_on("track-joined", "GND");
+    let via = via_on("via-joined", "GND");
+    served.tracks.lock().unwrap().push(track.clone());
+    served.vias.lock().unwrap().push(via.clone());
+    let r1_pad_2 = pad_kiid(r1_pad("2"));
+    served
+        .connected
+        .lock()
+        .unwrap()
+        .insert(r1_pad_2, vec![track, via]);
+    let r2 = r#"    (comp (ref "R2") (value "1k") (footprint "Resistor_SMD:R_0402")
+      (sheetpath (names "/Power/") (tstamps "/sheet-uuid/"))
+      (tstamps "r2-symbol-uuid"))
+"#;
+    let netlist = r1_netlist_with(
+        "1k",
+        "Resistor_SMD:R_0402",
+        r2,
+        r#"    (net (code "3") (name "NEW_NET") (class "Default")
+      (node (ref "R1") (pin "2") (pintype "passive")))
+"#,
+    )
+    .replace(
+        r#"(node (ref "R1") (pin "1") (pintype "passive"))"#,
+        r#"(node (ref "R1") (pin "1") (pintype "passive")) (node (ref "R2") (pin "1") (pintype "passive"))"#,
+    )
+    .replace(
+        r#"(node (ref "R1") (pin "2") (pintype "passive")))
+    (net (code "3")"#,
+        r#"(node (ref "R2") (pin "2") (pintype "passive")))
+    (net (code "3")"#,
+    );
+
+    let (applied, named) = copper_named_after(&served, &netlist).await;
+
+    let named_with_r1 = |kiid: &str| {
+        [
+            json!("connected_copper_on_old_net"),
+            json!("R1"),
+            json!({ "pad": "2", "from": "GND", "to": "NEW_NET" }),
+            json!(kiid),
+        ]
+    };
+    assert_eq!(
+        named,
+        vec![named_with_r1("track-joined"), named_with_r1("via-joined")],
+        "{applied:#}"
+    );
+    // The copper still reaches R2's pad on GND: moving it would break that.
+    for note in applied["diagnostics"].as_array().unwrap() {
+        if note["code"] == "connected_copper_on_old_net" {
+            let message = note["message"].as_str().unwrap();
+            assert!(message.ends_with("stays on 'GND'; reroute it"), "{message}");
+        }
+    }
+    assert_eq!(
+        applied["outcome"]["status"],
+        if cfg!(unix) { "complete" } else { "partial" }
+    );
+}
+
+/// #1224: R1's pad 2 moves off GND, and the track KiCad lists as connected
+/// to it reaches no pad keeping GND (case a), so KiCad's commit moves the
+/// track to the pad's new net. The apply names nothing.
+#[tokio::test]
+async fn connected_copper_kicad_moves_with_the_pad_is_not_named() {
+    let served = served_r1_under_the_gnd_pour().await;
+    served
+        .tracks
+        .lock()
+        .unwrap()
+        .push(track_on("track-moved", "GND"));
+    *served.tracks_after_commit.lock().unwrap() = Some(vec![track_on("track-moved", "NEW_NET")]);
+    served
+        .connected
+        .lock()
+        .unwrap()
+        .insert(pad_kiid(r1_pad("2")), vec![track_on("track-moved", "GND")]);
+
+    let (applied, named) = copper_named_after(&served, &netlist_moving_off("GND")).await;
+
+    assert_eq!(named, Vec::<[serde_json::Value; 4]>::new(), "{applied:#}");
+    // The check ran: nothing was named because the track moved.
+    assert!(
+        !applied["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["code"] == "connected_copper_unchecked"),
+        "{applied:#}"
+    );
+}
+
+/// #1224: R1's pad 2 moves from GND to NEW_NET and R2's to OTHER_NET, and
+/// GND leaves the schematic. One track joins the two pads, so KiCad lists it
+/// as connected to each and, the pads keeping different nets, leaves it on
+/// GND. It is named once, with the first change, and not again as on a net
+/// that left the schematic; a track on GND joined to neither pad is.
+#[tokio::test]
+async fn copper_two_changed_pads_share_is_named_once() {
+    let served = ServedSync::holding(HeldBoard {
+        footprints: vec![schematic_backed_resistor(), r2_on_the_power_sheet()],
+        zones: vec![zone_item(GND_POUR)],
+        nets: vec!["VCC", "GND"],
+    })
+    .await;
+    served.hold_drc_report(r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#);
+    let shared = track_on("track-shared", "GND");
+    *served.tracks.lock().unwrap() = vec![shared.clone(), track_on("track-loose", "GND")];
+    // `r2_on_the_power_sheet` names R2's pads `R2-pad-N`.
+    for pad in [pad_kiid(r1_pad("2")), "R2-pad-2".to_string()] {
+        served
+            .connected
+            .lock()
+            .unwrap()
+            .insert(pad, vec![shared.clone()]);
+    }
+    let r2 = r#"    (comp (ref "R2") (value "1k") (footprint "Resistor_SMD:R_0402")
+      (sheetpath (names "/Power/") (tstamps "/sheet-uuid/"))
+      (tstamps "r2-symbol-uuid"))
+"#;
+    let netlist = r1_netlist_with(
+        "1k",
+        "Resistor_SMD:R_0402",
+        r2,
+        r#"    (net (code "3") (name "NEW_NET") (class "Default")
+      (node (ref "R1") (pin "2") (pintype "passive")))
+    (net (code "4") (name "OTHER_NET") (class "Default")
+      (node (ref "R2") (pin "2") (pintype "passive")))
+"#,
+    )
+    .replace(
+        r#"(node (ref "R1") (pin "1") (pintype "passive"))"#,
+        r#"(node (ref "R1") (pin "1") (pintype "passive")) (node (ref "R2") (pin "1") (pintype "passive"))"#,
+    )
+    .replace(
+        r#"    (net (code "2") (name "GND") (class "Default")
+      (node (ref "R1") (pin "2") (pintype "passive")))
+"#,
+        "",
+    );
+
+    let (applied, named) = copper_named_after(&served, &netlist).await;
+
+    assert_eq!(
+        named,
+        vec![
+            [
+                json!("connected_copper_on_old_net"),
+                json!("R1"),
+                json!({ "pad": "2", "from": "GND", "to": "NEW_NET" }),
+                json!("track-shared"),
+            ],
+            [
+                json!("track_net_not_in_schematic"),
+                json!(null),
+                json!(null),
+                json!("track-loose"),
+            ],
+        ],
+        "{applied:#}"
+    );
+}
+
+/// #1224: a track on GND that is not connected to R1's pad 2 (on a layer
+/// the pad lacks, as KiCad 10.0.8 does not connect it) stays on GND, which
+/// leaves the schematic with that pad; KiCad's Update PCB would remove GND
+/// and leave it on no net. The apply names it; the track on VCC, still in
+/// the schematic, is not named.
+#[tokio::test]
+async fn a_track_left_on_a_net_that_left_the_schematic_is_named() {
+    let served = served_r1_under_the_gnd_pour().await;
+    *served.tracks.lock().unwrap() =
+        vec![track_on("track-gnd", "GND"), track_on("track-vcc", "VCC")];
+
+    let (applied, named) = copper_named_after(&served, &netlist_moving_off("GND")).await;
+
+    assert_eq!(
+        named,
+        vec![[
+            json!("track_net_not_in_schematic"),
+            json!(null),
+            json!(null),
+            json!("track-gnd"),
+        ]],
+        "{applied:#}"
+    );
+    assert_eq!(
+        applied["outcome"]["status"],
+        if cfg!(unix) { "complete" } else { "partial" }
+    );
+}
+
+/// #1224: KiCad 10.0.0 answers `GetConnectedItems` as unhandled. The apply
+/// says its check could not run, still reports the routed copper, and still
+/// names the track left on GND, which left the schematic.
+#[tokio::test]
+async fn on_kicad_10_0_0_the_apply_notes_the_unchecked_copper_and_keeps_its_tally() {
+    let served = served_r1_under_the_gnd_pour().await;
+    served.report_kicad_version(10, 0, 0);
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::CommandUnready(
+        "GetConnectedItems",
+        copperpour_ipc::gen::kiapi::common::ApiStatusCode::AsUnhandled,
+    ));
+    served
+        .tracks
+        .lock()
+        .unwrap()
+        .push(track_on("track-gnd", "GND"));
+    let netlist = netlist_moving_off("GND");
+    let (plan, acknowledged) = acknowledged_dry_run(&served, &netlist).await;
+
+    let (_, applied) = apply_acknowledged(&served, &netlist, &plan, &acknowledged).await;
+
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    assert!(
+        applied["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["code"] == "connected_copper_unchecked"),
+        "{applied:#}"
+    );
+    assert_eq!(
+        applied["routed_copper"].as_array().unwrap().len(),
+        2,
+        "{applied:#}"
+    );
+    assert!(
+        applied["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| {
+                note["code"] == "track_net_not_in_schematic" && note["kiid"] == "track-gnd"
+            }),
+        "{applied:#}"
+    );
+}
+
+/// #1224: a pad KiCad lists without a KIID, or copper KiCad lists as
+/// connected to it without one, leaves the copper check incomplete, not
+/// empty: the apply says so and still reports the routed copper.
+#[tokio::test]
+async fn an_identity_kicad_leaves_out_leaves_the_copper_check_unchecked() {
+    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    for pad_has_kiid in [true, false] {
+        let served = served_r1_under_the_gnd_pour().await;
+        let r1_pad_2 = pad_kiid(r1_pad("2"));
+        served
+            .connected
+            .lock()
+            .unwrap()
+            .insert(r1_pad_2, vec![track_on("", "GND")]);
+        if !pad_has_kiid {
+            let mut r1 =
+                FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
+            for child in &mut r1.definition.as_mut().unwrap().items {
+                if copperpour_ipc::builders::any_is(child, "kiapi.board.types.Pad") {
+                    let mut pad = Pad::decode(child.value.as_slice()).unwrap();
+                    if pad.number == "2" {
+                        pad.id = None;
+                        *child = copperpour_ipc::builders::pack_any(&pad, "kiapi.board.types.Pad");
+                    }
+                }
+            }
+            served.held.lock().unwrap()[0] =
+                copperpour_ipc::builders::pack_any(&r1, "kiapi.board.types.FootprintInstance");
+        }
+        let netlist = netlist_moving_off("GND");
+        let (plan, acknowledged) = acknowledged_dry_run(&served, &netlist).await;
+
+        let (_, applied) = apply_acknowledged(&served, &netlist, &plan, &acknowledged).await;
+
+        assert_eq!(applied["status"], "applied", "{applied:#}");
+        assert!(
+            applied["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|note| note["code"] == "connected_copper_unchecked"
+                    && note["message"].as_str().unwrap().contains("without a KIID")),
+            "{applied:#}"
+        );
+        assert_eq!(
+            applied["routed_copper"].as_array().unwrap().len(),
+            2,
+            "{applied:#}"
+        );
+    }
+}
+
+/// #1224: a pad on no net before leaves no old net, so its change is not
+/// looked up or checked.
+#[test]
+fn a_pad_wired_from_no_net_has_no_old_net_to_check() {
+    let mut plan = plan_adding(Vec::new());
+    let mut note = conflict(
+        "routed_pad_net_change_acknowledged",
+        String::new(),
+        Some("R1"),
+    );
+    note.net_change = Some(NetChange {
+        pad: "1".to_string(),
+        from: String::new(),
+        to: "VCC".to_string(),
+    });
+    plan.diagnostics.push(note);
+
+    assert_eq!(acknowledged_changes(&plan), []);
+}
+
+/// #1224: with only R1's pad 2, wired from no net onto GND, acknowledged, a
+/// copper read that fails after the commit leaves the apply unchecked, but
+/// there was no old net to check, so `connected_copper_unchecked` is not
+/// reported.
+#[tokio::test]
+async fn a_pad_wired_from_no_net_reports_no_skipped_old_net_check() {
+    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    let served = served_r1_under_the_gnd_pour().await;
+    let mut r1 = FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
+    for child in &mut r1.definition.as_mut().unwrap().items {
+        if copperpour_ipc::builders::any_is(child, "kiapi.board.types.Pad") {
+            let mut pad = Pad::decode(child.value.as_slice()).unwrap();
+            if pad.number == "2" {
+                pad.net = None;
+                *child = copperpour_ipc::builders::pack_any(&pad, "kiapi.board.types.Pad");
+            }
+        }
+    }
+    served.held.lock().unwrap()[0] =
+        copperpour_ipc::builders::pack_any(&r1, "kiapi.board.types.FootprintInstance");
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::PostCommitMissingTraces);
+    // No net is renamed: the netlist keeps R1's pad 2 on GND.
+    let netlist = netlist_moving_off("NO_SUCH_NET");
+    let (plan, acknowledged) = acknowledged_dry_run(&served, &netlist).await;
+    assert_eq!(
+        acknowledged,
+        json!([{"reference": "R1", "pad": "2", "from": "", "to": "GND"}])
+    );
+
+    let (is_error, applied) = apply_acknowledged(&served, &netlist, &plan, &acknowledged).await;
+
+    assert!(is_error, "{applied:#}");
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    assert_eq!(applied["outcome"]["status"], "partial", "{applied:#}");
+    let notes = applied["diagnostics"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note["code"] == "acknowledged_apply_unchecked"
+                && note["message"].as_str().unwrap().contains("GetItems")),
+        "{applied:#}"
+    );
+    assert!(
+        !notes
+            .iter()
+            .any(|note| note["code"] == "connected_copper_unchecked"),
         "{applied:#}"
     );
 }
@@ -549,6 +1006,12 @@ async fn a_missing_post_apply_copper_or_drc_result_does_not_count_as_checked() {
             }
             _ => {
                 assert!(applied.get("routed_copper").is_none());
+                // #1224: the copper check could not run either.
+                assert!(applied["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|note| note["code"] == "connected_copper_unchecked"));
                 assert_eq!(applied["drc"]["violations"], 1);
                 assert_eq!(applied["drc"]["clean"], false);
                 assert_eq!(applied["drc"]["project_rules_applied"], cfg!(unix));

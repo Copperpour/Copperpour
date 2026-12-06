@@ -226,14 +226,21 @@ pub fn tools() -> Vec<ToolDef> {
              with a `footprint_locked_not_replaced` note that refuses nothing. \
              A pad net change on a net routed copper uses is a `routed_pad_net_change` \
              conflict; naming its `reference` and `net_change` in `acknowledged_net_changes` \
-             plans it as KiCad's Update PCB makes it: KiCad's commit carries the tracks \
-             joined to the pads, and each via and copper zone whose net leaves the schematic \
+             plans it as KiCad's Update PCB makes it: KiCad moves the copper connected to a \
+             pad only when it reaches no pad keeping another net, and each via and copper zone \
+             whose net leaves the schematic \
              moves as KiCad's `updateCopperZoneNets` moves it, a zone to the new net of a pad \
              connected to it, else to where its net's pads go, listed in `copper_net_changes` \
              and sent in the same commit. A via or zone on such a net that no pad leads off \
              stays, with a `via_net_not_in_schematic` or `zone_net_not_in_schematic` note. \
              The apply of that dry run's plan then reports `routed_copper`, each named net's \
-             copper before and after as KiCad's commit left it, and `drc` of the result. \
+             copper before and after as KiCad's commit left it, and `drc` of the result, and \
+             names the copper still connected to a reassigned pad on its old net \
+             (`connected_copper_on_old_net`) and the other tracks left on such an old net \
+             when it left the schematic (`track_net_not_in_schematic`); it does not list all \
+             copper on an old net, and tracks on other nets that left the schematic are not \
+             checked. When that check cannot run, for example on KiCad before 10.0.1, a \
+             `connected_copper_unchecked` note says so; then inspect the board. \
              A board footprint no symbol matched is kept and counted in \
              `coverage.board_only_preserved`; `footprints_without_symbols` names each one \
              without the board-only attribute (KiCad's \"Not in schematic\"), with its \
