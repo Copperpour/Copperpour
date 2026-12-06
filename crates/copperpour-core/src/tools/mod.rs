@@ -1411,6 +1411,7 @@ enum AmbiguousBoardResolution {
     MultipleHolders(Vec<String>),
     NoHolder(Option<anyhow::Error>),
     Duplicate(anyhow::Error),
+    Malformed(String, anyhow::Error),
     Unresolved,
 }
 
@@ -1418,6 +1419,7 @@ enum CandidateBoardProbe {
     Holds(Box<BoundCandidate>),
     DoesNotHold(anyhow::Error),
     Duplicate(anyhow::Error),
+    Malformed(anyhow::Error),
     Undecided,
 }
 
@@ -1425,7 +1427,8 @@ enum CandidateBoardProbe {
 /// parallel for `requested`: if exactly one holds it and every other candidate
 /// explicitly proves it does not (wrong board, no open boards, `AS_UNHANDLED`,
 /// or no listener), bind that holder. Two holders refuse as `AmbiguousDocument`;
-/// any undecided candidate keeps the ambiguous refusal rather than guessing.
+/// any undecided candidate keeps the ambiguous refusal rather than guessing,
+/// and a malformed reply is reported as a failure instead.
 async fn resolve_ambiguous_board_endpoint(
     candidates: &[String],
     requested: &std::path::Path,
@@ -1454,6 +1457,9 @@ async fn resolve_ambiguous_board_endpoint(
                 Err(error) if candidate_does_not_hold_board(&error) => {
                     CandidateBoardProbe::DoesNotHold(error)
                 }
+                Err(error) if error.is::<copperpour_ipc::MalformedReply>() => {
+                    CandidateBoardProbe::Malformed(error)
+                }
                 Err(_) => CandidateBoardProbe::Undecided,
             };
             (index, outcome)
@@ -1471,10 +1477,14 @@ async fn resolve_ambiguous_board_endpoint(
 
     let mut holders = Vec::new();
     let mut undecided = false;
+    let mut malformed = None;
     let mut evidence = None;
     for (address, slot) in candidates.iter().zip(ordered) {
         match slot {
             Some(CandidateBoardProbe::Holds(bound)) => holders.push(bound),
+            Some(CandidateBoardProbe::Malformed(error)) => {
+                malformed.get_or_insert((address.clone(), error));
+            }
             Some(CandidateBoardProbe::DoesNotHold(error)) => {
                 let is_preferred = preferred == Some(address.as_str());
                 let rank = (board_absence_rank(&error), is_preferred);
@@ -1494,6 +1504,8 @@ async fn resolve_ambiguous_board_endpoint(
     if holders.len() > 1 {
         let addresses = holders.into_iter().map(|bound| bound.address).collect();
         Ok(AmbiguousBoardResolution::MultipleHolders(addresses))
+    } else if let Some((address, error)) = malformed {
+        Ok(AmbiguousBoardResolution::Malformed(address, error))
     } else if !undecided && holders.len() == 1 {
         Ok(AmbiguousBoardResolution::Unique(holders.pop().unwrap()))
     } else if undecided {
@@ -1530,6 +1542,38 @@ fn candidate_does_not_hold_board(error: &anyhow::Error) -> bool {
             .is_some_and(copperpour_ipc::BoardTargetError::proves_not_open)
         || copperpour_ipc::unreachable_reason(error)
             == Some(copperpour_ipc::UnreachableReason::NoListener)
+}
+
+/// A candidate endpoint whose reply was malformed is neither evidence about
+/// the board nor an expected refusal, so it propagates as an error, which
+/// dispatch serves as a reportable `handler_error`. The chain keeps the typed
+/// [`copperpour_ipc::MalformedReply`] but not the unknown outcome above it:
+/// the query was a read, so there is no mutation to reconcile.
+fn malformed_candidate_reply(
+    requested: &std::path::Path,
+    address: &str,
+    error: &anyhow::Error,
+) -> anyhow::Error {
+    let detail = error
+        .downcast_ref::<copperpour_ipc::client::IpcOutcomeUnknown>()
+        .map_or_else(|| error.to_string(), |unknown| unknown.read_failure());
+    anyhow::Error::new(copperpour_ipc::MalformedReply).context(format!(
+        "No edits were sent and the board file was not modified: KiCad IPC endpoint {} sent \
+         a malformed reply while Copperpour looked for the editor holding '{}' ({detail})",
+        copperpour_ipc::redact_endpoint(address),
+        copperpour_sexp::paths::display_path(requested),
+    ))
+}
+
+/// The `handler_error` dispatch serves for [`malformed_candidate_reply`]'s
+/// error, for a tool that wraps its own failures in an `outcome`.
+pub(crate) fn malformed_reply_result(message: &str) -> CallToolResult {
+    CallToolResult::error_kind(
+        crate::mcp::error::ToolErrorKind::HandlerError {
+            reason: message.to_string(),
+        },
+        format!("Tool error: {message}"),
+    )
 }
 
 fn unresolved_board_candidates(
@@ -1660,6 +1704,9 @@ where
             .await?
             {
                 Ok(Continue((mut candidates, error, f))) => {
+                    if error.is::<copperpour_ipc::MalformedReply>() {
+                        return Err(malformed_candidate_reply(board_path, &chosen, &error));
+                    }
                     if !candidate_does_not_hold_board(&error) {
                         candidates.insert(0, chosen);
                         return Ok(Err(unresolved_board_candidates(
@@ -1718,6 +1765,9 @@ where
         }
         AmbiguousBoardResolution::Duplicate(error) => {
             Ok(Err(copperpour_ipc::IpcFailure::from_error(error)))
+        }
+        AmbiguousBoardResolution::Malformed(address, error) => {
+            Err(malformed_candidate_reply(&requested, &address, &error))
         }
         // Discovery never picked a route. Preserve the existing ambiguity
         // result rather than letting one candidate's absence speak for all.
@@ -6714,7 +6764,7 @@ pub(super) mod multi_endpoint_discovery_tests {
     }
 
     #[cfg(unix)]
-    async fn call_served(
+    pub(in crate::tools) async fn call_served(
         handler: &McpHandler,
         id: u64,
         name: &str,
@@ -7018,6 +7068,260 @@ pub(super) mod multi_endpoint_discovery_tests {
         .await;
         assert!(is_error, "duplicate holders must refuse: {dup}");
         assert_eq!(dup["error"]["kind"], "ambiguous_target", "{dup}");
+    }
+
+    /// Two KiCad endpoints that both answer Ping: one holding `board`, and a
+    /// sibling whose reply to the board query a test sets, behind a served
+    /// handler that discovers both and has an isolated issue reporter.
+    #[cfg(all(unix, feature = "issue-reporting"))]
+    pub(in crate::tools) struct SiblingRig {
+        pub(in crate::tools) handler: McpHandler,
+        pub(in crate::tools) reporter: std::sync::Arc<crate::issue_reporting::IssueReporter>,
+        sent: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        sibling_addr: String,
+        sibling: Option<MockIpcServer>,
+        commands: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        _holder: MockIpcServer,
+        _store: tempfile::TempDir,
+    }
+
+    #[cfg(all(unix, feature = "issue-reporting"))]
+    impl SiblingRig {
+        pub(in crate::tools) const GARBLED: [u8; 4] = [0xff; 4];
+
+        pub(in crate::tools) async fn new(
+            kicad_dir: &std::path::Path,
+            board: &std::path::Path,
+        ) -> Self {
+            std::fs::create_dir_all(kicad_dir).unwrap();
+            let holder_addr = format!(
+                "ipc://{}",
+                kicad_dir
+                    .join(format!("api-{}.sock", std::process::id()))
+                    .display()
+            );
+            let commands = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen = commands.clone();
+            let holds = pcb_editor_response(board_document(board));
+            let holder = MockIpcServer::spawn_at(holder_addr, move |request| {
+                let command = request.message.as_ref().expect("command").type_url.clone();
+                seen.lock().unwrap().push(command);
+                holds(request)
+            });
+            let handler = McpHandler::new(ServerConfig {
+                eager_toolsets: true,
+                ..ServerConfig::default()
+            })
+            .await
+            .unwrap();
+            handler.enable_ipc_rediscovery();
+            handler.set_ipc_kicad_dir_for_test(kicad_dir.to_path_buf());
+            let (store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+            Self {
+                handler,
+                reporter,
+                sent,
+                sibling_addr: format!("ipc://{}", kicad_dir.join("api.sock").display()),
+                sibling: None,
+                commands,
+                _holder: holder,
+                _store: store,
+            }
+        }
+
+        /// Replace the sibling with one that answers the board query with `bytes`.
+        pub(in crate::tools) fn answer_board_query(&mut self, bytes: Vec<u8>) {
+            use prost::Message;
+            drop(self.sibling.take());
+            let seen = self.commands.clone();
+            self.sibling = Some(MockIpcServer::spawn_at_raw(
+                self.sibling_addr.clone(),
+                move |request| {
+                    let command = request.message.expect("command");
+                    seen.lock().unwrap().push(command.type_url.clone());
+                    Some(if command.type_url.ends_with("GetOpenDocuments") {
+                        bytes.clone()
+                    } else {
+                        reply(kiapi::common::ApiStatusCode::AsOk, "", None).encode_to_vec()
+                    })
+                },
+            ));
+        }
+
+        /// Nothing was sent to the report service, and the endpoints were
+        /// asked for their documents and never given a command that edits.
+        pub(in crate::tools) fn assert_no_edit_or_send(&self) {
+            assert_eq!(self.sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+            let commands = self.commands.lock().unwrap();
+            assert!(
+                commands
+                    .iter()
+                    .any(|command| command.ends_with("GetOpenDocuments"))
+                    && commands.iter().all(|command| {
+                        command.ends_with("Ping") || command.ends_with("GetOpenDocuments")
+                    }),
+                "{commands:?}"
+            );
+        }
+    }
+
+    /// A sibling endpoint that answers the board query with bytes that are no
+    /// `ApiResponse` is reported, and no edit reaches the editor holding the
+    /// board or its file. One that answers `AS_NOT_READY` stays the expected
+    /// `ambiguous_open_board` refusal, and two holders beside the malformed
+    /// sibling stay `ambiguous_target`; neither touches the pending report.
+    /// Whether a selected endpoint or the probe of every candidate gets the
+    /// malformed reply, the same report is counted.
+    #[cfg(all(unix, feature = "issue-reporting"))]
+    #[tokio::test]
+    async fn served_malformed_sibling_reply_is_reported_and_writes_nothing() {
+        use prost::Message;
+
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        let before = "(kicad_pcb (version 20260101))\n";
+        std::fs::write(&board, before).unwrap();
+        let mut rig = SiblingRig::new(&dir.path().join("kicad"), &board).await;
+        let hole = json!({ "board": board, "x": 10.0, "y": 10.0, "reference": "H1" });
+
+        rig.answer_board_query(SiblingRig::GARBLED.to_vec());
+        let (is_error, body) =
+            call_served(&rig.handler, 1, "add_mounting_hole", hole.clone()).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("No edits were sent"), "{body}");
+        assert!(message.contains("Failed to decode ApiResponse"), "{body}");
+        assert!(message.contains("api.sock"), "{body}");
+        assert!(message.contains("board.kicad_pcb"), "{body}");
+        let pending = rig.reporter.list_pending();
+        assert_eq!(pending.len(), 1, "{body}");
+        assert_eq!(pending[0].count, 1);
+        assert_eq!(
+            pending[0].payload.tool.as_deref(),
+            Some("add_mounting_hole")
+        );
+
+        rig.answer_board_query(
+            reply(kiapi::common::ApiStatusCode::AsNotReady, "busy", None).encode_to_vec(),
+        );
+        let (is_error, body) =
+            call_served(&rig.handler, 2, "add_mounting_hole", hole.clone()).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "ambiguous_open_board", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("Could not determine which KiCad editor holds this board"),
+            "{body}"
+        );
+        assert_eq!(rig.reporter.list_pending(), pending, "{body}");
+
+        // Two editors holding the board stay the expected ambiguity, also
+        // beside a malformed sibling. PID 1 is always alive on Unix.
+        rig.answer_board_query(SiblingRig::GARBLED.to_vec());
+        let other_pid = if std::process::id() == 1 { 2 } else { 1 };
+        let second_path = dir
+            .path()
+            .join("kicad")
+            .join(format!("api-{other_pid}.sock"));
+        let second = MockIpcServer::spawn_at(
+            format!("ipc://{}", second_path.display()),
+            pcb_editor_response(board_document(&board)),
+        );
+        let (is_error, body) =
+            call_served(&rig.handler, 3, "add_mounting_hole", hole.clone()).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "ambiguous_target", "{body}");
+        assert_eq!(rig.reporter.list_pending(), pending, "{body}");
+        drop(second);
+        let _ = std::fs::remove_file(&second_path);
+
+        // `open_board`'s selection sends the board query to that endpoint first.
+        rig.handler
+            .ipc_context_for_test()
+            .select_ipc_endpoint(rig.sibling_addr.clone());
+        let (is_error, body) = call_served(&rig.handler, 4, "add_mounting_hole", hole).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        let pending = rig.reporter.list_pending();
+        assert_eq!(pending.len(), 1, "{body}");
+        assert_eq!(pending[0].count, 2, "{body}");
+
+        rig.assert_no_edit_or_send();
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), before);
+    }
+
+    /// Each gate that words its own refusals reports the malformed reply too:
+    /// a live read, a file-only write, and tools that wrap their failures in a
+    /// failed `outcome`.
+    #[cfg(all(unix, feature = "issue-reporting"))]
+    #[tokio::test]
+    async fn served_gates_report_a_malformed_sibling_reply() {
+        const VIA: &str = "00000000-0000-0000-0000-000000000001";
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        let before = "(kicad_pcb (version 20260101))\n";
+        std::fs::write(&board, before).unwrap();
+        let mut rig = SiblingRig::new(&dir.path().join("kicad"), &board).await;
+        rig.answer_board_query(SiblingRig::GARBLED.to_vec());
+
+        for (id, (tool, arguments, outcome)) in [
+            ("get_board_info", json!({ "board": board }), false),
+            (
+                "set_solder_mask_settings",
+                json!({ "board": board, "expansion_mm": 0.05 }),
+                false,
+            ),
+            (
+                "update_footprints_from_library",
+                json!({ "board": board, "dry_run": true }),
+                true,
+            ),
+            (
+                "add_rule_area",
+                json!({
+                    "board": board,
+                    "layers": ["F.Cu"],
+                    "rect": { "x1": 0.0, "y1": 0.0, "x2": 5.0, "y2": 5.0 }
+                }),
+                true,
+            ),
+            (
+                "set_via_positions",
+                json!({ "board": board, "uuids": [VIA], "offset": { "x": 1.0, "y": 0.0 } }),
+                true,
+            ),
+            (
+                "transform_pcb_items",
+                json!({ "board": board, "uuids": [VIA], "offset": { "x": 1.0, "y": 0.0 } }),
+                true,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (is_error, body) = call_served(&rig.handler, id as u64, tool, arguments).await;
+            assert!(is_error, "{tool}: {body}");
+            assert_eq!(body["error"]["kind"], "handler_error", "{tool}: {body}");
+            assert!(
+                body.to_string().contains("No edits were sent"),
+                "{tool}: {body}"
+            );
+            if outcome {
+                assert_eq!(body["outcome"]["status"], "failed", "{tool}: {body}");
+            }
+            assert!(
+                rig.reporter
+                    .list_pending()
+                    .iter()
+                    .any(|report| report.payload.tool.as_deref() == Some(tool)),
+                "{tool}: {body}"
+            );
+        }
+        rig.assert_no_edit_or_send();
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), before);
     }
 
     /// Drop `socket` and wait until `path` has no remaining open descriptors in

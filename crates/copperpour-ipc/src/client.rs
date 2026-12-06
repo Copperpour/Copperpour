@@ -1452,6 +1452,14 @@ impl std::fmt::Display for PreflightRefusal {
 
 impl std::error::Error for PreflightRefusal {}
 
+/// KiCad's reply did not decode as an IPC response envelope with a known
+/// status. The client puts it under an [`IpcOutcomeUnknown`], so the caller
+/// still treats the command's outcome as unknown, and lets it tell a
+/// malformed reply from one that never arrived.
+#[derive(Debug, thiserror::Error)]
+#[error("the reply is not a well-formed KiCad IPC response")]
+pub struct MalformedReply;
+
 /// The request was sent, but no authoritative response was obtained.
 #[derive(Debug)]
 pub struct IpcOutcomeUnknown {
@@ -1870,24 +1878,22 @@ impl KiCadIpcClient {
             window.deadline = Some(receive_started + recv_timeout + window.budget);
         }
 
-        let response = kiapi::common::ApiResponse::decode(reply.as_slice()).map_err(|error| {
-            anyhow::Error::new(IpcOutcomeUnknown {
+        let malformed = |reason: String| {
+            anyhow::Error::new(MalformedReply).context(IpcOutcomeUnknown {
                 command: type_name.to_string(),
-                reason: format!("Failed to decode ApiResponse: {error}"),
+                reason,
             })
-        })?;
+        };
+        let response = kiapi::common::ApiResponse::decode(reply.as_slice())
+            .map_err(|error| malformed(format!("Failed to decode ApiResponse: {error}")))?;
 
         // A response without an envelope status is malformed, not success.
-        let status = response.status.as_ref().ok_or_else(|| IpcOutcomeUnknown {
-            command: type_name.to_string(),
-            reason: "KiCad IPC response is missing its status".to_string(),
-        })?;
-        let code = kiapi::common::ApiStatusCode::try_from(status.status).map_err(|_| {
-            IpcOutcomeUnknown {
-                command: type_name.to_string(),
-                reason: "unknown response status code".into(),
-            }
-        })?;
+        let status = response
+            .status
+            .as_ref()
+            .ok_or_else(|| malformed("KiCad IPC response is missing its status".to_string()))?;
+        let code = kiapi::common::ApiStatusCode::try_from(status.status)
+            .map_err(|_| malformed("unknown response status code".to_string()))?;
         if late {
             // BeginCommit has no known id yet; EndCommit may have published.
             // Neither may be followed by a blind drop.

@@ -384,6 +384,9 @@ where
         LiveBoard::Uncertain(message) => {
             BoardWrite::Refused(crate::tools::ipc_uncertain_result(&message))
         }
+        LiveBoard::Malformed(message) => {
+            BoardWrite::Refused(crate::tools::malformed_reply_result(&message))
+        }
         LiveBoard::ItemRejected(failure) => {
             BoardWrite::Refused(crate::tools::ipc_failure_result(failure))
         }
@@ -728,6 +731,7 @@ pub(crate) async fn refuse_if_board_open_in_kicad(
             | LiveBoard::Unserved { .. }
             | LiveBoard::NotOpen { .. } => None,
             LiveBoard::Uncertain(message) => Some(crate::tools::ipc_uncertain_result(&message)),
+            LiveBoard::Malformed(message) => Some(crate::tools::malformed_reply_result(&message)),
             LiveBoard::ItemRejected(
                 failure @ copperpour_ipc::IpcFailure::ItemRejected {
                     rollback: copperpour_ipc::client::ItemRejectionRollback::Unconfirmed,

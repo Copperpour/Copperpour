@@ -185,10 +185,20 @@ async fn handle_add_rule_area(args: &Value, ctx: &ToolContext) -> anyhow::Result
     };
 
     let board_target = board_path.display().to_string();
-    let live = with_bound_board_ipc_classified(ctx, &board_path, move |client, document| {
+    let live = match with_bound_board_ipc_classified(ctx, &board_path, move |client, document| {
         execute_live(client, document, &request, REFILL_SETTLE_DELAY)
     })
-    .await?;
+    .await
+    {
+        Err(error) if error.is::<copperpour_ipc::MalformedReply>() => {
+            return Ok(refused_outcome(
+                crate::tools::malformed_reply_result(&error.to_string()),
+                board_target,
+                "ipc",
+            ))
+        }
+        live => live?,
+    };
 
     let outcome = match live {
         Ok(BoardBinding::Bound(outcome)) => outcome,

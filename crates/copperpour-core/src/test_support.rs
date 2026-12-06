@@ -157,6 +157,17 @@ impl MockIpcServer {
             + Send
             + 'static,
     ) -> Self {
+        Self::spawn_at_raw(address, move |request| {
+            respond(request).map(|response| response.encode_to_vec())
+        })
+    }
+
+    /// As [`Self::spawn_at_with_optional_reply`], replying with the bytes
+    /// `respond` returns, which need not be an `ApiResponse`.
+    pub(crate) fn spawn_at_raw(
+        address: String,
+        respond: impl Fn(kiapi::common::ApiRequest) -> Option<Vec<u8>> + Send + 'static,
+    ) -> Self {
         let socket = nng::Socket::new(nng::Protocol::Rep0).expect("mock rep socket");
         socket.listen(&address).expect("mock listen");
 
@@ -170,7 +181,7 @@ impl MockIpcServer {
                     socket.close();
                     break;
                 };
-                let output = nng::Message::from(response.encode_to_vec().as_slice());
+                let output = nng::Message::from(response.as_slice());
                 if socket.send(output).is_err() {
                     break;
                 }

@@ -1885,7 +1885,12 @@ async fn handle_transform_pcb_items(
         .filter_map(|field| args.get(*field).and_then(Value::as_array))
         .map(Vec::len)
         .sum();
-    let result = handle_request(args, ctx).await?;
+    let result = match handle_request(args, ctx).await {
+        Err(error) if error.is::<copperpour_ipc::MalformedReply>() => {
+            crate::tools::malformed_reply_result(&error.to_string())
+        }
+        result => result?,
+    };
     Ok(envelope(result, &path, count))
 }
 

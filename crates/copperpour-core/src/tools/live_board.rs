@@ -40,6 +40,10 @@ pub(crate) enum LiveBoard<T> {
     Preflight(copperpour_ipc::PreflightRefusal),
     Uncertain(String),
     Recovered(String),
+    /// One of several KiCad endpoints answered the board query with a reply
+    /// that is not a KiCad IPC response, so no board was identified and
+    /// nothing was sent. Carries the diagnostic; every gate reports it.
+    Malformed(String),
     /// KiCad answered without ever naming a board document, so nothing was
     /// identified. `absence` says which answer that was: no handler for board
     /// documents — the project manager running with no PCB editor open, the
@@ -106,7 +110,13 @@ where
         + Send
         + 'static,
 {
-    let failure = match with_bound_board_ipc_classified(ctx, board_path, f).await? {
+    let binding = match with_bound_board_ipc_classified(ctx, board_path, f).await {
+        Err(error) if error.is::<copperpour_ipc::MalformedReply>() => {
+            return Ok(LiveBoard::Malformed(error.to_string()))
+        }
+        binding => binding?,
+    };
+    let failure = match binding {
         Ok(BoardBinding::Bound(value)) => return Ok(LiveBoard::Answered(value)),
         Ok(BoardBinding::Unserved { absence, message }) => {
             return Ok(LiveBoard::Unserved {

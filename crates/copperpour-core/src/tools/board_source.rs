@@ -320,6 +320,9 @@ where
     Ok(match live_board::observe(ctx, board_path, f).await? {
         LiveBoard::Answered(value) => BoardRead::Live(value),
         LiveBoard::Uncertain(message) => BoardRead::Refused(super::ipc_uncertain_result(&message)),
+        LiveBoard::Malformed(message) => {
+            BoardRead::Refused(super::malformed_reply_result(&message))
+        }
         LiveBoard::Recovered(message) => BoardRead::Refused(super::ipc_recovered_result(&message)),
 
         LiveBoard::ItemRejected(failure) => BoardRead::Refused(super::ipc_failure_result(failure)),

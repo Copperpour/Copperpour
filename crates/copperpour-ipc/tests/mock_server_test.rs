@@ -496,6 +496,38 @@ fn kicad_error_status_maps_to_err() {
     assert!(err.contains("no board open"), "unexpected error: {err}");
 }
 
+/// A reply with no status or an unknown status code is malformed, and still
+/// an unknown outcome; a status KiCad defines is neither.
+#[test]
+fn malformed_envelopes_are_typed_under_an_unknown_outcome() {
+    use copperpour_ipc::client::IpcOutcomeUnknown;
+    use copperpour_ipc::MalformedReply;
+    for (status, malformed) in [
+        (None, true),
+        (Some(999), true),
+        (
+            Some(kiapi::common::ApiStatusCode::AsBadRequest as i32),
+            false,
+        ),
+    ] {
+        let mock = spawn_mock(move |_req| {
+            Some(kiapi::common::ApiResponse {
+                status: status.map(|status| kiapi::common::ApiResponseStatus {
+                    status,
+                    error_message: String::new(),
+                }),
+                header: None,
+                message: None,
+            })
+        });
+        let error = KiCadIpcClient::new(&mock.url)
+            .get_open_documents()
+            .unwrap_err();
+        assert_eq!(error.is::<MalformedReply>(), malformed, "{error:#}");
+        assert_eq!(error.is::<IpcOutcomeUnknown>(), malformed, "{error:#}");
+    }
+}
+
 #[test]
 fn unreachable_endpoint_errors_fast() {
     // Nothing listens here; dial must fail with an error, not hang.
