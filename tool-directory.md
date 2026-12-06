@@ -14,7 +14,7 @@ Compatibility notes for removed or narrowed arguments are recorded in
 ## Overview
 
 - **27 toolsets** organized into 10 categories
-- **297 registered tools** + **12 always-visible meta-tools** = **309 total**
+- **307 registered tools** + **12 always-visible meta-tools** = **319 total**
 - **Discovery pattern**: the server pre-loads only the **starter kit** (`project`, `config`) so baseline `tools/list` costs ~2K tokens instead of ~23K. The LLM reads `list_toolboxes` → calls `load_toolset(name)` to expose additional tools on demand; `unload_toolset(name)` prunes them. `tools/list_changed` is notified on every mutation. If the LLM calls a tool whose toolset isn't loaded, the error names the owning toolset so recovery is a single `load_toolset` hop. `load_toolset` also accepts an array of names to load several toolsets with a single `tools/list` refresh.
 - **Observability**: every `tools/call` is recorded — ring buffer of the last 100 calls + per-tool counters + JSONL at `<copperpour dir>/logs/calls.jsonl`. The LLM self-diagnoses via `get_recent_calls` and `server_stats`.
 
@@ -187,7 +187,7 @@ and Windows servers do not.
 | `find_single_pin_nets` | Find nets that reach at most one pin — often a missing counterpart, an orphan label, or a stub left by a deleted component. Component pins and hierarchical sheet pins count; a power symbol's own pin names the rail rather than consuming it and does not. Reports the pin and label counts, and every label kind that named the net. Read per sheet: a net a global, hierarchical or power label can carry off this one is flagged cross_sheet_unverified. |
 | `get_connected_items` | Get wires, attached labels, and other components on the given component's nets. Reports the primary names separately from the attached labels. A nearby label that KiCad leaves detached is not attached by proximity. A reference absent from the requested sheet returns `stale_target`. |
 
-### `sch_readability` · 12 tools
+### `sch_readability` · 13 tools
 **Purpose:** Drawing and layout checks and preview-first edits of saved schematic sheets.
 **Source:** [`crates/copperpour-core/src/tools/sch_readability.rs`](crates/copperpour-core/src/tools/sch_readability.rs)
 
@@ -252,7 +252,7 @@ and Windows servers do not.
 | `fix_connectivity` | Scan for near-miss wire endpoints within `snap_tolerance` of a pin/label and snap them into place. Supports `dry_run`. |
 | `update_pcb_from_schematic` | Plan saved schematic hierarchy changes or apply them to the live PCB in one KiCad undo commit. Defaults to a non-mutating dry run; apply requires its exact plan revision. Preserves placement, routing, board-only footprints, and footprint artwork. A footprint linked to any unit of a multi-unit symbol is that symbol's, as KiCad matches it. A symbol with no footprint assigned is reported under `unassigned_footprints` and the sync proceeds for every other component. A pin KiCad left unconnected needs no pad, so a keyed header's footprint is synced. A part whose footprint cannot be placed or rebuilt, lacks a connected pad, or would lose what KiCad's API drops is skipped and listed under `skipped_footprints` in the dry run and the apply, and every other part is still synced; with nothing else to apply, the dry run is a conflict. A footprint the schematic names differently is replaced in place, as KiCad's Update PCB replaces it; a locked one keeps its footprint with a note. A pad net change on a net routed copper uses is a `routed_pad_net_change` conflict until `acknowledged_net_changes` names it; the plan moves each via and copper zone whose net leaves the schematic as KiCad's Update PCB does (`copper_net_changes`) and notes those it leaves; the apply of that plan then reports each named net's routed copper and DRC. A footprint no symbol matched, or whose symbol is marked Exclude from board, is kept, and named under `footprints_without_symbols` with its `reason` unless it has the board-only attribute; `delete_footprints_without_symbols` deletes those in the same commit, as KiCad's "Delete footprints with no symbols", and keeps a locked one with a note. The shared `outcome` distinguishes refused plans from applied work that needs inspection. Added footprints are staged in bounded columns beside the board; a plan that would stage one past KiCad's coordinate limit is refused as `plan_blocked` with a `staging_out_of_range` diagnostic, and no PCB change is sent. |
 
-### `sch_hierarchy` · 18 tools
+### `sch_hierarchy` · 20 tools
 **Purpose:** Sheet files and hierarchical sheets: create a schematic file and set its page
 size and title block, add/edit/move/delete/duplicate a sheet, hierarchy and page-numbering
 queries, stale symbol instance record repair, moving circuit objects between sheets,
@@ -325,7 +325,7 @@ import/add/edit/delete sheet pins, net label renames and moves, pin/label sync v
 | `edit_footprint_field` | Move, rotate, resize, hide/show, re-layer or restyle (`mirrored`, `horizontal_alignment`, `vertical_alignment`, `bold`, `italic`, `keep_upright`, `knockout`, `locked`, `font`) a placed footprint's reference or value field in place, preserving every property not named. `mirror: "auto"` sets `mirrored` from the side of the layer the field ends on. One undo step; fresh readback, and a mismatch is an error. Live only. |
 | `set_footprint_field_style` | Set the glyph size, stroke thickness, layer, visibility or mirror flag of the reference or value field on the named footprints, or on every footprint: the repair for fields below a minimum text thickness, or every Reference onto its side's Fab layer at once. `layer` is named as on a front-side footprint; a back-side footprint gets the flipped layer. Live in one undo step when KiCad holds the board, otherwise (size and thickness only) a revision-checked edit of the saved file (`source` says which). Lists each field's values before and after from a fresh readback. |
 
-### `pcb_rule_areas` · 1 tool
+### `pcb_rule_areas` · 2 tools
 **Purpose:** Create and manage KiCad rule areas (keep-out zones), and keep-outs round fastener holes.
 **Source:** [`crates/copperpour-core/src/tools/pcb_board_rule_area.rs`](crates/copperpour-core/src/tools/pcb_board_rule_area.rs)
 
@@ -473,7 +473,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 
 ---
 
-### `library_maintenance` · 6 tools
+### `library_maintenance` · 10 tools
 **Purpose:** Maintain library files as a whole: upgrade their file format with content checked, rename library symbols and footprints, change several pins of a library symbol in one write, remove one pin of a library symbol, edit a library symbol's graphics, and remove symbol or footprint library table entries.
 **Source:** [`crates/copperpour-core/src/tools/library_upgrade.rs`](crates/copperpour-core/src/tools/library_upgrade.rs), [`crates/copperpour-core/src/tools/library.rs`](crates/copperpour-core/src/tools/library.rs), [`crates/copperpour-core/src/tools/footprint_rename.rs`](crates/copperpour-core/src/tools/footprint_rename.rs), [`crates/copperpour-core/src/tools/symbol_rename.rs`](crates/copperpour-core/src/tools/symbol_rename.rs), [`crates/copperpour-core/src/tools/symbol_pins.rs`](crates/copperpour-core/src/tools/symbol_pins.rs), [`crates/copperpour-core/src/tools/symbol_graphics.rs`](crates/copperpour-core/src/tools/symbol_graphics.rs)
 
@@ -529,7 +529,7 @@ the router or relying on the KiCad ActionPlugin workflow.
 
 ## Verification
 
-### `verification` · 15 tools
+### `verification` · 17 tools
 **Purpose:** DRC and its checks' severities, design rules, layer constraints, clearance checks, KiCAD UI control. ERC lives in `sch_export` (`run_erc`), not here.
 **Source:** [`crates/copperpour-core/src/tools/verification.rs`](crates/copperpour-core/src/tools/verification.rs)
 
