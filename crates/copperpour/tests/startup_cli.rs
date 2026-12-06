@@ -19,6 +19,7 @@ fn copperpour(home: &Path) -> Command {
 fn copperpour_at(exe: &Path, home: &Path) -> Command {
     let mut command = Command::new(exe);
     command.env("HOME", home);
+    command.env("COPPERPOUR_HOME", home);
     command.env("XDG_CONFIG_HOME", home.join(".config"));
     command
 }

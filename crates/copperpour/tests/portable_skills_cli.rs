@@ -174,6 +174,7 @@ fn custom_target_does_not_write_client_profile() {
         success(
             command()
                 .env("HOME", &home)
+                .env("COPPERPOUR_HOME", &home)
                 .env("USERPROFILE", &home)
                 .env("COPPERPOUR_STATE_DIR", home.join("state"))
                 .arg(action)
@@ -268,6 +269,7 @@ fn named_presets_use_portable_ownership_and_honor_overrides() {
             let output = success(
                 command()
                     .env("HOME", &home)
+                    .env("COPPERPOUR_HOME", &home)
                     .env("USERPROFILE", &home)
                     .env("COPPERPOUR_STATE_DIR", home.join("state"))
                     .env("COPPERPOUR_SKILLS_DIR", &ignored)
@@ -334,6 +336,7 @@ fn presets_install_to_documented_home_directories() {
             success(
                 command()
                     .env("HOME", &home)
+                    .env("COPPERPOUR_HOME", &home)
                     .env("COPPERPOUR_STATE_DIR", home.join("state"))
                     // An explicit --client wins over the environment.
                     .env("COPPERPOUR_SKILLS_DIR", &ignored)
@@ -367,6 +370,7 @@ fn explicit_native_client_ignores_skills_dir_environment() {
         let output = success(
             command()
                 .env("HOME", &home)
+                .env("COPPERPOUR_HOME", &home)
                 .env("COPPERPOUR_STATE_DIR", home.join("state"))
                 .env("COPPERPOUR_SKILLS_DIR", &ignored)
                 .args(["status", "--client", client])

@@ -69,6 +69,31 @@ For other server settings, see the
 MCP client needs `eager_toolsets` is in
 [Which clients see a loaded toolset](TROUBLESHOOTING.md#which-clients-see-a-loaded-toolset).
 
+## Override the home directory
+
+Set `COPPERPOUR_HOME` to an absolute directory to make Copperpour use it as the
+home directory in place of the account's. Everything Copperpour finds under
+the home directory then comes from there:
+
+- the client profiles `copperpour init`, `status` and `uninstall` manage, such
+  as `~/.claude` and `~/.agents/skills`, and their install records under
+  `~/.copperpour`;
+- on Linux, the per-user configuration (`~/.config/copperpour/config.toml`) and
+  state directory (`~/.copperpour`); on macOS, the per-user data directory
+  (`~/.copperpour`);
+- on macOS and Linux, the KiCad files Copperpour looks for under the home
+  directory, such as `~/.config/kicad` and, on macOS, `~/Applications/KiCad`.
+
+On Windows it is the only way to redirect the home directory: Copperpour reads
+the account's profile folder there and ignores `HOME`. The tests that give a
+server or a test process a temporary home set it beside `HOME`, so on Windows
+too they don't read or update the developer's own `~/.claude`; the tests of a
+relative `HOME` remove it. Servers started through `McpProcess::spawn_in_dir`
+get no temporary home and use the inherited one. A relative value is rejected
+rather than replaced by the account's home: per-user paths then report the home
+directory as unknown. An empty value counts as unset. Issue reports scrub the
+account's own home as well as the override.
+
 ## Issue reporting and privacy
 
 Copperpour can send structured bug reports and feature requests to the `copperpour` Sentry project (via the `report_issue` meta-tool) so agents can report bugs or missing capabilities without a GitHub account. Automatic sending is **off by default**: panics, `handler_error`, and `mutation_outcome_uncertain` results are scrubbed and stored locally (`0600` on Unix) in the Copperpour state directory, and the agent asks you before anything is sent.
