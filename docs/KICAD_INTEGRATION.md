@@ -36,7 +36,8 @@ The three board-write gates are:
 
 - `KiCadIpcClient::ensure_board_is_active` in `copperpour-ipc/src/client.rs`
   prevents a request naming one board from changing another open board.
-- `attempt_ipc_write` in `copperpour-core/src/tools/pcb_board.rs` permits a file
+- `attempt_ipc_write` in `copperpour-core/src/tools/pcb_board/write_gate.rs`
+  permits a file
   fallback only when IPC is unreachable. A response from KiCad, including a
   rejection, fails closed.
 - `refuse_if_board_open_in_kicad` in the same module protects file-only tools

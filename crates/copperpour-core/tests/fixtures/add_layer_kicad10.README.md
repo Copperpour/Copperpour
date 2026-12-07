@@ -2,8 +2,9 @@
 
 `add_layer_kicad10.kicad_pcb` is KiCad 10.0.8's resave of
 `specctra_two_resistors.kicad_pcb` after five `add_layer` calls.
-`add_layer_writes_the_ids_and_types_kicad_writes` in `pcb_board.rs` compares the layer
-table `add_layer` writes with this one.
+`add_layer_writes_the_ids_and_types_kicad_writes` in
+`pcb_board/tests/layers_block_tests.rs` compares the layer table `add_layer` writes with
+this one.
 
 The calls went through the served `tools/call` dispatch of the build before #907's fix
 (`main` at `34f1ea3`), on a copy of `specctra_two_resistors.kicad_pcb`, in this order.

@@ -98,7 +98,7 @@ PCB tools that can read either source use `tools/board_source.rs` for
 `board_source = auto | live | saved`. The default is `auto`.
 It reports per-domain `sources` and `source_evidence`, including whether the
 result excludes unsaved editor state. Readers and the write gates in
-`tools/pcb_board.rs` share `tools/live_board.rs` for document identity.
+`tools/pcb_board/write_gate.rs` share `tools/live_board.rs` for document identity.
 A board this process saw KiCad hold is never treated as safely absent later,
 however KiCad stops answering.
 
