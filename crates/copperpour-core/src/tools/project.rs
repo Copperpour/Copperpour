@@ -2910,6 +2910,7 @@ mod save_reply_lost_tests {
                 Vec::new(),
                 {
                     let saves = saves.clone();
+                    let busy_once = busy_once.clone();
                     move |command| {
                         let saved = saves.load(Ordering::SeqCst) > 0;
                         // Whatever is asked first after the save, as KiCad
@@ -2973,7 +2974,10 @@ mod save_reply_lost_tests {
                 assert_eq!(body["error"]["operation"], "save_project", "{body}");
                 assert_eq!(body["error"]["path"], board.display().to_string(), "{body}");
                 assert_eq!(saves.load(Ordering::SeqCst), 1, "{case}");
+                assert_eq!(reporter.list_pending().len(), 1, "{case}");
             } else if case == "saved" || case == "busy after save" {
+                // The busy answer was given, and waited out.
+                assert!(!busy_once.load(Ordering::SeqCst), "{case}");
                 assert_eq!(response["isError"], false, "{case}: {response}");
                 assert!(
                     text.starts_with(
