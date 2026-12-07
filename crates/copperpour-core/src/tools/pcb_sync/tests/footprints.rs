@@ -282,6 +282,35 @@ fn the_post_apply_check_sees_drawings_turned_into_pads() {
     assert_ne!(actual["U4"], expected["U4"]);
 }
 
+/// #1244: a zone on the board that will not decode leaves the footprint's
+/// rule areas unread, not read as none, so a footprint sent without any is
+/// unverified rather than matching.
+#[test]
+fn an_undecodable_zone_leaves_the_readback_uncertain() {
+    use copperpour_ipc::gen::kiapi;
+    use prost::Message;
+
+    let sent = footprint_with_artwork("U4");
+    let expected = footprint_shapes(std::iter::once(&sent));
+    let mut board = kiapi::board::types::FootprintInstance::decode(sent.value.as_slice()).unwrap();
+    let items = &mut board.definition.as_mut().unwrap().items;
+    items.push(prost_types::Any {
+        type_url: "type.googleapis.com/kiapi.board.types.Zone".to_string(),
+        // Wire type 7 does not exist; nothing can decode this.
+        value: vec![0xff, 0xff, 0xff],
+    });
+    let board = copperpour_ipc::builders::pack_any(&board, "kiapi.board.types.FootprintInstance");
+
+    let readback = verify_board_matches_what_was_sent(&[board], &expected, None);
+
+    assert!(readback.verified.is_empty());
+    assert_eq!(readback.differences, Vec::<String>::new());
+    assert_eq!(
+        readback.uncertain,
+        ["the live footprint 'U4' has rule areas that cannot be read"]
+    );
+}
+
 /// A child that declares itself a pad and will not decode is a real
 /// failure, and has to be reported as *that*.
 ///
@@ -2572,6 +2601,7 @@ fn the_schematic_decides_dnp_over_the_library() {
             &addition(dnp),
             part,
             &BTreeMap::new(),
+            2,
             CarriedByKiCad::default(),
         )
         .unwrap();
@@ -3491,6 +3521,7 @@ fn an_added_net_tie_carries_its_group_when_kicad_takes_it() {
             &planned_add("NT1", NET_TIE_3_THT, &[]),
             &part,
             &BTreeMap::new(),
+            2,
             carried,
         )
         .unwrap();
@@ -3967,4 +3998,189 @@ async fn a_footprint_with_a_malformed_own_zone_connect_is_skipped_and_named() {
             .entry_name,
         "good"
     );
+}
+
+/// KiCad 10.0.8's stock footprints and its own report of placing each on the
+/// front, unrotated (`tests/fixtures/rule_areas_ipc.README.md`).
+const LAYER_MARKER: &str =
+    include_str!("../../../../tests/fixtures/rule_areas_layer_marker_kicad10.kicad_mod");
+const LAYER_MARKER_FRONT_0: &[u8] =
+    include_bytes!("../../../../tests/fixtures/rule_areas_layer_marker_front_0_ipc.bin");
+const OSCILLATOR: &str =
+    include_str!("../../../../tests/fixtures/rule_areas_oscillator_kicad10.kicad_mod");
+const OSCILLATOR_FRONT_0: &[u8] =
+    include_bytes!("../../../../tests/fixtures/rule_areas_oscillator_front_0_ipc.bin");
+const HIROSE: &str = include_str!("../../../../tests/fixtures/rule_areas_hirose_kicad10.kicad_mod");
+/// KiCad 10.0.8's stock `RF_Module:ESP-07` (`rule_areas_esp07.README.md`).
+const ESP07: &str = include_str!("../../../../tests/fixtures/rule_areas_esp07_kicad10.kicad_mod");
+
+/// A footprint's rule areas as the sync compares them.
+fn rule_areas_of(
+    footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+) -> Vec<Vec<u8>> {
+    crate::tools::pcb_footprint_update::normalized_rule_areas(
+        footprint.definition.as_ref().unwrap(),
+    )
+    .unwrap()
+}
+
+/// #1244: a footprint the sync adds carries its library's rule areas, as
+/// KiCad 10.0.8 places them on the front, unrotated: the layer marker's on
+/// `*.Cu` and the oscillator's on `F.Cu` and `F.SilkS`
+/// (`rule_areas_ipc.README.md`). KiCad's own placement, moved to where the
+/// sync staged the part, is what the sync sends, on the copper layers the
+/// served two-layer board has: KiCad keeps a rule area's enabled layers when
+/// it saves the board, and the captured board had four.
+#[tokio::test]
+async fn an_added_footprint_carries_its_library_rule_areas_as_kicad_places_them() {
+    use copperpour_ipc::gen::kiapi::board::types::{BoardLayer, FootprintInstance, Zone};
+    use copperpour_ipc::gen::kiapi::common::types::poly_line_node::Geometry;
+    for (name, source, capture, pins) in [
+        ("Marker", LAYER_MARKER, LAYER_MARKER_FRONT_0, &[][..]),
+        (
+            "Oscillator",
+            OSCILLATOR,
+            OSCILLATOR_FRONT_0,
+            &["1", "2", "3", "4"][..],
+        ),
+    ] {
+        let served = ServedSync::reading_back(Readback::AsSent).await;
+        margins_library(&served, &[(name, source)]);
+        let applied = served
+            .apply(&exported_netlist(&[(
+                "U1",
+                &format!("Margins:{name}"),
+                pins,
+            )]))
+            .await;
+        assert_eq!(
+            applied["outcome"]["status"], "complete",
+            "{name}: {applied:#}"
+        );
+        assert_eq!(applied["coverage"]["footprints_added"]["applied"], 1);
+        assert_eq!(
+            applied["diagnostics"],
+            serde_json::json!([]),
+            "{name}: {applied:#}"
+        );
+
+        let sent = served.sent_footprints();
+        assert_eq!(sent.len(), 1);
+        // KiCad's capture on the served board: its inner layers dropped and
+        // every point moved by the same offset, to the staged position.
+        let mut kicad = FootprintInstance::decode(capture).unwrap();
+        let (from, to) = (kicad.position.unwrap(), sent[0].position.unwrap());
+        for item in &mut kicad.definition.as_mut().unwrap().items {
+            if item.type_url.ends_with("kiapi.board.types.Zone") {
+                let mut zone = Zone::decode(item.value.as_slice()).unwrap();
+                zone.layers.retain(|layer| {
+                    ![BoardLayer::BlIn1Cu as i32, BoardLayer::BlIn2Cu as i32].contains(layer)
+                });
+                for polygon in &mut zone.outline.as_mut().unwrap().polygons {
+                    let chains = polygon.outline.iter_mut().chain(polygon.holes.iter_mut());
+                    for node in chains.flat_map(|chain| chain.nodes.iter_mut()) {
+                        let Some(Geometry::Point(point)) = node.geometry.as_mut() else {
+                            panic!("{name}: the captured rule area is a polygon of points");
+                        };
+                        point.x_nm += to.x_nm - from.x_nm;
+                        point.y_nm += to.y_nm - from.y_nm;
+                    }
+                }
+                *item = copperpour_ipc::builders::pack_any(&zone, "kiapi.board.types.Zone");
+            }
+        }
+        assert_eq!(rule_areas_of(&kicad).len(), 1, "{name}");
+        assert_eq!(rule_areas_of(&sent[0]), rule_areas_of(&kicad), "{name}");
+    }
+}
+
+/// #1244: a board that did not keep an added footprint's rule area is named
+/// in `board_readback_differs`, and the addition is not counted as done:
+/// the outcome is `partial`. C1, which has none, is verified.
+#[tokio::test]
+async fn the_readback_names_a_rule_area_the_board_did_not_keep() {
+    assert_eq!(HIROSE.matches("\n\t(zone").count(), 1);
+    let served = ServedSync::reading_back(Readback::WithoutRuleAreas).await;
+    margins_library(&served, &[("Hirose", HIROSE)]);
+    let applied = served
+        .apply(&exported_netlist(&[
+            ("J1", "Margins:Hirose", &["1", "2"]),
+            ("C1", STOCK_0603, &["1", "2"]),
+        ]))
+        .await;
+    assert_eq!(applied["outcome"]["status"], "partial", "{applied:#}");
+    assert_eq!(applied["coverage"]["footprints_added"]["planned"], 2);
+    assert_eq!(applied["coverage"]["footprints_added"]["applied"], 1);
+    let diagnostics = applied["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{applied:#}");
+    assert_eq!(diagnostics[0]["code"], "board_readback_differs");
+    let message = diagnostics[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("J1: the board does not hold the 1 rule area(s) sent (it has 0)"),
+        "{applied:#}"
+    );
+}
+
+/// #1244: a replacement whose rule area the board did not keep is named the
+/// same way, and is not counted as updated.
+#[tokio::test]
+async fn the_readback_names_a_rule_area_a_replacement_did_not_keep() {
+    let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
+    margins_library(&served, &[("Hirose", HIROSE)]);
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::ReplacementWithoutRuleAreas);
+    let applied = served.apply(&r1_on("Margins:Hirose")).await;
+
+    assert_eq!(applied["outcome"]["status"], "partial", "{applied:#}");
+    assert_eq!(applied["coverage"]["footprints_updated"]["planned"], 1);
+    assert_eq!(applied["coverage"]["footprints_updated"]["applied"], 0);
+    let diagnostics = applied["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{applied:#}");
+    assert_eq!(diagnostics[0]["code"], "board_readback_differs");
+    let message = diagnostics[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("R1: the board does not hold the 1 rule area(s) sent (it has 0)"),
+        "{applied:#}"
+    );
+}
+
+/// #1244: an added footprint is staged clear of the board with its rule
+/// areas. KiCad 10.0.8's stock `RF_Module:ESP-07` has an antenna keepout
+/// across x -23..23 mm, y -25.6..-6 mm, past its ±9.1 × ±10.85 mm courtyard;
+/// staged by the courtyard alone, it lay over the board's right and top edges.
+#[tokio::test]
+async fn an_added_footprint_is_staged_clear_of_the_board_with_its_rule_areas() {
+    use copperpour_ipc::gen::kiapi::board::types::Zone;
+    use copperpour_ipc::gen::kiapi::common::types::poly_line_node::Geometry;
+    // The board spans x 100..150 mm, y 80..120 mm.
+    let served = ServedSync::holding_outline(Some((100.0, 80.0, 50.0, 40.0))).await;
+    margins_library(&served, &[("ESP07", ESP07)]);
+    let pins = (1..=16).map(|pin| pin.to_string()).collect::<Vec<_>>();
+    let pins = pins.iter().map(String::as_str).collect::<Vec<_>>();
+    let applied = served
+        .apply(&exported_netlist(&[("U1", "Margins:ESP07", &pins)]))
+        .await;
+    assert_eq!(applied["outcome"]["status"], "complete", "{applied:#}");
+
+    let sent = served.sent_footprints();
+    let zones = sent[0]
+        .definition
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter(|item| item.type_url.ends_with("kiapi.board.types.Zone"))
+        .map(|item| Zone::decode(item.value.as_slice()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(zones.len(), 1);
+    for polygon in &zones[0].outline.as_ref().unwrap().polygons {
+        for node in &polygon.outline.as_ref().unwrap().nodes {
+            let Some(Geometry::Point(point)) = &node.geometry else {
+                panic!("the keepout is a polygon of points");
+            };
+            let (x, y) = (point.x_nm as f64 / 1e6, point.y_nm as f64 / 1e6);
+            // The staging column starts 5 mm past the board's right edge,
+            // stacked down from its top edge.
+            assert!(x >= 155.0 - 1e-6 && y >= 80.0 - 1e-6, "({x}, {y})");
+        }
+    }
 }

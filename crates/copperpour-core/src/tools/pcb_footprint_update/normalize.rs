@@ -226,6 +226,11 @@ pub(super) fn normalized_items(
                 // KiCad names the footprint as each child's parent.
                 zone.parent = None;
                 zone.layers.sort_unstable();
+                // A library outline that repeats its first point is sent
+                // closed, and KiCad drops the point (see `normalize_polyline`).
+                if let Some(outline) = zone.outline.as_mut() {
+                    normalize_polyset(outline);
+                }
                 // KiCad reports an empty fill per layer for a rule area,
                 // which it never fills.
                 if !zone.filled {
@@ -325,6 +330,87 @@ fn reload_graphic_points(geometry: &mut Geometry, origin: Vector2, angle: Angle)
         // The builder represents off-axis rectangles as polygons.
         Geometry::Rectangle(_) | Geometry::Bezier(_) => {}
     }
+}
+
+/// The footprint's rule areas as [`normalized_items`] gives them, without
+/// any copper zone it holds.
+pub(crate) fn normalized_rule_areas(
+    definition: &kiapi::board::types::Footprint,
+) -> Result<Vec<Vec<u8>>> {
+    let mut zones = normalized_items(definition, "Zone")?;
+    zones.retain(|zone| {
+        kiapi::board::types::Zone::decode(zone.as_slice())
+            .is_ok_and(|zone| zone.r#type == kiapi::board::types::ZoneType::ZtRuleArea as i32)
+    });
+    Ok(zones)
+}
+
+#[cfg(test)]
+#[test]
+fn only_rule_areas_are_compared() {
+    use kiapi::board::types::{Footprint, Zone, ZoneType};
+    let zone = |kind: ZoneType, name: &str| {
+        copperpour_ipc::builders::pack_any(
+            &Zone {
+                r#type: kind as i32,
+                name: name.to_string(),
+                ..Default::default()
+            },
+            "kiapi.board.types.Zone",
+        )
+    };
+    let footprint = Footprint {
+        items: vec![
+            zone(ZoneType::ZtCopper, "pour"),
+            zone(ZoneType::ZtRuleArea, "keepout"),
+        ],
+        ..Default::default()
+    };
+
+    let areas = normalized_rule_areas(&footprint).unwrap();
+
+    assert_eq!(areas.len(), 1);
+    assert_eq!(Zone::decode(areas[0].as_slice()).unwrap().name, "keepout");
+}
+
+#[cfg(test)]
+#[test]
+fn a_rule_area_outline_kicad_closed_matches_the_one_sent() {
+    use kiapi::board::types::{Footprint, Zone, ZoneType};
+    use kiapi::common::types::{PolyLine, PolyLineNode, PolySet, PolygonWithHoles};
+    let footprint = |points: &[(f64, f64)]| Footprint {
+        items: vec![copperpour_ipc::builders::pack_any(
+            &Zone {
+                r#type: ZoneType::ZtRuleArea as i32,
+                outline: Some(PolySet {
+                    polygons: vec![PolygonWithHoles {
+                        outline: Some(PolyLine {
+                            nodes: points
+                                .iter()
+                                .map(|&(x, y)| PolyLineNode {
+                                    geometry: Some(poly_line_node::Geometry::Point(
+                                        copperpour_ipc::builders::vec2(x, y),
+                                    )),
+                                })
+                                .collect(),
+                            closed: true,
+                        }),
+                        holes: Vec::new(),
+                    }],
+                }),
+                ..Default::default()
+            },
+            "kiapi.board.types.Zone",
+        )],
+        ..Default::default()
+    };
+    let sent = footprint(&[(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 0.0)]);
+    let kept = footprint(&[(0.0, 0.0), (5.0, 0.0), (5.0, 5.0)]);
+
+    assert_eq!(
+        normalized_rule_areas(&sent).unwrap(),
+        normalized_rule_areas(&kept).unwrap()
+    );
 }
 
 fn normalized_graphics(

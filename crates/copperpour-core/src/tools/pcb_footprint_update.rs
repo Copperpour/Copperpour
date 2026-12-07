@@ -24,6 +24,7 @@ mod readback;
 pub(crate) use apply::replace_footprint;
 pub(in crate::tools) use apply::transform_library_property;
 pub(crate) use library_footprint::ReplacementFootprint;
+pub(crate) use normalize::normalized_rule_areas;
 #[cfg(test)]
 pub(crate) use owned_groups::OwnedGroupReason;
 pub(crate) use owned_groups::{owned_group_reasons, refuse_owned_groups};

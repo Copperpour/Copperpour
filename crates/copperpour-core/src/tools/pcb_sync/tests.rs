@@ -1099,6 +1099,7 @@ enum SyncReplyFault {
     ReplacementLocked,
     ReplacementMissingPinFunction,
     ReplacementWithoutSymbolUnits,
+    ReplacementWithoutRuleAreas,
     UpdatedFootprintUnreadablePad,
 }
 
@@ -1140,6 +1141,8 @@ enum Readback {
     WithoutSymbolUnits,
     /// What was sent with the footprint's own zone connection inherited.
     WithoutZoneConnection,
+    /// What was sent without the footprint's rule areas (#1244).
+    WithoutRuleAreas,
 }
 
 impl ServedSync {
@@ -2165,6 +2168,9 @@ fn replacement_readback(
         Some(SyncReplyFault::ReplacementWithoutSymbolUnits) => {
             return read_back(updated, Readback::WithoutSymbolUnits);
         }
+        Some(SyncReplyFault::ReplacementWithoutRuleAreas) => {
+            return read_back(updated, Readback::WithoutRuleAreas);
+        }
         Some(SyncReplyFault::UpdatedFootprintUnreadablePad) => {
             let pad = footprint
                 .definition
@@ -2280,6 +2286,19 @@ fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
                 .get_or_insert_with(Default::default)
                 .zone_connection =
                 copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle::ZcsInherited as i32;
+            copperpour_ipc::builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
+        }
+        Readback::WithoutRuleAreas => {
+            let mut footprint =
+                copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+                    item.value.as_slice(),
+                )
+                .expect("a footprint");
+            if let Some(definition) = footprint.definition.as_mut() {
+                definition.items.retain(|child| {
+                    !copperpour_ipc::builders::any_is(child, "kiapi.board.types.Zone")
+                });
+            }
             copperpour_ipc::builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
         }
         Readback::WithoutSymbolUnits => {
