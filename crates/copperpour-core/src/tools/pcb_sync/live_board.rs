@@ -70,6 +70,9 @@ pub(super) struct FootprintShape {
     zone_connection: i32,
     /// Number of reference points on the footprint.
     reference_points: usize,
+    /// Its rule areas as the refresh compares them, sorted (#1244); `None`
+    /// when a zone could not be read.
+    rule_areas: Option<Vec<Vec<u8>>>,
     /// Its sheet name, sheet file and footprint filters (#237).
     sheet: SymbolSheet,
     symbol_path: Option<String>,
@@ -306,6 +309,8 @@ fn footprint_shape_rows<'a>(
                 _ => {}
             }
         }
+        shape.rule_areas =
+            crate::tools::pcb_footprint_update::normalized_rule_areas(definition).ok();
         shape.model_files.sort();
         shape.pad_properties.sort();
         shape.pad_zones.sort();
@@ -398,6 +403,12 @@ pub(super) fn verify_board_matches_what_was_sent<'a>(
             ));
             continue;
         }
+        let Some(got_rule_areas) = &got.rule_areas else {
+            readback.uncertain.push(format!(
+                "the live footprint '{reference}' has rule areas that cannot be read"
+            ));
+            continue;
+        };
         if got.pads > want.pads {
             readback.uncertain.push(format!(
                 "{reference}: KiCad's board gained pads this sync never sent (sent {}, read {}). \
@@ -488,6 +499,13 @@ pub(super) fn verify_board_matches_what_was_sent<'a>(
             suspicious.push(format!(
                 "{reference}: sent {} reference point(s), board now has {}",
                 want.reference_points, got.reference_points
+            ));
+        }
+        if got.rule_areas != want.rule_areas {
+            suspicious.push(format!(
+                "{reference}: the board does not hold the {} rule area(s) sent (it has {})",
+                want.rule_areas.as_ref().map_or(0, Vec::len),
+                got_rule_areas.len()
             ));
         }
         if got.model_files != want.model_files {
@@ -1426,6 +1444,7 @@ pub(super) fn build_mutation_items(
                     change,
                     part,
                     &snapshot.net_codes,
+                    copper_layers,
                     carried,
                 )?);
             }

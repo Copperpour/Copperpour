@@ -226,6 +226,7 @@ pub(super) fn prepare_footprint_source(
         crate::tools::library_footprint::footprint_zone_connection(&root).map_err(unsupported)?;
     let points = crate::tools::library_footprint::points(&root).map_err(unsupported)?;
     let net_ties = crate::tools::library_footprint::net_ties(&root).map_err(unsupported)?;
+    let rule_areas = crate::tools::library_footprint::rule_areas(&root).map_err(unsupported)?;
     let unsupported_features =
         crate::tools::library_footprint::unsupported_features(&root).map_err(unsupported)?;
     let description_and_keywords = crate::tools::library_footprint::description_and_keywords(&root);
@@ -246,6 +247,7 @@ pub(super) fn prepare_footprint_source(
         &graphics,
         &fields,
         &points,
+        &rule_areas,
         library_fields.as_ref().ok(),
     );
     Ok(PreparedFootprint {
@@ -263,6 +265,7 @@ pub(super) fn prepare_footprint_source(
         zone_connection,
         points,
         net_ties,
+        rule_areas,
         unsupported: unsupported_features,
         extent,
     })
@@ -1079,14 +1082,16 @@ pub(super) fn leave_out_unconnected_pins(
 /// The box, footprint-local in mm, around everything an added footprint
 /// sends: its anchor, where symbol fields are added; pads, each as the disc
 /// its copper on any layer, or its hole, can reach at any rotation; drawings,
-/// the courtyard included; field anchors, with the builder's defaults; and
-/// reference points. Staging packs these boxes, and each staged box is held
+/// the courtyard included; field anchors, with the builder's defaults;
+/// reference points; and rule areas, which can reach far past the courtyard
+/// (#1244). Staging packs these boxes, and each staged box is held
 /// to the coordinates KiCad keeps (#1199).
 fn footprint_extent(
     pads: &[copperpour_ipc::IpcPadDefinition],
     graphics: &[copperpour_ipc::IpcGraphicDefinition],
     fields: &copperpour_ipc::IpcFieldPlacement,
     points: &[crate::tools::library_footprint::LibraryPoint],
+    rule_areas: &[crate::tools::library_footprint::LibraryRuleArea],
     properties: Option<&crate::tools::library_footprint::LibraryProperties>,
 ) -> super::Bounds {
     use copperpour_ipc::builders::nm_to_mm;
@@ -1189,6 +1194,11 @@ fn footprint_extent(
     for point in points {
         include(point.x, point.y);
     }
+    for area in rule_areas {
+        for (x, y) in area.polygons.iter().flatten() {
+            include(*x, *y);
+        }
+    }
     if let Some(properties) = properties {
         let anchors = [
             &properties.reference,
@@ -1216,6 +1226,7 @@ pub(super) fn build_added_footprint(
     change: &PlannedChange,
     part: &PreparedFootprint,
     net_codes: &BTreeMap<String, i32>,
+    copper_layers: u32,
     carried: CarriedByKiCad,
 ) -> Result<prost_types::Any> {
     let PlannedChange::Add {
@@ -1274,6 +1285,17 @@ pub(super) fn build_added_footprint(
     if carried.net_ties {
         definition.net_ties = part.net_ties.clone();
     }
+    // Staged on the front, unrotated, on the board's copper layers (#1244).
+    if !part.rule_areas.is_empty() {
+        crate::tools::library_footprint::apply_rule_areas(
+            definition,
+            &part.rule_areas,
+            &footprint_pos,
+            0.0,
+            Some(copperpour_sexp::layers::CopperStack::new(copper_layers)?),
+            false,
+        )?;
+    }
     apply_library_data(&mut footprint, part)?;
     apply_symbol_fields(&mut footprint, fields)?;
     apply_symbol_sheet(&mut footprint, sheet);
@@ -1291,4 +1313,17 @@ pub(super) fn build_added_footprint(
         &footprint,
         "kiapi.board.types.FootprintInstance",
     ))
+}
+
+/// Whether a footprint the plan adds has a rule area.
+pub(super) fn adds_rule_areas(
+    plan: &SyncPlan,
+    prepared: &BTreeMap<String, PreparedFootprint>,
+) -> bool {
+    plan.changes.iter().any(|change| match change {
+        PlannedChange::Add { footprint_id, .. } => prepared
+            .get(footprint_id)
+            .is_some_and(|part| !part.rule_areas.is_empty()),
+        _ => false,
+    })
 }

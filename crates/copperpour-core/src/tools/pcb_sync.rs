@@ -25,7 +25,7 @@ use crate::tools::pcb_board::{attempt_ipc_write_naming, unready, BoardWrite, UNR
 use crate::tools::{BoundedList, ToolContext};
 use anyhow::Result;
 use footprints::{
-    additions_missing_pads, carries_symbol_units, kicad_10_0_7_not_carried,
+    additions_missing_pads, adds_rule_areas, carries_symbol_units, kicad_10_0_7_not_carried,
     leave_out_unconnected_pins, library_fields_not_carried, net_ties_not_carried,
     prepare_additions, prepare_replacements, replacements_that_cannot_be_built,
     symbol_units_not_carried, unsupported_features_not_carried, UnpreparedFootprint,
@@ -635,6 +635,9 @@ struct PreparedFootprint {
     /// The library's net-tie pad groups, which KiCad's API keeps from 10.0.1
     /// (#85).
     net_ties: Vec<copperpour_ipc::gen::kiapi::board::types::NetTieDefinition>,
+    /// The library's rule areas, which an addition carries as placement does
+    /// (#1244).
+    rule_areas: Vec<super::library_footprint::LibraryRuleArea>,
     /// Library footprint clauses or children that typed placement leaves out.
     unsupported: Vec<String>,
     /// The box around everything the footprint sends, footprint-local mm.
@@ -1038,6 +1041,16 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 ));
             }
 
+            // An addition's rule areas go on the board's copper layers, as
+            // KiCad keeps them when it saves the board (#1244).
+            let copper_layers = if copper_layers == 0 && adds_rule_areas(&plan, &prepared) {
+                client
+                    .get_enabled_layers_in(snapshot.document.clone())
+                    .map_err(planning_read_error)?
+                    .copper_layer_count
+            } else {
+                copper_layers
+            };
             let (creates, updates) = build_mutation_items(
                 &plan,
                 &prepared,
