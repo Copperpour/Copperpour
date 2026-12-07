@@ -415,6 +415,13 @@ fn parse_easyeda_graphics(
                     }
                 }
             }
+            // A truncated TRACK on a mapped layer would otherwise drop out of
+            // the batch that replaces that layer's generated graphics.
+            ["TRACK", _, layer, ..] => {
+                if let Some(layer) = footprint_graphics_layer(layer) {
+                    return Err(format!("Invalid TRACK geometry on {layer}"));
+                }
+            }
             ["CIRCLE", x, y, radius, width, layer, ..] => {
                 let Some(layer) = footprint_graphics_layer(layer) else {
                     continue;
@@ -1741,6 +1748,7 @@ mod tests {
                 "TRACK~1~3~~110 120 110 120 130 140~gge30~0",
                 "TRACK~2~4~~110 90 130 80~gge31~0",
                 "CIRCLE~140~150~5~1~12~gge32~0",
+                "TRACK~1~1",
             ],
             None,
         )
@@ -1750,6 +1758,12 @@ mod tests {
         let body = body_of(&result);
         let path = body["footprint_path"].as_str().unwrap();
         let saved = copperpour_sexp::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
+        // KiCad 10.0.8's resave of this import (see the fixture's README).
+        let kicad = copperpour_sexp::parse_sexp(include_str!(
+            "../../tests/fixtures/easyeda_mapped_graphics_kicad10.kicad_mod"
+        ))
+        .unwrap();
+        assert_eq!(footprint_geometry(&saved), footprint_geometry(&kicad));
         for tag in ["fp_rect", "fp_circle"] {
             assert!(
                 saved
@@ -1759,36 +1773,56 @@ mod tests {
                 "generated {tag} must be suppressed when source silk is present"
             );
         }
-        let lines = saved.find_all("fp_line");
-        for (layer, start, end, stroke) in [
-            ("F.SilkS", (2.54, 5.08), (7.62, 10.16), 0.254),
-            ("B.SilkS", (2.54, -2.54), (7.62, -5.08), 0.508),
+        let kicad_geometry = footprint_geometry(&kicad);
+        for item in [
+            r#"(fp_line (start 2.54 5.08) (end 7.62 10.16) (stroke (width 0.254) (type solid)) (layer F.SilkS))"#,
+            r#"(fp_line (start 2.54 -2.54) (end 7.62 -5.08) (stroke (width 0.508) (type solid)) (layer B.SilkS))"#,
+            r#"(fp_circle (center 10.16 12.7) (end 11.43 12.7) (stroke (width 0.254) (type solid)) (fill none) (layer F.Fab))"#,
         ] {
-            assert!(
-                lines.iter().any(|line| {
-                    line.find_str("layer") == Some(layer)
-                        && copperpour_sexp::schematic::parse_start(line) == Some(start)
-                        && copperpour_sexp::schematic::parse_end(line) == Some(end)
-                        && line.find("stroke").unwrap().find_f64("width") == Some(stroke)
-                }),
-                "missing the source line on {layer}"
-            );
+            assert!(kicad_geometry.iter().any(|seen| seen == item), "{item}");
         }
-        let circles = saved.find_all("fp_circle");
-        let circle = circles
+        assert_eq!(
+            kicad_geometry
+                .iter()
+                .filter(|item| item.starts_with("(pad "))
+                .count(),
+            2
+        );
+        assert!(kicad_geometry
             .iter()
-            .find(|circle| circle.find_str("layer") == Some("F.Fab"))
-            .unwrap();
-        for (tag, x, y) in [("center", 10.16, 12.7), ("end", 11.43, 12.7)] {
-            let point = circle.find(tag).unwrap();
-            assert_eq!((point.get_f64(1), point.get_f64(2)), (Some(x), Some(y)));
+            .any(|item| item.starts_with("(fp_rect ") && item.ends_with("(layer F.CrtYd))")));
+    }
+
+    /// The footprint's graphics and pads, without UUIDs, in a fixed order,
+    /// with KiCad's `(fill no)` spelled as Copperpour writes it.
+    fn footprint_geometry(footprint: &copperpour_sexp::SexpNode) -> Vec<String> {
+        fn render(node: &copperpour_sexp::SexpNode) -> Option<String> {
+            if let Some(text) = node.as_str() {
+                return Some(text.to_string());
+            }
+            if node.head() == Some("uuid") {
+                return None;
+            }
+            if node.head() == Some("fill") && node.get(1).and_then(|v| v.as_str()) == Some("no") {
+                return Some("(fill none)".to_string());
+            }
+            let parts: Vec<_> = node.children()?.iter().filter_map(render).collect();
+            Some(format!("({})", parts.join(" ")))
         }
-        assert_eq!(circle.find_str("fill"), Some("none"));
-        assert_eq!(saved.find_all("pad").len(), 2);
-        assert!(saved
-            .find_all("fp_rect")
+        let mut items: Vec<_> = footprint
+            .children()
+            .unwrap()
             .iter()
-            .any(|rect| rect.find_str("layer") == Some("F.CrtYd")));
+            .filter(|item| {
+                matches!(
+                    item.head(),
+                    Some("fp_line" | "fp_circle" | "fp_rect" | "fp_poly" | "fp_arc" | "pad")
+                )
+            })
+            .filter_map(render)
+            .collect();
+        items.sort();
+        items
     }
 
     type GraphicsWriteFault = (&'static str, fn(&std::path::Path));
@@ -1874,6 +1908,7 @@ mod tests {
         for (shape, diagnostic) in [
             ("CIRCLE~140~150~0~1~12~gge32~0", "F.Fab"),
             ("TRACK~-1~3~~100 100 100 100~gge1~0", "stroke_width_mm"),
+            ("TRACK~1~3", "Invalid TRACK geometry on F.SilkS"),
         ] {
             let result = served_import_shapes(project.path(), "C9999996", &[shape], None).await;
             assert!(result.is_error, "{:?}", result.content);

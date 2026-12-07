@@ -14,6 +14,7 @@ batch or `uncertain` when the replacement could not be verified and the error
 kind is `mutation_outcome_uncertain`. Library registration, model import, and
 schematic placement have yet to run. Inspect the reported files before retrying.
 
-Invalid geometry in a supported graphics batch returns `plan_blocked` before
-library creation or replacement. Graphics batches advance from the verified
+Invalid geometry in a supported graphics batch, including a track on a mapped
+layer that ends before its points, returns `plan_blocked` before library
+creation or replacement. Graphics batches advance from the verified
 footprint revision, so an intervening save produces a conflict.
