@@ -1501,6 +1501,14 @@ impl std::fmt::Display for IpcOutcomeUnknown {
 
 impl std::error::Error for IpcOutcomeUnknown {}
 
+/// A zone [`KiCadIpcClient::add_zone`] created: its id when KiCad reported
+/// one, and how the refill KiCad was asked for after it went.
+#[derive(Debug)]
+pub struct AddedZone {
+    pub id: Option<String>,
+    pub refill: Result<()>,
+}
+
 fn verify_after_write<T>(
     command: &str,
     document: &kiapi::common::types::DocumentSpecifier,
@@ -4301,22 +4309,32 @@ impl KiCadIpcClient {
     /// The refill is part of the operation rather than the caller's problem: a
     /// zone created over IPC arrives unfilled, so without it the user sees an
     /// outline and no copper and reasonably concludes the tool did nothing.
-    pub fn add_zone(&self, spec: &crate::builders::ZoneSpec<'_>) -> Result<Option<String>> {
+    ///
+    /// An error KiCad answered with a status means no zone was created. An
+    /// error carrying [`IpcOutcomeUnknown`] means the reply to `CreateItems`
+    /// was lost: the zone may exist, so inspect the board before adding it
+    /// again. Once the zone exists, the refill's outcome is reported beside
+    /// its id: a refill KiCad refuses leaves the zone in place, and adding it
+    /// again would duplicate it.
+    pub fn add_zone(&self, spec: &crate::builders::ZoneSpec<'_>) -> Result<AddedZone> {
         let net_code = self.resolve_net_code(spec.net_name)?;
         let zone = crate::builders::build_zone(spec, net_code);
         let any = crate::builders::pack_any(&zone, "kiapi.board.types.Zone");
         let created = self.create_items_returning(vec![any])?;
-        self.refill_zones()?;
+        // The zone exists from here on: a refill that fails is reported
+        // beside it, not in place of it.
+        let refill = self.refill_zones();
         // Discriminate on the declared type, never on whether a decode happens
         // to succeed — see `builders::any_is` for why that distinction cost
         // every synced footprint its graphics (#244).
-        Ok(created
+        let id = created
             .iter()
             .find(|item| crate::builders::any_is(item, "kiapi.board.types.Zone"))
             .and_then(|item| kiapi::board::types::Zone::decode(item.value.as_slice()).ok())
             .and_then(|zone| zone.id)
             .map(|id| id.value)
-            .filter(|id| !id.is_empty()))
+            .filter(|id| !id.is_empty());
+        Ok(AddedZone { id, refill })
     }
 
     /// One BGA-fanout element: a via and the stub track reaching it.

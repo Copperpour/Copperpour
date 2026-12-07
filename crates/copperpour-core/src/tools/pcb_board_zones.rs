@@ -1827,6 +1827,17 @@ mod tests {
                     "kiapi.board.commands.NetsResponse",
                 ));
             }
+            // `add_zone` checks the layer is enabled before sending the zone.
+            if name == "GetBoardEnabledLayers" {
+                use kiapi::board::types::BoardLayer;
+                return Some(copperpour_ipc::builders::pack_any(
+                    &kiapi::board::commands::BoardEnabledLayersResponse {
+                        copper_layer_count: 2,
+                        layers: vec![BoardLayer::BlFCu as i32, BoardLayer::BlBCu as i32],
+                    },
+                    "kiapi.board.commands.BoardEnabledLayersResponse",
+                ));
+            }
             if name != "CreateItems" {
                 return None;
             }

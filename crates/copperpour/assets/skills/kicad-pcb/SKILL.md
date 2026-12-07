@@ -434,7 +434,10 @@ add_zone(board, net_name, layer, points, clearance?, min_width?,
 - `island_removal` is `always` | `never` | `area`, defaulting to `always`;
   `list_zones` gives each copper zone's settings under these names
 - With KiCad running on this board the zone is created over IPC and refilled
-  for you, so it appears at once and is in KiCad's undo stack. Without a live
+  for you, so it appears at once and is in KiCad's undo stack. If KiCad is
+  busy when asked to refill, the zone is still created: the result has
+  `zones_refilled: false` and a `warning`. Run `refill_zones` once KiCad is
+  free; do not add the zone again. Without a live
   KiCad it goes into the file instead, and the result says so (`source: file`)
   and carries a `warning` describing the process-local evidence and cold-start
   limitation. A board observed live earlier in this server session fails with
