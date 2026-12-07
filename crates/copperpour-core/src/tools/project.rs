@@ -2888,7 +2888,8 @@ mod save_reply_lost_tests {
                 "differs",
                 EMPTY_SAVED_BOARD.replacen("(kicad_pcb", "(kicad_pcb (paper \"A3\")", 1),
             ),
-            // The reply lost is the board lookup's, so no save was sent.
+            // The reply lost is the board lookup inside `save_board`, after
+            // the one that names the board, so no save was sent.
             ("lookup lost", EMPTY_SAVED_BOARD.to_string()),
             // KiCad stops answering after the save: the board named before
             // it is the one reported.
@@ -2896,7 +2897,8 @@ mod save_reply_lost_tests {
             // KiCad is still busy with the save when first asked again.
             ("busy after save", EMPTY_SAVED_BOARD.to_string()),
         ] {
-            let lose_lookup = Arc::new(AtomicBool::new(case == "lookup lost"));
+            // Board lookups answered so far; `lookup lost` loses the second.
+            let lookups = Arc::new(AtomicUsize::new(0));
             let busy_once = Arc::new(AtomicBool::new(case == "busy after save"));
             let silent_after_save = case == "silent after save";
             let saves = Arc::new(AtomicUsize::new(0));
@@ -2911,6 +2913,7 @@ mod save_reply_lost_tests {
                 {
                     let saves = saves.clone();
                     let busy_once = busy_once.clone();
+                    let lookups = lookups.clone();
                     move |command| {
                         let saved = saves.load(Ordering::SeqCst) > 0;
                         // Whatever is asked first after the save, as KiCad
@@ -2931,8 +2934,9 @@ mod save_reply_lost_tests {
                         } else if silent_after_save && saved {
                             true
                         } else {
-                            command.type_url.ends_with("GetOpenDocuments")
-                                && lose_lookup.swap(false, Ordering::SeqCst)
+                            case == "lookup lost"
+                                && command.type_url.ends_with("GetOpenDocuments")
+                                && lookups.fetch_add(1, Ordering::SeqCst) == 1
                         };
                         lost.then(kiapi::common::ApiResponse::default)
                     }
