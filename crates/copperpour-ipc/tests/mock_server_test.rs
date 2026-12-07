@@ -5053,8 +5053,10 @@ fn unknown_targets_and_preflight_refusals_write_nothing() {
 /// gives up at the usual bound.
 #[test]
 fn a_save_waits_longer_for_its_reply_than_other_commands() {
-    // Past the 30 s that other commands wait, well inside the save's wait.
-    const LATE: Duration = Duration::from_secs(35);
+    // Past the 30 s that other commands wait and past NNG's 60 s request
+    // resend timer, inside the save's 120 s: a save sent with the resend
+    // timer on would reach KiCad twice.
+    const LATE: Duration = Duration::from_secs(62);
     let saves = Arc::new(Mutex::new(0));
     let late_save = spawn_mock({
         let saves = Arc::clone(&saves);
