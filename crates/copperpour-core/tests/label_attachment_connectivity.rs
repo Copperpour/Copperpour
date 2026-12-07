@@ -433,16 +433,20 @@ async fn layout_comparison_blocks_detaching_the_label_from_j2() {
         )
         .await
     };
-    let detached = compare(OFFSET, &exact.path).await;
-    assert_eq!(detached["verdict"], "blocked", "{detached}");
-    assert_eq!(
-        detached["reasons"],
-        json!(["the net of [J2 pin 1] would be renamed from TOLERANT_OUT to (unnamed)"]),
-        "{detached}"
-    );
+    let one_unit = Sheet::new(ONE_UNIT);
+    for baseline in [&exact, &one_unit] {
+        let detached = compare(OFFSET, &baseline.path).await;
+        assert_eq!(detached["verdict"], "blocked", "{detached}");
+        assert_eq!(
+            detached["reasons"],
+            json!(["the net of [J2 pin 1] would be renamed from TOLERANT_OUT to (unnamed)"]),
+            "{detached}"
+        );
+    }
     let unchanged = compare(EXACT, &exact.path).await;
     assert_eq!(unchanged["verdict"], "unchanged", "{unchanged}");
     exact.assert_unchanged();
+    one_unit.assert_unchanged();
 }
 
 #[tokio::test]

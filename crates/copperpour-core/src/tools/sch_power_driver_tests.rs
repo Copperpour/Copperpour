@@ -134,6 +134,12 @@ async fn both_power_scopes_and_the_native_winner_reach_each_graph() {
             let root = graph.root_at(134.62, 88.9);
             assert_eq!(graph.root_at(121.92, 88.9), root, "{case}");
             assert_ne!(graph.root_at(160.02, 88.9), root, "{case}");
+            let local = scoped("ZZZ_LOCAL_ONLY", 1);
+            assert_eq!(
+                scoped_aliases(&mut graph, &local),
+                BTreeSet::from([local.clone(), scoped("AAA_PORT", 2)]),
+                "{case}"
+            );
             let chosen = scoped(winner, scope);
             assert_eq!(
                 graph.scoped_name_of_root(root),
@@ -161,6 +167,50 @@ fn scoped_aliases(graph: &mut NetGraph, winner: &(String, u8)) -> BTreeSet<(Stri
         .into_iter()
         .filter_map(|(name, alias)| (&name == winner).then_some(alias))
         .collect()
+}
+
+#[tokio::test]
+async fn colocated_same_name_power_drivers_keep_both_scopes() {
+    let handler = handler().await;
+    let sheet = Witness::new("same_name");
+    // At the same pin anchor the two drivers share an entry in the graph.
+    // KiCad 10.0.8 still exports R1.1 on VCC.
+    sheet
+        .ok(
+            &handler,
+            "move_schematic_component",
+            json!({"reference": "#PWR01", "x": 143.51, "y": 83.82}),
+        )
+        .await;
+    let (_, tree) = read_schematic(&sheet.path).unwrap();
+    let mut graph = snapshot_net_graph(&tree, &extract_wires(&tree));
+    let root = graph.root_at(134.62, 88.9);
+    let global = scoped("VCC", 0);
+    assert_eq!(graph.scoped_name_of_root(root), Some(global.clone()));
+    assert_eq!(
+        scoped_aliases(&mut graph, &global),
+        BTreeSet::from([global, scoped("VCC", 1)])
+    );
+}
+
+#[tokio::test]
+async fn clearing_a_power_value_does_not_add_an_empty_net_alias() {
+    let handler = handler().await;
+    let sheet = Witness::new("same_name");
+    sheet
+        .ok(
+            &handler,
+            "edit_schematic_component",
+            json!({"reference": "#PWR01", "value": ""}),
+        )
+        .await;
+    let (_, tree) = read_schematic(&sheet.path).unwrap();
+    let mut graph = snapshot_net_graph(&tree, &extract_wires(&tree));
+    let global = scoped("VCC", 0);
+    assert_eq!(
+        scoped_aliases(&mut graph, &global),
+        BTreeSet::from([global])
+    );
 }
 
 #[tokio::test]
