@@ -879,10 +879,7 @@ fn document_items(source: &str) -> Result<Vec<DocumentItem<'_>>, SexpError> {
             let block = &source[start..end];
             let node = parse_sexp(block)?;
             Ok(DocumentItem {
-                id: node
-                    .find("uuid")
-                    .and_then(|uuid| uuid.get(1))
-                    .and_then(SexpNode::as_str)
+                id: item_uuid(&node)
                     .map(|uuid| ItemId::new(uuid.to_owned()))
                     .transpose()?,
                 kind: node.head().map(ToOwned::to_owned),
@@ -896,11 +893,28 @@ fn document_items(source: &str) -> Result<Vec<DocumentItem<'_>>, SexpError> {
 
 fn block_id(block: &str) -> Result<Option<ItemId>, SexpError> {
     let node = parse_sexp(block)?;
-    node.find("uuid")
-        .and_then(|uuid| uuid.get(1))
-        .and_then(SexpNode::as_str)
+    item_uuid(&node)
         .map(|uuid| ItemId::new(uuid.to_owned()))
         .transpose()
+}
+
+/// UUID that identifies a top-level item.
+///
+/// Most items carry `(uuid …)` as a direct child. KiCad writes a rule area
+/// with no UUID of its own: its identity is the UUID of the one
+/// `(polyline …)` that draws it, so that UUID identifies the rule area too.
+fn item_uuid(node: &SexpNode) -> Option<&str> {
+    let direct = node
+        .find("uuid")
+        .and_then(|uuid| uuid.get(1))
+        .and_then(SexpNode::as_str);
+    if direct.is_some() || node.head() != Some("rule_area") {
+        return direct;
+    }
+    node.find("polyline")?
+        .find("uuid")?
+        .get(1)
+        .and_then(SexpNode::as_str)
 }
 
 fn require_block_id(block: &str, expected: &ItemId) -> Result<(), SexpError> {
@@ -1899,5 +1913,53 @@ mod tests {
                     .find("sheet_instances")
                     .expect("footer remains present")
         );
+    }
+
+    /// KiCad writes `(rule_area …)` with no UUID of its own; the UUID of its
+    /// polyline is its identity. Without that a rule area could be neither
+    /// inserted nor deleted through a command.
+    #[test]
+    fn rule_area_is_identified_by_its_polyline_uuid() {
+        let inserted = "(rule_area\n  (polyline\n    (pts (xy 0 0) (xy 5 0) (xy 5 5))\n    (uuid \"rule-poly\")\n  )\n)";
+        let command =
+            SchematicCommand::insert_item(SOURCE, inserted, ItemAnchor::BeforeFooter, "Add area")
+                .expect("a rule area insert prepares");
+        assert_eq!(command.changes[0].id.as_str(), "rule-poly");
+        let path = tempfile::NamedTempFile::new().expect("temporary file");
+        std::fs::write(path.path(), SOURCE).expect("write fixture");
+
+        let outcome = commit_command(path.path(), &command).expect("insert commits");
+        let result = std::fs::read_to_string(path.path()).expect("read result");
+        assert!(result.contains("(rule_area"));
+        commit_command(path.path(), &outcome.inverse).expect("the inverse deletes it again");
+        assert_eq!(std::fs::read_to_string(path.path()).unwrap(), SOURCE);
+    }
+
+    /// Eeschema's save of a sheet with one rule area, whose only UUID is on
+    /// its polyline: see `tests/fixtures/rule_area/README.md`. Deleting the
+    /// rule area by that UUID removes exactly its block, and the inverse
+    /// restores the sheet byte for byte.
+    #[test]
+    fn kicad_rule_area_deletes_by_its_polyline_uuid() {
+        let source = include_str!("../tests/fixtures/rule_area/sparse.kicad_sch");
+        let id = ItemId::new("19fd901d-1fef-4757-84ca-8613c1908b96").expect("item id");
+        let command = SchematicCommand::delete_item(source, id, "Delete area")
+            .expect("the rule area is found by its polyline UUID");
+        let path = tempfile::NamedTempFile::new().expect("temporary file");
+        std::fs::write(path.path(), source).expect("write fixture");
+
+        let outcome = commit_command(path.path(), &command).expect("delete commits");
+        let result = std::fs::read_to_string(path.path()).expect("read result");
+        let start = source
+            .find("\t(rule_area")
+            .expect("fixture has a rule area");
+        let end =
+            start + source[start..].find("\n\t)\n").expect("rule area ends") + "\n\t)\n".len();
+        let mut expected = source.to_owned();
+        expected.replace_range(start..end, "");
+        assert_eq!(result, expected);
+
+        commit_command(path.path(), &outcome.inverse).expect("the inverse restores it");
+        assert_eq!(std::fs::read_to_string(path.path()).unwrap(), source);
     }
 }
