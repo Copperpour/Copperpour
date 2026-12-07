@@ -5046,3 +5046,57 @@ fn unknown_targets_and_preflight_refusals_write_nothing() {
     assert!(board.updates.is_empty(), "no refusal may write");
     assert_eq!(board.begin_commits, 0);
 }
+
+/// #1198: KiCad answers `SaveDocument` only once the board is written, which
+/// on a slow disk takes longer than the 30 s every other command waits. The
+/// save waits longer for its reply; another command answered as late still
+/// gives up at the usual bound.
+#[test]
+fn a_save_waits_longer_for_its_reply_than_other_commands() {
+    // Past the 30 s that other commands wait, well inside the save's wait.
+    const LATE: Duration = Duration::from_secs(35);
+    let saves = Arc::new(Mutex::new(0));
+    let late_save = spawn_mock({
+        let saves = Arc::clone(&saves);
+        move |request| {
+            let command = request.message.unwrap();
+            if command.type_url.ends_with("GetOpenDocuments") {
+                return Some(open_board_response());
+            }
+            assert!(command.type_url.ends_with("common.commands.SaveDocument"));
+            *saves.lock().unwrap() += 1;
+            std::thread::sleep(LATE);
+            Some(ok_response())
+        }
+    });
+    let late_lookup = spawn_mock(|request| {
+        assert!(request
+            .message
+            .unwrap()
+            .type_url
+            .ends_with("GetOpenDocuments"));
+        std::thread::sleep(LATE);
+        Some(open_board_response())
+    });
+
+    let save = std::thread::spawn({
+        let url = late_save.url.clone();
+        move || KiCadIpcClient::new(&url).save_board()
+    });
+    let started = std::time::Instant::now();
+    let lookup = KiCadIpcClient::new(&late_lookup.url).get_open_documents();
+    let lookup_waited = started.elapsed();
+
+    let error = lookup.expect_err("a lookup answered after its wait has no reply");
+    assert!(
+        error
+            .downcast_ref::<copperpour_ipc::client::IpcOutcomeUnknown>()
+            .is_some(),
+        "{error:#}"
+    );
+    assert!(lookup_waited < LATE, "the lookup waited {lookup_waited:?}");
+    save.join()
+        .unwrap()
+        .expect("the save's late reply arrives within its wait");
+    assert_eq!(*saves.lock().unwrap(), 1, "the save is sent once");
+}
