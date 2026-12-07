@@ -1987,13 +1987,21 @@ async fn sync_refuses_an_unready_kicad_before_any_edit_without_a_report() {
         assert_eq!(refused["error"]["operation"], "update_pcb_from_schematic");
         let message = refused["diagnostics"][0]["message"].as_str().unwrap();
         assert_eq!(refused["error"]["reasons"], json!([message]));
-        let (premise, name) = if status == AsBusy {
-            ("KiCad is busy", "AS_BUSY")
+        let (premise, name, advice) = if status == AsBusy {
+            (
+                "KiCad is busy",
+                "AS_BUSY",
+                "Finish the dialog, tool or zone fill that holds it, then retry.",
+            )
         } else {
-            ("KiCad is not ready", "AS_NOT_READY")
+            (
+                "KiCad is not ready",
+                "AS_NOT_READY",
+                "Wait until it has started, closing any startup dialog, then retry.",
+            )
         };
         assert!(
-            message.starts_with(premise) && message.contains(name),
+            message.starts_with(premise) && message.contains(name) && message.ends_with(advice),
             "{refused:#}"
         );
         assert_eq!(refused["recovery"]["mutation_outcome"], "none");

@@ -489,6 +489,27 @@ pub(crate) fn preflight_refusal_result(
     }
 }
 
+/// The statuses KiCad answers before it handles a command at all: `AS_BUSY`
+/// while a modal dialog, an interactive tool or a zone refill holds the
+/// editor, `AS_NOT_READY` while KiCad starts.
+pub(crate) const UNREADY_STATUSES: [&str; 2] = ["AS_BUSY", "AS_NOT_READY"];
+
+/// Why KiCad cannot take requests, and what the caller does about it, for one
+/// of [`UNREADY_STATUSES`].
+pub(crate) fn unready(status: &str) -> (&'static str, &'static str) {
+    if status == "AS_BUSY" {
+        (
+            "KiCad is busy",
+            "Finish the dialog, tool or zone fill that holds it, then retry.",
+        )
+    } else {
+        (
+            "KiCad is not ready",
+            "Wait until it has started, closing any startup dialog, then retry.",
+        )
+    }
+}
+
 /// The structured kind of a [`copperpour_ipc::PreflightRefusal`] made inside
 /// `tool`. `argument(reference, name)` is the tool's own name for argument
 /// `name` (`rotation` or `reference`) of the footprint `reference`, such as
