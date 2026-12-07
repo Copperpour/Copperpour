@@ -328,6 +328,9 @@ jobs:
     name: Create Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [real-kicad-acceptance, doc-counts, build, pcm-package, pcm-submission-metadata]
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -338,13 +341,24 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Check whether this tag already has a release
+        id: release_notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The authenticated list includes drafts. A failed page aborts the lookup.
+          generate=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq --arg tag "$GITHUB_REF_NAME" 'all(.[][]; .tag_name != $tag)')
+          printf 'generate=%s\n' "$generate" >> "$GITHUB_OUTPUT"
+
       # A draft: the maintainer replaces GitHub's generated list with written
       # notes (GOVERNANCE.md, "Releases") and publishes it by hand.
       - name: Create draft GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: artifacts/*
           draft: true
-          generate_release_notes: true
+          generate_release_notes: ${{ steps.release_notes.outputs.generate }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -46,6 +46,10 @@ jobs:
         run: cargo test -p copperpour-core --locked reliability_contract -- --nocapture
       - name: Test (unit + integration)
         run: cargo test --workspace --locked --lib --tests
+      - name: Release notes lookup
+        run: >-
+          cargo test -p copperpour --locked --test release_workflow_contract
+          release_note_lookup_handles_pages_and_errors -- --ignored
       # --doc cannot be combined with --lib/--tests; doctests broke silently
       # once (PR #49) because they were never run in CI.
       - name: Doctests
