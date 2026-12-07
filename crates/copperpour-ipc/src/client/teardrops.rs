@@ -38,7 +38,7 @@ use super::*;
 use crate::gen::kiapi::board::types as board;
 use crate::gen::kiapi::common::types as common;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const PAD: &str = "kiapi.board.types.Pad";
 const VIA: &str = "kiapi.board.types.Via";
@@ -889,8 +889,34 @@ fn changes_besides_teardrops(
     Ok(changes)
 }
 
-/// The innermost differing nodes between two trees, as paths. Bounded: the
-/// first few are enough to say what changed.
+/// Partition a list node's direct children into those carrying a direct
+/// `(uuid "…")` child (grouped by UUID, preserving order for duplicates) and
+/// those without one (in order).
+fn partition_uuid_children<'a>(
+    children: &'a [copperpour_sexp::SexpNode],
+) -> (
+    BTreeMap<&'a str, Vec<&'a copperpour_sexp::SexpNode>>,
+    Vec<&'a copperpour_sexp::SexpNode>,
+) {
+    let mut by_uuid: BTreeMap<&'a str, Vec<&'a copperpour_sexp::SexpNode>> = BTreeMap::new();
+    let mut plain = Vec::new();
+    for child in children {
+        match child.find_str("uuid") {
+            Some(id) => by_uuid.entry(id).or_default().push(child),
+            None => plain.push(child),
+        }
+    }
+    (by_uuid, plain)
+}
+
+/// Maximum number of differing S-expression paths [`diff_nodes`] collects.
+pub const DIFF_NODES_LIMIT: usize = 8;
+
+/// The innermost differing nodes between two trees, as paths. Direct children
+/// carrying a `(uuid "…")` child are paired by UUID (ignoring pure
+/// serialization reorders, such as KiCad sorting a footprint's drawings on a
+/// turn); children without a `uuid` are compared in order. Bounded: the first
+/// few are enough to say what changed.
 pub fn diff_nodes(
     path: &str,
     before: &copperpour_sexp::SexpNode,
@@ -898,8 +924,7 @@ pub fn diff_nodes(
     out: &mut Vec<String>,
 ) {
     use copperpour_sexp::SexpNode;
-    const LIMIT: usize = 8;
-    if before == after || out.len() >= LIMIT {
+    if before == after || out.len() >= DIFF_NODES_LIMIT {
         return;
     }
     let label = |node: &SexpNode| -> String {
@@ -910,10 +935,43 @@ pub fn diff_nodes(
         }
     };
     match (before, after) {
-        (SexpNode::List(a), SexpNode::List(b)) if a.len() == b.len() && a.first() == b.first() => {
+        (SexpNode::List(a), SexpNode::List(b)) if a.first() == b.first() => {
             let here = format!("{path}/{}", label(before));
-            for (x, y) in a.iter().zip(b) {
-                diff_nodes(&here, x, y, out);
+            let (a_uuid, a_plain) = partition_uuid_children(a);
+            let (b_uuid, b_plain) = partition_uuid_children(b);
+            if a_plain.len() != b_plain.len() {
+                out.push(format!("{path}/{} changed shape", label(before)));
+            } else {
+                for (x, y) in a_plain.iter().zip(&b_plain) {
+                    diff_nodes(&here, x, y, out);
+                }
+            }
+            for id in a_uuid
+                .keys()
+                .chain(b_uuid.keys())
+                .copied()
+                .collect::<BTreeSet<_>>()
+            {
+                if out.len() >= DIFF_NODES_LIMIT {
+                    break;
+                }
+                match (a_uuid.get(id), b_uuid.get(id)) {
+                    (Some(xs), Some(ys)) if xs.len() == ys.len() => {
+                        for (x, y) in xs.iter().zip(ys) {
+                            diff_nodes(&here, x, y, out);
+                        }
+                    }
+                    (Some(xs), Some(_)) => {
+                        out.push(format!("{here}/{} changed count", label(xs[0])));
+                    }
+                    (Some(xs), None) => {
+                        out.push(format!("{here}/{} is gone", label(xs[0])));
+                    }
+                    (None, Some(ys)) => {
+                        out.push(format!("{here}/{} appeared", label(ys[0])));
+                    }
+                    (None, None) => {}
+                }
             }
         }
         (SexpNode::List(_), SexpNode::List(_)) => {
@@ -1232,6 +1290,52 @@ mod tests {
         let removed = board_text("", VIA_A_ON);
         let changes = changes_besides_teardrops(&before, &removed, &[edit("va")]).unwrap();
         assert!(!changes.is_empty());
+    }
+
+    #[test]
+    fn reordered_uuid_children_in_fixture_are_no_difference() {
+        let fixture = include_str!("../../tests/fixtures/teardrops_kicad10.kicad_pcb");
+        const FIRST_LINE: &str = "\t\t(fp_line\n\
+\t\t\t(start -1.38 -1.38)\n\
+\t\t\t(end 0 -1.38)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.12)\n\
+\t\t\t\t(type solid)\n\
+\t\t\t)\n\
+\t\t\t(layer \"F.SilkS\")\n\
+\t\t\t(uuid \"48060298-0039-4536-8a03-a6fca6b4819b\")\n\
+\t\t)";
+        const SECOND_LINE: &str = "\t\t(fp_line\n\
+\t\t\t(start -1.38 0)\n\
+\t\t\t(end -1.38 -1.38)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.12)\n\
+\t\t\t\t(type solid)\n\
+\t\t\t)\n\
+\t\t\t(layer \"F.SilkS\")\n\
+\t\t\t(uuid \"43ea5c72-9014-4d84-8f67-ab394407140c\")\n\
+\t\t)";
+        let pair = format!("{FIRST_LINE}\n{SECOND_LINE}");
+        let swapped = format!("{SECOND_LINE}\n{FIRST_LINE}");
+        assert!(fixture.contains(&pair));
+        let reordered = fixture.replacen(&pair, &swapped, 1);
+        assert!(changes_besides_teardrops(fixture, &reordered, &[])
+            .unwrap()
+            .is_empty());
+
+        let mutated = reordered.replacen(
+            FIRST_LINE,
+            &FIRST_LINE.replace("(layer \"F.SilkS\")", "(layer \"F.Fab\")"),
+            1,
+        );
+        let changes = changes_besides_teardrops(fixture, &mutated, &[]).unwrap();
+        assert_eq!(
+            changes,
+            [
+                "kicad_pcb/kicad_pcb/footprint[31a17703-b408-435d-920a-727448290f92]/\
+                 fp_line[48060298-0039-4536-8a03-a6fca6b4819b]/layer: value changed"
+            ]
+        );
     }
 
     #[test]
