@@ -3144,8 +3144,7 @@ mod tests {
             observed.filled && !observed.filled_polygons.is_empty(),
             "refill must actually compute copper"
         );
-        eprintln!("{tool}: stale via {uuid}; zone {zone_id} filled with {} polygons; saved and synchronized receipts: {} {}",
-            observed.filled_polygons.len(), stale["source_evidence"], result["source_evidence"]);
+        eprintln!("{tool}: verified via removal and zone fill after synchronized DRC");
         client.delete_items(vec![zone_id]).unwrap();
         client.save_board().unwrap();
         uuid
