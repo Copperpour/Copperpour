@@ -2118,7 +2118,9 @@ async fn handle_rename_project(
             continue;
         }
         let to = dir.join(format!("{new_name}.{ext}"));
-        if to.exists() {
+        // Not `exists()`: it follows a dangling link to nothing, and the
+        // rename would then replace the link (#1087).
+        if std::fs::symlink_metadata(&to).is_ok() {
             collisions.push(to.display().to_string());
         }
         planned_files.push((from, to));
@@ -2700,6 +2702,25 @@ mod rename_revision_tests {
         assert_eq!(read(&root), ROOT);
         assert_eq!(read(&pro), PRO);
         assert!(!dir.path().join("mixer.kicad_pro").exists());
+    }
+
+    /// A link to a missing file still occupies the new name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dangling_link_at_the_new_name_is_a_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let pro = project(dir.path());
+        let link = dir.path().join("mixer.kicad_pro");
+        std::os::unix::fs::symlink("missing.kicad_pro", &link).unwrap();
+
+        let result = rename(&pro).await;
+        assert_conflict_on(&result, &link);
+
+        assert_eq!(read(&pro), PRO);
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 
     /// A journal an interrupted edit left on the old root name is completed
