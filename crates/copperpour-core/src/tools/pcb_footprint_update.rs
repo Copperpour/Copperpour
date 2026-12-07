@@ -337,21 +337,11 @@ fn board_gate_refusal(result: CallToolResult) -> CallToolResult {
         .unwrap_or_default();
     let unready = body["recovery"]["evidence"]["status"]
         .as_str()
-        .filter(|status| ["AS_BUSY", "AS_NOT_READY"].contains(status));
+        .filter(|status| super::pcb_board::UNREADY_STATUSES.contains(status));
     let reason = body["error"]["reason"].as_str().unwrap_or_default();
     match (body["error"]["kind"].as_str(), unready) {
         (Some("handler_error"), Some(status)) => {
-            let (cause, advice) = if status == "AS_BUSY" {
-                (
-                    "KiCad is busy",
-                    "Finish the dialog, tool or zone fill that holds it, then retry.",
-                )
-            } else {
-                (
-                    "KiCad is not ready",
-                    "Wait until it has started, closing any startup dialog, then retry.",
-                )
-            };
+            let (cause, advice) = super::pcb_board::unready(status);
             let mut refusal = copperpour_ipc::PreflightRefusal::check_failed(format!(
                 "{cause} ({status}), so the footprint library update could not identify the \
                  open board: {reason}. {advice}"

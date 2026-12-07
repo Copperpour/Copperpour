@@ -131,13 +131,21 @@ async fn a_classified_board_gate_refusal_keeps_its_kind_without_a_report() {
                 assert!(message.contains("live-IPC-only"), "{case}: {message}");
             }
             "busy" | "not ready" => {
-                let (premise, status) = if case == "busy" {
-                    ("KiCad is busy", "AS_BUSY")
+                let (premise, status, advice) = if case == "busy" {
+                    (
+                        "KiCad is busy (AS_BUSY)",
+                        "AS_BUSY",
+                        "Finish the dialog, tool or zone fill that holds it, then retry.",
+                    )
                 } else {
-                    ("KiCad is not ready", "AS_NOT_READY")
+                    (
+                        "KiCad is not ready (AS_NOT_READY)",
+                        "AS_NOT_READY",
+                        "Wait until it has started, closing any startup dialog, then retry.",
+                    )
                 };
                 assert!(
-                    message.starts_with(premise) && message.contains(status),
+                    message.starts_with(premise) && message.ends_with(advice),
                     "{case}: {message}"
                 );
                 assert_eq!(
