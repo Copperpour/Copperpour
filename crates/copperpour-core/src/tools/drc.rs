@@ -733,17 +733,7 @@ async fn run_check(
                     client.wait_for_board_ready(READY_TIMEOUT)?;
                 }
                 client.save_board()?;
-                client.wait_for_board_ready(READY_TIMEOUT)?;
-                let live = client.save_document_to_string()?;
-                let saved = std::fs::read_to_string(&path)?;
-                let mut live_tree = copperpour_sexp::parse_sexp(&live)?;
-                let mut saved_tree = copperpour_sexp::parse_sexp(&saved)?;
-                normalize_snapshot_metadata(&mut live_tree);
-                normalize_snapshot_metadata(&mut saved_tree);
-                if live_tree != saved_tree {
-                    anyhow::bail!("saved PCB does not match the observed live document");
-                }
-                Ok(saved)
+                verify_saved_board(client, &path)
             };
             Ok(operation().map_err(|error| {
                 let result = uncertain(&path, "synchronize_drc_source", error);
@@ -853,6 +843,27 @@ async fn run_check(
         },
         saved_snapshot,
     )))
+}
+
+/// Once the board accepts requests again, prove the file KiCad saved at
+/// `path` holds the board it has open, and return the file's text. KiCad's
+/// in-memory snapshot formats some forms differently and stamps each
+/// footprint with its file version, so the two are compared as trees.
+pub(crate) fn verify_saved_board(
+    client: &copperpour_ipc::KiCadIpcClient,
+    path: &Path,
+) -> anyhow::Result<String> {
+    client.wait_for_board_ready(READY_TIMEOUT)?;
+    let live = client.save_document_to_string()?;
+    let saved = std::fs::read_to_string(path)?;
+    let mut live_tree = copperpour_sexp::parse_sexp(&live)?;
+    let mut saved_tree = copperpour_sexp::parse_sexp(&saved)?;
+    normalize_snapshot_metadata(&mut live_tree);
+    normalize_snapshot_metadata(&mut saved_tree);
+    if live_tree != saved_tree {
+        anyhow::bail!("saved PCB does not match the observed live document");
+    }
+    Ok(saved)
 }
 
 // IPC serializes embedded footprints with standalone library format metadata;

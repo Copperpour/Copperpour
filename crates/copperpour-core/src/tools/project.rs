@@ -455,8 +455,73 @@ async fn handle_save_project(
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let ipc = ctx.ipc_endpoint().client();
-    ipc.save_board()?;
-    Ok(CallToolResult::text("Board saved successfully."))
+    tokio::task::spawn_blocking(move || {
+        // The board is named before the save is sent, so a save whose reply
+        // is lost can still be checked, or reported, against it when KiCad
+        // stops answering afterwards. A failure here sends no save.
+        let open = ipc.get_open_board_paths()?;
+        let Err(error) = ipc.save_board() else {
+            return Ok(CallToolResult::text("Board saved successfully."));
+        };
+        // Only the save's own reply: a lost reply to the lookup before it
+        // means no save was sent.
+        let Some(unknown) = error
+            .downcast_ref::<copperpour_ipc::client::IpcOutcomeUnknown>()
+            .filter(|unknown| unknown.command == "kiapi.common.commands.SaveDocument")
+        else {
+            return Err(error);
+        };
+        // KiCad answers a save once the file is written, so a reply that
+        // never came may still be a save that happened: a slow disk can
+        // outlast the wait.
+        let lost_reply = unknown.reason.clone();
+        let uncertain = |path: String, why: String| {
+            let reason = format!("KiCad's reply to the save did not arrive ({lost_reply}), {why}");
+            CallToolResult::error_kind(
+                ToolErrorKind::MutationOutcomeUncertain {
+                    operation: "save_project".to_string(),
+                    path,
+                    reason: reason.clone(),
+                },
+                format!(
+                    "The save may or may not have been written. {reason}. Do not save again \
+                     blindly; compare the board in KiCad with the file first."
+                ),
+            )
+        };
+        // KiCad sends a save only with one board open; a different set seen
+        // just before it means the editor changed under the call.
+        let board = match <[_; 1]>::try_from(open) {
+            Ok([board]) => board,
+            Err(open) => {
+                let seen = open
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Ok(uncertain(
+                    seen.clone(),
+                    format!(
+                        "and the boards open just before it ({}) were not one board to compare",
+                        if seen.is_empty() { "none" } else { &seen }
+                    ),
+                ));
+            }
+        };
+        Ok(match super::drc::verify_saved_board(&ipc, &board) {
+            Ok(_) => CallToolResult::text(format!(
+                "Board saved successfully. KiCad's reply to the save did not arrive \
+                 ({lost_reply}), but the saved file matches the open board."
+            )),
+            Err(reason) => uncertain(
+                board.display().to_string(),
+                format!(
+                    "and the saved file could not be shown to match the open board: {reason:#}"
+                ),
+            ),
+        })
+    })
+    .await?
 }
 
 async fn handle_get_project_info(
@@ -2797,5 +2862,154 @@ mod rename_revision_tests {
             "{error}"
         );
         assert_eq!(read(&dir.path().join("mixer.kicad_sch")), ROOT);
+    }
+}
+
+/// #1198: a save whose reply never arrives is checked against the file
+/// KiCad wrote: a match is the save, a mismatch stays an uncertain outcome
+/// that is reported.
+#[cfg(all(test, feature = "issue-reporting"))]
+mod save_reply_lost_tests {
+    use crate::mcp::handler::McpHandler;
+    use crate::tools::pcb_board::board_mock::{
+        empty_saved_board, spawn_kicad_holding_board_with_reply_override, EMPTY_SAVED_BOARD,
+    };
+    use crate::tools::ServerConfig;
+    use copperpour_ipc::gen::kiapi;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn a_lost_save_reply_is_verified_against_the_saved_file() {
+        for (case, on_disk) in [
+            ("saved", EMPTY_SAVED_BOARD.to_string()),
+            (
+                "differs",
+                EMPTY_SAVED_BOARD.replacen("(kicad_pcb", "(kicad_pcb (paper \"A3\")", 1),
+            ),
+            // The reply lost is the board lookup inside `save_board`, after
+            // the one that names the board, so no save was sent.
+            ("lookup lost", EMPTY_SAVED_BOARD.to_string()),
+            // KiCad stops answering after the save: the board named before
+            // it is the one reported.
+            ("silent after save", EMPTY_SAVED_BOARD.to_string()),
+            // KiCad is still busy with the save when first asked again.
+            ("busy after save", EMPTY_SAVED_BOARD.to_string()),
+        ] {
+            // Board lookups answered so far; `lookup lost` loses the second.
+            let lookups = Arc::new(AtomicUsize::new(0));
+            let busy_once = Arc::new(AtomicBool::new(case == "busy after save"));
+            let silent_after_save = case == "silent after save";
+            let saves = Arc::new(AtomicUsize::new(0));
+            let dir = tempfile::tempdir().unwrap();
+            let board = dir.path().join("board.kicad_pcb");
+            std::fs::write(&board, &on_disk).unwrap();
+            // The save is delivered; its reply carries no status, so its
+            // outcome is unknown.
+            let kicad = spawn_kicad_holding_board_with_reply_override(
+                &board,
+                Vec::new(),
+                {
+                    let saves = saves.clone();
+                    let busy_once = busy_once.clone();
+                    let lookups = lookups.clone();
+                    move |command| {
+                        let saved = saves.load(Ordering::SeqCst) > 0;
+                        // Whatever is asked first after the save, as KiCad
+                        // answers any request while it is still writing.
+                        if saved && busy_once.swap(false, Ordering::SeqCst) {
+                            return Some(kiapi::common::ApiResponse {
+                                status: Some(kiapi::common::ApiResponseStatus {
+                                    status: kiapi::common::ApiStatusCode::AsBusy as i32,
+                                    error_message: "busy".to_string(),
+                                }),
+                                header: None,
+                                message: None,
+                            });
+                        }
+                        let lost = if command.type_url.ends_with("common.commands.SaveDocument") {
+                            saves.fetch_add(1, Ordering::SeqCst);
+                            true
+                        } else if silent_after_save && saved {
+                            true
+                        } else {
+                            case == "lookup lost"
+                                && command.type_url.ends_with("GetOpenDocuments")
+                                && lookups.fetch_add(1, Ordering::SeqCst) == 1
+                        };
+                        lost.then(kiapi::common::ApiResponse::default)
+                    }
+                },
+                empty_saved_board,
+            );
+            let handler = McpHandler::new(ServerConfig {
+                ipc_address: kicad.address().to_string(),
+                auto_load_toolsets: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+
+            let response = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0", "id": 1198, "method": "tools/call",
+                    "params": {"name": "save_project", "arguments": {}}
+                }))
+                .await
+                .unwrap()
+                .result
+                .unwrap();
+            let text = response["content"][0]["text"].as_str().unwrap();
+            if case == "lookup lost" {
+                assert_eq!(response["isError"], true, "{case}: {response}");
+                let body: serde_json::Value = serde_json::from_str(text).unwrap();
+                assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+                assert_eq!(saves.load(Ordering::SeqCst), 0, "{case}");
+                assert_eq!(reporter.list_pending().len(), 1, "{case}");
+            } else if case == "silent after save" {
+                assert_eq!(response["isError"], true, "{case}: {response}");
+                let body: serde_json::Value = serde_json::from_str(text).unwrap();
+                assert_eq!(
+                    body["error"]["kind"], "mutation_outcome_uncertain",
+                    "{body}"
+                );
+                assert_eq!(body["error"]["operation"], "save_project", "{body}");
+                assert_eq!(body["error"]["path"], board.display().to_string(), "{body}");
+                assert_eq!(saves.load(Ordering::SeqCst), 1, "{case}");
+                assert_eq!(reporter.list_pending().len(), 1, "{case}");
+            } else if case == "saved" || case == "busy after save" {
+                // The busy answer was given, and waited out.
+                assert!(!busy_once.load(Ordering::SeqCst), "{case}");
+                assert_eq!(response["isError"], false, "{case}: {response}");
+                assert!(
+                    text.starts_with(
+                        "Board saved successfully. KiCad's reply to the save did not arrive"
+                    ),
+                    "{case}: {text}"
+                );
+                assert!(reporter.list_pending().is_empty(), "{case}");
+            } else {
+                assert_eq!(response["isError"], true, "{case}: {response}");
+                let body: serde_json::Value = serde_json::from_str(text).unwrap();
+                assert_eq!(
+                    body["error"]["kind"], "mutation_outcome_uncertain",
+                    "{body}"
+                );
+                assert_eq!(body["error"]["operation"], "save_project", "{body}");
+                assert_eq!(body["error"]["path"], board.display().to_string(), "{body}");
+                assert!(
+                    body["error"]["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("saved PCB does not match the observed live document"),
+                    "{body}"
+                );
+                assert_eq!(reporter.list_pending().len(), 1, "{case}");
+            }
+            assert_eq!(sent.load(Ordering::SeqCst), 0, "{case}");
+            assert_eq!(std::fs::read_to_string(&board).unwrap(), on_disk, "{case}");
+        }
     }
 }
