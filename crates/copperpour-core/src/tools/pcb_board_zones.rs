@@ -5,6 +5,7 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_source::{self, BoardRead, BoardSource};
+use crate::tools::pcb_board::{IslandRemoval, PadConnection, MAX_MIN_ISLAND_AREA_MM2};
 use crate::tools::{get_path, require_str, ToolContext, ToolDef};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::gen::kiapi;
@@ -41,6 +42,101 @@ struct ZoneRecord {
     net: Option<String>,
     span: Option<(usize, usize)>,
     filled: Option<bool>,
+    /// Only for a copper zone.
+    copper: Option<CopperSettings>,
+}
+
+/// A copper zone's settings, named as `add_zone`'s arguments, so the zone can
+/// be added again as it is. `None` where the board does not give a value, or
+/// gives one `add_zone` does not name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CopperSettings {
+    priority: Option<u32>,
+    clearance_nm: Option<i64>,
+    min_width_nm: Option<i64>,
+    pad_connection: Option<PadConnection>,
+    thermal_gap_nm: Option<i64>,
+    thermal_spoke_width_nm: Option<i64>,
+    island_removal: Option<IslandRemoval>,
+    /// Only with [`IslandRemoval::Area`].
+    min_island_area_nm2: Option<i64>,
+}
+
+impl CopperSettings {
+    /// From KiCad's own serialisation of the zone (KiCad 10.0.8
+    /// `ZONE::Serialize`, `zone.cpp:270`, `:294-307`).
+    fn from_ipc(priority: u32, settings: &kiapi::board::types::CopperZoneSettings) -> Self {
+        let connection = settings.connection.as_ref();
+        let spokes = connection.and_then(|connection| connection.thermal_spokes.as_ref());
+        let island_removal = IslandRemoval::from_ipc(settings.island_mode);
+        Self {
+            priority: Some(priority),
+            clearance_nm: settings.clearance.as_ref().map(|value| value.value_nm),
+            min_width_nm: settings.min_thickness.as_ref().map(|value| value.value_nm),
+            pad_connection: connection
+                .and_then(|connection| PadConnection::from_ipc(connection.zone_connection)),
+            thermal_gap_nm: spokes
+                .and_then(|spokes| spokes.gap.as_ref())
+                .map(|value| value.value_nm),
+            thermal_spoke_width_nm: spokes
+                .and_then(|spokes| spokes.width.as_ref())
+                .map(|value| value.value_nm),
+            min_island_area_nm2: (island_removal == Some(IslandRemoval::Area))
+                .then(|| i64::try_from(settings.min_island_area).ok())
+                .flatten(),
+            island_removal,
+        }
+    }
+
+    /// From a saved `(zone …)`, read as KiCad 10.0.8's parser reads it
+    /// (`pcb_io_kicad_sexpr_parser.cpp:8004-8012`, `:8080-8121`, `:8217-8276`):
+    /// no `(priority …)` is 0, no `(connect_pads` token thermal and no
+    /// `(island_removal_mode …)` always; a clearance, minimum width, thermal
+    /// value or island area left out takes the board's zone defaults, and is
+    /// `None` here.
+    fn from_file(node: &SexpNode) -> Self {
+        let connect_pads = node.find("connect_pads");
+        let fill = node.find("fill");
+        let nm = |value: Option<f64>| value.map(copperpour_ipc::builders::mm_to_nm);
+        let island_removal = match fill.and_then(|fill| fill.find_str("island_removal_mode")) {
+            None => Some(IslandRemoval::Always),
+            Some(mode) => mode.parse().ok().map(IslandRemoval::from_file_mode),
+        };
+        // KiCad reads the area as an int of mm² × 10⁶, clamped, then holds it in nm².
+        let min_island_area_nm2 = (island_removal == Some(IslandRemoval::Area))
+            .then(|| fill.and_then(|fill| fill.find_f64("island_area_min")))
+            .flatten()
+            .map(|area| {
+                ((area.clamp(-MAX_MIN_ISLAND_AREA_MM2, MAX_MIN_ISLAND_AREA_MM2) * 1_000_000.0)
+                    .round() as i64)
+                    * 1_000_000
+            });
+        Self {
+            priority: match node.find("priority") {
+                None => Some(0),
+                Some(priority) => priority
+                    .get(1)
+                    .and_then(SexpNode::as_str)
+                    .and_then(|text| text.parse().ok()),
+            },
+            clearance_nm: nm(connect_pads.and_then(|connect| connect.find_f64("clearance"))),
+            min_width_nm: nm(node.find_f64("min_thickness")),
+            pad_connection: PadConnection::from_sexp_token(connect_pads.and_then(|connect| {
+                connect
+                    .children()?
+                    .iter()
+                    .skip(1)
+                    .find_map(|child| match child {
+                        SexpNode::Atom(token) => Some(token.as_str()),
+                        _ => None,
+                    })
+            })),
+            thermal_gap_nm: nm(fill.and_then(|fill| fill.find_f64("thermal_gap"))),
+            thermal_spoke_width_nm: nm(fill.and_then(|fill| fill.find_f64("thermal_bridge_width"))),
+            island_removal,
+            min_island_area_nm2,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -53,7 +149,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "list_zones",
-            "List copper fill zones and rule areas on the exact live or saved board. Returns stable UUIDs, names, kind, layers, net, source, and a revision token for a later exact deletion. A name filter limits returned rows only; the revision always covers the complete board.",
+            "List copper fill zones and rule areas on the exact live or saved board. Returns stable UUIDs, names, kind, layers, net, source, and a revision token for a later exact deletion; each copper zone also gives its settings under add_zone's argument names. A name filter limits returned rows only; the revision always covers the complete board.",
             json!({
                 "type": "object",
                 "properties": {
@@ -268,9 +364,9 @@ async fn delete_zone(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallTool
                 .as_ref()
                 .map(|_| ())
                 .map_err(|error| anyhow::anyhow!("{error:#}"));
-            Ok(Some(LiveAttempt::Deleted(live_delete_evidence(
+            Ok(Some(LiveAttempt::Deleted(Box::new(live_delete_evidence(
                 &initial, &target, refill, readiness, readback,
-            ))))
+            )))))
         },
     )
     .await?;
@@ -300,7 +396,7 @@ async fn delete_zone(args: &Value, ctx: &ToolContext) -> anyhow::Result<CallTool
 }
 
 enum LiveAttempt {
-    Deleted(LiveDeleteEvidence),
+    Deleted(Box<LiveDeleteEvidence>),
     Refused(CallToolResult),
 }
 
@@ -622,6 +718,13 @@ fn decode_ipc_zones(items: &[prost_types::Any]) -> anyhow::Result<Vec<ZoneRecord
             }
             ZoneKind::Unsupported(_) => None,
         };
+        let copper = match (&kind, zone.settings.as_ref()) {
+            (
+                ZoneKind::Copper,
+                Some(kiapi::board::types::zone::Settings::CopperSettings(settings)),
+            ) => Some(CopperSettings::from_ipc(zone.priority, settings)),
+            _ => None,
+        };
         let uuid = if uuid.is_empty() {
             format!("unsupported:teardrop:{index}")
         } else {
@@ -635,6 +738,7 @@ fn decode_ipc_zones(items: &[prost_types::Any]) -> anyhow::Result<Vec<ZoneRecord
             net,
             span: None,
             filled: Some(zone.filled),
+            copper,
         });
     }
     Ok(zones)
@@ -746,6 +850,7 @@ fn parse_file_zones(content: &str) -> anyhow::Result<Vec<ZoneRecord>> {
         } else {
             None
         };
+        let copper = (kind == ZoneKind::Copper).then(|| CopperSettings::from_file(&node));
         zones.push(ZoneRecord {
             uuid,
             name: node.find_str("name").unwrap_or_default().to_string(),
@@ -757,6 +862,7 @@ fn parse_file_zones(content: &str) -> anyhow::Result<Vec<ZoneRecord>> {
                     .unwrap_or((start, end)),
             ),
             filled: None,
+            copper,
         });
     }
     Ok(zones)
@@ -956,13 +1062,26 @@ fn revision(board_path: &Path, source: &str, snapshot: &str) -> anyhow::Result<S
 }
 
 fn zone_json(zone: &ZoneRecord) -> Value {
-    json!({
+    let mut row = json!({
         "uuid": zone.uuid,
         "name": zone.name,
         "kind": zone.kind.as_str(),
         "layers": zone.layers,
         "net": zone.net,
-    })
+    });
+    if let Some(settings) = &zone.copper {
+        let mm = |nm: Option<i64>| nm.map(copperpour_ipc::builders::nm_to_mm);
+        row["priority"] = json!(settings.priority);
+        row["clearance"] = json!(mm(settings.clearance_nm));
+        row["min_width"] = json!(mm(settings.min_width_nm));
+        row["pad_connection"] = json!(settings.pad_connection.map(PadConnection::as_str));
+        row["thermal_gap"] = json!(mm(settings.thermal_gap_nm));
+        row["thermal_spoke_width"] = json!(mm(settings.thermal_spoke_width_nm));
+        row["island_removal"] = json!(settings.island_removal.map(IslandRemoval::as_str));
+        row["min_island_area_mm2"] =
+            json!(settings.min_island_area_nm2.map(|area| area as f64 / 1e12));
+    }
+    row
 }
 
 fn canonical_board(args: &Value) -> Result<PathBuf, CallToolResult> {
@@ -1383,6 +1502,385 @@ mod tests {
             .all(|zone| zone.kind == ZoneKind::RuleArea && zone.net.is_none()));
     }
 
+    /// pcbnew 10.0.8's board with zones of non-default settings, and KiCad's
+    /// IPC answer for its zones with that board open (the fixture's README).
+    const TRANSFORM_BOARD: &str = include_str!(
+        "../../tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb"
+    );
+    const TRANSFORM_ZONES: &[u8] =
+        include_bytes!("../../tests/fixtures/pcb_item_transform_kicad10/zones.ipc.bin");
+    /// `add_zone`'s zones with each setting, resaved by KiCad 10.0.8, and
+    /// KiCad's IPC answer for them (`zone_settings_kicad10.README.md`).
+    const SETTINGS_BOARD: &str =
+        include_str!("../../tests/fixtures/zone_settings_kicad10.kicad_pcb");
+    const SETTINGS_ZONES: &[u8] =
+        include_bytes!("../../tests/fixtures/zone_settings_kicad10.zones.ipc.bin");
+
+    fn row<'a>(listed: &'a Value, name: &str) -> &'a Value {
+        listed["zones"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|zone| zone["name"] == name)
+            .unwrap_or_else(|| panic!("{name} listed: {listed}"))
+    }
+
+    #[tokio::test]
+    async fn each_copper_zone_is_listed_with_its_settings() {
+        let (_dir, path) = path_with(TRANSFORM_BOARD);
+        let listed = handle_list_zones(&json!({"board": path, "board_source": "saved"}), &ctx())
+            .await
+            .unwrap();
+        assert!(!listed.is_error, "{}", body(&listed));
+        let listed = body(&listed);
+
+        let gnd = row(&listed, "ZONE_GND");
+        for (key, value) in [
+            ("priority", json!(3)),
+            ("clearance", json!(0.4)),
+            ("min_width", json!(0.3)),
+            ("pad_connection", json!("solid")),
+            ("thermal_gap", json!(0.6)),
+            ("thermal_spoke_width", json!(0.5)),
+            ("island_removal", json!("never")),
+            ("min_island_area_mm2", Value::Null),
+        ] {
+            assert_eq!(gnd[key], value, "ZONE_GND {key}: {gnd}");
+        }
+        let two_layers = row(&listed, "ZONE_TWO_LAYERS");
+        for (key, value) in [
+            ("priority", json!(1)),
+            ("clearance", json!(0.5)),
+            ("min_width", json!(0.25)),
+            ("pad_connection", json!("thermal")),
+            ("island_removal", json!("always")),
+        ] {
+            assert_eq!(
+                two_layers[key], value,
+                "ZONE_TWO_LAYERS {key}: {two_layers}"
+            );
+        }
+        let rule_area = row(&listed, "RULE_AREA");
+        assert_eq!(rule_area["kind"], "rule_area");
+        assert!(rule_area.get("priority").is_none(), "{rule_area}");
+    }
+
+    /// KiCad's IPC answer and its saved file give every zone the same row.
+    #[test]
+    fn the_live_and_saved_readings_of_a_board_agree_on_each_zone() {
+        let rows = |zones: Vec<ZoneRecord>| {
+            let mut rows = zones.iter().map(zone_json).collect::<Vec<_>>();
+            rows.sort_by(|a, b| a["uuid"].as_str().cmp(&b["uuid"].as_str()));
+            rows
+        };
+        for (board, zones, count, copper) in [
+            (TRANSFORM_BOARD, TRANSFORM_ZONES, 6, 4),
+            (SETTINGS_BOARD, SETTINGS_ZONES, 4, 4),
+        ] {
+            let response = kiapi::common::commands::GetItemsResponse::decode(zones).unwrap();
+            let live = rows(decode_ipc_zones(&response.items).unwrap());
+            let saved = rows(parse_file_zones(board).unwrap());
+            assert_eq!(live.len(), count);
+            assert_eq!(
+                live.iter().filter(|zone| zone["kind"] == "copper").count(),
+                copper
+            );
+            assert_eq!(live, saved);
+        }
+    }
+
+    /// KiCad keeps what `add_zone` writes: each fixture zone, written by
+    /// `add_zone` and resaved by KiCad, lists as the same call lists on a
+    /// closed board.
+    #[tokio::test]
+    async fn kicad_keeps_each_zone_setting_add_zone_writes() {
+        let square = |x: f64| {
+            json!([
+                {"x": x, "y": 100.0}, {"x": x + 20.0, "y": 100.0},
+                {"x": x + 20.0, "y": 120.0}, {"x": x, "y": 120.0}
+            ])
+        };
+        let calls = [
+            (
+                "PTH_AREA",
+                json!({
+                    "net_name": "GND", "layer": "F.Cu", "points": square(100.0),
+                    "clearance": 0.25, "min_width": 0.2, "priority": 2,
+                    "pad_connection": "thermal_pth", "thermal_gap": 0.3,
+                    "thermal_spoke_width": 0.4, "island_removal": "area",
+                    "min_island_area_mm2": 2.5
+                }),
+            ),
+            (
+                "NONE_NEVER",
+                json!({
+                    "net_name": "+12V", "layer": "B.Cu", "points": square(100.0),
+                    "priority": 1, "pad_connection": "none", "island_removal": "never"
+                }),
+            ),
+            (
+                "DEFAULTS",
+                json!({"net_name": "GND", "layer": "F.Cu", "points": square(130.0)}),
+            ),
+            (
+                "AREA_DEFAULT",
+                json!({
+                    "net_name": "+12V", "layer": "B.Cu", "points": square(130.0),
+                    "island_removal": "area"
+                }),
+            ),
+        ];
+        let kicad = parse_file_zones(SETTINGS_BOARD).unwrap();
+        let kicad_row =
+            |name: &str| zone_json(kicad.iter().find(|zone| zone.name == name).unwrap());
+        for (name, mut args) in calls {
+            let (_dir, path) = path_with(SETTINGS_BOARD);
+            args["board"] = json!(path);
+            args["name"] = json!("AGAIN");
+            let written = crate::tools::pcb_board::add_zone_impl(&args, &ctx())
+                .await
+                .unwrap();
+            assert!(!written.is_error, "{name}: {}", body(&written));
+            let again = parse_file_zones(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let mut again = zone_json(again.iter().find(|zone| zone.name == "AGAIN").unwrap());
+            let mut kept = kicad_row(name);
+            for row in [&mut again, &mut kept] {
+                let row = row.as_object_mut().unwrap();
+                row.remove("uuid");
+                row.remove("name");
+            }
+            assert_eq!(again, kept, "{name}");
+        }
+
+        for (name, key, value) in [
+            ("PTH_AREA", "pad_connection", json!("thermal_pth")),
+            ("PTH_AREA", "thermal_gap", json!(0.3)),
+            ("PTH_AREA", "thermal_spoke_width", json!(0.4)),
+            ("PTH_AREA", "island_removal", json!("area")),
+            ("PTH_AREA", "min_island_area_mm2", json!(2.5)),
+            ("NONE_NEVER", "pad_connection", json!("none")),
+            ("NONE_NEVER", "island_removal", json!("never")),
+            ("NONE_NEVER", "min_island_area_mm2", Value::Null),
+            ("DEFAULTS", "pad_connection", json!("thermal")),
+            ("DEFAULTS", "thermal_gap", json!(0.5)),
+            ("DEFAULTS", "thermal_spoke_width", json!(0.5)),
+            ("DEFAULTS", "island_removal", json!("always")),
+            ("AREA_DEFAULT", "island_removal", json!("area")),
+            ("AREA_DEFAULT", "min_island_area_mm2", json!(10.0)),
+        ] {
+            assert_eq!(kicad_row(name)[key], value, "{name} {key}");
+        }
+    }
+
+    /// A token KiCad's parser defaults reads its default, and an island area
+    /// it clamps reads clamped; a value the board leaves to its zone defaults,
+    /// or one `add_zone` does not name, reads null, and so does a token KiCad's
+    /// parser refuses (`pcb_io_kicad_sexpr_parser.cpp:8111-8112`, `:8263`), so
+    /// the rest of the board still lists.
+    #[test]
+    fn a_setting_the_board_does_not_give_reads_as_kicad_reads_it() {
+        let zone_gnd = |rewrite: fn(&str) -> String| {
+            let board = rewrite_saved_zone(TRANSFORM_BOARD, 0, rewrite);
+            zone_json(&parse_file_zones(&board).unwrap()[0])
+        };
+        let defaulted = zone_gnd(|block| {
+            block
+                .replacen("(priority 3)", "", 1)
+                .replacen("(connect_pads yes", "(connect_pads", 1)
+                .replacen("(island_removal_mode 1)", "", 1)
+                .replacen("(thermal_gap 0.6)", "", 1)
+        });
+        assert_eq!(defaulted["priority"], 0, "{defaulted}");
+        assert_eq!(defaulted["pad_connection"], "thermal", "{defaulted}");
+        assert_eq!(defaulted["island_removal"], "always", "{defaulted}");
+        assert_eq!(defaulted["thermal_gap"], Value::Null, "{defaulted}");
+        assert_eq!(defaulted["thermal_spoke_width"], 0.5, "{defaulted}");
+
+        let unknown = zone_gnd(|block| {
+            block
+                .replacen("(connect_pads yes", "(connect_pads maybe", 1)
+                .replacen("(island_removal_mode 1)", "(island_removal_mode one)", 1)
+        });
+        assert_eq!(unknown["pad_connection"], Value::Null, "{unknown}");
+        assert_eq!(unknown["island_removal"], Value::Null, "{unknown}");
+        let out_of_range = zone_gnd(|block| {
+            block.replacen("(island_removal_mode 1)", "(island_removal_mode 7)", 1)
+        });
+        assert_eq!(out_of_range["island_removal"], "always", "{out_of_range}");
+        // KiCad 10.0.8 resaves an `island_area_min` of 3000 as 2147.483637.
+        let clamped = zone_gnd(|block| {
+            block.replacen(
+                "(island_removal_mode 1)",
+                "(island_removal_mode 2) (island_area_min 3000)",
+                1,
+            )
+        });
+        assert_eq!(clamped["island_removal"], "area", "{clamped}");
+        assert_eq!(clamped["min_island_area_mm2"], 2147.483637, "{clamped}");
+
+        let response = kiapi::common::commands::GetItemsResponse::decode(TRANSFORM_ZONES).unwrap();
+        let mut inherited = response
+            .items
+            .iter()
+            .map(|item| fixture_ipc_zone(&item.value))
+            .find(|zone| zone.name == "ZONE_GND")
+            .unwrap();
+        let Some(kiapi::board::types::zone::Settings::CopperSettings(settings)) =
+            inherited.settings.as_mut()
+        else {
+            panic!("ZONE_GND carries copper settings");
+        };
+        settings.connection.as_mut().unwrap().zone_connection =
+            kiapi::board::types::ZoneConnectionStyle::ZcsInherited as i32;
+        settings.island_mode = kiapi::board::types::IslandRemovalMode::IrmUnknown as i32;
+        let live = zone_json(&decode_ipc_zones(&[ipc_item(inherited)]).unwrap()[0]);
+        assert_eq!(live["pad_connection"], Value::Null, "{live}");
+        assert_eq!(live["island_removal"], Value::Null, "{live}");
+        assert_eq!(live["thermal_gap"], 0.6, "{live}");
+    }
+
+    /// `add_zone` hands KiCad the settings it writes to a closed board: the
+    /// zone it sends and the zone it writes list the same, in each island
+    /// mode, and outside `area` it sends the island area a closed board's
+    /// zone reloads with.
+    #[tokio::test]
+    async fn add_zone_sends_kicad_the_settings_it_writes_to_a_closed_board() {
+        for (settings, expected, sent_area_nm2) in [
+            (
+                json!({
+                    "clearance": 0.25, "min_width": 0.2, "priority": 2,
+                    "pad_connection": "thermal_pth", "thermal_gap": 0.3,
+                    "thermal_spoke_width": 0.4, "island_removal": "area",
+                    "min_island_area_mm2": 2.5
+                }),
+                json!({
+                    "priority": 2, "clearance": 0.25, "min_width": 0.2,
+                    "pad_connection": "thermal_pth", "thermal_gap": 0.3,
+                    "thermal_spoke_width": 0.4, "island_removal": "area",
+                    "min_island_area_mm2": 2.5
+                }),
+                2_500_000_000_000_u64,
+            ),
+            (
+                json!({ "min_width": 0.6, "pad_connection": "none", "island_removal": "never" }),
+                json!({
+                    "priority": 0, "clearance": 0.2, "min_width": 0.6,
+                    "pad_connection": "none", "thermal_gap": 0.5,
+                    "thermal_spoke_width": 0.6, "island_removal": "never",
+                    "min_island_area_mm2": null
+                }),
+                10_000_000_000_000,
+            ),
+            (
+                json!({}),
+                json!({
+                    "priority": 0, "clearance": 0.2, "min_width": 0.2,
+                    "pad_connection": "thermal", "thermal_gap": 0.5,
+                    "thermal_spoke_width": 0.5, "island_removal": "always",
+                    "min_island_area_mm2": null
+                }),
+                10_000_000_000_000,
+            ),
+        ] {
+            add_zone_sends_and_writes_the_same(settings, expected, sent_area_nm2).await;
+        }
+    }
+
+    async fn add_zone_sends_and_writes_the_same(
+        settings: Value,
+        expected: Value,
+        sent_area_nm2: u64,
+    ) {
+        use crate::tools::pcb_board::board_mock::{ctx_talking_to, spawn_kicad_holding_board};
+        use std::sync::{Arc, Mutex};
+
+        let args = |board: &Path| {
+            let mut args = json!({
+                "board": board, "net_name": "GND", "layer": "B.Cu", "name": "SETTINGS",
+                "points": [{"x": 0.0, "y": 0.0}, {"x": 10.0, "y": 0.0}, {"x": 10.0, "y": 10.0}]
+            });
+            for (key, value) in settings.as_object().unwrap() {
+                args[key] = value.clone();
+            }
+            args
+        };
+
+        let (_file_dir, file_board) = path_with(TRANSFORM_BOARD);
+        let written = crate::tools::pcb_board::add_zone_impl(&args(&file_board), &ctx())
+            .await
+            .unwrap();
+        assert!(!written.is_error, "{}", body(&written));
+        assert_eq!(body(&written)["source"], "file");
+        let saved = parse_file_zones(&std::fs::read_to_string(&file_board).unwrap()).unwrap();
+        let saved = saved.iter().find(|zone| zone.name == "SETTINGS").unwrap();
+
+        let (_live_dir, live_board) = path_with(TRANSFORM_BOARD);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&sent);
+        let server = spawn_kicad_holding_board(&live_board, move |command| {
+            let name = command.type_url.rsplit('.').next().unwrap();
+            if name == "GetNets" {
+                return Some(copperpour_ipc::builders::pack_any(
+                    &kiapi::board::commands::NetsResponse {
+                        nets: vec![copperpour_ipc::builders::net("GND", 1)],
+                    },
+                    "kiapi.board.commands.NetsResponse",
+                ));
+            }
+            if name != "CreateItems" {
+                return None;
+            }
+            let request =
+                kiapi::common::commands::CreateItems::decode(command.value.as_slice()).unwrap();
+            recorded
+                .lock()
+                .unwrap()
+                .extend(request.items.iter().cloned());
+            Some(copperpour_ipc::builders::pack_any(
+                &kiapi::common::commands::CreateItemsResponse {
+                    header: None,
+                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                    created_items: request
+                        .items
+                        .into_iter()
+                        .map(|item| kiapi::common::commands::ItemCreationResult {
+                            status: Some(kiapi::common::commands::ItemStatus {
+                                code: kiapi::common::commands::ItemStatusCode::IscOk as i32,
+                                error_message: String::new(),
+                            }),
+                            item: Some(item),
+                        })
+                        .collect(),
+                },
+                "kiapi.common.commands.CreateItemsResponse",
+            ))
+        });
+        let created = crate::tools::pcb_board::add_zone_impl(
+            &args(&live_board),
+            &ctx_talking_to(server.address().to_string()),
+        )
+        .await
+        .unwrap();
+        assert!(!created.is_error, "{}", body(&created));
+        assert_eq!(body(&created)["source"], "ipc");
+        let mut zone = fixture_ipc_zone(&sent.lock().unwrap()[0].value);
+        let Some(kiapi::board::types::zone::Settings::CopperSettings(copper)) = &zone.settings
+        else {
+            panic!("a copper zone is sent: {settings}");
+        };
+        assert_eq!(copper.min_island_area, sent_area_nm2, "{settings}");
+        zone.id = Some(kiapi::common::types::Kiid {
+            value: saved.uuid.clone(),
+        });
+        let live = &decode_ipc_zones(&[ipc_item(zone)]).unwrap()[0];
+
+        let listed = zone_json(saved);
+        for (key, value) in expected.as_object().unwrap() {
+            assert_eq!(&listed[key], value, "{settings} {key}: {listed}");
+        }
+        assert_eq!(zone_json(live), listed, "{settings}");
+    }
+
     #[tokio::test]
     async fn name_filter_does_not_change_complete_board_revision() {
         let (_dir, path) = path_with(REAL_COPPER_BOARD);
@@ -1417,6 +1915,11 @@ mod tests {
         assert!(!result.is_error, "{}", body(&result));
         let result = body(&result);
         assert_eq!(result["outcome"]["status"], "complete");
+        assert!(target["island_removal"].is_string(), "{target}");
+        assert_eq!(
+            result["zone"], target,
+            "the deleted zone's row, its settings with it"
+        );
         let after = body(
             &handle_list_zones(&json!({"board":path,"board_source":"saved"}), &ctx())
                 .await
@@ -1574,6 +2077,8 @@ mod tests {
         let body = body(&result);
         assert_eq!(body["outcome"]["status"], "partial");
         assert_eq!(body["deleted"], true);
+        assert!(body["zone"]["island_removal"].is_string(), "{body}");
+        assert_eq!(body["zone"], zone_json(&target));
         assert_eq!(body["refill_request_accepted"], false);
         assert_eq!(body["refill_completed"], false);
         assert_eq!(body["success"], false);

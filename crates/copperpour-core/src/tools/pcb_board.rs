@@ -773,6 +773,9 @@ pub(crate) const FILE_ONLY_EDIT_WARNING: &str =
 pub(crate) enum PadConnection {
     Solid,
     Thermal,
+    /// Thermal reliefs on plated through-hole pads, other pads solid
+    /// (KiCad 10.0.8 `pcbnew/drc/drc_engine.cpp:989-1007`).
+    ThermalPth,
     None,
 }
 
@@ -782,9 +785,10 @@ impl PadConnection {
         match value.unwrap_or("thermal") {
             "solid" => Ok(Self::Solid),
             "thermal" => Ok(Self::Thermal),
+            "thermal_pth" => Ok(Self::ThermalPth),
             "none" => Ok(Self::None),
             other => Err(format!(
-                "Unknown pad_connection '{other}'. Expected 'solid', 'thermal' or 'none'."
+                "Unknown pad_connection '{other}'. Expected 'solid', 'thermal', 'thermal_pth' or 'none'."
             )),
         }
     }
@@ -794,7 +798,21 @@ impl PadConnection {
         match self {
             Self::Solid => ZoneConnectionStyle::ZcsFull,
             Self::Thermal => ZoneConnectionStyle::ZcsThermal,
+            Self::ThermalPth => ZoneConnectionStyle::ZcsPthThermal,
             Self::None => ZoneConnectionStyle::ZcsNone,
+        }
+    }
+
+    /// The connection KiCad reports for a zone over IPC; `None` for one this
+    /// tool does not name, such as `ZCS_INHERITED`.
+    pub(crate) fn from_ipc(value: i32) -> Option<Self> {
+        use copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle;
+        match ZoneConnectionStyle::try_from(value).ok()? {
+            ZoneConnectionStyle::ZcsFull => Some(Self::Solid),
+            ZoneConnectionStyle::ZcsThermal => Some(Self::Thermal),
+            ZoneConnectionStyle::ZcsPthThermal => Some(Self::ThermalPth),
+            ZoneConnectionStyle::ZcsNone => Some(Self::None),
+            _ => None,
         }
     }
 
@@ -805,16 +823,208 @@ impl PadConnection {
         match self {
             Self::Solid => " yes",
             Self::Thermal => "",
+            Self::ThermalPth => " thru_hole_only",
             Self::None => " no",
         }
     }
 
-    fn as_str(self) -> &'static str {
+    /// The connection a saved `(connect_pads …)` gives, read as KiCad 10.0.8's
+    /// parser reads it: no token is thermal (`pcb_io_kicad_sexpr_parser.cpp:8012`,
+    /// `:8086-8116`). `None` for a token it does not take.
+    pub(crate) fn from_sexp_token(token: Option<&str>) -> Option<Self> {
+        match token {
+            None => Some(Self::Thermal),
+            Some("yes") => Some(Self::Solid),
+            Some("thru_hole_only") => Some(Self::ThermalPth),
+            Some("no") => Some(Self::None),
+            Some(_) => None,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Solid => "solid",
             Self::Thermal => "thermal",
+            Self::ThermalPth => "thermal_pth",
             Self::None => "none",
         }
+    }
+}
+
+/// The `island_removal` argument: which isolated islands of a zone's fill
+/// KiCad removes (`ISLAND_REMOVAL_MODE`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum IslandRemoval {
+    Always,
+    Never,
+    /// Those smaller than the zone's minimum island area.
+    Area,
+}
+
+impl IslandRemoval {
+    /// `always` is KiCad's default for a new zone (`zone_settings.cpp:81`), so
+    /// it is ours.
+    fn parse(value: &serde_json::Value) -> Result<Self, CallToolResult> {
+        match value {
+            serde_json::Value::Null => Ok(Self::Always),
+            serde_json::Value::String(name) => match name.as_str() {
+                "always" => Ok(Self::Always),
+                "never" => Ok(Self::Never),
+                "area" => Ok(Self::Area),
+                other => Err(invalid_arg(
+                    "island_removal",
+                    &format!("unknown value '{other}'; expected 'always', 'never' or 'area'"),
+                )),
+            },
+            _ => Err(invalid_arg(
+                "island_removal",
+                "must be 'always', 'never' or 'area'",
+            )),
+        }
+    }
+
+    fn as_ipc(self) -> copperpour_ipc::gen::kiapi::board::types::IslandRemovalMode {
+        use copperpour_ipc::gen::kiapi::board::types::IslandRemovalMode;
+        match self {
+            Self::Always => IslandRemovalMode::IrmAlways,
+            Self::Never => IslandRemovalMode::IrmNever,
+            Self::Area => IslandRemovalMode::IrmArea,
+        }
+    }
+
+    /// The mode KiCad reports for a zone over IPC; `None` for `IRM_UNKNOWN`.
+    pub(crate) fn from_ipc(value: i32) -> Option<Self> {
+        use copperpour_ipc::gen::kiapi::board::types::IslandRemovalMode;
+        match IslandRemovalMode::try_from(value).ok()? {
+            IslandRemovalMode::IrmAlways => Some(Self::Always),
+            IslandRemovalMode::IrmNever => Some(Self::Never),
+            IslandRemovalMode::IrmArea => Some(Self::Area),
+            IslandRemovalMode::IrmUnknown => None,
+        }
+    }
+
+    /// `(island_removal_mode N)`: `ISLAND_REMOVAL_MODE`'s value.
+    fn file_mode(self) -> u8 {
+        match self {
+            Self::Always => 0,
+            Self::Never => 1,
+            Self::Area => 2,
+        }
+    }
+
+    /// The mode a saved `(island_removal_mode N)` gives, read as KiCad 10.0.8's
+    /// parser reads it: a value it does not take leaves `always`
+    /// (`pcb_io_kicad_sexpr_parser.cpp:8006-8007`, `:8262-8269`).
+    pub(crate) fn from_file_mode(mode: i64) -> Self {
+        match mode {
+            1 => Self::Never,
+            2 => Self::Area,
+            _ => Self::Always,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::Never => "never",
+            Self::Area => "area",
+        }
+    }
+}
+
+/// KiCad's minimum island area for a new zone, in mm² (`zone_settings.cpp:82`).
+pub(crate) const DEFAULT_MIN_ISLAND_AREA_MM2: f64 = 10.0;
+
+/// The largest island area a KiCad board file holds, in mm²: KiCad 10.0.8
+/// reads `(island_area_min …)` as an `int` of mm² × 10⁶, clamped at
+/// `INT_MAX - 10` (`pcb_io_kicad_sexpr_parser.cpp:94`, `:217-227`, `:8271-8276`).
+pub(crate) const MAX_MIN_ISLAND_AREA_MM2: f64 = (i32::MAX - 10) as f64 / 1_000_000.0;
+
+/// A zone's thermal relief and island removal, as `add_zone`'s arguments give
+/// them, KiCad's defaults for those left out, a spoke no narrower than
+/// `min_width`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct ZoneFill {
+    thermal_gap: f64,
+    thermal_spoke_width: f64,
+    islands: IslandRemoval,
+    /// Only with [`IslandRemoval::Area`].
+    min_island_area_mm2: Option<f64>,
+}
+
+impl ZoneFill {
+    fn from_args(args: &serde_json::Value, min_width: f64) -> Result<Self, CallToolResult> {
+        let thermal_gap = optional_positive_mm(args, "thermal_gap")?
+            .unwrap_or(copperpour_ipc::builders::ZONE_THERMAL_RELIEF_MM);
+        // KiCad's fill draws no spoke narrower than the zone's minimum width
+        // (`zone_filler.cpp:3499-3501`). A spoke width left out is at least
+        // min_width, as KiCad raises a pad's own spoke width to it
+        // (`drc_engine.cpp:1264-1272`); one given narrower is refused, as
+        // KiCad's zone dialog refuses it (`panel_zone_properties.cpp:418-422`).
+        let thermal_spoke_width = match optional_positive_mm(args, "thermal_spoke_width")? {
+            None => copperpour_ipc::builders::ZONE_THERMAL_RELIEF_MM.max(min_width),
+            Some(width)
+                if copperpour_ipc::builders::mm_to_nm(width)
+                    < copperpour_ipc::builders::mm_to_nm(min_width) =>
+            {
+                return Err(invalid_arg(
+                    "thermal_spoke_width",
+                    &format!(
+                        "{width} mm is narrower than min_width ({min_width} mm); KiCad's fill \
+                         draws no spoke narrower than a zone's minimum width. Pass a \
+                         thermal_spoke_width of at least min_width."
+                    ),
+                ));
+            }
+            Some(width) => width,
+        };
+        let islands = IslandRemoval::parse(&args["island_removal"])?;
+        let area = match &args["min_island_area_mm2"] {
+            serde_json::Value::Null => None,
+            value => match value.as_f64().filter(|area| area.is_finite()) {
+                Some(area) if (0.0..=MAX_MIN_ISLAND_AREA_MM2).contains(&area) => Some(area),
+                _ => {
+                    return Err(invalid_arg(
+                        "min_island_area_mm2",
+                        &format!(
+                            "must be a number of mm² from 0 to {MAX_MIN_ISLAND_AREA_MM2}, the \
+                             largest island area a KiCad board file holds"
+                        ),
+                    ))
+                }
+            },
+        };
+        let min_island_area_mm2 = match (islands, area) {
+            (IslandRemoval::Area, area) => Some(area.unwrap_or(DEFAULT_MIN_ISLAND_AREA_MM2)),
+            (_, None) => None,
+            (_, Some(_)) => {
+                return Err(invalid_arg(
+                    "min_island_area_mm2",
+                    "applies only with island_removal 'area'",
+                ))
+            }
+        };
+        Ok(Self {
+            thermal_gap,
+            thermal_spoke_width,
+            islands,
+            min_island_area_mm2,
+        })
+    }
+
+    /// The tokens KiCad 10.0.8 writes inside a zone's `(fill …)` after its
+    /// fill state, in its order (`pcb_io_kicad_sexpr.cpp:3000-3033`).
+    fn sexp(&self) -> String {
+        let area = match self.min_island_area_mm2 {
+            Some(area) => format!(" (island_area_min {area})"),
+            None => String::new(),
+        };
+        format!(
+            "(thermal_gap {}) (thermal_bridge_width {}) (island_removal_mode {}){area}",
+            self.thermal_gap,
+            self.thermal_spoke_width,
+            self.islands.file_mode()
+        )
     }
 }
 
@@ -838,10 +1048,19 @@ pub(crate) fn zone_schema() -> serde_json::Value {
             "priority":   { "type": "integer", "description": "Higher priority wins where zones overlap", "default": 0, "minimum": 0 },
             "pad_connection": {
                 "type": "string",
-                "description": "How the pour attaches to pads on its net",
-                "enum": ["solid", "thermal", "none"],
+                "description": "How the pour attaches to pads on its net; 'thermal_pth' gives plated through-hole pads thermal reliefs and other pads solid copper",
+                "enum": ["solid", "thermal", "thermal_pth", "none"],
                 "default": "thermal"
-            }
+            },
+            "thermal_gap": { "type": "number", "description": "Gap between a pad and the pour round its thermal relief, in mm", "default": copperpour_ipc::builders::ZONE_THERMAL_RELIEF_MM, "exclusiveMinimum": 0 },
+            "thermal_spoke_width": { "type": "number", "description": "Width of thermal relief spokes in mm, at least min_width: KiCad's fill draws no narrower spoke. Left out, 0.5 or min_width if wider", "exclusiveMinimum": 0 },
+            "island_removal": {
+                "type": "string",
+                "description": "Which isolated islands of the fill KiCad removes: all, none, or those smaller than min_island_area_mm2",
+                "enum": ["always", "never", "area"],
+                "default": "always"
+            },
+            "min_island_area_mm2": { "type": "number", "description": "With island_removal 'area' only, the smallest island kept, in mm²; 10 if left out", "minimum": 0, "maximum": MAX_MIN_ISLAND_AREA_MM2 }
         },
         "required": ["board", "net_name", "layer", "points"]
     })
@@ -1343,7 +1562,7 @@ fn format_npth_footprint(x: f64, y: f64, spec: &MountingHoleSpec) -> String {
 ///
 /// Only the fallback path writes this; the live-KiCad path goes through
 /// [`copperpour_ipc::builders::build_zone`], and the two are kept in step by
-/// sharing the thermal-relief and hatch-pitch constants.
+/// taking the same [`ZoneFill`] and sharing the hatch-pitch constant.
 #[allow(clippy::too_many_arguments)]
 fn format_zone_polygon(
     net: &copperpour_sexp::net::NetRef,
@@ -1354,6 +1573,7 @@ fn format_zone_polygon(
     name: &str,
     priority: u32,
     connection: PadConnection,
+    fill: &ZoneFill,
 ) -> String {
     let uuid = new_uuid();
     let pts: String = points
@@ -1374,16 +1594,16 @@ fn format_zone_polygon(
         format!("\n    (priority {priority})")
     };
     let connect = connection.sexp_token();
-    let thermal = copperpour_ipc::builders::ZONE_THERMAL_RELIEF_MM;
     let hatch_pitch = copperpour_ipc::builders::ZONE_BORDER_PITCH_MM;
     format!(
         "\n  (zone {net_nodes} {layer_node}{name_node} (uuid \"{uuid}\"){priority_node}\n    \
          (hatch edge {hatch_pitch})\n    (connect_pads{connect} (clearance {clearance}))\n    \
          (min_thickness {min_width})\n    \
-         (fill yes (thermal_gap {thermal}) (thermal_bridge_width {thermal}))\n    \
+         (fill yes {fill})\n    \
          (polygon (pts{pts}\n    ))\n  )",
         net_nodes = net.zone_net_nodes(),
         layer_node = net.zone_layer_node(layer),
+        fill = fill.sexp(),
     )
 }
 
@@ -3857,6 +4077,10 @@ pub(crate) async fn add_zone_impl(
             ))
         }
     };
+    let fill = match ZoneFill::from_args(args, min_width) {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
     let pts_arr = match args["points"].as_array() {
         Some(a) => a.clone(),
         None => {
@@ -3918,6 +4142,15 @@ pub(crate) async fn add_zone_impl(
             name: &name_ipc,
             priority,
             connection: connection.as_ipc(),
+            thermal_gap_mm: fill.thermal_gap,
+            thermal_spoke_width_mm: fill.thermal_spoke_width,
+            island_mode: fill.islands.as_ipc(),
+            // KiCad keeps the area it is sent whatever the mode (`zone.cpp:408`),
+            // and a closed board's zone without `(island_area_min …)` reloads
+            // with the default, so that is what is sent outside `area`.
+            min_island_area_mm2: fill
+                .min_island_area_mm2
+                .unwrap_or(DEFAULT_MIN_ISLAND_AREA_MM2),
         })
     })
     .await?;
@@ -3954,7 +4187,7 @@ pub(crate) async fn add_zone_impl(
         ));
     };
     let zone_sexp = format_zone_polygon(
-        &net, &layer, clearance, min_width, &points, &zone_name, priority, connection,
+        &net, &layer, clearance, min_width, &points, &zone_name, priority, connection, &fill,
     );
 
     let close_pos = content.rfind(')').unwrap_or(content.len());
@@ -7406,11 +7639,224 @@ mod zone_net_format_tests {
         let z = &after[after.find("(zone").expect("zone written")..];
         assert!(z.contains("(connect_pads (clearance 0.2))"), "{z}");
         assert!(z.contains("(min_thickness 0.2)"), "{z}");
+        assert!(
+            z.contains(
+                "(fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5) (island_removal_mode 0))"
+            ),
+            "{z}"
+        );
         assert!(!z.contains("(priority"), "priority 0 is implicit: {z}");
         assert!(
             !z.contains("(name"),
             "an unnamed zone gets no name node: {z}"
         );
+    }
+
+    #[tokio::test]
+    async fn the_thermal_and_island_settings_reach_the_s_expression() {
+        let (result, after) = zone_with(
+            KICAD_10,
+            json!({
+                "pad_connection": "thermal_pth", "thermal_gap": 0.3, "thermal_spoke_width": 0.4,
+                "island_removal": "area", "min_island_area_mm2": 2.5
+            }),
+        )
+        .await;
+        assert!(!result.is_error, "{}", text_of(&result));
+        let z = &after[after.find("(zone").expect("zone written")..];
+        assert!(z.contains("(connect_pads thru_hole_only (clearance"), "{z}");
+        assert!(
+            z.contains(
+                "(fill yes (thermal_gap 0.3) (thermal_bridge_width 0.4) (island_removal_mode 2) \
+                 (island_area_min 2.5))"
+            ),
+            "{z}"
+        );
+
+        let (result, after) = zone_with(KICAD_10, json!({ "island_removal": "never" })).await;
+        assert!(!result.is_error, "{}", text_of(&result));
+        let z = &after[after.find("(zone").expect("zone written")..];
+        assert!(z.contains("(island_removal_mode 1))"), "{z}");
+        assert!(!z.contains("island_area_min"), "{z}");
+
+        let (_, after) = zone_with(KICAD_10, json!({ "island_removal": "area" })).await;
+        let z = &after[after.find("(zone").expect("zone written")..];
+        assert!(
+            z.contains("(island_removal_mode 2) (island_area_min 10))"),
+            "KiCad's default area: {z}"
+        );
+    }
+
+    /// Every argument this change adds is refused by name when it cannot be
+    /// sent, and nothing is written.
+    #[tokio::test]
+    async fn each_bad_thermal_or_island_argument_is_refused_by_name() {
+        for (extra, field) in [
+            (json!({ "thermal_gap": 0 }), "thermal_gap"),
+            (json!({ "thermal_gap": "0.3" }), "thermal_gap"),
+            (
+                json!({ "thermal_spoke_width": -0.4 }),
+                "thermal_spoke_width",
+            ),
+            (json!({ "island_removal": "small" }), "island_removal"),
+            (json!({ "island_removal": 2 }), "island_removal"),
+            (
+                json!({ "island_removal": "area", "min_island_area_mm2": -1 }),
+                "min_island_area_mm2",
+            ),
+            (
+                json!({ "island_removal": "area", "min_island_area_mm2": 2147.484 }),
+                "min_island_area_mm2",
+            ),
+            (json!({ "min_island_area_mm2": 2.5 }), "min_island_area_mm2"),
+            (
+                json!({ "island_removal": "never", "min_island_area_mm2": 2.5 }),
+                "min_island_area_mm2",
+            ),
+        ] {
+            let (result, after) = zone_with(KICAD_10, extra.clone()).await;
+            assert!(result.is_error, "{extra}: {}", text_of(&result));
+            let body = body_of(&result);
+            assert_eq!(
+                body["error"]["kind"],
+                json!("invalid_argument"),
+                "{extra}: {body}"
+            );
+            assert_eq!(body["error"]["field"], json!(field), "{extra}: {body}");
+            assert_eq!(after, KICAD_10, "{extra}: file must be untouched");
+        }
+    }
+
+    /// KiCad's zone dialog refuses a spoke narrower than the minimum width,
+    /// and so does `add_zone`.
+    #[tokio::test]
+    async fn a_spoke_narrower_than_the_minimum_width_is_refused() {
+        let extra = json!({ "min_width": 0.3, "thermal_spoke_width": 0.25 });
+        let (result, after) = zone_with(KICAD_10, extra.clone()).await;
+        assert!(result.is_error, "{extra}: {}", text_of(&result));
+        let body = body_of(&result);
+        assert_eq!(
+            body["error"]["field"],
+            json!("thermal_spoke_width"),
+            "{extra}: {body}"
+        );
+        assert!(
+            body["error"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("narrower than min_width"),
+            "{extra}: {body}"
+        );
+        assert_eq!(after, KICAD_10, "{extra}: file must be untouched");
+        let (result, _) = zone_with(
+            KICAD_10,
+            json!({ "min_width": 0.6, "thermal_spoke_width": 0.6 }),
+        )
+        .await;
+        assert!(!result.is_error, "{}", text_of(&result));
+    }
+
+    /// A spoke width left out is KiCad's 0.5 mm, or `min_width` where that is
+    /// wider, so the fill does not skip it as narrower than the zone allows.
+    #[tokio::test]
+    async fn a_spoke_left_out_is_at_least_the_minimum_width() {
+        for (min_width, spoke) in [(0.3, "0.5"), (0.6, "0.6")] {
+            let (result, after) = zone_with(KICAD_10, json!({ "min_width": min_width })).await;
+            assert!(!result.is_error, "{min_width}: {}", text_of(&result));
+            let z = &after[after.find("(zone").expect("zone written")..];
+            assert!(
+                z.contains(&format!("(thermal_bridge_width {spoke})")),
+                "{min_width}: {z}"
+            );
+        }
+    }
+
+    /// Served, both zone tools refuse the new arguments by name, at the schema
+    /// gate or in the handler, write nothing, and add no pending report.
+    #[tokio::test]
+    async fn the_thermal_and_island_refusals_are_served_by_both_zone_tools() {
+        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .expect("handler builds");
+        #[cfg(feature = "issue-reporting")]
+        let reports = tempfile::tempdir().unwrap();
+        #[cfg(feature = "issue-reporting")]
+        let reporter = {
+            use crate::issue_reporting::{IssueReporter, IssueReportingConfig};
+            let reporter = std::sync::Arc::new(IssueReporter::with_overrides(
+                IssueReportingConfig {
+                    enabled: true,
+                    capture: true,
+                    automatic: false,
+                },
+                None,
+                Some(reports.path().join("pending-reports")),
+                None,
+                None,
+                "stdio".into(),
+                None,
+            ));
+            handler.set_issue_reporter(reporter.clone());
+            let config = reporter.effective_config();
+            assert!(config.enabled && config.capture && !config.automatic);
+            reporter
+        };
+        for tool in ["add_zone", "add_copper_pour"] {
+            for (extra, field) in [
+                (json!({ "thermal_gap": 0 }), "thermal_gap"),
+                (json!({ "island_removal": "small" }), "island_removal"),
+                (
+                    json!({ "island_removal": "area", "min_island_area_mm2": 3000 }),
+                    "min_island_area_mm2",
+                ),
+                (
+                    json!({ "min_width": 0.3, "thermal_spoke_width": 0.25 }),
+                    "thermal_spoke_width",
+                ),
+                (json!({ "min_island_area_mm2": 2.5 }), "min_island_area_mm2"),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("board.kicad_pcb");
+                std::fs::write(&path, KICAD_10).unwrap();
+                let mut args = json!({
+                    "board": path.to_str().unwrap(), "net_name": "GND", "layer": "B.Cu",
+                    "points": [ {"x": 0.0, "y": 0.0}, {"x": 10.0, "y": 0.0}, {"x": 10.0, "y": 10.0} ]
+                });
+                for (key, value) in extra.as_object().unwrap() {
+                    args[key] = value.clone();
+                }
+                let result =
+                    crate::tools::project_file_writer_tests::served_call(&handler, tool, args)
+                        .await;
+                let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+                assert!(result.is_error, "{tool} {extra}: {body}");
+                assert_eq!(
+                    body["error"]["kind"],
+                    json!("invalid_argument"),
+                    "{tool} {extra}: {body}"
+                );
+                assert_eq!(
+                    body["error"]["field"],
+                    json!(field),
+                    "{tool} {extra}: {body}"
+                );
+                assert!(
+                    body["message"].as_str().unwrap().contains(field)
+                        && !body["error"]["reason"].as_str().unwrap().is_empty(),
+                    "{tool} {extra}: {body}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(&path).unwrap(),
+                    KICAD_10,
+                    "{tool} {extra}"
+                );
+                #[cfg(feature = "issue-reporting")]
+                assert!(reporter.list_pending().is_empty(), "{tool} {extra}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -7425,7 +7871,7 @@ mod zone_net_format_tests {
         let (result, after) =
             zone_with(KICAD_10, json!({ "pad_connection": "thermal_relief" })).await;
         assert!(result.is_error, "{}", text_of(&result));
-        assert!(text_of(&result).contains("'solid', 'thermal' or 'none'"));
+        assert!(text_of(&result).contains("'solid', 'thermal', 'thermal_pth' or 'none'"));
         assert_eq!(after, KICAD_10, "file must be untouched");
     }
 

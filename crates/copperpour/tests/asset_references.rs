@@ -1053,6 +1053,8 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         // Specctra rule-area kind and export response field, not callable tools (#81).
         "fill_only",
         "rule_areas_not_exported",
+        // `add_zone`'s `pad_connection` value, not a callable tool.
+        "thermal_pth",
     ];
 
     let mut phantom = Vec::new();

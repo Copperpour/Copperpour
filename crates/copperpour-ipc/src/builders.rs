@@ -325,11 +325,10 @@ pub fn build_via(
     }
 }
 
-/// KiCad's default thermal-relief geometry. Kept as a constant because the
-/// S-expression fallback in `add_zone` writes the same numbers as
-/// `(thermal_gap …)` / `(thermal_bridge_width …)` — the two paths must produce
-/// the same zone or a board grown half over IPC and half over the file would
-/// fill differently.
+/// KiCad's default thermal-relief gap and spoke width for a new zone, and
+/// `add_zone`'s default for both on its IPC and S-expression paths alike — the
+/// two paths must produce the same zone or a board grown half over IPC and
+/// half over the file would fill differently.
 pub const ZONE_THERMAL_RELIEF_MM: f64 = 0.5;
 
 /// `(hatch edge 0.508)` — the border hatch pcbnew gives a freshly drawn zone.
@@ -354,6 +353,14 @@ pub struct ZoneSpec<'a> {
     pub priority: u32,
     /// How the pour attaches to pads on its net.
     pub connection: kiapi::board::types::ZoneConnectionStyle,
+    /// Gap between a pad and the pour round its thermal relief.
+    pub thermal_gap_mm: f64,
+    /// Width of a thermal relief's spokes.
+    pub thermal_spoke_width_mm: f64,
+    /// Which isolated islands KiCad's fill removes.
+    pub island_mode: kiapi::board::types::IslandRemovalMode,
+    /// The smallest island kept under `IrmArea`.
+    pub min_island_area_mm2: f64,
 }
 
 fn closed_polygon_outline(
@@ -385,9 +392,9 @@ fn closed_polygon_outline(
 /// hand KiCad a fill that ignores every clearance it knows about.
 pub fn build_zone(spec: &ZoneSpec<'_>, net_code: i32) -> kiapi::board::types::Zone {
     use kiapi::board::types::{
-        CopperZoneSettings, IslandRemovalMode, ThermalSpokeSettings, ZoneBorderSettings,
-        ZoneBorderStyle, ZoneConnectionSettings, ZoneCornerSmoothingMode, ZoneFillMode,
-        ZoneTeardropSettings, ZoneTeardropType, ZoneType,
+        CopperZoneSettings, ThermalSpokeSettings, ZoneBorderSettings, ZoneBorderStyle,
+        ZoneConnectionSettings, ZoneCornerSmoothingMode, ZoneFillMode, ZoneTeardropSettings,
+        ZoneTeardropType, ZoneType,
     };
 
     let outline = closed_polygon_outline(spec.points.iter().map(|&(x, y)| vec2(x, y)));
@@ -396,8 +403,8 @@ pub fn build_zone(spec: &ZoneSpec<'_>, net_code: i32) -> kiapi::board::types::Zo
         connection: Some(ZoneConnectionSettings {
             zone_connection: spec.connection as i32,
             thermal_spokes: Some(ThermalSpokeSettings {
-                width: Some(distance(ZONE_THERMAL_RELIEF_MM)),
-                gap: Some(distance(ZONE_THERMAL_RELIEF_MM)),
+                width: Some(distance(spec.thermal_spoke_width_mm)),
+                gap: Some(distance(spec.thermal_gap_mm)),
                 angle: Some(kiapi::common::types::Angle {
                     value_degrees: 45.0,
                 }),
@@ -405,8 +412,12 @@ pub fn build_zone(spec: &ZoneSpec<'_>, net_code: i32) -> kiapi::board::types::Zo
         }),
         clearance: Some(distance(spec.clearance_mm)),
         min_thickness: Some(distance(spec.min_thickness_mm)),
-        island_mode: IslandRemovalMode::IrmAlways as i32,
-        min_island_area: 0,
+        island_mode: spec.island_mode as i32,
+        // In nm². A board file keeps the area to 10⁻⁶ mm² (KiCad 10.0.8
+        // `pcb_io_kicad_sexpr_parser.cpp:8271-8276`), so it is sent at that
+        // resolution and the live zone holds what its save reloads.
+        min_island_area: ((spec.min_island_area_mm2 * 1_000_000.0).round() as u64)
+            .saturating_mul(1_000_000),
         fill_mode: ZoneFillMode::ZfmSolid as i32,
         // Only read when fill_mode is ZFM_HATCHED.
         hatch_settings: None,
@@ -1133,7 +1144,11 @@ pub(crate) mod tests {
                 min_thickness_mm: 0.25,
                 name: "ground pour",
                 priority: 2,
-                connection: ZoneConnectionStyle::ZcsFull,
+                connection: ZoneConnectionStyle::ZcsPthThermal,
+                thermal_gap_mm: 0.3,
+                thermal_spoke_width_mm: 0.4,
+                island_mode: IslandRemovalMode::IrmArea,
+                min_island_area_mm2: 0.1234567,
             },
             7,
         );
@@ -1183,12 +1198,18 @@ pub(crate) mod tests {
             settings.min_thickness.expect("min thickness").value_nm,
             250_000
         );
+        let connection = settings.connection.expect("connection");
         assert_eq!(
-            settings.connection.expect("connection").zone_connection,
-            ZoneConnectionStyle::ZcsFull as i32
+            connection.zone_connection,
+            ZoneConnectionStyle::ZcsPthThermal as i32
         );
+        let spokes = connection.thermal_spokes.expect("thermal spokes");
+        assert_eq!(spokes.gap.expect("thermal gap").value_nm, 300_000);
+        assert_eq!(spokes.width.expect("spoke width").value_nm, 400_000);
         assert_eq!(settings.fill_mode, ZoneFillMode::ZfmSolid as i32);
-        assert_eq!(settings.island_mode, IslandRemovalMode::IrmAlways as i32);
+        assert_eq!(settings.island_mode, IslandRemovalMode::IrmArea as i32);
+        // nm², at the 10⁻⁶ mm² a board file keeps.
+        assert_eq!(settings.min_island_area, 123_457_000_000);
     }
 
     /// A zone must go over the wire unfilled: the fill polygons are KiCad's to
@@ -1207,6 +1228,10 @@ pub(crate) mod tests {
                 name: "",
                 priority: 0,
                 connection: kiapi::board::types::ZoneConnectionStyle::ZcsThermal,
+                thermal_gap_mm: ZONE_THERMAL_RELIEF_MM,
+                thermal_spoke_width_mm: ZONE_THERMAL_RELIEF_MM,
+                island_mode: kiapi::board::types::IslandRemovalMode::IrmAlways,
+                min_island_area_mm2: 0.0,
             },
             1,
         );
@@ -1230,6 +1255,10 @@ pub(crate) mod tests {
                     name: "",
                     priority: 0,
                     connection: kiapi::board::types::ZoneConnectionStyle::ZcsThermal,
+                    thermal_gap_mm: ZONE_THERMAL_RELIEF_MM,
+                    thermal_spoke_width_mm: ZONE_THERMAL_RELIEF_MM,
+                    island_mode: kiapi::board::types::IslandRemovalMode::IrmAlways,
+                    min_island_area_mm2: 0.0,
                 },
                 1,
             );

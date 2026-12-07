@@ -891,7 +891,7 @@ fn verified_trace_delete_round_trips_through_live_kicad() {
 #[ignore = "requires a running KiCad GUI with its IPC API enabled"]
 fn adding_a_zone_creates_it_on_the_live_board() {
     use copperpour_ipc::gen::kiapi::board::types::{
-        BoardLayer, Zone, ZoneConnectionStyle, ZoneType,
+        BoardLayer, IslandRemovalMode, Zone, ZoneConnectionStyle, ZoneType,
     };
     use prost::Message;
 
@@ -944,6 +944,10 @@ fn adding_a_zone_creates_it_on_the_live_board() {
             name,
             priority: 2,
             connection: ZoneConnectionStyle::ZcsFull,
+            thermal_gap_mm: copperpour_ipc::builders::ZONE_THERMAL_RELIEF_MM,
+            thermal_spoke_width_mm: copperpour_ipc::builders::ZONE_THERMAL_RELIEF_MM,
+            island_mode: IslandRemovalMode::IrmAlways,
+            min_island_area_mm2: 0.0,
         })
         .expect("add_zone reported an error");
 

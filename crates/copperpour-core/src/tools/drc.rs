@@ -3050,6 +3050,10 @@ mod tests {
                 name: "issue408-live-refill",
                 priority: 1,
                 connection: kiapi::board::types::ZoneConnectionStyle::ZcsFull,
+                thermal_gap_mm: copperpour_ipc::builders::ZONE_THERMAL_RELIEF_MM,
+                thermal_spoke_width_mm: copperpour_ipc::builders::ZONE_THERMAL_RELIEF_MM,
+                island_mode: kiapi::board::types::IslandRemovalMode::IrmAlways,
+                min_island_area_mm2: 0.0,
             },
             net.netcode,
         );
