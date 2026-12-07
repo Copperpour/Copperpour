@@ -11,6 +11,11 @@ let snapshot;
 let busy = false;
 const initial = new Map();
 const events = new AbortController();
+const setup = document.querySelector("#client-setup");
+const setupStatus = document.querySelector("#setup-status");
+const setupClients = document.querySelector("#setup-clients");
+const setupExe = document.querySelector("#setup-executable");
+let settingUpClient = false;
 
 async function watchSession() {
   try {
@@ -33,8 +38,8 @@ function message(text, error = false) {
   status.toggleAttribute("data-error", error);
 }
 
-async function request(method, body) {
-  const response = await fetch("/settings", {
+async function request(method, body, path = "/settings") {
+  const response = await fetch(path, {
     method,
     headers: { "X-Settings-Token": token, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -65,7 +70,8 @@ function syncControls() {
   capture.disabled = busy || !enabled;
   form.elements.namedItem("issue_reporting.automatic").disabled = busy || !enabled || !capture.checked;
   save.disabled = busy || Object.keys(edits()).length === 0;
-  close.disabled = busy;
+  close.disabled = busy || settingUpClient;
+  setup.disabled = busy || settingUpClient;
 }
 
 function populate(state) {
@@ -109,6 +115,7 @@ close.addEventListener("click", async () => {
     await request("DELETE");
     events.abort();
     form.hidden = true;
+    setup.hidden = true;
     message("Settings session ended. You can close this tab.");
   } catch (error) {
     message(error.message, true);
@@ -122,5 +129,90 @@ request("GET").then(state => {
   form.hidden = false;
   syncControls();
   message("");
-  watchSession();
 }).catch(error => message(error.message, true));
+
+const registrationStatus = {
+  undetected: "Client profile not detected. Use manual setup if you already have this client.",
+  unconfigured: "Copperpour MCP is ready to install. Finish saving your changes in the client before installing.",
+  configured: "Copperpour MCP is configured.",
+  conflict: "Review the existing Copperpour entry. Check its executable, enabled state, and stdio transport using manual setup.",
+  unavailable: "Could not read the client profile. Check the profile path and use manual setup.",
+};
+
+function setupMessage(text, error = false) {
+  setupStatus.textContent = text;
+  setupStatus.toggleAttribute("data-error", error);
+}
+
+function appendText(parent, tag, text) {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  parent.append(element);
+  return element;
+}
+
+function renderClient(client) {
+  const card = document.createElement("section");
+  card.className = "client";
+  appendText(card, "h2", client.name);
+  appendText(card, "p", registrationStatus[client.mcp]);
+  if (client.mcp === "unconfigured") {
+    setupButton(card, client.id, "mcp", "Install Copperpour MCP");
+  }
+
+  const guidance = client.guidance;
+  const guidanceStatus = {
+    not_installed: "Native guidance is optional. Copperpour also serves guidance over MCP.",
+    current: "Native guidance matches this Copperpour build.",
+    ownership_out_of_sync: "Native guidance matches this build. Its ownership records need an update.",
+    out_of_sync: guidance.can_update
+      ? "Native guidance in the default install folders differs from this build. Local edits are preserved."
+      : "Native guidance differs from this build. Review local files using the guidance instructions.",
+  };
+  appendText(card, "p", guidanceStatus[guidance.state]);
+  if (guidance.can_update) {
+    setupButton(card, client.id, "guidance", "Update guidance");
+  }
+  if (client.config_path && client.mcp !== "undetected") {
+    appendText(card, "small", "MCP profile " + client.config_path);
+  }
+  return card;
+}
+
+async function loadClientSetup() {
+  const state = await request("GET", undefined, "/client-setup");
+  setupClients.replaceChildren(...state.clients.map(renderClient));
+  setupExe.textContent = "Copperpour executable " + state.executable;
+  setupExe.hidden = false;
+}
+
+function setupButton(card, client, action, label) {
+  const button = appendText(card, "button", label);
+  button.type = "button";
+  button.addEventListener("click", async () => {
+    if (busy || settingUpClient) return;
+    settingUpClient = true;
+    syncControls();
+    setupMessage("Applying change…");
+    let result;
+    try {
+      result = await request("POST", undefined, `/client-setup/${client}/${action}`);
+      setupMessage(result);
+    } catch (error) {
+      result = error.message;
+      setupMessage(result, true);
+    }
+    try {
+      await loadClientSetup();
+    } catch (error) {
+      setupClients.replaceChildren();
+      setupMessage(`${result} Could not refresh client status. ${error.message}`, true);
+    } finally {
+      settingUpClient = false;
+      syncControls();
+    }
+  });
+}
+
+loadClientSetup().then(() => setupMessage("")).catch(error => setupMessage(error.message, true));
+watchSession();

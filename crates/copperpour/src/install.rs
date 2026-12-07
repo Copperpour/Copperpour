@@ -5,17 +5,24 @@
 
 use crate::manifest::{AGENTS, HOOK_SKILLS, SKILLS};
 use anyhow::{bail, Context, Result};
+use copperpour_sexp::{writer::write_atomic_if_unchanged, SexpError};
+use fs4::FileExt;
+pub(crate) use guidance_publication::PendingPublication;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+mod guidance_publication;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
 pub enum InstallClient {
     #[default]
     Claude,
@@ -23,6 +30,13 @@ pub enum InstallClient {
 }
 
 impl InstallClient {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
     fn marker_name(self) -> &'static str {
         match self {
             Self::Claude => ".installed-claude",
@@ -76,18 +90,16 @@ impl FromStr for InstallClient {
 /// documentation rewrote `~/.claude`. A misspelled flag has the same shape —
 /// it changes nothing the caller asked for and everything they did not.
 pub fn client_from_args(args: &[String]) -> Result<InstallClient> {
-    client_from_args_allowing(args, &[])
+    client_from_args_allowing(args, false)
 }
 
 /// As [`client_from_args`], for the server invocation — which also carries
-/// `--config <path>`, parsed elsewhere in `main`.
+/// `--config <path>` and `--stdio`, parsed elsewhere in `main`.
 pub fn client_from_server_args(args: &[String]) -> Result<InstallClient> {
-    client_from_args_allowing(args, &["--config"])
+    client_from_args_allowing(args, true)
 }
 
-/// `also` names options that take a value and that this parser should step
-/// over rather than reject.
-fn client_from_args_allowing(args: &[String], also: &[&str]) -> Result<InstallClient> {
+fn client_from_args_allowing(args: &[String], server: bool) -> Result<InstallClient> {
     let mut selected = None;
     let mut index = 0;
     while index < args.len() {
@@ -101,7 +113,9 @@ fn client_from_args_allowing(args: &[String], also: &[&str]) -> Result<InstallCl
                 .context("--client requires 'claude' or 'codex'")?;
             selected = Some(value.parse()?);
             index += 2;
-        } else if also.contains(&arg) {
+        } else if server && arg == "--stdio" {
+            index += 1;
+        } else if server && arg == "--config" {
             if args.get(index + 1).is_none() {
                 bail!("{arg} requires a value");
             }
@@ -271,11 +285,14 @@ const PCM_SERVER_DIR: Option<&str> = if cfg!(all(target_os = "linux", target_arc
 /// The path `install` registers for this binary: `bin/copperpour` when the PCM
 /// launcher there runs it, since the server directory is a layout detail.
 fn registered_exe() -> Result<String> {
+    Ok(registered_executable()?.to_string_lossy().into_owned())
+}
+
+pub(crate) fn registered_executable() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
-    let exe = PCM_SERVER_DIR
+    Ok(PCM_SERVER_DIR
         .and_then(|dir| pcm_launcher_for(&exe, dir))
-        .unwrap_or(exe);
-    Ok(exe.to_string_lossy().into_owned())
+        .unwrap_or(exe))
 }
 
 /// `<plugins>/bin/copperpour` when `exe` is `<plugins>/<server_dir>/copperpour`
@@ -336,14 +353,36 @@ struct InstallPaths {
 
 impl InstallPaths {
     fn for_current_user() -> Result<Self> {
-        Ok(Self {
-            home: copperpour_core::app_dirs::home_dir()
-                .context("could not locate home directory")?,
-        })
+        let home =
+            copperpour_core::app_dirs::home_dir().context("could not locate home directory")?;
+        Ok(Self::for_home(home))
+    }
+
+    fn for_home(home: PathBuf) -> Self {
+        Self { home }
     }
 
     fn data_dir(&self) -> PathBuf {
         copperpour_core::app_dirs::user_dir(&self.home, true)
+    }
+
+    /// One lock for both clients, held from ownership read through the last
+    /// metadata write.
+    fn lock_guidance(&self) -> Result<GuidanceLock> {
+        let path = self.home.join(".copperpour-guidance.lock");
+        if fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.is_file()) {
+            bail!("The native guidance lock must be a regular file.");
+        }
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+            .context("Could not open the native guidance lock")?;
+        <fs::File as FileExt>::try_lock(&lock)
+            .context("Could not lock native guidance. If another Copperpour process is updating guidance, wait for it to finish and retry")?;
+        Ok(GuidanceLock(lock))
     }
 
     fn skills_dir(&self, client: InstallClient) -> PathBuf {
@@ -373,14 +412,57 @@ impl InstallPaths {
         self.data_dir().join(client.checked_name())
     }
 
+    fn pending_guidance(&self, client: InstallClient) -> PathBuf {
+        self.data_dir()
+            .join(format!(".guidance-pending-{}", client.id()))
+    }
+
+    /// Keep a retry visible even when the previous manifest and cached check
+    /// are unchanged. Called before the first create-only publication.
+    fn mark_pending_guidance(&self, client: InstallClient) -> std::io::Result<()> {
+        let path = self.pending_guidance(client);
+        match fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+        {
+            Ok(file) => file.sync_all()?,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists
+                    && fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) => {}
+            Err(error) => return Err(error),
+        }
+        sync_parent_directory(&path)
+    }
+
     fn installed_manifest(&self, client: InstallClient) -> PathBuf {
         self.data_dir().join(client.manifest_name())
+    }
+}
+
+pub(crate) fn lock_guidance_for_home(home: &Path) -> Result<GuidanceLock> {
+    InstallPaths::for_home(home.to_path_buf()).lock_guidance()
+}
+
+pub(crate) struct GuidanceLock(fs::File);
+
+impl Drop for GuidanceLock {
+    fn drop(&mut self) {
+        // A fork can retain an open file description until exec. Release
+        // the advisory lock when the writer's critical section ends.
+        if let Err(error) = <fs::File as FileExt>::unlock(&self.0) {
+            tracing::warn!(%error, "could not explicitly release the native guidance lock");
+        }
     }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
 struct InstalledManifest {
     version: String,
+    /// During a version advance the manifest is published before its marker.
+    /// Both marker versions refer to the same ownership record in that window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_version: Option<String>,
     /// Map of `<kind>:<name>` (e.g. `skill:copperpour/SKILL.md`,
     /// `agent:kicad-reviewer.md`) to lowercase hex SHA-256 of the bytes written.
     files: BTreeMap<String, String>,
@@ -398,6 +480,14 @@ struct InstalledHookRecord {
 }
 
 impl InstalledManifest {
+    fn marker_advance_pending(&self, marker: Option<&MarkerInfo>) -> bool {
+        self.version == build_version_label()
+            && self.previous_version.as_deref().is_some_and(|previous| {
+                previous != self.version
+                    && marker.and_then(|marker| marker.version.as_deref()) == Some(previous)
+            })
+    }
+
     fn current(
         client: InstallClient,
         paths: &InstallPaths,
@@ -426,6 +516,7 @@ impl InstalledManifest {
         }
         Ok(Self {
             version: build_version_label(),
+            previous_version: None,
             files,
             hooks,
         })
@@ -436,7 +527,7 @@ fn manifest_file_key(kind: &str, name: &str) -> String {
     format!("{kind}:{name}")
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     encode_hex(&Sha256::digest(bytes))
 }
 
@@ -452,7 +543,9 @@ fn read_installed_manifest(
     let marker_version = marker.version.as_deref()?;
     let raw = fs::read_to_string(paths.installed_manifest(client)).ok()?;
     let manifest: InstalledManifest = serde_json::from_str(&raw).ok()?;
-    (manifest.version == marker_version).then_some(manifest)
+    (manifest.version == marker_version
+        || manifest.previous_version.as_deref() == Some(marker_version))
+    .then_some(manifest)
 }
 
 fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -475,7 +568,13 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
         .and_then(|name| name.to_str())
         .unwrap_or("copperpour");
     let scratch = path.with_file_name(format!(".{file_name}.tmp-{}-{seq}", std::process::id()));
-    if let Err(error) = fs::write(&scratch, bytes) {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&scratch)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written {
         let _ = fs::remove_file(&scratch);
         return Err(error.into());
     }
@@ -483,6 +582,14 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&scratch);
         return Err(error.into());
     }
+    sync_parent_directory(path)?;
+    Ok(())
+}
+
+pub(crate) fn sync_parent_directory(_path: &Path) -> io::Result<()> {
+    // Same platform support as the atomic Copperpour document writers.
+    #[cfg(unix)]
+    fs::File::open(copperpour_sexp::writer::parent_directory(_path))?.sync_all()?;
     Ok(())
 }
 
@@ -492,7 +599,12 @@ fn write_installed_manifest(
     manifest: &InstalledManifest,
 ) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(manifest)?;
-    write_atomic_bytes(&paths.installed_manifest(client), &bytes)
+    let path = paths.installed_manifest(client);
+    write_atomic_bytes(&path, &bytes)?;
+    if fs::read(&path)? != bytes {
+        bail!("Could not verify the native guidance ownership record");
+    }
+    Ok(())
 }
 
 fn format_category_count(
@@ -573,6 +685,7 @@ fn format_install_summary(
 }
 
 fn run_install_at(client: InstallClient, paths: &InstallPaths, verbose: bool) -> Result<()> {
+    let _lock = paths.lock_guidance()?;
     if verbose {
         match client {
             InstallClient::Claude => {
@@ -639,6 +752,13 @@ fn run_install_at(client: InstallClient, paths: &InstallPaths, verbose: bool) ->
     write_atomic_bytes(&paths.marker(client), build_version_label().as_bytes())?;
     let manifest = InstalledManifest::current(client, paths, &exe_str, hooks_ok)?;
     write_installed_manifest(client, paths, &manifest)?;
+    if paths.pending_guidance(client).exists() {
+        for file in managed_files(client, paths) {
+            let base = managed_file_base_dir(client, paths, file.kind);
+            discard_pending_publication(&base, &file.path);
+        }
+        remove_if_present(&paths.pending_guidance(client))?;
+    }
     // The recorded check described the guidance this install just replaced;
     // a same-version re-init leaves the marker unchanged, so drop it.
     remove_if_present(&paths.guidance_checked(client))?;
@@ -750,7 +870,19 @@ fn install_skills(
     Ok((updated, unchanged))
 }
 
+fn discard_pending_publication(base: &Path, path: &Path) {
+    if path_has_symlink_under(base, path) {
+        return;
+    }
+    let removed = PendingPublication::find(path)
+        .and_then(|pending| pending.map_or(Ok(()), PendingPublication::remove));
+    if let Err(error) = removed {
+        tracing::warn!(path = %path.display(), %error, "could not clear guidance staging file");
+    }
+}
+
 fn run_uninstall_at(client: InstallClient, paths: &InstallPaths, verbose: bool) -> Result<()> {
+    let _lock = paths.lock_guidance()?;
     if verbose {
         println!("Uninstalling Copperpour guidance for {client}...\n");
     }
@@ -770,6 +902,7 @@ fn run_uninstall_at(client: InstallClient, paths: &InstallPaths, verbose: bool) 
         let agents_dir = paths.claude_agents_dir();
         for agent in AGENTS {
             let dest = agents_dir.join(agent.filename);
+            discard_pending_publication(&agents_dir, &dest);
             if dest.exists() {
                 fs::remove_file(&dest)?;
                 if verbose {
@@ -787,6 +920,7 @@ fn run_uninstall_at(client: InstallClient, paths: &InstallPaths, verbose: bool) 
     remove_if_present(&paths.marker(client))?;
     remove_if_present(&paths.installed_manifest(client))?;
     remove_if_present(&paths.guidance_checked(client))?;
+    remove_if_present(&paths.pending_guidance(client))?;
     if verbose {
         println!("\nDone.");
     }
@@ -957,6 +1091,106 @@ struct ClientGuidance {
     files: Vec<FileCheck>,
     hooks: Vec<HookCheck>,
     marker: Option<MarkerInfo>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct SettingsGuidance {
+    state: &'static str,
+    can_update: bool,
+}
+
+impl SettingsGuidance {
+    pub(crate) fn new(state: &'static str, can_update: bool) -> Self {
+        Self { state, can_update }
+    }
+}
+
+pub(crate) fn settings_guidance(client: InstallClient, home: &Path, exe: &str) -> SettingsGuidance {
+    let paths = InstallPaths::for_home(home.to_path_buf());
+    let guidance = inspect_guidance(client, &paths, exe);
+    let state = guidance.state();
+    let manifest = read_installed_manifest(client, &paths, guidance.marker.as_ref());
+    let repair_pending = state == GuidanceState::Current
+        && manifest.as_ref().is_some_and(|manifest| {
+            manifest.marker_advance_pending(guidance.marker.as_ref())
+                || ownership_needs_refresh(client, &paths, exe, manifest)
+        });
+    SettingsGuidance {
+        state: if repair_pending {
+            "ownership_out_of_sync"
+        } else {
+            state.as_str()
+        },
+        can_update: repair_pending || (state == GuidanceState::OutOfSync && manifest.is_some()),
+    }
+}
+
+fn ownership_needs_refresh(
+    client: InstallClient,
+    paths: &InstallPaths,
+    exe: &str,
+    recorded: &InstalledManifest,
+) -> bool {
+    let file_needs_refresh = managed_files(client, paths).into_iter().any(|file| {
+        let base = managed_file_base_dir(client, paths, file.kind);
+        !path_has_symlink_under(&base, &file.path)
+            && match recorded
+                .files
+                .get(&manifest_file_key(file.kind, &file.name))
+            {
+                Some(digest) => digest != &sha256_hex(file.content.as_bytes()),
+                None => PendingPublication::find(&file.path)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|pending| pending.proves_publication(&file.path)),
+            }
+    });
+    file_needs_refresh
+        || (client == InstallClient::Claude
+            && manifest_owns_hooks(recorded, exe)
+            && fs::symlink_metadata(paths.claude_settings_path()).is_ok_and(|meta| meta.is_file())
+            && InstalledManifest::current(client, paths, exe, true).is_ok_and(|current| {
+                current.hooks.iter().any(|(name, hook)| {
+                    recorded
+                        .hooks
+                        .get(name)
+                        .is_some_and(|record| record != hook)
+                })
+            }))
+}
+
+pub(crate) fn update_settings_guidance(
+    client: InstallClient,
+    home: &Path,
+    exe: &str,
+) -> Result<&'static str> {
+    let paths = InstallPaths::for_home(home.to_path_buf());
+    let mut guidance = inspect_guidance(client, &paths, exe);
+    match guidance.state() {
+        GuidanceState::NotInstalled => {
+            bail!("Native guidance is optional. See the installation instructions to install it.")
+        }
+        GuidanceState::Current | GuidanceState::OutOfSync => {}
+    }
+
+    let refresh = refresh_owned_guidance(client, &paths, exe, &mut guidance)?;
+    if refresh.uncertain {
+        bail!("{GUIDANCE_UPDATE_UNCERTAIN}");
+    }
+    if refresh.failed {
+        bail!(
+            "Some native guidance could not be updated. Updated {} items. Check for concurrent changes or file permission errors, then review the refreshed status.",
+            refresh.updated
+        );
+    }
+
+    Ok(match (guidance.state(), refresh.updated) {
+        (GuidanceState::Current, 0) if refresh.reconciled => "Native guidance ownership records updated.",
+        (GuidanceState::Current, 0) => "Native guidance is already current.",
+        (GuidanceState::Current, _) => "Native guidance updated. Start a new client session to load it.",
+        (_, 0) => "Remaining guidance differences need manual review. Local edits were kept.",
+        _ => "Unmodified guidance updated. Remaining differences need manual review. Start a new client session to load the updates.",
+    })
 }
 
 impl ClientGuidance {
@@ -1139,7 +1373,7 @@ fn format_shell_program(exe: &str) -> String {
     }
 }
 
-fn is_executable_file(path: &Path) -> bool {
+pub(crate) fn is_executable_file(path: &Path) -> bool {
     let Ok(metadata) = fs::metadata(path) else {
         return false;
     };
@@ -1285,17 +1519,19 @@ fn inspect_hooks(settings_path: &Path, exe_str: &str) -> Vec<HookCheck> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(serde_json::json!({})),
         Err(_) => None,
     };
+    classify_hooks(settings.as_ref(), exe_str)
+}
+
+fn classify_hooks(settings: Option<&serde_json::Value>, exe_str: &str) -> Vec<HookCheck> {
     let plan = settings
-        .clone()
+        .cloned()
         .and_then(|mut settings| apply_hooks(&mut settings, exe_str).ok());
     HOOK_SKILLS
         .iter()
         .enumerate()
         .map(|(index, hook)| {
             let (status, reason) = match (
-                settings
-                    .as_ref()
-                    .and_then(|settings| event_commands(settings, hook.event)),
+                settings.and_then(|settings| event_commands(settings, hook.event)),
                 plan.as_ref().map(|plan| plan[index].reason),
             ) {
                 (Some(commands), Some(init_reason)) => {
@@ -1572,10 +1808,22 @@ impl InstalledGuidanceProbe {
             let record = self.paths.guidance_checked(client);
             let marker = read_marker(client, &self.paths);
             let digest = self.bundle_digests.for_client(client);
-            detail[client.to_string().to_ascii_lowercase()] = match recorded_state(
-                &record,
-                &Self::checked_key(marker.as_ref(), digest),
-            ) {
+            let manifest_path = self.paths.installed_manifest(client);
+            let ownership = guidance_manifest_digest(&manifest_path);
+            let mut key = Self::checked_key(marker.as_ref(), digest, ownership.as_deref());
+            let marker_advance_pending = marker
+                .as_ref()
+                .and_then(|marker| marker.version.as_deref())
+                .is_some_and(|version| version != build_version_label())
+                && read_installed_manifest(client, &self.paths, marker.as_ref())
+                    .is_some_and(|manifest| manifest.marker_advance_pending(marker.as_ref()));
+            let pending = self.paths.pending_guidance(client).exists() || marker_advance_pending;
+            let cached = if pending {
+                None
+            } else {
+                recorded_state(&record, &key)
+            };
+            detail[client.id()] = match cached {
                 Some(state) => serde_json::json!({
                     "state": state,
                     "checked": "earlier",
@@ -1583,56 +1831,52 @@ impl InstalledGuidanceProbe {
                 }),
                 None => {
                     let mut guidance = inspect_guidance(client, &self.paths, &self.exe);
-                    if guidance.state() == GuidanceState::OutOfSync {
-                        if let Some(manifest) =
-                            read_installed_manifest(client, &self.paths, guidance.marker.as_ref())
-                        {
-                            let updated = auto_update_unmodified(
+                    let needs_refresh = pending
+                        || match guidance.state() {
+                            GuidanceState::OutOfSync => true,
+                            GuidanceState::Current => read_installed_manifest(
                                 client,
                                 &self.paths,
-                                &self.exe,
-                                &guidance,
-                                &manifest,
-                            );
-                            if updated > 0 {
-                                // Re-inspect on disk (post-write readback)
-                                // to verify the resulting state.
-                                guidance = inspect_guidance(client, &self.paths, &self.exe);
-                                if guidance.state() == GuidanceState::Current {
-                                    match write_atomic_bytes(
-                                        &self.paths.marker(client),
-                                        build_version_label().as_bytes(),
-                                    ) {
-                                        Ok(()) => {
-                                            if let Ok(current_manifest) = InstalledManifest::current(
-                                                client,
-                                                &self.paths,
-                                                &self.exe,
-                                                true,
-                                            ) {
-                                                if let Err(error) = write_installed_manifest(
-                                                    client,
-                                                    &self.paths,
-                                                    &current_manifest,
-                                                ) {
-                                                    tracing::warn!(
-                                                        "could not update {client} install manifest: {error:#}"
-                                                    );
-                                                }
-                                            }
-                                            guidance.marker = read_marker(client, &self.paths);
-                                        }
-                                        Err(error) => {
-                                            tracing::warn!(
-                                                "could not update {client} install marker: {error:#}"
-                                            );
-                                        }
-                                    }
+                                guidance.marker.as_ref(),
+                            )
+                            .is_some_and(|manifest| {
+                                ownership_needs_refresh(client, &self.paths, &self.exe, &manifest)
+                            }),
+                            GuidanceState::NotInstalled => false,
+                        };
+                    let retry_needed = if needs_refresh {
+                        match refresh_owned_guidance(client, &self.paths, &self.exe, &mut guidance)
+                        {
+                            Ok(refresh) => {
+                                // This digest and the refreshed status were observed under the
+                                // same lock. A later write cannot relabel a pending notice.
+                                key = Self::checked_key(
+                                    guidance.marker.as_ref(),
+                                    digest,
+                                    refresh.ownership_digest.as_deref(),
+                                );
+                                if refresh.uncertain {
+                                    notices.push(GUIDANCE_UPDATE_UNCERTAIN.to_owned());
                                 }
+                                refresh.uncertain || refresh.failed
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    "could not refresh {client} native guidance: {error:#}"
+                                );
+                                true
                             }
                         }
-                    }
-                    let key = Self::checked_key(guidance.marker.as_ref(), digest);
+                    } else {
+                        // Status inspection takes no write lock. Cache only if the
+                        // ownership files still identify the same snapshot.
+                        let observed = guidance_manifest_digest(&manifest_path);
+                        key != Self::checked_key(
+                            guidance.marker.as_ref(),
+                            digest,
+                            observed.as_deref(),
+                        )
+                    };
                     let state = guidance.state();
                     if let Some(notice) = guidance.notice() {
                         notices.push(notice);
@@ -1640,17 +1884,21 @@ impl InstalledGuidanceProbe {
                         // tool call consumes the notice (#722), so a
                         // non-KiCad session that only runs `initialize`
                         // does not silence the next session.
-                        pending_records.push(PendingGuidanceRecord {
-                            client,
-                            path: record,
-                            key,
-                            state,
-                        });
-                    } else if let Err(error) = record_state(&record, &key, state) {
-                        tracing::warn!(
-                            "could not record the {client} guidance check at {}: {error:#}",
-                            record.display()
-                        );
+                        if !retry_needed {
+                            pending_records.push(PendingGuidanceRecord {
+                                client,
+                                path: record,
+                                key,
+                                state,
+                            });
+                        }
+                    } else if !retry_needed {
+                        if let Err(error) = record_state(&record, &key, state) {
+                            tracing::warn!(
+                                "could not record the {client} guidance check at {}: {error:#}",
+                                record.display()
+                            );
+                        }
                     }
                     let mut entry = guidance.to_json();
                     entry["checked"] = "now".into();
@@ -1670,14 +1918,23 @@ impl InstalledGuidanceProbe {
     /// guidance stay quiet, while any binary upgrade that changes skills,
     /// agents, or hook matchers re-checks once (#697). The marker path is left
     /// out: it follows from `legacy`, and moving `HOME` is not a new install.
-    fn checked_key(marker: Option<&MarkerInfo>, bundle_digest: &str) -> serde_json::Value {
-        serde_json::json!({
+    fn checked_key(
+        marker: Option<&MarkerInfo>,
+        bundle_digest: &str,
+        ownership_digest: Option<&str>,
+    ) -> serde_json::Value {
+        let mut key = serde_json::json!({
             "marker": marker.map(|marker| serde_json::json!({
                 "version": marker.version,
                 "legacy": marker.legacy,
             })),
             "bundle_digest": bundle_digest,
-        })
+        });
+        // A repair can update ownership without changing the marker or bundle.
+        if let Some(ownership_digest) = ownership_digest {
+            key["ownership_digest"] = ownership_digest.into();
+        }
+        key
     }
 }
 
@@ -1704,6 +1961,10 @@ impl copperpour_core::guidance::GuidanceProbe for InstalledGuidanceProbe {
             reading.notice.take()
         })
     }
+}
+
+fn guidance_manifest_digest(path: &Path) -> Option<String> {
+    fs::read(path).ok().map(|bytes| sha256_hex(&bytes))
 }
 
 /// The state recorded for `key`, or `None` when this install was never
@@ -1764,21 +2025,200 @@ fn display_home_path(path: &Path, home: &Path) -> String {
         .unwrap_or_else(|_| path.display().to_string())
 }
 
-/// Automatically update unmodified (or newly bundled) files and hooks for an
-/// upgraded server when a recorded [`InstalledManifest`] proves the on-disk
-/// item has not been edited or deleted by the user (#731).
-///
-/// Returns how many items were updated. Never follows symlinks and never
-/// overwrites user-modified files or user-edited/shared hook entries.
+const GUIDANCE_UPDATE_UNCERTAIN: &str =
+    "Some native guidance changes or ownership records could not be verified. Inspect the files and status before retrying.";
+
+#[derive(Default)]
+struct GuidanceRefresh {
+    updated: usize,
+    uncertain: bool,
+    failed: bool,
+    reconciled: bool,
+    ownership_digest: Option<String>,
+    publications: Vec<PendingPublication>,
+    unresolved_publication: bool,
+}
+
+impl GuidanceRefresh {
+    /// An uncertain write may still have published the requested bytes. Re-read
+    /// them before recording ownership and retain the uncertainty for the caller.
+    fn observe_write(
+        &mut self,
+        path: &Path,
+        expected: &str,
+        result: Result<(), SexpError>,
+    ) -> bool {
+        match result {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "could not verify guidance write");
+                if matches!(error, SexpError::ReadbackMismatch { .. }) {
+                    self.uncertain = true;
+                    return fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+                        && fs::read(path).is_ok_and(|actual| actual == expected.as_bytes());
+                }
+                self.failed = true;
+                false
+            }
+        }
+    }
+
+    fn record_file_write(
+        &mut self,
+        file: &ManagedFile,
+        key: String,
+        digest: String,
+        result: Result<(), SexpError>,
+        manifest: &mut InstalledManifest,
+    ) {
+        if self.observe_write(&file.path, file.content, result) {
+            manifest.files.insert(key, digest);
+            self.updated += 1;
+        }
+    }
+}
+
+/// Update owned files while excluding other guidance writers, then inspect the
+/// published state before finalizing its ownership records.
+fn refresh_owned_guidance(
+    client: InstallClient,
+    paths: &InstallPaths,
+    exe: &str,
+    guidance: &mut ClientGuidance,
+) -> Result<GuidanceRefresh> {
+    let _lock = paths.lock_guidance()?;
+    let manifest_path = paths.installed_manifest(client);
+    // The marker and manifest may have changed since the caller checked status.
+    let marker = read_marker(client, paths);
+    let Some(mut manifest) = read_installed_manifest(client, paths, marker.as_ref()) else {
+        *guidance = inspect_guidance(client, paths, exe);
+        return Ok(GuidanceRefresh {
+            ownership_digest: guidance_manifest_digest(&manifest_path),
+            ..GuidanceRefresh::default()
+        });
+    };
+    let recovered = match recover_published_guidance(client, paths, &mut manifest) {
+        Ok(recovered) => recovered,
+        Err(error) => {
+            tracing::warn!("could not recover {client} guidance ownership: {error:#}");
+            *guidance = inspect_guidance(client, paths, exe);
+            return Ok(GuidanceRefresh {
+                uncertain: true,
+                ownership_digest: guidance_manifest_digest(&manifest_path),
+                ..GuidanceRefresh::default()
+            });
+        }
+    };
+    let (mut refresh, mut next_manifest) = auto_update_unmodified(client, paths, exe, &manifest);
+    refresh.reconciled = recovered;
+    *guidance = inspect_guidance(client, paths, exe);
+    let advance_version = (refresh.updated > 0 || manifest.marker_advance_pending(marker.as_ref()))
+        && !refresh.uncertain
+        && !refresh.failed
+        && guidance.state() == GuidanceState::Current;
+    if next_manifest != manifest || advance_version {
+        let saved = if advance_version {
+            let previous = marker.and_then(|marker| marker.version);
+            next_manifest.version = build_version_label();
+            finalize_owned_guidance(client, paths, next_manifest, previous)
+        } else {
+            write_installed_manifest(client, paths, &next_manifest)
+        };
+        match saved {
+            Ok(()) => refresh.reconciled = true,
+            Err(error) => {
+                tracing::warn!("could not persist updated {client} install manifest: {error:#}");
+                refresh.uncertain = true;
+            }
+        }
+        guidance.marker = read_marker(client, paths);
+    }
+    // Keep creation evidence while any writes or ownership changes need a retry.
+    if !refresh.uncertain && !refresh.failed {
+        for publication in refresh.publications.drain(..) {
+            if let Err(error) = publication.remove() {
+                tracing::warn!(%error, "could not clear guidance staging file");
+                refresh.failed = true;
+            }
+        }
+        if !refresh.failed && !refresh.unresolved_publication {
+            if let Err(error) = remove_if_present(&paths.pending_guidance(client)) {
+                tracing::warn!(%error, "could not clear pending guidance marker");
+                refresh.failed = true;
+            }
+        }
+    }
+    refresh.ownership_digest = guidance_manifest_digest(&manifest_path);
+    Ok(refresh)
+}
+
+fn finalize_owned_guidance(
+    client: InstallClient,
+    paths: &InstallPaths,
+    mut manifest: InstalledManifest,
+    previous_version: Option<String>,
+) -> Result<()> {
+    // Publishing the manifest first keeps ownership readable if the process
+    // stops before the marker advances.
+    manifest.previous_version = previous_version.filter(|version| version != &manifest.version);
+    write_installed_manifest(client, paths, &manifest)?;
+    let marker = paths.marker(client);
+    write_atomic_bytes(&marker, manifest.version.as_bytes())?;
+    if fs::read(&marker)? != manifest.version.as_bytes() {
+        bail!("Could not verify the native guidance install marker");
+    }
+    Ok(())
+}
+
+/// Commit recovered ownership before replacing any of the published files.
+/// Otherwise a newer bundle could replace a pending file's inode and lose the
+/// only evidence of its ownership if the manifest commit fails again.
+fn recover_published_guidance(
+    client: InstallClient,
+    paths: &InstallPaths,
+    manifest: &mut InstalledManifest,
+) -> Result<bool> {
+    // A previous attempt can leave a visible manifest after its directory sync
+    // failed. Sync it before using it to replace a pending inode or clear the
+    // staging evidence. Resolve links as the manifest writer does.
+    #[cfg(unix)]
+    if paths.pending_guidance(client).exists() {
+        let target = fs::canonicalize(paths.installed_manifest(client))?;
+        fs::File::open(&target)?.sync_all()?;
+        sync_parent_directory(&target)?;
+    }
+
+    let count = manifest.files.len();
+    for file in managed_files(client, paths) {
+        let key = manifest_file_key(file.kind, &file.name);
+        let base = managed_file_base_dir(client, paths, file.kind);
+        if manifest.files.contains_key(&key) || path_has_symlink_under(&base, &file.path) {
+            continue;
+        }
+        if let Some(publication) = PendingPublication::find(&file.path)
+            .ok()
+            .flatten()
+            .filter(|publication| publication.proves_publication(&file.path))
+        {
+            manifest.files.insert(key, publication.digest);
+        }
+    }
+    let recovered = manifest.files.len() != count;
+    if recovered {
+        write_installed_manifest(client, paths, manifest)?;
+    }
+    Ok(recovered)
+}
+
+/// Update only unmodified, owned items and newly bundled items.
 fn auto_update_unmodified(
     client: InstallClient,
     paths: &InstallPaths,
     exe_str: &str,
-    guidance: &ClientGuidance,
     manifest: &InstalledManifest,
-) -> usize {
+) -> (GuidanceRefresh, InstalledManifest) {
     let mut next_manifest = manifest.clone();
-    let mut updated = 0;
+    let mut refresh = GuidanceRefresh::default();
 
     for file in managed_files(client, paths) {
         let base_dir = managed_file_base_dir(client, paths, file.kind);
@@ -1787,66 +2227,89 @@ fn auto_update_unmodified(
         }
         let key = manifest_file_key(file.kind, &file.name);
         let expected_digest = sha256_hex(file.content.as_bytes());
-        match fs::read(&file.path) {
-            Ok(bytes) if bytes == file.content.as_bytes() => {
-                next_manifest.files.insert(key, expected_digest);
+        let pending = match PendingPublication::find(&file.path) {
+            Ok(pending) => pending,
+            Err(error) => {
+                tracing::warn!(path = %file.path.display(), %error, "could not inspect pending guidance");
+                refresh.failed = true;
+                continue;
             }
-            Ok(bytes) => {
-                if manifest.files.get(&key).map(String::as_str) == Some(sha256_hex(&bytes).as_str())
-                {
-                    match write_atomic_bytes(&file.path, file.content.as_bytes()) {
-                        Ok(()) => {
-                            next_manifest.files.insert(key, expected_digest);
-                            updated += 1;
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                "could not auto-update {client} guidance file {}: {error:#}",
-                                file.path.display()
-                            );
+        };
+        let owned_digest = manifest.files.get(&key).map(String::as_str);
+
+        match fs::read_to_string(&file.path) {
+            Ok(source) => {
+                if owned_digest.is_some() {
+                    if source == file.content {
+                        next_manifest.files.insert(key, expected_digest);
+                    } else if owned_digest == Some(sha256_hex(source.as_bytes()).as_str()) {
+                        let result = write_atomic_if_unchanged(&file.path, &source, file.content);
+                        refresh.record_file_write(
+                            &file,
+                            key,
+                            expected_digest,
+                            result,
+                            &mut next_manifest,
+                        );
+                    }
+                }
+                refresh.publications.extend(pending);
+            }
+            // Only create newly bundled files. A previously tracked file
+            // that is absent may have been deleted by the user.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && owned_digest.is_none() =>
+            {
+                // Staging alone cannot show whether the target was published
+                // and then removed. Keep that evidence for manual review.
+                if pending.is_some() {
+                    refresh.unresolved_publication = true;
+                    continue;
+                }
+                let result = paths
+                    .mark_pending_guidance(client)
+                    .map_err(SexpError::from)
+                    .and_then(|()| {
+                        PendingPublication::publish(&file.path, file.content, expected_digest)
+                    });
+                match result {
+                    Ok(publication) => {
+                        next_manifest.files.insert(key, publication.digest.clone());
+                        refresh.publications.push(publication);
+                        refresh.updated += 1;
+                    }
+                    Err(error) => {
+                        tracing::warn!(path = %file.path.display(), %error, "could not publish new guidance");
+                        if matches!(error, SexpError::ReadbackMismatch { .. }) {
+                            refresh.uncertain = true;
+                        } else {
+                            refresh.failed = true;
                         }
                     }
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // Only create files that were newly added in this bundle; if
-                // the previous manifest recorded it, the user deleted it.
-                if !manifest.files.contains_key(&key) {
-                    match write_atomic_bytes(&file.path, file.content.as_bytes()) {
-                        Ok(()) => {
-                            next_manifest.files.insert(key, expected_digest);
-                            updated += 1;
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                "could not auto-install new {client} guidance file {}: {error:#}",
-                                file.path.display()
-                            );
-                        }
-                    }
-                }
+                refresh.publications.extend(pending);
+            }
+            Err(error) if pending.is_some() => {
+                tracing::warn!(path = %file.path.display(), %error, "could not read pending guidance");
+                refresh.failed = true;
             }
             Err(_) => {}
         }
     }
 
     if client == InstallClient::Claude {
-        updated += auto_update_unmodified_hooks(
+        auto_update_unmodified_hooks(
             &paths.claude_settings_path(),
             exe_str,
-            &guidance.hooks,
             manifest,
             &mut next_manifest,
+            &mut refresh,
         );
     }
 
-    if updated > 0 {
-        if let Err(error) = write_installed_manifest(client, paths, &next_manifest) {
-            tracing::warn!("could not persist updated {client} install manifest: {error:#}");
-        }
-    }
-
-    updated
+    (refresh, next_manifest)
 }
 
 /// Returns `true` when `settings` holds a sole-handler entry matching the exact
@@ -1906,37 +2369,42 @@ fn settings_has_unmodified_hook(
     matching_sole == 1 && total_ours == 1
 }
 
+fn manifest_owns_hooks(manifest: &InstalledManifest, exe: &str) -> bool {
+    manifest
+        .hooks
+        .iter()
+        .all(|(name, recorded)| recorded.command == hook_command(exe, "hook", name))
+}
+
 fn auto_update_unmodified_hooks(
     settings_path: &Path,
     exe_str: &str,
-    hook_checks: &[HookCheck],
     manifest: &InstalledManifest,
     next_manifest: &mut InstalledManifest,
-) -> usize {
+    refresh: &mut GuidanceRefresh,
+) {
     if fs::symlink_metadata(settings_path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return 0;
+        return;
     }
     let Ok(raw) = fs::read_to_string(settings_path) else {
-        return 0;
+        return;
     };
     let Ok(mut settings) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return 0;
+        return;
     };
 
     // Hooks run a binary by path. Only the binary that installed them may
     // rewrite them; another copy (a dev build, a second client's install)
     // would silently repoint them at itself.
-    let installed_by_us = manifest
-        .hooks
-        .iter()
-        .all(|(name, recorded)| recorded.command == hook_command(exe_str, "hook", name));
-    if !installed_by_us {
-        return 0;
+    if !manifest_owns_hooks(manifest, exe_str) {
+        return;
     }
+    // Classify and plan against the same revision checked at replacement.
+    let hook_checks = classify_hooks(Some(&settings), exe_str);
     let mut hooks_to_update = Vec::new();
     for (hook, check) in HOOK_SKILLS.iter().zip(hook_checks.iter()) {
         match check.status {
-            ItemStatus::Current => {
+            ItemStatus::Current if manifest.hooks.contains_key(hook.name) => {
                 if let Ok(matcher) = hook_matcher(hook) {
                     next_manifest.hooks.insert(
                         hook.name.to_string(),
@@ -1960,12 +2428,12 @@ fn auto_update_unmodified_hooks(
                     hooks_to_update.push(hook);
                 }
             }
-            ItemStatus::Unreadable => {}
+            ItemStatus::Current | ItemStatus::Unreadable => {}
         }
     }
 
     if hooks_to_update.is_empty() {
-        return 0;
+        return;
     }
 
     let Some(hooks_obj) = settings.as_object_mut().and_then(|root| {
@@ -1973,7 +2441,7 @@ fn auto_update_unmodified_hooks(
             .or_insert_with(|| serde_json::json!({}))
             .as_object_mut()
     }) else {
-        return 0;
+        return;
     };
 
     let mut updated_hooks = Vec::new();
@@ -1991,35 +2459,31 @@ fn auto_update_unmodified_hooks(
     }
 
     if updated_hooks.is_empty() {
-        return 0;
+        return;
     }
 
-    match serde_json::to_string_pretty(&settings)
-        .map_err(anyhow::Error::from)
-        .and_then(|json| write_atomic_bytes(settings_path, json.as_bytes()))
-    {
-        Ok(()) => {
-            for hook in &updated_hooks {
-                if let Ok(matcher) = hook_matcher(hook) {
-                    next_manifest.hooks.insert(
-                        hook.name.to_string(),
-                        InstalledHookRecord {
-                            event: hook.event.to_string(),
-                            matcher,
-                            command: hook_command(exe_str, "hook", hook.name),
-                        },
-                    );
-                }
-            }
-            updated_hooks.len()
-        }
+    let json = match serde_json::to_string_pretty(&settings) {
+        Ok(json) => json,
         Err(error) => {
-            tracing::warn!(
-                "could not write auto-updated Claude settings at {}: {error:#}",
-                settings_path.display()
-            );
-            0
+            tracing::warn!("could not serialize updated Claude settings: {error:#}");
+            return;
         }
+    };
+    let result = write_atomic_if_unchanged(settings_path, &raw, &json);
+    if refresh.observe_write(settings_path, &json, result) {
+        for hook in &updated_hooks {
+            if let Ok(matcher) = hook_matcher(hook) {
+                next_manifest.hooks.insert(
+                    hook.name.to_string(),
+                    InstalledHookRecord {
+                        event: hook.event.to_string(),
+                        matcher,
+                        command: hook_command(exe_str, "hook", hook.name),
+                    },
+                );
+            }
+        }
+        refresh.updated += updated_hooks.len();
     }
 }
 
@@ -2224,12 +2688,11 @@ pub fn detect_kicad() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::isolated_state;
     use tempfile::TempDir;
 
     fn test_paths(temp: &TempDir) -> InstallPaths {
-        InstallPaths {
-            home: temp.path().to_path_buf(),
-        }
+        InstallPaths::for_home(temp.path().to_path_buf())
     }
 
     #[test]
@@ -3654,14 +4117,15 @@ mod tests {
                 serde_json::from_str(&fs::read_to_string(paths.guidance_checked(client)).unwrap())
                     .unwrap();
             assert_eq!(record["state"], state, "{client}");
-            assert_eq!(
-                record["key"],
-                serde_json::json!({
-                    "marker": {"version": version, "legacy": legacy},
-                    "bundle_digest": bundle_digest(client),
-                }),
-                "{client}"
-            );
+            let mut expected = serde_json::json!({
+                "marker": {"version": version, "legacy": legacy},
+                "bundle_digest": bundle_digest(client),
+            });
+            if !legacy {
+                let bytes = fs::read(paths.installed_manifest(client)).unwrap();
+                expected["ownership_digest"] = serde_json::json!(sha256_hex(&bytes));
+            }
+            assert_eq!(record["key"], expected, "{client}");
         }
     }
 
@@ -3967,7 +4431,18 @@ mod tests {
             run_install_at(client, &paths, false).unwrap();
         }
         start(&temp).detail();
+        #[cfg(unix)]
+        let inherited_descriptor = {
+            let lock = paths.lock_guidance().unwrap();
+            // An overlapping fork can retain an open description after the
+            // writer exits its critical section, until the child execs.
+            let inherited = lock.0.try_clone().unwrap();
+            assert!(paths.lock_guidance().is_err());
+            inherited
+        };
         run_uninstall_at(InstallClient::Codex, &paths, false).unwrap();
+        #[cfg(unix)]
+        drop(inherited_descriptor);
         assert!(!paths.guidance_checked(InstallClient::Codex).exists());
         assert!(paths.guidance_checked(InstallClient::Claude).exists());
     }
@@ -4215,6 +4690,12 @@ mod tests {
 
     #[test]
     fn unmodified_claude_and_codex_guidance_auto_updates_on_upgrade() {
+        if isolated_state::ran_in_child(
+            module_path!(),
+            "unmodified_claude_and_codex_guidance_auto_updates_on_upgrade",
+        ) {
+            return;
+        }
         use copperpour_core::guidance::GuidanceProbe;
         for client in [InstallClient::Claude, InstallClient::Codex] {
             let temp = TempDir::new().unwrap();
@@ -4265,6 +4746,12 @@ mod tests {
 
     #[test]
     fn mixed_upgrade_updates_unmodified_files_and_preserves_user_edits() {
+        if isolated_state::ran_in_child(
+            module_path!(),
+            "mixed_upgrade_updates_unmodified_files_and_preserves_user_edits",
+        ) {
+            return;
+        }
         use copperpour_core::guidance::GuidanceProbe;
         let temp = TempDir::new().unwrap();
         let paths = test_paths(&temp);
@@ -4319,6 +4806,12 @@ mod tests {
 
     #[test]
     fn newly_added_bundled_file_is_installed_while_user_deleted_file_is_not_recreated() {
+        if isolated_state::ran_in_child(
+            module_path!(),
+            "newly_added_bundled_file_is_installed_while_user_deleted_file_is_not_recreated",
+        ) {
+            return;
+        }
         use copperpour_core::guidance::GuidanceProbe;
         let temp = TempDir::new().unwrap();
         let paths = test_paths(&temp);
@@ -4399,6 +4892,429 @@ mod tests {
             after_settings.contains("mcp__custom_user_matcher__.*"),
             "user-edited hook matcher must be preserved"
         );
+    }
+
+    #[test]
+    fn settings_guidance_repair_rechecks_a_cached_out_of_sync_record() {
+        use copperpour_core::guidance::GuidanceProbe;
+        let temp = TempDir::new().unwrap();
+        let paths = test_paths(&temp);
+        let client = InstallClient::Codex;
+        let exe = this_exe();
+        run_install_at(client, &paths, false).unwrap();
+        let file = managed_files(client, &paths).remove(0);
+        let initial_marker = fs::read(paths.marker(client)).unwrap();
+        let marker = read_marker(client, &paths).unwrap();
+        let mut manifest = read_installed_manifest(client, &paths, Some(&marker)).unwrap();
+        let key = manifest_file_key(file.kind, &file.name);
+        manifest.files.insert(key, sha256_hex(b"an older bundle"));
+        write_installed_manifest(client, &paths, &manifest).unwrap();
+        fs::write(&file.path, "user edits").unwrap();
+        assert!(start(&temp).take_notice().is_some());
+        assert_eq!(start(&temp).detail()["codex"]["state"], "out_of_sync");
+        assert_eq!(start(&temp).detail()["codex"]["checked"], "earlier");
+
+        fs::write(&file.path, file.content).unwrap();
+        assert_eq!(
+            update_settings_guidance(client, temp.path(), &exe).unwrap(),
+            "Native guidance ownership records updated."
+        );
+        assert_eq!(fs::read(paths.marker(client)).unwrap(), initial_marker);
+        let evidence = start(&temp).detail();
+        assert_eq!(evidence["codex"]["state"], "current");
+        assert_eq!(evidence["codex"]["checked"], "now");
+    }
+
+    #[test]
+    fn settings_guidance_does_not_adopt_matching_untracked_items() {
+        if isolated_state::ran_in_child(
+            module_path!(),
+            "settings_guidance_does_not_adopt_matching_untracked_items",
+        ) {
+            return;
+        }
+        let temp = TempDir::new().unwrap();
+        let paths = test_paths(&temp);
+        let client = InstallClient::Claude;
+        let exe = this_exe();
+        run_install_at(client, &paths, false).unwrap();
+        let mut files = managed_files(client, &paths).into_iter();
+        let user_file = files.next().unwrap();
+        let managed_file = files.next().unwrap();
+        let user_key = manifest_file_key(user_file.kind, &user_file.name);
+        let managed_key = manifest_file_key(managed_file.kind, &managed_file.name);
+        let user_hook = HOOK_SKILLS[0].name;
+
+        let marker = read_marker(client, &paths).unwrap();
+        let mut manifest = read_installed_manifest(client, &paths, Some(&marker)).unwrap();
+        manifest.files.remove(&user_key).unwrap();
+        manifest.hooks.remove(user_hook).unwrap();
+        write_installed_manifest(client, &paths, &manifest).unwrap();
+        assert!(!settings_guidance(client, temp.path(), &exe).can_update);
+
+        manifest
+            .files
+            .insert(managed_key, sha256_hex(b"older bundle"));
+        write_installed_manifest(client, &paths, &manifest).unwrap();
+        assert_eq!(
+            update_settings_guidance(client, temp.path(), &exe).unwrap(),
+            "Native guidance ownership records updated."
+        );
+        let repaired = read_installed_manifest(client, &paths, Some(&marker)).unwrap();
+        assert!(!repaired.files.contains_key(&user_key));
+        assert!(!repaired.hooks.contains_key(user_hook));
+
+        fs::write(&managed_file.path, "older bundle").unwrap();
+        write_installed_manifest(client, &paths, &manifest).unwrap();
+        assert!(update_settings_guidance(client, temp.path(), &exe)
+            .unwrap()
+            .contains("Native guidance updated"));
+        assert_eq!(
+            fs::read_to_string(&managed_file.path).unwrap(),
+            managed_file.content
+        );
+        let updated_marker = read_marker(client, &paths).unwrap();
+        let upgraded = read_installed_manifest(client, &paths, Some(&updated_marker)).unwrap();
+        assert!(!upgraded.files.contains_key(&user_key));
+        assert!(!upgraded.hooks.contains_key(user_hook));
+        assert_eq!(
+            fs::read_to_string(&user_file.path).unwrap(),
+            user_file.content
+        );
+    }
+
+    #[test]
+    fn startup_recovers_only_proven_guidance_publications() {
+        use copperpour_core::guidance::GuidanceProbe;
+        if isolated_state::ran_in_child(
+            module_path!(),
+            "startup_recovers_only_proven_guidance_publications",
+        ) {
+            return;
+        }
+
+        for intervention in [
+            "none",
+            "identical replacement",
+            "in-place edit",
+            "newer bundle",
+        ] {
+            let temp = TempDir::new().unwrap();
+            let paths = test_paths(&temp);
+            let client = InstallClient::Codex;
+            let exe = this_exe();
+            run_install_at(client, &paths, false).unwrap();
+            let file = managed_files(client, &paths).remove(0);
+            let marker = read_marker(client, &paths).unwrap();
+            let mut manifest = read_installed_manifest(client, &paths, Some(&marker)).unwrap();
+            let key = manifest_file_key(file.kind, &file.name);
+            manifest.files.remove(&key).unwrap();
+            write_installed_manifest(client, &paths, &manifest).unwrap();
+            assert_eq!(start(&temp).detail()["codex"]["state"], "current");
+            assert_eq!(start(&temp).detail()["codex"]["checked"], "earlier");
+            fs::remove_file(&file.path).unwrap();
+
+            // Interrupt after publish and before persisting ownership, leaving
+            // the unchanged manifest and an otherwise valid cached status.
+            if intervention == "newer bundle" {
+                let older = "previous bundle";
+                paths.mark_pending_guidance(client).unwrap();
+                PendingPublication::publish(&file.path, older, sha256_hex(older.as_bytes()))
+                    .unwrap();
+            } else {
+                let (attempt, _) = auto_update_unmodified(client, &paths, &exe, &manifest);
+                assert_eq!(attempt.updated, 1);
+                assert_eq!(fs::read_to_string(&file.path).unwrap(), file.content);
+            }
+            assert!(paths.pending_guidance(client).is_file());
+
+            let intended = match intervention {
+                "identical replacement" => {
+                    fs::remove_file(&file.path).unwrap();
+                    fs::write(&file.path, file.content).unwrap();
+                    file.content
+                }
+                "in-place edit" => {
+                    fs::write(&file.path, "user edits").unwrap();
+                    "user edits"
+                }
+                _ => file.content,
+            };
+            let status = settings_guidance(client, temp.path(), &exe);
+            assert_eq!(
+                status.state,
+                match intervention {
+                    "none" => "ownership_out_of_sync",
+                    "identical replacement" => "current",
+                    _ => "out_of_sync",
+                }
+            );
+            assert!(!read_installed_manifest(client, &paths, Some(&marker))
+                .unwrap()
+                .files
+                .contains_key(&key));
+            let detail = start(&temp).detail();
+            assert_eq!(detail["codex"]["checked"], "now");
+            let stored = read_installed_manifest(client, &paths, Some(&marker)).unwrap();
+            if matches!(intervention, "none" | "newer bundle") {
+                assert_eq!(stored.files[&key], sha256_hex(file.content.as_bytes()));
+            } else {
+                assert!(!stored.files.contains_key(&key), "{intervention}");
+            }
+            assert_eq!(fs::read_to_string(&file.path).unwrap(), intended);
+            assert!(PendingPublication::find(&file.path).unwrap().is_none());
+            assert!(!paths.pending_guidance(client).exists());
+        }
+    }
+
+    #[test]
+    fn interrupted_publication_preserves_a_missing_target() {
+        use copperpour_core::guidance::GuidanceProbe;
+
+        if isolated_state::ran_in_child(
+            module_path!(),
+            "interrupted_publication_preserves_a_missing_target",
+        ) {
+            return;
+        }
+
+        let temp = TempDir::new().unwrap();
+        let paths = test_paths(&temp);
+        let client = InstallClient::Codex;
+        let exe = this_exe();
+        run_install_at(client, &paths, false).unwrap();
+        let file = managed_files(client, &paths).remove(0);
+        let marker = read_marker(client, &paths).unwrap();
+        let mut manifest = read_installed_manifest(client, &paths, Some(&marker)).unwrap();
+        let key = manifest_file_key(file.kind, &file.name);
+        manifest.files.remove(&key).unwrap();
+        write_installed_manifest(client, &paths, &manifest).unwrap();
+        fs::remove_file(&file.path).unwrap();
+        let (attempt, _) = auto_update_unmodified(client, &paths, &exe, &manifest);
+        assert_eq!(attempt.updated, 1);
+        fs::remove_file(&file.path).unwrap();
+
+        let detail = start(&temp).detail();
+        assert_eq!(detail["codex"]["state"], "out_of_sync");
+        let message = update_settings_guidance(client, temp.path(), &exe).unwrap();
+        assert!(message.contains("manual review"), "{message}");
+        assert!(!file.path.exists());
+        assert!(PendingPublication::find(&file.path).unwrap().is_some());
+        assert!(paths.pending_guidance(client).is_file());
+        assert_eq!(
+            read_installed_manifest(client, &paths, Some(&marker)).unwrap(),
+            manifest
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retry_keeps_publication_evidence_when_ownership_cannot_be_saved() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        if isolated_state::ran_in_child(
+            module_path!(),
+            "retry_keeps_publication_evidence_when_ownership_cannot_be_saved",
+        ) {
+            return;
+        }
+
+        for earlier_publication in [false, true] {
+            let temp = TempDir::new().unwrap();
+            let paths = test_paths(&temp);
+            let client = InstallClient::Codex;
+            let exe = this_exe();
+            run_install_at(client, &paths, false).unwrap();
+            let file = managed_files(client, &paths).remove(0);
+            let key = manifest_file_key(file.kind, &file.name);
+            let manifest_path = paths.installed_manifest(client);
+            let mut manifest =
+                read_installed_manifest(client, &paths, read_marker(client, &paths).as_ref())
+                    .unwrap();
+            manifest.files.remove(&key).unwrap();
+            write_installed_manifest(client, &paths, &manifest).unwrap();
+            fs::remove_file(&file.path).unwrap();
+
+            let older = "previous bundle";
+            if earlier_publication {
+                paths.mark_pending_guidance(client).unwrap();
+                PendingPublication::publish(&file.path, older, sha256_hex(older.as_bytes()))
+                    .unwrap();
+            }
+
+            // The updater can still read ownership, but it cannot write a
+            // sibling for atomic replacement. Other guidance paths stay writable.
+            let manifest_directory = temp.path().join("manifest");
+            fs::create_dir(&manifest_directory).unwrap();
+            let stored_manifest = manifest_directory.join("ownership.json");
+            fs::rename(&manifest_path, &stored_manifest).unwrap();
+            symlink(&stored_manifest, &manifest_path).unwrap();
+            let writable = fs::metadata(&manifest_directory).unwrap().permissions();
+            fs::set_permissions(&manifest_directory, fs::Permissions::from_mode(0o500)).unwrap();
+            let probe = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(manifest_directory.join("write-probe"));
+            if probe.is_ok() {
+                // A privileged test runner can bypass directory write permissions.
+                fs::set_permissions(&manifest_directory, writable).unwrap();
+                return;
+            }
+
+            let mut guidance = inspect_guidance(client, &paths, &exe);
+            let attempt = refresh_owned_guidance(client, &paths, &exe, &mut guidance);
+            fs::set_permissions(&manifest_directory, writable).unwrap();
+            assert!(attempt.unwrap().uncertain);
+            assert_eq!(
+                fs::read_to_string(&file.path).unwrap(),
+                if earlier_publication {
+                    older
+                } else {
+                    file.content
+                }
+            );
+            assert!(PendingPublication::find(&file.path).unwrap().is_some());
+            assert!(paths.pending_guidance(client).exists());
+            assert_eq!(
+                read_installed_manifest(client, &paths, guidance.marker.as_ref()).unwrap(),
+                manifest
+            );
+
+            let retried = refresh_owned_guidance(client, &paths, &exe, &mut guidance).unwrap();
+            assert!(!retried.uncertain);
+            assert_eq!(fs::read_to_string(&file.path).unwrap(), file.content);
+            let stored = read_installed_manifest(client, &paths, guidance.marker.as_ref()).unwrap();
+            assert_eq!(stored.files[&key], sha256_hex(file.content.as_bytes()));
+            assert!(PendingPublication::find(&file.path).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn settings_only_offer_hook_ownership_repair_for_this_install() {
+        let temp = TempDir::new().unwrap();
+        let paths = test_paths(&temp);
+        let client = InstallClient::Claude;
+        let exe = this_exe();
+        run_install_at(client, &paths, false).unwrap();
+        let marker = read_marker(client, &paths).unwrap();
+        let mut manifest = read_installed_manifest(client, &paths, Some(&marker)).unwrap();
+        let hook = manifest.hooks.values_mut().next().unwrap();
+        hook.command = "another installation's hook command".into();
+        write_installed_manifest(client, &paths, &manifest).unwrap();
+
+        let status = settings_guidance(client, temp.path(), &exe);
+        assert_eq!(status.state, "current");
+        assert!(!status.can_update);
+    }
+
+    #[test]
+    fn guidance_finalize_keeps_ownership_readable_until_the_marker_advances() {
+        let temp = TempDir::new().unwrap();
+        let paths = test_paths(&temp);
+        let client = InstallClient::Codex;
+        let marker_path = paths.marker(client);
+        // A directory at the marker path forces failure after the new manifest
+        // is published. Test both marker versions against those on-disk bytes.
+        fs::create_dir_all(&marker_path).unwrap();
+        let manifest = InstalledManifest::current(client, &paths, &this_exe(), false).unwrap();
+        assert!(
+            finalize_owned_guidance(client, &paths, manifest.clone(), Some("0.15.0".into()))
+                .is_err()
+        );
+        fs::remove_dir(&marker_path).unwrap();
+        for version in ["0.15.0", &manifest.version] {
+            fs::write(&marker_path, version).unwrap();
+            let marker = read_marker(client, &paths).unwrap();
+            let stored = read_installed_manifest(client, &paths, Some(&marker)).unwrap();
+            assert_eq!(stored.version, manifest.version);
+            assert_eq!(stored.files, manifest.files);
+        }
+    }
+
+    #[test]
+    fn guidance_refresh_reconciles_ownership_only_for_observed_publication() {
+        let temp = TempDir::new().unwrap();
+        let paths = test_paths(&temp);
+        let file = managed_files(InstallClient::Codex, &paths).remove(0);
+        fs::create_dir_all(file.path.parent().unwrap()).unwrap();
+        let key = manifest_file_key(file.kind, &file.name);
+        let mut manifest = InstalledManifest::default();
+        for (contents, uncertain, published) in [
+            ("older contents", false, false),
+            ("different contents", true, false),
+            (file.content, true, true),
+        ] {
+            fs::write(&file.path, contents).unwrap();
+            manifest.files.insert(key.clone(), "old digest".into());
+            let mut refresh = GuidanceRefresh::default();
+            let result = if uncertain {
+                Err(SexpError::ReadbackMismatch {
+                    path: file.path.clone(),
+                })
+            } else {
+                Err(SexpError::Conflict {
+                    path: file.path.clone(),
+                })
+            };
+            let digest = sha256_hex(file.content.as_bytes());
+            refresh.record_file_write(&file, key.clone(), digest.clone(), result, &mut manifest);
+            assert_eq!(refresh.uncertain, uncertain);
+            assert_eq!(refresh.failed, !uncertain);
+            assert_eq!(refresh.updated, usize::from(published));
+            assert_eq!(
+                manifest.files[&key],
+                if published {
+                    digest
+                } else {
+                    "old digest".into()
+                }
+            );
+            assert_eq!(fs::read_to_string(&file.path).unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn guidance_refresh_preserves_a_hook_added_after_status_was_read() {
+        let temp = TempDir::new().unwrap();
+        let paths = test_paths(&temp);
+        let client = InstallClient::Claude;
+        let exe = this_exe();
+        simulate_previous_install(client, &paths, "0.15.0", &[], None);
+        let hook = &HOOK_SKILLS[0];
+        let mut manifest =
+            read_installed_manifest(client, &paths, read_marker(client, &paths).as_ref()).unwrap();
+        manifest.hooks.remove(hook.name).unwrap();
+        write_installed_manifest(client, &paths, &manifest).unwrap();
+
+        let path = paths.claude_settings_path();
+        let mut settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let command = hook_command(&exe, "hook", hook.name);
+        let entries = settings["hooks"][hook.event].as_array_mut().unwrap();
+        let index = entries
+            .iter()
+            .position(|entry| entry["hooks"][0]["command"] == command)
+            .unwrap();
+        let mut entry = entries.remove(index);
+        fs::write(&path, settings.to_string()).unwrap();
+        let mut earlier = inspect_guidance(client, &paths, &exe);
+        assert_eq!(hook_read(&earlier, hook.name).status, ItemStatus::Missing);
+
+        entry["matcher"] = serde_json::json!("my-custom-matcher");
+        settings["hooks"][hook.event]
+            .as_array_mut()
+            .unwrap()
+            .push(entry);
+        let changed = settings.to_string();
+        fs::write(&path, &changed).unwrap();
+        assert_eq!(
+            refresh_owned_guidance(client, &paths, &exe, &mut earlier)
+                .unwrap()
+                .updated,
+            0
+        );
+        assert_eq!(hook_read(&earlier, hook.name).status, ItemStatus::Different);
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
     }
 
     #[test]
@@ -4659,6 +5575,12 @@ mod tests {
 
     #[test]
     fn consecutive_upgrades_after_partial_auto_update_keep_updating_unmodified_files() {
+        if isolated_state::ran_in_child(
+            module_path!(),
+            "consecutive_upgrades_after_partial_auto_update_keep_updating_unmodified_files",
+        ) {
+            return;
+        }
         use copperpour_core::guidance::GuidanceProbe;
         let temp = TempDir::new().unwrap();
         let paths = test_paths(&temp);
@@ -4731,6 +5653,12 @@ mod tests {
     /// and #731 auto-update.
     #[test]
     fn hook_matchers_cover_claude_desktop_mcpb_prefix_and_upgrade_lowercase_matchers() {
+        if isolated_state::ran_in_child(
+            module_path!(),
+            "hook_matchers_cover_claude_desktop_mcpb_prefix_and_upgrade_lowercase_matchers",
+        ) {
+            return;
+        }
         use copperpour_core::guidance::GuidanceProbe;
 
         for hook in HOOK_SKILLS {
