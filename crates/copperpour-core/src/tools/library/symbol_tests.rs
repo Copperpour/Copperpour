@@ -1996,10 +1996,11 @@ async fn delete_symbol_finds_tab_indented_kicad_saved_symbols() {
     let ctx = test_ctx();
 
     let nested = json!({"library_path": lib.to_string_lossy(), "symbol_name": "A_1_1"});
-    assert!(
-        handle_delete_symbol(&nested, &ctx).await.is_err(),
-        "a unit sub-symbol is not a library symbol"
-    );
+    let res = handle_delete_symbol(&nested, &ctx).await.unwrap();
+    assert!(res.is_error, "a unit sub-symbol is not a library symbol");
+    let out: serde_json::Value = serde_json::from_str(&result_text(&res)).unwrap();
+    assert_eq!(out["error"]["field"], "symbol_name", "{out}");
+    assert_eq!(std::fs::read_to_string(&lib).unwrap(), body);
 
     let args = json!({"library_path": lib.to_string_lossy(), "symbol_name": "A"});
     let res = handle_delete_symbol(&args, &ctx).await.unwrap();

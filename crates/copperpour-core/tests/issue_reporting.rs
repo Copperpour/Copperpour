@@ -247,6 +247,138 @@ async fn create_footprint_unsupported_pad_layer_is_refused_without_a_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+/// #1226: deleting a symbol the library does not hold, or from a library
+/// that does not exist yet, is the caller's to correct, not a tool failure;
+/// a library that does not parse is refused as malformed.
+#[tokio::test]
+async fn delete_symbol_absent_symbol_or_library_is_refused_without_a_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("House.kicad_sym");
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
+    assert!(!is_error, "{body}");
+    let delete = json!({"library_path": library, "symbol_name": "R_10k"});
+
+    let (is_error, body) = call_tool(&handler, "delete_symbol", delete.clone()).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+    assert_eq!(
+        body["message"],
+        format!("Symbol library not found: {}", library.display())
+    );
+    assert!(!library.exists());
+
+    let (is_error, body) = call_tool(
+        &handler,
+        "create_symbol",
+        json!({"library_path": library, "name": "RealPart", "reference_prefix": "U",
+               "pins": [{"number": "1", "name": "A", "type": "passive"}]}),
+    )
+    .await;
+    assert!(!is_error, "{body}");
+    let source = std::fs::read_to_string(&library).unwrap();
+
+    let (is_error, body) = call_tool(&handler, "delete_symbol", delete).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "symbol_name", "{body}");
+    assert_eq!(
+        body["error"]["reason"],
+        format!(
+            "Symbol 'R_10k' not found in library '{}'; nothing was deleted. \
+             Run list_symbols_in_library to see the names it holds",
+            library.display()
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&library).unwrap(), source);
+
+    // A library cut short is malformed, not a library without the symbol.
+    let truncated = &source[..source.trim_end().len() - 1];
+    std::fs::write(&library, truncated).unwrap();
+    let (is_error, body) = call_tool(
+        &handler,
+        "delete_symbol",
+        json!({"library_path": library, "symbol_name": "RealPart"}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    assert_eq!(body["error"]["path"], library.display().to_string());
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("the symbol library does not parse: "),
+        "{body}"
+    );
+    assert_eq!(std::fs::read_to_string(&library).unwrap(), truncated);
+
+    // A well-formed file that is not a symbol library is not one without the
+    // symbol: the wrong file was named, whatever its extension.
+    for (name, text, root) in [
+        (
+            "a.kicad_mod",
+            "(footprint \"R_10k\" (layer \"F.Cu\"))\n",
+            "footprint",
+        ),
+        (
+            "b.kicad_sym",
+            "(kicad_sch (version 20231120) (generator \"eeschema\"))\n",
+            "kicad_sch",
+        ),
+    ] {
+        let other = dir.path().join(name);
+        std::fs::write(&other, text).unwrap();
+        let (is_error, body) = call_tool(
+            &handler,
+            "delete_symbol",
+            json!({"library_path": other, "symbol_name": "R_10k"}),
+        )
+        .await;
+        assert!(is_error, "{name}: {body}");
+        assert_eq!(body["error"]["kind"], "malformed_file", "{name}: {body}");
+        assert_eq!(body["error"]["path"], other.display().to_string());
+        assert_eq!(
+            body["message"],
+            format!(
+                "the file is not a symbol library: its root is ({root} ...), \
+                 not (kicad_symbol_lib ...); nothing was deleted"
+            )
+        );
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), text);
+    }
+
+    // A library followed by stray content is not one document, whatever its
+    // first item is.
+    let trailing = format!("{source})\n");
+    std::fs::write(&library, &trailing).unwrap();
+    let (is_error, body) = call_tool(
+        &handler,
+        "delete_symbol",
+        json!({"library_path": library, "symbol_name": "RealPart"}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    assert_eq!(
+        body["message"],
+        "the file is not a single (kicad_symbol_lib ...) document: it has content after or \
+         around its top-level item; nothing was deleted"
+    );
+    assert_eq!(std::fs::read_to_string(&library).unwrap(), trailing);
+
+    assert!(handler.issue_reporter().list_pending().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+}
+
 /// #1063: a DSN that is missing or not a DSN, and an SES left by an earlier
 /// run, are refused before Freerouting starts, as the caller's to correct.
 #[cfg(feature = "freerouting")]
