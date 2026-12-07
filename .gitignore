@@ -8,9 +8,8 @@ crates/*/target/
 *.dylib
 *.tmp
 *.bak
-# Transaction journals, active and abandoned; .konnect- from earlier releases.
+# Transaction journals, active and abandoned.
 .copperpour-transaction-*.json
-.konnect-transaction-*.json
 dist/
 
 # Python bytecode. The plugin and packaging scripts are Python; running

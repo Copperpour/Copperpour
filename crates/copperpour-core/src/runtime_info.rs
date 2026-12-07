@@ -28,7 +28,7 @@ pub(crate) async fn collect(ctx: &ToolContext, refresh_prerequisite_health: bool
         .unwrap_or_else(InstallSource::unavailable);
 
     let binary_probe = match executable_path.as_deref() {
-        Some(path) => probe_command_version(path, VersionCommand::Konnect).await,
+        Some(path) => probe_command_version(path, VersionCommand::Copperpour).await,
         None => VersionProbe::unavailable(),
     };
     let newer_than_running = binary_probe
@@ -163,7 +163,7 @@ fn classify_installation(executable_path: &Path) -> InstallSource {
         .and_then(Path::parent)
         .map(|plugin_dir| plugin_dir.join("plugin.json"));
 
-    if let Some(path) = manifest_path.filter(|path| is_konnect_pcm_manifest(path)) {
+    if let Some(path) = manifest_path.filter(|path| is_copperpour_pcm_manifest(path)) {
         return InstallSource {
             name: "kicad_pcm",
             evidence:
@@ -179,7 +179,7 @@ fn classify_installation(executable_path: &Path) -> InstallSource {
     }
 }
 
-fn is_konnect_pcm_manifest(path: &Path) -> bool {
+fn is_copperpour_pcm_manifest(path: &Path) -> bool {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return false;
     };
@@ -196,7 +196,7 @@ fn is_konnect_pcm_manifest(path: &Path) -> bool {
 
 #[derive(Clone, Copy)]
 enum VersionCommand {
-    Konnect,
+    Copperpour,
     KiCad,
 }
 
@@ -262,7 +262,7 @@ async fn probe_command_version(path: &Path, command_kind: VersionCommand) -> Ver
         .find(|line| !line.is_empty());
 
     let version = match command_kind {
-        VersionCommand::Konnect => line.and_then(parse_konnect_version).map(str::to_string),
+        VersionCommand::Copperpour => line.and_then(parse_copperpour_version).map(str::to_string),
         VersionCommand::KiCad => line.and_then(sanitize_version_line),
     };
     VersionProbe {
@@ -300,22 +300,19 @@ fn without_deleted_suffix(path: PathBuf) -> PathBuf {
 /// uses the same parser and timeout as installation diagnostics so the two
 /// paths cannot disagree about whether a candidate is runnable.
 #[cfg(unix)]
-pub(crate) async fn probe_konnect_version(path: &Path) -> Result<String, &'static str> {
-    let probe = probe_command_version(path, VersionCommand::Konnect).await;
+pub(crate) async fn probe_copperpour_version(path: &Path) -> Result<String, &'static str> {
+    let probe = probe_command_version(path, VersionCommand::Copperpour).await;
     probe.version.ok_or(probe.status)
 }
 
 #[cfg(any(unix, test))]
-pub(crate) fn compare_konnect_versions(candidate: &str, running: &str) -> Option<Ordering> {
+pub(crate) fn compare_copperpour_versions(candidate: &str, running: &str) -> Option<Ordering> {
     stable_version_cmp(candidate, running)
 }
 
-/// `copperpour <version>`, or `konnect <version>` from a build before the rename.
-fn parse_konnect_version(line: &str) -> Option<&str> {
-    let version = line
-        .strip_prefix("copperpour ")
-        .or_else(|| line.strip_prefix("konnect "))?
-        .trim();
+/// `copperpour <version>`.
+fn parse_copperpour_version(line: &str) -> Option<&str> {
+    let version = line.strip_prefix("copperpour ")?.trim();
     (!version.is_empty() && !version.chars().any(char::is_whitespace)).then_some(version)
 }
 
@@ -619,11 +616,13 @@ mod tests {
     }
 
     #[test]
-    fn a_version_line_under_either_name_is_read() {
-        assert_eq!(parse_konnect_version("copperpour 0.15.0"), Some("0.15.0"));
-        assert_eq!(parse_konnect_version("konnect 0.14.0"), Some("0.14.0"));
-        assert_eq!(parse_konnect_version("kicad-cli 10.0.1"), None);
-        assert_eq!(parse_konnect_version("copperpour "), None);
+    fn copperpour_version_lines_are_read() {
+        assert_eq!(
+            parse_copperpour_version("copperpour 0.15.0"),
+            Some("0.15.0")
+        );
+        assert_eq!(parse_copperpour_version("kicad-cli 10.0.1"), None);
+        assert_eq!(parse_copperpour_version("copperpour "), None);
     }
 
     #[test]

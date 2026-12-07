@@ -255,7 +255,6 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
             ])
             .env(CHILD, group)
             .env("COPPERPOUR_BRIDGE_DIR", temp.path())
-            .env_remove("KONNECT_BRIDGE_DIR")
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);

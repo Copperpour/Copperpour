@@ -19,9 +19,6 @@ use std::path::{Path, PathBuf};
 const JOURNAL_VERSION: u32 = 1;
 const ABSENCE_GUARD_VERSION: u32 = 2;
 const JOURNAL_PREFIX: &str = ".copperpour-transaction-";
-/// Written before the rename to Copperpour; such journals are still recovered.
-const LEGACY_JOURNAL_PREFIX: &str = ".konnect-transaction-";
-const JOURNAL_PREFIXES: [&str; 2] = [JOURNAL_PREFIX, LEGACY_JOURNAL_PREFIX];
 const JOURNAL_SUFFIX: &str = ".json";
 
 /// One exact file transition in a durable project transaction.
@@ -970,35 +967,23 @@ fn remove_journal(path: &Path) -> Result<(), SexpError> {
 }
 
 fn journal_path(root: &Path, id: &str) -> PathBuf {
-    prefixed_journal_path(root, JOURNAL_PREFIX, id)
+    root.join(format!("{JOURNAL_PREFIX}{id}{JOURNAL_SUFFIX}"))
 }
 
-fn prefixed_journal_path(root: &Path, prefix: &str, id: &str) -> PathBuf {
-    root.join(format!("{prefix}{id}{JOURNAL_SUFFIX}"))
-}
-
-/// The active journal for `id`, under either prefix.
+/// The active journal for `id`.
 fn existing_journal_path(root: &Path, id: &str) -> Result<PathBuf, SexpError> {
     validate_transaction_id(id)?;
-    let mut found = JOURNAL_PREFIXES
-        .iter()
-        .map(|prefix| prefixed_journal_path(root, prefix, id))
-        .filter(|path| path.is_file());
-    match (found.next(), found.next()) {
-        (Some(path), None) => Ok(path),
-        (None, _) => Err(SexpError::InvalidValue(format!(
+    let path = journal_path(root, id);
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(SexpError::InvalidValue(format!(
             "transaction journal '{id}' was not found in {}",
             root.display()
-        ))),
-        (Some(first), Some(second)) => Err(SexpError::InvalidValue(format!(
-            "transaction '{id}' has two journals, {} and {}; move the one you do not want out of the project",
-            first.display(),
-            second.display()
-        ))),
+        )))
     }
 }
 
-/// Keeps the active journal's prefix, so an old journal stays recognizable.
 fn abandoned_journal_path(journal: &Path) -> PathBuf {
     journal.with_extension("abandoned.json")
 }
@@ -1017,12 +1002,10 @@ fn validate_transaction_id(id: &str) -> Result<(), SexpError> {
     Ok(())
 }
 
-/// The ID in a journal's filename, under either prefix.
+/// The ID in a journal's filename.
 fn journal_id(path: &Path) -> Option<&str> {
     let name = path.file_name()?.to_str()?;
-    JOURNAL_PREFIXES
-        .iter()
-        .find_map(|prefix| name.strip_prefix(prefix))?
+    name.strip_prefix(JOURNAL_PREFIX)?
         .strip_suffix(JOURNAL_SUFFIX)
 }
 
@@ -1725,7 +1708,7 @@ mod tests {
         let sheet = root.join("sheet.kicad_sch");
         std::fs::write(&guard, "before").unwrap();
         std::fs::write(&sheet, "untouched").unwrap();
-        let pending = legacy_journal(&root, "pending-guard-target", "root.kicad_sch");
+        let pending = pending_journal(&root, "pending-guard-target", "root.kicad_sch");
         let original_journal = std::fs::read(&pending).unwrap();
         let failure = try_commit_file_transaction(
             &root,
@@ -2431,10 +2414,8 @@ mod tests {
         assert!(recover_file_transactions(&root).unwrap().is_empty());
     }
 
-    /// A journal a Konnect-named release left behind, restated as a literal
-    /// rather than read from the prefix constants.
-    fn legacy_journal(root: &Path, id: &str, target: &str) -> PathBuf {
-        let path = root.join(format!(".konnect-transaction-{id}.json"));
+    fn pending_journal(root: &Path, id: &str, target: &str) -> PathBuf {
+        let path = journal_path(root, id);
         let journal = Journal {
             version: JOURNAL_VERSION,
             id: id.to_owned(),
@@ -2446,83 +2427,6 @@ mod tests {
         };
         persist_journal(&path, &journal).unwrap();
         path
-    }
-
-    #[test]
-    fn a_new_transaction_first_completes_a_legacy_journal() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let root = directory.path().canonicalize().unwrap();
-        std::fs::write(root.join("old.kicad_sch"), "before").unwrap();
-        let legacy = legacy_journal(&root, "legacy-pending", "old.kicad_sch");
-        let statuses = inspect_file_transactions(&root).unwrap();
-        assert_eq!(statuses.len(), 1);
-        assert_eq!(statuses[0].journal, legacy);
-
-        let target = root.join("new.kicad_sch");
-        commit_file_transaction(&root, vec![FileTransition::create(&target, "new")]).unwrap();
-
-        assert_eq!(
-            std::fs::read_to_string(root.join("old.kicad_sch")).unwrap(),
-            "after"
-        );
-        assert!(!legacy.exists());
-    }
-
-    #[test]
-    fn a_legacy_journal_is_recovered_by_id() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let root = directory.path().canonicalize().unwrap();
-        std::fs::write(root.join("root.kicad_sch"), "before").unwrap();
-        let legacy = legacy_journal(&root, "legacy-by-id", "root.kicad_sch");
-
-        let outcome = recover_file_transaction(&root, "legacy-by-id").unwrap();
-
-        assert_eq!(outcome.completed_files, 1);
-        assert_eq!(
-            std::fs::read_to_string(root.join("root.kicad_sch")).unwrap(),
-            "after"
-        );
-        assert!(!legacy.exists());
-    }
-
-    #[test]
-    fn an_abandoned_legacy_journal_keeps_its_prefix() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let root = directory.path().canonicalize().unwrap();
-        std::fs::write(root.join("root.kicad_sch"), "external edit").unwrap();
-        let legacy = legacy_journal(&root, "legacy-divergent", "root.kicad_sch");
-
-        let outcome = abandon_file_transaction(&root, "legacy-divergent").unwrap();
-
-        assert!(outcome.was_valid);
-        assert_eq!(outcome.journal, legacy);
-        assert_eq!(
-            outcome.abandoned_journal,
-            root.join(".konnect-transaction-legacy-divergent.abandoned.json")
-        );
-        assert!(outcome.abandoned_journal.exists());
-        assert!(inspect_file_transactions(&root).unwrap().is_empty());
-    }
-
-    #[test]
-    fn one_id_under_both_prefixes_is_refused() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let root = directory.path().canonicalize().unwrap();
-        std::fs::write(root.join("root.kicad_sch"), "external edit").unwrap();
-        let legacy = legacy_journal(&root, "twice", "root.kicad_sch");
-        let current = root.join(".copperpour-transaction-twice.json");
-        std::fs::copy(&legacy, &current).unwrap();
-
-        for error in [
-            recover_file_transaction(&root, "twice").unwrap_err(),
-            abandon_file_transaction(&root, "twice").unwrap_err(),
-        ] {
-            assert!(
-                matches!(&error, SexpError::InvalidValue(reason) if reason.contains("two journals")),
-                "{error:?}"
-            );
-        }
-        assert!(legacy.exists() && current.exists());
     }
 
     #[test]

@@ -4491,33 +4491,6 @@ mod config_state_dispatch_tests {
         assert_eq!(reloaded["source"], "file", "{reloaded}");
         assert_eq!(reloaded["config"]["fab"]["house"], "JLCPCB", "{reloaded}");
     }
-
-    /// A project configured before the rename keeps its configuration: the
-    /// first read moves `.konnect` to `.copperpour`, with everything in it.
-    #[tokio::test]
-    async fn a_konnect_project_directory_is_moved_and_loaded() {
-        let handler = handler().await;
-        let dir = tempfile::tempdir().unwrap();
-        let old = dir.path().join(".konnect");
-        std::fs::create_dir_all(old.join("baselines")).unwrap();
-        std::fs::write(old.join("project.json"), r#"{"fab": {"house": "JLCPCB"}}"#).unwrap();
-        std::fs::write(old.join("baselines").join("amp.json"), "{}").unwrap();
-
-        let (is_error, loaded) = call(
-            &handler,
-            "load_project_config",
-            json!({ "project_dir": dir.path().display().to_string() }),
-        )
-        .await;
-
-        assert!(!is_error, "{loaded}");
-        assert_eq!(loaded["source"], "file", "{loaded}");
-        assert_eq!(loaded["config"]["fab"]["house"], "JLCPCB", "{loaded}");
-        let new = dir.path().join(".copperpour");
-        assert!(new.join("project.json").is_file());
-        assert!(new.join("baselines").join("amp.json").is_file());
-        assert!(!old.exists());
-    }
 }
 
 #[cfg(test)]

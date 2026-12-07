@@ -5,7 +5,7 @@
 //! Hook skills are also patched into `~/.claude/settings.json`.
 
 // The installer and MCP endpoints use one embedded skill/reference catalog.
-pub use copperpour_core::guidance::{LEGACY_OPERATING_RULES_SKILL, OPERATING_RULES_SKILL, SKILLS};
+pub use copperpour_core::guidance::SKILLS;
 
 /// An agent to install to `~/.claude/agents/<filename>`.
 pub struct AgentManifest {

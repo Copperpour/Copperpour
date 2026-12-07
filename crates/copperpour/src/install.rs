@@ -3,9 +3,7 @@
 //! Handles explicit client-scoped install, uninstall, status, and Claude hook
 //! integration without writing into another client's directories.
 
-use crate::manifest::{
-    AGENTS, HOOK_SKILLS, LEGACY_OPERATING_RULES_SKILL, OPERATING_RULES_SKILL, SKILLS,
-};
+use crate::manifest::{AGENTS, HOOK_SKILLS, SKILLS};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -138,11 +136,6 @@ pub fn print_skill_content(name: &str) -> Result<()> {
 }
 
 fn skill_content(name: &str) -> Option<&'static str> {
-    let name = if name == LEGACY_OPERATING_RULES_SKILL {
-        OPERATING_RULES_SKILL
-    } else {
-        name
-    };
     HOOK_SKILLS
         .iter()
         .find(|hook| hook.name == name)
@@ -198,11 +191,10 @@ fn hook_matcher(hook: &crate::manifest::HookSkillManifest) -> Result<String> {
         anyhow::bail!("hook '{}' has no registered tool targets", hook.name);
     }
     // Claude Code's `PreToolUse` matcher is case-sensitive. A client may
-    // register the server as `copperpour` (`.mcp.json` / `~/.claude.json`),
-    // `Copperpour` (Claude Desktop's `.mcpb` extension `display_name`), or
-    // its old name `konnect` / `Konnect` (#737).
+    // register the server as `copperpour` (`.mcp.json` / `~/.claude.json`) or
+    // `Copperpour` (Claude Desktop's `.mcpb` extension `display_name`) (#737).
     Ok(format!(
-        "mcp__(copperpour|Copperpour|konnect|Konnect)__({})",
+        "mcp__(copperpour|Copperpour)__({})",
         names.join("|")
     ))
 }
@@ -247,24 +239,9 @@ fn legacy_hook_command_tail(hook_name: &str) -> String {
     format!(" skill {hook_name}")
 }
 
-/// The `konnect` alias that v0.15 and v0.16 shipped beside `copperpour` at
-/// `exe`, if `exe` is one. The alias ran that binary, so hooks naming it are
-/// this install's own (#244), and `init` replaces them (#296).
-fn alias_beside(exe: &str) -> Option<String> {
-    let name = program_name(exe);
-    let suffix = std::env::consts::EXE_SUFFIX;
-    let program = format!("copperpour{suffix}");
-    // Windows names are case-insensitive, as in `is_konnect_executable`.
-    (name == program || (!suffix.is_empty() && name.eq_ignore_ascii_case(&program)))
-        .then(|| format!("{}konnect{suffix}", &exe[..exe.len() - name.len()]))
-}
-
-/// `exe`, then the other paths that run it: the `konnect` alias older
-/// releases put beside it, and the server its PCM launcher runs.
+/// `exe`, then the server its PCM launcher runs.
 fn own_executables(exe: &str) -> impl Iterator<Item = String> {
-    std::iter::once(exe.to_string())
-        .chain(alias_beside(exe))
-        .chain(pcm_server_beside(exe))
+    std::iter::once(exe.to_string()).chain(pcm_server_beside(exe))
 }
 
 /// Every command an install by one of [`own_executables`] wrote for
@@ -755,11 +732,6 @@ fn install_skills(
             }
         }
     }
-    if remove_renamed_skill(&paths.skills_dir(client))? && verbose {
-        println!(
-            "  [-] Removed skill: {LEGACY_OPERATING_RULES_SKILL} (now {OPERATING_RULES_SKILL})"
-        );
-    }
     let mut updated = 0;
     let mut unchanged = 0;
     for skill in SKILLS {
@@ -792,9 +764,6 @@ fn run_uninstall_at(client: InstallClient, paths: &InstallPaths, verbose: bool) 
                 println!("  [-] Removed skill: {}", skill.name);
             }
         }
-    }
-    if remove_renamed_skill(&skills_dir)? && verbose {
-        println!("  [-] Removed skill: {LEGACY_OPERATING_RULES_SKILL}");
     }
 
     if client == InstallClient::Claude {
@@ -1307,8 +1276,8 @@ fn read_marker(client: InstallClient, paths: &InstallPaths) -> Option<MarkerInfo
 /// Classify each hook by the exact command `init` would write for `exe_str`.
 /// A handler for the same hook in the pre-#358 plain-stdout form, the
 /// current form for another of [`own_executables`], or either form for another
-/// Konnect executable, is `different`; nothing else is attributed to us. So is
-/// the current command when `init` would still change the hook.
+/// Copperpour executable, is `different`; nothing else is attributed to us. So
+/// is the current command when `init` would still change the hook.
 fn inspect_hooks(settings_path: &Path, exe_str: &str) -> Vec<HookCheck> {
     // `None` when settings.json exists but cannot be read or parsed.
     let settings = match fs::read_to_string(settings_path) {
@@ -1384,7 +1353,7 @@ fn classify_hook(
             Some(reason) => (ItemStatus::Different, Some(reason)),
         }
     } else if commands.iter().any(|c| {
-        *c == legacy_hook_command(exe_str, hook_name) || is_legacy_konnect_hook(c, hook_name)
+        *c == legacy_hook_command(exe_str, hook_name) || is_legacy_copperpour_hook(c, hook_name)
     }) {
         (ItemStatus::Different, Some("legacy_handler"))
     } else if own_executables(exe_str)
@@ -1392,35 +1361,35 @@ fn classify_hook(
         .any(|alias| commands.contains(&hook_command(&alias, "hook", hook_name).as_str()))
     {
         (ItemStatus::Different, Some("alias_handler"))
-    } else if commands.iter().any(|c| is_konnect_hook(c, hook_name)) {
+    } else if commands.iter().any(|c| is_copperpour_hook(c, hook_name)) {
         (ItemStatus::Different, Some("other_executable"))
     } else {
         (ItemStatus::Missing, None)
     }
 }
 
-/// `command` is exactly what `init` writes for some Konnect executable: one
-/// quoted argument naming a `konnect` binary, then `hook '<name>'`.
-fn is_konnect_hook(command: &str, hook_name: &str) -> bool {
+/// `command` is exactly what `init` writes for some Copperpour executable: one
+/// quoted argument naming a `copperpour` binary, then `hook '<name>'`.
+fn is_copperpour_hook(command: &str, hook_name: &str) -> bool {
     let Some(quoted) = command.strip_suffix(&hook_command_tail("hook", hook_name)) else {
         return false;
     };
     unquote_command_arg(quoted).is_some_and(|exe| {
-        is_konnect_executable(&exe) && hook_command(&exe, "hook", hook_name) == command
+        is_copperpour_executable(&exe) && hook_command(&exe, "hook", hook_name) == command
     })
 }
 
-/// `command` is exactly the pre-#358 form for another Konnect executable.
+/// `command` is exactly the pre-#358 form for another Copperpour executable.
 /// That form was unquoted, so a path with whitespace cannot be told from
 /// other arguments; only this binary's own legacy command may contain one.
-fn is_legacy_konnect_hook(command: &str, hook_name: &str) -> bool {
+fn is_legacy_copperpour_hook(command: &str, hook_name: &str) -> bool {
     let Some(written) = command.strip_suffix(&legacy_hook_command_tail(hook_name)) else {
         return false;
     };
     let exe = written.replace("\\\\", "\\");
     !written.is_empty()
         && !written.contains(char::is_whitespace)
-        && is_konnect_executable(&exe)
+        && is_copperpour_executable(&exe)
         && legacy_hook_command(&exe, hook_name) == command
 }
 
@@ -1445,12 +1414,10 @@ fn program_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-/// `copperpour`, or `konnect` as it was called before the rename.
-fn is_konnect_executable(path: &str) -> bool {
+/// `copperpour` (or `copperpour.exe`).
+fn is_copperpour_executable(path: &str) -> bool {
     let name = program_name(path);
-    ["copperpour", "konnect"]
-        .iter()
-        .any(|program| name == *program || name.eq_ignore_ascii_case(&format!("{program}.exe")))
+    name == "copperpour" || name.eq_ignore_ascii_case("copperpour.exe")
 }
 
 /// Serves drift for both clients to `get_installation_info`, `initialize`, and
@@ -1782,47 +1749,6 @@ fn install_marker(client: InstallClient, paths: &InstallPaths) -> Option<PathBuf
     None
 }
 
-/// Remove the files `init` wrote under [`LEGACY_OPERATING_RULES_SKILL`],
-/// then its directories once empty, so the rules are not loaded twice. Files
-/// the user added there stay, and a link is never followed: a `konnect`
-/// linked elsewhere is not ours to empty. Returns whether a file went.
-fn remove_renamed_skill(skills_dir: &Path) -> Result<bool> {
-    let dir = skills_dir.join(LEGACY_OPERATING_RULES_SKILL);
-    if !is_real_dir(&dir) {
-        return Ok(false);
-    }
-    // What releases before #239 wrote there, not the current skill's files.
-    let mut removed = remove_if_present(&dir.join("SKILL.md"))?;
-    let references = dir.join("references");
-    if is_real_dir(&references) {
-        removed |= remove_if_present(&references.join("reliability-contract.md"))?;
-        remove_empty_dir(&references)?;
-    }
-    remove_empty_dir(&dir)?;
-    Ok(removed)
-}
-
-/// A directory itself, not a link to one.
-fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
-}
-
-/// Remove `path` if it is an empty directory; one still holding files stays.
-fn remove_empty_dir(path: &Path) -> Result<()> {
-    match fs::remove_dir(path) {
-        Ok(()) => Ok(()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
-            ) =>
-        {
-            Ok(())
-        }
-        Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
-    }
-}
-
 /// Whether there was a file to remove.
 fn remove_if_present(path: &Path) -> Result<bool> {
     if path.exists() {
@@ -1947,8 +1873,8 @@ fn settings_has_unmodified_hook(
     let is_our_hook = |cmd: &str| {
         cmd == recorded.command
             || own_commands.iter().any(|own| own == cmd)
-            || is_konnect_hook(cmd, hook.name)
-            || is_legacy_konnect_hook(cmd, hook.name)
+            || is_copperpour_hook(cmd, hook.name)
+            || is_legacy_copperpour_hook(cmd, hook.name)
     };
     let mut matching_sole = 0usize;
     let mut total_ours = 0usize;
@@ -2153,8 +2079,8 @@ fn apply_single_hook(
     let is_stale = |candidate: &str| {
         candidate != command
             && (stale_own.iter().any(|own| own == candidate)
-                || is_konnect_hook(candidate, hook.name)
-                || is_legacy_konnect_hook(candidate, hook.name))
+                || is_copperpour_hook(candidate, hook.name)
+                || is_legacy_copperpour_hook(candidate, hook.name))
     };
     let matcher = hook_matcher(hook)?;
     let event_arr = hooks_obj
@@ -2163,10 +2089,10 @@ fn apply_single_hook(
         .as_array_mut()
         .context("hook event field is not an array")?;
     let before = event_arr.clone();
-    // Migrate handlers installed by the old plain-stdout form, through
-    // the alias, or from another copperpour/konnect executable path. Do
-    // not use substring matching: user-authored neighboring handlers and
-    // unrelated commands containing "konnect" or "copperpour" are not ours.
+    // Migrate handlers installed by the old plain-stdout form or from another
+    // copperpour executable path. Do not use substring matching: user-authored
+    // neighboring handlers and unrelated commands containing "copperpour" are
+    // not ours.
     let mut reason =
         (remove_matching_commands(event_arr, is_stale) > 0).then_some("duplicate_handler");
     let holds_ours = |entry: &serde_json::Value| {
@@ -2306,107 +2232,11 @@ mod tests {
         }
     }
 
-    fn write_old_skill(dir: &Path) {
-        fs::create_dir_all(dir.join("references")).unwrap();
-        fs::write(dir.join("SKILL.md"), "---\nname: konnect\n---\n").unwrap();
-        fs::write(dir.join("references/reliability-contract.md"), "old").unwrap();
-    }
-
-    /// #239: the operating-rules skill moved from `konnect/` to
-    /// `copperpour/`. `init` removes what it wrote under the old name, for
-    /// either client, and keeps the user's own files there.
     #[test]
-    fn install_removes_the_skill_under_its_old_name() {
-        for client in [InstallClient::Claude, InstallClient::Codex] {
-            let temp = TempDir::new().unwrap();
-            let paths = test_paths(&temp);
-            let old = paths.skills_dir(client).join("konnect");
-            write_old_skill(&old);
-
-            run_install_at(client, &paths, false).unwrap();
-            assert!(!old.exists(), "{client}");
-            assert!(paths
-                .skills_dir(client)
-                .join("copperpour/SKILL.md")
-                .is_file());
-
-            write_old_skill(&old);
-            fs::write(old.join("references/my-notes.md"), "mine").unwrap();
-            run_install_at(client, &paths, false).unwrap();
-            assert!(!old.join("SKILL.md").exists(), "{client}");
-            assert!(
-                !old.join("references/reliability-contract.md").exists(),
-                "{client}"
-            );
-            assert_eq!(
-                fs::read_to_string(old.join("references/my-notes.md")).unwrap(),
-                "mine",
-                "{client}"
-            );
-        }
-    }
-
-    /// A `konnect` that is a link or a file is left as it is, and does not
-    /// stop the install.
-    #[cfg(unix)]
-    #[test]
-    fn install_leaves_an_old_skill_path_that_is_not_a_directory() {
-        let temp = TempDir::new().unwrap();
-        let paths = test_paths(&temp);
-        let skills = paths.skills_dir(InstallClient::Claude);
-        let elsewhere = temp.path().join("checkout/konnect");
-        write_old_skill(&elsewhere);
-        fs::create_dir_all(&skills).unwrap();
-        for (case, make) in [
-            ("link", Some(elsewhere.as_path())),
-            ("dangling link", Some(temp.path().join("gone").as_path())),
-            ("file", None),
-        ]
-        .map(|(case, target)| (case, target.map(Path::to_path_buf)))
-        {
-            let old = skills.join("konnect");
-            let _ = fs::remove_file(&old);
-            match make {
-                Some(target) => std::os::unix::fs::symlink(target, &old).unwrap(),
-                None => fs::write(&old, "not a directory").unwrap(),
-            }
-            run_install_at(InstallClient::Claude, &paths, false).unwrap();
-            run_uninstall_at(InstallClient::Claude, &paths, false).unwrap();
-            assert!(fs::symlink_metadata(&old).is_ok(), "{case}");
-        }
-        assert!(elsewhere.join("SKILL.md").is_file());
-        assert!(elsewhere
-            .join("references/reliability-contract.md")
-            .is_file());
-
-        // A real `konnect/` whose `references` links elsewhere.
-        let old = skills.join("konnect");
-        fs::remove_file(&old).unwrap();
-        fs::create_dir(&old).unwrap();
-        std::os::unix::fs::symlink(elsewhere.join("references"), old.join("references")).unwrap();
-        run_install_at(InstallClient::Claude, &paths, false).unwrap();
-        assert!(elsewhere
-            .join("references/reliability-contract.md")
-            .is_file());
-    }
-
-    #[test]
-    fn uninstall_removes_the_skill_under_its_old_name() {
-        let temp = TempDir::new().unwrap();
-        let paths = test_paths(&temp);
-        run_install_at(InstallClient::Claude, &paths, false).unwrap();
-        let old = paths.skills_dir(InstallClient::Claude).join("konnect");
-        write_old_skill(&old);
-        run_uninstall_at(InstallClient::Claude, &paths, false).unwrap();
-        assert!(!old.exists());
-    }
-
-    #[test]
-    fn the_old_skill_name_prints_the_operating_rules() {
+    fn operating_rules_skill_content_is_found() {
         let rules = skill_content("copperpour").unwrap();
         // Lines, not bytes: a Windows checkout embeds CRLF.
         assert_eq!(rules.lines().nth(1), Some("name: copperpour"));
-        assert_eq!(skill_content("konnect"), Some(rules));
         assert_eq!(skill_content("kicad-pcb-missing"), None);
     }
 
@@ -2592,7 +2422,7 @@ mod tests {
         for hook in HOOK_SKILLS {
             let matcher = hook_matcher(hook).unwrap();
             let targets = matcher
-                .strip_prefix("mcp__(copperpour|Copperpour|konnect|Konnect)__(")
+                .strip_prefix("mcp__(copperpour|Copperpour)__(")
                 .and_then(|value| value.strip_suffix(')'))
                 .unwrap()
                 .split('|')
@@ -2981,83 +2811,6 @@ mod tests {
             .collect()
     }
 
-    /// #244: an install made through the `konnect` alias wrote hooks naming
-    /// it. `init` from the `copperpour` beside it replaces them, in either
-    /// form, instead of adding its own next to them.
-    #[test]
-    fn install_replaces_the_hooks_of_the_konnect_alias_beside_it() {
-        let temp = TempDir::new().unwrap();
-        let settings_path = temp.path().join("settings.json");
-        let alias = in_bin("/opt/cp/bin", "konnect");
-        let exe = in_bin("/opt/cp/bin", "copperpour");
-        patch_claude_settings(&settings_path, &alias).unwrap();
-        let event = HOOK_SKILLS[0].event;
-        let mut entries = read_entries(&settings_path, event);
-        // The matchers an install before the rename wrote.
-        for entry in &mut entries {
-            let matcher = entry["matcher"].as_str().unwrap().to_string();
-            entry["matcher"] = matcher
-                .replace(
-                    "mcp__(copperpour|Copperpour|konnect|Konnect)__",
-                    "mcp__konnect__",
-                )
-                .into();
-        }
-        entries.push(serde_json::json!({
-            "matcher": "mcp__konnect__.*",
-            "hooks": [{"type": "command", "command": legacy_hook_command(&alias, HOOK_SKILLS[0].name)}]
-        }));
-        seed_settings(&settings_path, event, entries.into());
-
-        patch_claude_settings(&settings_path, &exe).unwrap();
-        let mut expected: Vec<String> = HOOK_SKILLS
-            .iter()
-            .filter(|hook| hook.event == event)
-            .map(|hook| hook_command(&exe, "hook", hook.name))
-            .collect();
-        expected.sort();
-        let mut commands = handler_commands(&settings_path, event);
-        commands.sort();
-        assert_eq!(commands, expected);
-
-        let before = fs::read_to_string(&settings_path).unwrap();
-        assert_eq!(patch_claude_settings(&settings_path, &exe).unwrap(), 0);
-        assert_eq!(fs::read_to_string(&settings_path).unwrap(), before);
-    }
-
-    #[test]
-    fn hooks_of_the_konnect_alias_beside_it_read_alias_handler() {
-        let temp = TempDir::new().unwrap();
-        let paths = test_paths(&temp);
-        patch_claude_settings(
-            &paths.claude_settings_path(),
-            &in_bin("/opt/cp/bin", "konnect"),
-        )
-        .unwrap();
-        let guidance = inspect_guidance(
-            InstallClient::Claude,
-            &paths,
-            &in_bin("/opt/cp/bin", "copperpour"),
-        );
-        for hook in &guidance.hooks {
-            assert_eq!(
-                (hook.status.as_str(), hook.reason),
-                ("different", Some("alias_handler")),
-                "{}",
-                hook.name
-            );
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn the_alias_is_found_beside_copperpour_exe_in_any_case() {
-        assert_eq!(
-            alias_beside(r"C:\X\bin\Copperpour.EXE").as_deref(),
-            Some(r"C:\X\bin\konnect.exe")
-        );
-    }
-
     fn hook_read<'a>(guidance: &'a ClientGuidance, name: &str) -> &'a HookCheck {
         guidance.hooks.iter().find(|h| h.name == name).unwrap()
     }
@@ -3095,28 +2848,17 @@ mod tests {
     /// it, is one `init` removes.
     #[test]
     fn our_stale_handler_beside_the_current_one_reads_duplicate() {
-        let alias = in_bin("/opt/cp/bin", "konnect");
         let exe = in_bin("/opt/cp/bin", "copperpour");
         let hook = &HOOK_SKILLS[0];
         let other_cp = in_bin("/opt/old", "copperpour");
-        let other_konnect = in_bin("/opt/old", "konnect");
         for (case, extra) in [
-            ("alias", hook_command(&alias, "hook", hook.name)),
             ("legacy", legacy_hook_command(&exe, hook.name)),
-            ("alias legacy", legacy_hook_command(&alias, hook.name)),
             ("current twice", hook_command(&exe, "hook", hook.name)),
             (
                 "other copperpour",
                 hook_command(&other_cp, "hook", hook.name),
             ),
-            (
-                "other konnect",
-                hook_command(&other_konnect, "hook", hook.name),
-            ),
-            (
-                "other legacy",
-                legacy_hook_command(&other_konnect, hook.name),
-            ),
+            ("other legacy", legacy_hook_command(&other_cp, hook.name)),
         ] {
             let (temp, guidance) = guidance_beside_current(&exe, handler_entry(&extra));
             let read = hook_read(&guidance, hook.name);
@@ -3239,19 +2981,19 @@ mod tests {
     }
 
     /// #699: running `init` from a different executable path replaces hooks
-    /// registered by another `copperpour` or `konnect` binary (current or
-    /// legacy form), while preserving user-authored neighboring handlers and
-    /// unrelated binaries whose commands resemble ours.
+    /// registered by another `copperpour` binary (current or legacy form),
+    /// while preserving user-authored neighboring handlers and unrelated
+    /// binaries whose commands resemble ours.
     #[test]
-    fn install_replaces_hooks_of_other_copperpour_and_konnect_executables() {
+    fn install_replaces_hooks_of_other_copperpour_executables() {
         let temp = TempDir::new().unwrap();
         let settings_path = temp.path().join("settings.json");
-        let old_konnect = in_bin("/opt/old", "konnect");
-        let old_copperpour = in_bin("/opt/pcm/bin", "copperpour");
+        let old_copperpour_a = in_bin("/opt/old", "copperpour");
+        let old_copperpour_b = in_bin("/opt/pcm/bin", "copperpour");
         let current = in_bin("/opt/dev/target/debug", "copperpour");
         let event = HOOK_SKILLS[0].event;
 
-        patch_claude_settings(&settings_path, &old_konnect).unwrap();
+        patch_claude_settings(&settings_path, &old_copperpour_a).unwrap();
         let mut entries = read_entries(&settings_path, event);
         // Add a user-authored handler alongside an old Copperpour hook in a
         // shared entry, a second old Copperpour executable, a legacy hook from
@@ -3261,10 +3003,10 @@ mod tests {
             .unwrap()
             .push(serde_json::json!({"type": "command", "command": "user-board-check"}));
         entries.push(serde_json::json!({
-            "matcher": "mcp__konnect__.*",
+            "matcher": "mcp__copperpour__.*",
             "hooks": [
-                {"type": "command", "command": hook_command(&old_copperpour, "hook", HOOK_SKILLS[0].name)},
-                {"type": "command", "command": legacy_hook_command(&old_konnect, HOOK_SKILLS[1].name)},
+                {"type": "command", "command": hook_command(&old_copperpour_b, "hook", HOOK_SKILLS[0].name)},
+                {"type": "command", "command": legacy_hook_command(&old_copperpour_a, HOOK_SKILLS[1].name)},
                 {"type": "command", "command": hook_command("/usr/bin/echo", "hook", HOOK_SKILLS[0].name)},
                 {"type": "command", "command": "my-copperpour-helper hook pre-pcb-ipc"}
             ]
@@ -3295,15 +3037,6 @@ mod tests {
         let before = fs::read_to_string(&settings_path).unwrap();
         assert_eq!(patch_claude_settings(&settings_path, &current).unwrap(), 0);
         assert_eq!(fs::read_to_string(&settings_path).unwrap(), before);
-    }
-
-    #[test]
-    fn uninstall_removes_the_hooks_of_the_konnect_alias_beside_it() {
-        let temp = TempDir::new().unwrap();
-        let settings_path = temp.path().join("settings.json");
-        patch_claude_settings(&settings_path, &in_bin("/opt/cp/bin", "konnect")).unwrap();
-        remove_hooks_from_settings(&settings_path, &in_bin("/opt/cp/bin", "copperpour")).unwrap();
-        assert!(handler_commands(&settings_path, HOOK_SKILLS[0].event).is_empty());
     }
 
     /// #400: the multi-platform PCM package runs `<plugins>/bin-<platform>/copperpour`
@@ -3606,8 +3339,8 @@ mod tests {
     fn hooks_written_for_another_executable_read_different() {
         let temp = TempDir::new().unwrap();
         let paths = test_paths(&temp);
-        patch_claude_settings(&paths.claude_settings_path(), "/opt/old/konnect").unwrap();
-        let guidance = inspect_guidance(InstallClient::Claude, &paths, "/usr/bin/konnect");
+        patch_claude_settings(&paths.claude_settings_path(), "/opt/old/copperpour").unwrap();
+        let guidance = inspect_guidance(InstallClient::Claude, &paths, "/usr/bin/copperpour");
         for hook in &guidance.hooks {
             assert_eq!(
                 (hook.status.as_str(), hook.reason),
@@ -3616,7 +3349,7 @@ mod tests {
                 hook.name
             );
         }
-        let current = inspect_guidance(InstallClient::Claude, &paths, "/opt/old/konnect");
+        let current = inspect_guidance(InstallClient::Claude, &paths, "/opt/old/copperpour");
         assert!(current
             .hooks
             .iter()
@@ -3643,8 +3376,7 @@ mod tests {
     }
 
     /// Only the exact command `init` writes, for this or another `copperpour`
-    /// or `konnect` binary, is ours. A command that ends in the same arguments
-    /// is not.
+    /// binary, is ours. A command that ends in the same arguments is not.
     #[test]
     fn a_command_ending_in_a_hook_tail_is_not_attributed() {
         let temp = TempDir::new().unwrap();
@@ -3661,11 +3393,11 @@ mod tests {
             hook_command("/usr/bin/echo", "hook", "pre-pcb-ipc"),
             format!(
                 "{} --verbose{}",
-                quote_command_arg("/opt/old/konnect"),
+                quote_command_arg("/opt/old/copperpour"),
                 hook_command_tail("hook", "pre-pcb-ipc")
             ),
             format!(
-                "echo /opt/old/konnect{}",
+                "echo /opt/old/copperpour{}",
                 legacy_hook_command_tail("pre-pcb-fallback")
             ),
             legacy_hook_command("/usr/bin/echo", "pre-pcb-fallback"),
@@ -3680,10 +3412,10 @@ mod tests {
         fs::write(
             &settings,
             handlers(&[
-                hook_command("/opt/old/konnect", "hook", "pre-pcb-ipc"),
-                hook_command("C:\\Konnect\\konnect.exe", "hook", "pre-pcb-fallback"),
-                legacy_hook_command("/opt/old/konnect", "pre-pcb-closed"),
-                legacy_hook_command("C:\\Konnect\\konnect.exe", "pre-pcb-conditional"),
+                hook_command("/opt/old/copperpour", "hook", "pre-pcb-ipc"),
+                hook_command("C:\\Copperpour\\copperpour.exe", "hook", "pre-pcb-fallback"),
+                legacy_hook_command("/opt/old/copperpour", "pre-pcb-closed"),
+                legacy_hook_command("C:\\Copperpour\\copperpour.exe", "pre-pcb-conditional"),
             ]),
         )
         .unwrap();
@@ -3749,7 +3481,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let paths = test_paths(&temp);
         run_install_at(InstallClient::Claude, &paths, false).unwrap();
-        patch_claude_settings(&paths.claude_settings_path(), "/opt/old/konnect").unwrap();
+        patch_claude_settings(&paths.claude_settings_path(), "/opt/old/copperpour").unwrap();
         run_uninstall_at(InstallClient::Claude, &paths, false).unwrap();
 
         let guidance = inspect_guidance(InstallClient::Claude, &paths, &this_exe());
@@ -4993,10 +4725,10 @@ mod tests {
 
     /// #737: Claude Desktop's `.mcpb` extension exposes MCP tools under the
     /// capitalized display-name prefix `mcp__Copperpour__<tool>`. Every
-    /// generated `PreToolUse` matcher must cover `copperpour`, `Copperpour`,
-    /// `konnect`, and `Konnect`, and installs carrying the older
-    /// `mcp__(copperpour|konnect)__(...)` matcher must flag `stale_matcher` and
-    /// upgrade cleanly via both `init` and #731 auto-update.
+    /// generated `PreToolUse` matcher must cover `copperpour` and `Copperpour`,
+    /// and installs carrying the older `mcp__(copperpour|konnect)__(...)`
+    /// matcher must flag `stale_matcher` and upgrade cleanly via both `init`
+    /// and #731 auto-update.
     #[test]
     fn hook_matchers_cover_claude_desktop_mcpb_prefix_and_upgrade_lowercase_matchers() {
         use copperpour_core::guidance::GuidanceProbe;
@@ -5012,8 +4744,8 @@ mod tests {
             let prefixes: Vec<&str> = prefix_group.split('|').collect();
             assert_eq!(
                 prefixes,
-                vec!["copperpour", "Copperpour", "konnect", "Konnect"],
-                "hook {} must match lowercase and capitalized Copperpour/Konnect prefixes",
+                vec!["copperpour", "Copperpour"],
+                "hook {} must match lowercase and capitalized Copperpour prefixes",
                 hook.name
             );
             assert!(

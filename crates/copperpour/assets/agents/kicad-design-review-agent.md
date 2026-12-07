@@ -9,8 +9,6 @@ skills:
 tools:
   - mcp__copperpour__*
   - mcp__Copperpour__*
-  - mcp__konnect__*
-  - mcp__Konnect__*
 maxTurns: 25
 ---
 

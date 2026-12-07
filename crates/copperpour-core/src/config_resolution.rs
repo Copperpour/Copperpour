@@ -115,7 +115,7 @@ impl Default for ConfigResolution {
 }
 
 /// Absolute form for diagnosis, because a relative candidate such as
-/// `konnect.toml` is meaningless to a reader who does not know the server's
+/// `copperpour.toml` is meaningless to a reader who does not know the server's
 /// working directory. `canonicalize` also resolves symlinks, which is what makes
 /// the answer checkable; if it fails the path is returned unchanged rather than
 /// dropped.

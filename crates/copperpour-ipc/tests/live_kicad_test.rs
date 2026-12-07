@@ -62,12 +62,11 @@ use std::path::Path;
 
 mod common;
 
-/// `COPPERPOUR_<name>`, or else `KONNECT_<name>`, its name before the rename.
-/// An empty value counts as unset, as in `copperpour_core::app_dirs::env_var`.
+/// `COPPERPOUR_<name>`. An empty value counts as unset, as in
+/// `copperpour_core::app_dirs::env_var`.
 fn test_env(name: &str) -> Option<String> {
-    ["COPPERPOUR", "KONNECT"]
-        .iter()
-        .find_map(|app| std::env::var_os(format!("{app}_{name}")).filter(|v| !v.is_empty()))
+    std::env::var_os(format!("COPPERPOUR_{name}"))
+        .filter(|v| !v.is_empty())
         .and_then(|value| value.into_string().ok())
 }
 

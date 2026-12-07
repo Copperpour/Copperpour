@@ -328,18 +328,14 @@ async fn split_plan_does_not_create_a_document_lock() {
     use std::os::unix::ffi::OsStrExt;
 
     let (_dir, path) = fixture();
-    let state = ["COPPERPOUR_STATE_DIR", "KONNECT_STATE_DIR"]
-        .into_iter()
-        .find_map(|key| {
-            std::env::var_os(key)
-                .filter(|p| !p.is_empty())
-                .map(PathBuf::from)
-        })
-        .or_else(|| crate::app_dirs::local_data_dir().map(|dir| dir.join("konnect")))
+    let state = std::env::var_os("COPPERPOUR_STATE_DIR")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| crate::app_dirs::local_data_dir().map(|dir| dir.join("copperpour")))
         .unwrap();
     // The writer's lock keys use the canonical directory and native basename.
     let parent = path.parent().unwrap().canonicalize().unwrap();
-    let mut key = b"konnect-document-lock-v1\0".to_vec();
+    let mut key = b"copperpour-document-lock-v1\0".to_vec();
     for part in [parent.as_os_str(), path.file_name().unwrap()] {
         let bytes = part.as_bytes();
         key.extend_from_slice(&(bytes.len() as u64).to_le_bytes());

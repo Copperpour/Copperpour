@@ -43,45 +43,42 @@ fn claude_pretooluse_hook_emits_only_structured_json() {
 
 #[test]
 fn malformed_journal_requires_force_and_can_be_abandoned() {
-    // `.konnect-` journals were written before the rename and are still found.
-    for prefix in [".copperpour-transaction-", ".konnect-transaction-"] {
-        let project = tempfile::tempdir().unwrap();
-        let active = project
-            .path()
-            .join(format!("{prefix}malformed-fixture.json"));
-        std::fs::write(&active, "not json").unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let active = project
+        .path()
+        .join(".copperpour-transaction-malformed-fixture.json");
+    std::fs::write(&active, "not json").unwrap();
 
-        let refused = copperpour()
-            .args([
-                "transaction",
-                "abandon",
-                project.path().to_str().unwrap(),
-                "malformed-fixture",
-            ])
-            .output()
-            .unwrap();
-        assert!(!refused.status.success());
-        assert!(active.exists());
+    let refused = copperpour()
+        .args([
+            "transaction",
+            "abandon",
+            project.path().to_str().unwrap(),
+            "malformed-fixture",
+        ])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(active.exists());
 
-        let abandoned = copperpour()
-            .args([
-                "transaction",
-                "abandon",
-                project.path().to_str().unwrap(),
-                "malformed-fixture",
-                "--force",
-            ])
-            .output()
-            .unwrap();
+    let abandoned = copperpour()
+        .args([
+            "transaction",
+            "abandon",
+            project.path().to_str().unwrap(),
+            "malformed-fixture",
+            "--force",
+        ])
+        .output()
+        .unwrap();
 
-        assert!(abandoned.status.success(), "{abandoned:?}");
-        assert!(!active.exists());
-        assert!(project
-            .path()
-            .join(format!("{prefix}malformed-fixture.abandoned.json"))
-            .exists());
-        let stdout = String::from_utf8(abandoned.stdout).unwrap();
-        assert!(stdout.contains("without modifying target files"));
-        assert!(stdout.contains("complete before/after schematic images"));
-    }
+    assert!(abandoned.status.success(), "{abandoned:?}");
+    assert!(!active.exists());
+    assert!(project
+        .path()
+        .join(".copperpour-transaction-malformed-fixture.abandoned.json")
+        .exists());
+    let stdout = String::from_utf8(abandoned.stdout).unwrap();
+    assert!(stdout.contains("without modifying target files"));
+    assert!(stdout.contains("complete before/after schematic images"));
 }

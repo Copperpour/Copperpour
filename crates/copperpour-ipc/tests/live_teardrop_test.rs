@@ -36,9 +36,8 @@ use teardrop_common::{file_items, file_settings};
 const CAPTURED_BOARD: &str = "teardrops_kicad10.kicad_pcb";
 
 fn test_env(name: &str) -> Option<String> {
-    ["COPPERPOUR", "KONNECT"]
-        .iter()
-        .find_map(|app| std::env::var_os(format!("{app}_{name}")).filter(|v| !v.is_empty()))
+    std::env::var_os(format!("COPPERPOUR_{name}"))
+        .filter(|v| !v.is_empty())
         .and_then(|value| value.into_string().ok())
 }
 

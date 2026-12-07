@@ -11,10 +11,6 @@ pub struct SkillManifest {
 /// The skill with Copperpour's operating rules.
 pub const OPERATING_RULES_SKILL: &str = "copperpour";
 
-/// [`OPERATING_RULES_SKILL`]'s name before #239. `copperpour skill` still
-/// accepts it; `init` and `uninstall` remove what was installed under it.
-pub const LEGACY_OPERATING_RULES_SKILL: &str = "konnect";
-
 pub const SKILLS: &[SkillManifest] = &[
     SkillManifest {
         name: OPERATING_RULES_SKILL,

@@ -41,8 +41,7 @@ that teach Claude KiCad conventions out of the box.
 Copperpour keeps AI-assisted KiCad design open. It is the community-maintained
 AGPL-3.0 fork of [Konnect](https://github.com/mixelpixx/Konnect), which went closed
 source in October 2026, and Konnect was the successor to
-[KiCAD-MCP-Server](https://github.com/mixelpixx/KiCAD-MCP-Server). Upgrading? See
-[Migrating from Konnect](docs/MIGRATING_FROM_KONNECT.md).
+[KiCAD-MCP-Server](https://github.com/mixelpixx/KiCAD-MCP-Server).
 
 - **One binary.** A single static Rust binary, a ~9 MB download, with no Node.js,
   Python or bindings to install. A tool call is a function call.
@@ -242,8 +241,6 @@ serving, and whether it found `kicad-cli` and the KiCad API. See also
 >
 > It walks you from an empty project through schematic, PCB layout, design review and
 > manufacturing files, with example prompts for each step.
-
-Upgrading from Konnect? See [Migrating from Konnect](docs/MIGRATING_FROM_KONNECT.md) first.
 
 ## Advanced installation
 
