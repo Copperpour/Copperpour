@@ -247,6 +247,107 @@ async fn create_footprint_unsupported_pad_layer_is_refused_without_a_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+/// #1063: a DSN that is missing or not a DSN, and an SES left by an earlier
+/// run, are refused before Freerouting starts, as the caller's to correct.
+#[cfg(feature = "freerouting")]
+#[tokio::test]
+async fn route_specctra_dsn_path_refusals_add_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let jar = dir.path().join("freerouting.jar");
+    let dsn = dir.path().join("board.dsn");
+    let ses = dir.path().join("board.ses");
+    let board = dir.path().join("board.kicad_pcb");
+    for path in [&jar, &dsn, &board] {
+        std::fs::write(path, "never read").unwrap();
+    }
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) =
+        call_tool(&handler, "load_toolset", json!({"name": "integration"})).await;
+    assert!(!is_error, "{body}");
+    let route =
+        |dsn: &std::path::Path| json!({"dsn_path": dsn, "ses_output_path": ses, "jar_path": jar});
+
+    let missing = dir.path().join("missing.dsn");
+    let (is_error, body) = call_tool(&handler, "route_specctra_dsn", route(&missing)).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+    assert_eq!(
+        body["message"],
+        format!(
+            "DSN input must be an existing .dsn file: {}. Nothing was routed.",
+            missing.display()
+        )
+    );
+
+    let (is_error, body) = call_tool(&handler, "route_specctra_dsn", route(&board)).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "dsn_path", "{body}");
+    assert_eq!(
+        body["message"],
+        format!(
+            "DSN input must be an existing .dsn file: {}. Nothing was routed.",
+            board.display()
+        )
+    );
+
+    std::fs::write(&ses, "earlier run").unwrap();
+    let (is_error, body) = call_tool(&handler, "route_specctra_dsn", route(&dsn)).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "conflict", "{body}");
+    assert_eq!(body["error"]["paths"], json!([ses.display().to_string()]));
+    assert_eq!(
+        body["message"],
+        format!(
+            "SES output already exists: {}. Nothing was routed.",
+            ses.display()
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&ses).unwrap(), "earlier run");
+
+    // The earlier run's log alone, beside an SES the caller removed.
+    std::fs::remove_file(&ses).unwrap();
+    let log = dir.path().join("board.freerouting.log");
+    std::fs::write(&log, "earlier run").unwrap();
+    let (is_error, body) = call_tool(&handler, "route_specctra_dsn", route(&dsn)).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "conflict", "{body}");
+    assert_eq!(body["error"]["paths"], json!([log.display().to_string()]));
+    assert_eq!(
+        body["message"],
+        format!(
+            "Freerouting diagnostics output already exists: {}. Nothing was routed.",
+            log.display()
+        )
+    );
+
+    let text = dir.path().join("board.txt");
+    let (is_error, body) = call_tool(
+        &handler,
+        "route_specctra_dsn",
+        json!({"dsn_path": dsn, "ses_output_path": text, "jar_path": jar}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "ses_output_path", "{body}");
+    assert_eq!(
+        body["message"],
+        "SES output must have the .ses extension. Nothing was routed."
+    );
+
+    assert!(handler.issue_reporter().list_pending().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() {

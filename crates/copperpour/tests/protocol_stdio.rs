@@ -2365,7 +2365,8 @@ fn check_freerouting_reports_every_location_it_searched_over_stdio() {
         })
         .collect();
     let (bin_s, home_s) = (bin.display().to_string(), tmp.path().display().to_string());
-    let mut p = McpProcess::spawn_with_env(
+    // An inherited COPPERPOUR_ISSUE_REPORTING would turn off the capture checked below.
+    let mut p = McpProcess::spawn_with_env_without(
         Some(tmp.path()),
         true,
         &[
@@ -2375,6 +2376,7 @@ fn check_freerouting_reports_every_location_it_searched_over_stdio() {
             ("KICAD9_3RD_PARTY", third_party[1].as_str()),
             ("KICAD8_3RD_PARTY", third_party[2].as_str()),
         ],
+        &["COPPERPOUR_ISSUE_REPORTING"],
     );
     McpProcess::tool_body(&p.call_tool("load_toolset", json!({"name": "integration"})));
 
@@ -2418,6 +2420,60 @@ fn check_freerouting_reports_every_location_it_searched_over_stdio() {
     let last = searched.last().unwrap();
     assert_eq!(last["location_path"], json!(bin_s), "{last}");
     assert_eq!(last["max_depth"], 1, "{last}");
+
+    // #1063: routing with no JAR to find is blocked on the missing engine.
+    let result = p.call_tool(
+        "route_specctra_dsn",
+        json!({
+            "dsn_path": tmp.path().join("board.dsn"),
+            "ses_output_path": tmp.path().join("board.ses")
+        }),
+    );
+    assert_eq!(result["isError"], json!(true), "{result}");
+    let body = McpProcess::tool_body(&result);
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert_eq!(body["error"]["operation"], "route_specctra_dsn", "{body}");
+    let reason = format!(
+        "Freerouting JAR not found in {} searched locations; install Freerouting or pass \
+         jar_path. check_freerouting lists every location searched.",
+        searched.len()
+    );
+    assert_eq!(body["error"]["reasons"], json!([reason]), "{body}");
+
+    // The refusal is not captured as an issue report, while a failure once
+    // Freerouting is asked to start (a file that is no JAR) still is.
+    #[cfg(feature = "issue-reporting")]
+    {
+        let pending = tmp.path().join(".copperpour-state").join("pending_reports");
+        let reports = || {
+            std::fs::read_dir(&pending).map_or(0, |dir| {
+                dir.filter(|entry| {
+                    entry.as_ref().is_ok_and(|entry| {
+                        entry.path().extension().is_some_and(|ext| ext == "json")
+                    })
+                })
+                .count()
+            })
+        };
+        assert_eq!(reports(), 0);
+        let jar = tmp.path().join("not-a-jar.jar");
+        std::fs::write(&jar, "not a jar").unwrap();
+        std::fs::write(tmp.path().join("board.dsn"), "(pcb board)").unwrap();
+        let result = p.call_tool(
+            "route_specctra_dsn",
+            json!({
+                "dsn_path": tmp.path().join("board.dsn"),
+                "ses_output_path": tmp.path().join("board.ses"),
+                "jar_path": jar
+            }),
+        );
+        assert_eq!(
+            McpProcess::tool_body(&result)["error"]["kind"],
+            "handler_error",
+            "{result}"
+        );
+        assert_eq!(reports(), 1);
+    }
 }
 
 /// A relative `HOME` used to put every per-user path under the server's
