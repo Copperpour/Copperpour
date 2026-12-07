@@ -934,7 +934,7 @@ fn adding_a_zone_creates_it_on_the_live_board() {
     // on its own net to connect to.
     let points = ZONE_OUTLINE;
 
-    let zone_id = client
+    let added = client
         .add_zone(&copperpour_ipc::builders::ZoneSpec {
             layer: "B.Cu",
             net_name: &net.name,
@@ -950,6 +950,11 @@ fn adding_a_zone_creates_it_on_the_live_board() {
             min_island_area_mm2: 0.0,
         })
         .expect("add_zone reported an error");
+    added
+        .refill
+        .as_ref()
+        .expect("add_zone's refill reported an error");
+    let zone_id = added.id;
 
     // KiCad refills the zone right after creation and answers AS_BUSY to any
     // request that lands mid-fill — deterministically on a board this size,

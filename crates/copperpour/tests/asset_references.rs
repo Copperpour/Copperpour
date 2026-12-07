@@ -1055,6 +1055,9 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         "rule_areas_not_exported",
         // `add_zone`'s `pad_connection` value, not a callable tool.
         "thermal_pth",
+        // `add_zone`'s response field for a zone KiCad would not yet refill,
+        // as `run_drc` and `export_odb` name it; not a callable tool (#1225).
+        "zones_refilled",
     ];
 
     let mut phantom = Vec::new();

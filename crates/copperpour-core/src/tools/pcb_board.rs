@@ -1963,7 +1963,11 @@ pub fn tools() -> Vec<ToolDef> {
              answers does it fall back to inserting the (zone …) S-expression into the file, \
              and that result carries a warning, because a file-only edit is invisible to an \
              open pcbnew and is lost on its next save. Refuses a net the board does not \
-             declare rather than binding copper to net 0.",
+             declare rather than binding copper to net 0, and a layer the live board has not \
+             enabled. A KiCad too busy to create the zone refuses as plan_blocked, nothing \
+             created; if KiCad creates the zone but is too busy to refill it, the result has \
+             zones_refilled: false and a warning: run refill_zones later rather than adding the \
+             zone again.",
             zone_schema(),
             |args, ctx| async move { handle_add_zone(args, ctx).await }
         )
@@ -4057,6 +4061,16 @@ fn gr_text_landed(
     Ok(())
 }
 
+/// Why KiCad cannot take a command now, and what the caller does about it,
+/// when `error` is KiCad answering one of [`UNREADY_STATUSES`]. A KiCad still
+/// starting refuses the board lookup before `add_zone` gets this far.
+fn unready_status(error: &anyhow::Error) -> Option<(&'static str, &'static str)> {
+    let status = copperpour_ipc::client::ApiStatusError::from_error(error)?;
+    UNREADY_STATUSES
+        .contains(&status.code_name.as_str())
+        .then(|| unready(&status.code_name))
+}
+
 /// Shared implementation of `add_zone` and its `add_copper_pour` alias.
 ///
 /// IPC first: with KiCAD live on the board, the zone is created through the
@@ -4153,8 +4167,35 @@ pub(crate) async fn add_zone_impl(
     let layer_ipc = layer.clone();
     let name_ipc = zone_name.clone();
     let points_ipc = points.clone();
-    let ipc_attempt = attempt_ipc_write(ctx, &board_path, "zone", move |c| {
-        c.add_zone(&copperpour_ipc::builders::ZoneSpec {
+    // KiCad rejects a zone with no layer on the board as a generic item
+    // rejection; named here, before anything is sent, it is the caller's
+    // `layer` to correct.
+    let ipc_attempt = attempt_ipc_write_in(ctx, &board_path, "zone", move |c, document| {
+        // KiCad answering busy or not ready before handling a command means
+        // no zone exists. The refusal wraps KiCad's answer, so its status
+        // stays the recovery evidence.
+        let refuse_unready = |error: anyhow::Error| match unready_status(&error) {
+            Some((cause, advice)) => {
+                let mut refusal = copperpour_ipc::PreflightRefusal::check_incomplete(
+                    format!("{cause}, so no zone was created"),
+                    &error,
+                );
+                refusal.reason = format!("{}. {advice}", refusal.reason);
+                error.context(refusal)
+            }
+            None => error,
+        };
+        let enabled = c
+            .get_enabled_layers_in(document)
+            .map_err(refuse_unready)?
+            .layers;
+        if !enabled.iter().any(|enabled| enabled.name == layer_ipc) {
+            return Ok(Err(enabled
+                .into_iter()
+                .map(|layer| layer.name)
+                .collect::<Vec<_>>()));
+        }
+        let spec = copperpour_ipc::builders::ZoneSpec {
             layer: &layer_ipc,
             net_name: &net_ipc,
             points: &points_ipc,
@@ -4172,19 +4213,45 @@ pub(crate) async fn add_zone_impl(
             min_island_area_mm2: fill
                 .min_island_area_mm2
                 .unwrap_or(DEFAULT_MIN_ISLAND_AREA_MM2),
-        })
+        };
+        let added = c.add_zone(&spec).map_err(refuse_unready)?;
+        // Once the zone exists, KiCad refusing the refill because it is busy
+        // leaves an unfilled zone, which a retry would duplicate.
+        let unfilled = match added.refill {
+            Ok(()) => None,
+            Err(error) if unready_status(&error).is_some() => Some(format!("{error:#}")),
+            Err(error) => return Err(error),
+        };
+        let zone_id = added.id;
+        Ok(Ok((zone_id, unfilled)))
     })
     .await?;
 
     let fallback_reason = match ipc_attempt {
         BoardWrite::Refused(err) => return Ok(err),
-        BoardWrite::Ipc(zone_id) => {
+        BoardWrite::Ipc(Err(enabled)) => {
+            return Ok(crate::tools::invalid_arg(
+                "layer",
+                &format!(
+                    "layer '{layer}' is not enabled on the board; enabled: {}",
+                    enabled.join(", ")
+                ),
+            ))
+        }
+        BoardWrite::Ipc(Ok((zone_id, unfilled))) => {
             let mut body = describe();
             body["source"] = json!("ipc");
             body["zone_id"] = match zone_id {
                 Some(id) => json!(id),
                 None => serde_json::Value::Null,
             };
+            if let Some(refused) = unfilled {
+                body["zones_refilled"] = json!(false);
+                body["warning"] = json!(format!(
+                    "The zone was created but not filled: KiCad refused the refill ({refused}). \
+                     Do not add it again; run refill_zones once KiCad is free."
+                ));
+            }
             return Ok(CallToolResult::json(&body));
         }
         BoardWrite::File(reason) => reason,
@@ -9554,5 +9621,281 @@ mod structured_error_kind_tests {
             crate::mcp::error::extract_error_kind(&dup_err).as_deref(),
             Some("mutation_outcome_uncertain")
         );
+    }
+}
+
+/// #1225: an `add_zone` KiCad cannot take now, or on a layer the open board
+/// does not have, is refused by kind with no zone created; a zone KiCad made
+/// but would not yet fill is reported as made; any other rejection stays
+/// reported.
+#[cfg(all(test, feature = "issue-reporting"))]
+mod add_zone_live_refusal_tests {
+    use super::board_mock::spawn_kicad_holding_board_with_reply_override;
+    use super::mounting_hole_tests::blank_board;
+    use crate::mcp::handler::McpHandler;
+    use crate::tools::ServerConfig;
+    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::gen::kiapi::board::types::BoardLayer;
+    use kiapi::common::ApiStatusCode;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    /// A KiCad holding `board` with F.Cu and B.Cu and net GND, answering
+    /// `refused` (`CreateItems` or `RefillZones`) with `status` unless it is
+    /// `AS_OK`, and counting the `CreateItems` it receives.
+    fn kicad(
+        board: &std::path::Path,
+        refused: &'static str,
+        status: ApiStatusCode,
+        created: Arc<Mutex<usize>>,
+    ) -> crate::test_support::MockIpcServer {
+        spawn_kicad_holding_board_with_reply_override(
+            board,
+            Vec::new(),
+            move |command| {
+                if command.type_url.ends_with("CreateItems") {
+                    *created.lock().unwrap() += 1;
+                }
+                (command.type_url.ends_with(refused) && status != ApiStatusCode::AsOk).then(|| {
+                    kiapi::common::ApiResponse {
+                        status: Some(kiapi::common::ApiResponseStatus {
+                            status: status as i32,
+                            error_message: format!("{status:?}"),
+                        }),
+                        header: None,
+                        message: None,
+                    }
+                })
+            },
+            |command| {
+                use prost::Message;
+                if command.type_url.ends_with("GetBoardEnabledLayers") {
+                    Some(copperpour_ipc::builders::pack_any(
+                        &kiapi::board::commands::BoardEnabledLayersResponse {
+                            copper_layer_count: 2,
+                            layers: vec![BoardLayer::BlFCu as i32, BoardLayer::BlBCu as i32],
+                        },
+                        "kiapi.board.commands.BoardEnabledLayersResponse",
+                    ))
+                } else if command.type_url.ends_with("GetNets") {
+                    Some(copperpour_ipc::builders::pack_any(
+                        &kiapi::board::commands::NetsResponse {
+                            nets: vec![copperpour_ipc::builders::net("GND", 1)],
+                        },
+                        "kiapi.board.commands.NetsResponse",
+                    ))
+                } else if command.type_url.ends_with("CreateItems") {
+                    let request =
+                        kiapi::common::commands::CreateItems::decode(command.value.as_slice())
+                            .unwrap();
+                    Some(copperpour_ipc::builders::pack_any(
+                        &kiapi::common::commands::CreateItemsResponse {
+                            header: None,
+                            status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                            created_items: request
+                                .items
+                                .into_iter()
+                                .map(|item| kiapi::common::commands::ItemCreationResult {
+                                    status: Some(kiapi::common::commands::ItemStatus {
+                                        code: kiapi::common::commands::ItemStatusCode::IscOk as i32,
+                                        error_message: String::new(),
+                                    }),
+                                    // KiCad assigns the new zone its KIID.
+                                    item: Some(copperpour_ipc::builders::pack_any(
+                                        &kiapi::board::types::Zone {
+                                            id: Some(kiapi::common::types::Kiid {
+                                                value: "zone-1225".to_string(),
+                                            }),
+                                            ..kiapi::board::types::Zone::decode(
+                                                item.value.as_slice(),
+                                            )
+                                            .unwrap()
+                                        },
+                                        "kiapi.board.types.Zone",
+                                    )),
+                                })
+                                .collect(),
+                        },
+                        "kiapi.common.commands.CreateItemsResponse",
+                    ))
+                } else {
+                    None
+                }
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn busy_kicad_and_absent_layer_are_refused_without_a_report() {
+        for (case, layer, refused, status) in [
+            ("busy", "F.Cu", "CreateItems", ApiStatusCode::AsBusy),
+            // A KiCad that is still starting refuses the board lookup before
+            // this, and stays a reported `handler_error` (#1282). This is one
+            // that stops being ready between the lookup and the create.
+            (
+                "not ready mid-call",
+                "F.Cu",
+                "CreateItems",
+                ApiStatusCode::AsNotReady,
+            ),
+            (
+                "layers not ready",
+                "F.Cu",
+                "GetBoardEnabledLayers",
+                ApiStatusCode::AsNotReady,
+            ),
+            ("absent layer", "In1.Cu", "CreateItems", ApiStatusCode::AsOk),
+            (
+                "rejected",
+                "F.Cu",
+                "CreateItems",
+                ApiStatusCode::AsBadRequest,
+            ),
+            ("refill busy", "F.Cu", "RefillZones", ApiStatusCode::AsBusy),
+            (
+                "refill rejected",
+                "F.Cu",
+                "RefillZones",
+                ApiStatusCode::AsBadRequest,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = blank_board(dir.path());
+            let before = std::fs::read(&board).unwrap();
+            let created = Arc::new(Mutex::new(0));
+            let server = kicad(&board, refused, status, created.clone());
+            let handler = McpHandler::new(ServerConfig {
+                ipc_address: server.address().to_string(),
+                auto_load_toolsets: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+
+            let response = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0", "id": 1225, "method": "tools/call",
+                    "params": {"name": "add_zone", "arguments": {
+                        "board": board, "net_name": "GND", "layer": layer,
+                        "points": [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": 10, "y": 10}]
+                    }}
+                }))
+                .await
+                .unwrap()
+                .result
+                .unwrap();
+            assert_eq!(
+                response["isError"],
+                case != "refill busy",
+                "{case}: {response}"
+            );
+            let body: serde_json::Value =
+                serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+            match case {
+                // The zone exists, unfilled: reported as made, not refused.
+                "refill busy" => {
+                    assert_eq!(body["zones_refilled"], false, "{body}");
+                    assert_eq!(body["zone_id"], "zone-1225", "{body}");
+                    assert!(
+                        body["warning"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("The zone was created but not filled"),
+                        "{body}"
+                    );
+                    assert_eq!(*created.lock().unwrap(), 1, "{case}");
+                }
+                "busy" | "not ready mid-call" => {
+                    let (premise, status) = if case == "busy" {
+                        ("KiCad is busy", "AS_BUSY")
+                    } else {
+                        ("KiCad is not ready", "AS_NOT_READY")
+                    };
+                    assert_eq!(body["error"]["kind"], "plan_blocked", "{case}: {body}");
+                    assert_eq!(body["error"]["operation"], "zone", "{case}: {body}");
+                    let reason = body["error"]["reasons"][0].as_str().unwrap();
+                    assert!(reason.starts_with(premise), "{case}: {body}");
+                    assert_eq!(body["recovery"]["evidence"]["status"], status, "{case}");
+                    assert_eq!(*created.lock().unwrap(), 1, "{case}");
+                }
+                // Refused before the zone is sent, with the create step's answer.
+                "layers not ready" => {
+                    assert_eq!(body["error"]["kind"], "plan_blocked", "{case}: {body}");
+                    let reason = body["error"]["reasons"][0].as_str().unwrap();
+                    assert!(reason.starts_with("KiCad is not ready"), "{case}: {body}");
+                    assert_eq!(
+                        body["recovery"]["evidence"]["status"], "AS_NOT_READY",
+                        "{case}"
+                    );
+                    assert_eq!(*created.lock().unwrap(), 0, "{case}");
+                }
+                "absent layer" => {
+                    assert_eq!(body["error"]["kind"], "invalid_argument", "{case}: {body}");
+                    assert_eq!(body["error"]["field"], "layer", "{case}: {body}");
+                    assert_eq!(
+                        body["error"]["reason"],
+                        "layer 'In1.Cu' is not enabled on the board; enabled: F.Cu, B.Cu"
+                    );
+                    assert_eq!(*created.lock().unwrap(), 0, "{case}");
+                }
+                // A refill refused for any other reason is not a busy editor:
+                // the failure stays a reported error, beside the zone made.
+                "refill rejected" => {
+                    assert_eq!(body["error"]["kind"], "handler_error", "{case}: {body}");
+                    assert_eq!(reporter.list_pending().len(), 1, "{case}");
+                    assert_eq!(*created.lock().unwrap(), 1, "{case}");
+                }
+                _ => {
+                    assert_eq!(body["error"]["kind"], "handler_error", "{case}: {body}");
+                    assert_eq!(reporter.list_pending().len(), 1, "{case}");
+                }
+            }
+            if !case.ends_with("rejected") {
+                assert!(reporter.list_pending().is_empty(), "{case}");
+            }
+            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0, "{case}");
+            assert_eq!(std::fs::read(&board).unwrap(), before, "{case}");
+        }
+    }
+
+    /// A KiCad that is still starting answers every request `AS_NOT_READY`,
+    /// the board lookup first, so `add_zone` never reaches `CreateItems`:
+    /// unchanged, a reported `handler_error`, as the migration note says
+    /// (typing it is #1282).
+    #[tokio::test]
+    async fn starting_kicad_stays_a_reported_handler_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = blank_board(dir.path());
+        let before = std::fs::read(&board).unwrap();
+        let server = crate::test_support::MockIpcServer::not_ready("add-zone-starting");
+        let handler = McpHandler::new(ServerConfig {
+            ipc_address: server.address().to_string(),
+            auto_load_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1225, "method": "tools/call",
+                "params": {"name": "add_zone", "arguments": {
+                    "board": board, "net_name": "GND", "layer": "F.Cu",
+                    "points": [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": 10, "y": 10}]
+                }}
+            }))
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(response["isError"], true, "{response}");
+        let body: serde_json::Value =
+            serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert_eq!(reporter.list_pending().len(), 1);
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(std::fs::read(&board).unwrap(), before);
     }
 }
