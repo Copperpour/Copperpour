@@ -216,7 +216,7 @@ pub(crate) async fn handle_update_footprints_from_library(
                 plan.coverage.conflicts.planned += 1;
                 plan.diagnostics.push(UpdateDiagnostic {
                     code: "stale_plan_revision".to_string(),
-                    message: "The live board, selected libraries, or filters changed; rerun dry run and apply its new plan revision."
+                    message: "The revision does not match the current plan. Rerun dry run and apply its new plan revision."
                         .to_string(),
                     reference: None,
                 });

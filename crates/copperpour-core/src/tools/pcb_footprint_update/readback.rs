@@ -99,13 +99,20 @@ fn verify_changed_domains(
     let differences = changed_domains(&observed, &expected)
         .with_context(|| format!("could not compare library changes on {}", change.reference))?;
     // Text effects and net ties have separate comparisons.
-    let missing: Vec<_> = differences
+    let mut missing: Vec<_> = differences
         .intersection(&change.changed_domains)
         .filter(|domain| !matches!(domain, ChangedDomain::TextEffects | ChangedDomain::NetTies))
         .collect();
+    let expectation =
+        if change.verify_reloaded_graphics && differences.contains(&ChangedDomain::Graphics) {
+            missing.push(&ChangedDomain::Graphics);
+            "sent library replacement"
+        } else {
+            "planned library changes"
+        };
     anyhow::ensure!(
         missing.is_empty(),
-        "updated footprint '{}' (KIID '{}') does not hold the planned library changes in {missing:?}",
+        "updated footprint '{}' (KIID '{}') does not hold the {expectation} in {missing:?}",
         change.reference,
         change.kiid
     );
