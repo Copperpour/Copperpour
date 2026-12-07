@@ -76,9 +76,12 @@ fn holds_lib_table(dir: &Path) -> bool {
 }
 
 /// Symbol libraries resolved as KiCad does: project `sym-lib-table` (shadowing
-/// same-nickname global entries), then global, then the conventional
-/// `<nickname>.kicad_symdir` / `.kicad_sym` layout. Same order as
-/// [`resolve_footprint_path`]; the last step covers a missing global table.
+/// same-nickname global entries), then global. A nickname whose shadowing row
+/// is `(disabled)` resolves to nothing, as KiCad's `LIBRARY_MANAGER::GetRow`
+/// returns that row and its users skip a disabled one (ERC reports it as
+/// `lib_symbol_issues`, `ERC_TESTER::TestLibSymbolIssues`). Only when there is
+/// no global table at all does the conventional `<nickname>.kicad_symdir` /
+/// `.kicad_sym` layout in the install stand in for it (#918).
 ///
 /// Both the flattened tables and the install dirs are memoised: placing one
 /// component asks for candidates at least twice, and the default global table
@@ -86,14 +89,25 @@ fn holds_lib_table(dir: &Path) -> bool {
 /// re-probes the install roots when `${KICAD*_DIR}` is unset.
 pub(crate) struct KiCadSymbolSource {
     project_dir: Option<PathBuf>,
+    global_table: Option<PathBuf>,
     tables: std::sync::OnceLock<Vec<serde_json::Value>>,
     install_dirs: std::sync::OnceLock<Vec<PathBuf>>,
 }
 
 impl KiCadSymbolSource {
     pub(crate) fn new(project_dir: Option<PathBuf>) -> Self {
+        Self::with_global_table(project_dir, global_sym_lib_table())
+    }
+
+    /// As [`KiCadSymbolSource::new`], reading the global table from
+    /// `global_table` instead of KiCad's configuration directory.
+    pub(crate) fn with_global_table(
+        project_dir: Option<PathBuf>,
+        global_table: Option<PathBuf>,
+    ) -> Self {
         Self {
             project_dir,
+            global_table,
             tables: std::sync::OnceLock::new(),
             install_dirs: std::sync::OnceLock::new(),
         }
@@ -108,33 +122,101 @@ impl KiCadSymbolSource {
         Ok(Self::new(project_root_for(file)?))
     }
 
-    /// Project entries first so they shadow same-nickname global ones.
+    /// Project entries first so they shadow same-nickname global ones, each
+    /// tagged with the table it came from.
     fn tables(&self) -> &[serde_json::Value] {
         self.tables.get_or_init(|| {
             let mut libs = Vec::new();
             if let Some(dir) = &self.project_dir {
-                libs.extend(read_flat_lib_table(&dir.join("sym-lib-table")));
+                let table = dir.join("sym-lib-table");
+                libs.extend(read_flat_lib_table(&table).into_iter().map(|mut lib| {
+                    lib["table"] = json!(table.to_string_lossy());
+                    lib
+                }));
             }
-            libs.extend(read_global_lib_table(global_sym_lib_table()));
+            if let Some(table) = &self.global_table {
+                libs.extend(read_flat_lib_table(table).into_iter().map(|mut lib| {
+                    lib["table"] = json!(table.to_string_lossy());
+                    lib
+                }));
+            }
             libs
         })
+    }
+
+    /// The row KiCad uses for `nickname`: the project's, else the global one.
+    fn row(&self, nickname: &str) -> Option<&serde_json::Value> {
+        self.tables()
+            .iter()
+            .find(|lib| lib["nickname"].as_str() == Some(nickname))
+    }
+
+    /// Where `nickname`'s library file may be, for a tool that only reads it
+    /// (such as `get_symbol_info`): every row of that name, enabled or
+    /// not, then the install's conventional layout, as before #918. Reading a
+    /// disabled library leaves nothing in a design that ERC would report;
+    /// placing from one is what KiCad refuses, and
+    /// `SymbolLibrarySource::candidates` keeps that rule.
+    pub(crate) fn readable_paths(&self, nickname: &str) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = self
+            .tables()
+            .iter()
+            .filter(|lib| lib["nickname"].as_str() == Some(nickname))
+            .filter_map(|lib| lib["path"].as_str().map(PathBuf::from))
+            .collect();
+        let install_dirs = self
+            .install_dirs
+            .get_or_init(|| crate::tools::find_kicad_library_dirs("symbols"));
+        for base in install_dirs {
+            out.push(base.join(format!("{nickname}.kicad_symdir")));
+            out.push(base.join(format!("{nickname}.kicad_sym")));
+        }
+        out
+    }
+
+    /// Whether there is a global table to read: without one, the install's
+    /// libraries stand in for it.
+    fn has_global_table(&self) -> bool {
+        self.global_table.as_deref().is_some_and(Path::is_file)
     }
 }
 
 impl copperpour_schematic_editor::library::SymbolLibrarySource for KiCadSymbolSource {
+    fn unavailable(&self, nickname: &str) -> Option<String> {
+        match self.row(nickname) {
+            Some(row) if row["disabled"] == true => Some(format!(
+                "disabled in {}",
+                row["table"].as_str().unwrap_or("its library table")
+            )),
+            None if self.has_global_table() => Some(
+                "not listed in the project's or KiCad's global symbol library table".to_string(),
+            ),
+            _ => None,
+        }
+    }
+
     fn candidates(&self, nickname: &str) -> Vec<PathBuf> {
         let mut out = Vec::new();
+        if self
+            .row(nickname)
+            .is_some_and(|row| row["disabled"] == true)
+        {
+            return out;
+        }
 
         for lib in self
             .tables()
             .iter()
-            .filter(|l| l["nickname"].as_str() == Some(nickname))
+            .filter(|l| l["nickname"].as_str() == Some(nickname) && l["disabled"] != true)
         {
             if let Some(path) = lib["path"].as_str() {
                 out.push(PathBuf::from(path));
             }
         }
 
+        if self.has_global_table() {
+            return out;
+        }
         let install_dirs = self
             .install_dirs
             .get_or_init(|| crate::tools::find_kicad_library_dirs("symbols"));
@@ -176,7 +258,9 @@ pub(super) fn parse_lib_table(content: &str) -> Vec<serde_json::Value> {
             "nickname": field("name"),
             "uri": field("uri"),
             "type": field("type"),
-            "description": field("descr")
+            "description": field("descr"),
+            // `(disabled)`: Manage Libraries' "Active" column unticked.
+            "disabled": entry.find("disabled").is_some()
         }));
     }
     libs
@@ -305,6 +389,11 @@ pub(super) fn flatten_lib_table(
         let uri = entry["uri"].as_str().unwrap_or("").to_string();
         let is_nested = entry["type"].as_str() == Some("Table");
 
+        // KiCad leaves out the libraries of a disabled nested table
+        // (`LIBRARY_MANAGER::Rows`).
+        if is_nested && entry["disabled"] == true {
+            continue;
+        }
         if is_nested {
             if depth >= MAX_LIB_TABLE_DEPTH {
                 tracing::warn!(

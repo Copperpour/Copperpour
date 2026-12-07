@@ -1703,19 +1703,21 @@ mod symbol_source_tests {
         );
     }
 
-    /// A stock install keeps working with no table entry at all. Points
+    /// A stock install with no global table keeps working. Points
     /// KICAD10_SYMBOL_DIR at a tempdir rather than asserting against whatever
     /// KiCad is installed — CI has none, so the fallback would have no
     /// directory to derive from and the assertion would be vacuous at best.
     #[test]
-    fn unregistered_nickname_falls_back_to_the_conventional_layout() {
+    fn without_a_global_table_a_nickname_falls_back_to_the_conventional_layout() {
         let _env = crate::tools::KICAD_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let install = tempfile::tempdir().unwrap();
         std::env::set_var("KICAD10_SYMBOL_DIR", install.path());
 
-        let src = KiCadSymbolSource::new(None);
+        let config = tempfile::tempdir().unwrap();
+        let src =
+            KiCadSymbolSource::with_global_table(None, Some(config.path().join("sym-lib-table")));
         let candidates = src.candidates("Device");
         assert!(
             candidates.contains(&install.path().join("Device.kicad_symdir")),
@@ -1725,6 +1727,212 @@ mod symbol_source_tests {
             candidates.contains(&install.path().join("Device.kicad_sym")),
             "expected the single-file fallback, got {candidates:?}"
         );
+        assert_eq!(src.unavailable("Device"), None);
+    }
+
+    /// A library table as KiCad 10 writes one, one row per `(name, uri,
+    /// disabled)`.
+    fn sym_lib_table(rows: &[(&str, &Path, bool)]) -> String {
+        let mut table = String::from("(sym_lib_table\n\t(version 7)\n");
+        for (name, uri, disabled) in rows {
+            table.push_str(&format!(
+                "\t(lib (name \"{name}\") (type \"KiCad\") (uri \"{}\") (options \"\") (descr \"\"){})\n",
+                uri.display().to_string().replace('\\', "/"),
+                if *disabled { " (disabled)" } else { "" }
+            ));
+        }
+        table.push_str(")\n");
+        table
+    }
+
+    /// #918: KiCad does not use a library whose row is disabled, and ERC
+    /// reports every symbol placed from one. Neither the row nor the install's
+    /// copy of the library is offered, and the reason names the table.
+    #[test]
+    fn a_disabled_global_row_resolves_to_nothing() {
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let install = tempfile::tempdir().unwrap();
+        std::fs::write(
+            install.path().join("power.kicad_sym"),
+            "(kicad_symbol_lib)\n",
+        )
+        .unwrap();
+        std::env::set_var("KICAD10_SYMBOL_DIR", install.path());
+        let config = tempfile::tempdir().unwrap();
+        let global = config.path().join("sym-lib-table");
+        let power = install.path().join("power.kicad_sym");
+        std::fs::write(&global, sym_lib_table(&[("power", &power, true)])).unwrap();
+
+        let src = KiCadSymbolSource::with_global_table(None, Some(global.clone()));
+        assert_eq!(src.candidates("power"), Vec::<PathBuf>::new());
+        assert_eq!(
+            src.unavailable("power"),
+            Some(format!("disabled in {}", global.display()))
+        );
+        assert!(!copperpour_schematic_editor::library::library_exists(
+            "power", &src
+        ));
+    }
+
+    /// KiCad's project row shadows the global row of the same nickname, so a
+    /// disabled project row hides an enabled global one, and an enabled
+    /// project row wins over a disabled global one.
+    #[test]
+    fn the_project_row_decides_whether_a_nickname_is_enabled() {
+        let proj = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let file = proj.path().join("parts.kicad_sym");
+        std::fs::write(&file, "(kicad_symbol_lib)\n").unwrap();
+        let global = config.path().join("sym-lib-table");
+        std::fs::write(&global, sym_lib_table(&[("Parts", &file, false)])).unwrap();
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("Parts", &file, true)]),
+        )
+        .unwrap();
+        let src = KiCadSymbolSource::with_global_table(
+            Some(proj.path().to_path_buf()),
+            Some(global.clone()),
+        );
+        assert_eq!(src.candidates("Parts"), Vec::<PathBuf>::new());
+        assert!(src
+            .unavailable("Parts")
+            .unwrap()
+            .starts_with("disabled in "));
+
+        std::fs::write(&global, sym_lib_table(&[("Parts", &file, true)])).unwrap();
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("Parts", &file, false)]),
+        )
+        .unwrap();
+        let src =
+            KiCadSymbolSource::with_global_table(Some(proj.path().to_path_buf()), Some(global));
+        assert_eq!(src.candidates("Parts"), vec![file]);
+        assert_eq!(src.unavailable("Parts"), None);
+    }
+
+    /// With a global table present, a nickname neither table lists is not
+    /// found in the install either: KiCad would not find it.
+    #[test]
+    fn with_a_global_table_an_unlisted_nickname_resolves_to_nothing() {
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let install = tempfile::tempdir().unwrap();
+        std::fs::write(
+            install.path().join("power.kicad_sym"),
+            "(kicad_symbol_lib)\n",
+        )
+        .unwrap();
+        std::env::set_var("KICAD10_SYMBOL_DIR", install.path());
+        let config = tempfile::tempdir().unwrap();
+        let global = config.path().join("sym-lib-table");
+        let device = install.path().join("Device.kicad_sym");
+        std::fs::write(&global, sym_lib_table(&[("Device", &device, false)])).unwrap();
+
+        let src = KiCadSymbolSource::with_global_table(None, Some(global));
+        assert_eq!(src.candidates("power"), Vec::<PathBuf>::new());
+        assert_eq!(
+            src.unavailable("power").as_deref(),
+            Some("not listed in the project's or KiCad's global symbol library table")
+        );
+    }
+
+    /// `search_symbols` offers no symbol from a disabled library: placing it
+    /// would be refused.
+    #[tokio::test]
+    async fn search_skips_a_disabled_library() {
+        let proj = tempfile::tempdir().unwrap();
+        let library = |name: &str| {
+            let file = proj.path().join(format!("{name}.kicad_sym"));
+            std::fs::write(
+                &file,
+                format!(
+                    "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n\t(symbol \"PROBE_{name}\"\n\t\t(property \"Reference\" \"U\" (at 0 0 0))\n\t\t(property \"Value\" \"PROBE_{name}\" (at 0 0 0))\n\t)\n)\n"
+                ),
+            )
+            .unwrap();
+            file
+        };
+        let (on, off) = (library("On"), library("Off"));
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("On", &on, false), ("Off", &off, true)]),
+        )
+        .unwrap();
+        let result = super::super::search_and_info::handle_search_symbols(
+            &json!({"query": "probe_", "project_dir": proj.path()}),
+            &super::test_ctx(),
+        )
+        .await
+        .unwrap();
+        let text = format!("{:?}", result.content);
+        assert!(text.contains("PROBE_On"), "{text}");
+        assert!(!text.contains("PROBE_Off"), "{text}");
+    }
+
+    /// Reading a symbol from a disabled library by lib_id still works: only
+    /// placing from it is refused, which is what KiCad's ERC reports.
+    #[tokio::test]
+    async fn a_disabled_library_is_still_read_by_lib_id() {
+        let proj = tempfile::tempdir().unwrap();
+        let off = proj.path().join("Off.kicad_sym");
+        std::fs::write(
+            &off,
+            "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n\t(symbol \"PROBE\"\n\t\t(property \"Reference\" \"U\" (at 0 0 0))\n\t\t(property \"Value\" \"PROBE\" (at 0 0 0))\n\t)\n)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("Off", &off, true)]),
+        )
+        .unwrap();
+        let result = super::super::search_and_info::handle_get_symbol_info(
+            &json!({"lib_id": "Off:PROBE", "project_dir": proj.path()}),
+            &super::test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(!result.is_error, "{:?}", result.content);
+        assert_eq!(
+            super::super::search_and_info::resolve_symbol_lib_path(
+                "Off",
+                "PROBE",
+                Some(proj.path())
+            ),
+            Some(off.clone())
+        );
+
+        let src = KiCadSymbolSource::new(Some(proj.path().to_path_buf()));
+        assert_eq!(src.candidates("Off"), Vec::<PathBuf>::new());
+    }
+
+    /// The libraries of a disabled nested `(type "Table")` row are left out,
+    /// as KiCad leaves them out.
+    #[test]
+    fn a_disabled_nested_table_contributes_no_libraries() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("parts.kicad_sym");
+        std::fs::write(&file, "(kicad_symbol_lib)\n").unwrap();
+        let nested = dir.path().join("nested-sym-lib-table");
+        std::fs::write(&nested, sym_lib_table(&[("Parts", &file, false)])).unwrap();
+        let outer = |disabled: &str| {
+            format!(
+                "(sym_lib_table\n\t(version 7)\n\t(lib (name \"KiCad\") (type \"Table\") (uri \"{}\") (options \"\") (descr \"\"){disabled})\n)\n",
+                nested.display().to_string().replace('\\', "/")
+            )
+        };
+        let names = |table: &str| {
+            flatten_lib_table(table, 0, None)
+                .into_iter()
+                .map(|lib| lib["nickname"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&outer("")), ["Parts"]);
+        assert_eq!(names(&outer(" (disabled)")), Vec::<String>::new());
     }
 
     /// Reported on #136: a sheet under `<proj>/sheets/` saw no project library,

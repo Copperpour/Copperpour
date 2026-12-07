@@ -1100,10 +1100,52 @@ async fn add_component_with_unresolved_library_keeps_registration_hints() {
         msg.contains("Could not resolve or prepare library symbol 'Transistor_FET_xyzzy:IRF830'"),
         "{msg}"
     );
+    // Without a global table the install is searched too (the install
+    // hint); with one, the tables decide ("not listed", #918).
     assert!(
-        msg.contains("register_symbol_library") && msg.contains("KICAD10_SYMBOL_DIR"),
+        msg.contains("register_symbol_library")
+            && (msg.contains("KICAD10_SYMBOL_DIR")
+                || msg.contains("Library 'Transistor_FET_xyzzy' is not listed")),
         "{msg}"
     );
+}
+
+/// #918: a library the project's table disables is not used, though its file
+/// is there: KiCad would not use it, and ERC would report the placed symbol.
+/// The call is refused with the reason and writes nothing.
+#[tokio::test]
+async fn add_component_from_a_disabled_library_is_refused() {
+    let (dir, _env) = stub_symbol_dir();
+    let table = dir.path().join("sym-lib-table");
+    let enabled = std::fs::read_to_string(&table).unwrap();
+    std::fs::write(
+        &table,
+        enabled.replace("(descr \"\"))", "(descr \"\") (disabled))"),
+    )
+    .unwrap();
+    assert_ne!(std::fs::read_to_string(&table).unwrap(), enabled);
+    let path = dir.path().join("disabled.kicad_sch");
+    let ctx = test_ctx();
+    handle_create_schematic(&json!({ "path": path.display().to_string() }), &ctx)
+        .await
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let result = handle_add_schematic_component(
+        &json!({
+            "schematic": path.display().to_string(),
+            "lib_id": "Device:R",
+            "x": 100.0, "y": 80.0
+        }),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert!(result.is_error);
+    let msg = format!("{:?}", result.content);
+    assert!(msg.contains("Library 'Device' is disabled in "), "{msg}");
+    assert!(msg.contains("sym-lib-table"), "{msg}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
 #[tokio::test]

@@ -4089,7 +4089,16 @@ pub fn lib_symbol_not_found_error(
     let library = lib_id.split(':').next().unwrap_or(lib_id);
     let mut message =
         format!("Could not resolve or prepare library symbol '{lib_id}' from library '{library}'.");
-    if !copperpour_schematic_editor::library::library_exists(library, src) {
+    let exists = copperpour_schematic_editor::library::library_exists(library, src);
+    if let Some(reason) = src.unavailable(library).filter(|_| !exists) {
+        // KiCad would not use it either: placing it anyway leaves a symbol
+        // that ERC reports as lib_symbol_issues (#918).
+        message.push_str(&format!(
+            " Library '{library}' is {reason}, so KiCad does not use it. Enable it in \
+             KiCad's Preferences > Manage Symbol Libraries, register it with \
+             register_symbol_library, or use a library the project's configuration lists."
+        ));
+    } else if !exists {
         message.push_str(&format!(
             " Check the project or global sym-lib-table and the installed \
              '{library}.kicad_symdir'/'{library}.kicad_sym'. Register the library with \
@@ -4112,7 +4121,17 @@ pub(crate) fn lib_symbol_not_found_message(
     src: &dyn copperpour_schematic_editor::library::SymbolLibrarySource,
 ) -> String {
     let library = lib_id.split(':').next().unwrap_or(lib_id);
-    let mut msg = if !copperpour_schematic_editor::library::library_exists(library, src) {
+    let exists = copperpour_schematic_editor::library::library_exists(library, src);
+    let mut msg = if let Some(reason) = src.unavailable(library).filter(|_| !exists) {
+        // KiCad would not use it either: placing it anyway leaves a symbol
+        // that ERC reports as lib_symbol_issues (#918).
+        format!(
+            "Library '{}' is {} (lib_id '{}'), so KiCad does not use it. Enable it in \
+             KiCad's Preferences > Manage Symbol Libraries, register it with \
+             register_symbol_library, or use a library the project's configuration lists.",
+            library, reason, lib_id
+        )
+    } else if !exists {
         // Naming only KICAD10_SYMBOL_DIR misleads when the library *is*
         // registered — the tables are the primary source.
         format!(

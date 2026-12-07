@@ -20,6 +20,12 @@ pub trait SymbolLibrarySource {
     /// table may map a nickname to any filename. Missing entries are skipped
     /// by callers.
     fn candidates(&self, nickname: &str) -> Vec<PathBuf>;
+
+    /// Why KiCad's configuration would not use `nickname`, when it would not:
+    /// for example a disabled table row. `None` when nothing is known.
+    fn unavailable(&self, _nickname: &str) -> Option<String> {
+        None
+    }
 }
 
 impl<F> SymbolLibrarySource for F

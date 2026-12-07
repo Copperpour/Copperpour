@@ -37,17 +37,17 @@ pub(super) fn top_level_symbol_names(content: &str) -> anyhow::Result<Vec<String
     Ok(names)
 }
 
-/// The `.kicad_sym` file defining `nick:sym_name`, found exactly the way symbol
-/// placement finds it — via [`KiCadSymbolSource`], so a lookup here and a
-/// placement of the same lib_id can never disagree.
+/// The `.kicad_sym` file defining `nick:sym_name`, for tools that only read it:
+/// the library tables' rows of that name, a disabled one included, then the
+/// install's libraries ([`KiCadSymbolSource::readable_paths`]). Placement is
+/// stricter and refuses a disabled library (#918).
 pub(crate) fn resolve_symbol_lib_path(
     nick: &str,
     sym_name: &str,
     project_dir: Option<&Path>,
 ) -> Option<PathBuf> {
-    use copperpour_schematic_editor::library::SymbolLibrarySource;
     KiCadSymbolSource::new(project_dir.map(Path::to_path_buf))
-        .candidates(nick)
+        .readable_paths(nick)
         .iter()
         .find_map(|candidate| {
             copperpour_schematic_editor::library::symbol_file_in(candidate, sym_name)
@@ -399,7 +399,11 @@ pub(super) async fn handle_search_symbols(
         tables.push(pd.join("sym-lib-table"));
     }
     for table in &tables {
-        for lib in read_flat_lib_table(table) {
+        // A disabled library is not one KiCad places from (#918).
+        for lib in read_flat_lib_table(table)
+            .into_iter()
+            .filter(|lib| lib["disabled"] != true)
+        {
             if let (Some(nick), Some(path)) = (lib["nickname"].as_str(), lib["path"].as_str()) {
                 entries.push((nick.to_string(), path.to_string()));
             }
