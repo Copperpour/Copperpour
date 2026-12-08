@@ -1075,39 +1075,75 @@ async fn add_component_with_nonexistent_lib_id_errors_with_suggestion() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
 
+/// The refusal for a library nobody lists, with and without KiCad's global
+/// table. With one, the tables decide and the library is "not listed" (#918);
+/// without one, the install is searched too and the hint names
+/// `KICAD10_SYMBOL_DIR`. `KICAD_CONFIG_HOME` points at a tempdir for both runs,
+/// so the developer's own KiCad configuration does not choose the branch.
 #[tokio::test]
 async fn add_component_with_unresolved_library_keeps_registration_hints() {
+    struct ConfigHome(Option<std::ffi::OsString>);
+    impl Drop for ConfigHome {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(value) => std::env::set_var("KICAD_CONFIG_HOME", value),
+                None => std::env::remove_var("KICAD_CONFIG_HOME"),
+            }
+        }
+    }
+    // Holds KICAD_ENV_LOCK (as SYMBOL_DIR_ENV) for the whole test.
     let (dir, _env) = stub_symbol_dir();
-    let path = dir.path().join("nolib.kicad_sch");
+    let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
     let ctx = test_ctx();
 
-    handle_create_schematic(&json!({ "path": path.display().to_string() }), &ctx)
+    for with_global_table in [true, false] {
+        let config = tempfile::tempdir().unwrap();
+        let settings = config.path().join("10.0");
+        std::fs::create_dir_all(&settings).unwrap();
+        if with_global_table {
+            std::fs::write(
+                settings.join("sym-lib-table"),
+                "(sym_lib_table\n\t(version 7)\n)\n",
+            )
+            .unwrap();
+        }
+        std::env::set_var("KICAD_CONFIG_HOME", config.path());
+
+        let path = dir
+            .path()
+            .join(format!("nolib-{with_global_table}.kicad_sch"));
+        handle_create_schematic(&json!({ "path": path.display().to_string() }), &ctx)
+            .await
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let result = handle_add_schematic_component(
+            &json!({
+                "schematic": path.display().to_string(),
+                "lib_id": "Transistor_FET_xyzzy:IRF830",
+                "x": 100.0, "y": 80.0
+            }),
+            &ctx,
+        )
         .await
         .unwrap();
-    let result = handle_add_schematic_component(
-        &json!({
-            "schematic": path.display().to_string(),
-            "lib_id": "Transistor_FET_xyzzy:IRF830",
-            "x": 100.0, "y": 80.0
-        }),
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert!(result.is_error);
-    let msg = format!("{:?}", result.content);
-    assert!(
-        msg.contains("Could not resolve or prepare library symbol 'Transistor_FET_xyzzy:IRF830'"),
-        "{msg}"
-    );
-    // Without a global table the install is searched too (the install
-    // hint); with one, the tables decide ("not listed", #918).
-    assert!(
-        msg.contains("register_symbol_library")
-            && (msg.contains("KICAD10_SYMBOL_DIR")
-                || msg.contains("Library 'Transistor_FET_xyzzy' is not listed")),
-        "{msg}"
-    );
+        assert!(result.is_error, "{with_global_table}");
+        let msg = format!("{:?}", result.content);
+        assert!(
+            msg.contains(
+                "Could not resolve or prepare library symbol 'Transistor_FET_xyzzy:IRF830'"
+            ),
+            "{msg}"
+        );
+        assert!(msg.contains("register_symbol_library"), "{msg}");
+        let not_listed = msg.contains("Library 'Transistor_FET_xyzzy' is not listed");
+        let install_hint = msg.contains("KICAD10_SYMBOL_DIR");
+        if with_global_table {
+            assert!(not_listed && !install_hint, "with a global table: {msg}");
+        } else {
+            assert!(install_hint && !not_listed, "without a global table: {msg}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
 }
 
 /// #918: a library the project's table disables is not used, though its file
