@@ -31,10 +31,11 @@ use footprints::{
     symbol_units_not_carried, unsupported_features_not_carried, UnpreparedFootprint,
 };
 use live_board::{
-    acknowledged_apply_drc, acknowledged_apply_evidence, build_mutation_items, connected_zone_pads,
-    copper_net_updates, create_sync_items_in, footprint_shapes, footprints_still_on_board,
-    kicad_version, read_copper_items, references_with_open_polygons, snapshot_board,
-    updates_not_carried, verify_board_matches_what_was_sent,
+    acknowledged_apply_drc, acknowledged_apply_evidence, acknowledged_changes,
+    build_mutation_items, connected_zone_pads, copper_connected_to_acknowledged_pads,
+    copper_left_on_old_nets, copper_net_updates, create_sync_items_in, footprint_shapes,
+    footprints_still_on_board, kicad_version, read_copper_items, references_with_open_polygons,
+    snapshot_board, updates_not_carried, verify_board_matches_what_was_sent,
 };
 use netlist::{apply_saved_symbol_flags, parse_exported_netlist, saved_hierarchy_files};
 use plan::{
@@ -1064,6 +1065,10 @@ pub(crate) async fn handle_update_pcb_from_schematic(
             // What we are about to send, so the board can be held to it.
             let expected = footprint_shapes(creates.iter().chain(updates.iter()));
             let open_polygons = references_with_open_polygons(creates.iter().chain(updates.iter()));
+            // Before the commit, which takes each pad off the net KiCad lists
+            // its connected copper on (#1224); reported after it, and dropped
+            // if the commit fails.
+            let connected = copper_connected_to_acknowledged_pads(client, &snapshot, &plan);
             let mut update_started = false;
             let commit = client.run_commit_recovering_checked_in(snapshot.document.clone(), "Update PCB from saved schematic", |client| {
                 update_started = true;
@@ -1261,11 +1266,40 @@ pub(crate) async fn handle_update_pcb_from_schematic(
             }
             // The commit stands whatever this finds, so a check that cannot
             // finish is reported on the applied response, never as a refusal.
+            // A note of its own when it cannot run, as `zone_pads_not_read`
+            // (#1224).
+            let connected_unchecked = |error: &anyhow::Error| conflict(
+                "connected_copper_unchecked",
+                format!(
+                    "the apply could not check which copper stayed on a reassigned pad's old \
+                     net: {error:#}"
+                ),
+                None,
+            );
             let (routed_copper, route_issue) = match observed_copper.and_then(|copper| {
                 acknowledged_apply_evidence(client, &snapshot, &plan, &copper)
+                    .map(|(routing, tracks)| (routing, tracks, copper))
             }) {
-                Ok(routing) => (Some(routing), None),
-                Err(error) => (None, Some(format!("{error:#}"))),
+                Ok((routing, tracks, copper)) => {
+                    // The tally and DRC stand whatever this finds. Without
+                    // the connected copper, the tracks on departed nets are
+                    // still named.
+                    let connected = connected.unwrap_or_else(|error| {
+                        plan.diagnostics.push(connected_unchecked(&error));
+                        acknowledged_changes(&plan)
+                    });
+                    plan.diagnostics.extend(copper_left_on_old_nets(
+                        &tracks, &copper.entries, connected, &design.net_names,
+                    ));
+                    (Some(routing), None)
+                }
+                Err(error) => {
+                    // A pad that had no net leaves no old-net copper to check.
+                    if !acknowledged_changes(&plan).is_empty() {
+                        plan.diagnostics.push(connected_unchecked(&error));
+                    }
+                    (None, Some(format!("{error:#}")))
+                }
             };
             let (drc, drc_issue) = match acknowledged_apply_drc(
                 client, &snapshot.document, &runtime, &cli, &drc_board,

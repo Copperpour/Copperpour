@@ -414,10 +414,11 @@ pub(super) fn plan_sync_acknowledging(
                     let mut note = conflict(
                         "routed_pad_net_change_acknowledged",
                         format!(
-                            "{} pad {} changes from '{}' to '{}' as acknowledged; KiCad's commit \
-                             carries the tracks joined to it, the vias and zones of a net that \
-                             leaves the schematic are moved as copper_net_changes, and the apply \
-                             reports the routed copper on both nets and runs DRC",
+                            "{} pad {} changes from '{}' to '{}' as acknowledged. KiCad moves \
+                             the copper connected to the pad only when it reaches no pad keeping \
+                             another net; the apply names copper left on an old net, reports the \
+                             routed copper on both nets and runs DRC. The vias and zones of a net \
+                             that leaves the schematic move as copper_net_changes",
                             component.reference, number, old_net, new_net
                         ),
                         Some(&component.reference),
