@@ -26,7 +26,8 @@ load_toolset('library')    # search_symbols, search_footprints, create_symbol, c
                            # set_symbol_properties
 load_toolset('library_maintenance') # upgrade_library, rename_footprint, rename_symbol,
                                     # edit_symbol_pins, delete_symbol_pin,
-                                    # set_symbol_graphics, derive_symbol
+                                    # set_symbol_graphics, derive_symbol,
+                                    # copy_symbol
 load_toolset('pcb_components') # update_footprints_from_library for placed instances
 ```
 
@@ -362,6 +363,21 @@ fields, the Footprint and Datasheet empty unless `keep_footprint` /
 the same library; a name the library already has, and a parent whose chain of
 `extends` loops, are refused. As in KiCad's dialog, a space in the name becomes `_`.
 The answer is the new symbol as `get_symbol_info` reports it, with the root's pins.
+
+### Copy a Symbol From Another Library
+
+When the drawing a new part needs is in another library, most often a stock one
+(`Device:D_Schottky`, `Transistor_FET:Q_NMOS_GSD`), `copy_symbol` (toolset
+`library_maintenance`) copies it into your library under a new name, as KiCad's
+symbol editor Save As does: `copy_symbol(lib_id: "Transistor_FET:Q_NMOS_GSD",
+target_library_path, name: "BSS123", footprint, fields)`. The unit blocks take the new
+name, and the Value too when it was the source's name. A derived source brings its
+parent chain along under the parents' own names; a parent name the target already has
+is refused, so derive from that one there with `derive_symbol` instead. With
+`flatten: true` the copy is one root symbol without parents, as Save As with Flatten
+writes it: the root's drawing with the fields the chain sets. Both libraries must have
+the same format version (`upgrade_library` the older one). The answer is the copy as
+`get_symbol_info` reports it, with the root's pins.
 
 ### Symbol Layout Guidelines
 

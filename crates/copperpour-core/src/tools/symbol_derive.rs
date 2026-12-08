@@ -84,7 +84,7 @@ pub(crate) fn tool() -> ToolDef {
     )
 }
 
-fn flag(args: &serde_json::Value, key: &str) -> Result<bool, CallToolResult> {
+pub(super) fn flag(args: &serde_json::Value, key: &str) -> Result<bool, CallToolResult> {
     match &args[key] {
         serde_json::Value::Null => Ok(false),
         serde_json::Value::Bool(value) => Ok(*value),
@@ -93,13 +93,13 @@ fn flag(args: &serde_json::Value, key: &str) -> Result<bool, CallToolResult> {
 }
 
 /// A top-level symbol of the library: its block, name and parent.
-struct Entry {
-    block: (usize, usize),
-    name: String,
-    parent: Option<String>,
+pub(super) struct Entry {
+    pub(super) block: (usize, usize),
+    pub(super) name: String,
+    pub(super) parent: Option<String>,
 }
 
-fn entries(source: &str) -> Vec<Entry> {
+pub(super) fn entries(source: &str) -> Vec<Entry> {
     find_direct_child_blocks(source, "kicad_symbol_lib")
         .into_iter()
         .filter(|&(start, _)| header(source, start).is_some_and(|(head, _)| head == "symbol"))
@@ -116,7 +116,7 @@ fn entries(source: &str) -> Vec<Entry> {
 
 /// How many parents `name` has before its root, as KiCad counts it
 /// (`LIB_SYMBOL::GetInheritanceDepth`); a cycle stops the count.
-fn depth(entries: &[Entry], name: &str) -> usize {
+pub(super) fn depth(entries: &[Entry], name: &str) -> usize {
     let mut depth = 0;
     let mut current = name.to_string();
     while let Some(parent) = entries
@@ -203,10 +203,70 @@ fn inherited(source: &str, entries: &[Entry], name: &str, dcm: &str) -> Option<S
 }
 
 /// The whitespace that starts the line holding `offset`.
-fn indent_at(source: &str, offset: usize) -> &str {
+pub(super) fn indent_at(source: &str, offset: usize) -> &str {
     let line = source[..offset].rfind('\n').map_or(0, |at| at + 1);
     let text = &source[line..offset];
     &text[..text.len() - text.trim_start_matches([' ', '\t']).len()]
+}
+
+/// `source` with `block` (a top-level symbol, its first line unindented)
+/// where KiCad's save order puts a symbol of `key` (inheritance depth, name):
+/// after every symbol before it, before the first one after it.
+pub(super) fn insert_in_save_order(
+    source: &str,
+    library: &[Entry],
+    block: &str,
+    key: (usize, String),
+    indent: &str,
+    newline: &str,
+) -> String {
+    let next = library
+        .iter()
+        .filter(|entry| (depth(library, &entry.name), entry.name.clone()) > key)
+        .min_by_key(|entry| entry.block.0);
+    match next {
+        Some(next) => {
+            let line = source[..next.block.0].rfind('\n').map_or(0, |at| at + 1);
+            if source[line..next.block.0]
+                .trim_start_matches([' ', '\t'])
+                .is_empty()
+            {
+                // On its own line, before the next symbol's.
+                format!(
+                    "{}{indent}{block}{newline}{}",
+                    &source[..line],
+                    &source[line..]
+                )
+            } else {
+                // The next symbol shares its line with what comes before it,
+                // as in a library written on one line: the line's start may
+                // be outside the root, so the block goes right before the
+                // symbol, each on a line of its own.
+                let before = source[..next.block.0].trim_end_matches([' ', '\t']);
+                format!(
+                    "{before}{newline}{indent}{block}{newline}{indent}{}",
+                    &source[next.block.0..]
+                )
+            }
+        }
+        None => {
+            // After the last symbol, or, in a library without one, on its
+            // own line before the root's closing parenthesis.
+            match library.iter().map(|entry| entry.block.1).max() {
+                Some(last) => format!(
+                    "{}{newline}{indent}{block}{}",
+                    &source[..last],
+                    &source[last..]
+                ),
+                None => {
+                    let close = source.trim_end().len().saturating_sub(1);
+                    let line = source[..close].trim_end_matches([' ', '\t']);
+                    let lead = if line.ends_with('\n') { "" } else { newline };
+                    format!("{line}{lead}{indent}{block}{newline}{}", &source[close..])
+                }
+            }
+        }
+    }
 }
 
 async fn handle_derive_symbol(
@@ -380,35 +440,8 @@ async fn handle_derive_symbol(
         "{newline}{field_indent}(embedded_fonts no){newline}{indent})"
     ));
 
-    // Where KiCad's save order puts it: after every symbol before it by
-    // (inheritance depth, name), before the first one after it.
     let key = (depth(&library, &parent) + 1, name.clone());
-    let next = library
-        .iter()
-        .filter(|entry| (depth(&library, &entry.name), entry.name.clone()) > key)
-        .min_by_key(|entry| entry.block.0);
-    let with_block = match next {
-        Some(next) => {
-            let line = source[..next.block.0].rfind('\n').map_or(0, |at| at + 1);
-            format!(
-                "{}{indent}{block}{newline}{}",
-                &source[..line],
-                &source[line..]
-            )
-        }
-        None => {
-            let last = library
-                .iter()
-                .map(|entry| entry.block.1)
-                .max()
-                .unwrap_or(parent_end);
-            format!(
-                "{}{newline}{indent}{block}{}",
-                &source[..last],
-                &source[last..]
-            )
-        }
-    };
+    let with_block = insert_in_save_order(&source, &library, &block, key, &indent, newline);
 
     let (replacement, changes) = if fields.is_empty() {
         (with_block.clone(), serde_json::Map::new())

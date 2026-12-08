@@ -856,7 +856,7 @@ pub(super) fn write_checked(
     operation: &str,
     check: impl Fn(&str) -> Option<String>,
 ) -> anyhow::Result<Option<CallToolResult>> {
-    Ok(write_checked_readback(path, source, replacement, operation, check)?.err())
+    Ok(write_or_create_readback(path, Some(source), replacement, operation, check)?.err())
 }
 
 /// [`write_checked`], returning the text it read back and checked, so that a
@@ -869,6 +869,27 @@ pub(super) fn write_checked_readback(
     operation: &str,
     check: impl Fn(&str) -> Option<String>,
 ) -> anyhow::Result<Result<String, CallToolResult>> {
+    write_or_create_readback(path, Some(source), replacement, operation, check)
+}
+
+/// [`write_checked_readback`] for a library that does not exist yet: written
+/// only while there is still no file at `path`, then read back.
+pub(super) fn create_checked_readback(
+    path: &Path,
+    replacement: String,
+    operation: &str,
+    check: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<Result<String, CallToolResult>> {
+    write_or_create_readback(path, None, replacement, operation, check)
+}
+
+fn write_or_create_readback(
+    path: &Path,
+    source: Option<&str>,
+    replacement: String,
+    operation: &str,
+    check: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<Result<String, CallToolResult>> {
     // A planning mistake is refused here, with nothing written.
     if let Some(reason) = check(&replacement) {
         return Ok(Err(handler_error(format!(
@@ -876,10 +897,12 @@ pub(super) fn write_checked_readback(
         ))));
     }
     if let Some(refusal) =
-        crate::tools::replace_if_unchanged(path, "symbol library", operation, source, replacement)?
+        crate::tools::write_if_unchanged(path, "symbol library", operation, source, replacement)?
     {
         return Ok(Err(refusal));
     }
+    #[cfg(test)]
+    reread_hook::run(path);
     let written = match read_consistent(path) {
         Ok(written) => written,
         Err(error) => {
@@ -890,6 +913,43 @@ pub(super) fn write_checked_readback(
     match check(&written) {
         Some(reason) => Ok(Err(uncertain(path, operation, reason))),
         None => Ok(Ok(written)),
+    }
+}
+
+/// Test seam for another program saving a library after the writer has
+/// replaced it and verified its bytes, before the tool reads it back for its
+/// own check, which no test can time from outside. Keyed by path, not by
+/// thread, so it also reaches a call served through `tools/call`.
+#[cfg(test)]
+pub(crate) mod reread_hook {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, MutexGuard};
+
+    static SAVES: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+    fn saves() -> MutexGuard<'static, Vec<(PathBuf, String)>> {
+        SAVES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Save `content` to `path` after the next write there, before the
+    /// tool's own re-read.
+    pub(crate) fn save_before_reread(path: &Path, content: String) {
+        saves().push((path.to_path_buf(), content));
+    }
+
+    /// Whether a save for `path` is still waiting for a write.
+    pub(crate) fn armed(path: &Path) -> bool {
+        saves().iter().any(|(armed, _)| armed == path)
+    }
+
+    pub(super) fn run(path: &Path) {
+        let mut saves = saves();
+        if let Some(index) = saves.iter().position(|(armed, _)| armed == path) {
+            let (_, content) = saves.remove(index);
+            std::fs::write(path, content).unwrap();
+        }
     }
 }
 
@@ -928,9 +988,9 @@ struct PreparedEdit {
 pub(crate) struct Property {
     pub(super) name: String,
     pub(super) private: bool,
-    value: String,
+    pub(super) value: String,
     pub(super) block: (usize, usize),
-    name_span: (usize, usize),
+    pub(super) name_span: (usize, usize),
     pub(super) value_span: (usize, usize),
 }
 

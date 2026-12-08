@@ -272,7 +272,7 @@ fn renamed_library(source: &str, old: &str, new: &str) -> Result<Renamed, String
 
 /// The renamed symbol's own block: its name, its unit blocks' names, and its
 /// Value when that equals the old name.
-fn renamed_block(
+pub(super) fn renamed_block(
     block: &str,
     old: &str,
     new: &str,

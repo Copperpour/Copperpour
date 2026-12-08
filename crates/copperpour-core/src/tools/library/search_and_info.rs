@@ -40,7 +40,7 @@ pub(super) fn top_level_symbol_names(content: &str) -> anyhow::Result<Vec<String
 /// The `.kicad_sym` file defining `nick:sym_name`, found exactly the way symbol
 /// placement finds it — via [`KiCadSymbolSource`], so a lookup here and a
 /// placement of the same lib_id can never disagree.
-pub(super) fn resolve_symbol_lib_path(
+pub(crate) fn resolve_symbol_lib_path(
     nick: &str,
     sym_name: &str,
     project_dir: Option<&Path>,
