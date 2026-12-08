@@ -3142,7 +3142,8 @@ impl KiCadIpcClient {
     /// empty list, because it is KiCad saying none of these items exist.
     /// Every other refusal stays an error: a read that failed says nothing
     /// about whether the items are there. An empty `ids` sends nothing.
-    /// Callers check the returned items against what they asked for.
+    /// Callers check the returned items against what they asked for. A reply
+    /// whose header names another board is refused.
     pub fn get_items_by_id_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
@@ -3152,7 +3153,7 @@ impl KiCadIpcClient {
             return Ok(Vec::new());
         }
         let cmd = kiapi::common::commands::GetItemsById {
-            header: Some(header_for(document)),
+            header: Some(header_for(document.clone())),
             items: ids
                 .iter()
                 .map(|id| kiapi::common::types::Kiid { value: id.clone() })
@@ -3173,6 +3174,16 @@ impl KiCadIpcClient {
         let response =
             unpack_required::<kiapi::common::commands::GetItemsResponse>(response, "GetItemsById")?;
         ensure_item_request_ok(response.status, "item lookup")?;
+        if let Some(observed) = response.header.and_then(|header| header.document) {
+            anyhow::ensure!(
+                observed == document
+                    || matches!(
+                        (board_document_path(&observed), board_document_path(&document)),
+                        (Some(observed), Some(expected)) if observed == expected
+                    ),
+                "GetItemsById response names a different board"
+            );
+        }
         Ok(response.items)
     }
 

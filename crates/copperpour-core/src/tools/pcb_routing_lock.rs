@@ -5,10 +5,10 @@
 //! blind, buried or micro vias, locked or not.
 
 use super::pcb_routing_items::{
-    blocked, parse_mode, parse_picked, read_first, revision, select, selection_properties, serve,
-    stale, Item, Picked, Refusal, Selected,
+    blocked, board_snapshot, parse_mode, parse_picked, read_first, revision, select,
+    selection_properties, serve, stale, Item, Picked, Refusal, Selected,
 };
-use super::pcb_via_positions::{snapshot, uncertain};
+use super::pcb_via_positions::uncertain;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{invalid_arg, BoardAccess, ToolContext, ToolDef};
@@ -143,7 +143,7 @@ fn apply(
         LockedState::LsUnlocked
     };
     // Reads before any commit: a lost reply sent nothing.
-    let contents = match read_first(OPERATION, snapshot(client, document))? {
+    let contents = match read_first(OPERATION, board_snapshot(client, document))? {
         Ok(contents) => contents,
         Err(refusal) => return Ok(refusal),
     };
@@ -206,7 +206,7 @@ fn apply(
     let mut stale_inside = false;
     let mut update_attempted = false;
     let committed = client.run_commit_recovering_checked_in(document.clone(), undo, |scoped| {
-        if read_inside(snapshot(scoped, document))? != contents
+        if read_inside(board_snapshot(scoped, document))? != contents
             || read_inside(read_back(scoped, document, &ids))? != before
         {
             stale_inside = true;

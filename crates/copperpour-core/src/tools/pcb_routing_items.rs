@@ -304,6 +304,17 @@ pub(super) fn select(
                     .join(", ")
             ));
         }
+        let unrequested: Vec<_> = found
+            .keys()
+            .filter(|id| !ids.contains(*id))
+            .map(String::as_str)
+            .collect();
+        if !unrequested.is_empty() {
+            reasons.push(format!(
+                "KiCad returned UUIDs [{}] that were not requested",
+                unrequested.join(", ")
+            ));
+        }
         let excluded: Vec<_> = found
             .iter()
             .filter(|(_, item)| !picked.kinds.contains(item.kind()))
@@ -339,6 +350,15 @@ pub(super) fn select(
         items,
         nets_without_routing,
     }))
+}
+
+/// The board text, from a reply that must name `document`: the plan
+/// revision and the recheck inside the commit compare it.
+pub(super) fn board_snapshot(
+    client: &KiCadIpcClient,
+    document: &DocumentSpecifier,
+) -> anyhow::Result<String> {
+    client.save_verified_board_snapshot_in(document.clone())
 }
 
 /// A read before any commit is opened. Its reply may be lost

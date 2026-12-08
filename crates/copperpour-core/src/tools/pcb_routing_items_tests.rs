@@ -61,6 +61,18 @@ pub(crate) struct State {
     pub(crate) untyped_inventory: bool,
     /// KiCad's `GetItems` reply names another board in its header.
     pub(crate) other_board_inventory: bool,
+    /// KiCad's `GetItemsById` reply names another board in its header.
+    pub(crate) other_board_by_id: bool,
+    /// KiCad's `GetItemsById` reply also holds this item, which nobody asked
+    /// for.
+    pub(crate) extra_by_id: Option<&'static str>,
+    /// The board text read before any commit names another board.
+    pub(crate) other_board_text_first: bool,
+    /// The board text read inside the commit names another board.
+    pub(crate) other_board_text_inside: bool,
+    /// A `GetItems` or `GetItemsById` read before any commit gets a reply
+    /// without a status.
+    pub(crate) lost_selection_read: bool,
     /// The first board read, before any commit, gets a reply without a
     /// status.
     pub(crate) lost_first_read: bool,
@@ -190,10 +202,6 @@ pub(crate) fn nudge(item: &mut Item) {
     at.as_mut().unwrap().x_nm += 1;
 }
 
-fn items_response(items: Vec<prost_types::Any>) -> prost_types::Any {
-    items_response_naming(None, items)
-}
-
 /// A `GetItemsResponse` whose header names `document`, if one is given.
 fn items_response_naming(
     document: Option<DocumentSpecifier>,
@@ -241,7 +249,15 @@ fn answer(
     match any.type_url.rsplit('.').next().unwrap() {
         "SaveDocumentToString" => Some(pack_any(
             &commands::SavedDocumentResponse {
-                document: Some(document.clone()),
+                document: Some(
+                    if (state.precommit.is_none() && state.other_board_text_first)
+                        || (state.precommit.is_some() && state.other_board_text_inside)
+                    {
+                        board_document("/elsewhere/different.kicad_pcb")
+                    } else {
+                        document.clone()
+                    },
+                ),
                 contents: {
                     let text = board_text(state);
                     if state.freeze_text {
@@ -275,9 +291,15 @@ fn answer(
                 .items
                 .iter()
                 .filter_map(|id| state.items.get(&id.value))
+                .chain(state.extra_by_id.map(|uuid| &state.items[uuid]))
                 .map(Item::pack)
                 .collect();
-            Some(items_response(items))
+            Some(items_response_naming(
+                state
+                    .other_board_by_id
+                    .then(|| board_document("/elsewhere/different.kicad_pcb")),
+                items,
+            ))
         }
         "BeginCommit" => {
             state.commits += 1;
@@ -300,6 +322,11 @@ fn answer(
         }
         "UpdateItems" => {
             let request = commands::UpdateItems::decode(bytes).unwrap();
+            assert_eq!(
+                request.header.and_then(|header| header.document).as_ref(),
+                Some(document),
+                "UpdateItems names another board"
+            );
             state.updates += 1;
             let mut updated_items = Vec::new();
             let refused = state.refuse || state.refuse_but_apply;
@@ -397,8 +424,8 @@ fn answer(
 
 /// What the double sends before `answer` sees a request: a refusal of an
 /// `EndCommit` with no commit open (counting a drop, so a stray one is never
-/// missed), and the status-less replies of `lost_first_read` and
-/// `lost_read_in_commit`.
+/// missed), and the status-less replies of `lost_first_read`,
+/// `lost_selection_read` and `lost_read_in_commit`.
 fn intercept(state: &mut State, any: &prost_types::Any) -> Option<ApiResponse> {
     state.requests += 1;
     let open = state.precommit.is_some();
@@ -417,6 +444,11 @@ fn intercept(state: &mut State, any: &prost_types::Any) -> Option<ApiResponse> {
                 message: None,
             })
         }
+        "GetItems" | "GetItemsById" if !open && state.lost_selection_read => Some(ApiResponse {
+            status: None,
+            header: None,
+            message: None,
+        }),
         "SaveDocumentToString" if !open && state.lost_first_read => Some(ApiResponse {
             status: None,
             header: None,
@@ -713,6 +745,71 @@ async fn an_inventory_reply_naming_another_board_is_refused() {
     }
     let state = scene.state.lock().unwrap();
     assert_eq!((state.commits, state.updates, state.drops), (0, 0, 0));
+}
+
+/// A `GetItemsById` reply whose header names another board is refused before
+/// anything is planned.
+#[tokio::test]
+async fn an_item_reply_naming_another_board_is_refused() {
+    let mut state = fixture();
+    state.other_board_by_id = true;
+    let scene = Scene::new(state).await;
+    let (error, body) = scene
+        .call(
+            "set_routing_lock",
+            json!({"locked": true, "uuids": [GND_TRACK_1, ROW1_TRACK]}),
+        )
+        .await;
+    assert!(error, "{body}");
+    assert!(body.get("plan_revision").is_none(), "{body}");
+    assert!(
+        body.to_string()
+            .contains("GetItemsById response names a different board"),
+        "{body}"
+    );
+    assert_eq!(scene.state.lock().unwrap().commits, 0);
+}
+
+/// A `uuids` selection is exactly the requested items: an item KiCad returns
+/// that nobody asked for refuses the request, naming it, before anything is
+/// planned.
+#[tokio::test]
+async fn an_unrequested_item_in_a_uuid_reply_is_refused() {
+    let mut state = fixture();
+    state.extra_by_id = Some(ROW1_TRACK);
+    let scene = Scene::new(state).await;
+    let (error, body) = scene
+        .call(
+            "set_routing_lock",
+            json!({"locked": true, "uuids": [GND_TRACK_1]}),
+        )
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    let text = body.to_string();
+    assert!(text.contains("not requested"), "{body}");
+    assert!(text.contains(ROW1_TRACK), "{body}");
+    assert_eq!(scene.state.lock().unwrap().commits, 0);
+}
+
+/// A board text whose reply names another board is refused before anything
+/// is planned.
+#[tokio::test]
+async fn a_board_text_naming_another_board_is_refused() {
+    let mut state = fixture();
+    state.other_board_text_first = true;
+    let scene = Scene::new(state).await;
+    let (error, body) = scene
+        .call("set_routing_lock", json!({"locked": true, "all": true}))
+        .await;
+    assert!(error, "{body}");
+    assert!(body.get("plan_revision").is_none(), "{body}");
+    assert!(
+        body.to_string()
+            .contains("snapshot response names a different or missing document"),
+        "{body}"
+    );
+    assert_eq!(scene.state.lock().unwrap().commits, 0);
 }
 
 /// A board KiCad does not hold open is wrong_document, and nothing is sent.
