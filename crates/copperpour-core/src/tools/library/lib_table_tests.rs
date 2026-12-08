@@ -1818,6 +1818,64 @@ mod symbol_source_tests {
         assert_eq!(src.unavailable("Parts"), None);
     }
 
+    /// #918 on a table KiCad 10.0.8 saved from Manage Symbol Libraries after
+    /// unticking `Device`'s Enable box (tests/fixtures/
+    /// disabled_symbol_library_kicad10/README.md): `Device` is not used and
+    /// the reason says to enable it in KiCad; `Connector`, still enabled, is.
+    #[test]
+    fn a_kicad_saved_disabled_row_is_not_used() {
+        const TABLE: &str =
+            include_str!("../../../tests/fixtures/disabled_symbol_library_kicad10/sym-lib-table");
+        let rows = parse_lib_table(TABLE);
+        let disabled: Vec<(&str, bool)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["nickname"].as_str().unwrap(),
+                    row["disabled"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(disabled, [("Device", true), ("Connector", false)]);
+
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let install = tempfile::tempdir().unwrap();
+        for lib in ["Device", "Connector"] {
+            std::fs::write(
+                install.path().join(format!("{lib}.kicad_sym")),
+                "(kicad_symbol_lib)\n",
+            )
+            .unwrap();
+        }
+        std::env::set_var("KICAD10_SYMBOL_DIR", install.path());
+        let proj = tempfile::tempdir().unwrap();
+        let table = proj.path().join("sym-lib-table");
+        std::fs::write(&table, TABLE).unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let global = config.path().join("sym-lib-table");
+        std::fs::write(&global, sym_lib_table(&[])).unwrap();
+
+        let src =
+            KiCadSymbolSource::with_global_table(Some(proj.path().to_path_buf()), Some(global));
+        assert!(src.disabled("Device"));
+        assert_eq!(src.candidates("Device"), Vec::<PathBuf>::new());
+        let reason = src.unavailable("Device").unwrap();
+        assert!(
+            reason.starts_with(&format!("disabled in {},", table.display())),
+            "{reason}"
+        );
+        assert!(reason.contains("Enable it in KiCad's"), "{reason}");
+
+        assert!(!src.disabled("Connector"));
+        assert_eq!(
+            src.candidates("Connector"),
+            vec![install.path().join("Connector.kicad_sym")]
+        );
+        assert_eq!(src.unavailable("Connector"), None);
+    }
+
     /// With a global table present, a nickname neither table lists is not
     /// found in the install either: KiCad would not find it.
     #[test]
