@@ -404,9 +404,14 @@ mod imp {
                 // empty host is local whatever the scheme.
                 let host_end = local_host_end(path)
                     .filter(|&end| end == 2 || pre != ":" || ends_in_file_scheme(&out[..start]));
+                // A drive is a letter with its `:` (`file:///C:/...`); a lone
+                // letter (`file:///a`) is a path like any other.
+                let after = caps.get(0).map_or(start, |m| m.end());
+                let drive =
+                    |local: &str| is_drive_letter(&local[1..]) && out[after..].starts_with(':');
                 if let Some(local) = host_end
                     .map(|end| &path[end..])
-                    .filter(|local| local.starts_with('/') && !is_drive_letter(&local[1..]))
+                    .filter(|local| local.starts_with('/') && !drive(local))
                 {
                     let host = &path[..path.len() - local.len()];
                     return format!("{pre}{host}{}", scrub_single_path(local));
@@ -2286,7 +2291,7 @@ mod imp {
                        file:///srv/private_profile_42?line=3, \
                        file:///srv/customer_acme/amp-backup/notes.txt, \
                        file:///srv/customer_acme/amp/main.kicad_pcb, \
-                       file:///C:/Users/ed_secret/board.kicad_pcb, \
+                       file:///C:/Users/ed_secret/board.kicad_pcb, file:///a, file://localhost/a, \
                        file://localhost/srv/private_profile_42#L10, \
                        file://localhost/srv/customer_acme/amp-backup/notes.txt, \
                        FILE://LOCALHOST/srv/customer_acme/amp-backup/notes.txt, \
@@ -2300,7 +2305,8 @@ mod imp {
             assert_eq!(
                 scrubbed,
                 "See file://~#L10, file://~?line=3, file://<path>, file://<project>, \
-                 file:///C:<path>, file://localhost~#L10, file://localhost<path>, \
+                 file:///C:<path>, file://<path>, file://localhost<path>, file://localhost~#L10, \
+                 file://localhost<path>, \
                  FILE://LOCALHOST<path>, http://localhost/api/boards, \
                  HTTP://LOCALHOST/api/v1, myfile://localhost/api/v2, \
                  \u{e9}abcdefghfile://<project>, https://[<ip>]/api/boards, http://user@[<ip>%25eth0]/status, [<ip>]<path> and \
