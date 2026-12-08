@@ -79,9 +79,12 @@ pub(crate) fn tool() -> ToolDef {
         "query_pcb_items",
         "List the footprints, vias and straight tracks in a rectangle of the board open in \
          KiCad, by UUID, for transform_pcb_items. region {x_min, y_min, x_max, y_max} mm, \
-         edges included; match contained (default: wholly inside) or intersecting (any part \
-         inside, each row with its relation). A footprint is KiCad's box of it without its \
-         text, a via the disc of its largest pad, a track its copper with its width. Filters \
+         edges included; match contained (default: wholly inside) or intersecting (extent \
+         meets the region, each row with its relation). A footprint is KiCad's box of it \
+         without its text, a via the disc of its largest pad, a track its copper with its \
+         width. Under intersecting, a footprint matches when KiCad's box of it (without \
+         text) meets the region, so it can be listed even though none of its copper or \
+         graphics lies inside; KiCad's own crossing selection tests each child. Filters \
          intersect: kinds, nets (vias and tracks), layers (the board's copper layers; a via by \
          its drill span), references (footprints); a footprint's pads and graphics are never \
          listed apart from it. crossing_count counts the items that cross the edge. Without \

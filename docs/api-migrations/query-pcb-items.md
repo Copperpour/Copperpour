@@ -7,11 +7,14 @@ the footprints, vias and straight tracks there by UUID, the identities
 first part of #653; arcs, texts, text boxes, graphics, zones, rule areas and groups are
 not listed yet.
 
-`match` is `contained` (default: wholly inside) or `intersecting` (any part inside; each
-row then carries `relation`, `inside` or `crossing`). A footprint is KiCad's bounding
-box of it without its text, the box by which KiCad's window selection holds it; a via is
-the disc of its largest copper pad; a track is its copper, width and round ends included.
-`crossing_count` counts the listed kinds' items that cross the edge, under either match.
+`match` is `contained` (default: wholly inside) or `intersecting` (extent meets the
+region; each row then carries `relation`, `inside` or `crossing`). A footprint is
+KiCad's bounding box of it without its text, the box by which KiCad's window selection
+holds it; a via is the disc of its largest copper pad; a track is its copper, width and
+round ends included. Under `intersecting`, a footprint matches when KiCad's box of it
+(without text) meets the region, so it can be listed even though none of its copper or
+graphics lies inside; KiCad's own crossing selection tests each child. `crossing_count`
+counts the listed kinds' items that cross the edge, under either match.
 
 Filters intersect: `kinds` (`footprint`, `via`, `track`), `nets` (vias and tracks; a
 footprint has no net), `layers` (copper layers of the board, any other refused: a
