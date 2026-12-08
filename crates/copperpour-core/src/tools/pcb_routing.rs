@@ -316,7 +316,10 @@ pub fn tools() -> Vec<ToolDef> {
              to exist. Refuses while KiCad holds the board or the project (its \
              ~<project>.kicad_pro.lck), because pcbnew and Eeschema rewrite the project \
              file from their own copy when they save. An update changes only \
-             the settings you name. To see what a \
+             the settings you name. Writes nothing when the class would end up \
+             with a track width of zero or less, a negative clearance, or a via \
+             drill not smaller than its via diameter, counting the values it \
+             keeps, takes by default or inherits from the Default. To see what a \
              class holds, call get_netclasses rather than this tool: naming a class \
              that does not exist here creates it with the defaults, so a call meant \
              as a look writes one instead — and its result is nearly \
@@ -324,7 +327,9 @@ pub fn tools() -> Vec<ToolDef> {
              named 'Default' is special: it is written complete, because KiCad \
              replaces its own default with it and backfills every other class \
              from it. Calling this on an existing, incomplete 'Default' \
-             repairs it in place without touching values already set.",
+             repairs it in place without touching values already set; it \
+             refuses instead when a value it keeps is one of the impossible sizes \
+             above.",
             json!({
                 "type": "object",
                 "properties": {
@@ -2575,6 +2580,9 @@ async fn handle_create_netclass(
         .find(|c| c["name"] == json!(name))
         .cloned()
         .unwrap_or_else(|| json!({}));
+    if let Some(refusal) = refuse_impossible_dimensions(&stored, &effective_default(classes)) {
+        return Ok(refusal);
+    }
     // Naming no value at all leaves the class exactly as it was, and so does
     // passing the values it already holds. Saving anyway would rewrite the
     // whole project file — the serialiser re-emits the document rather than
@@ -2614,6 +2622,52 @@ async fn handle_create_netclass(
         "file": pro.display().to_string(),
         "note": note
     })))
+}
+
+/// What a key a named class omits resolves to. A Default in the file is the
+/// whole fallback, holes included; KiCad's seeded one applies only when the
+/// file has none.
+fn effective_default(classes: &[serde_json::Value]) -> serde_json::Value {
+    classes
+        .iter()
+        .find(|c| c["name"] == json!(DEFAULT_CLASS_NAME))
+        .cloned()
+        .unwrap_or_else(kicad_default_class)
+}
+
+/// Refuses a class whose track, clearance or via size cannot be built, as it
+/// would stand once written: the caller's values over those it keeps or takes
+/// on creation, and for a key it omits, the Default's. The inherited value is
+/// only read, never written into the class.
+fn refuse_impossible_dimensions(
+    class: &serde_json::Value,
+    default: &serde_json::Value,
+) -> Option<CallToolResult> {
+    let resolved = |key: &str| class.get(key).unwrap_or(&default[key]).as_f64();
+    if let Some(width) = resolved("track_width").filter(|w| *w <= 0.0) {
+        return Some(invalid_arg(
+            "trace_width",
+            &format!(
+                "the class would have a track width of {width} mm; it must be greater than zero"
+            ),
+        ));
+    }
+    if let Some(clearance) = resolved("clearance").filter(|c| *c < 0.0) {
+        return Some(invalid_arg(
+            "clearance",
+            &format!("the class would have a clearance of {clearance} mm; it must not be negative"),
+        ));
+    }
+    match (resolved("via_drill"), resolved("via_diameter")) {
+        (Some(drill), Some(diameter)) if drill >= diameter => Some(invalid_arg(
+            "via_drill",
+            &format!(
+                "the class would have a {drill} mm via drill in a {diameter} mm via; \
+                 pass a smaller via_drill or a larger via_diameter"
+            ),
+        )),
+        _ => None,
+    }
 }
 
 /// KiCad's netclass patterns are wildcard expressions: `*` stands for any run
@@ -2779,15 +2833,8 @@ async fn handle_get_netclasses(
         board_source::FROM_UNAVAILABLE
     };
 
-    // What an omitted key resolves to. A Default in the file is the whole
-    // fallback, holes included; KiCad's seeded one applies only when the file
-    // has none.
     let seeded = kicad_default_class();
-    let effective_default = classes
-        .iter()
-        .find(|c| c["name"] == json!(DEFAULT_CLASS_NAME))
-        .cloned()
-        .unwrap_or_else(|| seeded.clone());
+    let effective_default = effective_default(&classes);
 
     let mut out = Vec::new();
     for class in &classes {
@@ -4309,6 +4356,112 @@ mod netclass_tests {
         }
         assert_eq!(std::fs::read_to_string(&pro).unwrap(), before);
         assert_eq!(std::fs::read_to_string(&board).unwrap(), BOARD);
+    }
+
+    /// Served and refused by name, naming the value the class would have
+    /// held: an expected refusal, so no issue report, and the project file is
+    /// left as it was.
+    #[cfg(feature = "issue-reporting")]
+    async fn assert_dimension_refused(
+        board: &Path,
+        args: serde_json::Value,
+        field: &str,
+        says: &str,
+    ) {
+        let pro = board.with_extension("kicad_pro");
+        let before = std::fs::read_to_string(&pro).unwrap();
+        let handler = served_handler().await;
+        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+
+        let result = served(&handler, "create_netclass", board, args).await;
+        assert!(result.is_error, "{}", text_of(&result));
+        let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+        assert_eq!(body["error"]["kind"], json!("invalid_argument"), "{body}");
+        assert_eq!(body["error"]["field"], json!(field), "{body}");
+        assert!(text_of(&result).contains(says), "{body}");
+        assert!(reporter.list_pending().is_empty());
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(std::fs::read_to_string(&pro).unwrap(), before);
+    }
+
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn create_netclass_refuses_a_zero_track_width() {
+        let (_dir, board) = fixture(true);
+        let args = json!({ "name": "HV", "trace_width": 0 });
+        assert_dimension_refused(&board, args, "trace_width", "track width of 0 mm").await;
+    }
+
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn create_netclass_refuses_a_negative_clearance() {
+        let (_dir, board) = fixture(true);
+        let args = json!({ "name": "HV", "clearance": -0.1 });
+        assert_dimension_refused(&board, args, "clearance", "clearance of -0.1 mm").await;
+    }
+
+    /// #1318's call: a drill alone, so a new class's 0.8 mm via applies.
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn create_netclass_refuses_a_drill_the_default_via_cannot_hold() {
+        let (_dir, board) = fixture(true);
+        let args = json!({ "name": "HV", "via_drill": 1.0 });
+        assert_dimension_refused(&board, args, "via_drill", "1 mm via drill in a 0.8 mm via").await;
+    }
+
+    /// An update keeps the drill the class holds, so a via shrunk onto it is
+    /// refused.
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn create_netclass_refuses_a_via_shrunk_onto_the_drill_it_keeps() {
+        let (_dir, board) = fixture(true);
+        create(
+            &board,
+            json!({ "name": "HV", "via_drill": 0.3, "via_diameter": 0.6 }),
+        )
+        .await;
+        let args = json!({ "name": "HV", "via_diameter": 0.3 });
+        assert_dimension_refused(
+            &board,
+            args,
+            "via_drill",
+            "0.3 mm via drill in a 0.3 mm via",
+        )
+        .await;
+    }
+
+    /// A class saved without a via diameter takes the Default's. The drill is
+    /// checked against it, and the inherited value stays out of the class.
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn create_netclass_checks_a_drill_against_the_inherited_via() {
+        let (_dir, board) = fixture(true);
+        let pro = board.with_extension("kicad_pro");
+        let mut project = project_json(&board);
+        project["net_settings"] = json!({
+            "classes": [
+                { "name": "Default", "via_diameter": 0.5, "via_drill": 0.25 },
+                { "name": "HV", "priority": -1, "via_drill": 0.3 }
+            ],
+            "meta": { "version": 5 },
+            "netclass_patterns": []
+        });
+        std::fs::write(&pro, serde_json::to_string_pretty(&project).unwrap()).unwrap();
+
+        let args = json!({ "name": "HV", "via_drill": 0.5 });
+        assert_dimension_refused(
+            &board,
+            args,
+            "via_drill",
+            "0.5 mm via drill in a 0.5 mm via",
+        )
+        .await;
+
+        let accepted = create(&board, json!({ "name": "HV", "via_drill": 0.4 })).await;
+        assert!(!accepted.is_error, "{}", text_of(&accepted));
+        let hv = project_json(&board)["net_settings"]["classes"][1].clone();
+        assert_eq!(hv["via_drill"], json!(0.4), "{hv}");
+        assert!(hv.get("via_diameter").is_none(), "{hv}");
     }
 
     /// A project file that is not JSON is refused by every tool, and one whose
