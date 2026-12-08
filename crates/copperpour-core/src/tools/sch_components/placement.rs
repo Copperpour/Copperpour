@@ -6,7 +6,7 @@ use super::readback::{
 };
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::{
-    get_path, opt_bool_flag, opt_str, opt_u32, require_f64, require_str, ToolContext,
+    get_path, invalid_arg, opt_bool_flag, opt_str, opt_u32, require_f64, require_str, ToolContext,
 };
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::geometry::snap_point;
@@ -392,6 +392,35 @@ pub(crate) fn place_one_component(
         .map_or(Ok(0.0), |value| {
             crate::tools::symbol_rotation_arg(value, "rotation")
         })?;
+    let mut custom_fields = Vec::new();
+    for (name, value) in extras.fields.into_iter().flatten() {
+        // eeschema reads a mandatory field in any case, so `datasheet`
+        // overrides Datasheet and `value` is refused like `Value`.
+        let mandatory = super::properties::mandatory_field_name(name);
+        if let Some(field @ ("Reference" | "Value" | "Footprint")) = mandatory {
+            return Err(invalid_arg(
+                "fields",
+                &format!(
+                    "'{name}' is reserved; use the placement's '{}' argument",
+                    field.to_ascii_lowercase()
+                ),
+            ));
+        }
+        if super::properties::is_dnp_property(name) {
+            return Err(invalid_arg(
+                "fields",
+                &format!(
+                    "'{name}' is reserved; set DNP with the 'dnp' argument of \
+                     edit_schematic_component"
+                ),
+            ));
+        }
+        let value = value
+            .as_str()
+            .ok_or_else(|| invalid_arg("fields", &format!("'{name}' must have a string value")))?;
+        custom_fields.push((mandatory.unwrap_or(name.as_str()), value));
+    }
+
     // Snap to 1.27mm grid
     let (x, y) = snap_point(x, y, 1.27);
 
@@ -601,17 +630,13 @@ pub(crate) fn place_one_component(
         }
     }
 
-    // Apply explicit fields override if supplied
-    if let Some(custom_fields) = extras.fields {
-        for (key, val) in custom_fields {
-            if let Some(val_str) = val.as_str() {
-                if let Some(p) = sym.properties.iter_mut().find(|p| p.name == *key) {
-                    p.value = val_str.to_string();
-                } else {
-                    sym.properties
-                        .push(positioned(key, val_str, x, y, 0.0, true, centred));
-                }
-            }
+    // Apply explicit field overrides after library and catalog defaults.
+    for (name, value) in custom_fields {
+        if let Some(p) = sym.properties.iter_mut().find(|p| p.name == name) {
+            p.value = value.to_string();
+        } else {
+            sym.properties
+                .push(positioned(name, value, x, y, 0.0, true, centred));
         }
     }
 

@@ -207,7 +207,9 @@ pub fn tools() -> Vec<ToolDef> {
              plus '?' (e.g. 'R?', '#FLG?'), like an eeschema-unannotated symbol, same as \
              add_schematic_component; annotate_schematic numbers it. An entry under a \
              numbered reference already held, by an earlier entry too, is refused as \
-             add_schematic_component refuses it, and the others are placed.",
+             add_schematic_component refuses it. An entry whose fields object holds a reserved \
+             name or a non-string value is refused too; valid entries can still be placed. \
+             If every entry is refused as an invalid argument, the call returns invalid_argument.",
             super::placement_schema(json!({
                 "type": "object",
                 "properties": {
@@ -228,7 +230,7 @@ pub fn tools() -> Vec<ToolDef> {
                                 "footprint": { "type": "string" },
                                 "unit": { "type": "integer", "minimum": 1, "default": 1 },
                                 "lcsc_id": { "type": "string", "description": "Optional LCSC part number (e.g. 'C2856837'). Fills MPN, Manufacturer, Datasheet and Description from the local JLCPCB catalog (the jlcpcb_db_path setting, else its default path) at placement time; the response's lcsc_catalog says what the catalog gave." },
-                                "fields": { "type": "object", "additionalProperties": true, "description": "Additional custom properties to set on the placed component instance (e.g. {\"LCSC\": \"C123\", \"MPN\": \"...\"})" }
+                                "fields": { "type": "object", "additionalProperties": true, "description": "String-valued properties (e.g. {\"LCSC\": \"C123\", \"MPN\": \"...\"}). Reference, Value, Footprint and DNP are reserved and refused for this entry in any case. Datasheet or Description in any case overrides that field." }
                             },
                             "required": ["lib_id", "x", "y"]
                         }
@@ -1061,8 +1063,22 @@ async fn handle_batch_place_components(
         }
         None => {}
     }
-    let mut result = CallToolResult::json(&reply);
-    result.is_error = placed.is_empty() && !errors.is_empty();
+    // Every entry refused as a caller error: type the request's refusal so it
+    // is not reported as a handler error.
+    let result = if matches!(status, crate::outcome::OutcomeStatus::Failed)
+        && failures
+            .iter()
+            .all(|failure| failure["kind"] == "invalid_argument")
+    {
+        crate::outcome::extend(
+            crate::tools::invalid_arg("components", "every entry was refused; see 'failures'"),
+            reply,
+        )
+    } else {
+        let mut result = CallToolResult::json(&reply);
+        result.is_error = placed.is_empty() && !errors.is_empty();
+        result
+    };
     Ok(crate::outcome::attach(
         result,
         crate::outcome::summary(
@@ -3313,6 +3329,8 @@ mod batch_place_and_connect_tests {
         let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
         assert_eq!(parsed["outcome"]["status"], "failed");
         assert_eq!(parsed["outcome"]["retry"]["scope"], "whole_request");
+        assert_eq!(parsed["failures"][0]["kind"], "plan_blocked", "{parsed}");
+        assert!(parsed.get("error").is_none(), "{parsed}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
