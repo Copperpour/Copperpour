@@ -1724,7 +1724,7 @@ pub(super) fn header(source: &str, start: usize) -> Option<(&str, &str)> {
 
 /// The spans of the name and value strings in the `(property "NAME" "VALUE"`
 /// at `start`, past a `private` atom when there is one.
-fn name_and_value_spans(
+pub(super) fn name_and_value_spans(
     source: &str,
     start: usize,
     private: bool,

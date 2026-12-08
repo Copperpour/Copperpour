@@ -12,6 +12,12 @@ const RENAMED_PARENT: &str =
     include_str!("../../tests/fixtures/rename_symbol_parent_kicad10.kicad_sym");
 const RENAMED_UNITS: &str =
     include_str!("../../tests/fixtures/rename_symbol_units_kicad10.kicad_sym");
+// KiCad 10.0.8 saved these too; provenance in
+// tests/fixtures/rename_symbol_private_value_kicad10.README.md.
+const PRIVATE_VALUE: &str =
+    include_str!("../../tests/fixtures/rename_symbol_private_value_kicad10.kicad_sym");
+const PRIVATE_VALUE_RENAMED: &str =
+    include_str!("../../tests/fixtures/rename_symbol_private_value_renamed_kicad10.kicad_sym");
 
 fn test_ctx() -> ToolContext {
     ToolContext::new(
@@ -111,6 +117,61 @@ async fn a_value_that_is_not_the_old_name_is_kept() {
     let written = std::fs::read_to_string(&path).unwrap();
     assert!(written.contains("(property \"Value\" \"10k\""));
     assert!(written.contains("(symbol \"A_Resistor_0_1\""));
+}
+
+/// A private Value is still the Value: it follows the name when it was the
+/// name and stays private.
+#[tokio::test]
+async fn a_private_value_follows_the_name_as_kicad_saves_it() {
+    let (_dir, path) = library(PRIVATE_VALUE);
+    let (is_error, body) = rename(&path, "R", "A_Resistor").await;
+    assert!(!is_error, "{body}");
+    assert_eq!(
+        body["value"],
+        json!({ "previous": "R", "current": "A_Resistor" })
+    );
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written == PRIVATE_VALUE_RENAMED,
+        "the library is not as KiCad saves it"
+    );
+}
+
+/// A private Value named in another case follows the name too, and one with
+/// other text is kept.
+#[tokio::test]
+async fn a_private_value_in_another_case_or_with_other_text() {
+    let lower = |text: &str| {
+        text.replacen(
+            "(property private \"Value\"",
+            "(property private \"value\"",
+            1,
+        )
+    };
+    let (_dir, path) = library(&lower(PRIVATE_VALUE));
+    let (is_error, body) = rename(&path, "R", "A_Resistor").await;
+    assert!(!is_error, "{body}");
+    assert_eq!(
+        body["value"],
+        json!({ "previous": "R", "current": "A_Resistor" })
+    );
+    assert!(
+        std::fs::read_to_string(&path).unwrap() == lower(PRIVATE_VALUE_RENAMED),
+        "the Value must take the new name and stay private"
+    );
+
+    let other = PRIVATE_VALUE.replacen(
+        "(property private \"Value\" \"R\"",
+        "(property private \"Value\" \"10k\"",
+        1,
+    );
+    let (_dir, path) = library(&other);
+    let (is_error, body) = rename(&path, "R", "A_Resistor").await;
+    assert!(!is_error, "{body}");
+    assert_eq!(body.get("value"), None, "{body}");
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("(property private \"Value\" \"10k\""));
 }
 
 #[tokio::test]
