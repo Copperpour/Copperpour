@@ -6,7 +6,7 @@ use super::{
     class_name, CopperZoneModel, DsnPinNames, FootprintModel, LockedRouting, Manifest,
     ManifestComponent, ManifestHole, ManifestLayer, ManifestNet, ManifestNonCopperPad,
     ManifestPadstack, ManifestPin, PadShape, PadstackKey, RuleAreaModel, RuleKey, Side,
-    SupportedProfile, DSN_RESOLUTION, MANIFEST_SCHEMA_VERSION,
+    SupportedProfile, DSN_RESOLUTION, MANIFEST_SCHEMA_VERSION, NM_PER_UM,
 };
 use anyhow::{bail, Context, Result};
 use specctra::read::{ListTokenizer, ReadDsn};
@@ -176,9 +176,9 @@ pub(super) fn build_pcb(
                 use_via: via_names[rule].clone(),
             },
             rule: dsn::Rule {
-                width: rule.track_width_um as f32,
+                width: dsn_um(rule.track_width_nm),
                 clearances: vec![dsn::Clearance {
-                    value: rule.clearance_um as f32,
+                    value: dsn_um(rule.clearance_nm),
                     r#type: None,
                 }],
             },
@@ -294,9 +294,9 @@ pub(super) fn build_pcb(
             },
             grids: Vec::new(),
             rules: vec![dsn::StructureRule {
-                width: Some(default_rule.track_width_um as f32),
+                width: Some(dsn_um(default_rule.track_width_nm)),
                 clearances: vec![dsn::Clearance {
-                    value: default_rule.clearance_um as f32,
+                    value: dsn_um(default_rule.clearance_nm),
                     r#type: None,
                 }],
             }],
@@ -416,6 +416,11 @@ pub(super) fn roundrect_outline(size_x_um: i64, size_y_um: i64, radius_um: i64) 
     points.dedup();
     points.push(points[0]);
     points
+}
+
+/// Nanometres as DSN micrometres, fraction kept: 152400 is 152.4.
+fn dsn_um(value_nm: i64) -> f32 {
+    (value_nm as f64 / NM_PER_UM) as f32
 }
 
 pub(super) fn serialize_and_validate(pcb: dsn::Pcb) -> Result<String> {

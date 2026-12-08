@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const UM_PER_MM: f64 = 1_000.0;
+const NM_PER_UM: f64 = 1_000.0;
 const DSN_RESOLUTION: f32 = 10.0;
 const DEFAULT_OUTLINE_ARC_ERROR_UM: f64 = 5.0;
 /// KiCad's default board minimum hole clearance, 0.25 mm, used when the
@@ -272,8 +273,10 @@ struct LockedRouting {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct RuleKey {
-    track_width_um: i64,
-    clearance_um: i64,
+    // Track width and clearance, rounded to the DSN resolution, so 6 mil
+    // stays 152.4 um (#1324).
+    track_width_nm: i64,
+    clearance_nm: i64,
     via_diameter_um: i64,
     via_drill_um: i64,
 }
@@ -447,7 +450,7 @@ struct ManifestNet {
     class_name: String,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
 struct ManifestPadstack {
     name: String,
     purpose: String,
@@ -747,8 +750,8 @@ fn normalize_rules(
             format!("KiCad returned no effective routing rules for net '{net}'")
         })?;
         let key = RuleKey {
-            track_width_um: positive_um(rules.track_width_mm, "track width")?,
-            clearance_um: non_negative_um(rules.clearance_mm, "clearance")?,
+            track_width_nm: positive(rule_nm(rules.track_width_mm, "track width")?, "track width")?,
+            clearance_nm: non_negative(rule_nm(rules.clearance_mm, "clearance")?, "clearance")?,
             via_diameter_um: positive_um(rules.via_diameter_mm, "via diameter")?,
             via_drill_um: positive_um(rules.via_drill_mm, "via drill")?,
         };
@@ -825,8 +828,25 @@ fn snap_nm_um(value_um: f64) -> f64 {
     (value_um * 1000.0).round() / 1000.0 + 0.0
 }
 
+/// A routing rule in millimetres, in nanometres rounded to the DSN's
+/// resolution.
+fn rule_nm(value: Option<f64>, label: &str) -> Result<i64> {
+    Ok(dsn_resolution_nm(finite_um_f64(value, label)?))
+}
+
+/// Micrometres rounded to one step of the DSN's `(resolution um 10)`, in
+/// nanometres. Whole nanometres first, so KiCad's millimetres and its DSN
+/// text round alike.
+fn dsn_resolution_nm(value_um: f64) -> i64 {
+    let step_nm = NM_PER_UM / f64::from(DSN_RESOLUTION);
+    (((value_um * NM_PER_UM).round() / step_nm).round() * step_nm) as i64
+}
+
 fn positive_um(value: Option<f64>, label: &str) -> Result<i64> {
-    let value = finite_um(value, label)?;
+    positive(finite_um(value, label)?, label)
+}
+
+fn positive(value: i64, label: &str) -> Result<i64> {
     if value <= 0 {
         bail!("{label} must be greater than zero");
     }
@@ -834,7 +854,10 @@ fn positive_um(value: Option<f64>, label: &str) -> Result<i64> {
 }
 
 fn non_negative_um(value: Option<f64>, label: &str) -> Result<i64> {
-    let value = finite_um(value, label)?;
+    non_negative(finite_um(value, label)?, label)
+}
+
+fn non_negative(value: i64, label: &str) -> Result<i64> {
     if value < 0 {
         bail!("{label} must not be negative");
     }

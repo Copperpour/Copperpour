@@ -1212,8 +1212,8 @@ fn freerouting_round_trips_native_kicad_export() {
     assert!(!plan.tracks.is_empty() || !plan.vias.is_empty());
 }
 
-/// A zero value in a field `positive_um` reads refuses the export: zero is
-/// not greater than zero.
+/// A zero value in a field that must be positive refuses the export: zero
+/// is not greater than zero.
 #[test]
 fn zero_positive_rule_values_are_refused() {
     let source = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
@@ -1223,7 +1223,7 @@ fn zero_positive_rule_values_are_refused() {
         ("via_drill_mm", "via drill"),
     ] {
         let mut rules = rules();
-        // One field at a time: the positive_um call that reads it refuses.
+        // One field at a time: the check that reads it refuses.
         let rule = rules.get_mut("GND").unwrap();
         match field {
             "track_width_mm" => rule.track_width_mm = Some(0.0),
@@ -1249,6 +1249,126 @@ fn incomplete_effective_rules_are_refused() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("via drill"), "{error}");
+}
+
+/// `rules()` with every net's track width and clearance at 6 mil, 0.1524 mm.
+fn six_mil_rules() -> IpcEffectiveRoutingRules {
+    let mut rules = rules();
+    for rule in rules.values_mut() {
+        rule.track_width_mm = Some(0.1524);
+        rule.clearance_mm = Some(0.1524);
+    }
+    rules
+}
+
+/// A 6 mil rule is 152.4 um, not 152, in both the structure's default rule
+/// and the net class (#1324).
+#[test]
+fn six_mil_rules_keep_their_fraction() {
+    let export = export_dsn(
+        Path::new("board.kicad_pcb"),
+        TWO_RESISTORS,
+        &six_mil_rules(),
+    )
+    .unwrap();
+    let tree = parse_dsn_sexp(&export.dsn).unwrap();
+    let structure_rule = tree.find("structure").unwrap().find("rule").unwrap();
+    let class = tree.find("network").unwrap().find("class").unwrap();
+    for rule in [structure_rule, class.find("rule").unwrap()] {
+        for tag in ["width", "clearance"] {
+            let value = rule.find(tag).unwrap().get(1).and_then(SexpNode::as_str);
+            assert_eq!(value, Some("152.4"), "{tag}: {}", export.dsn);
+        }
+    }
+}
+
+/// Widths or clearances one DSN resolution step (0.1 um) apart stay two
+/// classes.
+#[test]
+fn rules_one_resolution_step_apart_stay_distinct() {
+    for tag in ["width", "clearance"] {
+        let mut rules = six_mil_rules();
+        let gnd = rules.get_mut("GND").unwrap();
+        if tag == "width" {
+            gnd.track_width_mm = Some(0.1523);
+        } else {
+            gnd.clearance_mm = Some(0.1523);
+        }
+        let export = export_dsn(Path::new("board.kicad_pcb"), TWO_RESISTORS, &rules).unwrap();
+        let tree = parse_dsn_sexp(&export.dsn).unwrap();
+        let classes = tree.find("network").unwrap().find_all("class");
+        let values = classes
+            .iter()
+            .flat_map(|class| {
+                let rule = class.find("rule").unwrap().find(tag).unwrap();
+                let value = rule.get(1).and_then(SexpNode::as_str).unwrap();
+                class.children().unwrap()[2..]
+                    .iter()
+                    .filter_map(SexpNode::as_str)
+                    .map(move |net| (net, value))
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(classes.len(), 2, "{tag}: {}", export.dsn);
+        assert_eq!(
+            values,
+            BTreeMap::from([("GND", "152.3"), ("VCC", "152.4")]),
+            "{tag}"
+        );
+    }
+}
+
+/// KiCad 10.0.8's DSN of the two-resistor board with a 6 mil Default class
+/// on GND and an 8 mil `Power` class on VCC that share one via. See its README.
+const FRACTIONAL_RULES_NATIVE: &str =
+    include_str!("../../tests/fixtures/specctra_fractional_rules.native-kicad-10.dsn");
+
+/// The fixture's rules: 6 mil, with VCC's track width at 8 mil, 0.2032 mm.
+fn fractional_rules() -> IpcEffectiveRoutingRules {
+    let mut rules = six_mil_rules();
+    rules.get_mut("VCC").unwrap().track_width_mm = Some(0.2032);
+    rules
+}
+
+/// Adoption matches KiCad's fractional class rules, keeps one record of the
+/// via the two classes share, and refuses rules one resolution step away
+/// from KiCad's, in width or in clearance (#1324).
+#[test]
+fn native_fractional_rules_are_matched() {
+    let adopt = |rules: &IpcEffectiveRoutingRules| {
+        prepare_export(Path::new("board.kicad_pcb"), TWO_RESISTORS, rules)
+            .and_then(|snapshot| snapshot.adopt_native(FRACTIONAL_RULES_NATIVE.to_string()))
+    };
+    let adopted = adopt(&fractional_rules()).unwrap();
+    assert_eq!(adopted.dsn, FRACTIONAL_RULES_NATIVE);
+    let manifest: Manifest = serde_json::from_str(&adopted.manifest).unwrap();
+    let classes = manifest
+        .nets
+        .iter()
+        .map(|net| (net.name.as_str(), net.class_name.as_str()))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        classes,
+        BTreeMap::from([("GND", "kicad_default"), ("VCC", "Power")])
+    );
+    let vias = manifest
+        .padstacks
+        .iter()
+        .filter(|padstack| padstack.purpose == "via")
+        .map(|padstack| padstack.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(vias, ["Via[0-1]_600:300_um"]);
+
+    for (width, clearance) in [(0.2033, 0.1524), (0.2032, 0.1525)] {
+        let mut rules = fractional_rules();
+        let vcc = rules.get_mut("VCC").unwrap();
+        vcc.track_width_mm = Some(width);
+        vcc.clearance_mm = Some(clearance);
+        let error = adopt(&rules).unwrap_err().to_string();
+        assert!(
+            error.contains("native DSN changed width or clearance for class"),
+            "{width} {clearance}: {error}"
+        );
+    }
 }
 
 #[test]
