@@ -17,7 +17,7 @@ green in isolation while omitting fixes and contracts already present on
 ## Current repository mechanics
 
 `main` is protected by a ruleset: pull requests only, resolved review
-conversations, the required hosted checks, merge commits only, and no
+conversations, the required hosted checks, squash or merge commits, and no
 force-push or deletion. [GOVERNANCE.md](../GOVERNANCE.md#merging) lists the
 required checks and says who may merge what. A maintainer's own PR needs no
 approval; every other PR needs a maintainer's approving review of its exact
@@ -30,14 +30,17 @@ exact head: `--approve` when it is ready, `--request-changes` with every
 finding when it is not. The review names the head SHA. A push after the review
 makes it stale; the new head needs its own review.
 
-Answer review findings by amending the commit they belong to and pushing with
-`--force-with-lease`, not by adding "address review" commits on top. The
-history `main` receives is then the change itself, with each commit building
-and passing on its own. Since any push needs a new review anyway, rewriting
-costs the reviewer nothing: `git range-diff <old-head-base>..<old-head>
-<new-base>..<new-head>` shows exactly what changed. Say in your reply which
+Answer review findings by pushing follow-up commits on your PR branch (or
+amending with `--force-with-lease` if you prefer). Follow-up commits keep
+review rounds lightweight and let GitHub show the exact incremental diff;
+squash merge folds them cleanly when the PR lands. Say in your reply which
 head the fix is on and whether you rebased. While a review is in progress,
 wait for it to land before rewriting the branch.
+
+Automated review (CodeRabbit) runs as a single first-pass pre-filter. Address
+genuine defects it finds, and reply briefly on minor or out-of-scope items.
+After you push your response to that pass, a maintainer reviews the updated
+head directly rather than re-running repeated bot rounds.
 
 A maintainer can merge their own PR without an approving review, subject to
 the [merge rules](../GOVERNANCE.md#merging). CODEOWNERS routes review requests.
@@ -207,10 +210,11 @@ prerequisite history is author work: say so on the PR and return it.
 
 ## Merging
 
-A maintainer merges with `gh pr merge N --merge` once the exact head is
-merge-ready (above), reviewed under [Reviews](#reviews), and green. A new
-commit, rewritten head, base change or failed check returns the PR to review.
-After the merge, check that the issues it closes are closed.
+A maintainer merges with `gh pr merge N --squash` (or `--merge` when distinct
+commits should stay separate) once the exact head is merge-ready (above),
+reviewed under [Reviews](#reviews), and green. A new commit, rewritten head,
+base change or failed check returns the PR to review. After the merge, check
+that the issues it closes are closed.
 
 ## Responsibilities when `main` moves
 
