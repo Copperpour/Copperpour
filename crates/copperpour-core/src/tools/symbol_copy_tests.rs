@@ -1663,6 +1663,31 @@ async fn kicads_slash_escape_names_the_same_symbol() {
         let expected = if follows { "X5" } else { value };
         assert_eq!(body["properties"]["Value"], expected, "{value}: {body}");
     }
+    // A Value that follows a name with `{slash}` takes the name KiCad reads,
+    // so it follows the name again on the next copy.
+    let (dir, _source, target) = project(SOURCE);
+    let (refused, body) = copy(
+        dir.path(),
+        &target,
+        json!({"lib_id": "Src:1N4001", "name": "X{slash}7"}),
+    )
+    .await;
+    assert!(!refused, "{body}");
+    assert_eq!(body["properties"]["Value"], "X/7", "{body}");
+    let written = std::fs::read_to_string(&target).unwrap();
+    let (start, end) = symbol_block(&written, "X{slash}7").unwrap();
+    assert!(
+        written[start..end].contains("(property \"Value\" \"X/7\""),
+        "{written}"
+    );
+    let (refused, body) = copy(
+        dir.path(),
+        &target,
+        json!({"library_path": target, "symbol_name": "X/7", "name": "X8"}),
+    )
+    .await;
+    assert!(!refused, "{body}");
+    assert_eq!(body["properties"]["Value"], "X8", "{body}");
     // The readback reads names as KiCad does: a second definition of the copy,
     // or of the parent a copy within one library keeps, saved after the write
     // in the other spelling, is a mismatch.

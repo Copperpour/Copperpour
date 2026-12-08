@@ -1050,13 +1050,16 @@ async fn handle_copy_symbol(
             super::symbol_rename::renamed_block(&item.block, &item.source_name, &item.name)
         };
         // Save As renames only the symbol (`LIB_SYMBOL::SetName`) and sets the
-        // Value only when it followed the copied symbol's name. `renamed_block`
+        // Value only when it followed the copied symbol's name, to the name as
+        // KiCad reads it, `A/B` for `A{slash}B` (`symbol_editor.cpp`,
+        // `SYMBOL_SAVE_AS_HANDLER`: `GetValueField().SetText( newName )`, and
+        // `SaveSymbol` writes field text as it is). `renamed_block`
         // also renames a Value that was the block's old name, which for a
         // flattened copy is the root's name, so that Value is put back.
         let block =
             match renamed.and_then(
                 |(block, renamed_value)| match (value_follows, renamed_value) {
-                    (true, _) => with_value(&block, &item.name),
+                    (true, _) => with_value(&block, &kicad_name(&item.name)),
                     (false, Some((old, _))) => with_value(&block, &old),
                     (false, None) => Ok(block),
                 },
