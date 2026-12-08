@@ -587,6 +587,7 @@ async fn handle_apply_template(
                 &source,
                 crate::tools::sch_components::ComponentPlacementExtras::default(),
                 &mut in_use,
+                "apply_template",
             ) {
                 Ok(placement) => placement,
                 Err(error) => return Ok(error),
@@ -1295,6 +1296,7 @@ mod tests {
             .env(CHILD, "1")
             .env("APPDATA", home.path())
             .env("HOME", home.path())
+            .env(crate::app_dirs::HOME_OVERRIDE, home.path())
             .env("COPPERPOUR_STATE_DIR", home.path().join("state"))
             .output()
             .unwrap();
@@ -1525,6 +1527,138 @@ mod tests {
             Ok(_) => panic!("expected schematic load to refuse {}", path.display()),
             Err(error) => error,
         }
+    }
+
+    #[tokio::test]
+    async fn served_symbol_preparation_refusals_preserve_edit_boundaries() {
+        if !in_isolated_home(
+            "tools::templates::tests::served_symbol_preparation_refusals_preserve_edit_boundaries",
+        ) {
+            return;
+        }
+        let (dir, schematic) = template_fixture();
+        // A registered but unreadable definition must not turn into a claim
+        // that the library or the symbol is missing.
+        let lib_id = "PreparationFixture:Part";
+        std::fs::write(dir.path().join("broken.kicad_sym"), [0xff]).unwrap();
+        std::fs::write(
+            dir.path().join("sym-lib-table"),
+            r#"(sym_lib_table (version 7) (lib (name "PreparationFixture") (type "KiCad") (uri "${KIPRJMOD}/broken.kicad_sym") (options "") (descr "")))"#,
+        )
+        .unwrap();
+        let template_path = user_templates_dir().unwrap().join("one_resistor.json");
+        let mut template: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&template_path).unwrap()).unwrap();
+        template["components"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"lib_id": lib_id, "ref_prefix": "U"}));
+        std::fs::write(&template_path, serde_json::to_vec(&template).unwrap()).unwrap();
+
+        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let before = project_snapshot(dir.path());
+        let power = "CopperpourUnresolvedPreparationTest";
+        let power_id = format!("power:{power}");
+        for (operation, mut args, requested_id) in [
+            (
+                "add_schematic_component",
+                json!({"lib_id": lib_id, "reference": "U100",
+                "x": 101.6, "y": 25.4}),
+                lib_id,
+            ),
+            (
+                "replace_component",
+                json!({"reference": "R1", "new_lib_id": lib_id, "unit": 2}),
+                lib_id,
+            ),
+            (
+                "apply_template",
+                json!({"template_id": "test_one_resistor", "ref_start": 100}),
+                lib_id,
+            ),
+            (
+                "add_power_symbol",
+                json!({"power_net": power, "x": 101.6, "y": 25.4}),
+                &power_id,
+            ),
+            (
+                "batch_add_power_symbol",
+                json!({"power_net": power, "pins": [
+                    {"reference": "R1", "pin_number": "1"}
+                ]}),
+                &power_id,
+            ),
+        ] {
+            args["schematic"] = json!(schematic);
+            let body = served_refusal(&handler, operation, args).await;
+            let message = body["message"].as_str().unwrap();
+            assert!(
+                message.starts_with(&format!(
+                    "Could not resolve or prepare library symbol '{requested_id}'"
+                )),
+                "{body}"
+            );
+            assert_eq!(
+                body["error"],
+                json!({
+                    "kind": "plan_blocked", "operation": operation, "reasons": [message]
+                }),
+                "{body}"
+            );
+            if operation == "add_schematic_component" {
+                assert_eq!(body["outcome"]["status"], "failed", "{body}");
+                assert_eq!(body["outcome"]["source"], "preflight", "{body}");
+                assert_eq!(body["outcome"]["completed"], 0, "{body}");
+                assert_eq!(body["outcome"]["retry"]["scope"], "whole_request", "{body}");
+            } else {
+                assert!(body.get("outcome").is_none(), "{body}");
+            }
+            assert_eq!(project_snapshot(dir.path()), before, "{operation}");
+        }
+
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "batch_place_components", "arguments": {
+                    "schematic": schematic, "components": [
+                        {"lib_id": lib_id, "reference": "U100", "x": 101.6, "y": 25.4},
+                        {"lib_id": "Device:R", "reference": "R100", "x": 127.0, "y": 25.4}
+                    ]
+                }}
+            }))
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(response["isError"], false, "{response}");
+        let body: serde_json::Value =
+            serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["outcome"]["status"], "partial", "{body}");
+        assert_eq!(body["outcome"]["completed"], 1, "{body}");
+        assert_eq!(body["outcome"]["failed"], 1, "{body}");
+        assert_eq!(
+            body["outcome"]["retry"]["item_indexes"],
+            json!([0]),
+            "{body}"
+        );
+        let message = "Could not resolve or prepare library symbol 'PreparationFixture:Part' from library 'PreparationFixture'.";
+        assert_eq!(body["errors"], json!([message]), "{body}");
+        assert_eq!(
+            body["failures"],
+            json!([{
+                "index": 0, "lib_id": lib_id, "reference": "U100",
+                "kind": "plan_blocked", "message": message
+            }]),
+            "{body}"
+        );
+        let saved = copperpour_schematic_editor::Schematic::load(&schematic).unwrap();
+        assert!(saved.symbols.by_reference("R100").is_some());
+        assert!(saved.symbols.by_reference("U100").is_none());
     }
 
     #[test]

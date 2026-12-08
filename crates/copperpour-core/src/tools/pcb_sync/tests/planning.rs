@@ -7,7 +7,14 @@ use super::*;
 fn the_response_names_the_collection_in_the_plural_and_the_count_in_the_singular() {
     let design = unassigned_design();
     let plan = plan_sync(UNASSIGNED, &design, &board_with(vec![]));
-    let result = sync_response(&plan, "ready", 1, false, &ResponseOptions::default());
+    let result = sync_response(
+        &plan,
+        "ready",
+        1,
+        &ResponseOptions::default(),
+        Path::new("test.kicad_pcb"),
+        SyncExecution::Preview,
+    );
     let text = match result.content.first() {
         Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
         other => panic!("expected text content, got {other:?}"),
@@ -321,6 +328,7 @@ fn planner_matches_identity_preserves_pose_and_stages_new_parts_deterministicall
                     ("2".to_string(), "GND".to_string()),
                 ]),
                 pad_numbers: BTreeSet::from(["1".to_string(), "2".to_string()]),
+                pad_pins: BTreeMap::new(),
                 position: Point { x: 25.0, y: 30.0 },
                 rotation: 90.0,
                 layer: "B.Cu".to_string(),
@@ -339,6 +347,7 @@ fn planner_matches_identity_preserves_pose_and_stages_new_parts_deterministicall
                 symbol_path: None,
                 pad_nets: BTreeMap::new(),
                 pad_numbers: BTreeSet::new(),
+                pad_pins: BTreeMap::new(),
                 position: Point { x: 2.0, y: 2.0 },
                 rotation: 0.0,
                 layer: "F.Cu".to_string(),
@@ -461,6 +470,7 @@ fn removing_a_pad_from_a_routed_net_conflicts_the_whole_plan() {
             symbol_path: Some("/sheet/existing".to_string()),
             pad_nets: BTreeMap::from([("1".to_string(), "VCC".to_string())]),
             pad_numbers: BTreeSet::from(["1".to_string(), "2".to_string()]),
+            pad_pins: BTreeMap::new(),
             position: Point { x: 1.0, y: 2.0 },
             rotation: 0.0,
             layer: "F.Cu".to_string(),
@@ -708,6 +718,171 @@ fn a_changed_footprint_is_replaced_unless_locked_and_an_unrouted_net_change_is_p
     let net_change = plan_sync("netlist", &design, &board_with(vec![footprint]));
     assert_eq!(net_change.status, PlanStatus::Ready);
     assert_eq!(net_change.counts.pads_reassigned.planned, 1);
+}
+
+/// The planned update's pad pins, and whether it changes its metadata
+/// alone.
+fn planned_pins(plan: &SyncPlan) -> (&BTreeMap<String, PadPin>, bool) {
+    match plan.changes.as_slice() {
+        [PlannedChange::Update {
+            pad_pins,
+            sheet_only,
+            ..
+        }] => (pad_pins, *sheet_only),
+        changes => panic!("expected one update, planned {changes:?}"),
+    }
+}
+
+/// #895: a footprint whose pads' pins differ from the schematic's is an
+/// update of them alone, as one whose sheet differs is, listing only the
+/// pads that change: pad 2's other type, and pad 3, which no pin has,
+/// cleared as KiCad's Update PCB clears it.
+#[test]
+fn a_footprint_whose_pins_differ_is_updated_to_them_alone() {
+    let mut component = resistor("R1", "/sheet/existing");
+    component.pad_pins = BTreeMap::from([
+        ("1".to_string(), pad_pin("", "passive")),
+        ("2".to_string(), pad_pin("", "passive")),
+    ]);
+    let design = ExportedDesign {
+        root_sheet_uuid: None,
+        components: vec![component],
+        skipped: Vec::new(),
+        unassigned: Vec::new(),
+        net_names: BTreeSet::new(),
+    };
+    let mut footprint = board_resistor("R1", Some("/sheet/existing"));
+    footprint.pad_numbers.insert("3".to_string());
+    footprint.pad_pins = BTreeMap::from([
+        ("1".to_string(), pad_pin("", "passive")),
+        ("2".to_string(), pad_pin("", "input")),
+        ("3".to_string(), pad_pin("X", "passive")),
+    ]);
+
+    let plan = plan_sync("netlist", &design, &board_with(vec![footprint.clone()]));
+
+    assert_eq!(plan.status, PlanStatus::Ready);
+    assert_eq!(plan.counts.updated.planned, 1);
+    assert_eq!(plan.counts.pads_reassigned.planned, 0);
+    assert_eq!(
+        planned_pins(&plan),
+        (
+            &BTreeMap::from([
+                ("2".to_string(), pad_pin("", "passive")),
+                ("3".to_string(), PadPin::default()),
+            ]),
+            true
+        )
+    );
+
+    footprint
+        .pad_pins
+        .insert("2".to_string(), pad_pin("", "passive"));
+    footprint.pad_pins.remove("3");
+    let synced = plan_sync("netlist", &design, &board_with(vec![footprint]));
+    assert_eq!(synced.status, PlanStatus::Noop, "{:?}", synced.changes);
+}
+
+/// A replacement keeps the old pads' pins by number, so it is given the
+/// pin of a pad the old footprint lacked as well, and an old pad's pin that
+/// no schematic pin has is cleared (#895).
+#[test]
+fn a_replacement_is_given_the_pins_of_pads_the_old_footprint_lacked() {
+    let mut component = resistor("R1", "/sheet/existing");
+    component.footprint_id = "Package_TO_SOT_SMD:SOT-23".to_string();
+    component
+        .pad_nets
+        .insert("3".to_string(), "GND".to_string());
+    component.pad_pins = BTreeMap::from([
+        ("1".to_string(), pad_pin("", "passive")),
+        ("2".to_string(), pad_pin("", "passive")),
+        ("3".to_string(), pad_pin("", "passive")),
+    ]);
+    let design = ExportedDesign {
+        root_sheet_uuid: None,
+        components: vec![component],
+        skipped: Vec::new(),
+        unassigned: Vec::new(),
+        net_names: BTreeSet::new(),
+    };
+    let mut footprint = board_resistor("R1", Some("/sheet/existing"));
+    footprint.pad_pins = BTreeMap::from([
+        ("1".to_string(), pad_pin("", "passive")),
+        ("2".to_string(), pad_pin("", "passive")),
+        ("4".to_string(), pad_pin("X", "input")),
+    ]);
+
+    let plan = plan_sync("netlist", &design, &board_with(vec![footprint]));
+
+    assert_eq!(
+        planned_pins(&plan).0,
+        &BTreeMap::from([
+            ("3".to_string(), pad_pin("", "passive")),
+            ("4".to_string(), PadPin::default()),
+        ])
+    );
+}
+
+/// #895: an in-place update compares only the pads the footprint has. A
+/// keyed header whose schematic pin 2 has no pad on the board (#892) plans
+/// no update once its existing pads carry their pins.
+#[test]
+fn an_in_place_update_ignores_a_pin_whose_pad_the_footprint_lacks() {
+    let mut design = parse_exported_netlist(MULTI_UNIT_KEYED).expect("valid KiCad netlist");
+    design
+        .components
+        .retain(|component| component.reference == "P1");
+    let p1 = &design.components[0];
+    assert!(
+        p1.pad_pins.contains_key("2"),
+        "fixture P1 must carry pin 2 in the netlist"
+    );
+    let footprint = BoardFootprint {
+        kiid: "p1-kiid".to_string(),
+        reference: p1.reference.clone(),
+        value: p1.value.clone(),
+        footprint_id: p1.footprint_id.clone(),
+        symbol_path: Some(p1.symbol_path.clone()),
+        pad_nets: p1
+            .pad_nets
+            .iter()
+            .filter(|(number, _)| number.as_str() != "2")
+            .map(|(number, net)| (number.clone(), net.clone()))
+            .collect(),
+        pad_numbers: p1
+            .pad_pins
+            .keys()
+            .filter(|number| number.as_str() != "2")
+            .cloned()
+            .collect(),
+        pad_pins: p1
+            .pad_pins
+            .iter()
+            .filter(|(number, _)| number.as_str() != "2")
+            .map(|(number, pin)| (number.clone(), pin.clone()))
+            .collect(),
+        position: Point { x: 1.0, y: 2.0 },
+        rotation: 0.0,
+        layer: "F.Cu".to_string(),
+        locked: false,
+        dnp: p1.dnp,
+        exclude_from_bom: p1.exclude_from_bom,
+        not_in_schematic: false,
+        fields: p1
+            .fields
+            .iter()
+            .map(|field| (field.name.clone(), field.value.clone()))
+            .collect(),
+        sheet: p1.sheet.clone(),
+    };
+    assert!(!footprint.pad_numbers.contains("2"));
+    assert!(!footprint.pad_numbers.is_empty());
+
+    let plan = plan_sync(MULTI_UNIT_KEYED, &design, &board_with(vec![footprint]));
+
+    assert_eq!(plan.status, PlanStatus::Noop, "{:?}", plan.changes);
+    assert!(plan.changes.is_empty(), "{:?}", plan.changes);
+    assert!(plan.diagnostics.is_empty(), "{:?}", plan.diagnostics);
 }
 
 /// KiCad's Update PCB skips a symbol marked Exclude from board and treats

@@ -110,7 +110,7 @@ pub fn tools() -> Vec<ToolDef> {
         #[cfg(feature = "jlcpcb")]
         tool!(
             "import_jlcpcb_part",
-            "Import a symbol and footprint directly from JLCPCB / EasyEDA by LCSC part number (e.g. 'C2856837'). Converts pins, pads, graphics, and custom properties (LCSC, MPN, Manufacturer, JLCPCB_Class, verified datasheet URL), saves to the project's KiCad symbol and footprint libraries, idempotently registers both in sym-lib-table and fp-lib-table, optionally downloads/attaches a 3D model (.step or VRML .wrl) with converted offset and rotation when include_3d is true, and optionally places the component onto the schematic. Requested 3D failures return an error with partial import paths and skip placement; inspect uncertain outcomes before retrying.",
+            "Import a symbol and footprint directly from JLCPCB / EasyEDA by LCSC part number (e.g. 'C2856837'). Converts pins, pads, standalone non-plated holes, graphics, and custom properties (LCSC, MPN, Manufacturer, JLCPCB_Class, verified datasheet URL), saves to the project's KiCad symbol and footprint libraries, idempotently registers both in sym-lib-table and fp-lib-table, optionally downloads/attaches a 3D model (.step or VRML .wrl) with converted offset and rotation when include_3d is true, and optionally places the component onto the schematic. Requested 3D failures return an error with partial import paths and skip placement; inspect uncertain outcomes before retrying.",
             json!({
                 "type": "object",
                 "properties": {
@@ -202,7 +202,7 @@ pub fn tools() -> Vec<ToolDef> {
         #[cfg(feature = "freerouting")]
         tool!(
             "route_specctra_dsn",
-            "Route an existing Specctra DSN through the local Freerouting JAR's native headless MCP server and create a new SES file. Uses the documented session/job state machine, never sends board data to a cloud service, and never replaces an existing output.",
+            "Route an existing Specctra DSN through the local Freerouting JAR's native headless MCP server and create a new SES file. Requires a compatible Java runtime. A missing executable or a confirmed older Java release returns plan_blocked before routing. Uses the documented session/job state machine, never sends board data to a cloud service, and never replaces an existing output.",
             json!({
                 "type": "object",
                 "properties": {
@@ -243,6 +243,7 @@ fn require_db_path(args: &serde_json::Value, ctx: &ToolContext) -> Result<PathBu
     super::require_user_path(
         resolve_db_path(args, ctx),
         "the JLCPCB database (set jlcpcb_db_path in the server config)",
+        "download_jlcpcb_database",
     )
 }
 
@@ -296,6 +297,7 @@ mod configured_db_path_tests {
                 .env(CHILD, "1")
                 .env("APPDATA", dir.path())
                 .env("HOME", dir.path())
+                .env(crate::app_dirs::HOME_OVERRIDE, dir.path())
                 .output()
                 .unwrap();
             assert!(
@@ -3106,19 +3108,57 @@ mod jlcpcb_cache_tests {
     }
 
     /// With no database at all the tool degrades to its old behaviour — web
-    // lookup (unreachable in tests), then null with a note naming what was
-    // tried rather than blaming only the API (#255).
+    /// lookup, then null with a note naming what was tried rather than
+    /// blaming only the API (#255).
     #[tokio::test]
     async fn a_catalog_miss_falls_through_and_the_note_names_the_sources() {
-        let ctx = test_ctx(); // jlcpcb_db_path: None → default path absent
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let result = handle_get_datasheet_url(&json!({ "lcsc_id": "C99999999" }), &ctx)
-            .await
-            .unwrap();
-        let body = response_json(&result);
-        assert_eq!(body["datasheet_url"], serde_json::Value::Null);
-        let note = body["note"].as_str().unwrap();
-        assert!(note.contains("local catalog"), "{note}");
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("jlcpcb.db");
+        // A local API that has no datasheet and says what it was asked.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_url = format!("http://{}/detail", listener.local_addr().unwrap());
+        let api = async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.expect("request headers"));
+            }
+            let body = r#"{"result":null}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            let request = String::from_utf8(request).unwrap();
+            request.split_whitespace().nth(1).unwrap().to_owned()
+        };
+        let args = json!({ "lcsc_id": "C99999999", "_api_base_url": api_url });
+        let ctx = ctx_with_catalog(&db_path);
+        let lookup = handle_get_datasheet_url(&args, &ctx);
+
+        let (target, result) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(api, lookup)
+        })
+        .await
+        .expect("the lookup asked the API");
+        assert_eq!(target, "/detail?productCode=C99999999");
+        let body = response_json(&result.unwrap());
+        assert_eq!(
+            body.get("datasheet_url"),
+            Some(&serde_json::Value::Null),
+            "{body}"
+        );
+        assert_eq!(
+            body["note"],
+            format!(
+                "Datasheet not found via local catalog (no catalog at {}; run \
+                 download_jlcpcb_database to build it) or LCSC API",
+                db_path.display()
+            ),
+            "{body}"
+        );
     }
 
     fn ctx_with_catalog(path: &Path) -> ToolContext {
@@ -3928,6 +3968,7 @@ mod catalog_unknown_values_tests {
                 .current_dir(dir.path())
                 .env(CHILD, "1")
                 .env("HOME", "relative")
+                .env_remove(crate::app_dirs::HOME_OVERRIDE)
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);

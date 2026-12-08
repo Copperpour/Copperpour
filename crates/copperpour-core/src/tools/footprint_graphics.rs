@@ -732,7 +732,24 @@ fn points_differ(a: Point, b: Point) -> bool {
 }
 
 impl FootprintGraphic {
+    /// Check a graphic given by a caller, after dropping a polygon's last
+    /// point when it repeats its first: `set_footprint_graphics`, a custom
+    /// pad's `custom_shape` and the other inputs take an outline either way.
     pub(super) fn validate_and_normalize(&mut self) -> Result<(), String> {
+        if let Self::Poly { points, .. } = self {
+            if points.len() > 1 && points.first() == points.last() {
+                points.pop();
+            }
+        }
+        self.validate_as_read()
+    }
+
+    /// The checks of [`Self::validate_and_normalize`] without its
+    /// normalization, for a graphic read from a library or board: a polygon
+    /// keeps a last point that repeats its first, as KiCad wrote it, so the
+    /// footprint sent to KiCad matches its library (#1216, as #949 did for
+    /// footprint graphics).
+    pub(super) fn validate_as_read(&self) -> Result<(), String> {
         match self {
             Self::Line {
                 start,
@@ -804,9 +821,6 @@ impl FootprintGraphic {
                 validate_stroke(*stroke_width_mm, Some(fill))?;
                 for (index, point) in points.iter().copied().enumerate() {
                     point.validate(&format!("points[{index}]"))?;
-                }
-                if points.len() > 1 && points.first() == points.last() {
-                    points.pop();
                 }
                 if points.len() < 3 {
                     return Err("polygon requires at least three points".to_string());

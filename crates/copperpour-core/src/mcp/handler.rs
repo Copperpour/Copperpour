@@ -91,6 +91,45 @@ const CLIENTS_THAT_CACHE_TOOL_LIST: &[&str] = &["claude-ai", "local-agent-mode-"
 /// The meta-tool that runs another tool by name (see `dispatch_call_tool`).
 const CALL_TOOL: &str = "call_tool";
 
+/// Override the default capture policy for one served result.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ToolFailureCapture {
+    #[default]
+    Default,
+    /// Use the final diagnostic to fingerprint a kindless failure.
+    ReportDiagnostic,
+    ReportUncertain,
+    /// Fingerprint the failure by this text instead of a served message whose
+    /// details vary between repeats of the same failure.
+    #[cfg_attr(
+        not(all(feature = "jlcpcb", feature = "issue-reporting")),
+        allow(dead_code)
+    )]
+    ReportAs(&'static str),
+}
+
+impl ToolFailureCapture {
+    pub(crate) fn apply_to_current_call(self) {
+        #[cfg(feature = "issue-reporting")]
+        let _ = TOOL_FAILURE_CAPTURE.try_with(|capture| capture.set(self));
+    }
+
+    #[cfg(feature = "issue-reporting")]
+    fn allows(self, kind: &str) -> bool {
+        match self {
+            Self::Default | Self::ReportDiagnostic | Self::ReportAs(_) => {
+                matches!(kind, "handler_error" | "mutation_outcome_uncertain")
+            }
+            Self::ReportUncertain => kind == "ipc_outcome_unknown",
+        }
+    }
+}
+
+#[cfg(feature = "issue-reporting")]
+tokio::task_local! {
+    static TOOL_FAILURE_CAPTURE: std::cell::Cell<ToolFailureCapture>;
+}
+
 /// Attach a one-time installed-guidance drift notice to a tool call response
 /// (#722). JSON-object responses receive a top-level `guidance_notice` field so
 /// callers parsing `content[0].text` as JSON remain valid; non-object responses
@@ -126,7 +165,10 @@ fn attach_pending_reports_notice(result: &mut CallToolResult, notice: Value) {
 }
 
 #[cfg(feature = "issue-reporting")]
-fn extract_result_message(result: &CallToolResult) -> String {
+fn extract_result_message(result: &CallToolResult, capture: ToolFailureCapture) -> String {
+    if let ToolFailureCapture::ReportAs(message) = capture {
+        return message.to_string();
+    }
     for content in &result.content {
         if let ToolContent::Text { text } = content {
             if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) {
@@ -139,6 +181,16 @@ fn extract_result_message(result: &CallToolResult) -> String {
                     }
                     if let Some(msg) = err.get("message").and_then(Value::as_str) {
                         return msg.to_string();
+                    }
+                }
+                if matches!(capture, ToolFailureCapture::ReportDiagnostic) {
+                    if let Some(message) = map
+                        .get("diagnostics")
+                        .and_then(Value::as_array)
+                        .and_then(|diagnostics| diagnostics.last())
+                        .and_then(|diagnostic| diagnostic["message"].as_str())
+                    {
+                        return message.to_string();
                     }
                 }
                 // Never dump an arbitrary JSON tool result into a report.
@@ -640,10 +692,19 @@ impl McpHandler {
             "tool_call_start"
         );
 
-        let (mut result, status, error_kind) = self.dispatch_tool(&params.name, &args).await;
+        let dispatch = self.dispatch_tool(&params.name, &args);
+        #[cfg(feature = "issue-reporting")]
+        let ((mut result, status, error_kind), capture) = TOOL_FAILURE_CAPTURE
+            .scope(std::cell::Cell::default(), async {
+                let result = dispatch.await;
+                (result, TOOL_FAILURE_CAPTURE.with(std::cell::Cell::get))
+            })
+            .await;
+        #[cfg(not(feature = "issue-reporting"))]
+        let (mut result, status, error_kind) = dispatch.await;
         #[cfg(feature = "issue-reporting")]
         if let Some(kind) = error_kind.as_deref() {
-            if matches!(kind, "handler_error" | "mutation_outcome_uncertain")
+            if capture.allows(kind)
                 && !matches!(
                     recorded_name.as_str(),
                     "report_issue" | "discard_pending_reports"
@@ -658,7 +719,7 @@ impl McpHandler {
                     .iter()
                     .map(crate::issue_reporting::SanitizedCallRecord::from)
                     .collect();
-                let message = extract_result_message(&result);
+                let message = extract_result_message(&result, capture);
                 if let Some(pending_notice) = self.ctx.issue_reporter().capture_tool_error(
                     &recorded_name,
                     kind,
@@ -886,40 +947,9 @@ impl McpHandler {
                 }
                 Err(e) if kicad_editor_lock(&e).is_some() => {
                     let lock = kicad_editor_lock(&e).expect("guard matched");
-                    let locked = lock.path;
-                    let path = locked.display().to_string();
-                    if locked
-                        .extension()
-                        .is_some_and(|extension| extension.eq_ignore_ascii_case("kicad_pcb"))
-                    {
-                        let reason = board_lock_reason(&lock).to_string();
-                        (
-                            CallToolResult::error_kind(
-                                ToolErrorKind::UnsafeFileFallback {
-                                    path: path.clone(),
-                                    reason: reason.clone(),
-                                },
-                                format!(
-                                    "Board '{path}' cannot be replaced safely ({reason}): a KiCad editor lock appeared before the committed write, so saved-file authority cannot be proven. Copperpour did not modify it. Close or recover Pcbnew, reconcile any unsaved work, and save the authoritative state. Retry only after confirming that no KiCad process owns the board and the lock is gone."
-                                ),
-                            ),
-                            CallStatus::Error,
-                            Some("unsafe_file_fallback".to_string()),
-                        )
-                    } else {
-                        (
-                            CallToolResult::error_kind(
-                                ToolErrorKind::Conflict {
-                                    paths: vec![path.clone()],
-                                },
-                                format!(
-                                    "Schematic '{path}' has a KiCad editor lock. Close Eeschema, or resolve a stale lock only after confirming no editor owns the file, then retry."
-                                ),
-                            ),
-                            CallStatus::Error,
-                            Some("conflict".to_string()),
-                        )
-                    }
+                    let result = editor_lock_result(&lock);
+                    let kind = extract_error_kind(&result);
+                    (result, CallStatus::Error, kind)
                 }
                 // The file changed after the tool read it, and the writer
                 // refused before replacing it: a refusal, as a structured
@@ -1060,6 +1090,36 @@ fn board_lock_reason(lock: &crate::tools::LockedDocument<'_>) -> &'static str {
 /// The KiCad editor lock anywhere in `error`'s chain.
 fn kicad_editor_lock(error: &anyhow::Error) -> Option<crate::tools::LockedDocument<'_>> {
     error.chain().find_map(crate::tools::kicad_editor_lock)
+}
+
+/// Keep the same editor-lock diagnostics when a tool attaches its own outcome.
+pub(crate) fn editor_lock_result(lock: &crate::tools::LockedDocument<'_>) -> CallToolResult {
+    let path = lock.path.display().to_string();
+    if lock
+        .path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("kicad_pcb"))
+    {
+        let reason = board_lock_reason(lock).to_string();
+        CallToolResult::error_kind(
+            ToolErrorKind::UnsafeFileFallback {
+                path: path.clone(),
+                reason: reason.clone(),
+            },
+            format!(
+                "Board '{path}' cannot be replaced safely ({reason}): a KiCad editor lock appeared before the committed write, so saved-file authority cannot be proven. Copperpour did not modify it. Close or recover Pcbnew, reconcile any unsaved work, and save the authoritative state. Retry only after confirming that no KiCad process owns the board and the lock is gone."
+            ),
+        )
+    } else {
+        CallToolResult::error_kind(
+            ToolErrorKind::Conflict {
+                paths: vec![path.clone()],
+            },
+            format!(
+                "Schematic '{path}' has a KiCad editor lock. Close Eeschema, or resolve a stale lock only after confirming no editor owns the file, then retry."
+            ),
+        )
+    }
 }
 
 /// Classify a durable multi-file transaction conflict that propagated out of a
@@ -1307,17 +1367,39 @@ mod required_argument_dispatch_tests {
     #[tokio::test]
     async fn a_compiled_out_tool_is_unknown_and_an_empty_toolset_unlisted() {
         let handler = handler().await;
-        for (tool, compiled_in) in [
-            ("search_jlcpcb_parts", cfg!(feature = "jlcpcb")),
-            ("download_jlcpcb_database", cfg!(feature = "jlcpcb")),
-            ("check_freerouting", cfg!(feature = "freerouting")),
+        // A compiled-in download finds an existing catalog instead of fetching
+        // one, and the Freerouting check a missing JAR instead of searching.
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = dir.path().join("jlcpcb.db");
+        std::fs::write(&catalog, "").unwrap();
+        for (tool, args, compiled_in) in [
+            ("search_jlcpcb_parts", json!({}), cfg!(feature = "jlcpcb")),
+            (
+                "download_jlcpcb_database",
+                json!({ "output_path": catalog }),
+                cfg!(feature = "jlcpcb"),
+            ),
+            (
+                "check_freerouting",
+                json!({ "jar_path": dir.path().join("freerouting.jar") }),
+                cfg!(feature = "freerouting"),
+            ),
         ] {
-            let (_, _, kind) = handler.dispatch_tool(tool, &json!({})).await;
+            let (result, _, kind) = handler.dispatch_tool(tool, &args).await;
             assert_eq!(
                 kind.as_deref() == Some("unknown_tool"),
                 !compiled_in,
                 "{tool}"
             );
+            if compiled_in && tool == "download_jlcpcb_database" {
+                let Some(crate::mcp::protocol::ToolContent::Text { text }) = result.content.first()
+                else {
+                    panic!("{tool}: expected text, got {:?}", result.content);
+                };
+                let body: Value = serde_json::from_str(text).unwrap();
+                assert_eq!(body["status"], "already_exists", "{body}");
+                assert_eq!(body["path"], json!(catalog), "{body}");
+            }
         }
         let listed = crate::router::registry::ALL_TOOLSETS
             .iter()
@@ -3536,13 +3618,14 @@ mod schema_validation_dispatch_tests {
         assert!(load.error.is_none(), "{load:?}");
         let directory = tempfile::tempdir().unwrap();
 
-        for (mode, pad_layers, second_layers, plated, expected_courtyards) in [
+        for (mode, pad_layers, second_layers, plated, expected_courtyards, drawing_side) in [
             (
                 None,
                 json!(["B.Cu", "B.Mask"]),
                 json!(["B.Cu"]),
                 false,
                 ["B.CrtYd"].as_slice(),
+                "B",
             ),
             (
                 Some("none"),
@@ -3550,6 +3633,7 @@ mod schema_validation_dispatch_tests {
                 json!(["B.Cu"]),
                 false,
                 &["B.CrtYd"],
+                "B",
             ),
             (
                 Some("pin1_only"),
@@ -3557,6 +3641,7 @@ mod schema_validation_dispatch_tests {
                 json!(["F.Cu"]),
                 false,
                 &["F.CrtYd"],
+                "F",
             ),
             (
                 Some("outline"),
@@ -3564,6 +3649,7 @@ mod schema_validation_dispatch_tests {
                 json!(["F.Cu"]),
                 false,
                 &["B.CrtYd", "F.CrtYd"],
+                "F",
             ),
             (
                 None,
@@ -3571,6 +3657,7 @@ mod schema_validation_dispatch_tests {
                 json!(["B.Cu"]),
                 false,
                 &["B.CrtYd", "F.CrtYd"],
+                "F",
             ),
             (
                 None,
@@ -3578,6 +3665,15 @@ mod schema_validation_dispatch_tests {
                 json!(["F.Cu"]),
                 true,
                 &["B.CrtYd", "F.CrtYd"],
+                "F",
+            ),
+            (
+                None,
+                json!(["B.Paste", "B.Mask"]),
+                json!(["B.Paste", "B.Mask"]),
+                false,
+                &["F.CrtYd"],
+                "F",
             ),
         ] {
             let output = directory.path().join("created.kicad_mod");
@@ -3623,18 +3719,52 @@ mod schema_validation_dispatch_tests {
                 .collect();
             assert_eq!(courtyards, expected_courtyards, "{arguments:?}");
             let outline = matches!(mode, None | Some("outline"));
-            assert_eq!(rectangles.contains(&"F.SilkS"), outline, "{mode:?}");
+            let silk_layer = format!("{drawing_side}.SilkS");
+            assert_eq!(
+                rectangles.contains(&silk_layer.as_str()),
+                outline,
+                "{arguments:?}"
+            );
+            assert_eq!(
+                rectangles.len(),
+                expected_courtyards.len() + usize::from(outline),
+                "{arguments:?}"
+            );
             let marker = mode != Some("none");
             let dots = fp.find_all("fp_circle");
             assert_eq!(dots.len(), usize::from(marker), "{mode:?}");
             if let Some(dot) = dots.first() {
-                assert_eq!(layer(dot), Some("F.SilkS"));
+                assert_eq!(layer(dot), Some(silk_layer.as_str()), "{arguments:?}");
                 let center = dot.find("center").unwrap();
                 let x = center.get_f64(1).unwrap();
                 assert!((-1.11..0.0).contains(&x), "pin-1 dot center: {x}");
             }
-            assert_eq!(layer(fp.find("property").unwrap()), Some("F.SilkS"));
-            assert!(fp.find("fp_poly").is_some(), "fab chamfer for {mode:?}");
+            let fab_layer = format!("{drawing_side}.Fab");
+            let properties = fp.find_all("property");
+            for (name, expected_layer) in [("Reference", &silk_layer), ("Value", &fab_layer)] {
+                let field = properties
+                    .iter()
+                    .find(|field| field.get(1).and_then(SexpNode::as_str) == Some(name))
+                    .expect(name);
+                assert_eq!(
+                    layer(field),
+                    Some(expected_layer.as_str()),
+                    "{name}: {arguments:?}"
+                );
+                let justification = field.find("effects").unwrap().find("justify");
+                assert_eq!(
+                    justification
+                        .and_then(|justify| justify.get(1))
+                        .and_then(SexpNode::as_str),
+                    (drawing_side == "B").then_some("mirror"),
+                    "{name}: {arguments:?}"
+                );
+            }
+            assert_eq!(
+                layer(fp.find("fp_poly").unwrap()),
+                Some(fab_layer.as_str()),
+                "{arguments:?}"
+            );
             assert_eq!(error_json(&result)["pin1_marked"], marker);
 
             if mode == Some("none") {

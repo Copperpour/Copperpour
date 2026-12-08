@@ -496,6 +496,38 @@ fn kicad_error_status_maps_to_err() {
     assert!(err.contains("no board open"), "unexpected error: {err}");
 }
 
+/// A reply with no status or an unknown status code is malformed, and still
+/// an unknown outcome; a status KiCad defines is neither.
+#[test]
+fn malformed_envelopes_are_typed_under_an_unknown_outcome() {
+    use copperpour_ipc::client::IpcOutcomeUnknown;
+    use copperpour_ipc::MalformedReply;
+    for (status, malformed) in [
+        (None, true),
+        (Some(999), true),
+        (
+            Some(kiapi::common::ApiStatusCode::AsBadRequest as i32),
+            false,
+        ),
+    ] {
+        let mock = spawn_mock(move |_req| {
+            Some(kiapi::common::ApiResponse {
+                status: status.map(|status| kiapi::common::ApiResponseStatus {
+                    status,
+                    error_message: String::new(),
+                }),
+                header: None,
+                message: None,
+            })
+        });
+        let error = KiCadIpcClient::new(&mock.url)
+            .get_open_documents()
+            .unwrap_err();
+        assert_eq!(error.is::<MalformedReply>(), malformed, "{error:#}");
+        assert_eq!(error.is::<IpcOutcomeUnknown>(), malformed, "{error:#}");
+    }
+}
+
 #[test]
 fn unreachable_endpoint_errors_fast() {
     // Nothing listens here; dial must fail with an error, not hang.
@@ -5013,4 +5045,64 @@ fn unknown_targets_and_preflight_refusals_write_nothing() {
     let board = board.lock().unwrap();
     assert!(board.updates.is_empty(), "no refusal may write");
     assert_eq!(board.begin_commits, 0);
+}
+
+/// #1198: KiCad answers `SaveDocument` only once the board is written, which
+/// on a slow disk takes longer than the 30 s every other command waits. The
+/// save waits longer for its reply; another command answered as late still
+/// gives up at the usual bound.
+#[test]
+fn a_save_waits_longer_for_its_reply_than_other_commands() {
+    // Past NNG's 60 s request resend timer, inside the save's 120 s: a save
+    // sent with the resend timer on would reach KiCad twice.
+    const LATE_SAVE: Duration = Duration::from_secs(62);
+    // Just past the 30 s that other commands wait.
+    const LATE_LOOKUP: Duration = Duration::from_secs(35);
+    let saves = Arc::new(Mutex::new(0));
+    let late_save = spawn_mock({
+        let saves = Arc::clone(&saves);
+        move |request| {
+            let command = request.message.unwrap();
+            if command.type_url.ends_with("GetOpenDocuments") {
+                return Some(open_board_response());
+            }
+            assert!(command.type_url.ends_with("common.commands.SaveDocument"));
+            *saves.lock().unwrap() += 1;
+            std::thread::sleep(LATE_SAVE);
+            Some(ok_response())
+        }
+    });
+    let late_lookup = spawn_mock(|request| {
+        assert!(request
+            .message
+            .unwrap()
+            .type_url
+            .ends_with("GetOpenDocuments"));
+        std::thread::sleep(LATE_LOOKUP);
+        Some(open_board_response())
+    });
+
+    let save = std::thread::spawn({
+        let url = late_save.url.clone();
+        move || KiCadIpcClient::new(&url).save_board()
+    });
+    let started = std::time::Instant::now();
+    let lookup = KiCadIpcClient::new(&late_lookup.url).get_open_documents();
+    let lookup_waited = started.elapsed();
+
+    let error = lookup.expect_err("a lookup answered after its wait has no reply");
+    assert!(
+        error
+            .downcast_ref::<copperpour_ipc::client::IpcOutcomeUnknown>()
+            .is_some(),
+        "{error:#}"
+    );
+    assert!(
+        lookup_waited < LATE_LOOKUP,
+        "the lookup waited {lookup_waited:?}"
+    );
+    save.join()
+        .unwrap()
+        .expect("the save's late reply arrives within its wait");
+    assert_eq!(*saves.lock().unwrap(), 1, "the save is sent once");
 }

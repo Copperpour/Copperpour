@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layer {
     /// Ordinal as written in the file. Not an index: KiCad leaves gaps
-    /// (`0 F.Cu`, `2 B.Cu`, `9 F.Adhes` …) and inner copper occupies 1..=30.
+    /// (`0 F.Cu`, `2 B.Cu`, `9 F.Adhes` …); [`kicad_id`] gives a name's.
     pub id: i32,
     /// Canonical name — `F.Cu`, `In1.Cu`, `Edge.Cuts`.
     pub name: String,
@@ -139,6 +139,47 @@ pub fn is_canonical_name(name: &str) -> bool {
             && !n.starts_with('0');
     }
     false
+}
+
+/// The id KiCad 10 gives a canonical layer name, its `PCB_LAYER_ID`
+/// (`include/layer_ids.h`): copper takes the even ids, `F.Cu` 0, `B.Cu` 2 and
+/// `In<n>.Cu` 2n + 2, the fixed technical layers the odd ids 1 to 37, and
+/// `User.<n>` 2n + 37. `None` for a name [`is_canonical_name`] refuses.
+pub fn kicad_id(name: &str) -> Option<i32> {
+    if !is_canonical_name(name) {
+        return None;
+    }
+    if let Some(n) = inner_copper_index(name) {
+        return Some(2 * n as i32 + 2);
+    }
+    if let Some(n) = name.strip_prefix("User.") {
+        return n.parse::<i32>().ok().map(|n| 2 * n + 37);
+    }
+    let id = match name {
+        "F.Cu" => 0,
+        "F.Mask" => 1,
+        "B.Cu" => 2,
+        "B.Mask" => 3,
+        "F.SilkS" => 5,
+        "B.SilkS" => 7,
+        "F.Adhes" => 9,
+        "B.Adhes" => 11,
+        "F.Paste" => 13,
+        "B.Paste" => 15,
+        "Dwgs.User" => 17,
+        "Cmts.User" => 19,
+        "Eco1.User" => 21,
+        "Eco2.User" => 23,
+        "Edge.Cuts" => 25,
+        "Margin" => 27,
+        "B.CrtYd" => 29,
+        "F.CrtYd" => 31,
+        "B.Fab" => 33,
+        "F.Fab" => 35,
+        "Rescue" => 37,
+        _ => return None,
+    };
+    Some(id)
 }
 
 /// Every name [`is_canonical_name`] accepts.
@@ -431,6 +472,49 @@ mod tests {
         // KiCad stops at In30.Cu / User.45, and does not zero-pad.
         for name in ["In31.Cu", "User.46", "In01.Cu", "User.01", "In.Cu", "User."] {
             assert!(!is_canonical_name(name), "{name} should not be canonical");
+        }
+    }
+
+    /// KiCad 10.0.8's `PCB_LAYER_ID` (`include/layer_ids.h`) for every fixed
+    /// name and the ends of the numbered ranges.
+    #[test]
+    fn kicad_id_is_kicads_layer_id() {
+        for (name, id) in [
+            ("F.Cu", 0),
+            ("F.Mask", 1),
+            ("B.Cu", 2),
+            ("B.Mask", 3),
+            ("In1.Cu", 4),
+            ("F.SilkS", 5),
+            ("In2.Cu", 6),
+            ("B.SilkS", 7),
+            ("F.Adhes", 9),
+            ("B.Adhes", 11),
+            ("F.Paste", 13),
+            ("B.Paste", 15),
+            ("Dwgs.User", 17),
+            ("Cmts.User", 19),
+            ("Eco1.User", 21),
+            ("In10.Cu", 22),
+            ("Eco2.User", 23),
+            ("Edge.Cuts", 25),
+            ("Margin", 27),
+            ("B.CrtYd", 29),
+            ("F.CrtYd", 31),
+            ("B.Fab", 33),
+            ("F.Fab", 35),
+            ("Rescue", 37),
+            ("User.1", 39),
+            ("User.2", 41),
+            ("In30.Cu", 62),
+            ("User.45", 127),
+        ] {
+            assert_eq!(kicad_id(name), Some(id), "{name}");
+        }
+        let ids: BTreeSet<i32> = canonical_names().filter_map(|n| kicad_id(&n)).collect();
+        assert_eq!(ids.len(), canonical_names().count(), "one id per name");
+        for name in ["TestLayer", "In31.Cu", "User.46", "User.01"] {
+            assert_eq!(kicad_id(name), None, "{name}");
         }
     }
 

@@ -4,6 +4,7 @@
 //! Freerouting JAR in its documented headless stdio MCP mode, follows the
 //! server's routing state machine, and returns only compact job evidence.
 
+use crate::mcp::error::ToolErrorKind;
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::{json, Map, Number, Value};
@@ -131,8 +132,8 @@ pub(crate) struct BridgeProbe {
     pub error: Option<String>,
 }
 
-pub(crate) async fn probe_local(jar: &Path) -> BridgeProbe {
-    let mut client = match LocalMcpClient::start(jar).await {
+pub(super) async fn probe_local(jar: &Path, java: &Path) -> BridgeProbe {
+    let mut client = match LocalMcpClient::start(jar, java).await {
         Ok(client) => client,
         Err(error) => {
             return BridgeProbe {
@@ -196,6 +197,8 @@ pub(crate) async fn route_local(
     project_rules: &Map<String, Value>,
 ) -> Result<RouteEvidence> {
     validate_inputs(jar, dsn, ses_output, settings)?;
+    let java = crate::java_runtime::java_executable();
+    check_route_java(jar, &java).await?;
     if let Some(parent) = ses_output
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -212,7 +215,7 @@ pub(crate) async fn route_local(
         );
     }
 
-    let mut client = LocalMcpClient::start(jar).await?;
+    let mut client = LocalMcpClient::start(jar, &java).await?;
     let started = Instant::now();
     let route_result = match timeout(
         settings.overall_timeout,
@@ -393,23 +396,39 @@ fn validate_inputs(
     if !jar.is_file() {
         bail!("Freerouting JAR does not exist: {}", jar.display());
     }
-    if !dsn.is_file() || !extension_is(dsn, "dsn") {
-        bail!("DSN input must be an existing .dsn file: {}", dsn.display());
+    let dsn_refusal = || format!("DSN input must be an existing .dsn file: {}", dsn.display());
+    if !dsn.is_file() {
+        return Err(InputRefused::new(ToolErrorKind::file_not_found(dsn), dsn_refusal()).into());
+    }
+    if !extension_is(dsn, "dsn") {
+        return Err(InputRefused::invalid("dsn_path", dsn_refusal()).into());
     }
     if !extension_is(ses_output, "ses") {
-        bail!("SES output must have the .ses extension");
+        return Err(InputRefused::invalid(
+            "ses_output_path",
+            "SES output must have the .ses extension".to_string(),
+        )
+        .into());
     }
     if ses_output.exists() {
-        bail!("SES output already exists: {}", ses_output.display());
+        return Err(InputRefused::existing(
+            ses_output,
+            format!("SES output already exists: {}", ses_output.display()),
+        )
+        .into());
     }
     // write_diagnostics refuses to replace this file, but only once routing is
     // over: refuse now rather than after a run that can take many minutes.
     let diagnostics = diagnostics_path(ses_output);
     if diagnostics.exists() {
-        bail!(
-            "Freerouting diagnostics output already exists: {}",
-            diagnostics.display()
-        );
+        return Err(InputRefused::existing(
+            &diagnostics,
+            format!(
+                "Freerouting diagnostics output already exists: {}",
+                diagnostics.display()
+            ),
+        )
+        .into());
     }
     if let Some(max_passes) = settings.max_passes {
         if !(1..=100).contains(&max_passes) {
@@ -478,6 +497,42 @@ fn validate_inputs(
     let negative = negative_settings_sent(settings);
     if !negative.is_empty() {
         bail!("{}", negative_settings_message(&negative));
+    }
+    Ok(())
+}
+
+async fn check_route_java(jar: &Path, java: &Path) -> Result<()> {
+    // Use the temporary directory for possible JVM crash reports. The
+    // prerequisite check must not create even the Freerouting state directory.
+    let mut command = routing_java_command(java, None);
+    let found = match super::java_version(&mut command).await {
+        Ok(output) if output.status.success() => {
+            crate::java_runtime::java_release(&super::command_output(&output))
+        }
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Err(InputRefused::java_prerequisite(format!(
+                "Could not launch Java at {}. Install a JDK, or point JAVA_HOME at one.",
+                java.display()
+            ))
+            .into());
+        }
+        // An inconclusive probe does not establish a missing prerequisite.
+        // Let the real Freerouting launch report its own failure, if any.
+        _ => None,
+    };
+    if let Some(found) = found {
+        if let Some(required) =
+            crate::java_runtime::required_java_release(jar).filter(|required| found < *required)
+        {
+            return Err(InputRefused::java_prerequisite(super::old_java_message(
+                java, found, required,
+            ))
+            .into());
+        }
     }
     Ok(())
 }
@@ -581,6 +636,56 @@ impl SettingsNotApplied {
         error.downcast_ref::<Self>()
     }
 }
+
+/// A path or prerequisite the caller can correct before starting Freerouting,
+/// with the kind the handler reports it as.
+#[derive(Debug)]
+pub(crate) struct InputRefused {
+    pub(crate) kind: ToolErrorKind,
+    message: String,
+}
+
+impl InputRefused {
+    fn new(kind: ToolErrorKind, message: String) -> Self {
+        Self { kind, message }
+    }
+
+    fn invalid(field: &str, message: String) -> Self {
+        let kind = ToolErrorKind::InvalidArgument {
+            field: field.to_string(),
+            reason: message.clone(),
+        };
+        Self::new(kind, message)
+    }
+
+    fn java_prerequisite(message: String) -> Self {
+        let detail = message.trim_end_matches('.').to_string();
+        let kind = ToolErrorKind::PlanBlocked {
+            operation: "route_specctra_dsn".to_string(),
+            reasons: vec![message],
+        };
+        Self::new(kind, detail)
+    }
+
+    /// An output path that already exists, which a run never replaces.
+    fn existing(path: &Path, message: String) -> Self {
+        let paths = vec![copperpour_sexp::paths::display_path(path)];
+        Self::new(ToolErrorKind::Conflict { paths }, message)
+    }
+
+    /// The [`InputRefused`] `error` carries.
+    pub(crate) fn in_error(error: &anyhow::Error) -> Option<&Self> {
+        error.downcast_ref::<Self>()
+    }
+}
+
+impl std::fmt::Display for InputRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for InputRefused {}
 
 /// Freerouting 2.5's `BatchOptimizer` reads an improvement threshold above 0
 /// and below 0.1 as a fraction and multiplies it by 100, so such a value never
@@ -1098,6 +1203,12 @@ fn jvm_crash_arguments(state_dir: Option<&Path>) -> Vec<std::ffi::OsString> {
     vec![error_file, "-XX:-CreateCoredumpOnCrash".into()]
 }
 
+fn routing_java_command(java: &Path, crash_dir: Option<&Path>) -> Command {
+    let mut command = Command::new(java);
+    command.args(jvm_crash_arguments(crash_dir));
+    command
+}
+
 /// The last unrouted-connection count logged for the job tagged `tag`: a pass
 /// line's "(N unrouted and ...)" or an optimizer line's "incomplete
 /// connections: N".
@@ -1238,8 +1349,8 @@ struct LocalMcpClient {
 }
 
 impl LocalMcpClient {
-    async fn start(jar: &Path) -> Result<Self> {
-        let mut client = Self::spawn(jar)?;
+    async fn start(jar: &Path, java: &Path) -> Result<Self> {
+        let mut client = Self::spawn_command(Self::server_command(jar, java))?;
         if let Err(error) = client.initialize().await {
             let diagnostics = client.close().await;
             return Err(with_stderr_tail(error, &diagnostics, None));
@@ -1247,10 +1358,9 @@ impl LocalMcpClient {
         Ok(client)
     }
 
-    fn server_command(jar: &Path) -> Command {
-        let mut command = Command::new(crate::java_runtime::java_executable());
+    fn server_command(jar: &Path, java: &Path) -> Command {
+        let mut command = routing_java_command(java, freerouting_state_dir().as_deref());
         command
-            .args(jvm_crash_arguments(freerouting_state_dir().as_deref()))
             .arg(JAVA_HEADLESS_ARG)
             .arg("-jar")
             .arg(jar)
@@ -1262,12 +1372,8 @@ impl LocalMcpClient {
         command
     }
 
-    fn spawn(jar: &Path) -> Result<Self> {
-        Self::spawn_command(Self::server_command(jar))
-    }
-
     /// Starts `command` as the MCP server; it must have piped stdin, stdout
-    /// and stderr. Split from [`Self::spawn`] so tests can drive `request()`
+    /// and stderr. Split from [`Self::start`] so tests can drive `request()`
     /// against a scripted server instead of the Freerouting JAR.
     fn spawn_command(mut command: Command) -> Result<Self> {
         let mut child = command
@@ -3757,7 +3863,8 @@ done
 
     #[test]
     fn server_command_passes_headless_as_a_jvm_option_before_jar() {
-        let command = LocalMcpClient::server_command(Path::new("freerouting.jar"));
+        let command =
+            LocalMcpClient::server_command(Path::new("freerouting.jar"), Path::new("java"));
         let arguments: Vec<_> = command.as_std().get_args().collect();
         let jar = arguments.iter().position(|a| *a == "-jar").unwrap();
         assert!(arguments[..jar].contains(&std::ffi::OsStr::new("-Djava.awt.headless=true")));
@@ -3795,7 +3902,8 @@ done
 
     #[test]
     fn server_command_passes_the_crash_report_options_before_jar() {
-        let command = LocalMcpClient::server_command(Path::new("freerouting.jar"));
+        let command =
+            LocalMcpClient::server_command(Path::new("freerouting.jar"), Path::new("java"));
         let arguments: Vec<_> = command.as_std().get_args().collect();
         let jar = arguments.iter().position(|a| *a == "-jar").unwrap();
         let error_file = arguments
@@ -4163,6 +4271,8 @@ done"#,
             &java,
             format!(
                 "#!/bin/sh\n\
+                 for last; do :; done\n\
+                 if [ \"$last\" = -version ]; then echo 'openjdk version \"25\"' >&2; exit 0; fi\n\
                  i=1; while [ $i -le 40 ]; do echo \"banner line $i\" >&2; i=$((i+1)); done\n\
                  echo 'last stderr line' >&2\n\
                  {server}\n"
@@ -4260,7 +4370,9 @@ done"#
         let temp = tempfile::tempdir().unwrap();
         let jar = temp.path().join("freerouting.jar");
         std::fs::write(&jar, "not a jar").unwrap();
-        let probe = with_fake_java(temp.path(), "exit 1", probe_local(&jar));
+        let probe = with_fake_java(temp.path(), "exit 1", async {
+            probe_local(&jar, &crate::java_runtime::java_executable()).await
+        });
 
         let message = probe.error.expect("the start failed");
         assert!(!message.starts_with("Freerouting stderr"), "{message}");
@@ -4283,7 +4395,9 @@ done"#
         std::fs::write(&jar, "not a jar").unwrap();
         std::fs::write(&trace, port_taken_stderr()).unwrap();
         let server = format!("cat '{}' >&2; exit 1", trace.display());
-        let probe = with_fake_java(temp.path(), &server, probe_local(&jar));
+        let probe = with_fake_java(temp.path(), &server, async {
+            probe_local(&jar, &crate::java_runtime::java_executable()).await
+        });
 
         let message = probe.error.expect("the start failed");
         assert!(

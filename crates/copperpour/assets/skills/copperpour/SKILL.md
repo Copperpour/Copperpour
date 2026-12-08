@@ -70,7 +70,10 @@ For scenario-specific playbooks (CLI/binary/guidance drift, IPC/endpoints/`AS_NO
 
 When you encounter a Copperpour bug (`wrong_result`, `bad_refusal`, `crash`, `docs_or_guidance`) or a missing capability (`missing_tool`, `missing_argument`), offer to report it via `report_issue` (no GitHub account needed). Always show the user the exact free-text summary/details first and **never send without the user's approval**.
 
-When `initialize` instructions or a tool result includes a `pending_reports` notice (locally captured panics, `handler_error`, or `mutation_outcome_uncertain` results), show the user each report's summary and exact payload and ask them to choose one of all four options:
+When `initialize` instructions or a tool result includes a `pending_reports` notice
+(locally captured panics, `handler_error`, `mutation_outcome_uncertain`, or tool-marked
+`ipc_outcome_unknown` results), show the user each report's summary and exact payload
+and ask them to choose one of all four options:
 
 1. **Send**: `report_issue(pending_ids: [...])` — sends the reports and returns their Sentry event IDs.
 2. **Discard**: `discard_pending_reports(pending_ids: [...])` — deletes them without sending.

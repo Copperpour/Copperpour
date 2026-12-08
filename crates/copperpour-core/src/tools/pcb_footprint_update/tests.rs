@@ -1,3 +1,4 @@
+mod board_gate;
 mod custom_pads;
 mod keep_upright;
 mod kicad_version_clauses;
@@ -9,6 +10,9 @@ mod pads;
 mod parse_merge;
 mod planner;
 mod readback;
+mod reopen_note;
+mod rotated_graphics;
+mod rule_areas;
 mod solder_margins;
 mod testpoints_routed;
 mod text_resets;

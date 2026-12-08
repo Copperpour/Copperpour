@@ -113,11 +113,13 @@ fn class_file_release(header: &[u8; 8]) -> Option<u32> {
 /// The feature release from `java -version` output: `version "25.0.4.1"` is 25,
 /// the legacy `version "1.8.0_402"` is 8.
 pub(crate) fn java_release(version_output: &str) -> Option<u32> {
-    let quoted = version_output
-        .split_once("version \"")?
-        .1
-        .split('"')
-        .next()?;
+    // The launcher can print JAVA_TOOL_OPTIONS before its version banner.
+    let quoted = version_output.lines().find_map(|line| {
+        let version = line
+            .strip_prefix("openjdk version \"")
+            .or_else(|| line.strip_prefix("java version \""))?;
+        Some(version.split_once('"')?.0)
+    })?;
     let mut parts = quoted.split(['.', '_', '-', '+']);
     let first: u32 = parts.next()?.parse().ok()?;
     if first == 1 {
@@ -250,5 +252,15 @@ mod tests {
         assert_eq!(java_release("java version \"1.8.0_402\""), Some(8));
         assert_eq!(java_release("openjdk version \"21\" 2023-09-19"), Some(21));
         assert_eq!(java_release("no version here"), None);
+    }
+
+    #[test]
+    fn java_version_ignores_launcher_options_before_the_banner() {
+        let options = "Picked up JAVA_TOOL_OPTIONS: -Dnote=\"version \"21\"\"";
+        assert_eq!(
+            java_release(&format!("{options}\nopenjdk version \"25.0.5\"")),
+            Some(25)
+        );
+        assert_eq!(java_release(options), None);
     }
 }

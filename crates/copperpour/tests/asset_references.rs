@@ -991,6 +991,9 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         "outline_shape",
         "outline_unproven",
         "outline_missing",
+        // Structured placement-score counts behind the `unscored` verdict, not callable tools.
+        "footprints_scored",
+        "footprints_skipped",
         // Shared placement-plan response fields, not callable tools.
         "plan_status",
         "blocking_reasons",
@@ -1050,6 +1053,11 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         // Specctra rule-area kind and export response field, not callable tools (#81).
         "fill_only",
         "rule_areas_not_exported",
+        // `add_zone`'s `pad_connection` value, not a callable tool.
+        "thermal_pth",
+        // `add_zone`'s response field for a zone KiCad would not yet refill,
+        // as `run_drc` and `export_odb` name it; not a callable tool (#1225).
+        "zones_refilled",
     ];
 
     let mut phantom = Vec::new();

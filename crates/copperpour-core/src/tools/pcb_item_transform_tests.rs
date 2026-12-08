@@ -2092,6 +2092,374 @@ async fn a_hatch_fill_an_unmoved_graphic_loses_is_uncertain_naming_it() {
     assert_eq!(result["uuids"], json!([K_LONE_VIA, RECTANGLE]));
 }
 
+/// KiCad sorts a footprint's drawings on serialization, so a turn can reorder
+/// `fp_line` / `fp_rect` children (and turn an `fp_rect` into `fp_poly`)
+/// without changing any item. Pairing UUID-bearing children by UUID accepts
+/// pure reorders while still flagging real mutations, additions, removals and
+/// duplicate UUIDs without blaming an unchanged reordered block.
+#[tokio::test]
+async fn reordered_footprint_drawings_are_matched_by_uuid() {
+    const U1: &str = "ab4b2e28-2bae-48d6-925a-da00f845a634";
+    const U1_LINE: &str = "2183dfc7-7bcd-4426-81e9-c1dd0db35e09";
+    const U1_RECT: &str = "3faceec2-359d-4ecd-a9c8-b2289014431f";
+    const EXTRA_LINE: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const LINE_THEN_RECT: &str = "\t\t(fp_line\n\
+\t\t\t(start -2 -1.9)\n\
+\t\t\t(end 2 -1.9)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.12)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(layer \"F.SilkS\")\n\
+\t\t\t(uuid \"2183dfc7-7bcd-4426-81e9-c1dd0db35e09\")\n\
+\t\t)\n\
+\t\t(fp_rect\n\
+\t\t\t(start -2.3 -1.6)\n\
+\t\t\t(end 2.3 1.6)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.1)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(fill no)\n\
+\t\t\t(layer \"F.Fab\")\n\
+\t\t\t(uuid \"3faceec2-359d-4ecd-a9c8-b2289014431f\")\n\
+\t\t)";
+    const RECT_THEN_LINE: &str = "\t\t(fp_rect\n\
+\t\t\t(start -2.3 -1.6)\n\
+\t\t\t(end 2.3 1.6)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.1)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(fill no)\n\
+\t\t\t(layer \"F.Fab\")\n\
+\t\t\t(uuid \"3faceec2-359d-4ecd-a9c8-b2289014431f\")\n\
+\t\t)\n\
+\t\t(fp_line\n\
+\t\t\t(start -2 -1.9)\n\
+\t\t\t(end 2 -1.9)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.12)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(layer \"F.SilkS\")\n\
+\t\t\t(uuid \"2183dfc7-7bcd-4426-81e9-c1dd0db35e09\")\n\
+\t\t)";
+    const POLY_THEN_LINE: &str = "\t\t(fp_poly\n\
+\t\t\t(pts (xy -2.3 -1.6) (xy 2.3 -1.6) (xy 2.3 1.6) (xy -2.3 1.6))\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.1)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(fill no)\n\
+\t\t\t(layer \"F.Fab\")\n\
+\t\t\t(uuid \"3faceec2-359d-4ecd-a9c8-b2289014431f\")\n\
+\t\t)\n\
+\t\t(fp_line\n\
+\t\t\t(start -2 -1.9)\n\
+\t\t\t(end 2 -1.9)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.12)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(layer \"F.SilkS\")\n\
+\t\t\t(uuid \"2183dfc7-7bcd-4426-81e9-c1dd0db35e09\")\n\
+\t\t)";
+    const RECT_THEN_LINE_FAB: &str = "\t\t(fp_rect\n\
+\t\t\t(start -2.3 -1.6)\n\
+\t\t\t(end 2.3 1.6)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.1)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(fill no)\n\
+\t\t\t(layer \"F.Fab\")\n\
+\t\t\t(uuid \"3faceec2-359d-4ecd-a9c8-b2289014431f\")\n\
+\t\t)\n\
+\t\t(fp_line\n\
+\t\t\t(start -2 -1.9)\n\
+\t\t\t(end 2 -1.9)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.12)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(layer \"F.Fab\")\n\
+\t\t\t(uuid \"2183dfc7-7bcd-4426-81e9-c1dd0db35e09\")\n\
+\t\t)";
+    const RECT_ONLY: &str = "\t\t(fp_rect\n\
+\t\t\t(start -2.3 -1.6)\n\
+\t\t\t(end 2.3 1.6)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.1)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(fill no)\n\
+\t\t\t(layer \"F.Fab\")\n\
+\t\t\t(uuid \"3faceec2-359d-4ecd-a9c8-b2289014431f\")\n\
+\t\t)";
+    const LINE_THEN_EXTRA_THEN_RECT: &str = "\t\t(fp_line\n\
+\t\t\t(start -2 -1.9)\n\
+\t\t\t(end 2 -1.9)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.12)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(layer \"F.SilkS\")\n\
+\t\t\t(uuid \"2183dfc7-7bcd-4426-81e9-c1dd0db35e09\")\n\
+\t\t)\n\
+\t\t(fp_line\n\
+\t\t\t(start -1 -1)\n\
+\t\t\t(end 1 -1)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.12)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(layer \"F.SilkS\")\n\
+\t\t\t(uuid \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\")\n\
+\t\t)\n\
+\t\t(fp_rect\n\
+\t\t\t(start -2.3 -1.6)\n\
+\t\t\t(end 2.3 1.6)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.1)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(fill no)\n\
+\t\t\t(layer \"F.Fab\")\n\
+\t\t\t(uuid \"3faceec2-359d-4ecd-a9c8-b2289014431f\")\n\
+\t\t)";
+    const DUP_LINE_THEN_RECT: &str = "\t\t(fp_line\n\
+\t\t\t(start -2 -1.9)\n\
+\t\t\t(end 2 -1.9)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.12)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(layer \"F.SilkS\")\n\
+\t\t\t(uuid \"2183dfc7-7bcd-4426-81e9-c1dd0db35e09\")\n\
+\t\t)\n\
+\t\t(fp_line\n\
+\t\t\t(start -2 -1.9)\n\
+\t\t\t(end 2 -1.9)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.12)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(layer \"F.SilkS\")\n\
+\t\t\t(uuid \"2183dfc7-7bcd-4426-81e9-c1dd0db35e09\")\n\
+\t\t)\n\
+\t\t(fp_rect\n\
+\t\t\t(start -2.3 -1.6)\n\
+\t\t\t(end 2.3 1.6)\n\
+\t\t\t(stroke\n\
+\t\t\t\t(width 0.1)\n\
+\t\t\t\t(type default)\n\
+\t\t\t)\n\
+\t\t\t(fill no)\n\
+\t\t\t(layer \"F.Fab\")\n\
+\t\t\t(uuid \"3faceec2-359d-4ecd-a9c8-b2289014431f\")\n\
+\t\t)";
+
+    let cases: [(&str, &str, Option<String>); 6] = [
+        ("pure_reorder", RECT_THEN_LINE, None),
+        ("reordered_rect_as_poly", POLY_THEN_LINE, None),
+        (
+            "reordered_with_layer_change",
+            RECT_THEN_LINE_FAB,
+            Some(format!("footprint[{U1}]/fp_line[{U1_LINE}]/layer")),
+        ),
+        (
+            "dropped_drawing",
+            RECT_ONLY,
+            Some(format!("footprint[{U1}]/fp_line[{U1_LINE}] is gone")),
+        ),
+        (
+            "added_drawing",
+            LINE_THEN_EXTRA_THEN_RECT,
+            Some(format!("footprint[{U1}]/fp_line[{EXTRA_LINE}] appeared")),
+        ),
+        (
+            "duplicated_drawing_uuid",
+            DUP_LINE_THEN_RECT,
+            Some(format!("footprint[{U1}]/fp_line[{U1_LINE}] changed count")),
+        ),
+    ];
+    for (name, replacement, expected) in cases {
+        let mut state = State::of(&KINDS);
+        state.faults.text_changes = vec![(U1, LINE_THEN_RECT, replacement)];
+        let scene = Scene::new(state).await;
+        let (error, result) = scene
+            .apply(json!({"references": ["U1"], "rotation": 45, "origin": {"x": 125, "y": 90}}))
+            .await;
+        match expected {
+            None => assert!(!error, "{name}: {result}"),
+            Some(needle) => {
+                assert_eq!(
+                    result["error"]["kind"], "mutation_outcome_uncertain",
+                    "{name}: {result}"
+                );
+                let message = result["message"].as_str().unwrap();
+                assert!(message.contains(&needle), "{name}: {message}");
+                assert!(!message.contains(U1_RECT), "{name}: {message}");
+            }
+        }
+    }
+
+    // A pure drawing reorder on an unmoved footprint must not pollute the
+    // uncertain-outcome UUID list when a different block actually changed.
+    let mut state = State::of(&KINDS);
+    state.faults.text_changes = vec![
+        (U1, LINE_THEN_RECT, RECT_THEN_LINE),
+        (K_SEGMENT, "(layer \"F.SilkS\")", "(layer \"F.Fab\")"),
+    ];
+    let scene = Scene::new(state).await;
+    let (error, result) = scene
+        .apply(json!({"uuids": [K_LONE_VIA], "offset": {"x": 0.5, "y": 0}}))
+        .await;
+    assert!(error, "{result}");
+    assert_eq!(result["error"]["kind"], "mutation_outcome_uncertain");
+    assert_eq!(result["uuids"], json!([K_LONE_VIA, K_SEGMENT]));
+}
+
+/// Real KiCad 10.0.8 serialization before and after a 90-degree turn of
+/// `LED_SMD:LED_0805_2012Metric` (`D1`), where KiCad reorders all 8 `fp_line`
+/// children across `F.SilkS` and `F.Fab`.
+#[test]
+fn kicad10_post_rotation_reordered_fixture_has_no_board_text_diff() {
+    const D1: &str = "24768968-3854-4b7c-9e97-93aaa75fefc8";
+    let before = include_str!(
+        "../../tests/fixtures/pcb_item_transform_reordered_kicad10/led_0805_before.kicad_pcb"
+    );
+    let after = include_str!(
+        "../../tests/fixtures/pcb_item_transform_reordered_kicad10/led_0805_after_90.kicad_pcb"
+    );
+    // Confirm the KiCad-saved pair genuinely reorders `fp_line` UUIDs.
+    let fp_line_uuids = |text: &str| -> Vec<String> {
+        let tree = copperpour_sexp::parse_sexp(text).unwrap();
+        let fp = tree.find("footprint").unwrap();
+        fp.find_all("fp_line")
+            .into_iter()
+            .map(|line| line.find_str("uuid").unwrap().to_string())
+            .collect()
+    };
+    let before_uuids = fp_line_uuids(before);
+    let after_uuids = fp_line_uuids(after);
+    assert_eq!(before_uuids.len(), 8);
+    assert_ne!(before_uuids, after_uuids);
+    assert_eq!(
+        before_uuids.iter().collect::<BTreeSet<_>>(),
+        after_uuids.iter().collect::<BTreeSet<_>>()
+    );
+
+    let moved: BTreeSet<String> = [D1.to_string()].into_iter().collect();
+    let (ids, paths) = board_text_changes(before, after, &moved).unwrap();
+    assert!(ids.is_empty(), "unexpected changed ids: {ids:?}");
+    assert!(paths.is_empty(), "unexpected diff paths: {paths:?}");
+}
+
+/// When a moved footprint carries an `fp_rect` and an `fp_poly` sharing a
+/// duplicate child UUID, `shape_heads_as` pairs them in order rather than
+/// reusing the first child's head for both.
+#[test]
+fn shape_heads_as_pairs_duplicate_child_uuids_in_order() {
+    const D1: &str = "24768968-3854-4b7c-9e97-93aaa75fefc8";
+    const RECT_UUID: &str = "dbfee7d5-a150-4173-a735-564e9348ba07";
+    let base = include_str!(
+        "../../tests/fixtures/pcb_item_transform_reordered_kicad10/led_0805_before.kicad_pcb"
+    );
+    let anchor = format!("\t\t\t(uuid \"{RECT_UUID}\")\n\t\t)");
+    assert!(base.contains(&anchor));
+    let dup_poly = format!(
+        "{anchor}\n\t\t(fp_poly\n\t\t\t(pts (xy -1 -1) (xy 1 -1) (xy 1 1) (xy -1 1))\n\
+         \t\t\t(stroke (width 0.05) (type solid))\n\t\t\t(fill no)\n\
+         \t\t\t(layer \"F.CrtYd\")\n\t\t\t(uuid \"{RECT_UUID}\")\n\t\t)"
+    );
+    let board = base.replacen(&anchor, &dup_poly, 1);
+    let moved: BTreeSet<String> = [D1.to_string()].into_iter().collect();
+    let (ids, paths) = board_text_changes(&board, &board, &moved).unwrap();
+    assert!(ids.is_empty(), "unexpected changed ids: {ids:?}");
+    assert!(paths.is_empty(), "unexpected diff paths: {paths:?}");
+}
+
+/// Across multiple changed unmoved blocks producing more than 8 differing
+/// paths in total, `board_text_changes` caps the reported path list at 8
+/// while still recording every changed block's UUID.
+#[test]
+fn board_text_changes_caps_paths_across_blocks_while_keeping_all_changed_ids() {
+    const D1: &str = "24768968-3854-4b7c-9e97-93aaa75fefc8";
+    const D2: &str = "34768968-3854-4b7c-9e97-93aaa75fefc8";
+    let base = include_str!(
+        "../../tests/fixtures/pcb_item_transform_reordered_kicad10/led_0805_before.kicad_pcb"
+    );
+    let fp_start = base.find("\t(footprint ").unwrap();
+    let fp_end = base.rfind("\n)").unwrap();
+    let d1_block = &base[fp_start..fp_end];
+    let d2_block = d1_block.replacen(D1, D2, 1);
+    let before = format!("{}\n{}\n)\n", &base[..fp_end], d2_block);
+    // Mutate all 5 F.Fab fp_lines in both D1 and D2 (10 differing paths total).
+    let after = before.replace("(layer \"F.Fab\")", "(layer \"B.Fab\")");
+
+    let (ids, paths) = board_text_changes(&before, &after, &BTreeSet::new()).unwrap();
+    assert_eq!(ids, vec![D1.to_string(), D2.to_string()]);
+    // Promised path cap (not imported from production code).
+    assert_eq!(paths.len(), 8, "paths should be capped at 8: {paths:?}");
+}
+
+/// Inside a moved block, non-UUID children after the first plain child are
+/// still paired in order by `shape_heads_as` (e.g. a legacy UUID-less
+/// `fp_rect` rewritten to `fp_poly` on an off-axis turn).
+#[test]
+fn shape_heads_as_pairs_non_uuid_children_in_order() {
+    const D1: &str = "24768968-3854-4b7c-9e97-93aaa75fefc8";
+    const RECT_UUID: &str = "dbfee7d5-a150-4173-a735-564e9348ba07";
+    let base = include_str!(
+        "../../tests/fixtures/pcb_item_transform_reordered_kicad10/led_0805_before.kicad_pcb"
+    );
+    let uuid_line = format!("\n\t\t\t(uuid \"{RECT_UUID}\")");
+    assert!(base.contains(&uuid_line));
+    let before = base.replacen(&uuid_line, "", 1);
+    let after = before.replacen(
+        "\t\t(fp_rect\n\t\t\t(start -1.68 -0.95)\n\t\t\t(end 1.68 0.95)",
+        "\t\t(fp_poly\n\t\t\t(pts (xy -1.68 -0.95) (xy 1.68 -0.95) (xy 1.68 0.95) (xy -1.68 0.95))",
+        1,
+    );
+    assert_ne!(before, after);
+    let moved: BTreeSet<String> = [D1.to_string()].into_iter().collect();
+    let (ids, paths) = board_text_changes(&before, &after, &moved).unwrap();
+    assert!(ids.is_empty(), "unexpected changed ids: {ids:?}");
+    assert!(paths.is_empty(), "unexpected diff paths: {paths:?}");
+}
+
+/// When an unmoved footprint gains or loses a non-UUID child (such as
+/// `(locked yes)` or `(attr smd)`) while all other children stay identical,
+/// `diff_nodes` reports `changed shape` and `board_text_changes` records its
+/// UUID.
+#[test]
+fn non_uuid_child_count_change_reports_changed_shape() {
+    const D1: &str = "24768968-3854-4b7c-9e97-93aaa75fefc8";
+    let base = include_str!(
+        "../../tests/fixtures/pcb_item_transform_reordered_kicad10/led_0805_before.kicad_pcb"
+    );
+    let attr_line = "\t\t(attr smd)\n";
+    assert!(base.contains(attr_line));
+
+    let gained = base.replacen(attr_line, "\t\t(locked yes)\n\t\t(attr smd)\n", 1);
+    let (ids, paths) = board_text_changes(base, &gained, &BTreeSet::new()).unwrap();
+    assert_eq!(ids, vec![D1.to_string()]);
+    assert_eq!(
+        paths,
+        vec![format!("kicad_pcb/footprint[{D1}] changed shape")]
+    );
+
+    let lost = base.replacen(attr_line, "", 1);
+    let (ids, paths) = board_text_changes(base, &lost, &BTreeSet::new()).unwrap();
+    assert_eq!(ids, vec![D1.to_string()]);
+    assert_eq!(
+        paths,
+        vec![format!("kicad_pcb/footprint[{D1}] changed shape")]
+    );
+}
+
 /// With "Automatically refill zones" on, KiCad refills a moved zone on the
 /// push: the zone holds, its row says what it read.
 #[tokio::test]

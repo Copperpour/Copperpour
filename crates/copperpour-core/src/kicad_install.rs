@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+/// Install dirs probed when absent from disk listings; found version dirs come first.
 #[cfg(target_os = "windows")]
 const SUPPORTED_VERSIONS: [&str; 3] = ["10.0", "9.0", "8.0"];
 
@@ -204,10 +205,12 @@ fn discover_installation_roots() -> Vec<PathBuf> {
     for root in windows_registry_install_roots() {
         push_existing_unique(&mut roots, root);
     }
+    let fallbacks = WINDOWS_FALLBACK_BASES.map(Path::new);
     for root in windows_well_known_install_roots(
         std::env::var_os("LOCALAPPDATA").as_deref(),
         std::env::var_os("ProgramFiles").as_deref(),
         std::env::var_os("ProgramFiles(x86)").as_deref(),
+        &fallbacks,
     ) {
         push_existing_unique(&mut roots, root);
     }
@@ -258,6 +261,41 @@ fn push_existing_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
     }
 }
 
+/// A release version such as `10.0.3`, `10.0.0-rc1` or `10.99.0-123-gabc` as `(major, minor)`.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn parse_kicad_release_version(version: &str) -> Option<(u32, u32)> {
+    let (major, rest) = version.trim().split_once('.')?;
+    let minor_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(major) || minor_len == 0 {
+        return None;
+    }
+    Some((major.parse().ok()?, rest[..minor_len].parse().ok()?))
+}
+
+/// A version directory name, exactly `MAJOR.MINOR` such as `10.99`, as `(major, minor)`.
+pub(crate) fn parse_kicad_version_dir(name: &str) -> Option<(u32, u32)> {
+    let (major, minor) = name.split_once('.')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(major) && digits(minor)).then_some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+/// Subdirectories of `base` named `MAJOR.MINOR` (10.99 nightlies included), newest first.
+pub(crate) fn version_subdirs_newest_first(base: &Path) -> Vec<((u32, u32), PathBuf)> {
+    let mut dirs: Vec<_> = std::fs::read_dir(base)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            Some((parse_kicad_version_dir(name.to_str()?)?, entry.path()))
+        })
+        .collect();
+    dirs.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    dirs
+}
+
 #[cfg(any(target_os = "windows", test))]
 fn cli_filename() -> &'static str {
     if cfg!(target_os = "windows") {
@@ -275,11 +313,27 @@ fn gui_filename() -> &'static str {
     }
 }
 
+/// The KiCad folders searched on Windows beside the ones the environment
+/// names, for an install outside `%LOCALAPPDATA%` and `%ProgramFiles%`.
+#[cfg(target_os = "windows")]
+const WINDOWS_FALLBACK_BASES: [&str; 4] = [
+    r"C:\Program Files\KiCad",
+    r"C:\KiCad",
+    r"D:\KiCad",
+    r"D:\Program Files\KiCad",
+];
+
+/// The install roots to try on Windows, from the per-user and machine-wide
+/// program folders and then `fallbacks`: every version folder on disk first,
+/// newest across all of them, then each supported version below each base,
+/// then the bases themselves. The tests pass their own `fallbacks`, so the
+/// machine's real installs do not change the result.
 #[cfg(target_os = "windows")]
 fn windows_well_known_install_roots(
     local_app_data: Option<&std::ffi::OsStr>,
     program_files: Option<&std::ffi::OsStr>,
     program_files_x86: Option<&std::ffi::OsStr>,
+    fallbacks: &[&Path],
 ) -> Vec<PathBuf> {
     // A relative value would be searched below the working directory (#179).
     let absolute =
@@ -294,22 +348,27 @@ fn windows_well_known_install_roots(
     if let Some(path) = absolute(program_files_x86) {
         bases.push(path.join("KiCad"));
     }
-    for fallback in [
-        r"C:\Program Files\KiCad",
-        r"C:\KiCad",
-        r"D:\KiCad",
-        r"D:\Program Files\KiCad",
-    ] {
-        let fallback = PathBuf::from(fallback);
+    for fallback in fallbacks {
+        let fallback = fallback.to_path_buf();
         if !bases.contains(&fallback) {
             bases.push(fallback);
         }
     }
 
     let mut roots = Vec::new();
+    // Version dirs on disk first (10.99 nightlies included), newest across all bases.
+    let mut found: Vec<_> = bases
+        .iter()
+        .flat_map(|base| version_subdirs_newest_first(base))
+        .collect();
+    found.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    roots.extend(found.into_iter().map(|(_, dir)| dir));
     for version in SUPPORTED_VERSIONS {
         for base in &bases {
-            roots.push(base.join(version));
+            let root = base.join(version);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
         }
     }
     for base in bases {
@@ -326,66 +385,72 @@ fn windows_registry_install_roots() -> Vec<PathBuf> {
     use winreg::RegKey;
 
     const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
-    let mut roots = Vec::new();
+    let mut found: Vec<((u32, u32), PathBuf)> = Vec::new();
 
-    for version in SUPPORTED_VERSIONS {
-        for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-            for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
-                let root = RegKey::predef(hive);
-                let Ok(uninstall) = root.open_subkey_with_flags(UNINSTALL, KEY_READ | view) else {
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+            let root = RegKey::predef(hive);
+            let Ok(uninstall) = root.open_subkey_with_flags(UNINSTALL, KEY_READ | view) else {
+                continue;
+            };
+            for name in uninstall.enum_keys().flatten() {
+                let Ok(key) = uninstall.open_subkey_with_flags(&name, KEY_READ | view) else {
                     continue;
                 };
-                for name in uninstall.enum_keys().flatten() {
-                    let Ok(key) = uninstall.open_subkey_with_flags(&name, KEY_READ | view) else {
-                        continue;
-                    };
-                    let display_name: String = key.get_value("DisplayName").unwrap_or_default();
-                    let display_version: String =
-                        key.get_value("DisplayVersion").unwrap_or_default();
-                    if !display_name.to_ascii_lowercase().starts_with("kicad ")
-                        || !(display_version.starts_with(version) || display_name.contains(version))
-                    {
-                        continue;
-                    }
-                    let location: String = key.get_value("InstallLocation").unwrap_or_default();
-                    if !location.trim().is_empty() {
-                        let path = PathBuf::from(location.trim());
-                        if path.is_dir() && !roots.contains(&path) {
-                            roots.push(path);
-                        }
-                    }
+                let display_name: String = key.get_value("DisplayName").unwrap_or_default();
+                let display_version: String = key.get_value("DisplayVersion").unwrap_or_default();
+                if !display_name.to_ascii_lowercase().starts_with("kicad ") {
+                    continue;
+                }
+                // Any release or nightly (e.g. 10.99), ordered newest first below.
+                let Some(version) = parse_kicad_release_version(&display_version).or_else(|| {
+                    display_name
+                        .split_whitespace()
+                        .find_map(parse_kicad_release_version)
+                }) else {
+                    continue;
+                };
+                let location: String = key.get_value("InstallLocation").unwrap_or_default();
+                if !location.trim().is_empty() {
+                    found.push((version, PathBuf::from(location.trim())));
                 }
             }
         }
     }
 
     // Older KiCad installers used vendor keys instead of an uninstall entry.
-    for version in SUPPORTED_VERSIONS {
-        for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-            for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
-                let root = RegKey::predef(hive);
-                for key_path in [
-                    format!(r"SOFTWARE\KiCad\{version}"),
-                    r"SOFTWARE\KiCad\KiCad".into(),
-                ] {
-                    let Ok(key) = root.open_subkey_with_flags(&key_path, KEY_READ | view) else {
-                        continue;
-                    };
-                    let location: String = key
-                        .get_value("InstallDir")
-                        .or_else(|_| key.get_value(""))
-                        .unwrap_or_default();
-                    if !location.trim().is_empty() {
-                        let path = PathBuf::from(location.trim());
-                        if path.is_dir() && !roots.contains(&path) {
-                            roots.push(path);
-                        }
-                    }
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+            let root = RegKey::predef(hive);
+            let Ok(vendor) = root.open_subkey_with_flags(r"SOFTWARE\KiCad", KEY_READ | view) else {
+                continue;
+            };
+            for name in vendor.enum_keys().flatten() {
+                let version = parse_kicad_release_version(&name).unwrap_or((0, 0));
+                if version == (0, 0) && name != "KiCad" {
+                    continue;
+                }
+                let Ok(key) = vendor.open_subkey_with_flags(&name, KEY_READ | view) else {
+                    continue;
+                };
+                let location: String = key
+                    .get_value("InstallDir")
+                    .or_else(|_| key.get_value(""))
+                    .unwrap_or_default();
+                if !location.trim().is_empty() {
+                    found.push((version, PathBuf::from(location.trim())));
                 }
             }
         }
     }
 
+    found.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    let mut roots = Vec::new();
+    for (_, path) in found {
+        if path.is_dir() && !roots.contains(&path) {
+            roots.push(path);
+        }
+    }
     roots
 }
 
@@ -418,6 +483,7 @@ mod tests {
                 .current_dir(cwd.path())
                 .env(CHILD, "1")
                 .env("HOME", "home")
+                .env_remove(crate::app_dirs::HOME_OVERRIDE)
                 .env("XDG_DATA_HOME", "")
                 .env("COPPERPOUR_BRIDGE_DIR", "")
                 .env("KONNECT_BRIDGE_DIR", "")
@@ -439,6 +505,55 @@ mod tests {
         }
     }
 
+    #[test]
+    fn version_names_parse_releases_and_nightlies() {
+        assert_eq!(parse_kicad_release_version("10.99"), Some((10, 99)));
+        assert_eq!(parse_kicad_release_version("10.0.3"), Some((10, 0)));
+        assert_eq!(parse_kicad_release_version("10.0.0-rc1"), Some((10, 0)));
+        assert_eq!(
+            parse_kicad_release_version("10.99.0-123-gabc"),
+            Some((10, 99))
+        );
+        let display_name = "KiCad 10.0.0-rc1";
+        let from_name = display_name
+            .split_whitespace()
+            .find_map(parse_kicad_release_version);
+        assert_eq!(from_name, Some((10, 0)));
+        assert_eq!(parse_kicad_release_version("10"), None);
+        assert_eq!(parse_kicad_release_version("10.x"), None);
+        assert_eq!(parse_kicad_release_version("v10.0"), None);
+        assert_eq!(parse_kicad_version_dir("10.99"), Some((10, 99)));
+        assert_eq!(parse_kicad_version_dir("10.99.1"), None);
+        assert_eq!(parse_kicad_version_dir("10.99-foo"), None);
+        assert_eq!(parse_kicad_version_dir("10.0.0-rc1"), None);
+    }
+
+    #[test]
+    fn version_subdirs_list_nightlies_newest_first() {
+        let base = tempfile::tempdir().unwrap();
+        for dir in ["8.0", "10.0", "10.99", "9.0", "10.0.1", "share"] {
+            std::fs::create_dir_all(base.path().join(dir)).unwrap();
+        }
+        let names: Vec<_> = version_subdirs_newest_first(base.path())
+            .into_iter()
+            .map(|(_, dir)| dir.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["10.99", "10.0", "9.0", "8.0"]);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn an_installed_nightly_root_comes_first() {
+        let local = tempfile::tempdir().unwrap();
+        for version in ["10.0", "10.99"] {
+            std::fs::create_dir_all(local.path().join("Programs/KiCad").join(version)).unwrap();
+        }
+        let roots =
+            windows_well_known_install_roots(Some(local.path().as_os_str()), None, None, &[]);
+        assert_eq!(roots[0], local.path().join("Programs/KiCad/10.99"));
+        assert_eq!(roots[1], local.path().join("Programs/KiCad/10.0"));
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn derives_install_root_from_cli() {
@@ -451,23 +566,69 @@ mod tests {
         );
     }
 
+    /// The version folders on disk come first, newest across every base; at
+    /// one version the per-user install comes before the machine-wide one.
+    /// Each supported version below each base follows, also where no folder
+    /// is on disk. The fallback bases are the test's own (#1214), so a KiCad
+    /// installed on the machine running the test does not change the order.
     #[cfg(target_os = "windows")]
     #[test]
     fn per_user_roots_are_newest_first() {
-        use std::ffi::OsStr;
-
+        let local = tempfile::tempdir().unwrap();
+        let program_files = tempfile::tempdir().unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        let per_user = local.path().join("Programs").join("KiCad");
+        let machine = program_files.path().join("KiCad");
+        for dir in [
+            per_user.join("10.0"),
+            per_user.join("9.0"),
+            machine.join("10.0"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
         let roots = windows_well_known_install_roots(
-            Some(OsStr::new(r"C:\Users\casey\AppData\Local")),
-            Some(OsStr::new(r"C:\Program Files")),
+            Some(local.path().as_os_str()),
+            Some(program_files.path().as_os_str()),
             None,
+            &[fallback.path()],
         );
         assert_eq!(
-            roots[0],
-            PathBuf::from(r"C:\Users\casey\AppData\Local\Programs\KiCad\10.0")
+            roots[..3],
+            [
+                per_user.join("10.0"),
+                machine.join("10.0"),
+                per_user.join("9.0")
+            ]
         );
-        assert!(roots.contains(&PathBuf::from(
-            r"C:\Users\casey\AppData\Local\Programs\KiCad\9.0"
-        )));
+        assert!(roots.contains(&machine.join("9.0")), "{roots:?}");
+        assert!(roots.contains(&fallback.path().join("10.0")), "{roots:?}");
+        assert!(
+            roots
+                .iter()
+                .all(|root| [&per_user, &machine, &fallback.path().to_path_buf()]
+                    .iter()
+                    .any(|base| root.starts_with(base))),
+            "only the given bases: {roots:?}"
+        );
+    }
+
+    /// A fallback base is searched on disk too: a newer version there comes
+    /// before an older per-user one (#1176).
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_newer_version_in_a_fallback_base_comes_first() {
+        let local = tempfile::tempdir().unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(local.path().join("Programs/KiCad/10.0")).unwrap();
+        std::fs::create_dir_all(fallback.path().join("10.99")).unwrap();
+        let roots = windows_well_known_install_roots(
+            Some(local.path().as_os_str()),
+            None,
+            None,
+            &[fallback.path()],
+        );
+        assert_eq!(roots[0], fallback.path().join("10.99"));
+        assert_eq!(roots[1], local.path().join("Programs/KiCad/10.0"));
     }
 
     /// A relative `LOCALAPPDATA` or `ProgramFiles` is not searched below the
@@ -481,6 +642,7 @@ mod tests {
             Some(OsStr::new("relative")),
             Some(OsStr::new("Program Files")),
             Some(OsStr::new(r"C:\Program Files (x86)")),
+            &[],
         );
         assert!(roots.iter().all(|root| root.is_absolute()), "{roots:?}");
         assert!(roots.contains(&PathBuf::from(r"C:\Program Files (x86)\KiCad\10.0")));

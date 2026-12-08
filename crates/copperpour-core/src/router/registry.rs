@@ -117,7 +117,7 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "library_maintenance",
-        description: "Maintain symbol and footprint libraries as a whole: upgrade a library's file format with kicad-cli, replacing files only when their content is kept, rename library symbols and footprints, change several pins of a library symbol in one write, remove one pin, edit a library symbol's graphics, and remove symbol or footprint library table entries",
+        description: "Maintain symbol and footprint libraries as a whole: upgrade a library's file format with kicad-cli, replacing files only when their content is kept, rename library symbols and footprints, derive a symbol from another, copy a symbol into a library, change several pins of a library symbol in one write, remove one pin, edit a library symbol's graphics, and remove symbol or footprint library table entries",
         category: "library",
     },
     ToolsetMeta {
@@ -235,6 +235,8 @@ fn build_tools_for(name: &str) -> Option<Vec<ToolDef>> {
                     symbol_pins::delete_tool(),
                     symbol_pins::add_tool(),
                     symbol_graphics::tool(),
+                    symbol_derive::tool(),
+                    symbol_copy::tool(),
                 ])
                 .collect(),
         ),

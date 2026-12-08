@@ -65,8 +65,13 @@ of the template's behavior table using the [reliability contract](docs/RELIABILI
 Follow [the merge rules](GOVERNANCE.md#merging) and
 [review workflow](docs/BRANCH_AND_PULL_REQUEST_WORKFLOW.md#reviews).
 A contributor PR needs a maintainer's approval and required checks on the same
-head. Resolve conversations and conflicts before merge. Fold fixes into their
-commits and use `--force-with-lease` when rewriting the branch.
+head. Resolve conversations and conflicts before merge.
+
+Automated review (CodeRabbit) runs as a single first-pass pre-filter. Fix real
+defects it catches; for minor or out-of-scope suggestions, reply briefly and
+let the maintainer review the updated head rather than chasing repeated bot
+rounds. During review, you may push follow-up commits instead of amending and
+force-pushing after every round — PRs are normally squash-merged into `main`.
 
 For environment-dependent checks, name any missing environment and provide
 deterministic and hosted CI evidence. Identify a reporter or tester who can
@@ -138,10 +143,12 @@ The `PR shape` CI job checks the items marked **(CI)**.
    CI checks only tool code (`crates/copperpour-core/src/{tools,router,mcp}/`);
    a change to CLI flags, environment variables, config keys or the plugin
    needs a note too, and review checks it.
-5. **Errors.** Failures use a typed `ToolErrorKind` from [DEV.md](DEV.md#structured-errors),
-   not `handler_error`. Several matching targets are `ambiguous_target` with
-   `candidates` the caller can pass back; a changed file is `conflict`; an
-   unproven write is `mutation_outcome_uncertain`.
+5. **Errors.** Expected refusals use a specific `ToolErrorKind` from
+   [DEV.md](DEV.md#structured-errors). Several matching targets are `ambiguous_target` with
+   `candidates` the caller can pass back; a changed file is `conflict`. An
+   unproven write stays reportable as `mutation_outcome_uncertain`. Reviewers require served
+   [failure-classification and reporting evidence](docs/RELIABILITY_CONTRACT.md#failure-classification-and-reporting)
+   for new or changed failure paths.
 6. **Writes.** File and IPC writes follow the [reliability contract](docs/RELIABILITY_CONTRACT.md):
    revision-checked writes, the requested board only, and a readback of what
    was written.

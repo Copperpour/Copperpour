@@ -122,8 +122,10 @@ impl Graphic {
     fn layer_order(&self) -> u8 {
         match self.layer {
             "F.SilkS" => 5,
+            "B.SilkS" => 7,
             "B.CrtYd" => 29,
             "F.CrtYd" => 31,
+            "B.Fab" => 33,
             "F.Fab" => 35,
             other => unreachable!("create_footprint draws no graphic on {other}"),
         }
@@ -194,7 +196,7 @@ pub(super) fn new_uuid() -> String {
 }
 
 /// A footprint field as KiCad writes it (`PCB_IO_KICAD_SEXPR::format( const
-/// PCB_FIELD* )`): position with its angle, layer, visibility, then the font.
+/// PCB_FIELD* )`): position with its angle, layer, visibility, then the font and any justification.
 pub(super) fn field_sexp(
     name: &str,
     text: &str,
@@ -203,8 +205,13 @@ pub(super) fn field_sexp(
     hidden: bool,
     font: &str,
 ) -> String {
+    let justify = if layer.starts_with("B.") {
+        " (justify mirror)"
+    } else {
+        ""
+    };
     format!(
-        "(property {} {} (at {} {} 0) (layer \"{layer}\"){} (uuid \"{}\") (effects (font {font})))",
+        "(property {} {} (at {} {} 0) (layer \"{layer}\"){} (uuid \"{}\") (effects (font {font}){justify}))",
         super::footprint_metadata::quote_string(name),
         super::footprint_metadata::quote_string(text),
         mm(at.0),

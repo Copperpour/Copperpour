@@ -1,9 +1,12 @@
 use super::library_footprint::{LibraryFootprint, ReplacementFootprint};
 use super::normalize::{
-    changed_domains, degrees_in_turn, field_text, normalized_field_for_compare, normalized_items,
+    degrees_in_turn, field_text, normalized_field_for_compare, normalized_items,
+    planned_changed_domains,
 };
 use super::plan::{ChangedDomain, PreservedState};
-use crate::tools::library_footprint::{apply_pad_margins, apply_reference_points, fab_property};
+use crate::tools::library_footprint::{
+    apply_pad_margins, apply_reference_points, apply_rule_areas, fab_property, PadZoneSettings,
+};
 use anyhow::{bail, Context, Result};
 use copperpour_ipc::gen::kiapi;
 use copperpour_sexp::layers::{flip_layer, CopperStack};
@@ -15,10 +18,17 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct PreparedUpdate {
     pub(super) item: prost_types::Any,
     pub(super) expected_pads: Option<Vec<Vec<u8>>>,
+    /// Normalized rule areas to confirm after the update, when either side
+    /// has any.
+    pub(super) expected_rule_areas: Option<Vec<Vec<u8>>>,
     pub(super) changed_domains: BTreeSet<ChangedDomain>,
+    pub(super) verify_reloaded_graphics: bool,
     pub(super) preserved: PreservedState,
     pub(super) text_effects: Vec<FieldEffectsChange>,
     pub(super) old_nets: BTreeMap<String, kiapi::board::types::Net>,
+    /// Whether `item` holds a polygon sent open (#949), so an applied
+    /// refresh notes that DRC sees it only after a save and reopen.
+    pub(super) sends_open_polygon: bool,
 }
 
 /// A field's text effects, in board millimetres and degrees. A `None`
@@ -251,19 +261,21 @@ pub(super) fn build_updated_instance(
         // the same footprint triggered the rebuild.
         verify_pads |= pad.copper_clearance_override.is_some()
             || pad.pad_stack.as_ref().is_some_and(|stack| {
-                matches!(
-                    stack.unconnected_layer_removal(),
-                    UnconnectedLayerRemoval::UlrRemove
-                        | UnconnectedLayerRemoval::UlrRemoveExceptStartAndEnd
-                ) || stack.copper_layers.iter().any(|layer| {
-                    layer
-                        .offset
-                        .is_some_and(|offset| offset != Default::default())
-                        || matches!(
-                            layer.shape(),
-                            PadStackShape::PssChamferedrect | PadStackShape::PssTrapezoid
-                        )
-                })
+                stack.r#type != kiapi::board::types::PadStackType::PstNormal as i32
+                    || matches!(
+                        stack.unconnected_layer_removal(),
+                        UnconnectedLayerRemoval::UlrRemove
+                            | UnconnectedLayerRemoval::UlrRemoveExceptStartAndEnd
+                    )
+                    || stack.copper_layers.iter().any(|layer| {
+                        layer
+                            .offset
+                            .is_some_and(|offset| offset != Default::default())
+                            || matches!(
+                                layer.shape(),
+                                PadStackShape::PssChamferedrect | PadStackShape::PssTrapezoid
+                            )
+                    })
             });
         if let Some(pin) = pad.symbol_pin.clone() {
             old_pins.entry(pad.number.clone()).or_insert(pin);
@@ -387,6 +399,14 @@ pub(super) fn build_updated_instance(
         rotation,
         is_back.then_some(stack),
     )?;
+    apply_rule_areas(
+        &mut definition,
+        &library.rule_areas,
+        &position,
+        rotation,
+        Some(stack),
+        is_back,
+    )?;
     // The builder emits the pads in the library's order.
     let mut pad_properties = library
         .pad_properties
@@ -409,6 +429,13 @@ pub(super) fn build_updated_instance(
                 .first()
                 .context("typed footprint builder returned a pad without a copper layer")?;
             let (shape, anchor) = (layer.shape, layer.custom_anchor_shape);
+            let flipped_front_inner_back = is_back
+                && stack.r#type == kiapi::board::types::PadStackType::PstFrontInnerBack as i32;
+            let zone = if flipped_front_inner_back {
+                PadZoneSettings::of_flipped_front_inner_back(shape)
+            } else {
+                *zone
+            };
             stack.zone_settings = Some(zone.zone_connection_settings(shape, anchor));
             apply_pad_margins(stack, margins);
             pad.net = old_nets
@@ -473,13 +500,16 @@ pub(super) fn build_updated_instance(
     }
     updated.attributes = Some(attributes);
     if resets.clearance_overrides {
-        // The refresh refuses a library footprint with its own clearance or
-        // zone connection, so the library's are none and inherited.
+        // The refresh refuses a library footprint with its own clearance,
+        // so the library's is none.
         updated.overrides = Some(kiapi::board::types::FootprintDesignRuleOverrides {
             solder_mask: library.margins.mask_overrides(),
             solder_paste: library.margins.paste_overrides(),
             copper_clearance: None,
-            zone_connection: kiapi::board::types::ZoneConnectionStyle::ZcsInherited as i32,
+            zone_connection: library
+                .zone_connection
+                .unwrap_or(kiapi::board::types::ZoneConnectionStyle::ZcsInherited)
+                as i32,
         });
     }
 
@@ -531,15 +561,27 @@ pub(super) fn build_updated_instance(
     } else {
         None
     };
-    let changed_domains = changed_domains(current, &updated)?;
+    let expected_rule_areas = {
+        let definition = updated
+            .definition
+            .as_ref()
+            .context("updated footprint has no definition")?;
+        let expected = normalized_items(definition, "Zone")?;
+        let had = normalized_items(current_definition, "Zone")?;
+        (!expected.is_empty() || !had.is_empty()).then_some(expected)
+    };
+    let (changed_domains, verify_reloaded_graphics) = planned_changed_domains(current, &updated)?;
     let preserved = PreservedState::derive(current, &updated, &old_nets);
     Ok(PreparedUpdate {
         item: copperpour_ipc::builders::pack_any(&updated, "kiapi.board.types.FootprintInstance"),
         expected_pads,
+        expected_rule_areas,
         changed_domains,
+        verify_reloaded_graphics,
         preserved,
         text_effects,
         old_nets,
+        sends_open_polygon: copperpour_ipc::builders::footprint_holds_open_polygon(&updated),
     })
 }
 
@@ -780,6 +822,27 @@ pub(super) fn mirror_pad(
     if let Some(corners) = &mut mirrored.metadata.chamfered_corners {
         std::mem::swap(&mut corners.top_left, &mut corners.bottom_left);
         std::mem::swap(&mut corners.top_right, &mut corners.bottom_right);
+    }
+    // PAD::Flip mirrors every copper layer of a front/inner/back padstack the
+    // same way, then `PADSTACK::FlipLayers` swaps the front's copper with the
+    // back's, which the builder does. The pad's clearance lives on the front
+    // copper and goes to the back with it, where KiCad's API does not report
+    // it (`padstacks_ipc.README.md`).
+    if let Some(layers) = &mut mirrored.metadata.front_inner_back {
+        for layer in [&mut layers.inner, &mut layers.back] {
+            if let Some(offset) = &mut layer.offset {
+                offset.y_nm = -offset.y_nm;
+            }
+            if let Some(delta) = &mut layer.trapezoid_delta {
+                delta.y_nm = -delta.y_nm;
+            }
+            if let Some(corners) = &mut layer.chamfered_corners {
+                std::mem::swap(&mut corners.top_left, &mut corners.bottom_left);
+                std::mem::swap(&mut corners.top_right, &mut corners.bottom_right);
+            }
+        }
+        layers.flipped = true;
+        mirrored.metadata.clearance = None;
     }
     mirrored.layers = mirrored
         .layers

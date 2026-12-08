@@ -6,8 +6,8 @@ use super::plan::{
     pad_missing_conflict,
 };
 use super::{
-    BoardState, ExportedDesign, LiveSnapshot, PlannedChange, PreparedFootprint, SymbolField,
-    SymbolSheet, SyncDiagnostic, SyncPlan,
+    BoardState, ExportedDesign, LiveSnapshot, PadPin, PlannedChange, PreparedFootprint,
+    SymbolField, SymbolSheet, SyncDiagnostic, SyncPlan,
 };
 use crate::tools::library::PadFabricationProperty;
 use crate::tools::library_footprint::{carries_net_ties, CarriedByKiCad};
@@ -32,6 +32,7 @@ pub(super) fn update_footprint_item(
         dnp,
         exclude_from_bom,
         pad_nets,
+        pad_pins,
         fields,
         sheet,
         ..
@@ -55,6 +56,7 @@ pub(super) fn update_footprint_item(
         *dnp,
         *exclude_from_bom,
         pad_nets,
+        pad_pins,
         net_codes,
     )?;
 
@@ -64,6 +66,8 @@ pub(super) fn update_footprint_item(
     ))
 }
 
+/// Set the footprint's reference, value, symbol path, DNP and Exclude from
+/// BOM, each pad's net, and the pin of each pad `pad_pins` names (#895).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_footprint_fields(
     footprint: &mut copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
@@ -73,6 +77,7 @@ pub(super) fn apply_footprint_fields(
     dnp: bool,
     exclude_from_bom: bool,
     pad_nets: &BTreeMap<String, String>,
+    pad_pins: &BTreeMap<String, PadPin>,
     net_codes: &BTreeMap<String, i32>,
 ) -> Result<()> {
     use copperpour_ipc::gen::kiapi;
@@ -135,6 +140,12 @@ pub(super) fn apply_footprint_fields(
                     .map(|value| kiapi::board::types::NetCode { value }),
                 name: name.clone(),
             });
+        // KiCad builds each pad afresh from the footprint it is sent
+        // (`FOOTPRINT::Deserialize`, KiCad 10.0.8 `pcbnew/footprint.cpp:631-676`),
+        // and `PAD::Deserialize` skips an unknown type, so an empty pin clears one.
+        if let Some(pin) = pad_pins.get(&pad.number) {
+            pad.symbol_pin = Some(pin.symbol_pin());
+        }
         *child = copperpour_ipc::builders::pack_any(&pad, "kiapi.board.types.Pad");
     }
     for number in pad_nets.keys() {
@@ -222,8 +233,11 @@ pub(super) fn prepare_footprint_source(
         crate::tools::library_footprint::pad_margins(&root, &pad_nodes).map_err(unsupported)?;
     let margins =
         crate::tools::library_footprint::SolderMargins::of_footprint(&root).map_err(unsupported)?;
+    let zone_connection =
+        crate::tools::library_footprint::footprint_zone_connection(&root).map_err(unsupported)?;
     let points = crate::tools::library_footprint::points(&root).map_err(unsupported)?;
     let net_ties = crate::tools::library_footprint::net_ties(&root).map_err(unsupported)?;
+    let rule_areas = crate::tools::library_footprint::rule_areas(&root).map_err(unsupported)?;
     let unsupported_features =
         crate::tools::library_footprint::unsupported_features(&root).map_err(unsupported)?;
     let description_and_keywords = crate::tools::library_footprint::description_and_keywords(&root);
@@ -239,7 +253,14 @@ pub(super) fn prepare_footprint_source(
         crate::tools::pcb_components::extract_graphic_definitions(source)
     }
     .map_err(unsupported)?;
-    let (width, height) = footprint_dimensions(&pads, &graphics);
+    let extent = footprint_extent(
+        &pads,
+        &graphics,
+        &fields,
+        &points,
+        &rule_areas,
+        library_fields.as_ref().ok(),
+    );
     Ok(PreparedFootprint {
         pads,
         graphics,
@@ -252,17 +273,19 @@ pub(super) fn prepare_footprint_source(
         pad_zones,
         pad_margins,
         margins,
+        zone_connection,
         points,
         net_ties,
+        rule_areas,
         unsupported: unsupported_features,
-        width,
-        height,
+        extent,
     })
 }
 
 /// Give a footprint built from pads, drawings and fields the rest of what its
-/// library carries: the instance attributes and solder margins, the
-/// definition's description and keywords, and its 3D models. Without them a
+/// library carries: the instance attributes, solder margins and zone
+/// connection, the definition's description and keywords, and its 3D
+/// models. Without them a
 /// synced SMD part had no `smd` attribute, so KiCad treated it as unspecified,
 /// and `export_3d`'s default left every one of them out of the STEP (#789).
 ///
@@ -273,7 +296,11 @@ fn apply_library_data(
     part: &PreparedFootprint,
 ) -> Result<()> {
     footprint.attributes = Some(part.attributes.clone());
-    crate::tools::library_footprint::apply_footprint_margins(footprint, &part.margins);
+    crate::tools::library_footprint::apply_footprint_overrides(
+        footprint,
+        &part.margins,
+        part.zone_connection,
+    );
     let definition = footprint
         .definition
         .as_mut()
@@ -1012,7 +1039,8 @@ fn library_pad_numbers(part: &PreparedFootprint) -> BTreeSet<String> {
 /// Leave out of each addition's and replacement's pad nets the pins KiCad
 /// left unconnected that its library footprint has no pad for
 /// (`nets_for_pads`), as `plan_sync` leaves them out of an update, so the
-/// apply sets the net of each pad the new footprint has and of no other.
+/// apply sets the net of each pad the new footprint has and of no other; and
+/// out of their pad pins every pin it has no pad for.
 /// An addition or replacement whose footprint was not read is skipped
 /// already, and left as it is. The pads reassigned are counted again, as
 /// `skip_parts` counts them, since `plan_sync` counted a replacement's
@@ -1024,28 +1052,36 @@ pub(super) fn leave_out_unconnected_pins(
     board: &BoardState,
 ) {
     for change in &mut plan.changes {
-        let (pad_nets, unconnected_pins, available) = match change {
+        let (pad_nets, unconnected_pins, pad_pins, available) = match change {
             PlannedChange::Add {
                 footprint_id,
                 pad_nets,
                 unconnected_pins,
+                pad_pins,
                 ..
             } => match prepared.get(footprint_id) {
-                Some(part) => (pad_nets, unconnected_pins, library_pad_numbers(part)),
+                Some(part) => (
+                    pad_nets,
+                    unconnected_pins,
+                    pad_pins,
+                    library_pad_numbers(part),
+                ),
                 None => continue,
             },
             PlannedChange::Update {
                 replace_footprint: Some(replace),
                 pad_nets,
                 unconnected_pins,
+                pad_pins,
                 ..
             } => match replacements.get(&replace.to) {
-                Some(library) => (pad_nets, unconnected_pins, library.pad_numbers()),
+                Some(library) => (pad_nets, unconnected_pins, pad_pins, library.pad_numbers()),
                 None => continue,
             },
             PlannedChange::Update { .. } | PlannedChange::Delete { .. } => continue,
         };
         *pad_nets = nets_for_pads(pad_nets, unconnected_pins, &available);
+        pad_pins.retain(|number, _| available.contains(number));
     }
     plan.counts.pads_reassigned.planned = plan
         .changes
@@ -1063,23 +1099,80 @@ pub(super) fn leave_out_unconnected_pins(
         .sum();
 }
 
-fn footprint_dimensions(
+/// The box, footprint-local in mm, around everything an added footprint
+/// sends: its anchor, where symbol fields are added; pads, each as the disc
+/// its copper on any layer, or its hole, can reach at any rotation; drawings,
+/// the courtyard included; field anchors, with the builder's defaults;
+/// reference points; and rule areas, which can reach far past the courtyard
+/// (#1244). Staging packs these boxes, and each staged box is held
+/// to the coordinates KiCad keeps (#1199).
+fn footprint_extent(
     pads: &[copperpour_ipc::IpcPadDefinition],
     graphics: &[copperpour_ipc::IpcGraphicDefinition],
-) -> (f64, f64) {
-    use copperpour_ipc::IpcGraphicDefinition as Graphic;
+    fields: &copperpour_ipc::IpcFieldPlacement,
+    points: &[crate::tools::library_footprint::LibraryPoint],
+    rule_areas: &[crate::tools::library_footprint::LibraryRuleArea],
+    properties: Option<&crate::tools::library_footprint::LibraryProperties>,
+) -> super::Bounds {
+    use copperpour_ipc::builders::nm_to_mm;
+    use copperpour_ipc::{IpcGraphicDefinition as Graphic, IpcPadPrimitive as Primitive};
 
-    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
-    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut extent = super::Bounds::default();
     let mut include = |x: f64, y: f64| {
-        min_x = min_x.min(x);
-        min_y = min_y.min(y);
-        max_x = max_x.max(x);
-        max_y = max_y.max(y);
+        extent.min_x = extent.min_x.min(x);
+        extent.min_y = extent.min_y.min(y);
+        extent.max_x = extent.max_x.max(x);
+        extent.max_y = extent.max_y.max(y);
+    };
+    let length = |vector: &copperpour_ipc::gen::kiapi::common::types::Vector2| {
+        nm_to_mm(vector.x_nm).hypot(nm_to_mm(vector.y_nm))
+    };
+    let farthest = |points: &[(f64, f64)]| {
+        points
+            .iter()
+            .map(|(x, y)| x.hypot(*y))
+            .fold(0.0_f64, f64::max)
     };
     for pad in pads {
-        include(pad.x - pad.size_x / 2.0, pad.y - pad.size_y / 2.0);
-        include(pad.x + pad.size_x / 2.0, pad.y + pad.size_y / 2.0);
+        let trapezoid = pad.metadata.trapezoid_delta.as_ref().map_or(0.0, length);
+        let mut reach = (pad.size_x.hypot(pad.size_y) + trapezoid) / 2.0;
+        for primitive in pad.custom.iter().flat_map(|custom| &custom.primitives) {
+            reach = reach.max(match primitive {
+                Primitive::Segment { start, end, width } => farthest(&[*start, *end]) + width / 2.0,
+                Primitive::Rectangle {
+                    start, end, width, ..
+                } => farthest(&[*start, *end, (start.0, end.1), (end.0, start.1)]) + width / 2.0,
+                Primitive::Arc {
+                    start,
+                    mid,
+                    end,
+                    width,
+                } => {
+                    let (x0, y0, x1, y1) = copperpour_sexp::geometry::arc_bbox(*start, *mid, *end);
+                    farthest(&[(x0, y0), (x1, y1), (x0, y1), (x1, y0)]) + width / 2.0
+                }
+                Primitive::Circle {
+                    center,
+                    radius,
+                    width,
+                    ..
+                } => center.0.hypot(center.1) + radius + width / 2.0,
+                Primitive::Polygon { points, width, .. } => farthest(points) + width / 2.0,
+            });
+        }
+        let mut reach = length(&pad.metadata.offset) + reach;
+        if let Some(layers) = &pad.metadata.front_inner_back {
+            for layer in [&layers.inner, &layers.back] {
+                let part = |vector: &Option<_>| vector.as_ref().map_or(0.0, length);
+                reach = reach.max(
+                    part(&layer.offset) + (part(&layer.size) + part(&layer.trapezoid_delta)) / 2.0,
+                );
+            }
+        }
+        let drill = pad.drill_x.unwrap_or(0.0).hypot(pad.drill_y.unwrap_or(0.0)) / 2.0;
+        let reach = reach.max(drill);
+        include(pad.x - reach, pad.y - reach);
+        include(pad.x + reach, pad.y + reach);
     }
     for graphic in graphics {
         match graphic {
@@ -1088,16 +1181,16 @@ fn footprint_dimensions(
                 include(end.0, end.1);
             }
             Graphic::Circle { center, end, .. } => {
-                let radius = ((end.0 - center.0).powi(2) + (end.1 - center.1).powi(2)).sqrt();
+                let radius = (end.0 - center.0).hypot(end.1 - center.1);
                 include(center.0 - radius, center.1 - radius);
                 include(center.0 + radius, center.1 + radius);
             }
             Graphic::Arc {
                 start, mid, end, ..
             } => {
-                include(start.0, start.1);
-                include(mid.0, mid.1);
-                include(end.0, end.1);
+                let (x0, y0, x1, y1) = copperpour_sexp::geometry::arc_bbox(*start, *mid, *end);
+                include(x0, y0);
+                include(x1, y1);
             }
             Graphic::Poly { points, .. } => {
                 for point in points {
@@ -1110,10 +1203,38 @@ fn footprint_dimensions(
             }
         }
     }
-    if !min_x.is_finite() {
-        return (10.0, 10.0);
+    // `build_footprint_item` puts a missing Reference and Value here.
+    let (reference, value) = (
+        fields.reference_at.unwrap_or((0.0, -1.0, 0.0)),
+        fields.value_at.unwrap_or((0.0, 1.0, 0.0)),
+    );
+    for (x, y, _) in [reference, value] {
+        include(x, y);
     }
-    ((max_x - min_x).max(1.0), (max_y - min_y).max(1.0))
+    for point in points {
+        include(point.x, point.y);
+    }
+    for area in rule_areas {
+        for (x, y) in area.polygons.iter().flatten() {
+            include(*x, *y);
+        }
+    }
+    if let Some(properties) = properties {
+        let anchors = [
+            &properties.reference,
+            &properties.value,
+            &properties.datasheet,
+            &properties.description,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(&properties.custom)
+        .filter_map(|field| field.text.as_ref()?.text.as_ref()?.position);
+        for at in anchors {
+            include(nm_to_mm(at.x_nm), nm_to_mm(at.y_nm));
+        }
+    }
+    extent
 }
 
 /// One footprint the plan adds, as `CreateItems` receives it: built from the
@@ -1125,6 +1246,7 @@ pub(super) fn build_added_footprint(
     change: &PlannedChange,
     part: &PreparedFootprint,
     net_codes: &BTreeMap<String, i32>,
+    copper_layers: u32,
     carried: CarriedByKiCad,
 ) -> Result<prost_types::Any> {
     let PlannedChange::Add {
@@ -1135,6 +1257,7 @@ pub(super) fn build_added_footprint(
         dnp,
         exclude_from_bom,
         pad_nets,
+        pad_pins,
         position,
         fields,
         sheet,
@@ -1183,6 +1306,17 @@ pub(super) fn build_added_footprint(
     if carried.net_ties {
         definition.net_ties = part.net_ties.clone();
     }
+    // Staged on the front, unrotated, on the board's copper layers (#1244).
+    if !part.rule_areas.is_empty() {
+        crate::tools::library_footprint::apply_rule_areas(
+            definition,
+            &part.rule_areas,
+            &footprint_pos,
+            0.0,
+            Some(copperpour_sexp::layers::CopperStack::new(copper_layers)?),
+            false,
+        )?;
+    }
     apply_library_data(&mut footprint, part)?;
     apply_symbol_fields(&mut footprint, fields)?;
     apply_symbol_sheet(&mut footprint, sheet);
@@ -1194,10 +1328,24 @@ pub(super) fn build_added_footprint(
         *dnp,
         *exclude_from_bom,
         pad_nets,
+        pad_pins,
         net_codes,
     )?;
     Ok(copperpour_ipc::builders::pack_any(
         &footprint,
         "kiapi.board.types.FootprintInstance",
     ))
+}
+
+/// Whether a footprint the plan adds has a rule area.
+pub(super) fn adds_rule_areas(
+    plan: &SyncPlan,
+    prepared: &BTreeMap<String, PreparedFootprint>,
+) -> bool {
+    plan.changes.iter().any(|change| match change {
+        PlannedChange::Add { footprint_id, .. } => prepared
+            .get(footprint_id)
+            .is_some_and(|part| !part.rule_areas.is_empty()),
+        _ => false,
+    })
 }

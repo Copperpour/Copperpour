@@ -31,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: protoc@3.23.4
           fallback: none
@@ -46,6 +46,10 @@ jobs:
         run: cargo test -p copperpour-core --locked reliability_contract -- --nocapture
       - name: Test (unit + integration)
         run: cargo test --workspace --locked --lib --tests
+      - name: Release notes lookup
+        run: >-
+          cargo test -p copperpour --locked --test release_workflow_contract
+          release_note_lookup_handles_pages_and_errors -- --ignored
       # --doc cannot be combined with --lib/--tests; doctests broke silently
       # once (PR #49) because they were never run in CI.
       - name: Doctests
@@ -96,7 +100,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: protoc@3.23.4
           fallback: none
@@ -121,7 +125,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: protoc@3.23.4
           fallback: none

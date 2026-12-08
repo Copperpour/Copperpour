@@ -151,11 +151,14 @@ column comes from `extract_error_kind()`, so JSONL logs share the vocabulary.
 | `wrong_document` | Requested PCB is not among KiCad's positively identified open documents — carries `requested`, `open_documents`; path-bearing IPC never substitutes another board |
 | `ambiguous_target` | Several observed UUIDs, reference/units, fields, instances or PCB identities match, or instance records conflict across projects, units or hierarchy paths — carries `target`, stable `candidates`; the caller must choose |
 | `stale_target` | A bound PCB is no longer uniquely open, saved instance metadata disagrees with the proven hierarchy, or prospective state lacks the expected document, UUID/reference, unit, library, hierarchy, position, rotation or property — carries `target`, `reason`; refused before writing |
-| `mutation_outcome_uncertain` | Edit committed but readback could not prove it — carries `operation`, `path`, `reason`; reload and inspect the file (or live board) before retrying |
+| `mutation_outcome_uncertain` | Edit committed, or a remote upload was or may have been sent, but readback or the answer could not prove it — carries `operation`, `path`, `reason`; reload and inspect the file, live board or remote target before retrying |
 | `ambiguous_open_board` | KiCad's open-document list is not a complete set of comparable board identities — carries `path`; neither live nor file path may run |
 | `invalid_configuration` | `config.json` or `.copperpour/project.json` exists but is unusable — carries `path`, `reason` (`malformed_json:` / `unreadable:`); defaults are never substituted, since the next save would overwrite the user's settings |
 | `malformed_file` | Referenced KiCad file exists and was read, but its structure is malformed so the operation refused to mutate it — carries `path`, `reason` |
-| `handler_error` | Catch-all for unmigrated `anyhow::Error` |
+| `handler_error` | Catch-all for unclassified handler failures |
+
+Use the [failure classification and reporting contract](docs/RELIABILITY_CONTRACT.md#failure-classification-and-reporting)
+when adding or changing a failure path.
 
 In a handler:
 
@@ -178,8 +181,10 @@ required fields, malformed values, bounds and closed-object violations return
 
 Use checked readers from `tools/mod.rs` in handlers, including direct-call
 paths. `get_path` returns a typed `MissingArgument` marker for dispatch to
-downcast. An argument naming a missing file or unusable path remains a file
-or handler error. Classify errors by typed marker, as with
+downcast. Return a specific typed error for a known path refusal, such as
+`file_not_found` for a missing file. Reserve the catch-all for unclassified
+failures and preserve typed partial or uncertain outcomes. Classify errors
+by typed marker, as with
 `copperpour_ipc::TransportUnreachable`, and use `project.rs::handle_get_project_info`
 as a structured-error example.
 
@@ -327,7 +332,7 @@ Add or remove the affected row in [the tool directory](tool-directory.md).
 
 ## Current Stats
 
-- **27 toolsets, 297 tools** + 12 meta-tools (6 routing + 2 observability + 1 guidance + 1 runtime
+- **27 toolsets, 307 tools** + 12 meta-tools (6 routing + 2 observability + 1 guidance + 1 runtime
   diagnostic + 2 issue reporting — see `tool-directory.md`). The standalone Unix executable adds
   `reload_server` over stdio only — not embedded, HTTP, mixed transport or Windows.
-- Baseline `tools/list`: 26 tools / ~2K tokens. Full catalogue: 309 tools (297 registered + 12 meta) / ~25K tokens.
+- Baseline `tools/list`: 26 tools / ~2K tokens. Full catalogue: 319 tools (307 registered + 12 meta) / ~25K tokens.

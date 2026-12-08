@@ -949,7 +949,11 @@ pub(super) async fn handle_add_power_symbol(
         Err(error) => return Ok(error.into_tool_result()),
     };
     if !cse::library::ensure_lib_symbol(&mut sch, &lib_id, &src) {
-        return Ok(crate::tools::lib_symbol_not_found_error(&lib_id, &src));
+        return Ok(crate::tools::lib_symbol_not_found_error(
+            &lib_id,
+            &src,
+            "add_power_symbol",
+        ));
     }
     let mut numbering = PwrNumbering::for_sheet(&sch_path, &sch, &lib_id, &context);
     let (pwr_ref, placement, pin_placement) = match site {
@@ -1689,7 +1693,11 @@ pub(crate) async fn handle_batch_add_power_symbol(
         Err(error) => return Ok(error.into_tool_result()),
     };
     if !cse::library::ensure_lib_symbol(&mut sch, &lib_id, &src) {
-        return Ok(crate::tools::lib_symbol_not_found_error(&lib_id, &src));
+        return Ok(crate::tools::lib_symbol_not_found_error(
+            &lib_id,
+            &src,
+            "batch_add_power_symbol",
+        ));
     }
     let Some(power_pin) = power_symbol_pin(&sch, &lib_id) else {
         return Ok(crate::tools::invalid_arg(

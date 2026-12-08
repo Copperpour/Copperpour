@@ -22,6 +22,24 @@ const SES: &str = include_str!(
 );
 const APPLIED: &str =
     include_str!("../../tests/fixtures/specctra_native_circle.native-applied.kicad_pcb");
+/// KiCad's stock JST SH `1MP` connector, whose two pads share the number
+/// `MP` (#338), and KiCad's native DSN of it exported while KiCad held those
+/// pads in the order the saved file does not have: it names them unlike
+/// Copperpour's UUID order (#386).
+const DUPLICATE_MP: &str = include_str!("../../tests/fixtures/specctra_duplicate_mp.kicad_pcb");
+const DUPLICATE_MP_DSN: &str =
+    include_str!("../../tests/fixtures/specctra_duplicate_mp.native-kicad-10-reordered.dsn");
+const DUPLICATE_MP_SES: &str = include_str!(
+    "../../tests/fixtures/specctra_duplicate_mp.native-kicad-10-reordered.freerouting-2.6.0.ses"
+);
+const DUPLICATE_MP_APPLIED: &str = include_str!(
+    "../../tests/fixtures/specctra_duplicate_mp.native-kicad-10-reordered.applied.kicad_pcb"
+);
+/// KiCad's board and native DSN with both `MP` pads at one position.
+const DUPLICATE_MP_STACKED: &str =
+    include_str!("../../tests/fixtures/specctra_duplicate_mp_stacked.kicad_pcb");
+const DUPLICATE_MP_STACKED_DSN: &str =
+    include_str!("../../tests/fixtures/specctra_duplicate_mp_stacked.native-kicad-10.dsn");
 const RECT: &str = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
 const RECT_DSN: &str =
     include_str!("../../tests/fixtures/specctra_two_resistors.native-kicad-10.dsn");
@@ -509,7 +527,10 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                         .unwrap(),
                     )
                     .unwrap();
-                    assert_eq!(written["schema_version"], 7);
+                    assert_eq!(
+                        written["schema_version"],
+                        crate::specctra::MANIFEST_SCHEMA_VERSION
+                    );
                     assert_eq!(
                         written["router_invariant_rules"],
                         json!({
@@ -553,6 +574,89 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 assert_eq!(body["error"]["kind"], "conflict");
                 assert_eq!(count, 1);
                 assert!(!dsn && !manifest);
+            }
+            "repeated-pads" => {
+                for mode in ["require", "prefer"] {
+                    let label = format!("duplicate-mp-{mode}");
+                    let (error, body, count, dsn, manifest) = scenario(
+                        &root,
+                        &label,
+                        DUPLICATE_MP,
+                        Some(DUPLICATE_MP_DSN),
+                        mode,
+                        None,
+                        false,
+                    )
+                    .await;
+                    assert!(!error, "{body}");
+                    assert_eq!(body["method"], "kicad10_native_actionplugin", "{body}");
+                    assert_eq!(count, 1);
+                    assert!(dsn && manifest);
+                    let case = root.join(&label);
+                    let manifest =
+                        std::fs::read_to_string(case.join("board.dsn.copperpour.json")).unwrap();
+                    let written: Value = serde_json::from_str(&manifest).unwrap();
+                    assert_eq!(written["dsn_pin_names"], "kicad", "{written}");
+                    // KiCad's `MP` is the pad at +1.8 mm, the second by UUID.
+                    let mp = written["components"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|component| component["reference"] == "J1")
+                        .unwrap()["pads"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|pin| pin["pad_number"] == "MP")
+                        .map(|pin| (pin["dsn_pin"].clone(), pin["pad_uuid"].clone()))
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        mp,
+                        [
+                            (json!("J1-MP@1"), json!("550c489f-8422-4919-91a6-15d69b43a49a")),
+                            (json!("J1-MP"), json!("ce9e8222-11b6-4e53-9716-46236e235ef7")),
+                        ]
+                    );
+                    let plan = crate::specctra_ses::parse_import_plan(
+                        &case.join("board.kicad_pcb"),
+                        DUPLICATE_MP,
+                        &manifest,
+                        DUPLICATE_MP_SES,
+                    )
+                    .unwrap();
+                    assert_eq!(plan.tracks.len(), 12);
+                }
+                // Two pads of one number at one position: `require` refuses,
+                // `prefer` falls back to Copperpour's export.
+                let reason = "KiCad native DSN adoption cannot tell J1's pads 'MP' apart: two of them sit at (-1800, -1875) um";
+                for mode in ["require", "prefer"] {
+                    let (error, body, count, dsn, manifest) = scenario(
+                        &root,
+                        &format!("duplicate-mp-stacked-{mode}"),
+                        DUPLICATE_MP_STACKED,
+                        Some(DUPLICATE_MP_STACKED_DSN),
+                        mode,
+                        None,
+                        false,
+                    )
+                    .await;
+                    assert_eq!(count, 1);
+                    if mode == "require" {
+                        assert!(error, "{body}");
+                        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+                        assert_eq!(body["error"]["operation"], "export_specctra_dsn", "{body}");
+                        assert_eq!(body["error"]["reasons"], json!([reason]), "{body}");
+                        assert!(!dsn && !manifest);
+                    } else {
+                        assert!(!error, "{body}");
+                        assert_eq!(body["method"], "kicad_ipc_snapshot", "{body}");
+                        assert!(
+                            body["native_bridge_diagnostics"].to_string().contains(reason),
+                            "{body}"
+                        );
+                        assert!(dsn && manifest);
+                    }
+                }
             }
             _ => panic!("unknown native-profile test group"),
         }
@@ -614,6 +718,14 @@ fn native_profile_source_revision_is_rechecked() {
     run_isolated_native_profile("native_profile_source_revision_is_rechecked", "revision");
 }
 
+#[test]
+fn native_profile_repeated_pad_numbers_adopt_kicads_names() {
+    run_isolated_native_profile(
+        "native_profile_repeated_pad_numbers_adopt_kicads_names",
+        "repeated-pads",
+    );
+}
+
 #[tokio::test]
 async fn native_profile_invalid_mode_types_refuse_in_direct_and_served_calls() {
     let temp = tempfile::tempdir().unwrap();
@@ -648,10 +760,38 @@ async fn native_profile_invalid_mode_types_refuse_in_direct_and_served_calls() {
     }
 }
 
-async fn apply_circle_with_manifest(cli: Option<&str>) {
+/// A board, KiCad's native DSN of it, Freerouting's session for that DSN, and
+/// KiCad's own import of the session.
+struct ApplyCase {
+    board: &'static str,
+    dsn: &'static str,
+    ses: &'static str,
+    applied: &'static str,
+    created: usize,
+}
+
+const CIRCLE_CASE: ApplyCase = ApplyCase {
+    board: CIRCLE,
+    dsn: CIRCLE_DSN,
+    ses: SES,
+    applied: APPLIED,
+    created: 5,
+};
+
+/// The repeated-pad board, whose native pin names differ from Copperpour's
+/// (#386).
+const DUPLICATE_MP_CASE: ApplyCase = ApplyCase {
+    board: DUPLICATE_MP,
+    dsn: DUPLICATE_MP_DSN,
+    ses: DUPLICATE_MP_SES,
+    applied: DUPLICATE_MP_APPLIED,
+    created: 12,
+};
+
+async fn apply_with_manifest(case: &ApplyCase, cli: Option<&str>) {
     let temp = tempfile::tempdir().unwrap();
     let board = temp.path().join("board.kicad_pcb");
-    std::fs::write(&board, CIRCLE).unwrap();
+    std::fs::write(&board, case.board).unwrap();
     let rules: copperpour_ipc::IpcEffectiveRoutingRules = ["GND", "VCC"]
         .into_iter()
         .map(|n| {
@@ -668,16 +808,17 @@ async fn apply_circle_with_manifest(cli: Option<&str>) {
             )
         })
         .collect();
-    let export = crate::specctra::prepare_export(&board, CIRCLE, &rules)
+    let export = crate::specctra::prepare_export(&board, case.board, &rules)
         .unwrap()
-        .adopt_native(CIRCLE_DSN.into())
+        .adopt_native(case.dsn.into())
         .unwrap();
     let manifest = temp.path().join("board.manifest.json");
     let ses = temp.path().join("board.ses");
     std::fs::write(&manifest, &export.manifest).unwrap();
-    std::fs::write(&ses, SES).unwrap();
+    std::fs::write(&ses, case.ses).unwrap();
     let fake=crate::tools::cli::test_support::write_script(temp.path(),"drc-stub",
         "#!/bin/sh\nprev=\nfor a; do [ \"$prev\" = --output ] && out=\"$a\"; prev=\"$a\"; done\nprintf '%s' '{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}' > \"$out\"\n", "@exit /b 1\r\n");
+    let (board_source, applied) = (case.board, case.applied);
     let store = Arc::new(Mutex::new(ItemStore::default()));
     let commits = Arc::new(Mutex::new(Vec::new()));
     let observed_commits = commits.clone();
@@ -698,9 +839,9 @@ async fn apply_circle_with_manifest(cli: Option<&str>) {
                 pack_any(
                     &kiapi::common::commands::SavedDocumentResponse {
                         contents: if held.creates == 0 {
-                            CIRCLE.into()
+                            board_source.into()
                         } else {
-                            APPLIED.into()
+                            applied.into()
                         },
                         document: None,
                     },
@@ -732,7 +873,7 @@ async fn apply_circle_with_manifest(cli: Option<&str>) {
     std::fs::write(&manifest, export.manifest).unwrap();
     let (error,body)=call(&handler,"apply_specctra_ses",json!({"board":board,"ses_path":ses,"manifest_path":manifest,"candidate_output_path":candidate})).await;
     assert!(!error, "{body}");
-    assert_eq!(body["created_count"], 5);
+    assert_eq!(body["created_count"], case.created);
     assert_eq!(
         commits
             .lock()
@@ -752,11 +893,11 @@ async fn apply_circle_with_manifest(cli: Option<&str>) {
         1
     );
     assert_eq!(body["undo_description"], "Import Freerouting SES");
-    assert_eq!(std::fs::read_to_string(&candidate).unwrap(), APPLIED);
-    assert_eq!(std::fs::read_to_string(&board).unwrap(), CIRCLE);
+    assert_eq!(std::fs::read_to_string(&candidate).unwrap(), case.applied);
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), case.board);
     // Compare the IPC-created geometry against KiCad's actual SES import, not
     // against the planner's own arithmetic. Native UUIDs/order need not agree.
-    let tree = copperpour_sexp::parse_sexp(APPLIED).unwrap();
+    let tree = copperpour_sexp::parse_sexp(case.applied).unwrap();
     let mut expected = tree
         .find_all("segment")
         .into_iter()
@@ -812,7 +953,14 @@ async fn apply_circle_with_manifest(cli: Option<&str>) {
 
 #[tokio::test]
 async fn native_profile_circle_manifest_applies_its_native_session() {
-    apply_circle_with_manifest(None).await;
+    apply_with_manifest(&CIRCLE_CASE, None).await;
+}
+
+/// Freerouting's session for KiCad's native DSN of the repeated-pad board
+/// applies through the manifest that carries KiCad's pin names (#386).
+#[tokio::test]
+async fn native_profile_repeated_pad_manifest_applies_its_native_session() {
+    apply_with_manifest(&DUPLICATE_MP_CASE, None).await;
 }
 
 #[tokio::test]
@@ -824,5 +972,5 @@ async fn native_profile_circle_manifest_apply_with_native_drc() {
         .output()
         .expect("native kicad-cli required");
     assert!(version.status.success());
-    apply_circle_with_manifest(Some(&cli)).await;
+    apply_with_manifest(&CIRCLE_CASE, Some(&cli)).await;
 }

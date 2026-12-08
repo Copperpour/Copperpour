@@ -1336,3 +1336,40 @@ fn flip_refuses_an_irregular_or_repeated_layer_table() {
         Err(ClosedBoardError::Unusable(reason)) if reason.contains("more than one")
     ));
 }
+
+/// KiCad 10.99's `(transform ...)` root flips and moves exactly as `(at ...)` does (#74).
+#[test]
+fn transform_placed_footprints_flip_and_move_like_at_placed_ones() {
+    let nightly = FLIP_FOOTPRINT.replacen(
+        "(at 10 20 30)",
+        "(transform (translate 10 20) (rotate 30) (scale 1 1))",
+        1,
+    );
+    assert_ne!(nightly, FLIP_FOOTPRINT);
+    let as_at = |text: String, x: f64, y: f64, rotation: f64| {
+        let transform = super::super::footprint_data::format_transform(x, y, rotation);
+        assert!(text.contains(&transform), "{text}");
+        text.replacen(&transform, &format_at(x, y, rotation), 1)
+    };
+
+    let flipped = flip_footprint_block(&nightly, two_layers()).unwrap();
+    assert_eq!(
+        as_at(flipped, 10.0, 20.0, -30.0),
+        flip_footprint_block(FLIP_FOOTPRINT, two_layers()).unwrap()
+    );
+
+    let set = FootprintPlacementUpdate::Set {
+        x: 15.0,
+        y: 25.0,
+        rotation: 120.0,
+    };
+    let placed = super::super::closed_board::update_footprint_placement(&nightly, set).unwrap();
+    assert_eq!(
+        as_at(placed, 15.0, 25.0, 120.0),
+        super::super::closed_board::update_footprint_placement(FLIP_FOOTPRINT, set).unwrap()
+    );
+
+    let scaled = nightly.replacen("(scale 1 1)", "(scale -1 1)", 1);
+    assert!(flip_footprint_block(&scaled, two_layers()).is_err());
+    assert!(super::super::closed_board::update_footprint_placement(&scaled, set).is_err());
+}

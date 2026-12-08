@@ -489,6 +489,7 @@ fn board_state_refusal(
     use super::live_board::LiveBoard;
     use copperpour_ipc::UnreachableReason::{NoListener, NotConfigured};
     match state {
+        LiveBoard::Malformed(message) => Some(super::malformed_reply_result(message)),
         LiveBoard::NotOpen { .. }
         | LiveBoard::NeverReached {
             reason: NoListener, ..
@@ -3409,6 +3410,55 @@ mod tests {
         assert_eq!(plan.report["affected_files"].as_array().unwrap().len(), 2);
         let document = &plan.documents[plan.board.as_ref().unwrap()];
         assert_eq!(document.before, document.after);
+    }
+
+    /// The closed-board check's malformed-reply failure is served as the
+    /// reportable error it is, not folded into a plan refusal.
+    #[cfg(all(unix, feature = "issue-reporting"))]
+    #[tokio::test]
+    async fn transfer_reports_a_malformed_sibling_reply_and_writes_nothing() {
+        use crate::tools::multi_endpoint_discovery_tests::{call_served, SiblingRig};
+        let (dir, request) = fixture();
+        let board = request.schematic.with_extension("kicad_pcb");
+        std::fs::write(
+            &board,
+            include_str!("../../tests/fixtures/drc_ownership_j1.kicad_pcb"),
+        )
+        .unwrap();
+        let kicad = tempfile::tempdir().unwrap();
+        let mut rig = SiblingRig::new(kicad.path(), &board).await;
+        rig.answer_board_query(SiblingRig::GARBLED.to_vec());
+        let before = snapshot(dir.path());
+
+        let (is_error, body) = call_served(
+            &rig.handler,
+            1,
+            OPERATION,
+            json!({
+                "schematic": request.schematic,
+                "source_sheet_instance": request.source_sheet_instance,
+                "destination_sheet_instance": request.destination_sheet_instance,
+                "object_uuids": request.object_uuids,
+                "offset_x_mm": request.offset_x_mm,
+                "offset_y_mm": request.offset_y_mm
+            }),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("No edits were sent"),
+            "{body}"
+        );
+        assert_eq!(body["outcome"]["status"], "failed", "{body}");
+        let pending = rig.reporter.list_pending();
+        assert_eq!(pending.len(), 1, "{body}");
+        assert_eq!(pending[0].payload.tool.as_deref(), Some(OPERATION));
+        rig.assert_no_edit_or_send();
+        assert_eq!(snapshot(dir.path()), before);
     }
 
     #[cfg(unix)]

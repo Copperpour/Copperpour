@@ -11,7 +11,9 @@
 //! two parts in the same physical space is unbuildable at any score. A board
 //! with no Edge.Cuts outline cannot be judged "inside", so it can never pass:
 //! the response says `outline_missing` explicitly rather than skipping the
-//! check silently.
+//! check silently. A board where no footprint was scored (`footprints_scored`
+//! is 0, every one skipped or none placed) checked nothing, so its verdict is
+//! `unscored`, never `pass` (#74).
 //!
 //! # Outline shape (#594)
 //!
@@ -89,7 +91,9 @@ pub fn tools() -> Vec<ToolDef> {
          a provably axis-aligned rectangular outline; a concave, notched, rounded, rotated, \
          or multi-boundary outline cannot prove containment from its bbox, so those checks \
          are skipped and the verdict is 'outline_unproven' (see 'outline_shape' in the \
-         response) rather than a silent pass. Parts with a drill hole on or crossing the \
+         response) rather than a silent pass. A board where no footprint could be scored \
+         ('footprints_scored' is 0) checked nothing, so its verdict is 'unscored', never \
+         'pass'. Parts with a drill hole on or crossing the \
          outline (such as castellated half-holes) are recognized automatically as \
          edge-mounted and reported in 'edge_mounted' instead of failing 'outside_outline'; \
          pass 'edge_mounted' to declare other parts whose courtyard overhangs the outline \
@@ -637,15 +641,15 @@ async fn handle_score_placement(
         }));
     }
 
-    // The verdict derives ONLY from hard failures and outline shape — the
-    // numeric score never decides it. Precedence: hard failures →
-    // outline_missing → outline_unproven → pass.
+    // Not the score: hard_fail, outline_missing, outline_unproven, unscored, then pass.
     let verdict = if !hard_failures.is_empty() {
         "hard_fail"
     } else if matches!(outline_shape, OutlineShape::Missing) {
         "outline_missing"
     } else if matches!(outline_shape, OutlineShape::Unproven { .. }) {
         "outline_unproven"
+    } else if parts.is_empty() {
+        "unscored"
     } else {
         "pass"
     };
@@ -3162,6 +3166,23 @@ mod tests {
         // Edge distances cannot be computed without an outline.
         assert_eq!(response["connector_edges"].as_array().unwrap().len(), 0);
         assert_eq!(response["hard_failures"].as_array().unwrap().len(), 0);
+    }
+
+    /// Every footprint skipped (no F./B. side) on a proven rectangle checks nothing, so it is `unscored`, not `pass` (#74).
+    #[tokio::test]
+    async fn a_board_with_no_scored_footprint_never_passes() {
+        let fixture = std::fs::read_to_string(FIXTURE).unwrap();
+        let sideless = fixture.replace("\t\t(layer \"F.Cu\")", "\t\t(layer \"Dwgs.User\")");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("all_skipped.kicad_pcb");
+        std::fs::write(&path, sideless).unwrap();
+
+        let response = score(&path).await;
+        assert_eq!(response["outline_shape"], "rectangular", "{response}");
+        assert_eq!(response["footprints_scored"], 0, "{response}");
+        assert_eq!(response["footprints_skipped"], 8, "{response}");
+        assert_eq!(response["hard_failures"], json!([]), "{response}");
+        assert_eq!(response["verdict"], "unscored", "{response}");
     }
 
     /// KiCad-authored fixture (#593, see

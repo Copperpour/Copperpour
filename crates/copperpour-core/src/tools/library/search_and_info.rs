@@ -40,7 +40,7 @@ pub(super) fn top_level_symbol_names(content: &str) -> anyhow::Result<Vec<String
 /// The `.kicad_sym` file defining `nick:sym_name`, found exactly the way symbol
 /// placement finds it — via [`KiCadSymbolSource`], so a lookup here and a
 /// placement of the same lib_id can never disagree.
-pub(super) fn resolve_symbol_lib_path(
+pub(crate) fn resolve_symbol_lib_path(
     nick: &str,
     sym_name: &str,
     project_dir: Option<&Path>,
@@ -1049,9 +1049,32 @@ pub(super) async fn handle_get_symbol_info(
         }
     };
 
+    let mut answer = identity;
+    if let (Some(identity), serde_json::Value::Object(info)) = (
+        answer.as_object_mut(),
+        symbol_info(&content, &root, sym_node, sym_name),
+    ) {
+        identity.extend(info);
+    }
+    Ok(CallToolResult::text(
+        serde_json::to_string(&answer).unwrap(),
+    ))
+}
+
+/// What `get_symbol_info` reports about the top-level symbol `sym_node` of
+/// the library `root` parsed from `content`, without the keys that name the
+/// library: its name, pins (a derived symbol's are its root's), properties,
+/// attributes, graphics and the library's revision. `derive_symbol` answers
+/// with it too, so both report a symbol the same way (#834).
+pub(crate) fn symbol_info(
+    content: &str,
+    root: &SexpNode,
+    sym_node: &SexpNode,
+    sym_name: &str,
+) -> serde_json::Value {
     // Every pin, each with its unit and body style; a derived symbol shows its
     // root's pins, as KiCad does (#712).
-    let symbol_pins = resolve_symbol_pins(&root, sym_node);
+    let symbol_pins = resolve_symbol_pins(root, sym_node);
     let pins: Vec<serde_json::Value> = symbol_pins
         .iter()
         .map(|pin| {
@@ -1069,12 +1092,18 @@ pub(super) async fn handle_get_symbol_info(
         .collect();
     let mut warnings = duplicate_pin_warnings(&symbol_pins);
 
-    // Properties are direct children of the top-level symbol.
+    // Properties are direct children of the top-level symbol. A private
+    // field is written `(property private "NAME" "VALUE" …)`, and KiCad
+    // reads the name after that keyword (`SCH_IO_KICAD_SEXPR_PARSER::parseProperty`,
+    // `eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.cpp`), as
+    // `symbol_fields::symbol_properties` does (#1295).
     let mut properties = serde_json::Map::new();
     for prop in sym_node.find_all("property") {
+        let private = matches!(prop.get(1), Some(SexpNode::Atom(atom)) if atom == "private");
+        let name = 1 + usize::from(private);
         if let (Some(key), Some(val)) = (
-            prop.get(1).and_then(|n| n.as_str()),
-            prop.get(2).and_then(|n| n.as_str()),
+            prop.get(name).and_then(|n| n.as_str()),
+            prop.get(name + 1).and_then(|n| n.as_str()),
         ) {
             properties.insert(key.to_string(), json!(val));
         }
@@ -1105,7 +1134,7 @@ pub(super) async fn handle_get_symbol_info(
         attributes.insert(flag.to_string(), json!(value));
     }
 
-    let mut answer = identity;
+    let mut answer = json!({});
     answer["name"] = json!(sym_name);
     answer["pin_count"] = json!(kicad_pin_count(&symbol_pins));
     answer["pins"] = json!(pins);
@@ -1116,7 +1145,7 @@ pub(super) async fn handle_get_symbol_info(
     }
     // The drawing, item by item, and the revision set_symbol_graphics takes
     // to name one of them (#867).
-    let (revision, graphics) = crate::tools::symbol_graphics::listed_graphics(&content, sym_name);
+    let (revision, graphics) = crate::tools::symbol_graphics::listed_graphics(content, sym_name);
     answer["revision"] = json!(revision);
     match graphics {
         Ok(graphics) => answer["graphics"] = json!(graphics),
@@ -1125,7 +1154,5 @@ pub(super) async fn handle_get_symbol_info(
     if !warnings.is_empty() {
         answer["warnings"] = json!(warnings);
     }
-    Ok(CallToolResult::text(
-        serde_json::to_string(&answer).unwrap(),
-    ))
+    answer
 }

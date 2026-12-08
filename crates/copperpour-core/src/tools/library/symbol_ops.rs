@@ -2115,16 +2115,60 @@ pub(crate) async fn handle_delete_symbol(
         Err(e) => return Ok(e),
     };
 
+    if !lib_path.is_file() {
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::file_not_found(&lib_path),
+            format!("Symbol library not found: {}", lib_path.display()),
+        ));
+    }
     let content = read_consistent(&lib_path)?;
+    // A library that does not parse, or a file that is not a symbol library,
+    // holds no symbols to find, and saying the symbol is absent would answer
+    // about a file whose symbols could not be read.
+    let unreadable = match copperpour_sexp::parse_sexp(&content) {
+        Err(error) => Some(format!("the symbol library does not parse: {error}")),
+        Ok(tree) => match tree.head() {
+            Some("kicad_symbol_lib") => None,
+            Some(root) => Some(format!(
+                "the file is not a symbol library: its root is ({root} ...), not \
+                 (kicad_symbol_lib ...)"
+            )),
+            // The parser gathers several top-level items, such as a library
+            // followed by a stray `)`, into a list with no name of its own.
+            None => Some(
+                "the file is not a single (kicad_symbol_lib ...) document: it has content after \
+                 or around its top-level item"
+                    .to_string(),
+            ),
+        },
+    };
+    if let Some(reason) = unreadable {
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::MalformedFile {
+                path: copperpour_sexp::paths::display_path(&lib_path),
+                reason: reason.clone(),
+            },
+            format!("{reason}; nothing was deleted"),
+        ));
+    }
 
     // Structural, not a fixed-indent search: KiCad saves libraries
     // tab-indented, and a nested unit `(symbol "NAME_1_1"` is never a match.
-    let (start, end) = find_direct_child_blocks(&content, "kicad_symbol_lib")
+    let Some((start, end)) = find_direct_child_blocks(&content, "kicad_symbol_lib")
         .into_iter()
         .find(|&(s, e)| {
             crate::tools::lib_symbol_name(&content[s..e]).as_deref() == Some(symbol_name)
         })
-        .ok_or_else(|| anyhow::anyhow!("Symbol '{}' not found in library", symbol_name))?;
+    else {
+        return Ok(invalid_library_argument(
+            "symbol_name",
+            format!(
+                "Symbol '{symbol_name}' not found in library '{}'; nothing was deleted. \
+                 Run list_symbols_in_library to see the names it holds",
+                lib_path.display()
+            ),
+        ));
+    };
 
     let line_start = content[..start].rfind('\n').map_or(0, |i| i + 1);
     let block_start = if content[line_start..start].trim().is_empty() {

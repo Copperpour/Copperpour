@@ -309,6 +309,9 @@ pub struct DrcReport {
     /// which is not the same as "nothing is ignored".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignored_checks: Option<Vec<IgnoredCheck>>,
+    /// A present list could not be decoded. An older report may omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored_checks_diagnostic: Option<String>,
 }
 
 /// One entry of a DRC report's `ignored_checks`.
@@ -1594,11 +1597,17 @@ const PARITY_NOT_RUN: &str = "Failed to fetch schematic netlist for parity tests
 /// ↔ `<project>.kicad_sch`). Measured on KiCad 10: the root beside a board is
 /// read with or without its `.kicad_pro`, and a project of a different name
 /// in the same directory is *not* consulted (KiCad reports
-/// [`PARITY_NOT_RUN`] and writes an empty array). So this names one path and
-/// never scans the directory: a root found under another project's name
-/// would be a schematic KiCad did not compare against.
-fn parity_root_schematic(pcb: &Path) -> std::path::PathBuf {
-    pcb.with_extension("kicad_pro").with_extension("kicad_sch")
+/// [`PARITY_NOT_RUN`] and writes an empty array). KiCad falls back to a
+/// same-stem `.sch` if the `.kicad_sch` file is absent. Other project names
+/// never qualify.
+pub(super) fn parity_root_schematic(pcb: &Path) -> std::path::PathBuf {
+    let modern = pcb.with_extension("kicad_sch");
+    let legacy = pcb.with_extension("sch");
+    if !modern.is_file() && legacy.is_file() {
+        legacy
+    } else {
+        modern
+    }
 }
 
 /// Turn kicad-cli's "nothing to compare" back into "not checked".
@@ -1667,55 +1676,78 @@ fn enrich_drc_items(report: &mut DrcReport, board_source: &str) {
 /// Split out so it can be tested against a real `kicad-cli` report without
 /// running kicad-cli.
 fn parse_drc_report(raw: &serde_json::Value) -> Result<DrcReport> {
-    fn category(raw: &serde_json::Value, key: &str) -> Option<Vec<DrcViolation>> {
-        Some(
-            raw.get(key)?
-                .as_array()?
-                .iter()
-                .map(|v| {
-                    let items: Vec<ReportItem> = v["items"]
-                        .as_array()
-                        .map(|items| items.iter().map(parse_report_item).collect())
-                        .unwrap_or_default();
-                    DrcViolation {
-                        severity: v["severity"].as_str().unwrap_or("error").to_string(),
-                        description: v["description"].as_str().unwrap_or("").to_string(),
-                        rule: v["type"].as_str().unwrap_or("").to_string(),
-                        // The position lives on each involved item; a violation
-                        // has no `pos` of its own.
-                        pos: items.iter().find_map(|item| item.pos),
-                        items,
-                    }
+    fn category(value: &serde_json::Value) -> Option<Vec<DrcViolation>> {
+        value
+            .as_array()?
+            .iter()
+            .map(|v| {
+                let severity = v["severity"].as_str().filter(|value| {
+                    matches!(
+                        *value,
+                        "error" | "warning" | "info" | "exclusion" | "action" | "debug"
+                    )
+                })?;
+                let rule = v["type"].as_str().filter(|value| !value.is_empty())?;
+                let items: Vec<ReportItem> = match v.get("items") {
+                    Some(items) => items
+                        .as_array()?
+                        .iter()
+                        .map(|item| item.is_object().then(|| parse_report_item(item)))
+                        .collect::<Option<_>>()?,
+                    None => Vec::new(),
+                };
+                Some(DrcViolation {
+                    severity: severity.to_string(),
+                    description: v["description"].as_str().unwrap_or("").to_string(),
+                    rule: rule.to_string(),
+                    // The position lives on each involved item; a violation
+                    // has no `pos` of its own.
+                    pos: items.iter().find_map(|item| item.pos),
+                    items,
                 })
-                .collect(),
-        )
+            })
+            .collect()
     }
 
+    // Missing optional categories are compatible. Reject present malformed
+    // categories so shared callers cannot mistake discarded findings for zero.
+    let decode = |key| -> Result<_> {
+        raw.get(key)
+            .map(|value| {
+                category(value).with_context(|| format!("DRC report has no valid '{key}' array"))
+            })
+            .transpose()
+    };
+    let ignored_checks = raw.get("ignored_checks").and_then(|checks| {
+        checks
+            .as_array()?
+            .iter()
+            .map(|check| {
+                Some(IgnoredCheck {
+                    key: check["key"]
+                        .as_str()
+                        .filter(|key| !key.is_empty())?
+                        .to_string(),
+                    description: check["description"].as_str().unwrap_or("").to_string(),
+                })
+            })
+            .collect()
+    });
+    let ignored_checks_diagnostic = (raw.get("ignored_checks").is_some()
+        && ignored_checks.is_none())
+    .then(|| "KiCad's ignored_checks list could not be decoded".to_string());
     Ok(DrcReport {
         // A report without this key is not a DRC report. Defaulting it to an
         // empty list would render as a clean board, which is the failure mode
         // this whole change exists to remove.
-        violations: category(raw, "violations")
-            .context("DRC report has no 'violations' array; kicad-cli did not produce a report")?,
-        unconnected_items: category(raw, "unconnected_items"),
-        schematic_parity: category(raw, "schematic_parity"),
+        violations: decode("violations")?.context("DRC report has no valid 'violations' array")?,
+        unconnected_items: decode("unconnected_items")?,
+        schematic_parity: decode("schematic_parity")?,
         ownership_diagnostic: None,
         schematic_parity_diagnostic: None,
         creepage_skipped: false,
-        ignored_checks: raw
-            .get("ignored_checks")
-            .and_then(serde_json::Value::as_array)
-            .map(|checks| {
-                checks
-                    .iter()
-                    .filter_map(|check| {
-                        Some(IgnoredCheck {
-                            key: check["key"].as_str()?.to_string(),
-                            description: check["description"].as_str().unwrap_or("").to_string(),
-                        })
-                    })
-                    .collect()
-            }),
+        ignored_checks,
+        ignored_checks_diagnostic,
     })
 }
 
@@ -3045,6 +3077,12 @@ mod drc_parse_tests {
         let root = parity_root_schematic(&board);
         assert_eq!(root, tmp.path().join("ecc83-pp.kicad_sch"));
         assert!(root.is_file());
+
+        let legacy = board.with_extension("sch");
+        std::fs::File::create(&legacy).unwrap();
+        assert_eq!(parity_root_schematic(&board), root);
+        std::fs::remove_file(root).unwrap();
+        assert_eq!(parity_root_schematic(&board), legacy);
 
         let renamed = tmp.path().join("renamed.kicad_pcb");
         let root = parity_root_schematic(&renamed);

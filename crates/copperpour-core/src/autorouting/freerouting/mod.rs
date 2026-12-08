@@ -378,13 +378,26 @@ fn command_output(output: &std::process::Output) -> String {
 
 async fn run_java_command(
     command: &mut tokio::process::Command,
-) -> Result<std::process::Output, String> {
+) -> anyhow::Result<std::process::Output> {
     command.kill_on_drop(true);
-    match tokio::time::timeout(std::time::Duration::from_secs(10), command.output()).await {
-        Ok(Ok(output)) => Ok(output),
-        Ok(Err(error)) => Err(error.to_string()),
-        Err(_) => Err("Java command timed out after 10 seconds".to_string()),
-    }
+    let output = tokio::time::timeout(std::time::Duration::from_secs(10), command.output())
+        .await
+        .map_err(|_| anyhow::anyhow!("Java command timed out after 10 seconds"))??;
+    Ok(output)
+}
+
+async fn java_version(
+    command: &mut tokio::process::Command,
+) -> anyhow::Result<std::process::Output> {
+    run_java_command(command.arg("-version")).await
+}
+
+fn old_java_message(java: &Path, found: u32, required: u32) -> String {
+    format!(
+        "This Freerouting JAR needs Java {required} or later, but {} is Java {found}. \
+         Install a newer JDK, or point JAVA_HOME at one.",
+        java.display()
+    )
 }
 
 /// The `check_freerouting` tool, which `integration`'s handler delegates to.
@@ -414,8 +427,7 @@ pub(crate) async fn check_freerouting(
         FreeroutingJar::Found(jar_path) => {
             let java_path = crate::java_runtime::java_executable();
             let mut java_command = tokio::process::Command::new(&java_path);
-            java_command.arg("-version");
-            let java = match run_java_command(&mut java_command).await {
+            let java = match java_version(&mut java_command).await {
                 Ok(output) => output,
                 Err(error) => {
                     return Ok(CallToolResult::json(&json!({
@@ -426,7 +438,7 @@ pub(crate) async fn check_freerouting(
                         "jar_path": jar_path,
                         "java_path": java_path,
                         "java_available": false,
-                        "note": error
+                        "note": error.to_string()
                     })));
                 }
             };
@@ -460,11 +472,7 @@ pub(crate) async fn check_freerouting(
                         "java_available": true,
                         "java_release": found,
                         "required_java_release": required,
-                        "note": format!(
-                            "This Freerouting JAR needs Java {required} or later, but {} is Java {found}. \
-                             Install a newer JDK, or point JAVA_HOME at one.",
-                            java_path.display()
-                        )
+                        "note": old_java_message(&java_path, found, required)
                     })));
                 }
             }
@@ -482,11 +490,11 @@ pub(crate) async fn check_freerouting(
             let freerouting = run_java_command(&mut freerouting_command).await;
             let (version_checked, version_output) = match freerouting {
                 Ok(output) => (output.status.success(), command_output(&output)),
-                Err(error) => (false, error),
+                Err(error) => (false, error.to_string()),
             };
             let freerouting_version = freerouting_version(&version_output);
 
-            let bridge = mcp::probe_local(&jar_path).await;
+            let bridge = mcp::probe_local(&jar_path, &java_path).await;
             // Available means the JAR actually ran here, not merely that a JAR
             // and some `java` exist.
             let note = (!version_checked).then(|| {
@@ -866,11 +874,18 @@ pub(crate) async fn route_specctra_dsn(
             ));
         }
         FreeroutingJar::NotFound(roots) => {
-            return Ok(CallToolResult::error(format!(
+            let reason = format!(
                 "Freerouting JAR not found in {} searched locations; install Freerouting or \
                  pass jar_path. check_freerouting lists every location searched.",
                 roots.len()
-            )));
+            );
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::PlanBlocked {
+                    operation: "route_specctra_dsn".to_string(),
+                    reasons: vec![reason.clone()],
+                },
+                reason,
+            ));
         }
     };
     match mcp::route_local(&jar, &dsn, &ses_output, &settings, &project.sent).await {
@@ -888,10 +903,16 @@ pub(crate) async fn route_specctra_dsn(
 /// The `route_specctra_dsn` answer for a run that failed.
 ///
 /// Settings Freerouting did not apply are the caller's to fix, so they come
-/// back as `invalid_argument` on `router_settings`, found by downcasting.
-/// Every other failure (a crash, a timeout, a missing tool) stays a handler
-/// error.
+/// back as `invalid_argument` on `router_settings`, found by downcasting. So
+/// do refused DSN and SES paths and confirmed Java prerequisite failures.
+/// Unexpected startup and job failures stay reportable.
 fn routing_failed(error: anyhow::Error) -> anyhow::Result<CallToolResult> {
+    if let Some(refused) = mcp::InputRefused::in_error(&error) {
+        return Ok(CallToolResult::error_kind(
+            refused.kind.clone(),
+            format!("{refused}. Nothing was routed."),
+        ));
+    }
     if let Some(not_applied) = mcp::SettingsNotApplied::in_error(&error) {
         return Ok(CallToolResult::error_kind(
             ToolErrorKind::InvalidArgument {
@@ -1525,6 +1546,165 @@ mod freerouting_tests {
         assert!(body.get("version_checked").is_none(), "{body}");
     }
 
+    #[cfg(all(unix, feature = "issue-reporting"))]
+    #[test]
+    fn served_route_specctra_dsn_refuses_missing_or_old_java() {
+        use crate::test_support::isolated_issue_reporter;
+        use crate::write_executable_script::write_executable_script;
+
+        let _env = crate::java_runtime::JAVA_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        let jar = java_25_jar(temp.path());
+        let dsn = temp.path().join("board.dsn");
+        std::fs::write(
+            &dsn,
+            include_bytes!("../../../tests/fixtures/specctra_stock_roundrect.native-kicad-10.dsn"),
+        )
+        .unwrap();
+        let output_dir = temp.path().join("output");
+        let ses = output_dir.join("board.ses");
+        let jdk = temp.path().join("jdk");
+        let java = jdk.join("bin/java");
+        std::fs::create_dir_all(java.parent().unwrap()).unwrap();
+
+        let previous = std::env::var_os("JAVA_HOME");
+        std::env::set_var("JAVA_HOME", &jdk);
+        let (crashes, missing, old, output_created, counts, denied, sent) = block_on(async {
+            let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+                eager_toolsets: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let (_store, reporter, sent) = isolated_issue_reporter(&handler);
+            let route = |ses: &Path| {
+                handler.handle_message(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "route_specctra_dsn",
+                        "arguments": { "dsn_path": dsn, "ses_output_path": ses, "jar_path": jar }
+                    }
+                }))
+            };
+
+            let write_java = |release, status| {
+                write_executable_script(
+                    &java,
+                    format!(
+                        "#!/bin/sh\n\
+                         for last; do :; done\n\
+                         if [ \"$last\" = -version ]; then\n\
+                           case \" $* \" in *\" -XX:ErrorFile=\"*) ;; *) exit 99;; esac\n\
+                           case \" $* \" in *\" -XX:-CreateCoredumpOnCrash \"*) ;; *) exit 99;; esac\n\
+                           echo 'Picked up JAVA_TOOL_OPTIONS: -Dnote=\"version \"21\"\"' >&2\n\
+                           echo 'openjdk version \"{release}\"' >&2; exit {status}\n\
+                         fi\n\
+                         IFS= read -r request\n\
+                         echo 'Freerouting failed during startup' >&2; exit 1\n"
+                    ),
+                );
+            };
+            // A compatible runtime and a failed version probe both allow the
+            // real launch, whose diagnostics and capture remain available.
+            write_java(25, 0);
+            let compatible = route(&temp.path().join("crash.ses")).await;
+            write_java(21, 1);
+            let inconclusive = route(&temp.path().join("crash.ses")).await;
+            let counts = || {
+                reporter
+                    .list_pending()
+                    .iter()
+                    .map(|report| report.count)
+                    .collect::<Vec<_>>()
+            };
+            let before = counts();
+            write_executable_script(&java, "#!/nonexistent-copperpour-test-interpreter\n");
+            let missing = route(&ses).await;
+            write_java(21, 0);
+            let old = route(&ses).await;
+            let after_refusals = counts();
+
+            // Java itself is executable, but the interpreter cannot be run.
+            write_executable_script(&java, "#!/dev/null\n");
+            let probe_error = std::process::Command::new(&java)
+                .arg("-version")
+                .output()
+                .unwrap_err();
+            assert_eq!(probe_error.kind(), std::io::ErrorKind::PermissionDenied);
+            let denied = route(&temp.path().join("denied.ses")).await;
+            (
+                [compatible, inconclusive],
+                missing,
+                old,
+                output_dir.exists(),
+                (before, after_refusals),
+                (denied, probe_error, counts().iter().sum::<u32>()),
+                sent.load(std::sync::atomic::Ordering::Relaxed),
+            )
+        });
+        match previous {
+            Some(value) => std::env::set_var("JAVA_HOME", value),
+            None => std::env::remove_var("JAVA_HOME"),
+        }
+
+        let error_body = |response: Option<crate::mcp::protocol::JsonRpcResponse>| {
+            let result = response.unwrap().result.unwrap();
+            assert_eq!(result["isError"], true, "{result}");
+            serde_json::from_str::<serde_json::Value>(
+                result["content"][0]["text"].as_str().unwrap(),
+            )
+            .unwrap()
+        };
+        for response in crashes {
+            let crash = error_body(response);
+            assert_eq!(crash["error"]["kind"], "handler_error", "{crash}");
+            assert!(crash["message"]
+                .as_str()
+                .unwrap()
+                .contains("Freerouting failed during startup"));
+        }
+        for (response, reason) in [
+            (
+                missing,
+                format!(
+                    "Could not launch Java at {}. Install a JDK, or point JAVA_HOME at one.",
+                    java.display()
+                ),
+            ),
+            (
+                old,
+                format!(
+                    "This Freerouting JAR needs Java 25 or later, but {} is Java 21. \
+                     Install a newer JDK, or point JAVA_HOME at one.",
+                    java.display()
+                ),
+            ),
+        ] {
+            let body = error_body(response);
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+            assert_eq!(body["error"]["operation"], "route_specctra_dsn", "{body}");
+            assert_eq!(body["error"]["reasons"], json!([reason]), "{body}");
+            assert_eq!(body["message"], format!("{reason} Nothing was routed."));
+        }
+        assert!(!output_created);
+        assert_eq!(counts, (vec![2], vec![2]));
+        let (denied, probe_error, total_captured) = denied;
+        let denied = error_body(denied);
+        assert_eq!(denied["error"]["kind"], "handler_error", "{denied}");
+        assert_eq!(
+            denied["error"]["reason"],
+            format!(
+                "Freerouting MCP routing failed: start local Freerouting MCP server: {probe_error}"
+            )
+        );
+        assert_eq!(total_captured, 3);
+        assert_eq!(sent, 0);
+    }
+
     /// A recent enough Java whose JAR does not run is not `available`, and
     /// the note says why.
     #[cfg(unix)]
@@ -1559,7 +1739,10 @@ mod freerouting_tests {
             .unwrap_or_else(|e| e.into_inner());
         let body = block_on(served_check_with_fake_java(
             "#!/bin/sh\n\
-             if [ \"$1\" = -version ]; then echo 'openjdk version \"25.0.1\" 2025-10-21' >&2; exit 0; fi\n\
+             if [ \"$1\" = -version ]; then\n\
+               echo 'Picked up JAVA_TOOL_OPTIONS: -Dnote=\"version \"21\"\"' >&2\n\
+               echo 'openjdk version \"25.0.1\" 2025-10-21' >&2; exit 0\n\
+             fi\n\
              for last; do :; done\n\
              if [ \"$last\" = -help ]; then\n\
                echo '2026-11-28 07:58:17.477 INFO   Freerouting v2.6.0 (build-date: 2026-11-25)'; exit 0\n\
@@ -1567,6 +1750,7 @@ mod freerouting_tests {
              echo 'WARN   Unknown command line argument: --version' >&2; exit 1\n",
         ));
         assert_eq!(body["available"], true, "{body}");
+        assert_eq!(body["java_release"], 25, "{body}");
         assert_eq!(body["version_checked"], true, "{body}");
         assert_eq!(body["freerouting_version"], "2.6.0", "{body}");
         assert!(body.get("note").is_none(), "{body}");

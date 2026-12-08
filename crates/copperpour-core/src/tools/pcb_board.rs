@@ -384,6 +384,9 @@ where
         LiveBoard::Uncertain(message) => {
             BoardWrite::Refused(crate::tools::ipc_uncertain_result(&message))
         }
+        LiveBoard::Malformed(message) => {
+            BoardWrite::Refused(crate::tools::malformed_reply_result(&message))
+        }
         LiveBoard::ItemRejected(failure) => {
             BoardWrite::Refused(crate::tools::ipc_failure_result(failure))
         }
@@ -483,6 +486,27 @@ pub(crate) fn preflight_refusal_result(
         )
     } else {
         CallToolResult::error_kind(kind, message)
+    }
+}
+
+/// The statuses KiCad answers before it handles a command at all: `AS_BUSY`
+/// while a modal dialog, an interactive tool or a zone refill holds the
+/// editor, `AS_NOT_READY` while KiCad starts.
+pub(crate) const UNREADY_STATUSES: [&str; 2] = ["AS_BUSY", "AS_NOT_READY"];
+
+/// Why KiCad cannot take requests, and what the caller does about it, for one
+/// of [`UNREADY_STATUSES`].
+pub(crate) fn unready(status: &str) -> (&'static str, &'static str) {
+    if status == "AS_BUSY" {
+        (
+            "KiCad is busy",
+            "Finish the dialog, tool or zone fill that holds it, then retry.",
+        )
+    } else {
+        (
+            "KiCad is not ready",
+            "Wait until it has started, closing any startup dialog, then retry.",
+        )
     }
 }
 
@@ -728,6 +752,7 @@ pub(crate) async fn refuse_if_board_open_in_kicad(
             | LiveBoard::Unserved { .. }
             | LiveBoard::NotOpen { .. } => None,
             LiveBoard::Uncertain(message) => Some(crate::tools::ipc_uncertain_result(&message)),
+            LiveBoard::Malformed(message) => Some(crate::tools::malformed_reply_result(&message)),
             LiveBoard::ItemRejected(
                 failure @ copperpour_ipc::IpcFailure::ItemRejected {
                     rollback: copperpour_ipc::client::ItemRejectionRollback::Unconfirmed,
@@ -769,6 +794,9 @@ pub(crate) const FILE_ONLY_EDIT_WARNING: &str =
 pub(crate) enum PadConnection {
     Solid,
     Thermal,
+    /// Thermal reliefs on plated through-hole pads, other pads solid
+    /// (KiCad 10.0.8 `pcbnew/drc/drc_engine.cpp:989-1007`).
+    ThermalPth,
     None,
 }
 
@@ -778,9 +806,10 @@ impl PadConnection {
         match value.unwrap_or("thermal") {
             "solid" => Ok(Self::Solid),
             "thermal" => Ok(Self::Thermal),
+            "thermal_pth" => Ok(Self::ThermalPth),
             "none" => Ok(Self::None),
             other => Err(format!(
-                "Unknown pad_connection '{other}'. Expected 'solid', 'thermal' or 'none'."
+                "Unknown pad_connection '{other}'. Expected 'solid', 'thermal', 'thermal_pth' or 'none'."
             )),
         }
     }
@@ -790,7 +819,21 @@ impl PadConnection {
         match self {
             Self::Solid => ZoneConnectionStyle::ZcsFull,
             Self::Thermal => ZoneConnectionStyle::ZcsThermal,
+            Self::ThermalPth => ZoneConnectionStyle::ZcsPthThermal,
             Self::None => ZoneConnectionStyle::ZcsNone,
+        }
+    }
+
+    /// The connection KiCad reports for a zone over IPC; `None` for one this
+    /// tool does not name, such as `ZCS_INHERITED`.
+    pub(crate) fn from_ipc(value: i32) -> Option<Self> {
+        use copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle;
+        match ZoneConnectionStyle::try_from(value).ok()? {
+            ZoneConnectionStyle::ZcsFull => Some(Self::Solid),
+            ZoneConnectionStyle::ZcsThermal => Some(Self::Thermal),
+            ZoneConnectionStyle::ZcsPthThermal => Some(Self::ThermalPth),
+            ZoneConnectionStyle::ZcsNone => Some(Self::None),
+            _ => None,
         }
     }
 
@@ -801,16 +844,208 @@ impl PadConnection {
         match self {
             Self::Solid => " yes",
             Self::Thermal => "",
+            Self::ThermalPth => " thru_hole_only",
             Self::None => " no",
         }
     }
 
-    fn as_str(self) -> &'static str {
+    /// The connection a saved `(connect_pads …)` gives, read as KiCad 10.0.8's
+    /// parser reads it: no token is thermal (`pcb_io_kicad_sexpr_parser.cpp:8012`,
+    /// `:8086-8116`). `None` for a token it does not take.
+    pub(crate) fn from_sexp_token(token: Option<&str>) -> Option<Self> {
+        match token {
+            None => Some(Self::Thermal),
+            Some("yes") => Some(Self::Solid),
+            Some("thru_hole_only") => Some(Self::ThermalPth),
+            Some("no") => Some(Self::None),
+            Some(_) => None,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Solid => "solid",
             Self::Thermal => "thermal",
+            Self::ThermalPth => "thermal_pth",
             Self::None => "none",
         }
+    }
+}
+
+/// The `island_removal` argument: which isolated islands of a zone's fill
+/// KiCad removes (`ISLAND_REMOVAL_MODE`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum IslandRemoval {
+    Always,
+    Never,
+    /// Those smaller than the zone's minimum island area.
+    Area,
+}
+
+impl IslandRemoval {
+    /// `always` is KiCad's default for a new zone (`zone_settings.cpp:81`), so
+    /// it is ours.
+    fn parse(value: &serde_json::Value) -> Result<Self, CallToolResult> {
+        match value {
+            serde_json::Value::Null => Ok(Self::Always),
+            serde_json::Value::String(name) => match name.as_str() {
+                "always" => Ok(Self::Always),
+                "never" => Ok(Self::Never),
+                "area" => Ok(Self::Area),
+                other => Err(invalid_arg(
+                    "island_removal",
+                    &format!("unknown value '{other}'; expected 'always', 'never' or 'area'"),
+                )),
+            },
+            _ => Err(invalid_arg(
+                "island_removal",
+                "must be 'always', 'never' or 'area'",
+            )),
+        }
+    }
+
+    fn as_ipc(self) -> copperpour_ipc::gen::kiapi::board::types::IslandRemovalMode {
+        use copperpour_ipc::gen::kiapi::board::types::IslandRemovalMode;
+        match self {
+            Self::Always => IslandRemovalMode::IrmAlways,
+            Self::Never => IslandRemovalMode::IrmNever,
+            Self::Area => IslandRemovalMode::IrmArea,
+        }
+    }
+
+    /// The mode KiCad reports for a zone over IPC; `None` for `IRM_UNKNOWN`.
+    pub(crate) fn from_ipc(value: i32) -> Option<Self> {
+        use copperpour_ipc::gen::kiapi::board::types::IslandRemovalMode;
+        match IslandRemovalMode::try_from(value).ok()? {
+            IslandRemovalMode::IrmAlways => Some(Self::Always),
+            IslandRemovalMode::IrmNever => Some(Self::Never),
+            IslandRemovalMode::IrmArea => Some(Self::Area),
+            IslandRemovalMode::IrmUnknown => None,
+        }
+    }
+
+    /// `(island_removal_mode N)`: `ISLAND_REMOVAL_MODE`'s value.
+    fn file_mode(self) -> u8 {
+        match self {
+            Self::Always => 0,
+            Self::Never => 1,
+            Self::Area => 2,
+        }
+    }
+
+    /// The mode a saved `(island_removal_mode N)` gives, read as KiCad 10.0.8's
+    /// parser reads it: a value it does not take leaves `always`
+    /// (`pcb_io_kicad_sexpr_parser.cpp:8006-8007`, `:8262-8269`).
+    pub(crate) fn from_file_mode(mode: i64) -> Self {
+        match mode {
+            1 => Self::Never,
+            2 => Self::Area,
+            _ => Self::Always,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::Never => "never",
+            Self::Area => "area",
+        }
+    }
+}
+
+/// KiCad's minimum island area for a new zone, in mm² (`zone_settings.cpp:82`).
+pub(crate) const DEFAULT_MIN_ISLAND_AREA_MM2: f64 = 10.0;
+
+/// The largest island area a KiCad board file holds, in mm²: KiCad 10.0.8
+/// reads `(island_area_min …)` as an `int` of mm² × 10⁶, clamped at
+/// `INT_MAX - 10` (`pcb_io_kicad_sexpr_parser.cpp:94`, `:217-227`, `:8271-8276`).
+pub(crate) const MAX_MIN_ISLAND_AREA_MM2: f64 = (i32::MAX - 10) as f64 / 1_000_000.0;
+
+/// A zone's thermal relief and island removal, as `add_zone`'s arguments give
+/// them, KiCad's defaults for those left out, a spoke no narrower than
+/// `min_width`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct ZoneFill {
+    thermal_gap: f64,
+    thermal_spoke_width: f64,
+    islands: IslandRemoval,
+    /// Only with [`IslandRemoval::Area`].
+    min_island_area_mm2: Option<f64>,
+}
+
+impl ZoneFill {
+    fn from_args(args: &serde_json::Value, min_width: f64) -> Result<Self, CallToolResult> {
+        let thermal_gap = optional_positive_mm(args, "thermal_gap")?
+            .unwrap_or(copperpour_ipc::builders::ZONE_THERMAL_RELIEF_MM);
+        // KiCad's fill draws no spoke narrower than the zone's minimum width
+        // (`zone_filler.cpp:3499-3501`). A spoke width left out is at least
+        // min_width, as KiCad raises a pad's own spoke width to it
+        // (`drc_engine.cpp:1264-1272`); one given narrower is refused, as
+        // KiCad's zone dialog refuses it (`panel_zone_properties.cpp:418-422`).
+        let thermal_spoke_width = match optional_positive_mm(args, "thermal_spoke_width")? {
+            None => copperpour_ipc::builders::ZONE_THERMAL_RELIEF_MM.max(min_width),
+            Some(width)
+                if copperpour_ipc::builders::mm_to_nm(width)
+                    < copperpour_ipc::builders::mm_to_nm(min_width) =>
+            {
+                return Err(invalid_arg(
+                    "thermal_spoke_width",
+                    &format!(
+                        "{width} mm is narrower than min_width ({min_width} mm); KiCad's fill \
+                         draws no spoke narrower than a zone's minimum width. Pass a \
+                         thermal_spoke_width of at least min_width."
+                    ),
+                ));
+            }
+            Some(width) => width,
+        };
+        let islands = IslandRemoval::parse(&args["island_removal"])?;
+        let area = match &args["min_island_area_mm2"] {
+            serde_json::Value::Null => None,
+            value => match value.as_f64().filter(|area| area.is_finite()) {
+                Some(area) if (0.0..=MAX_MIN_ISLAND_AREA_MM2).contains(&area) => Some(area),
+                _ => {
+                    return Err(invalid_arg(
+                        "min_island_area_mm2",
+                        &format!(
+                            "must be a number of mm² from 0 to {MAX_MIN_ISLAND_AREA_MM2}, the \
+                             largest island area a KiCad board file holds"
+                        ),
+                    ))
+                }
+            },
+        };
+        let min_island_area_mm2 = match (islands, area) {
+            (IslandRemoval::Area, area) => Some(area.unwrap_or(DEFAULT_MIN_ISLAND_AREA_MM2)),
+            (_, None) => None,
+            (_, Some(_)) => {
+                return Err(invalid_arg(
+                    "min_island_area_mm2",
+                    "applies only with island_removal 'area'",
+                ))
+            }
+        };
+        Ok(Self {
+            thermal_gap,
+            thermal_spoke_width,
+            islands,
+            min_island_area_mm2,
+        })
+    }
+
+    /// The tokens KiCad 10.0.8 writes inside a zone's `(fill …)` after its
+    /// fill state, in its order (`pcb_io_kicad_sexpr.cpp:3000-3033`).
+    fn sexp(&self) -> String {
+        let area = match self.min_island_area_mm2 {
+            Some(area) => format!(" (island_area_min {area})"),
+            None => String::new(),
+        };
+        format!(
+            "(thermal_gap {}) (thermal_bridge_width {}) (island_removal_mode {}){area}",
+            self.thermal_gap,
+            self.thermal_spoke_width,
+            self.islands.file_mode()
+        )
     }
 }
 
@@ -834,10 +1069,19 @@ pub(crate) fn zone_schema() -> serde_json::Value {
             "priority":   { "type": "integer", "description": "Higher priority wins where zones overlap", "default": 0, "minimum": 0 },
             "pad_connection": {
                 "type": "string",
-                "description": "How the pour attaches to pads on its net",
-                "enum": ["solid", "thermal", "none"],
+                "description": "How the pour attaches to pads on its net; 'thermal_pth' gives plated through-hole pads thermal reliefs and other pads solid copper",
+                "enum": ["solid", "thermal", "thermal_pth", "none"],
                 "default": "thermal"
-            }
+            },
+            "thermal_gap": { "type": "number", "description": "Gap between a pad and the pour round its thermal relief, in mm", "default": copperpour_ipc::builders::ZONE_THERMAL_RELIEF_MM, "exclusiveMinimum": 0 },
+            "thermal_spoke_width": { "type": "number", "description": "Width of thermal relief spokes in mm, at least min_width: KiCad's fill draws no narrower spoke. Left out, 0.5 or min_width if wider", "exclusiveMinimum": 0 },
+            "island_removal": {
+                "type": "string",
+                "description": "Which isolated islands of the fill KiCad removes: all, none, or those smaller than min_island_area_mm2",
+                "enum": ["always", "never", "area"],
+                "default": "always"
+            },
+            "min_island_area_mm2": { "type": "number", "description": "With island_removal 'area' only, the smallest island kept, in mm²; 10 if left out", "minimum": 0, "maximum": MAX_MIN_ISLAND_AREA_MM2 }
         },
         "required": ["board", "net_name", "layer", "points"]
     })
@@ -1339,7 +1583,7 @@ fn format_npth_footprint(x: f64, y: f64, spec: &MountingHoleSpec) -> String {
 ///
 /// Only the fallback path writes this; the live-KiCad path goes through
 /// [`copperpour_ipc::builders::build_zone`], and the two are kept in step by
-/// sharing the thermal-relief and hatch-pitch constants.
+/// taking the same [`ZoneFill`] and sharing the hatch-pitch constant.
 #[allow(clippy::too_many_arguments)]
 fn format_zone_polygon(
     net: &copperpour_sexp::net::NetRef,
@@ -1350,6 +1594,7 @@ fn format_zone_polygon(
     name: &str,
     priority: u32,
     connection: PadConnection,
+    fill: &ZoneFill,
 ) -> String {
     let uuid = new_uuid();
     let pts: String = points
@@ -1370,16 +1615,16 @@ fn format_zone_polygon(
         format!("\n    (priority {priority})")
     };
     let connect = connection.sexp_token();
-    let thermal = copperpour_ipc::builders::ZONE_THERMAL_RELIEF_MM;
     let hatch_pitch = copperpour_ipc::builders::ZONE_BORDER_PITCH_MM;
     format!(
         "\n  (zone {net_nodes} {layer_node}{name_node} (uuid \"{uuid}\"){priority_node}\n    \
          (hatch edge {hatch_pitch})\n    (connect_pads{connect} (clearance {clearance}))\n    \
          (min_thickness {min_width})\n    \
-         (fill yes (thermal_gap {thermal}) (thermal_bridge_width {thermal}))\n    \
+         (fill yes {fill})\n    \
          (polygon (pts{pts}\n    ))\n  )",
         net_nodes = net.zone_net_nodes(),
         layer_node = net.zone_layer_node(layer),
+        fill = fill.sexp(),
     )
 }
 
@@ -1577,13 +1822,14 @@ pub fn tools() -> Vec<ToolDef> {
         .with_board_access(crate::tools::BoardAccess::MixedSource),
         tool!(
             "add_layer",
-            "Add a new inner copper or technical layer to the board layer stack.",
+            "Add a new inner copper or technical layer to the board layer stack, under the \
+             id KiCad gives its name. Refuses a layer the board already has.",
             json!({
                 "type": "object",
                 "properties": {
                     "board":       { "type": "string" },
                     "layer_name":  { "type": "string", "description": "KiCAD layer name (e.g. 'In1.Cu')" },
-                    "layer_type":  { "type": "string", "description": "Type: 'signal', 'power', 'mixed', 'jumper'", "default": "signal" }
+                    "layer_type":  { "type": "string", "description": "Copper: 'signal' (default), 'power', 'mixed', 'jumper'. User.1..User.45: 'user' (default), 'front', 'back'. Other layers: 'user'" }
                 },
                 "required": ["board", "layer_name"]
             }),
@@ -1718,7 +1964,11 @@ pub fn tools() -> Vec<ToolDef> {
              answers does it fall back to inserting the (zone …) S-expression into the file, \
              and that result carries a warning, because a file-only edit is invisible to an \
              open pcbnew and is lost on its next save. Refuses a net the board does not \
-             declare rather than binding copper to net 0.",
+             declare rather than binding copper to net 0, and a layer the live board has not \
+             enabled. A KiCad too busy to create the zone refuses as plan_blocked, nothing \
+             created; if KiCad creates the zone but is too busy to refill it, the result has \
+             zones_refilled: false and a warning: run refill_zones later rather than adding the \
+             zone again.",
             zone_schema(),
             |args, ctx| async move { handle_add_zone(args, ctx).await }
         )
@@ -2862,14 +3112,14 @@ async fn handle_add_layer(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    let layer_type = args["layer_type"].as_str().unwrap_or("signal");
 
     // Fail closed on a name KiCad does not define. The layer set is closed, and
     // a board carrying an unknown name does not open at all — so writing one
     // returns success and hands back a file the user cannot load. Verified
     // against KiCAD 10: `(53 "User.8" user)` loads, `(53 "TestLayer" user)` is
-    // refused with "Failed to load board".
-    if !copperpour_sexp::layers::is_canonical_name(&layer_name) {
+    // refused with "Failed to load board". A canonical name has the id KiCad
+    // gives it, which is the one written.
+    let Some(new_id) = copperpour_sexp::layers::kicad_id(&layer_name) else {
         return Ok(CallToolResult::error_kind(
             ToolErrorKind::InvalidArgument {
                 field: "layer_name".to_string(),
@@ -2881,6 +3131,31 @@ async fn handle_add_layer(
                  User.1..User.45, and the technical layers (Edge.Cuts, F.Mask, …). \
                  To give a layer your own label, add the canonical layer and set its \
                  user name — `(53 \"User.8\" user \"{layer_name}\")`."
+            ),
+        ));
+    };
+
+    // The types KiCad 10 writes for the layer (`formatBoardLayers`): a copper
+    // type on copper, `user`, `front` or `back` on `User.<n>`, and `user` on
+    // the rest. The first is the default.
+    let layer_types: &[&str] = if copperpour_sexp::layers::is_copper_name(&layer_name) {
+        &["signal", "power", "mixed", "jumper"]
+    } else if layer_name.starts_with("User.") {
+        &["user", "front", "back"]
+    } else {
+        &["user"]
+    };
+    let layer_type = args["layer_type"].as_str().unwrap_or(layer_types[0]);
+    if !layer_types.contains(&layer_type) {
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: "layer_type".to_string(),
+                reason: format!("KiCad does not give {layer_name} the type '{layer_type}'"),
+            },
+            format!(
+                "KiCad does not give {layer_name} the type '{layer_type}'; it takes one of \
+                 {}. Nothing was written.",
+                layer_types.join(", ")
             ),
         ));
     }
@@ -2918,10 +3193,7 @@ async fn handle_add_layer(
         }
     };
 
-    // Determine the next available inner copper ID (first unused ID in 1-30 range).
-    // The ids have to be read by shape — see copperpour_sexp::layers. Reading them
-    // with find_all("") returned nothing, so every call allocated id 1 and
-    // duplicated In1.Cu on any board that already had an inner layer.
+    // A layer the table already has is refused, not written a second time.
     let tree = match parse_sexp(&content) {
         Ok(tree) => tree,
         Err(error) => {
@@ -2935,22 +3207,18 @@ async fn handle_add_layer(
             ));
         }
     };
-    let used_ids: std::collections::HashSet<i32> = copperpour_sexp::layers::layers(&tree)
+    if copperpour_sexp::layers::layers(&tree)
         .iter()
-        .map(|l| l.id)
-        .collect();
-    let new_id = match (1..=30).find(|id| !used_ids.contains(id)) {
-        Some(id) => id,
-        None => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::PlanBlocked {
-                    operation: "add_layer".to_string(),
-                    reasons: vec!["No free inner copper layer id: 1-30 are all in use".to_string()],
-                },
-                "No free inner copper layer id: 1-30 are all in use".to_string(),
-            ))
-        }
-    };
+        .any(|layer| layer.name == layer_name)
+    {
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: "layer_name".to_string(),
+                reason: format!("'{layer_name}' is already in the board's layer table"),
+            },
+            format!("'{layer_name}' is already in the board's layer table. Nothing was written."),
+        ));
+    }
     // Insert after the last entry rather than immediately before the close, so
     // the newline and indent that already sit in front of `)` stay in front of
     // it and the block keeps KiCad's own layout.
@@ -3812,6 +4080,16 @@ fn gr_text_landed(
     Ok(())
 }
 
+/// Why KiCad cannot take a command now, and what the caller does about it,
+/// when `error` is KiCad answering one of [`UNREADY_STATUSES`]. A KiCad still
+/// starting refuses the board lookup before `add_zone` gets this far.
+fn unready_status(error: &anyhow::Error) -> Option<(&'static str, &'static str)> {
+    let status = copperpour_ipc::client::ApiStatusError::from_error(error)?;
+    UNREADY_STATUSES
+        .contains(&status.code_name.as_str())
+        .then(|| unready(&status.code_name))
+}
+
 /// Shared implementation of `add_zone` and its `add_copper_pour` alias.
 ///
 /// IPC first: with KiCAD live on the board, the zone is created through the
@@ -3852,6 +4130,10 @@ pub(crate) async fn add_zone_impl(
                 message,
             ))
         }
+    };
+    let fill = match ZoneFill::from_args(args, min_width) {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
     };
     let pts_arr = match args["points"].as_array() {
         Some(a) => a.clone(),
@@ -3904,8 +4186,35 @@ pub(crate) async fn add_zone_impl(
     let layer_ipc = layer.clone();
     let name_ipc = zone_name.clone();
     let points_ipc = points.clone();
-    let ipc_attempt = attempt_ipc_write(ctx, &board_path, "zone", move |c| {
-        c.add_zone(&copperpour_ipc::builders::ZoneSpec {
+    // KiCad rejects a zone with no layer on the board as a generic item
+    // rejection; named here, before anything is sent, it is the caller's
+    // `layer` to correct.
+    let ipc_attempt = attempt_ipc_write_in(ctx, &board_path, "zone", move |c, document| {
+        // KiCad answering busy or not ready before handling a command means
+        // no zone exists. The refusal wraps KiCad's answer, so its status
+        // stays the recovery evidence.
+        let refuse_unready = |error: anyhow::Error| match unready_status(&error) {
+            Some((cause, advice)) => {
+                let mut refusal = copperpour_ipc::PreflightRefusal::check_incomplete(
+                    format!("{cause}, so no zone was created"),
+                    &error,
+                );
+                refusal.reason = format!("{}. {advice}", refusal.reason);
+                error.context(refusal)
+            }
+            None => error,
+        };
+        let enabled = c
+            .get_enabled_layers_in(document)
+            .map_err(refuse_unready)?
+            .layers;
+        if !enabled.iter().any(|enabled| enabled.name == layer_ipc) {
+            return Ok(Err(enabled
+                .into_iter()
+                .map(|layer| layer.name)
+                .collect::<Vec<_>>()));
+        }
+        let spec = copperpour_ipc::builders::ZoneSpec {
             layer: &layer_ipc,
             net_name: &net_ipc,
             points: &points_ipc,
@@ -3914,19 +4223,54 @@ pub(crate) async fn add_zone_impl(
             name: &name_ipc,
             priority,
             connection: connection.as_ipc(),
-        })
+            thermal_gap_mm: fill.thermal_gap,
+            thermal_spoke_width_mm: fill.thermal_spoke_width,
+            island_mode: fill.islands.as_ipc(),
+            // KiCad keeps the area it is sent whatever the mode (`zone.cpp:408`),
+            // and a closed board's zone without `(island_area_min …)` reloads
+            // with the default, so that is what is sent outside `area`.
+            min_island_area_mm2: fill
+                .min_island_area_mm2
+                .unwrap_or(DEFAULT_MIN_ISLAND_AREA_MM2),
+        };
+        let added = c.add_zone(&spec).map_err(refuse_unready)?;
+        // Once the zone exists, KiCad refusing the refill because it is busy
+        // leaves an unfilled zone, which a retry would duplicate.
+        let unfilled = match added.refill {
+            Ok(()) => None,
+            Err(error) if unready_status(&error).is_some() => Some(format!("{error:#}")),
+            Err(error) => return Err(error),
+        };
+        let zone_id = added.id;
+        Ok(Ok((zone_id, unfilled)))
     })
     .await?;
 
     let fallback_reason = match ipc_attempt {
         BoardWrite::Refused(err) => return Ok(err),
-        BoardWrite::Ipc(zone_id) => {
+        BoardWrite::Ipc(Err(enabled)) => {
+            return Ok(crate::tools::invalid_arg(
+                "layer",
+                &format!(
+                    "layer '{layer}' is not enabled on the board; enabled: {}",
+                    enabled.join(", ")
+                ),
+            ))
+        }
+        BoardWrite::Ipc(Ok((zone_id, unfilled))) => {
             let mut body = describe();
             body["source"] = json!("ipc");
             body["zone_id"] = match zone_id {
                 Some(id) => json!(id),
                 None => serde_json::Value::Null,
             };
+            if let Some(refused) = unfilled {
+                body["zones_refilled"] = json!(false);
+                body["warning"] = json!(format!(
+                    "The zone was created but not filled: KiCad refused the refill ({refused}). \
+                     Do not add it again; run refill_zones once KiCad is free."
+                ));
+            }
             return Ok(CallToolResult::json(&body));
         }
         BoardWrite::File(reason) => reason,
@@ -3950,7 +4294,7 @@ pub(crate) async fn add_zone_impl(
         ));
     };
     let zone_sexp = format_zone_polygon(
-        &net, &layer, clearance, min_width, &points, &zone_name, priority, connection,
+        &net, &layer, clearance, min_width, &points, &zone_name, priority, connection, &fill,
     );
 
     let close_pos = content.rfind(')').unwrap_or(content.len());
@@ -4146,18 +4490,63 @@ mod layers_block_tests {
         assert!(checked > 90, "only {checked} layers checked");
     }
 
-    #[test]
-    fn ids_in_use_are_seen_so_a_new_layer_does_not_collide() {
-        // The regression this PR is about: with the ids unreadable, the free-id
-        // search always returned 1 and duplicated an existing In1.Cu.
-        let four_layer = "(kicad_pcb\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t\t(1 \"In1.Cu\" signal)\n\t\t(2 \"B.Cu\" signal)\n\t)\n)";
-        let tree = parse_sexp(four_layer).unwrap();
-        let used: std::collections::HashSet<i32> = copperpour_sexp::layers::layers(&tree)
-            .iter()
-            .map(|l| l.id)
-            .collect();
-        assert!(used.contains(&1));
-        assert_eq!((1..=30).find(|id| !used.contains(id)), Some(3));
+    /// #907 through the served dispatch: five layers added to a KiCad 10 board
+    /// get the ids and types KiCad 10.0.8 writes for them when it resaves the
+    /// board (`add_layer_kicad10.README.md`).
+    #[tokio::test]
+    async fn add_layer_writes_the_ids_and_types_kicad_writes() {
+        let kicad = include_str!("../../tests/fixtures/add_layer_kicad10.kicad_pcb");
+        let table = |content: &str| {
+            copperpour_sexp::layers::layers(&parse_sexp(content).unwrap())
+                .into_iter()
+                .map(|layer| (layer.name, (layer.id, layer.kind)))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::write(
+            &board,
+            include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        )
+        .unwrap();
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        for (layer_name, layer_type) in [
+            ("User.1", None),
+            ("In1.Cu", None),
+            ("In2.Cu", Some("power")),
+            ("Eco1.User", None),
+            ("User.2", Some("front")),
+        ] {
+            let mut arguments = json!({"board": board, "layer_name": layer_name});
+            if let Some(layer_type) = layer_type {
+                arguments["layer_type"] = json!(layer_type);
+            }
+            let response = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0",
+                    "id": 907,
+                    "method": "tools/call",
+                    "params": {"name": "add_layer", "arguments": arguments}
+                }))
+                .await
+                .unwrap();
+            let result = response.result.unwrap();
+            assert_ne!(result["isError"], json!(true), "{result}");
+            let body: serde_json::Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            let (id, kind) = &table(kicad)[layer_name];
+            assert_eq!(body["id"], json!(id), "{layer_name}");
+            assert_eq!(body["type"], json!(kind), "{layer_name}");
+        }
+        assert_eq!(
+            table(&std::fs::read_to_string(&board).unwrap()),
+            table(kicad)
+        );
     }
 }
 
@@ -4213,6 +4602,18 @@ pub(crate) mod board_mock {
         refused: Vec<kiapi::common::types::KiCadObjectType>,
         respond: impl Fn(&prost_types::Any) -> Option<prost_types::Any> + Send + 'static,
     ) -> MockIpcServer {
+        spawn_kicad_holding_board_with_reply_override(board, refused, |_| None, respond)
+    }
+
+    /// Also let a test replace the IPC envelope for selected commands.
+    pub fn spawn_kicad_holding_board_with_reply_override(
+        board: &std::path::Path,
+        refused: Vec<kiapi::common::types::KiCadObjectType>,
+        override_reply: impl Fn(&prost_types::Any) -> Option<kiapi::common::ApiResponse>
+            + Send
+            + 'static,
+        respond: impl Fn(&prost_types::Any) -> Option<prost_types::Any> + Send + 'static,
+    ) -> MockIpcServer {
         use prost::Message;
         let documents = vec![board_document(&board.to_string_lossy())];
         MockIpcServer::spawn("board-refusing-classes", move |request| {
@@ -4227,6 +4628,9 @@ pub(crate) mod board_mock {
                     message,
                 }
             };
+            if let Some(response) = override_reply(&command) {
+                return response;
+            }
             if command.type_url.ends_with("GetOpenDocuments") {
                 return reply(
                     kiapi::common::ApiStatusCode::AsOk,
@@ -7387,11 +7791,224 @@ mod zone_net_format_tests {
         let z = &after[after.find("(zone").expect("zone written")..];
         assert!(z.contains("(connect_pads (clearance 0.2))"), "{z}");
         assert!(z.contains("(min_thickness 0.2)"), "{z}");
+        assert!(
+            z.contains(
+                "(fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5) (island_removal_mode 0))"
+            ),
+            "{z}"
+        );
         assert!(!z.contains("(priority"), "priority 0 is implicit: {z}");
         assert!(
             !z.contains("(name"),
             "an unnamed zone gets no name node: {z}"
         );
+    }
+
+    #[tokio::test]
+    async fn the_thermal_and_island_settings_reach_the_s_expression() {
+        let (result, after) = zone_with(
+            KICAD_10,
+            json!({
+                "pad_connection": "thermal_pth", "thermal_gap": 0.3, "thermal_spoke_width": 0.4,
+                "island_removal": "area", "min_island_area_mm2": 2.5
+            }),
+        )
+        .await;
+        assert!(!result.is_error, "{}", text_of(&result));
+        let z = &after[after.find("(zone").expect("zone written")..];
+        assert!(z.contains("(connect_pads thru_hole_only (clearance"), "{z}");
+        assert!(
+            z.contains(
+                "(fill yes (thermal_gap 0.3) (thermal_bridge_width 0.4) (island_removal_mode 2) \
+                 (island_area_min 2.5))"
+            ),
+            "{z}"
+        );
+
+        let (result, after) = zone_with(KICAD_10, json!({ "island_removal": "never" })).await;
+        assert!(!result.is_error, "{}", text_of(&result));
+        let z = &after[after.find("(zone").expect("zone written")..];
+        assert!(z.contains("(island_removal_mode 1))"), "{z}");
+        assert!(!z.contains("island_area_min"), "{z}");
+
+        let (_, after) = zone_with(KICAD_10, json!({ "island_removal": "area" })).await;
+        let z = &after[after.find("(zone").expect("zone written")..];
+        assert!(
+            z.contains("(island_removal_mode 2) (island_area_min 10))"),
+            "KiCad's default area: {z}"
+        );
+    }
+
+    /// Every argument this change adds is refused by name when it cannot be
+    /// sent, and nothing is written.
+    #[tokio::test]
+    async fn each_bad_thermal_or_island_argument_is_refused_by_name() {
+        for (extra, field) in [
+            (json!({ "thermal_gap": 0 }), "thermal_gap"),
+            (json!({ "thermal_gap": "0.3" }), "thermal_gap"),
+            (
+                json!({ "thermal_spoke_width": -0.4 }),
+                "thermal_spoke_width",
+            ),
+            (json!({ "island_removal": "small" }), "island_removal"),
+            (json!({ "island_removal": 2 }), "island_removal"),
+            (
+                json!({ "island_removal": "area", "min_island_area_mm2": -1 }),
+                "min_island_area_mm2",
+            ),
+            (
+                json!({ "island_removal": "area", "min_island_area_mm2": 2147.484 }),
+                "min_island_area_mm2",
+            ),
+            (json!({ "min_island_area_mm2": 2.5 }), "min_island_area_mm2"),
+            (
+                json!({ "island_removal": "never", "min_island_area_mm2": 2.5 }),
+                "min_island_area_mm2",
+            ),
+        ] {
+            let (result, after) = zone_with(KICAD_10, extra.clone()).await;
+            assert!(result.is_error, "{extra}: {}", text_of(&result));
+            let body = body_of(&result);
+            assert_eq!(
+                body["error"]["kind"],
+                json!("invalid_argument"),
+                "{extra}: {body}"
+            );
+            assert_eq!(body["error"]["field"], json!(field), "{extra}: {body}");
+            assert_eq!(after, KICAD_10, "{extra}: file must be untouched");
+        }
+    }
+
+    /// KiCad's zone dialog refuses a spoke narrower than the minimum width,
+    /// and so does `add_zone`.
+    #[tokio::test]
+    async fn a_spoke_narrower_than_the_minimum_width_is_refused() {
+        let extra = json!({ "min_width": 0.3, "thermal_spoke_width": 0.25 });
+        let (result, after) = zone_with(KICAD_10, extra.clone()).await;
+        assert!(result.is_error, "{extra}: {}", text_of(&result));
+        let body = body_of(&result);
+        assert_eq!(
+            body["error"]["field"],
+            json!("thermal_spoke_width"),
+            "{extra}: {body}"
+        );
+        assert!(
+            body["error"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("narrower than min_width"),
+            "{extra}: {body}"
+        );
+        assert_eq!(after, KICAD_10, "{extra}: file must be untouched");
+        let (result, _) = zone_with(
+            KICAD_10,
+            json!({ "min_width": 0.6, "thermal_spoke_width": 0.6 }),
+        )
+        .await;
+        assert!(!result.is_error, "{}", text_of(&result));
+    }
+
+    /// A spoke width left out is KiCad's 0.5 mm, or `min_width` where that is
+    /// wider, so the fill does not skip it as narrower than the zone allows.
+    #[tokio::test]
+    async fn a_spoke_left_out_is_at_least_the_minimum_width() {
+        for (min_width, spoke) in [(0.3, "0.5"), (0.6, "0.6")] {
+            let (result, after) = zone_with(KICAD_10, json!({ "min_width": min_width })).await;
+            assert!(!result.is_error, "{min_width}: {}", text_of(&result));
+            let z = &after[after.find("(zone").expect("zone written")..];
+            assert!(
+                z.contains(&format!("(thermal_bridge_width {spoke})")),
+                "{min_width}: {z}"
+            );
+        }
+    }
+
+    /// Served, both zone tools refuse the new arguments by name, at the schema
+    /// gate or in the handler, write nothing, and add no pending report.
+    #[tokio::test]
+    async fn the_thermal_and_island_refusals_are_served_by_both_zone_tools() {
+        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .expect("handler builds");
+        #[cfg(feature = "issue-reporting")]
+        let reports = tempfile::tempdir().unwrap();
+        #[cfg(feature = "issue-reporting")]
+        let reporter = {
+            use crate::issue_reporting::{IssueReporter, IssueReportingConfig};
+            let reporter = std::sync::Arc::new(IssueReporter::with_overrides(
+                IssueReportingConfig {
+                    enabled: true,
+                    capture: true,
+                    automatic: false,
+                },
+                None,
+                Some(reports.path().join("pending-reports")),
+                None,
+                None,
+                "stdio".into(),
+                None,
+            ));
+            handler.set_issue_reporter(reporter.clone());
+            let config = reporter.effective_config();
+            assert!(config.enabled && config.capture && !config.automatic);
+            reporter
+        };
+        for tool in ["add_zone", "add_copper_pour"] {
+            for (extra, field) in [
+                (json!({ "thermal_gap": 0 }), "thermal_gap"),
+                (json!({ "island_removal": "small" }), "island_removal"),
+                (
+                    json!({ "island_removal": "area", "min_island_area_mm2": 3000 }),
+                    "min_island_area_mm2",
+                ),
+                (
+                    json!({ "min_width": 0.3, "thermal_spoke_width": 0.25 }),
+                    "thermal_spoke_width",
+                ),
+                (json!({ "min_island_area_mm2": 2.5 }), "min_island_area_mm2"),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("board.kicad_pcb");
+                std::fs::write(&path, KICAD_10).unwrap();
+                let mut args = json!({
+                    "board": path.to_str().unwrap(), "net_name": "GND", "layer": "B.Cu",
+                    "points": [ {"x": 0.0, "y": 0.0}, {"x": 10.0, "y": 0.0}, {"x": 10.0, "y": 10.0} ]
+                });
+                for (key, value) in extra.as_object().unwrap() {
+                    args[key] = value.clone();
+                }
+                let result =
+                    crate::tools::project_file_writer_tests::served_call(&handler, tool, args)
+                        .await;
+                let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+                assert!(result.is_error, "{tool} {extra}: {body}");
+                assert_eq!(
+                    body["error"]["kind"],
+                    json!("invalid_argument"),
+                    "{tool} {extra}: {body}"
+                );
+                assert_eq!(
+                    body["error"]["field"],
+                    json!(field),
+                    "{tool} {extra}: {body}"
+                );
+                assert!(
+                    body["message"].as_str().unwrap().contains(field)
+                        && !body["error"]["reason"].as_str().unwrap().is_empty(),
+                    "{tool} {extra}: {body}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(&path).unwrap(),
+                    KICAD_10,
+                    "{tool} {extra}"
+                );
+                #[cfg(feature = "issue-reporting")]
+                assert!(reporter.list_pending().is_empty(), "{tool} {extra}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -7406,7 +8023,7 @@ mod zone_net_format_tests {
         let (result, after) =
             zone_with(KICAD_10, json!({ "pad_connection": "thermal_relief" })).await;
         assert!(result.is_error, "{}", text_of(&result));
-        assert!(text_of(&result).contains("'solid', 'thermal' or 'none'"));
+        assert!(text_of(&result).contains("'solid', 'thermal', 'thermal_pth' or 'none'"));
         assert_eq!(after, KICAD_10, "file must be untouched");
     }
 
@@ -8700,26 +9317,24 @@ mod structured_error_kind_tests {
             .unwrap()
             .contains("No (layers) section found"));
 
-        // 3. add_layer: all inner copper IDs 1..=30 in use -> plan_blocked
-        let full_layers = dir.path().join("full_layers.kicad_pcb");
-        let mut entries = String::from("    (0 \"F.Cu\" signal)\n");
-        for id in 1..=30 {
-            entries.push_str(&format!("    ({id} \"In{id}.Cu\" signal)\n"));
+        // 3. add_layer: a layer the table has, or a type KiCad does not give
+        // the layer -> invalid_argument, nothing written
+        let before = std::fs::read_to_string(&valid_board).unwrap();
+        for (layer_name, layer_type, field) in [
+            ("F.Cu", None, "layer_name"),
+            ("User.1", Some("signal"), "layer_type"),
+            ("Edge.Cuts", Some("front"), "layer_type"),
+            ("In1.Cu", Some("user"), "layer_type"),
+        ] {
+            let mut arguments = json!({ "board": valid_board, "layer_name": layer_name });
+            if let Some(layer_type) = layer_type {
+                arguments["layer_type"] = json!(layer_type);
+            }
+            let err = call_served(&handler, "add_layer", arguments.clone()).await;
+            assert_eq!(err["error"]["kind"], "invalid_argument", "{arguments}");
+            assert_eq!(err["error"]["field"], field, "{arguments}");
+            assert_eq!(std::fs::read_to_string(&valid_board).unwrap(), before);
         }
-        entries.push_str("    (31 \"B.Cu\" signal)\n");
-        std::fs::write(
-            &full_layers,
-            format!("(kicad_pcb (version 20241229) (generator \"pcbnew\")\n  (layers\n{entries}  )\n)\n"),
-        )
-        .unwrap();
-        let err = call_served(
-            &handler,
-            "add_layer",
-            json!({ "board": full_layers, "layer_name": "User.1" }),
-        )
-        .await;
-        assert_eq!(err["error"]["kind"], "plan_blocked");
-        assert_eq!(err["error"]["operation"], "add_layer");
 
         // 4. add_layer: unbalanced (layers) block -> malformed_file
         let unbalanced_layers = dir.path().join("unbalanced_layers.kicad_pcb");
@@ -9068,5 +9683,281 @@ mod structured_error_kind_tests {
             crate::mcp::error::extract_error_kind(&dup_err).as_deref(),
             Some("mutation_outcome_uncertain")
         );
+    }
+}
+
+/// #1225: an `add_zone` KiCad cannot take now, or on a layer the open board
+/// does not have, is refused by kind with no zone created; a zone KiCad made
+/// but would not yet fill is reported as made; any other rejection stays
+/// reported.
+#[cfg(all(test, feature = "issue-reporting"))]
+mod add_zone_live_refusal_tests {
+    use super::board_mock::spawn_kicad_holding_board_with_reply_override;
+    use super::mounting_hole_tests::blank_board;
+    use crate::mcp::handler::McpHandler;
+    use crate::tools::ServerConfig;
+    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::gen::kiapi::board::types::BoardLayer;
+    use kiapi::common::ApiStatusCode;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    /// A KiCad holding `board` with F.Cu and B.Cu and net GND, answering
+    /// `refused` (`CreateItems` or `RefillZones`) with `status` unless it is
+    /// `AS_OK`, and counting the `CreateItems` it receives.
+    fn kicad(
+        board: &std::path::Path,
+        refused: &'static str,
+        status: ApiStatusCode,
+        created: Arc<Mutex<usize>>,
+    ) -> crate::test_support::MockIpcServer {
+        spawn_kicad_holding_board_with_reply_override(
+            board,
+            Vec::new(),
+            move |command| {
+                if command.type_url.ends_with("CreateItems") {
+                    *created.lock().unwrap() += 1;
+                }
+                (command.type_url.ends_with(refused) && status != ApiStatusCode::AsOk).then(|| {
+                    kiapi::common::ApiResponse {
+                        status: Some(kiapi::common::ApiResponseStatus {
+                            status: status as i32,
+                            error_message: format!("{status:?}"),
+                        }),
+                        header: None,
+                        message: None,
+                    }
+                })
+            },
+            |command| {
+                use prost::Message;
+                if command.type_url.ends_with("GetBoardEnabledLayers") {
+                    Some(copperpour_ipc::builders::pack_any(
+                        &kiapi::board::commands::BoardEnabledLayersResponse {
+                            copper_layer_count: 2,
+                            layers: vec![BoardLayer::BlFCu as i32, BoardLayer::BlBCu as i32],
+                        },
+                        "kiapi.board.commands.BoardEnabledLayersResponse",
+                    ))
+                } else if command.type_url.ends_with("GetNets") {
+                    Some(copperpour_ipc::builders::pack_any(
+                        &kiapi::board::commands::NetsResponse {
+                            nets: vec![copperpour_ipc::builders::net("GND", 1)],
+                        },
+                        "kiapi.board.commands.NetsResponse",
+                    ))
+                } else if command.type_url.ends_with("CreateItems") {
+                    let request =
+                        kiapi::common::commands::CreateItems::decode(command.value.as_slice())
+                            .unwrap();
+                    Some(copperpour_ipc::builders::pack_any(
+                        &kiapi::common::commands::CreateItemsResponse {
+                            header: None,
+                            status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                            created_items: request
+                                .items
+                                .into_iter()
+                                .map(|item| kiapi::common::commands::ItemCreationResult {
+                                    status: Some(kiapi::common::commands::ItemStatus {
+                                        code: kiapi::common::commands::ItemStatusCode::IscOk as i32,
+                                        error_message: String::new(),
+                                    }),
+                                    // KiCad assigns the new zone its KIID.
+                                    item: Some(copperpour_ipc::builders::pack_any(
+                                        &kiapi::board::types::Zone {
+                                            id: Some(kiapi::common::types::Kiid {
+                                                value: "zone-1225".to_string(),
+                                            }),
+                                            ..kiapi::board::types::Zone::decode(
+                                                item.value.as_slice(),
+                                            )
+                                            .unwrap()
+                                        },
+                                        "kiapi.board.types.Zone",
+                                    )),
+                                })
+                                .collect(),
+                        },
+                        "kiapi.common.commands.CreateItemsResponse",
+                    ))
+                } else {
+                    None
+                }
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn busy_kicad_and_absent_layer_are_refused_without_a_report() {
+        for (case, layer, refused, status) in [
+            ("busy", "F.Cu", "CreateItems", ApiStatusCode::AsBusy),
+            // A KiCad that is still starting refuses the board lookup before
+            // this, and stays a reported `handler_error` (#1282). This is one
+            // that stops being ready between the lookup and the create.
+            (
+                "not ready mid-call",
+                "F.Cu",
+                "CreateItems",
+                ApiStatusCode::AsNotReady,
+            ),
+            (
+                "layers not ready",
+                "F.Cu",
+                "GetBoardEnabledLayers",
+                ApiStatusCode::AsNotReady,
+            ),
+            ("absent layer", "In1.Cu", "CreateItems", ApiStatusCode::AsOk),
+            (
+                "rejected",
+                "F.Cu",
+                "CreateItems",
+                ApiStatusCode::AsBadRequest,
+            ),
+            ("refill busy", "F.Cu", "RefillZones", ApiStatusCode::AsBusy),
+            (
+                "refill rejected",
+                "F.Cu",
+                "RefillZones",
+                ApiStatusCode::AsBadRequest,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = blank_board(dir.path());
+            let before = std::fs::read(&board).unwrap();
+            let created = Arc::new(Mutex::new(0));
+            let server = kicad(&board, refused, status, created.clone());
+            let handler = McpHandler::new(ServerConfig {
+                ipc_address: server.address().to_string(),
+                auto_load_toolsets: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+
+            let response = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0", "id": 1225, "method": "tools/call",
+                    "params": {"name": "add_zone", "arguments": {
+                        "board": board, "net_name": "GND", "layer": layer,
+                        "points": [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": 10, "y": 10}]
+                    }}
+                }))
+                .await
+                .unwrap()
+                .result
+                .unwrap();
+            assert_eq!(
+                response["isError"],
+                case != "refill busy",
+                "{case}: {response}"
+            );
+            let body: serde_json::Value =
+                serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+            match case {
+                // The zone exists, unfilled: reported as made, not refused.
+                "refill busy" => {
+                    assert_eq!(body["zones_refilled"], false, "{body}");
+                    assert_eq!(body["zone_id"], "zone-1225", "{body}");
+                    assert!(
+                        body["warning"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("The zone was created but not filled"),
+                        "{body}"
+                    );
+                    assert_eq!(*created.lock().unwrap(), 1, "{case}");
+                }
+                "busy" | "not ready mid-call" => {
+                    let (premise, status) = if case == "busy" {
+                        ("KiCad is busy", "AS_BUSY")
+                    } else {
+                        ("KiCad is not ready", "AS_NOT_READY")
+                    };
+                    assert_eq!(body["error"]["kind"], "plan_blocked", "{case}: {body}");
+                    assert_eq!(body["error"]["operation"], "zone", "{case}: {body}");
+                    let reason = body["error"]["reasons"][0].as_str().unwrap();
+                    assert!(reason.starts_with(premise), "{case}: {body}");
+                    assert_eq!(body["recovery"]["evidence"]["status"], status, "{case}");
+                    assert_eq!(*created.lock().unwrap(), 1, "{case}");
+                }
+                // Refused before the zone is sent, with the create step's answer.
+                "layers not ready" => {
+                    assert_eq!(body["error"]["kind"], "plan_blocked", "{case}: {body}");
+                    let reason = body["error"]["reasons"][0].as_str().unwrap();
+                    assert!(reason.starts_with("KiCad is not ready"), "{case}: {body}");
+                    assert_eq!(
+                        body["recovery"]["evidence"]["status"], "AS_NOT_READY",
+                        "{case}"
+                    );
+                    assert_eq!(*created.lock().unwrap(), 0, "{case}");
+                }
+                "absent layer" => {
+                    assert_eq!(body["error"]["kind"], "invalid_argument", "{case}: {body}");
+                    assert_eq!(body["error"]["field"], "layer", "{case}: {body}");
+                    assert_eq!(
+                        body["error"]["reason"],
+                        "layer 'In1.Cu' is not enabled on the board; enabled: F.Cu, B.Cu"
+                    );
+                    assert_eq!(*created.lock().unwrap(), 0, "{case}");
+                }
+                // A refill refused for any other reason is not a busy editor:
+                // the failure stays a reported error, beside the zone made.
+                "refill rejected" => {
+                    assert_eq!(body["error"]["kind"], "handler_error", "{case}: {body}");
+                    assert_eq!(reporter.list_pending().len(), 1, "{case}");
+                    assert_eq!(*created.lock().unwrap(), 1, "{case}");
+                }
+                _ => {
+                    assert_eq!(body["error"]["kind"], "handler_error", "{case}: {body}");
+                    assert_eq!(reporter.list_pending().len(), 1, "{case}");
+                }
+            }
+            if !case.ends_with("rejected") {
+                assert!(reporter.list_pending().is_empty(), "{case}");
+            }
+            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0, "{case}");
+            assert_eq!(std::fs::read(&board).unwrap(), before, "{case}");
+        }
+    }
+
+    /// A KiCad that is still starting answers every request `AS_NOT_READY`,
+    /// the board lookup first, so `add_zone` never reaches `CreateItems`:
+    /// unchanged, a reported `handler_error`, as the migration note says
+    /// (typing it is #1282).
+    #[tokio::test]
+    async fn starting_kicad_stays_a_reported_handler_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = blank_board(dir.path());
+        let before = std::fs::read(&board).unwrap();
+        let server = crate::test_support::MockIpcServer::not_ready("add-zone-starting");
+        let handler = McpHandler::new(ServerConfig {
+            ipc_address: server.address().to_string(),
+            auto_load_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1225, "method": "tools/call",
+                "params": {"name": "add_zone", "arguments": {
+                    "board": board, "net_name": "GND", "layer": "F.Cu",
+                    "points": [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": 10, "y": 10}]
+                }}
+            }))
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(response["isError"], true, "{response}");
+        let body: serde_json::Value =
+            serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert_eq!(reporter.list_pending().len(), 1);
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(std::fs::read(&board).unwrap(), before);
     }
 }

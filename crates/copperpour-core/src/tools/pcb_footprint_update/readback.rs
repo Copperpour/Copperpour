@@ -99,13 +99,20 @@ fn verify_changed_domains(
     let differences = changed_domains(&observed, &expected)
         .with_context(|| format!("could not compare library changes on {}", change.reference))?;
     // Text effects and net ties have separate comparisons.
-    let missing: Vec<_> = differences
+    let mut missing: Vec<_> = differences
         .intersection(&change.changed_domains)
         .filter(|domain| !matches!(domain, ChangedDomain::TextEffects | ChangedDomain::NetTies))
         .collect();
+    let expectation =
+        if change.verify_reloaded_graphics && differences.contains(&ChangedDomain::Graphics) {
+            missing.push(&ChangedDomain::Graphics);
+            "sent library replacement"
+        } else {
+            "planned library changes"
+        };
     anyhow::ensure!(
         missing.is_empty(),
-        "updated footprint '{}' (KIID '{}') does not hold the planned library changes in {missing:?}",
+        "updated footprint '{}' (KIID '{}') does not hold the {expectation} in {missing:?}",
         change.reference,
         change.kiid
     );
@@ -228,6 +235,17 @@ pub(super) fn verify_post_commit_readback(
             if !matches {
                 return Err(format!(
                     "updated footprint '{}' does not hold the planned pad definitions in post-commit readback",
+                    change.reference
+                ));
+            }
+        }
+        if let Some(expected) = &change.expected_rule_areas {
+            let matches = observed.definition.as_ref().is_some_and(|definition| {
+                normalized_items(definition, "Zone").is_ok_and(|zones| &zones == expected)
+            });
+            if !matches {
+                return Err(format!(
+                    "updated footprint '{}' does not hold the planned rule areas in post-commit readback",
                     change.reference
                 ));
             }

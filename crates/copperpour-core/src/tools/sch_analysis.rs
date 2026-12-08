@@ -11,21 +11,26 @@ use crate::tools::sch_connectivity::{
 };
 use crate::tools::{
     get_path, invalid_arg, is_power_symbol_reference, opt_f64, opt_positive_f64,
-    placed_pins_by_reference, require_f64, require_str, resolved_placed_pins_by_reference,
-    PlacedPins, ToolContext, ToolDef, UNRESOLVED_PIN_GEOMETRY,
+    placed_pins_or_unresolved, require_f64, require_str, resolved_placed_pins_by_reference,
+    unresolved_symbols_reason, PlacedPins, ToolContext, ToolDef, UNRESOLVED_PIN_GEOMETRY,
 };
+#[cfg(test)]
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     geometry::{point_on_segment, points_coincident},
+    parse_sexp,
     schematic::{
         extract_all_net_labels, extract_buses, extract_labels, extract_sheet_pins,
-        extract_symbol_instances, extract_wires, find_lib_symbol, read_schematic,
+        extract_symbol_instances, extract_wires, find_lib_symbol, parse_at,
         symbol_geometry_for_instance, Label, LabelKind, LibPin, SymbolBounds, SymbolInstance, Wire,
     },
     text_bounds::{text_extents, TextExtent, TextOwner},
+    DocumentReadError, SexpError, SexpNode,
 };
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::ErrorKind;
+use std::path::Path;
 
 pub fn tools() -> Vec<ToolDef> {
     vec![
@@ -206,14 +211,93 @@ pub fn tools() -> Vec<ToolDef> {
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
 
+const MAX_PARSE_REASON_CHARS: usize = 200;
+
+fn bound_parse_reason(reason: &str) -> String {
+    if reason.chars().count() <= MAX_PARSE_REASON_CHARS {
+        return reason.to_owned();
+    }
+    let truncated: String = reason.chars().take(MAX_PARSE_REASON_CHARS).collect();
+    format!("{truncated}...")
+}
+
+/// Read and parse a saved KiCad schematic sheet, classifying missing files as
+/// `file_not_found` and non-UTF-8, unparseable, or non-`kicad_sch` files as
+/// `malformed_file`. A directory is `invalid_argument` only when the document
+/// read fails on the directory; a failed lock is handled as before.
+fn read_schematic_or_refusal(sch_path: &Path) -> anyhow::Result<Result<SexpNode, CallToolResult>> {
+    let read = match copperpour_sexp::read_consistent_with_stage(sch_path) {
+        Err(DocumentReadError::Document(error)) if is_directory_read_error(sch_path, &error) => {
+            return Ok(Err(invalid_arg(
+                "schematic",
+                &format!(
+                    "expected a schematic file, got a directory: '{}'",
+                    sch_path.display()
+                ),
+            )));
+        }
+        read => read.map_err(SexpError::from),
+    };
+    let content = match super::classify_required_file_read(
+        read,
+        sch_path,
+        "Schematic",
+        "Cannot read schematic",
+    )? {
+        Ok(content) => content,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let tree = match parse_sexp(&content) {
+        Ok(tree) => tree,
+        Err(error) => {
+            return Ok(Err(malformed_schematic_error(
+                sch_path,
+                format!(
+                    "Cannot parse schematic '{}': {}",
+                    sch_path.display(),
+                    bound_parse_reason(&error.to_string())
+                ),
+            )));
+        }
+    };
+    if tree.head() != Some("kicad_sch") {
+        return Ok(Err(malformed_schematic_error(
+            sch_path,
+            format!(
+                "Cannot read schematic '{}': expected a (kicad_sch ...) document",
+                sch_path.display()
+            ),
+        )));
+    }
+    Ok(Ok(tree))
+}
+
+fn is_directory_read_error(path: &Path, error: &SexpError) -> bool {
+    match error {
+        SexpError::Io(error) => match error.kind() {
+            ErrorKind::IsADirectory => true,
+            // An unreadable directory, or one opened as a file on Windows, can give access denied.
+            ErrorKind::PermissionDenied => path.is_dir(),
+            _ => false,
+        },
+        // Paths such as `.` and filesystem roots have no document filename.
+        SexpError::InvalidValue(_) if path.file_name().is_none() => path.is_dir(),
+        _ => false,
+    }
+}
+
 async fn handle_list_wires(
     args: &serde_json::Value,
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    let sch = cse::Schematic::load(&sch_path)?;
-    let items: Vec<serde_json::Value> = sch.wires.iter()
-        .map(|w| json!({ "x1": w.start.0, "y1": w.start.1, "x2": w.end.0, "y2": w.end.1, "uuid": w.uuid }))
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
+    let items: Vec<serde_json::Value> = extract_wires(&tree)
+        .into_iter()
+        .map(|w| json!({ "x1": w.x1, "y1": w.y1, "x2": w.x2, "y2": w.y2, "uuid": w.uuid.unwrap_or_default() }))
         .collect();
     Ok(CallToolResult::json(
         &json!({ "count": items.len(), "wires": items }),
@@ -225,7 +309,10 @@ async fn handle_list_nets(
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     // Power symbols name nets too — the tool has always said so.
     let mut nets: Vec<String> = extract_all_net_labels(&tree)
         .into_iter()
@@ -258,28 +345,41 @@ async fn handle_list_labels(
     let sch_path = get_path(args, "schematic")?;
     // The typed editor supplies a default for an absent global label shape.
     // Read the saved clause directly so the listing cannot invent one.
-    let content = copperpour_sexp::writer::read_consistent(&sch_path)?;
-    let root = cse::sexp::parser::parse(&content)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let mut local = Vec::new();
     let mut global = Vec::new();
     let mut hierarchical = Vec::new();
-    for node in root.args() {
-        let (kind, labels) = match node.tag() {
+    for node in tree.children().map(|items| &items[1..]).unwrap_or(&[]) {
+        let (kind, labels) = match node.head() {
             Some("label" | "net_label") => ("NetLabel", &mut local),
             Some("global_label") => ("GlobalLabel", &mut global),
             Some("hierarchical_label") => ("HierarchicalLabel", &mut hierarchical),
             _ => continue,
         };
-        let Some(net) = node.value() else { continue };
-        let Some(at) = node.find("at").and_then(cse::At::from_sexp) else {
+        let Some(net) = node.get(1).and_then(SexpNode::as_str) else {
             continue;
         };
+        let Some((x, y, rotation)) = parse_at(node) else {
+            continue;
+        };
+        let uuid = node
+            .find("uuid")
+            .and_then(|u| u.get(1))
+            .and_then(SexpNode::as_str)
+            .unwrap_or("");
         let mut entry = json!({
-            "net": net, "type": kind, "x": at.x, "y": at.y,
-            "rotation": at.rotation.unwrap_or(0.0), "uuid": node.get_value("uuid").unwrap_or(""),
+            "net": net, "type": kind, "x": x, "y": y,
+            "rotation": rotation, "uuid": uuid,
         });
         if kind != "NetLabel" {
-            if let Some(shape) = node.get_value("shape") {
+            if let Some(shape) = node
+                .find("shape")
+                .and_then(|s| s.get(1))
+                .and_then(SexpNode::as_str)
+            {
                 entry["shape"] = json!(shape);
             }
         }
@@ -335,7 +435,10 @@ async fn handle_get_net_connections(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     // Every placed symbol, or a refusal: a symbol whose library entry is
     // missing contributes no pins, and the list would come back short.
     let Some(placed) = resolved_placed_pins_by_reference(&tree) else {
@@ -395,7 +498,10 @@ async fn handle_get_net_connectivity(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
     if let Some(refusal) = unknown_net(&net, &labels) {
@@ -444,7 +550,10 @@ async fn handle_get_pin_connections(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let pin = match PlacedPins::new(&tree).resolve(&reference, &pin_number) {
         Ok(pin) => pin,
         Err(refusal) => {
@@ -475,7 +584,10 @@ async fn handle_get_component_nets(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let instances = extract_symbol_instances(&tree);
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
@@ -485,9 +597,21 @@ async fn handle_get_component_nets(
     {
         return Ok(component_not_found_error(&sch_path, &reference));
     }
+    // Every placed symbol, or a refusal naming the unresolved ones: one of
+    // them contributes no pins, and an unresolved power symbol leaves a pin's
+    // net unnamed (#1147).
+    let placed = match placed_pins_or_unresolved(&tree) {
+        Ok(placed) => placed,
+        Err(unresolved) => {
+            return Ok(malformed_schematic_error(
+                &sch_path,
+                unresolved_symbols_reason(&format!("list the nets of '{reference}'"), &unresolved),
+            ))
+        }
+    };
     let mut g = net_graph_for(&tree, &wires, &labels);
     let pin_nets = PinNetNames::build(&tree, &mut g, UnitNotation::for_schematic(&sch_path));
-    let pins: Vec<serde_json::Value> = placed_pins_by_reference(&tree)
+    let pins: Vec<serde_json::Value> = placed
         .into_iter()
         .filter(|(instance, _)| instance.reference == reference)
         .flat_map(|(_, pins)| pins)
@@ -512,7 +636,25 @@ async fn handle_get_net_components(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
+    // Every placed symbol, or a refusal naming the unresolved ones (#1147).
+    // Checked before the net name: `saved_net_labels` skips a power symbol
+    // whose definition is missing, so the net it names would read as unknown.
+    let placed = match placed_pins_or_unresolved(&tree) {
+        Ok(placed) => placed,
+        Err(unresolved) => {
+            return Ok(malformed_schematic_error(
+                &sch_path,
+                unresolved_symbols_reason(
+                    &format!("list the components on net '{net}'"),
+                    &unresolved,
+                ),
+            ))
+        }
+    };
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
     if let Some(refusal) = unknown_net(&net, &labels) {
@@ -520,7 +662,7 @@ async fn handle_get_net_components(
     }
     let mut g = net_graph_for(&tree, &wires, &labels);
     let net_roots = g.roots_named(&net);
-    let result: Vec<serde_json::Value> = placed_pins_by_reference(&tree)
+    let result: Vec<serde_json::Value> = placed
         .into_iter()
         .filter_map(|(instance, pins)| {
             let connected: Vec<_> = pins
@@ -568,7 +710,10 @@ async fn handle_trace_from_point(
         Ok(value) => value.unwrap_or(0.05),
         Err(e) => return Ok(e),
     };
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let wires = extract_wires(&tree);
     let buses = extract_buses(&tree);
     // Use raw marks for the proximity report and saved pin tips for net membership.
@@ -638,7 +783,10 @@ async fn handle_find_orphan_items(
         Err(refusal) => return Ok(refusal),
     };
 
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let wires = extract_wires(&tree);
     let buses = extract_buses(&tree);
     // Every net name, so the index is the same one every other tool builds. A
@@ -717,7 +865,10 @@ async fn handle_find_shorted_nets(
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
     let mut g = net_graph_for(&tree, &wires, &labels);
@@ -792,12 +943,15 @@ fn reaches_beyond_this_sheet(kind: &LabelKind) -> bool {
 /// Component pins on each net a global label or power symbol names, for one
 /// sheet. Those names join nets across the whole project, so these counts are
 /// what another sheet adds to a net `find_single_pin_nets` sees on its own.
-fn global_net_pin_counts(tree: &copperpour_sexp::SexpNode) -> HashMap<String, usize> {
+/// `None` when a placed symbol of that sheet has no library definition: its
+/// pins would be missing from the counts (#1147).
+fn global_net_pin_counts(tree: &copperpour_sexp::SexpNode) -> Option<HashMap<String, usize>> {
+    let placed = resolved_placed_pins_by_reference(tree)?;
     let wires = extract_wires(tree);
     let labels = saved_net_labels(tree);
     let mut graph = net_graph_for(tree, &wires, &labels);
     let mut pins_by_root: HashMap<(i64, i64), usize> = HashMap::new();
-    for (instance, pins) in placed_pins_by_reference(tree) {
+    for (instance, pins) in placed {
         if is_power_symbol_reference(&instance.reference) {
             continue;
         }
@@ -815,13 +969,15 @@ fn global_net_pin_counts(tree: &copperpour_sexp::SexpNode) -> HashMap<String, us
                 .insert(root);
         }
     }
-    roots_by_net
-        .into_iter()
-        .map(|(net, roots)| {
-            let pins = roots.iter().filter_map(|root| pins_by_root.get(root)).sum();
-            (net, pins)
-        })
-        .collect()
+    Some(
+        roots_by_net
+            .into_iter()
+            .map(|(net, roots)| {
+                let pins = roots.iter().filter_map(|root| pins_by_root.get(root)).sum();
+                (net, pins)
+            })
+            .collect(),
+    )
 }
 
 /// What the rest of a project adds to the nets global labels and power
@@ -862,7 +1018,7 @@ fn project_pins(sch_path: &std::path::Path) -> Option<ProjectPins> {
             if file.canonical == own {
                 own_instances += placed;
             } else if placed > 0 {
-                for (net, pins) in global_net_pin_counts(&file.tree) {
+                for (net, pins) in global_net_pin_counts(&file.tree)? {
                     *elsewhere.entry(net).or_default() += pins * placed;
                 }
             }
@@ -928,7 +1084,10 @@ async fn handle_find_single_pin_nets(
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
     let mut graph = net_graph_for(&tree, &wires, &labels);
@@ -936,7 +1095,18 @@ async fn handle_find_single_pin_nets(
     // Every connection point, under the graph root that carries it. A sheet
     // holds hundreds and reports a handful, so nothing is rendered until a net
     // qualifies.
-    let placed = placed_pins_by_reference(&tree);
+    // Every placed symbol, or a refusal naming the unresolved ones: a symbol
+    // with no library definition contributes no pins, so its nets would look
+    // like single-pin nets (#1147).
+    let placed = match placed_pins_or_unresolved(&tree) {
+        Ok(placed) => placed,
+        Err(unresolved) => {
+            return Ok(malformed_schematic_error(
+                &sch_path,
+                unresolved_symbols_reason("find the single-pin nets", &unresolved),
+            ))
+        }
+    };
     let mut pins_by_root: HashMap<(i64, i64), Vec<Connection>> = HashMap::new();
     for (instance, pins) in &placed {
         if is_power_symbol_reference(&instance.reference) {
@@ -1065,7 +1235,10 @@ async fn handle_get_connected_items(
         Err(e) => return Ok(e),
     };
 
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let instances = extract_symbol_instances(&tree);
     let wires = extract_wires(&tree);
     let labels = saved_net_labels(&tree);
@@ -1075,7 +1248,20 @@ async fn handle_get_connected_items(
     {
         return Ok(component_not_found_error(&sch_path, &reference));
     }
-    let placed_pins = placed_pins_by_reference(&tree);
+    // Every placed symbol, or a refusal naming the unresolved ones: one of
+    // them could be what this component connects to (#1147).
+    let placed_pins = match placed_pins_or_unresolved(&tree) {
+        Ok(placed) => placed,
+        Err(unresolved) => {
+            return Ok(malformed_schematic_error(
+                &sch_path,
+                unresolved_symbols_reason(
+                    &format!("list the items connected to '{reference}'"),
+                    &unresolved,
+                ),
+            ))
+        }
+    };
     let mut g = net_graph_for(&tree, &wires, &labels);
 
     // The nets this component's pins are on, held by identity: a net can carry
@@ -1167,7 +1353,10 @@ pub(super) async fn handle_check_overlaps(
             "Argument 'tolerance' must be a finite, non-negative number.",
         ));
     }
-    let (_, tree) = read_schematic(&sch_path)?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
     let wires = extract_wires(&tree);
     let (mut all, bounds_resolved, bounds_unresolved) = overlap_findings(&tree, &wires, tol);
     let pin_text = pin_text_findings(&tree, &wires);
@@ -4441,5 +4630,365 @@ mod trace_from_point_tests {
         let tight = at_within(100.35, 96.52, json!(0.01)).await;
         assert!(pins(&tight).is_empty(), "{tight}");
         assert_eq!(count(&tight, "junctions_here"), 0, "{tight}");
+    }
+}
+
+/// A placed symbol whose library definition is missing from `lib_symbols`
+/// contributes no pins, so the connectivity readers' answers would come back
+/// short with nothing to say so. Each refuses, naming the symbol (#1147).
+#[cfg(test)]
+mod unresolved_symbol_tests {
+    use super::tool_call_support::{call_at, call_result_at};
+    use super::*;
+
+    /// KiCad 10.0.7's own save of a root sheet with R1, R2, C1, C2, F1 and two
+    /// `+3V3` power symbols (`annotate_nested_hierarchy`, see its README).
+    const ROOT: &str =
+        include_str!("../../tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch");
+
+    /// `ROOT` with its first `+3V3` power symbol's `lib_id` naming nothing in
+    /// `lib_symbols`, written to a sheet of its own.
+    fn stale_root() -> (tempfile::TempDir, std::path::PathBuf) {
+        let stale = ROOT.replacen("(lib_id \"power:+3V3\")", "(lib_id \"power:Missing\")", 1);
+        assert_ne!(stale, ROOT, "the fixture places a +3V3 symbol");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested_pages.kicad_sch");
+        std::fs::write(&path, stale).unwrap();
+        (dir, path)
+    }
+
+    fn refusal(result: &CallToolResult) -> serde_json::Value {
+        assert!(result.is_error, "{result:?}");
+        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+            panic!("expected text: {result:?}");
+        };
+        serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
+    }
+
+    /// Each reader answers on the sheet as KiCad saved it, and refuses once a
+    /// power symbol's definition is missing, whichever component it is asked
+    /// about: an unresolved power symbol can leave a pin's net unnamed.
+    #[tokio::test]
+    async fn every_connectivity_reader_refuses_an_unresolved_symbol() {
+        let cases = [
+            (
+                "get_component_nets",
+                json!({ "reference": "R1" }),
+                "list the nets of 'R1'",
+            ),
+            (
+                "get_connected_items",
+                json!({ "reference": "R1" }),
+                "list the items connected to 'R1'",
+            ),
+            (
+                "get_net_components",
+                json!({ "net": "+3V3" }),
+                "list the components on net '+3V3'",
+            ),
+            (
+                "find_single_pin_nets",
+                json!({}),
+                "find the single-pin nets",
+            ),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("nested_pages.kicad_sch");
+        std::fs::write(&fresh, ROOT).unwrap();
+        for (tool, args, _) in &cases {
+            call_at(&fresh, tool, args.clone()).await;
+        }
+
+        let (_dir, path) = stale_root();
+        let before = std::fs::read_to_string(&path).unwrap();
+        for (tool, args, what) in cases {
+            let body = refusal(&call_result_at(&path, tool, args).await);
+            assert_eq!(body["error"]["kind"], "malformed_file", "{tool}: {body}");
+            assert_eq!(
+                body["error"]["path"],
+                copperpour_sexp::paths::display_path(&path),
+                "{tool}: {body}"
+            );
+            let reason = body["error"]["reason"].as_str().unwrap();
+            assert!(
+                reason.contains(&format!("Cannot {what}")),
+                "{tool}: {reason}"
+            );
+            assert!(reason.contains(UNRESOLVED_PIN_GEOMETRY), "{tool}: {reason}");
+            assert!(
+                reason.contains("(lib_id 'power:Missing')"),
+                "{tool} names the symbol: {reason}"
+            );
+            assert!(
+                reason.contains("#PWR0"),
+                "{tool} names the reference: {reason}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    /// A missing definition takes out every instance of a power symbol, and
+    /// with them every name for its net. The net is still real, so asking for
+    /// it refuses as a malformed sheet rather than an unknown net.
+    #[tokio::test]
+    async fn a_net_named_only_by_unresolved_power_symbols_is_refused_as_malformed() {
+        let stale = ROOT.replacen("(symbol \"power:+3V3\"", "(symbol \"power:Gone\"", 1);
+        assert_ne!(stale, ROOT, "the fixture embeds the +3V3 definition");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested_pages.kicad_sch");
+        std::fs::write(&path, stale).unwrap();
+
+        let body =
+            refusal(&call_result_at(&path, "get_net_components", json!({ "net": "+3V3" })).await);
+        assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+        let reason = body["error"]["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("Cannot list the components on net '+3V3'"),
+            "{reason}"
+        );
+        assert!(reason.contains("(lib_id 'power:+3V3')"), "{reason}");
+        for reference in ["#PWR01", "#PWR02"] {
+            assert!(reason.contains(reference), "names {reference}: {reason}");
+        }
+    }
+
+    /// An unresolved symbol on another sheet of the project would undercount
+    /// what that sheet adds to a net, so the project-wide check gives way to
+    /// the per-sheet answer and its flag, as when the project cannot be read.
+    #[tokio::test]
+    async fn an_unresolved_symbol_elsewhere_leaves_the_net_unverified() {
+        const FIXTURE: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/annotate_nested_hierarchy"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        for entry in std::fs::read_dir(FIXTURE).unwrap().flatten() {
+            std::fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
+        }
+        let cell = dir.path().join("cell.kicad_sch");
+        let checked = call_at(&cell, "find_single_pin_nets", json!({})).await;
+        assert_eq!(checked["sheets_checked"], 3, "{checked}");
+
+        let bank = dir.path().join("bank.kicad_sch");
+        let source = std::fs::read_to_string(&bank).unwrap();
+        let stale = source.replacen("(lib_id \"Device:R\")", "(lib_id \"Device:Missing\")", 1);
+        assert_ne!(stale, source, "bank places a resistor");
+        std::fs::write(&bank, stale).unwrap();
+
+        let report = call_at(&cell, "find_single_pin_nets", json!({})).await;
+        let rail = report["nets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|net| net["net"] == "+3V3")
+            .unwrap_or_else(|| panic!("+3V3 still reaches no pin on cell: {report}"));
+        assert_eq!(rail["cross_sheet_unverified"], true, "{report}");
+        assert!(report.get("sheets_checked").is_none(), "{report}");
+    }
+}
+
+#[cfg(test)]
+mod schematic_read_refusal_tests {
+    use super::*;
+    use serde_json::json;
+
+    const ECC83_BYTES: &[u8] = include_bytes!("../../tests/fixtures/ecc83_multiunit.kicad_sch");
+    const BOARD_BYTES: &[u8] = include_bytes!("../../tests/fixtures/test.kicad_pcb");
+    const ROTATED_LABEL_BYTES: &[u8] =
+        include_bytes!("../../tests/fixtures/move_label_by_uuid_kicad10.kicad_sch");
+
+    fn all_analysis_calls(path: &std::path::Path) -> Vec<(&'static str, serde_json::Value)> {
+        let p = path.display().to_string();
+        vec![
+            ("list_schematic_wires", json!({ "schematic": p })),
+            ("list_schematic_nets", json!({ "schematic": p })),
+            ("list_schematic_labels", json!({ "schematic": p })),
+            (
+                "get_net_connections",
+                json!({ "schematic": p, "net": "GND" }),
+            ),
+            (
+                "get_net_connectivity",
+                json!({ "schematic": p, "net": "GND" }),
+            ),
+            (
+                "get_pin_connections",
+                json!({ "schematic": p, "reference": "U1", "pin_number": "1" }),
+            ),
+            (
+                "get_pin_net_name",
+                json!({ "schematic": p, "reference": "U1", "pin_number": "1" }),
+            ),
+            (
+                "get_component_nets",
+                json!({ "schematic": p, "reference": "U1" }),
+            ),
+            (
+                "get_net_components",
+                json!({ "schematic": p, "net": "GND" }),
+            ),
+            (
+                "trace_from_point",
+                json!({ "schematic": p, "x": 100.0, "y": 100.0 }),
+            ),
+            ("find_orphan_items", json!({ "schematic": p })),
+            ("find_shorted_nets", json!({ "schematic": p })),
+            ("find_single_pin_nets", json!({ "schematic": p })),
+            (
+                "get_connected_items",
+                json!({ "schematic": p, "reference": "U1" }),
+            ),
+            ("check_schematic_overlaps", json!({ "schematic": p })),
+        ]
+    }
+
+    async fn served_error(
+        handler: &crate::mcp::handler::McpHandler,
+        tool: &str,
+        arguments: serde_json::Value,
+    ) -> serde_json::Value {
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments }
+            }))
+            .await
+            .unwrap();
+        let result: CallToolResult = serde_json::from_value(response.result.unwrap()).unwrap();
+        assert!(result.is_error, "{tool}: expected error, got {result:?}");
+        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+            panic!("{tool}: expected text content: {result:?}");
+        };
+        serde_json::from_str(text).unwrap_or_else(|e| panic!("{tool}: {e}: {text}"))
+    }
+
+    #[tokio::test]
+    async fn missing_schematic_returns_file_not_found_across_all_analysis_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("does_not_exist.kicad_sch");
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        for (tool, args) in all_analysis_calls(&missing) {
+            let body = served_error(&handler, tool, args).await;
+            assert_eq!(body["error"]["kind"], "file_not_found", "{tool}: {body}");
+            assert_eq!(
+                body["error"]["path"],
+                missing.display().to_string(),
+                "{tool}: {body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_schematics_return_malformed_file_across_all_analysis_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let truncated = dir.path().join("truncated.kicad_sch");
+        std::fs::write(&truncated, &ECC83_BYTES[..200]).unwrap();
+
+        let non_utf8 = dir.path().join("non_utf8.kicad_sch");
+        let mut bad_utf8 = Vec::with_capacity(ECC83_BYTES.len() + 2);
+        bad_utf8.extend_from_slice(&ECC83_BYTES[..120]);
+        bad_utf8.extend_from_slice(&[0xff, 0xfe]);
+        bad_utf8.extend_from_slice(&ECC83_BYTES[120..]);
+        std::fs::write(&non_utf8, &bad_utf8).unwrap();
+
+        let wrong_root = dir.path().join("wrong_root.kicad_sch");
+        std::fs::write(&wrong_root, BOARD_BYTES).unwrap();
+
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        for (label, path) in [
+            ("truncated", &truncated),
+            ("non_utf8", &non_utf8),
+            ("wrong_root", &wrong_root),
+        ] {
+            for (tool, args) in all_analysis_calls(path) {
+                let body = served_error(&handler, tool, args).await;
+                assert_eq!(
+                    body["error"]["kind"], "malformed_file",
+                    "{label}/{tool}: {body}"
+                );
+                assert_eq!(
+                    body["error"]["path"],
+                    path.display().to_string(),
+                    "{label}/{tool}: {body}"
+                );
+                let reason = body["error"]["reason"].as_str().unwrap_or("");
+                assert!(!reason.is_empty(), "{label}/{tool}: empty reason: {body}");
+                if label == "wrong_root" {
+                    assert!(
+                        reason.contains("kicad_sch"),
+                        "{label}/{tool}: expected kicad_sch mention: {body}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parse_error_reason_is_bounded_at_200_chars() {
+        let exact = "a".repeat(200);
+        assert_eq!(bound_parse_reason(&exact), exact);
+
+        let long = "b".repeat(260);
+        let bounded = bound_parse_reason(&long);
+        assert_eq!(bounded.chars().count(), 203);
+        assert!(bounded.ends_with("..."), "{bounded}");
+    }
+
+    #[tokio::test]
+    async fn list_schematic_labels_preserves_saved_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("move_label_by_uuid_kicad10.kicad_sch");
+        std::fs::write(&path, ROTATED_LABEL_BYTES).unwrap();
+
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "list_schematic_labels",
+                    "arguments": { "schematic": path.display().to_string() }
+                }
+            }))
+            .await
+            .unwrap();
+        let result: CallToolResult = serde_json::from_value(response.result.unwrap()).unwrap();
+        assert!(!result.is_error, "{result:?}");
+        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+            panic!("expected text content: {result:?}");
+        };
+        let body: serde_json::Value = serde_json::from_str(text).unwrap();
+        let sig = body["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["uuid"] == "b731831b-6493-4eb9-8e60-2f1b77956bad")
+            .unwrap_or_else(|| panic!("missing SIG_TEST label: {body}"));
+        assert_eq!(sig["net"], "SIG_TEST", "{sig}");
+        assert_eq!(sig["type"], "GlobalLabel", "{sig}");
+        assert_eq!(sig["shape"], "input", "{sig}");
+        assert_eq!(sig["x"], 50.8, "{sig}");
+        assert_eq!(sig["y"], 50.8, "{sig}");
+        assert_eq!(sig["rotation"], 180.0, "{sig}");
     }
 }

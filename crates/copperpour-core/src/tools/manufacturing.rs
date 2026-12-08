@@ -213,11 +213,11 @@ impl PackageBuild {
         serde_json::from_str(&self.body).unwrap_or_default()
     }
 
+    /// An incomplete package's body carries its `handler_error`.
     fn into_result(self) -> CallToolResult {
-        if self.complete {
-            CallToolResult::text(self.body)
-        } else {
-            CallToolResult::error(self.body)
+        CallToolResult {
+            content: vec![crate::mcp::protocol::ToolContent::Text { text: self.body }],
+            is_error: !self.complete,
         }
     }
 }
@@ -243,7 +243,15 @@ struct PackageResponse<'a> {
     sources: serde_json::Value,
     source_evidence: serde_json::Value,
     placement_orientation: Option<crate::fab::jlcpcb::JlcpcbOrientationSummary<'a>>,
+    /// An incomplete package may have written some files, so it is a
+    /// reportable failure rather than a refusal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<crate::mcp::error::ToolErrorKind>,
 }
+
+const INCOMPLETE_PACKAGE: &str = "the package is incomplete: resolve its warnings and export again";
 
 /// Writes the package `args` ask for: the body of `export_manufacturing_package`.
 pub(crate) async fn build_package(
@@ -706,6 +714,10 @@ pub(crate) async fn build_package(
         placement_orientation: cpl_orientation_evidence
             .as_ref()
             .map(|evidence| evidence.summary(evidence_path, limit)),
+        message: (!complete).then_some(INCOMPLETE_PACKAGE),
+        error: (!complete).then(|| crate::mcp::error::ToolErrorKind::HandlerError {
+            reason: INCOMPLETE_PACKAGE.into(),
+        }),
     })
     .unwrap();
     Ok(Ok(PackageBuild {
@@ -767,7 +779,7 @@ async fn remove_stale_hand_fitted_bom(hand_bom: &std::path::Path) -> anyhow::Res
     }
 }
 
-/// A refusal of the order link: nothing was uploaded, and why.
+/// The order did not reach upload. Local export and staging may have run.
 #[cfg(feature = "jlcpcb")]
 fn order_not_uploaded(reason: impl Into<String>, detail: serde_json::Value) -> CallToolResult {
     let reason = reason.into();
@@ -775,26 +787,72 @@ fn order_not_uploaded(reason: impl Into<String>, detail: serde_json::Value) -> C
     if let serde_json::Value::Object(extra) = detail {
         body.as_object_mut().unwrap().extend(extra);
     }
-    CallToolResult::error(body.to_string())
+    crate::outcome::extend(
+        CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::PlanBlocked {
+                operation: "generate_jlcpcb_order_link".into(),
+                reasons: vec![reason.clone()],
+            },
+            reason,
+        ),
+        body,
+    )
+}
+
+/// The endpoint received the files, or may have, and gave no usable link:
+/// EasyEDA may hold them under `order_id`.
+#[cfg(feature = "jlcpcb")]
+fn order_outcome_uncertain(
+    base: &str,
+    order_id: &str,
+    reason: String,
+    body: serde_json::Value,
+) -> CallToolResult {
+    crate::outcome::extend(
+        CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::MutationOutcomeUncertain {
+                operation: "generate_jlcpcb_order_link".into(),
+                path: crate::fab::jlcpcb::order::save_url(base, order_id),
+                reason: reason.clone(),
+            },
+            reason,
+        ),
+        body,
+    )
 }
 
 #[cfg(feature = "jlcpcb")]
 fn order_upload_failed(
+    base: &str,
     order_id: &str,
     failure: crate::fab::jlcpcb::order::UploadFailure,
 ) -> CallToolResult {
-    CallToolResult::error(
-        json!({
-            "uploaded": failure.uploaded(),
-            "upload_outcome": failure.outcome,
-            "http_status": failure.http_status,
-            "order_url": null,
-            "order_id": order_id,
-            "reason": failure.to_string(),
-            "recovery": failure.recovery(),
-        })
-        .to_string(),
-    )
+    use crate::fab::jlcpcb::order::UploadOutcome;
+    crate::mcp::handler::ToolFailureCapture::ReportAs(failure.class).apply_to_current_call();
+    let reason = failure.to_string();
+    let body = json!({
+        "uploaded": failure.uploaded(),
+        "upload_outcome": failure.outcome,
+        "http_status": failure.http_status,
+        "order_url": null,
+        "order_id": order_id,
+        "reason": reason,
+        "recovery": failure.recovery(),
+    });
+    match failure.outcome {
+        UploadOutcome::NotSent => crate::outcome::extend(
+            CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::HandlerError {
+                    reason: reason.clone(),
+                },
+                reason,
+            ),
+            body,
+        ),
+        UploadOutcome::Sent | UploadOutcome::Uncertain => {
+            order_outcome_uncertain(base, order_id, reason, body)
+        }
+    }
 }
 
 /// Writes the package as `export_manufacturing_package` does, runs DRC on the
@@ -949,25 +1007,37 @@ async fn upload_order_package(
     let boundary = format!("----CopperpourOrder{}", uuid::Uuid::new_v4().simple());
     let body = order::multipart_body(&files, &options, &boundary);
     let base = order::order_base(args);
+    #[cfg(test)]
+    let loopback = order_link_tests::ORDER_ENDPOINT.try_with(Clone::clone).ok();
+    #[cfg(test)]
+    let base = loopback.as_deref().unwrap_or(base);
     info!(board = %board.display(), order_id = %order_id, "Uploading the JLCPCB order");
     let answer = match order::upload(base, &order_id, &boundary, body).await {
         Ok(answer) => answer,
-        Err(error) => return Ok(order_upload_failed(&order_id, error)),
+        Err(error) => return Ok(order_upload_failed(base, &order_id, error)),
     };
     // The files were sent; a link may still be missing from the answer.
     let link = match order::order_link(&answer) {
         Ok(link) => link,
         Err(error) => {
-            return Ok(CallToolResult::error(
+            crate::mcp::handler::ToolFailureCapture::ReportAs(
+                "the order endpoint's answer has no usable link",
+            )
+            .apply_to_current_call();
+            let reason = format!("{error:#}");
+            return Ok(order_outcome_uncertain(
+                base,
+                &order_id,
+                reason.clone(),
                 json!({
                     "uploaded": true,
                     "upload_outcome": "sent",
                     "order_url": null,
-                    "reason": format!("{error:#}"),
+                    "reason": reason,
                     "order_id": order_id,
-                })
-                .to_string(),
-            ))
+                    "recovery": order::SENT_RECOVERY,
+                }),
+            ));
         }
     };
     let mut order_sources = json!({
@@ -1011,7 +1081,7 @@ async fn upload_order_package(
         "order_url": link.url,
         "upload_id": link.id,
         "order_id": order_id,
-        "sent_to": format!("{base}/api/pcb_order/{order_id}/save"),
+        "sent_to": order::save_url(base, &order_id),
         "sent": {
             "gerber_files": package.board_files.len(),
             "bom": include_assembly,
@@ -1670,6 +1740,11 @@ mod order_link_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
+    // Keep the served test on loopback without adding its test URL to the schema.
+    tokio::task_local! {
+        pub(super) static ORDER_ENDPOINT: String;
+    }
+
     fn ctx() -> ToolContext {
         ToolContext::new(
             crate::tools::ServerConfig {
@@ -1689,14 +1764,50 @@ mod order_link_tests {
         }
     }
 
+    fn assert_upload_blocked(result: &CallToolResult) -> serde_json::Value {
+        let refusal = body(result);
+        assert!(result.is_error, "{refusal}");
+        assert_eq!(refusal["uploaded"], false, "{refusal}");
+        assert_eq!(refusal["upload_outcome"], "not_sent", "{refusal}");
+        assert_eq!(refusal["message"], refusal["reason"], "{refusal}");
+        assert_eq!(
+            refusal["error"],
+            json!({
+                "kind": "plan_blocked",
+                "operation": "generate_jlcpcb_order_link",
+                "reasons": [refusal["reason"]]
+            }),
+            "{refusal}"
+        );
+        assert!(refusal.get("recovery").is_none(), "{refusal}");
+        refusal
+    }
+
     /// A local order endpoint: it counts the requests, keeps the last one,
     /// and answers as EasyEDA's does.
     async fn endpoint() -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<u8>>>) {
-        endpoint_with_status(Some("200 OK")).await
+        endpoint_answering(
+            "200 OK",
+            r#"{"success":true,"code":0,"result":{"url":"https:\/\/jlcpcb.com\/quote\/eda?eadLink=2&uuid=f0f0&from=eda-pro&edaActivity=null","id":"f0f0"}}"#,
+        )
+        .await
     }
 
-    async fn endpoint_with_status(
-        status: Option<&'static str>,
+    async fn endpoint_answering(
+        status: &str,
+        answer: &str,
+    ) -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<u8>>>) {
+        endpoint_responding(Some(format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+            answer.len()
+        )))
+        .await
+    }
+
+    /// Answers each request with `response` as written, or closes the
+    /// connection without one.
+    async fn endpoint_responding(
+        response: Option<String>,
     ) -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<u8>>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1729,16 +1840,11 @@ mod order_link_tests {
                     }
                 }
                 *kept.lock().unwrap() = request;
-                let Some(status) = status else {
+                let Some(response) = &response else {
                     // The entire request arrived, but the connection closes
                     // before any response: transmission is now uncertain.
                     continue;
                 };
-                let answer = r#"{"success":true,"code":0,"result":{"url":"https:\/\/jlcpcb.com\/quote\/eda?eadLink=2&uuid=f0f0&from=eda-pro&edaActivity=null","id":"f0f0"}}"#;
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
-                    answer.len()
-                );
                 let _ = socket.write_all(response.as_bytes()).await;
             }
         });
@@ -1747,10 +1853,10 @@ mod order_link_tests {
 
     const ORDER_BOARD: &str = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
 
-    fn prepared_package(complete: bool) -> PackageBuild {
+    fn prepared_package() -> PackageBuild {
         PackageBuild {
             body: json!({
-                "warnings": if complete { vec![] } else { vec!["Gerber export failed"] },
+                "warnings": [],
                 "board_source": "saved_file",
                 "sources": {
                     "board": "saved_board",
@@ -1760,7 +1866,7 @@ mod order_link_tests {
                 },
             })
             .to_string(),
-            complete,
+            complete: true,
             board_files: Vec::new(),
             bom: None,
             cpl: None,
@@ -1769,7 +1875,7 @@ mod order_link_tests {
         }
     }
 
-    async fn prepared_order(source: &str, complete: bool, base: &str) -> CallToolResult {
+    async fn prepared_order(source: &str, base: &str) -> CallToolResult {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("order.kicad_pcb");
         std::fs::write(&board, source).unwrap();
@@ -1779,19 +1885,42 @@ mod order_link_tests {
             &board,
             false,
             true,
-            prepared_package(complete),
+            prepared_package(),
         )
         .await
         .unwrap()
     }
 
     #[tokio::test]
-    async fn an_incomplete_package_refuses_before_any_request() {
+    async fn a_served_incomplete_package_refuses_before_any_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("order.kicad_pcb");
+        std::fs::write(&board, ORDER_BOARD).unwrap();
+        let cli = cli::test_support::noop_cli(dir.path());
         let (base, count, _) = endpoint().await;
-        let result = prepared_order(ORDER_BOARD, false, &base).await;
-        let refusal = body(&result);
-        assert!(result.is_error, "{refusal}");
-        assert_eq!(refusal["uploaded"], false, "{refusal}");
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            kicad_cli: cli.display().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let response = ORDER_ENDPOINT
+            .scope(
+                base,
+                handler.handle_message(json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "generate_jlcpcb_order_link", "arguments": {
+                        "board": board, "include_assembly": false, "skip_drc": true
+                    }}
+                })),
+            )
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        let result: CallToolResult = serde_json::from_value(response).unwrap();
+        let refusal = assert_upload_blocked(&result);
         assert!(
             refusal["reason"]
                 .as_str()
@@ -1799,8 +1928,63 @@ mod order_link_tests {
                 .contains("package is incomplete"),
             "{refusal}"
         );
-        assert_eq!(refusal["warnings"], json!(["Gerber export failed"]));
+        assert!(
+            refusal["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| {
+                    warning
+                        .as_str()
+                        .unwrap()
+                        .starts_with("Gerber export failed:")
+                }),
+            "{refusal}"
+        );
         assert_eq!(count.load(Ordering::SeqCst), 0);
+        assert_eq!(std::fs::read_to_string(board).unwrap(), ORDER_BOARD);
+    }
+
+    #[tokio::test]
+    async fn unavailable_drc_evidence_blocks_the_upload_before_any_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("order.kicad_pcb");
+        std::fs::write(&board, ORDER_BOARD).unwrap();
+        let (base, count, _) = endpoint().await;
+        // The DRC output is the fourth argument on both platforms.
+        let incomplete_cli = cli::test_support::write_script(
+            dir.path(),
+            "incomplete-drc",
+            "#!/bin/sh\nprintf '%s\\n' '{\"violations\":[]}' > \"$4\"\n",
+            "@echo {\"violations\":[]}>\"%~4\"\r\n",
+        );
+        let mut ctx = ctx();
+        for (cli_path, reason) in [
+            (dir.path().join("missing-kicad-cli"), "DRC could not run:"),
+            (
+                incomplete_cli,
+                "kicad-cli did not report DRC's unconnected items",
+            ),
+        ] {
+            ctx.config.kicad_cli = cli_path.display().to_string();
+            let result = upload_order_package(
+                &json!({ "_order_base_url": base }),
+                &ctx,
+                &board,
+                false,
+                false,
+                prepared_package(),
+            )
+            .await
+            .unwrap();
+            let refusal = assert_upload_blocked(&result);
+            assert!(
+                refusal["reason"].as_str().unwrap().starts_with(reason),
+                "{refusal}"
+            );
+            assert_eq!(count.load(Ordering::SeqCst), 0);
+            assert_eq!(std::fs::read_to_string(&board).unwrap(), ORDER_BOARD);
+        }
     }
 
     #[tokio::test]
@@ -1819,7 +2003,7 @@ mod order_link_tests {
             &board,
             false,
             true,
-            prepared_package(true),
+            prepared_package(),
         )
         .await
         .unwrap();
@@ -2084,10 +2268,8 @@ mod order_link_tests {
         let tree = copperpour_sexp::parse_sexp(&source).unwrap();
         assert_eq!(board_outline_size(&tree), Some((0.0, 0.0)));
         let (base, count, _) = endpoint().await;
-        let result = prepared_order(&source, true, &base).await;
-        let refusal = body(&result);
-        assert!(result.is_error, "{refusal}");
-        assert_eq!(refusal["uploaded"], false);
+        let result = prepared_order(&source, &base).await;
+        let refusal = assert_upload_blocked(&result);
         assert!(
             refusal["reason"].as_str().unwrap().contains("outline"),
             "{refusal}"
@@ -2095,22 +2277,132 @@ mod order_link_tests {
         assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 
+    /// Orders the board twice through `tools/call`, uploading to `base`, and
+    /// returns the second failure after checking that both landed in one
+    /// report of its own kind and left the board alone.
+    async fn served_order_failure(base: String) -> serde_json::Value {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("order.kicad_pcb");
+        std::fs::write(&board, ORDER_BOARD).unwrap();
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            kicad_cli: super::package_export_option_tests::board_files_cli(dir.path(), true)
+                .display()
+                .to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        #[cfg(feature = "issue-reporting")]
+        let reporter = super::package_export_option_tests::isolated_reporter(&handler, dir.path());
+        let order = || {
+            super::package_export_option_tests::call_served(
+                &handler,
+                "generate_jlcpcb_order_link",
+                json!({ "board": board, "include_assembly": false, "skip_drc": true }),
+            )
+        };
+        let result = ORDER_ENDPOINT
+            .scope(base, async {
+                order().await;
+                order().await
+            })
+            .await;
+        let failure = body(&result);
+        assert!(result.is_error, "{failure}");
+        assert_eq!(failure["message"], failure["reason"], "{failure}");
+        assert_eq!(failure["error"]["reason"], failure["reason"], "{failure}");
+        #[cfg(feature = "issue-reporting")]
+        super::package_export_option_tests::assert_reported(
+            &reporter,
+            "generate_jlcpcb_order_link",
+            &failure,
+            2,
+        );
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), ORDER_BOARD);
+        failure
+    }
+
+    /// The files reached EasyEDA, or may have, without a link: the outcome
+    /// names the endpoint that holds them and stays reportable.
+    fn assert_sent_outcome_uncertain(
+        failure: &serde_json::Value,
+        base: &str,
+        request: &std::sync::Mutex<Vec<u8>>,
+    ) {
+        let order_id = failure["order_id"].as_str().unwrap();
+        assert_eq!(order_id.len(), 32, "{failure}");
+        let request = String::from_utf8_lossy(&request.lock().unwrap()).into_owned();
+        let target = request
+            .strip_prefix("POST ")
+            .and_then(|line| line.split_once(' '))
+            .map(|(target, _)| target)
+            .unwrap();
+        assert!(target.contains(order_id), "{target}");
+        assert_eq!(
+            failure["error"]["kind"], "mutation_outcome_uncertain",
+            "{failure}"
+        );
+        assert_eq!(
+            failure["error"]["operation"], "generate_jlcpcb_order_link",
+            "{failure}"
+        );
+        assert_eq!(
+            failure["error"]["path"],
+            format!("{base}{target}"),
+            "{failure}"
+        );
+        assert_eq!(failure["order_url"], serde_json::Value::Null, "{failure}");
+    }
+
     #[tokio::test]
-    async fn an_http_error_after_receiving_the_files_reports_sent() {
-        let (base, count, request) = endpoint_with_status(Some("500 Internal Server Error")).await;
-        let result = prepared_order(ORDER_BOARD, true, &base).await;
-        let refusal = body(&result);
-        assert!(result.is_error, "{refusal}");
-        assert_eq!(refusal["uploaded"], true, "{refusal}");
-        assert_eq!(refusal["upload_outcome"], "sent");
-        assert_eq!(refusal["http_status"], 500);
-        assert_eq!(refusal["order_url"], serde_json::Value::Null);
-        assert!(refusal["order_id"]
-            .as_str()
-            .is_some_and(|id| id.len() == 32));
-        assert!(refusal["reason"].as_str().unwrap().contains("500"));
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-        assert!(String::from_utf8_lossy(&request.lock().unwrap()).contains("name=\"gerber\""));
+    async fn a_failed_answer_after_receiving_the_files_is_uncertain() {
+        for (response, status, diagnostic) in [
+            (
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                500,
+                "answered 500",
+            ),
+            // The headers arrive and the body is cut short.
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{",
+                200,
+                "its response body could not be read",
+            ),
+        ] {
+            let (base, count, request) = endpoint_responding(Some(response.into())).await;
+            let failure = served_order_failure(base.clone()).await;
+            assert_sent_outcome_uncertain(&failure, &base, &request);
+            assert_eq!(failure["uploaded"], true, "{failure}");
+            assert_eq!(failure["upload_outcome"], "sent");
+            assert_eq!(failure["http_status"], status);
+            assert_eq!(
+                failure["recovery"],
+                "The files were sent. Keep order_id and inspect the response before starting another upload."
+            );
+            assert!(
+                failure["reason"].as_str().unwrap().contains(diagnostic),
+                "{failure}"
+            );
+            assert_eq!(count.load(Ordering::SeqCst), 2);
+            assert!(String::from_utf8_lossy(&request.lock().unwrap()).contains("name=\"gerber\""));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_link_after_receiving_the_files_reports_sent() {
+        let (base, count, request) =
+            endpoint_answering("200 OK", r#"{"success":true,"result":{}}"#).await;
+        let failure = served_order_failure(base.clone()).await;
+        assert_sent_outcome_uncertain(&failure, &base, &request);
+        assert_eq!(failure["uploaded"], true, "{failure}");
+        assert_eq!(failure["upload_outcome"], "sent");
+        assert_eq!(
+            failure["recovery"],
+            crate::fab::jlcpcb::order::SENT_RECOVERY
+        );
+        assert!(failure["reason"].as_str().unwrap().contains("has no link"));
+        assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 
     /// #69: the order link's package is gone once it answers, so the
@@ -2121,7 +2413,7 @@ mod order_link_tests {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("order.kicad_pcb");
         std::fs::write(&board, ORDER_BOARD).unwrap();
-        let mut package = prepared_package(true);
+        let mut package = prepared_package();
         package.body = json!({
             "warnings": [],
             "board_source": "saved_file",
@@ -2153,19 +2445,96 @@ mod order_link_tests {
 
     #[tokio::test]
     async fn a_lost_response_after_receiving_the_files_reports_uncertainty() {
-        let (base, count, _) = endpoint_with_status(None).await;
-        let result = prepared_order(ORDER_BOARD, true, &base).await;
-        let refusal = body(&result);
-        assert!(result.is_error, "{refusal}");
-        assert!(refusal.get("uploaded").is_some(), "{refusal}");
-        assert_eq!(refusal["uploaded"], serde_json::Value::Null, "{refusal}");
-        assert_eq!(refusal["upload_outcome"], "uncertain");
-        assert!(refusal["recovery"]
+        let (base, count, request) = endpoint_responding(None).await;
+        let failure = served_order_failure(base.clone()).await;
+        assert_sent_outcome_uncertain(&failure, &base, &request);
+        assert!(failure.get("uploaded").is_some(), "{failure}");
+        assert_eq!(failure["uploaded"], serde_json::Value::Null, "{failure}");
+        assert_eq!(failure["upload_outcome"], "uncertain");
+        assert!(failure["recovery"]
             .as_str()
             .unwrap()
             .contains("Do not retry automatically"));
-        assert!(refusal["order_id"].as_str().is_some());
-        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    /// A repeated upload failure joins its report although the transport or
+    /// EasyEDA text differs; a different failure keeps its own report.
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn a_repeated_upload_failure_joins_its_report_whatever_its_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("order.kicad_pcb");
+        std::fs::write(&board, ORDER_BOARD).unwrap();
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            kicad_cli: super::package_export_option_tests::board_files_cli(dir.path(), true)
+                .display()
+                .to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let reporter = super::package_export_option_tests::isolated_reporter(&handler, dir.path());
+        let answer = |status: &str, length: usize, body: &str| {
+            Some(format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            ))
+        };
+        let (handler, board) = (&handler, &board);
+        let order = |response| async move {
+            let (base, _, _) = endpoint_responding(response).await;
+            let result = ORDER_ENDPOINT
+                .scope(
+                    base,
+                    super::package_export_option_tests::call_served(
+                        handler,
+                        "generate_jlcpcb_order_link",
+                        json!({ "board": board, "include_assembly": false, "skip_drc": true }),
+                    ),
+                )
+                .await;
+            let failure = body(&result);
+            assert_eq!(
+                failure["error"]["kind"], "mutation_outcome_uncertain",
+                "{failure}"
+            );
+            failure
+        };
+        let pairs = [
+            // The response is lost: closed before it, or bytes no HTTP
+            // client accepts.
+            (None, Some("garbled\r\n\r\n".to_owned()), "uncertain"),
+            (
+                answer("500 Internal Server Error", 1, "a"),
+                answer("503 Service Unavailable", 1, "b"),
+                "sent",
+            ),
+            (
+                answer("200 OK", 100, "{"),
+                answer("500 Internal Server Error", 100, "{"),
+                "sent",
+            ),
+            (answer("200 OK", 1, "a"), answer("200 OK", 2, "{}"), "sent"),
+        ];
+        for (first, second, outcome) in pairs {
+            let first = order(first).await;
+            let second = order(second).await;
+            assert_ne!(first["reason"], second["reason"]);
+            for failure in [first, second] {
+                assert_eq!(failure["upload_outcome"], outcome, "{failure}");
+            }
+            let reports = reporter.list_pending();
+            assert!(
+                reports.iter().all(|report| report.count == 2),
+                "{reports:#?}"
+            );
+        }
+        // A rejected request is neither the server failing nor a redirect.
+        order(answer("400 Bad Request", 1, "a")).await;
+        assert_eq!(reporter.list_pending().len(), 5);
+        order(answer("302 Found", 1, "a")).await;
+        assert_eq!(reporter.list_pending().len(), 6);
     }
 
     #[tokio::test]
@@ -2174,15 +2543,17 @@ mod order_link_tests {
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
         let address = socket.local_addr().unwrap();
-        let base = format!("http://{address}");
-        let result = prepared_order(ORDER_BOARD, true, &base).await;
+        let failure = served_order_failure(format!("http://{address}")).await;
         let bind_error = std::net::TcpListener::bind(address)
             .expect_err("the upload endpoint's port must stay reserved");
         assert_eq!(bind_error.kind(), std::io::ErrorKind::AddrInUse);
-        let refusal = body(&result);
-        assert!(result.is_error, "{refusal}");
-        assert_eq!(refusal["uploaded"], false, "{refusal}");
-        assert_eq!(refusal["upload_outcome"], "not_sent");
+        assert_eq!(failure["error"]["kind"], "handler_error", "{failure}");
+        assert_eq!(failure["uploaded"], false, "{failure}");
+        assert_eq!(failure["upload_outcome"], "not_sent");
+        assert_eq!(
+            failure["recovery"],
+            "Correct the failure before retrying the upload."
+        );
     }
 
     #[tokio::test]
@@ -2213,10 +2584,9 @@ mod order_link_tests {
         json!({ "severity": severity, "description": rule, "rule": rule, "pos": null, "items": [] })
     }
 
-    /// Errors refuse, warnings don't, and a report without unconnected items
-    /// can't tell an unrouted board from a routed one.
+    /// Errors refuse the upload; warnings don't.
     #[test]
-    fn drc_errors_or_no_unconnected_report_refuse_the_upload() {
+    fn drc_errors_refuse_the_upload() {
         assert!(drc_refusal(&report(
             json!([violation("warning", "silk_overlap")]),
             json!([])
@@ -2230,18 +2600,9 @@ mod order_link_tests {
             json!([violation("error", "unconnected_items")]),
         ))
         .unwrap();
-        let refusal = body(&refused);
-        assert_eq!(refusal["uploaded"], false, "{refusal}");
+        let refusal = assert_upload_blocked(&refused);
         assert_eq!(refusal["drc_error_count"], 2, "{refusal}");
         assert_eq!(refusal["drc_errors"][0]["rule"], "clearance", "{refusal}");
-        let unreported = body(&drc_refusal(&report(json!([]), json!(null))).unwrap());
-        assert!(
-            unreported["reason"]
-                .as_str()
-                .unwrap()
-                .contains("unconnected items"),
-            "{unreported}"
-        );
     }
 
     /// DRC checks the board that was exported, the live snapshot with its
@@ -2384,9 +2745,7 @@ mod order_link_tests {
         )
         .await
         .unwrap();
-        let refusal = body(&result);
-        assert!(result.is_error, "{refusal}");
-        assert_eq!(refusal["uploaded"], false, "{refusal}");
+        let refusal = assert_upload_blocked(&result);
         assert_eq!(refusal["drc_error_count"], 4, "{refusal}");
         assert_eq!(count.load(Ordering::SeqCst), 0, "no request may be made");
     }
@@ -2448,6 +2807,68 @@ mod package_export_option_tests {
         assert!(!output.exists());
     }
 
+    /// Captures reports in `dir`, with automatic sending off.
+    #[cfg(feature = "issue-reporting")]
+    pub(super) fn isolated_reporter(
+        handler: &crate::mcp::handler::McpHandler,
+        dir: &std::path::Path,
+    ) -> std::sync::Arc<crate::issue_reporting::IssueReporter> {
+        use crate::issue_reporting::{IssueReporter, IssueReportingConfig};
+        let reporter = std::sync::Arc::new(IssueReporter::with_overrides(
+            IssueReportingConfig {
+                enabled: true,
+                capture: true,
+                automatic: false,
+            },
+            None,
+            Some(dir.join("pending-reports")),
+            None,
+            None,
+            "stdio".into(),
+            None,
+        ));
+        handler.set_issue_reporter(reporter.clone());
+        let config = reporter.effective_config();
+        assert!(config.enabled && config.capture && !config.automatic);
+        assert!(reporter.list_pending().is_empty());
+        reporter
+    }
+
+    /// The one report `failure` queued `count` times: this tool's, under
+    /// its error kind.
+    #[cfg(feature = "issue-reporting")]
+    pub(super) fn assert_reported(
+        reporter: &crate::issue_reporting::IssueReporter,
+        tool: &str,
+        failure: &serde_json::Value,
+        count: u32,
+    ) {
+        let reports = reporter.list_pending();
+        assert_eq!(reports.len(), 1, "{failure}");
+        assert_eq!(reports[0].count, count, "{failure}");
+        assert_eq!(reports[0].payload.tool.as_deref(), Some(tool));
+        assert_eq!(
+            reports[0].payload.error_kind.as_deref(),
+            failure["error"]["kind"].as_str(),
+            "{failure}"
+        );
+    }
+
+    pub(super) async fn call_served(
+        handler: &crate::mcp::handler::McpHandler,
+        tool: &str,
+        arguments: serde_json::Value,
+    ) -> CallToolResult {
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments }
+            }))
+            .await
+            .unwrap();
+        serde_json::from_value(response.result.unwrap()).unwrap()
+    }
+
     #[tokio::test]
     async fn package_is_an_error_when_cli_success_produces_no_artifacts() {
         let dir = tempfile::tempdir().unwrap();
@@ -2491,6 +2912,125 @@ mod package_export_option_tests {
             .as_str()
             .unwrap()
             .starts_with("Do not upload"));
+    }
+
+    /// A kicad-cli that writes one Gerber per requested layer and, when
+    /// `drill` is set, a drill file.
+    pub(super) fn board_files_cli(dir: &std::path::Path, drill: bool) -> PathBuf {
+        let (unix_drill, windows_drill) = if drill {
+            (
+                "printf 'M48\\n' > \"$6$(basename \"$7\" .kicad_pcb)-PTH.drl\"",
+                "echo M48>\"%~6%~n7-PTH.drl\"",
+            )
+        } else {
+            ("exit 1", "exit /b 1")
+        };
+        crate::tools::cli::test_support::write_script(
+            dir,
+            "board-files-cli",
+            &format!(
+                "#!/bin/sh\ncase \"$3\" in\n\
+                 gerbers) stem=$(basename \"$8\" .kicad_pcb); IFS=,; i=0\n\
+                   for layer in $7; do i=$((i+1)); printf 'G04 %s*\\n' \"$layer\" > \"$5/$stem-$i.gbr\"; done ;;\n\
+                 drill) {unix_drill} ;;\n\
+                 esac\n"
+            ),
+            // cmd may split the layer list at its commas: gather every
+            // argument between `--layers` and the board.
+            &format!(
+                "@echo off\r\n\
+                 if \"%~3\"==\"drill\" goto drill\r\n\
+                 if not \"%~3\"==\"gerbers\" exit /b 0\r\n\
+                 set \"out=%~5\"\r\n\
+                 shift\r\nshift\r\nshift\r\nshift\r\nshift\r\nshift\r\n\
+                 set \"layers=\"\r\n\
+                 :collect\r\n\
+                 if \"%~2\"==\"\" goto write\r\n\
+                 set \"layers=%layers%,%~1\"\r\n\
+                 shift\r\n\
+                 goto collect\r\n\
+                 :write\r\n\
+                 for %%L in (%layers%) do echo G04 %%L*>\"%out%\\%~n1-%%L.gbr\"\r\n\
+                 exit /b 0\r\n\
+                 :drill\r\n\
+                 {windows_drill}\r\n"
+            ),
+        )
+    }
+
+    /// The Gerbers land and the drill export fails: the served error still
+    /// lists what was written, and stays reportable.
+    #[tokio::test]
+    async fn an_incomplete_package_reports_its_written_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("order.kicad_pcb");
+        std::fs::write(
+            &board,
+            include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        )
+        .unwrap();
+        let output = dir.path().join("package");
+        let args = json!({ "board": board, "output_dir": output, "include_assembly": false });
+        let config = crate::tools::ServerConfig {
+            kicad_cli: board_files_cli(dir.path(), false).display().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        };
+        let handler = crate::mcp::handler::McpHandler::new(config.clone())
+            .await
+            .unwrap();
+        #[cfg(feature = "issue-reporting")]
+        let reporter = isolated_reporter(&handler, dir.path());
+
+        let result = call_served(&handler, "export_manufacturing_package", args.clone()).await;
+        assert!(result.is_error);
+        let body = result_json(&result);
+        assert_eq!(
+            body["error"],
+            json!({ "kind": "handler_error", "reason": INCOMPLETE_PACKAGE }),
+            "{body}"
+        );
+        assert_eq!(body["message"], INCOMPLETE_PACKAGE, "{body}");
+        #[cfg(feature = "issue-reporting")]
+        assert_reported(&reporter, "export_manufacturing_package", &body, 1);
+        assert_eq!(body["complete"], false);
+        let files = body["files"].as_array().unwrap();
+        assert!(!files.is_empty(), "{body}");
+        for file in files {
+            let written = output.join(file.as_str().unwrap());
+            assert!(std::fs::read_to_string(&written)
+                .unwrap()
+                .starts_with("G04 "));
+        }
+        assert!(
+            body["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| warning.as_str().unwrap().starts_with("Drill export failed")),
+            "{body}"
+        );
+        assert!(body["next_steps"]
+            .as_str()
+            .unwrap()
+            .starts_with("Do not upload"));
+
+        // The verdict still comes first (#69); a served notice can re-sort
+        // the keys, so read the handler's own text.
+        let ctx = ToolContext::new(
+            config,
+            std::sync::Arc::new(crate::router::ToolRouter::new()),
+        );
+        let direct = handle_export_manufacturing_package(&args, &ctx)
+            .await
+            .unwrap();
+        let crate::mcp::protocol::ToolContent::Text { text } = &direct.content[0] else {
+            panic!("expected text");
+        };
+        assert!(
+            text.starts_with(r#"{"complete":false,"summary":"#),
+            "{text}"
+        );
     }
 
     #[tokio::test]

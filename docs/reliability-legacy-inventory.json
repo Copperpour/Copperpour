@@ -6,26 +6,15 @@
     "annotate_schematic",
     "apply_schematic_split",
     "batch_place_components",
+    "connect_pins",
     "delete_zone",
+    "get_drc_violations",
     "move_schematic_objects_between_sheets",
     "run_design_review",
-    "update_footprints_from_library"
+    "run_drc",
+    "update_footprints_from_library",
+    "update_pcb_from_schematic"
   ],
-  "legacy_entry_ceiling": 1,
-  "legacy_entries": [
-    {
-      "id": "drc-source-and-policy",
-      "paths": [
-        "crates/copperpour-core/src/tools/verification.rs",
-        "crates/copperpour-core/src/tools/pcb_export.rs",
-        "crates/copperpour-core/src/tools/cli.rs",
-        "crates/copperpour-core/src/tools/drc.rs"
-      ],
-      "rationale": "Explicit synchronization and provenance are shared through tools::drc after #408, but general source authority and the outcome-envelope migration remain incomplete.",
-      "tracking_issues": [
-        "https://github.com/Copperpour/Copperpour/issues/58"
-      ],
-      "removal_criteria": "One owned DRC execution/result contract identifies source state and reports unavailable or partial evidence without ambiguity."
-    }
-  ]
+  "legacy_entry_ceiling": 0,
+  "legacy_entries": []
 }

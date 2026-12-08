@@ -27,7 +27,8 @@ if command -v ss > /dev/null && ss -xlH 2>/dev/null | grep -q "$SOCK_DIR/api"; t
   exit 2
 fi
 
-# name | cargo args | fixture | extra (PRO: write a .kicad_pro, SHARED: shared-reference board)
+# name | cargo args | fixture (a file in $FX, or a path from the repo root) |
+#   extra (PRO: write a .kicad_pro, SHARED: shared-reference board)
 TESTS="
 editor_state_observation_reports_real_version_and_honest_capabilities|-p copperpour-ipc --test live_kicad_test|live_ipc.kicad_pcb|
 kicad_reports_an_empty_sheet_path_for_a_board_only_footprint|-p copperpour-ipc --test live_kicad_test|live_ipc.kicad_pcb|
@@ -42,11 +43,14 @@ tools::pcb_teardrops::tests::live_teardrop_tools_change_settings_and_copper|-p c
 place_component_loads_real_library_geometry|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 add_mounting_hole_round_trips_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 footprint_library_update_apply_then_dry_run_is_noop|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|PRO
+schematic_sync_refuses_staging_past_the_coordinate_limit|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|PRO
 real_kicad_open_documents_resolve_to_comparable_paths|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 board_extents_live_and_saved_agree_on_an_unedited_board|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 pcb_text_edits_round_trip_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 footprint_field_style_round_trips_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 footprint_field_layer_and_visibility_round_trip_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
+tools::pcb_item_transform::tests::live_transform_block_and_benchmark|-p copperpour-core --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
+tools::pcb_item_transform::tests::live_transform_fixture_kinds_and_groups|-p copperpour-core --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
 "
 
 rm -rf "$OUT"; mkdir -p "$OUT"
@@ -91,11 +95,12 @@ while IFS='|' read -r name args fixture extra; do
   [ -n "$name" ] || continue
   echo "$name" | grep -Eq "$ONLY" || continue
   short=${name##*::}
-  d=$OUT/run/$short; mkdir -p "$d"; cp "$FX/$fixture" "$d/"
-  board=$d/$fixture
+  d=$OUT/run/$short; mkdir -p "$d"
+  case $fixture in */*) cp "$ROOT/$fixture" "$d/" ;; *) cp "$FX/$fixture" "$d/" ;; esac
+  board=$d/${fixture##*/}
   # A project file only where a test needs one (library refresh resolves fp-lib-table through it).
   [ "$extra" = PRO ] && printf '{"meta":{"filename":"%s","version":3}}\n' \
-    "${fixture%.kicad_pcb}.kicad_pro" > "${board%.kicad_pcb}.kicad_pro"
+    "$(basename "${board%.kicad_pcb}").kicad_pro" > "${board%.kicad_pcb}.kicad_pro"
   rm -f "$SOCK_DIR"/api*.sock
   KICAD_CONFIG_HOME=$CFG "$PCBNEW" "$board" > "$d/pcbnew.log" 2>&1 < /dev/null &
   pid=$!
@@ -118,7 +123,8 @@ while IFS='|' read -r name args fixture extra; do
   [ "$extra" = SHARED ] && shared="COPPERPOUR_LIVE_KICAD_SHARED_REFERENCE_BOARD=$board"
   # shellcheck disable=SC2086
   env KICAD_API_SOCKET="ipc://$sock" KICAD_CONFIG_HOME="$CFG" \
-      COPPERPOUR_LIVE_KICAD_BOARD="$board" COPPERPOUR_LIVE_TEARDROP_BOARD="$board" $shared \
+      COPPERPOUR_LIVE_KICAD_BOARD="$board" COPPERPOUR_LIVE_TEARDROP_BOARD="$board" \
+      COPPERPOUR_LIVE_TRANSFORM_BOARD="$board" COPPERPOUR_LIVE_TRANSFORM_FIXTURE="$board" $shared \
       timeout 600 cargo test --locked $args -- --ignored --exact "$name" --nocapture \
       > "$d/test.log" 2>&1 < /dev/null
   if grep -q 'test result: ok. 1 passed' "$d/test.log"; then

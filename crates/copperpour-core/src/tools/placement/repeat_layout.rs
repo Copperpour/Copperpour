@@ -1005,13 +1005,11 @@ fn file_footprints(content: &str) -> Result<Vec<Footprint>, String> {
         .map(|node| {
             let reference = footprint_reference(node)
                 .ok_or_else(|| "a footprint has no reference".to_string())?;
-            let at = node
-                .find("at")
-                .and_then(|at| Some((at.get_f64(1)?, at.get_f64(2)?, at.get_f64(3))))
-                .filter(|(x, y, angle)| {
-                    x.is_finite() && y.is_finite() && angle.is_none_or(f64::is_finite)
-                })
-                .ok_or_else(|| format!("{reference} has no readable (at x y) placement"))?;
+            let at = copperpour_sexp::board::footprint_placement(node)
+                .map(|(x, y, angle)| (x, y, Some(angle)))
+                .map_err(|error| {
+                    format!("{reference} has no readable (at x y) placement ({error})")
+                })?;
             Ok(Footprint {
                 id: node.find_str("uuid").unwrap_or_default().to_string(),
                 path: node

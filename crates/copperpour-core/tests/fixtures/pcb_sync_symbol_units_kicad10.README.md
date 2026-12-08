@@ -3,7 +3,10 @@
 `pcb_sync_symbol_units_kicad10.net` is a netlist of the kind
 `update_pcb_from_schematic` reads, exported by KiCad 10.0.8 from a schematic
 with a three-unit symbol and a one-unit symbol. Each component carries the
-`(units …)` node KiCad's Update PCB copies onto its footprint.
+`(units …)` node KiCad's Update PCB copies onto its footprint, and each net node
+the `(pinfunction …)` and `(pintype …)` it sets on the pad of that number
+(`BOARD_NETLIST_UPDATER::updateComponentPadConnections`,
+`pcbnew/netlist_reader/board_netlist_updater.cpp:1066-1098`, KiCad 10.0.8).
 
 ## Provenance
 

@@ -377,7 +377,12 @@ async fn handle_set_via_positions(
         .or_else(|| args.get("uuids"))
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
-    let result = handle_request(args, ctx).await?;
+    let result = match handle_request(args, ctx).await {
+        Err(error) if error.is::<copperpour_ipc::MalformedReply>() => {
+            crate::tools::malformed_reply_result(&error.to_string())
+        }
+        result => result?,
+    };
     Ok(envelope(result, &path, count))
 }
 

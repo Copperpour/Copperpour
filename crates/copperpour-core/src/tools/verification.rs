@@ -20,7 +20,7 @@ use copperpour_sexp::writer::{
 };
 use copperpour_sexp::{parse_sexp, SexpError, SexpNode};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tokio::task;
 
@@ -35,8 +35,8 @@ pub fn tools() -> Vec<ToolDef> {
              `get_drc_violations` (pcb_export toolset) — they run the same underlying \
              kicad-cli check, but `run_drc` returns a cleaner breakdown. KiCad runs the \
              complete configured DRC ruleset; kicad-cli has no per-test selector. \
-             `ignored_checks` names the checks whose severity is ignore: they were not run, \
-             so no count covers them (`set_drc_severity` sets a check's severity).",
+             `ignored_checks` lists disabled checks. Reports the saved board snapshot \
+             checked and whether the requested coverage was complete.",
             json!({
                 "type": "object",
                 "properties": {
@@ -324,138 +324,11 @@ pub fn tools() -> Vec<ToolDef> {
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
 
-#[derive(Default, serde::Serialize)]
-struct DrcRuleCounts {
-    errors: usize,
-    warnings: usize,
-}
-
-fn drc_rules_filter(args: &Value) -> Result<Option<BTreeSet<String>>, CallToolResult> {
-    let Some(value) = args.get("rules") else {
-        return Ok(None);
-    };
-    let Some(values) = value.as_array() else {
-        return Err(invalid_arg(
-            "rules",
-            "expected an array of exact rule-name strings",
-        ));
-    };
-    let mut rules = BTreeSet::new();
-    for (index, value) in values.iter().enumerate() {
-        let Some(name) = value.as_str() else {
-            return Err(invalid_arg(
-                &format!("rules[{index}]"),
-                "expected a rule-name string",
-            ));
-        };
-        rules.insert(name.to_owned());
-    }
-    Ok(Some(rules))
-}
-
 async fn handle_run_drc(
     args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    let board = get_path(args, "board")?;
-    let severity_filter = args["severity"].as_str().unwrap_or("warning");
-    let min_rank = super::drc::drc_severity_rank(severity_filter);
-    let limit = match super::response_limit(args, 50) {
-        Ok(limit) => limit,
-        Err(error) => return Ok(error),
-    };
-
-    let rules_filter = match drc_rules_filter(args) {
-        Ok(rules) => rules,
-        Err(error) => return Ok(error),
-    };
-
-    let (report, provenance) = match super::drc::run(ctx, &board, args).await? {
-        Ok(result) => result,
-        Err(error) => return Ok(error),
-    };
-
-    // Optionally write report
-    if let Some(out_path) = args["output"].as_str() {
-        let json = serde_json::to_string_pretty(&report)?;
-        if let Err(error) = write_report(out_path, &json).await {
-            return super::drc::report_write_failure(&provenance, &board, out_path, error);
-        }
-    }
-
-    // Every category, not just `violations`. An unrouted net is reported under
-    // `unconnected_items`, which Konnect used to discard — so a board that
-    // KiCad called unrouted came back from here clean (#245).
-    let filtered: Vec<_> = report
-        .all()
-        .filter(|v| super::drc::drc_severity_rank(&v.severity) >= min_rank)
-        .filter(|v| {
-            rules_filter
-                .as_ref()
-                .is_none_or(|rules| rules.contains(v.rule.as_str()))
-        })
-        .collect();
-
-    let errors = filtered.iter().filter(|v| v.severity == "error").count();
-    let warnings = filtered.iter().filter(|v| v.severity == "warning").count();
-    // Aggregate the complete selected set, never the displayed prefix.
-    let mut by_rule: BTreeMap<&str, DrcRuleCounts> = BTreeMap::new();
-    for violation in &filtered {
-        let counts = by_rule.entry(violation.rule.as_str()).or_default();
-        match violation.severity.as_str() {
-            "error" => counts.errors += 1,
-            "warning" => counts.warnings += 1,
-            _ => {}
-        }
-    }
-    let bounded = super::BoundedList::new(&filtered, limit);
-    let missing = report.missing_categories();
-
-    Ok(CallToolResult::text(
-        serde_json::to_string(&json!({
-            "total_violations": report.all().count(),
-            "source": provenance.source,
-            "live_board_synced": provenance.live_board_synced,
-            "zones_refilled": provenance.zones_refilled,
-            "zone_refill_source": provenance.zone_refill_source,
-            "creepage_skipped": report.creepage_skipped,
-            "design_rule_violations": report.violations.len(),
-            // Null, not zero, when this kicad-cli did not report the category:
-            // "none found" and "never asked" are different answers.
-            "unconnected_items": report.unconnected_items.as_ref().map(Vec::len),
-            "schematic_parity": report.schematic_parity.as_ref().map(Vec::len),
-            "categories_not_reported": missing,
-            // Present only when parity is null because no schematic sits
-            // beside the board — kicad-cli writes an empty array then, which
-            // is not a checked zero (#516).
-            "schematic_parity_diagnostic": report.schematic_parity_diagnostic,
-            // The checks this run had switched off, from KiCad's own report.
-            // None of them can appear below, so a count of zero says nothing
-            // about them. Null when the report carries no such list.
-            "ignored_checks": report.ignored_checks.as_ref().map(|checks| {
-                checks.iter().map(|check| check.key.as_str()).collect::<Vec<_>>()
-            }),
-            "filtered_count": filtered.len(),
-            "errors": errors,
-            "warnings": warnings,
-            "severity_filter": severity_filter,
-            "rules_filter": rules_filter,
-            "by_rule": by_rule,
-            "shown": bounded.shown,
-            "truncated": bounded.truncated,
-            "violations": bounded.items.iter().copied().map(super::drc::drc_finding_json).collect::<Vec<_>>()
-        }))
-        .unwrap(),
-    ))
-}
-
-/// Write a report, creating the directory the caller named.
-///
-/// A missing parent used to surface as a bare OS "path not found" with nothing
-/// naming what was missing — the export tools next door already call
-/// `create_dir_all` first.
-async fn write_report(out_path: &str, contents: &str) -> anyhow::Result<()> {
-    super::drc::write_report(out_path, contents).await
+    super::drc::serve(ctx, args, super::drc::DrcPresentation::RuleSummary).await
 }
 
 // ─── Design rules helpers ────────────────────────────────────────────────────
@@ -2566,17 +2439,15 @@ fn find_footprint_position(
         ),
     };
 
-    let fp_at = fp_node
-        .find("at")
-        .ok_or_else(|| anyhow::anyhow!("Footprint '{}' has no placement anchor", reference))?;
-    let fp_x = fp_at
-        .get_f64(1)
-        .filter(|value| value.is_finite())
-        .ok_or_else(|| anyhow::anyhow!("Footprint '{}' has an invalid X anchor", reference))?;
-    let fp_y = fp_at
-        .get_f64(2)
-        .filter(|value| value.is_finite())
-        .ok_or_else(|| anyhow::anyhow!("Footprint '{}' has an invalid Y anchor", reference))?;
+    // Either `(at ...)` or KiCad 10.99's `(transform ...)` (#74).
+    let (fp_x, fp_y, _) =
+        copperpour_sexp::board::footprint_placement(fp_node).map_err(|error| {
+            anyhow::anyhow!(
+                "Footprint '{}' has no usable placement anchor: {}",
+                reference,
+                error
+            )
+        })?;
 
     Ok((fp_x, fp_y))
 }
@@ -4574,50 +4445,6 @@ mod open_board_tests {
             "{refusal}"
         );
         assert_eq!(selected(&ctx), None);
-    }
-}
-
-#[cfg(test)]
-mod drc_rule_filter_tests {
-    use super::*;
-
-    #[test]
-    fn drc_rules_filter_distinguishes_omitted_empty_and_deduplicated_names() {
-        assert_eq!(drc_rules_filter(&json!({})).unwrap(), None);
-        assert_eq!(
-            drc_rules_filter(&json!({"rules":[]})).unwrap(),
-            Some(BTreeSet::new())
-        );
-        assert_eq!(
-            drc_rules_filter(&json!({"rules":["z","a","z"]})).unwrap(),
-            Some(BTreeSet::from(["a".into(), "z".into()]))
-        );
-    }
-
-    #[test]
-    fn drc_rules_filter_refuses_non_array_present_values_in_direct_calls() {
-        for value in [json!(null), json!("clearance"), json!(false), json!(1)] {
-            let error = drc_rules_filter(&json!({"rules":value}))
-                .expect_err("malformed rule list must refuse");
-            assert_eq!(
-                crate::mcp::error::extract_error_kind(&error).as_deref(),
-                Some("invalid_argument")
-            );
-        }
-    }
-
-    #[test]
-    fn drc_rules_filter_refuses_non_string_entries_in_direct_calls() {
-        for value in [json!(null), json!(1), json!(false), json!({})] {
-            let error = drc_rules_filter(&json!({"rules":["clearance",value]}))
-                .expect_err("malformed rule name must refuse");
-            let crate::mcp::protocol::ToolContent::Text { text } = &error.content[0] else {
-                panic!()
-            };
-            let body: Value = serde_json::from_str(text).unwrap();
-            assert_eq!(body["error"]["kind"], "invalid_argument");
-            assert_eq!(body["error"]["field"], "rules[1]");
-        }
     }
 }
 

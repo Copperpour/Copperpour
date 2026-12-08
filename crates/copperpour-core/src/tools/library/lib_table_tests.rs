@@ -1913,6 +1913,7 @@ mod symbol_source_tests {
             &file,
             Some(PathBuf::from("/cfg/sym-lib-table")),
             "sym-lib-table",
+            "register_symbol_library",
         )
         .expect("global scope needs no project");
 
@@ -1939,6 +1940,7 @@ mod symbol_source_tests {
             &file,
             Some(PathBuf::from("/cfg/sym-lib-table")),
             "sym-lib-table",
+            "register_symbol_library",
         )
         .expect("global scope ignores the project for the URI");
 
@@ -1980,6 +1982,7 @@ mod symbol_source_tests {
             &sym,
             global_sym_lib_table(),
             "sym-lib-table",
+            "register_symbol_library",
         )
         .expect("a project directory is a usable project argument");
 
@@ -2009,6 +2012,7 @@ mod symbol_source_tests {
             &sym,
             global_sym_lib_table(),
             "sym-lib-table",
+            "register_symbol_library",
         )
         .expect("project file");
         let from_dir = lib_table_target(
@@ -2017,6 +2021,7 @@ mod symbol_source_tests {
             &sym,
             global_sym_lib_table(),
             "sym-lib-table",
+            "register_symbol_library",
         )
         .expect("project directory");
 
@@ -2042,6 +2047,7 @@ mod symbol_source_tests {
             &lib,
             global_sym_lib_table(),
             "sym-lib-table",
+            "register_symbol_library",
         )
         .expect("first project");
         let (table_two, _) = lib_table_target(
@@ -2050,6 +2056,7 @@ mod symbol_source_tests {
             &lib,
             global_sym_lib_table(),
             "sym-lib-table",
+            "register_symbol_library",
         )
         .expect("second project");
 
@@ -2077,6 +2084,7 @@ mod symbol_source_tests {
             &lib,
             global_sym_lib_table(),
             "sym-lib-table",
+            "register_symbol_library",
         );
 
         assert!(
@@ -2104,6 +2112,7 @@ mod symbol_source_tests {
             &lib,
             global_sym_lib_table(),
             "sym-lib-table",
+            "register_symbol_library",
         )
         .expect("a .kicad_pro path resolves whether or not it exists yet");
 
@@ -2125,6 +2134,7 @@ mod symbol_source_tests {
             &fp,
             global_fp_lib_table(),
             "fp-lib-table",
+            "register_footprint_library",
         )
         .expect("footprint target");
 
@@ -2151,6 +2161,7 @@ mod symbol_source_tests {
             &sym,
             global_sym_lib_table(),
             "sym-lib-table",
+            "register_symbol_library",
         )
         .expect("symbol target");
         let (fp_table, fp_uri) = lib_table_target(
@@ -2159,6 +2170,7 @@ mod symbol_source_tests {
             &fp,
             global_fp_lib_table(),
             "fp-lib-table",
+            "register_footprint_library",
         )
         .expect("footprint target");
 
@@ -3026,9 +3038,14 @@ mod unregister_tests {
         let project = tmp.path().join("board.kicad_pro");
         std::fs::write(&project, "{}\n").unwrap();
 
-        let (table, check_dir) =
-            lib_table_target_path("global", None, Some(fake_global.clone()), "sym-lib-table")
-                .unwrap();
+        let (table, check_dir) = lib_table_target_path(
+            "global",
+            None,
+            Some(fake_global.clone()),
+            "sym-lib-table",
+            "unregister_symbol_library",
+        )
+        .unwrap();
         assert_eq!(table, fake_global);
         assert_eq!(check_dir, None, "no project, no reference check");
 
@@ -3037,6 +3054,7 @@ mod unregister_tests {
             Some(project.to_str().unwrap()),
             Some(fake_global.clone()),
             "sym-lib-table",
+            "unregister_symbol_library",
         )
         .unwrap();
         assert_eq!(table, fake_global);
@@ -3051,6 +3069,7 @@ mod unregister_tests {
             Some(project.to_str().unwrap()),
             Some(fake_global),
             "sym-lib-table",
+            "unregister_symbol_library",
         )
         .unwrap();
         assert_eq!(table, tmp.path().join("sym-lib-table"));
