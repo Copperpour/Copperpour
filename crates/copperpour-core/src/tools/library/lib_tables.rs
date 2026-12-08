@@ -122,19 +122,16 @@ impl KiCadSymbolSource {
         Ok(Self::new(project_root_for(file)?))
     }
 
-    /// Project entries first so they shadow same-nickname global ones, each
-    /// tagged with the table it came from.
+    /// The rows in the order KiCad reads them: the global table's, then the
+    /// project's, each tagged with the table it came from.
     fn tables(&self) -> &[serde_json::Value] {
         self.tables.get_or_init(|| {
             let mut libs = Vec::new();
-            if let Some(dir) = &self.project_dir {
-                let table = dir.join("sym-lib-table");
-                libs.extend(read_flat_lib_table(&table).into_iter().map(|mut lib| {
-                    lib["table"] = json!(table.to_string_lossy());
-                    lib
-                }));
-            }
-            if let Some(table) = &self.global_table {
+            let project = self
+                .project_dir
+                .as_ref()
+                .map(|dir| dir.join("sym-lib-table"));
+            for table in self.global_table.iter().chain(project.iter()) {
                 libs.extend(read_flat_lib_table(table).into_iter().map(|mut lib| {
                     lib["table"] = json!(table.to_string_lossy());
                     lib
@@ -144,16 +141,21 @@ impl KiCadSymbolSource {
         })
     }
 
-    /// The row KiCad uses for `nickname`: the project's, else the global one.
+    /// The row KiCad uses for `nickname`: the last one read. `LIBRARY_MANAGER::Rows`
+    /// (`common/libraries/library_manager.cpp`) reads the global table, then the
+    /// project's, and a later row of a nickname replaces an earlier one, also
+    /// within one table and after a nested table's rows.
     fn row(&self, nickname: &str) -> Option<&serde_json::Value> {
         self.tables()
             .iter()
+            .rev()
             .find(|lib| lib["nickname"].as_str() == Some(nickname))
     }
 
     /// Where `nickname`'s library file may be, for a tool that only reads it
     /// (such as `get_symbol_info`): every row of that name, enabled or
-    /// not, then the install's conventional layout, as before #918. Reading a
+    /// not, the one KiCad uses first, then the install's conventional layout,
+    /// as before #918. Reading a
     /// disabled library leaves nothing in a design that ERC would report;
     /// placing from one is what KiCad refuses, and
     /// `SymbolLibrarySource::candidates` keeps that rule.
@@ -161,6 +163,7 @@ impl KiCadSymbolSource {
         let mut out: Vec<PathBuf> = self
             .tables()
             .iter()
+            .rev()
             .filter(|lib| lib["nickname"].as_str() == Some(nickname))
             .filter_map(|lib| lib["path"].as_str().map(PathBuf::from))
             .collect();
@@ -190,7 +193,10 @@ impl copperpour_schematic_editor::library::SymbolLibrarySource for KiCadSymbolSo
             Some(row) if row["disabled"] == true => Some(format!(
                 "disabled in {}, so KiCad does not use it. Enable it in KiCad's \
                  Preferences > Manage Symbol Libraries",
-                row["table"].as_str().unwrap_or("its library table")
+                row["disabled_by"]
+                    .as_str()
+                    .or(row["table"].as_str())
+                    .unwrap_or("its library table")
             )),
             None if self.has_global_table() => Some(
                 "not listed in the project's or KiCad's global symbol library table, so KiCad \
@@ -208,10 +214,9 @@ impl copperpour_schematic_editor::library::SymbolLibrarySource for KiCadSymbolSo
     }
 
     fn candidates(&self, nickname: &str) -> Vec<PathBuf> {
-        // Only the row KiCad uses: `LIBRARY_MANAGER::Rows`
-        // (`common/libraries/library_manager.cpp`) keeps one row per nickname,
-        // the project's over the global one, so a symbol the project's library
-        // lacks is not looked up in the library the global row names.
+        // Only the row KiCad uses ([`KiCadSymbolSource::row`]): a symbol the
+        // winning row's library lacks is not looked up in a library another
+        // row of that nickname names.
         let mut out = Vec::new();
         match self.row(nickname) {
             Some(row) if row["disabled"] == true => return out,
@@ -388,9 +393,17 @@ pub(super) fn flatten_lib_table(
     depth: usize,
     kiprjmod: Option<&Path>,
 ) -> Vec<serde_json::Value> {
+    flatten_lib_rows(parse_lib_table(content), depth, kiprjmod)
+}
+
+fn flatten_lib_rows(
+    rows: Vec<serde_json::Value>,
+    depth: usize,
+    kiprjmod: Option<&Path>,
+) -> Vec<serde_json::Value> {
     let mut out = Vec::new();
 
-    for mut entry in parse_lib_table(content) {
+    for mut entry in rows {
         let uri = entry["uri"].as_str().unwrap_or("").to_string();
         let is_nested = entry["type"].as_str() == Some("Table");
 
@@ -408,9 +421,17 @@ pub(super) fn flatten_lib_table(
                 );
                 continue;
             }
-            match expand_lib_uri(&uri, kiprjmod).map(std::fs::read_to_string) {
-                Some(Ok(nested)) => out.extend(flatten_lib_table(&nested, depth + 1, kiprjmod)),
-                _ => tracing::warn!("nested lib-table '{}' could not be read", uri),
+            let Some(path) = expand_lib_uri(&uri, kiprjmod) else {
+                tracing::warn!("nested lib-table '{}' could not be read", uri);
+                continue;
+            };
+            match std::fs::read_to_string(&path) {
+                Ok(nested) => {
+                    let mut rows = parse_lib_table(&nested);
+                    apply_lib_overrides(&path, &mut rows);
+                    out.extend(flatten_lib_rows(rows, depth + 1, kiprjmod));
+                }
+                Err(_) => tracing::warn!("nested lib-table '{}' could not be read", uri),
             }
             continue;
         }
@@ -422,6 +443,76 @@ pub(super) fn flatten_lib_table(
     }
 
     out
+}
+
+/// The Enable state KiCad keeps outside a nested table it cannot write, such
+/// as the stock table under the install: unticking a row there stores
+/// `libraries.overrides.<table path>.<nickname>.disabled` in `kicad.json`
+/// (`LIBRARY_MANAGER::SetLibOverride`, `common/settings/kicad_settings.cpp`), not
+/// `(disabled)` in the table. KiCad applies an entry to a nested table's rows
+/// when the table is read-only (`LIBRARY_MANAGER::loadNestedTables` ->
+/// `ApplyLibOverrides`, `common/libraries/library_manager.cpp`), and an entry
+/// sets the row's state either way (`row.SetDisabled( override.disabled )`).
+/// A row an entry disables names `kicad.json` in `disabled_by`.
+fn apply_lib_overrides(table: &Path, rows: &mut [serde_json::Value]) {
+    if rows.is_empty() || !table_is_read_only(table) {
+        return;
+    }
+    let Some(settings) = crate::tools::kicad_config_dir().map(|dir| dir.join("kicad.json")) else {
+        return;
+    };
+    let Some(json) = std::fs::read_to_string(&settings)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    else {
+        return;
+    };
+    let Some(overrides) = json
+        .pointer("/libraries/overrides")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|tables| {
+            tables
+                .iter()
+                .find(|(path, _)| same_file(Path::new(path), table))
+                .and_then(|(_, libs)| libs.as_object())
+        })
+    else {
+        return;
+    };
+    for row in rows {
+        let Some(entry) = row["nickname"]
+            .as_str()
+            .and_then(|nickname| overrides.get(nickname))
+            .filter(|entry| entry.is_object())
+        else {
+            continue;
+        };
+        let disabled = entry["disabled"].as_bool().unwrap_or(false);
+        row["disabled"] = json!(disabled);
+        if disabled {
+            row["disabled_by"] = json!(settings.to_string_lossy());
+        }
+    }
+}
+
+/// `LIBRARY_TABLE::IsReadOnly` (`common/libraries/library_table.cpp`): the file
+/// exists and cannot be written. KiCad asks through wxWidgets' `wxIsWritable`
+/// (`src/common/filefn.cpp`; 3.3.3 in KiCad 10.0.8 on Windows): `access(W_OK)` on
+/// Unix, and on Windows `CreateFile` with `GENERIC_WRITE` and `OPEN_EXISTING`, so
+/// a file under Program Files that only its access rights protect is read-only
+/// too. Opening it for writing, without truncating, makes the same call and
+/// leaves the file as it is.
+fn table_is_read_only(table: &Path) -> bool {
+    table.is_file() && std::fs::OpenOptions::new().write(true).open(table).is_err()
+}
+
+/// Whether two paths name the same file: KiCad keys an override by the table's
+/// absolute path, with symlinks resolved.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 /// Read a lib-table file from disk and flatten it, reporting a table that is
@@ -525,15 +616,16 @@ pub(crate) fn footprint_lib_nickname_for_dir(dir: &Path) -> Option<String> {
 ///
 /// A lib id is looked up in `project_dir`'s fp-lib-table first, then the
 /// global one, and finally the conventional `<nickname>.pretty` layout under
-/// the bundled library directories. Project-first matches KiCad, where a
+/// the bundled library directories. Project-first follows KiCad, where a
 /// project entry shadows a global one of the same nickname, and it is the only
 /// order that makes `register_footprint_library` useful — it writes to the
 /// project table by default, so a global-only lookup cannot see anything it
 /// registers. The `.pretty` fallback covers a stock install whose global
 /// table is missing or unreadable.
 ///
-/// Symbols resolve the same way and in the same order, via
-/// [`KiCadSymbolSource`] and `resolve_symbol_lib_path`.
+/// Unlike symbol placement ([`KiCadSymbolSource`], #918), this takes the first
+/// row of a nickname within a table, where KiCad takes the last, and does not
+/// read a row's `disabled`.
 pub(crate) fn resolve_footprint_path(
     reference: &str,
     project_dir: Option<&Path>,
