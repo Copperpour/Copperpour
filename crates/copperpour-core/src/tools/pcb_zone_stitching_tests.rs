@@ -227,6 +227,10 @@ async fn island_with_no_room_for_the_via_is_unresolved_with_a_reason() {
     assert_eq!(body["unresolved_count"], 2, "{body:#}");
     assert_eq!(body["rules"]["via_size_source"], "argument");
     assert_eq!(body["plan"], json!({ "tracks": [], "vias": [] }));
+    // apply_copper refuses an empty plan: the note does not send it there.
+    let note = body["note"].as_str().unwrap();
+    assert!(note.contains("nothing to apply"), "{note}");
+    assert!(!note.contains("apply_copper"), "{note}");
     let island = island_holding(&body, "U2.1");
     assert_eq!(island["proposal"]["kind"], "unresolved");
     let reason = island["proposal"]["reason"].as_str().unwrap();
@@ -304,6 +308,39 @@ fn fractured_fill_bridges_are_inside_not_boundary() {
 /// a via, and a SIG track on F.Cu across the right one.
 #[tokio::test]
 async fn live_board_is_read_over_ipc() {
+    let body = live_board_body(None, &[]).await;
+    assert_eq!(body["sources"]["board"], "ipc", "{body:#}");
+    assert_eq!(body["fill_piece_count"], 3);
+    assert_eq!(body["main_group"]["piece_count"], 2, "{body:#}");
+    assert_eq!(body["island_count"], 1);
+    let island = &body["islands"][0];
+    assert_eq!(island["layers"], json!(["B.Cu"]));
+    assert_eq!(island["bbox"]["min_x"], 11.0);
+    assert_eq!(island["isolation"]["kind"], "no_connections");
+    let at = point(&island["proposal"]["via"]["position"]);
+    assert!(at.0 >= 11.3 && at.0 <= 19.7, "{at:?}");
+    assert!(
+        (at.1 - 10.0).abs() >= 0.125 + 0.3 + 0.2 - 1e-9,
+        "{at:?} too near the SIG track"
+    );
+}
+
+/// The same board, its via one KiCad says has no copper on B.Cu (it leaves
+/// unconnected layers bare): the left B.Cu piece is not joined through it.
+#[tokio::test]
+async fn a_live_via_layer_kicad_leaves_bare_joins_no_fill() {
+    use kiapi::board::types::BoardLayer;
+    let body = live_board_body(Some("via-1"), &[BoardLayer::BlBCu]).await;
+    assert_eq!(body["main_group"]["piece_count"], 1, "{body:#}");
+    assert_eq!(body["island_count"], 2, "{body:#}");
+    // Present on F.Cu, or not answered, the via still joins the F.Cu fill.
+    let body = live_board_body(Some("via-1"), &[]).await;
+    assert_eq!(body["island_count"], 1, "{body:#}");
+}
+
+/// The answer for the board `live_board_is_read_over_ipc` describes, its via
+/// given `via_id`, and KiCad answering that the via has no copper on `bare`.
+async fn live_board_body(via_id: Option<&str>, bare: &[kiapi::board::types::BoardLayer]) -> Value {
     use copperpour_ipc::builders::pack_any;
     use kiapi::board::types as board;
     use kiapi::common::types as common;
@@ -377,7 +414,22 @@ async fn live_board_is_read_over_ipc() {
             ..Default::default()
         }),
         net: gnd(),
+        id: via_id.map(|id| common::Kiid { value: id.into() }),
         ..Default::default()
+    };
+    let presence = kiapi::board::commands::PadstackPresenceResponse {
+        entries: [board::BoardLayer::BlFCu, board::BoardLayer::BlBCu]
+            .into_iter()
+            .map(|layer| kiapi::board::commands::PadstackPresenceEntry {
+                item: via_id.map(|id| common::Kiid { value: id.into() }),
+                layer: layer as i32,
+                presence: if bare.contains(&layer) {
+                    kiapi::board::commands::PadstackPresence::PspNotPresent
+                } else {
+                    kiapi::board::commands::PadstackPresence::PspPresent
+                } as i32,
+            })
+            .collect(),
     };
     let track = board::Track {
         start: Some(vec2(11.0, 10.0)),
@@ -423,6 +475,12 @@ async fn live_board_is_read_over_ipc() {
                     "kiapi.common.commands.GetItemsResponse",
                 ));
             }
+            if command.type_url.ends_with("CheckPadstackPresenceOnLayers") {
+                return Some(pack_any(
+                    &presence,
+                    "kiapi.board.commands.PadstackPresenceResponse",
+                ));
+            }
             None
         },
     );
@@ -445,20 +503,7 @@ async fn live_board_is_read_over_ipc() {
     let result = response.result.unwrap();
     let body: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_ne!(result["isError"], json!(true), "{body:#}");
-    assert_eq!(body["sources"]["board"], "ipc", "{body:#}");
-    assert_eq!(body["fill_piece_count"], 3);
-    assert_eq!(body["main_group"]["piece_count"], 2, "{body:#}");
-    assert_eq!(body["island_count"], 1);
-    let island = &body["islands"][0];
-    assert_eq!(island["layers"], json!(["B.Cu"]));
-    assert_eq!(island["bbox"]["min_x"], 11.0);
-    assert_eq!(island["isolation"]["kind"], "no_connections");
-    let at = point(&island["proposal"]["via"]["position"]);
-    assert!(at.0 >= 11.3 && at.0 <= 19.7, "{at:?}");
-    assert!(
-        (at.1 - 10.0).abs() >= 0.125 + 0.3 + 0.2 - 1e-9,
-        "{at:?} too near the SIG track"
-    );
+    body
 }
 
 /// KiCad leaving a custom pad out of its outline reply costs that pad's
@@ -2128,6 +2173,11 @@ fn clearance_to_an_arc_track_is_measured_from_the_arc() {
     let near = planner.near(BBox::of([c]).unwrap().inflate(r + 2.0));
     let at = |radius: f64, angle: f64| (c.0 + radius * angle.cos(), c.1 + radius * angle.sin());
 
+    // The arc is read, as chords, and is there at its midpoint, whatever
+    // chords it was cut into.
+    assert!(model.tracks.len() > 1, "{} chords", model.tracks.len());
+    assert!(!planner.via_site_clear((c.0, c.1 - r), &near));
+
     // Where a chord is furthest inside the arc, just under each minimum
     // from the arc is still too near, whatever the chords say.
     for t in &model.tracks {
@@ -2322,7 +2372,7 @@ fn custom_lands_of_one_pad_stay_separate_until_kicad_outlines_them() {
         }),
         holes: Vec::new(),
     };
-    for (index, id, layer) in customs {
+    for (index, id, layer) in customs.clone() {
         let half = if layer == board::BoardLayer::BlFCu {
             1.5
         } else {
@@ -2330,6 +2380,18 @@ fn custom_lands_of_one_pad_stay_separate_until_kicad_outlines_them() {
         };
         let outlines = HashMap::from([(id.clone(), square(half))]);
         apply_custom_outlines(&mut model, vec![(index, id)], &outlines);
+    }
+    // Each land is now KiCad's outline for its own layer, not the anchor.
+    for (index, _, layer) in &customs {
+        let b = &model.pads[*index].bbox;
+        let want = if *layer == board::BoardLayer::BlFCu {
+            3.0
+        } else {
+            1.0
+        };
+        for side in [b.max_x - b.min_x, b.max_y - b.min_y] {
+            assert!((side - want).abs() < 1e-9, "{layer:?}: {b:?}");
+        }
     }
     // A B.Cu fill the F.Cu outline would reach (x from 11.2) but the B.Cu
     // one (to 10.5) does not: it is cut off.
@@ -2760,4 +2822,267 @@ fn grouping_is_skipped_when_the_net_has_no_fill() {
         .push(fill("F.Cu", "main", vec![rect(0.0, 0.0, 1.0, 1.0)]));
     plan_gnd(&model, &default_rules());
     assert_eq!(runs(), before + 1);
+}
+
+// ─── Third review round ──────────────────────────────────────────────────────
+
+/// A via's clauses as KiCad 10.0.8 saves them (pcbnew, `SaveBoard`), and the
+/// copper it gives each layer of a four-layer span.
+#[test]
+fn a_saved_via_keeps_copper_where_kicad_does() {
+    use Flash::{IfJoined, No, Yes};
+    let span: Vec<String> = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+    // Read as the saved reader reads a via.
+    let flash = |clauses: &str| {
+        let text = format!(
+            "(via (at 50 50) (size 1) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") {clauses} (net \"GND\"))"
+        );
+        saved_via(&span, &parse_sexp(&text).unwrap(), &HashMap::new())
+            .unwrap()
+            .flash
+    };
+    assert_eq!(flash(""), [Yes, Yes, Yes, Yes]);
+    // Remove unconnected layers except the ends; a zone reached In1's hole.
+    assert_eq!(
+        flash("(remove_unused_layers yes) (keep_end_layers yes) (zone_layer_connections)"),
+        [Yes, IfJoined, IfJoined, Yes]
+    );
+    assert_eq!(
+        flash(
+            "(remove_unused_layers yes) (keep_end_layers yes) (zone_layer_connections \"In1.Cu\")"
+        ),
+        [Yes, Yes, IfJoined, Yes]
+    );
+    // Remove all unconnected layers, the ends too.
+    assert_eq!(
+        flash("(remove_unused_layers yes) (keep_end_layers no) (zone_layer_connections \"B.Cu\")"),
+        [IfJoined, IfJoined, IfJoined, Yes]
+    );
+    // The ends alone, whatever connects.
+    assert_eq!(
+        flash("(start_end_only yes) (zone_layer_connections)"),
+        [Yes, No, No, Yes]
+    );
+    // A file that records no zone connections cannot say which zones
+    // flashed the via: every layer keeps its copper.
+    assert_eq!(
+        flash("(remove_unused_layers) (keep_end_layers)"),
+        [Yes, Yes, Yes, Yes]
+    );
+    // The later clause wins, as in KiCad's parser.
+    assert_eq!(
+        flash("(keep_end_layers yes) (remove_unused_layers no) (zone_layer_connections)"),
+        [Yes, Yes, Yes, Yes]
+    );
+}
+
+/// A 1.0 / 0.3 GND via on F.Cu main fill, and an In1.Cu GND fill whose edge
+/// is 0.45 mm from the via's centre: inside its 0.5 mm copper, outside its
+/// 0.15 mm hole. KiCad 10.0.8 leaves that layer bare when it removes
+/// unconnected layers (DRC: `via_dangling`), and flashes it when it keeps
+/// them all or something joins the via there.
+#[test]
+fn a_fill_reaching_a_bare_via_layer_is_not_joined() {
+    let model_with = |flash: [Flash; 4], track: Option<&str>| {
+        let mut model = four_layer_model();
+        model.nets = ["GND".to_string()].into();
+        model.net_zones = vec!["main".to_string(), "island".to_string()];
+        model.fills = vec![
+            fill("F.Cu", "main", vec![rect(40.0, 40.0, 60.0, 60.0)]),
+            fill("In1.Cu", "island", vec![rect(50.45, 40.0, 60.0, 60.0)]),
+        ];
+        let mut via = Via::uniform(
+            (50.0, 50.0),
+            0.5,
+            0.15,
+            model.copper.clone(),
+            Some("GND".into()),
+        );
+        via.flash = flash.to_vec();
+        model.vias.push(via);
+        if let Some(layer) = track {
+            model.tracks.push(Track {
+                a: (50.0, 50.0),
+                b: (45.0, 50.0),
+                half_width: 0.1,
+                layer: layer.to_string(),
+                net: Some("GND".into()),
+                sag: 0.0,
+            });
+        }
+        model
+    };
+    let islands = |model: &Model| plan_gnd(model, &default_rules())["island_count"].clone();
+    use Flash::{IfJoined, No, Yes};
+    assert_eq!(islands(&model_with([Yes, Yes, Yes, Yes], None)), 0);
+    assert_eq!(
+        islands(&model_with([Yes, IfJoined, IfJoined, Yes], None)),
+        1
+    );
+    // A GND track on In1.Cu ending on the via makes KiCad flash it there.
+    assert_eq!(
+        islands(&model_with([Yes, IfJoined, IfJoined, Yes], Some("In1.Cu"))),
+        0
+    );
+    // On another layer it does not.
+    assert_eq!(
+        islands(&model_with([Yes, IfJoined, IfJoined, Yes], Some("In2.Cu"))),
+        1
+    );
+    // Ends only: nothing flashes an inner layer.
+    assert_eq!(islands(&model_with([Yes, No, No, Yes], Some("In1.Cu"))), 1);
+
+    // A GND pad on In1.Cu reaching the via, outside the island fill, flashes
+    // it there too; on In2.Cu it does not.
+    for (layer, want) in [("In1.Cu", 0), ("In2.Cu", 1)] {
+        let mut model = model_with([Yes, IfJoined, IfJoined, Yes], None);
+        model.pads.push(pad(
+            "U1",
+            Some("GND"),
+            (49.0, 50.0),
+            rect(-0.6, -0.6, 0.6, 0.6),
+            &[layer],
+        ));
+        assert_eq!(islands(&model), want, "pad on {layer}");
+    }
+    // So does a buried GND via (In1.Cu to In2.Cu) touching it, outside the
+    // island fill.
+    let buried = |x: f64| {
+        let layers = vec!["In1.Cu".to_string(), "In2.Cu".to_string()];
+        Via::uniform((x, 50.0), 0.4, 0.1, layers, Some("GND".into()))
+    };
+    let mut model = model_with([Yes, IfJoined, IfJoined, Yes], None);
+    model.vias.push(buried(49.2));
+    assert_eq!(islands(&model), 0);
+    // A via joins another only on a layer both can have copper on: the
+    // buried via in the island fill touches the through via's In1.Cu and
+    // In2.Cu, which an ends-only via never has.
+    for (flash, want) in [([Yes, No, No, Yes], 1), ([Yes; 4], 0)] {
+        let mut model = model_with(flash, None);
+        model.fills[1] = fill("In1.Cu", "island", vec![rect(50.6, 40.0, 60.0, 60.0)]);
+        model.vias.push(buried(50.8));
+        assert_eq!(islands(&model), want, "{flash:?}");
+    }
+}
+
+/// A bare via layer still keeps its full copper for clearance: KiCad flashes
+/// it again when something connects there.
+#[test]
+fn a_bare_via_layer_still_keeps_clearance() {
+    let mut model = four_layer_model();
+    model.nets = ["GND".to_string(), "SIG".to_string()].into();
+    model.fills = vec![fill("F.Cu", "main", vec![rect(0.0, 0.0, 20.0, 20.0)])];
+    let mut via = Via::uniform(
+        (10.0, 10.0),
+        0.5,
+        0.15,
+        model.copper.clone(),
+        Some("SIG".into()),
+    );
+    via.flash = vec![Flash::Yes, Flash::No, Flash::No, Flash::Yes];
+    model.vias.push(via);
+    let rules = default_rules();
+    let planner = planner_for(&model, &rules, (0.6, 0.3));
+    // 0.3 + 0.5 + 0.2 = 1.0 mm between centres, on every layer.
+    assert!(!site_clear(&planner, (10.0, 11.0 - 0.001)));
+    assert!(site_clear(&planner, (10.0, 11.0 + 0.001)));
+}
+
+#[test]
+fn a_saved_pad_of_no_size_is_skipped_not_a_panic() {
+    // The fixture's first pad as an oval of negative, no, zero-width,
+    // not-a-number and infinite size.
+    for size in [
+        "(size -1 1)",
+        "(size 0 0)",
+        "(size 0 1)",
+        "(size NaN 1)",
+        "(size inf 1)",
+    ] {
+        let text = FIXTURE.replacen(
+            "(pad \"1\" smd rect\n\t\t\t(at 0 0)\n\t\t\t(size 1 1)",
+            &format!("(pad \"1\" smd oval\n\t\t\t(at 0 0)\n\t\t\t{size}"),
+            1,
+        );
+        assert_ne!(text, FIXTURE);
+        let base = saved_model(FIXTURE, "GND").unwrap();
+        let model = saved_model(&text, "GND").unwrap();
+        assert_eq!(model.skipped.get("pad"), Some(&1), "{size}");
+        assert_eq!(model.pads.len() + 1, base.pads.len(), "{size}");
+        let body = plan_gnd(&model, &default_rules());
+        assert_eq!(body["coverage"]["status"], "partial", "{size}: {body:#}");
+    }
+    // A pad stack entry of negative size skips its pad too.
+    let content = include_str!("../../tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb");
+    let text = content.replacen(
+        "(shape circle)\n\t\t\t\t\t(size 2 2)",
+        "(shape oval)\n\t\t\t\t\t(size -2 2)",
+        1,
+    );
+    assert_ne!(text, content);
+    let model = saved_model(&text, "GND").unwrap();
+    assert_eq!(model.skipped.get("pad"), Some(&1));
+    assert!(!model
+        .pads
+        .iter()
+        .any(|p| p.number == "1" && dist(p.center, (100.0, 50.0)) < 1e-9));
+}
+
+#[test]
+fn a_live_pad_of_no_size_is_skipped_not_a_panic() {
+    use kiapi::board::types as board;
+    use kiapi::common::types as common;
+    let nm = |v: f64| (v * 1e6).round() as i64;
+    for (w, h) in [(-1.0, 1.0), (0.0, 0.0)] {
+        let pad = board::Pad {
+            number: "1".into(),
+            position: Some(common::Vector2 {
+                x_nm: nm(10.0),
+                y_nm: nm(10.0),
+            }),
+            r#type: board::PadType::PtSmd as i32,
+            pad_stack: Some(board::PadStack {
+                layers: vec![board::BoardLayer::BlFCu as i32],
+                copper_layers: vec![board::PadStackLayer {
+                    layer: board::BoardLayer::BlFCu as i32,
+                    shape: board::PadStackShape::PssOval as i32,
+                    size: Some(common::Vector2 {
+                        x_nm: nm(w),
+                        y_nm: nm(h),
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut model = four_layer_model();
+        assert!(live_pad(&mut model, "U1", &pad).is_none(), "{w} x {h}");
+        assert!(model.pads.is_empty());
+    }
+}
+
+#[test]
+fn a_via_site_keeps_the_copper_to_edge_clearance() {
+    // A board edge at x = 10, and a 0.5 mm copper-to-edge minimum: a 0.6 mm
+    // via's centre keeps 0.3 + 0.5 = 0.8 mm from it.
+    let mut model = board(
+        &["F.Cu", "B.Cu"],
+        vec![rect(0.0, 0.0, 20.0, 20.0)],
+        &["GND"],
+    );
+    let mut rules = default_rules();
+    rules.copper_edge_clearance = 0.5;
+    model.edges = chain_edges(&[(10.0, 0.0), (10.0, 20.0)], false, 0.0);
+    let planner = planner_for(&model, &rules, (0.6, 0.3));
+    assert!(!site_clear(&planner, (10.8 - 0.001, 5.0)));
+    assert!(site_clear(&planner, (10.8 + 0.001, 5.0)));
+    // An arc's chord may be its sagitta inside the true edge.
+    model.edges = chain_edges(&[(10.0, 0.0), (10.0, 20.0)], false, 0.004);
+    let planner = planner_for(&model, &rules, (0.6, 0.3));
+    assert!(!site_clear(&planner, (10.804 - 0.001, 5.0)));
+    assert!(site_clear(&planner, (10.804 + 0.001, 5.0)));
 }

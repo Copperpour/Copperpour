@@ -110,10 +110,13 @@ pub(crate) fn tool() -> ToolDef {
          not above 0 and at most 25 mm, whose drill is not smaller than it, or that is below the \
          board's minimum through-hole drill, via diameter or annular width is invalid_argument, \
          and a net class whose via size breaks those is plan_blocked. The result is a proposal: \
-         'plan' has apply_copper's exact 'tracks' and 'vias' shape, so dry-run and apply it with \
-         apply_copper (plan again live first if the layout changed since), then refill_zones \
-         (pcb_export), and run_drc with sync_live_board true (verification; it saves the live \
-         board first) verifies that the islands joined.",
+         'plan' has apply_copper's exact 'tracks' and 'vias' shape. When it holds any (plan again \
+         live first if the layout changed since), dry-run it with apply_copper, apply it with \
+         dry_run false and that dry run's plan_revision as expected_plan_revision, then \
+         refill_zones (pcb_export), and run_drc with sync_live_board true (verification; it saves \
+         the live board first) verifies that the islands joined. An empty plan (a connected net, \
+         or every island unresolved) has nothing to apply: apply_copper refuses it; read \
+         coverage and each island's reason instead.",
         json!({
             "type": "object",
             "properties": {
@@ -605,6 +608,25 @@ struct Land {
 }
 
 impl Land {
+    /// The land, if it can be drawn: a positive, finite size, a finite offset
+    /// and corner ratio. KiCad refuses anything else in its editor, but a
+    /// file or a reply can still carry it, and the pad is then skipped.
+    fn drawable(self) -> Option<Self> {
+        let (w, h) = self.size;
+        let ratio_ok = match self.shape {
+            PadShape::RoundRect(ratio) => ratio.is_finite(),
+            _ => true,
+        };
+        (w.is_finite()
+            && h.is_finite()
+            && w > 0.0
+            && h > 0.0
+            && self.offset.0.is_finite()
+            && self.offset.1.is_finite()
+            && ratio_ok)
+            .then_some(self)
+    }
+
     /// The land in board coordinates: drawn outside the true shape (for
     /// clearance) and inside it (for contact).
     fn outlines(&self, center: P, angle_deg: f64) -> (Vec<P>, Vec<P>) {
@@ -763,15 +785,34 @@ fn arc_tracks(
         .collect()
 }
 
+/// Whether a via has copper on one layer of its drill's span. KiCad can leave
+/// a layer nothing connects to bare; the hole stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flash {
+    Yes,
+    No,
+    /// Bare unless a track, pad or via of its net joins it on that layer,
+    /// which makes KiCad flash it there. A zone does not: KiCad flashes a
+    /// layer for a zone only when the zone reaches the hole, which it records
+    /// at fill time, so a layer it flashed for a zone reads as `Yes`.
+    IfJoined,
+}
+
 #[derive(Debug, Clone)]
 struct Via {
     at: P,
     /// Copper radius on each of `layers`, in order: a via's pad stack can
     /// give each layer its own diameter.
     radii: Vec<f64>,
+    /// Whether it has that copper, on each of `layers`, in order. Only what
+    /// joins the via reads it: clearance keeps to the copper KiCad can put
+    /// back when something connects there.
+    flash: Vec<Flash>,
     drill_r: f64,
     layers: Vec<String>,
     net: Option<String>,
+    /// Its KIID, on a live board.
+    id: Option<String>,
 }
 
 impl Via {
@@ -780,9 +821,11 @@ impl Via {
         Via {
             at,
             radii: vec![r; layers.len()],
+            flash: vec![Flash::Yes; layers.len()],
             drill_r,
             layers,
             net,
+            id: None,
         }
     }
 
@@ -794,15 +837,35 @@ impl Via {
             .and_then(|i| self.radii.get(i).copied())
     }
 
+    /// Whether it has copper on `layer`; `Yes` off its span, where `r_on`
+    /// already answers.
+    fn flash_on(&self, layer: &str) -> Flash {
+        self.layers
+            .iter()
+            .position(|l| l == layer)
+            .and_then(|i| self.flash.get(i).copied())
+            .unwrap_or(Flash::Yes)
+    }
+
+    /// Its copper radius on `layer` where something can join it there: `r_on`
+    /// less the layers KiCad leaves bare whatever connects.
+    fn r_joinable(&self, layer: &str) -> Option<f64> {
+        self.r_on(layer)
+            .filter(|_| self.flash_on(layer) != Flash::No)
+    }
+
     /// Its largest copper radius: what a through via, on every layer, must
     /// keep clear of.
     fn r_max(&self) -> f64 {
         self.radii.iter().copied().fold(0.0, f64::max)
     }
 
-    /// Its largest copper radius on a layer it shares with `layers`.
+    /// Its largest joinable copper radius on a layer it shares with `layers`.
     fn r_shared(&self, layers: &[String]) -> Option<f64> {
-        layers.iter().filter_map(|l| self.r_on(l)).reduce(f64::max)
+        layers
+            .iter()
+            .filter_map(|l| self.r_joinable(l))
+            .reduce(f64::max)
     }
 }
 
@@ -1236,10 +1299,71 @@ fn saved_via(copper: &[String], via: &SexpNode, table: &HashMap<String, String>)
     Some(Via {
         at,
         radii: layers.iter().map(|l| size_on(l) / 2.0).collect(),
+        flash: saved_flash(via, &layers),
         drill_r: drill / 2.0,
         layers,
         net: item_net(via, table),
+        id: None,
     })
+}
+
+/// Which layers of a saved via's span hold copper, read as KiCad's parser
+/// sets them, the later clause winning. Every layer, unless the via removes
+/// unconnected layers (`remove_unused_layers`). Then the ends stay with
+/// `keep_end_layers`, and so do the layers `zone_layer_connections` names,
+/// the ones a zone reached the hole on at the last fill; the rest are bare
+/// unless something joins them. `start_end_only` keeps the ends alone. A via
+/// that removes layers but records no `zone_layer_connections` (a file older
+/// than KiCad 8) does not say which zones flashed it, so it keeps them all.
+fn saved_flash(via: &SexpNode, layers: &[String]) -> Vec<Flash> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mode {
+        KeepAll,
+        RemoveAll,
+        KeepEnds,
+        EndsOnly,
+    }
+    let mut mode = Mode::KeepAll;
+    let mut zone_layers: Option<Vec<&str>> = None;
+    for clause in via.children().unwrap_or_default() {
+        let set = || match clause.children().unwrap_or_default() {
+            [_] => Some(true),
+            [_, value] => match value.as_str() {
+                Some("yes" | "true") => Some(true),
+                Some("no" | "false") => Some(false),
+                _ => None,
+            },
+            _ => None,
+        };
+        match (clause.head(), set()) {
+            (Some("remove_unused_layers"), Some(on)) => {
+                mode = if on { Mode::RemoveAll } else { Mode::KeepAll };
+            }
+            (Some("keep_end_layers"), Some(on)) => {
+                mode = if on { Mode::KeepEnds } else { Mode::RemoveAll };
+            }
+            (Some("start_end_only"), Some(true)) => mode = Mode::EndsOnly,
+            (Some("zone_layer_connections"), _) => {
+                zone_layers = Some(str_children(clause));
+            }
+            _ => {}
+        }
+    }
+    let last = layers.len().saturating_sub(1);
+    (0..layers.len())
+        .map(|i| {
+            let end = i == 0 || i == last;
+            match (mode, zone_layers.as_ref()) {
+                (Mode::KeepAll, _) => Flash::Yes,
+                (Mode::EndsOnly, _) if end => Flash::Yes,
+                (Mode::EndsOnly, _) => Flash::No,
+                (Mode::KeepEnds, _) if end => Flash::Yes,
+                (_, None) => Flash::Yes,
+                (_, Some(named)) if named.contains(&layers[i].as_str()) => Flash::Yes,
+                _ => Flash::IfJoined,
+            }
+        })
+        .collect()
 }
 
 fn read_saved_footprint(
@@ -1416,11 +1540,12 @@ fn saved_land(
         }
         _ => return None,
     };
-    Some(Land {
+    Land {
         shape,
         size,
         offset,
-    })
+    }
+    .drawable()
 }
 
 /// The size of the rectangle, centred on the pad, that holds a custom pad's
@@ -1625,14 +1750,13 @@ fn live_land(
         }
         PadStackShape::PssUnknown => return None,
     };
-    Some((
-        Land {
-            shape,
-            size,
-            offset,
-        },
-        custom,
-    ))
+    let land = Land {
+        shape,
+        size,
+        offset,
+    }
+    .drawable()?;
+    Some((land, custom))
 }
 
 /// Add a live pad, one entry per land its stack gives its copper layers:
@@ -1779,6 +1903,37 @@ fn live_model(
         // answer partial; the rest of the board is still read.
         let outlines = client.get_answered_pad_shapes_in(document.clone(), &ids, layer)?;
         apply_custom_outlines(&mut model, pads, &outlines);
+    }
+    // Which layers of the net's vias hold copper, as KiCad flashes them: a
+    // layer it may leave bare, and does, joins nothing. A pair it does not
+    // answer, or calls unknown, keeps its copper.
+    let probed: Vec<(usize, String)> = model
+        .vias
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.net.as_deref() == Some(net))
+        .filter_map(|(i, v)| Some((i, v.id.clone()?)))
+        .collect();
+    if !probed.is_empty() {
+        use copperpour_ipc::builders::{layer_from_name, try_layer_from_name};
+        let layers = model
+            .copper
+            .iter()
+            .map(|l| try_layer_from_name(l))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let ids: Vec<String> = probed.iter().map(|(_, id)| id.clone()).collect();
+        let presence = client.check_padstack_presence_in(document.clone(), &ids, &layers)?;
+        for (i, id) in probed {
+            let via = &mut model.vias[i];
+            for (layer, flash) in via.layers.iter().zip(via.flash.iter_mut()) {
+                let key = (id.clone(), layer_from_name(layer) as i32);
+                if presence.get(&key)
+                    == Some(&kiapi::board::commands::PadstackPresence::PspNotPresent)
+                {
+                    *flash = Flash::No;
+                }
+            }
+        }
     }
     let names: BTreeSet<String> = model
         .pads
@@ -1936,7 +2091,7 @@ fn live_item(model: &mut Model, item: &prost_types::Any, net: &str, custom: &mut
 /// it from its pad stack, as for a pad: the first entry on every layer
 /// (`PST_NORMAL`), front, inner and back (`PST_FRONT_INNER_BACK`, In1_Cu
 /// standing for every inner layer), or each layer's own (`PST_CUSTOM`).
-/// Its net is left to the caller.
+/// Its net, and which layers KiCad leaves bare, are left to the caller.
 fn live_via(copper: &[String], v: &kiapi::board::types::Via) -> Option<Via> {
     use kiapi::board::types::PadStackType;
     let at = v2(v.position.as_ref())?;
@@ -1976,10 +2131,12 @@ fn live_via(copper: &[String], v: &kiapi::board::types::Via) -> Option<Via> {
     }
     Some(Via {
         at,
+        flash: vec![Flash::Yes; radii.len()],
         radii,
         drill_r: drill_d / 2.0,
         layers,
         net: None,
+        id: v.id.as_ref().map(|k| k.value.clone()),
     })
 }
 
@@ -2405,6 +2562,23 @@ fn groups(model: &Model, net: &str) -> Vec<Group> {
     let via_node = |k: usize| nf + np + k;
     let track_node = |k: usize| nf + np + nv + k;
     let mut uf = UnionFind::new(nf + np + nv + tracks.len());
+    // A via layer KiCad leaves bare unless something joins it there is
+    // flashed when a track, pad or other via of the net reaches it.
+    let joined_on = |v: usize, layer: &str, r: f64| {
+        let via = &model.vias[v];
+        tracks.iter().map(|&t| &model.tracks[t]).any(|t| {
+            t.layer == layer && seg_point_dist(via.at, t.a, t.b) <= r + t.half_width + TOUCH_MM
+        }) || pads
+            .iter()
+            .map(|&p| &model.pads[p])
+            .any(|p| p.on(layer) && ring_point_dist(&p.contact, via.at) <= r + TOUCH_MM)
+            || vias.iter().filter(|&&w| w != v).any(|&w| {
+                let other = &model.vias[w];
+                other
+                    .r_joinable(layer)
+                    .is_some_and(|s| dist(via.at, other.at) <= r + s + TOUCH_MM)
+            })
+    };
 
     for (i, fill) in model.fills.iter().enumerate() {
         for (j, other) in model.fills.iter().enumerate().skip(i + 1) {
@@ -2420,8 +2594,10 @@ fn groups(model: &Model, net: &str) -> Vec<Group> {
         }
         for (k, &v) in vias.iter().enumerate() {
             let via = &model.vias[v];
-            if let Some(r) = via.r_on(&fill.layer) {
-                if fill.region.touches_disc(via.at, r) {
+            if let Some(r) = via.r_joinable(&fill.layer) {
+                if fill.region.touches_disc(via.at, r)
+                    && (via.flash_on(&fill.layer) == Flash::Yes || joined_on(v, &fill.layer, r))
+                {
                     uf.join(i, via_node(k));
                 }
             }
@@ -2484,8 +2660,8 @@ fn groups(model: &Model, net: &str) -> Vec<Group> {
             let other = &model.vias[w];
             let d = dist(via.at, other.at);
             if via.layers.iter().any(|l| {
-                via.r_on(l)
-                    .zip(other.r_on(l))
+                via.r_joinable(l)
+                    .zip(other.r_joinable(l))
                     .is_some_and(|(r, s)| d <= r + s + TOUCH_MM)
             }) {
                 uf.join(via_node(k), via_node(m));
@@ -2493,7 +2669,7 @@ fn groups(model: &Model, net: &str) -> Vec<Group> {
         }
         for (m, &t) in tracks.iter().enumerate() {
             let track = &model.tracks[t];
-            if via.r_on(&track.layer).is_some_and(|r| {
+            if via.r_joinable(&track.layer).is_some_and(|r| {
                 seg_point_dist(via.at, track.a, track.b) <= r + track.half_width + TOUCH_MM
             }) {
                 uf.join(via_node(k), track_node(m));
@@ -2676,6 +2852,13 @@ impl<'a> Planner<'a> {
             }
             let d = seg_point_dist(p, t.a, t.b) - t.half_width - t.sag;
             if d < rv + self.clearance(&t.net) || d < rd + self.rules.hole_clearance {
+                return false;
+            }
+        }
+        // The board edge, an arc's chord up to its sagitta inside the edge.
+        for &i in &near.edges {
+            let e = &self.model.edges[i];
+            if seg_point_dist(p, e.a, e.b) < rv + self.rules.copper_edge_clearance + e.sag {
                 return false;
             }
         }
@@ -3514,8 +3697,14 @@ fn plan(
         ),
         _ if unresolved == 0 => format!(
             "{} island(s) of net '{net}' found, each with a proposal. This is a proposal: \
-             dry-run plan with apply_copper, apply it, then refill_zones, and run_drc with \
+             dry-run plan with apply_copper, apply it with dry_run false and that dry run's \
+             plan_revision as expected_plan_revision, then refill_zones, and run_drc with \
              sync_live_board true (it saves the live board, so DRC checks the applied plan).",
+            islands.len()
+        ),
+        _ if unresolved == islands.len() => format!(
+            "{} island(s) of net '{net}' found, none with a proposal (see each island's \
+             reason). The plan is empty: there is nothing to apply.",
             islands.len()
         ),
         _ => format!(
