@@ -295,7 +295,7 @@ fn replace_polygon_outline(
         );
     }
 
-    let nodes = points_mm
+    let nodes: Vec<_> = points_mm
         .iter()
         .map(|&(x, y)| {
             let (rx, ry) =
@@ -310,15 +310,15 @@ fn replace_polygon_outline(
             }
         })
         .collect();
+    // An outline whose last point repeats its first goes out open so KiCad
+    // keeps that point, as `builders::board_polygon` sends one (#949).
+    let closed = nodes.first() != nodes.last();
 
     if let Some(s) = shape.shape.as_mut() {
         s.geometry = Some(kiapi::common::types::graphic_shape::Geometry::Polygon(
             kiapi::common::types::PolySet {
                 polygons: vec![kiapi::common::types::PolygonWithHoles {
-                    outline: Some(kiapi::common::types::PolyLine {
-                        nodes,
-                        closed: true,
-                    }),
+                    outline: Some(kiapi::common::types::PolyLine { nodes, closed }),
                     holes: vec![],
                 }],
             },

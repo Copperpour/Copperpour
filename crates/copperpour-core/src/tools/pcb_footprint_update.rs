@@ -60,7 +60,7 @@ pub(crate) fn reopen_for_drc_message(footprints: usize) -> String {
 
 /// The note for one footprint sent with such a polygon, in the refresh's
 /// diagnostic shape, for the replies that build their diagnostics as JSON
-/// (placement and `repair_corrupted_footprints`).
+/// (placement, `edit_board_footprint_graphic` and `repair_corrupted_footprints`).
 pub(crate) fn reopen_for_drc_note(reference: &str) -> serde_json::Value {
     json!({
         "code": REOPEN_FOR_DRC,
