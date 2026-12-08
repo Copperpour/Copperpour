@@ -857,6 +857,43 @@ async fn a_sheet_port_rename_changes_the_pin_key_even_if_its_net_stays_the_same(
 }
 
 #[tokio::test]
+async fn reordered_sheet_ports_compare_as_unchanged() {
+    let handler = handler().await;
+    let before = Sheet::input("sheet_pin_edges/sheet_pin_edges.kicad_sch");
+    let after = Sheet::input("sheet_pin_edges/reordered_pins.kicad_sch");
+    assert_verdict(&compare(&handler, &before, &after, &[]).await, "unchanged");
+}
+
+#[tokio::test]
+async fn disconnecting_the_first_of_two_same_named_sheet_ports_blocks() {
+    let handler = handler().await;
+    let before = Sheet::input("sheet_pin_edges/duplicate_pins.kicad_sch");
+    let after = before.fork();
+    // The wire segment at the first port A, which joins it to port B.
+    let segment = "a2c85624-7f51-4ceb-b06b-99adfd0a5930";
+    ok(
+        &handler,
+        &after,
+        "batch_delete",
+        json!({"uuids": [segment]}),
+    )
+    .await;
+    let result = compare(&handler, &before, &after, &[]).await;
+    assert_verdict(&result, "blocked");
+    let pin = |name| format!("sheet 7cb7c270-62a3-4a00-84f5-50affff7004c pin {name}");
+    assert_eq!(
+        result["reasons"],
+        json!([format!(
+            "the net of [{}, {}] would lose [{}]",
+            pin("A"),
+            pin("B"),
+            pin("B")
+        )]),
+        "{result}"
+    );
+}
+
+#[tokio::test]
 async fn disconnecting_ch1_out_reports_the_lost_sheet_pin() {
     let handler = handler().await;
     let before = Sheet::input("multichannel_mixer.kicad_sch");

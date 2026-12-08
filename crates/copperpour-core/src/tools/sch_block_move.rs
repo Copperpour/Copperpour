@@ -309,7 +309,8 @@ fn shift_raw(node: &mut RawNode, dx: f64, dy: f64) {
 }
 
 /// A pin by the identity a move preserves: its owner's UUID, unit, and its
-/// place in the owner's pin list (both trees embed the same definitions).
+/// place in the owner's pin list (both trees embed the same definitions). A
+/// sheet pin's place counts only the pins with its name on that sheet.
 type PinKey = (String, u32, usize, String);
 
 /// Each pin's net root, net name, and how a refusal names the pin.
@@ -377,14 +378,18 @@ fn collect_pin_nets(
     // pin on this sheet still counts.
     for sheet in tree.find_all("sheet") {
         let uuid = sheet.find_str("uuid").unwrap_or("").to_owned();
-        for (ordinal, pin) in sheet.find_all("pin").into_iter().enumerate() {
+        // A port is its name on the sheet, not its place in the file's list.
+        let mut repeats = HashMap::new();
+        for pin in sheet.find_all("pin") {
             let Some((x, y, _)) = parse_at(pin) else {
                 continue;
             };
             let name = pin.get(1).and_then(|name| name.as_str()).unwrap_or("");
+            let repeat = repeats.entry(name).or_insert(0);
+            *repeat += 1;
             let root = graph.root_at(x, y);
             nets.insert(
-                (uuid.clone(), 0, ordinal, name.to_owned()),
+                (uuid.clone(), 0, *repeat, name.to_owned()),
                 (
                     root,
                     net_name(graph, root),
