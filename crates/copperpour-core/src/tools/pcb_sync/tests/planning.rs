@@ -823,6 +823,68 @@ fn a_replacement_is_given_the_pins_of_pads_the_old_footprint_lacked() {
     );
 }
 
+/// #895: an in-place update compares only the pads the footprint has. A
+/// keyed header whose schematic pin 2 has no pad on the board (#892) plans
+/// no update once its existing pads carry their pins.
+#[test]
+fn an_in_place_update_ignores_a_pin_whose_pad_the_footprint_lacks() {
+    let mut design = parse_exported_netlist(MULTI_UNIT_KEYED).expect("valid KiCad netlist");
+    design
+        .components
+        .retain(|component| component.reference == "P1");
+    let p1 = &design.components[0];
+    assert!(
+        p1.pad_pins.contains_key("2"),
+        "fixture P1 must carry pin 2 in the netlist"
+    );
+    let footprint = BoardFootprint {
+        kiid: "p1-kiid".to_string(),
+        reference: p1.reference.clone(),
+        value: p1.value.clone(),
+        footprint_id: p1.footprint_id.clone(),
+        symbol_path: Some(p1.symbol_path.clone()),
+        pad_nets: p1
+            .pad_nets
+            .iter()
+            .filter(|(number, _)| number.as_str() != "2")
+            .map(|(number, net)| (number.clone(), net.clone()))
+            .collect(),
+        pad_numbers: p1
+            .pad_pins
+            .keys()
+            .filter(|number| number.as_str() != "2")
+            .cloned()
+            .collect(),
+        pad_pins: p1
+            .pad_pins
+            .iter()
+            .filter(|(number, _)| number.as_str() != "2")
+            .map(|(number, pin)| (number.clone(), pin.clone()))
+            .collect(),
+        position: Point { x: 1.0, y: 2.0 },
+        rotation: 0.0,
+        layer: "F.Cu".to_string(),
+        locked: false,
+        dnp: p1.dnp,
+        exclude_from_bom: p1.exclude_from_bom,
+        not_in_schematic: false,
+        fields: p1
+            .fields
+            .iter()
+            .map(|field| (field.name.clone(), field.value.clone()))
+            .collect(),
+        sheet: p1.sheet.clone(),
+    };
+    assert!(!footprint.pad_numbers.contains("2"));
+    assert!(!footprint.pad_numbers.is_empty());
+
+    let plan = plan_sync(MULTI_UNIT_KEYED, &design, &board_with(vec![footprint]));
+
+    assert_eq!(plan.status, PlanStatus::Noop, "{:?}", plan.changes);
+    assert!(plan.changes.is_empty(), "{:?}", plan.changes);
+    assert!(plan.diagnostics.is_empty(), "{:?}", plan.diagnostics);
+}
+
 /// KiCad's Update PCB skips a symbol marked Exclude from board and treats
 /// its footprint as one with no symbol (#870): the footprint is kept and
 /// named, and nothing else is refused.
