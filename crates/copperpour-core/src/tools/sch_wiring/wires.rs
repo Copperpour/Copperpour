@@ -6,7 +6,9 @@ use super::common::stale_item;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::sch_connectivity::COINCIDENT_TOLERANCE as TOLERANCE;
-use crate::tools::{get_path, opt_f64, opt_str, require_array, require_f64, ToolContext};
+use crate::tools::{
+    get_path, invalid_arg, opt_f64, opt_str, require_array, require_f64, ToolContext,
+};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     geometry::{round6, snap_point},
@@ -255,6 +257,8 @@ pub(crate) struct Routed {
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
 
+const COLLAPSED_WIRE: &str = "wire endpoints coincide after snapping to the 1.27 mm grid";
+
 pub(super) async fn handle_add_wire(
     args: &serde_json::Value,
     _ctx: &ToolContext,
@@ -279,6 +283,9 @@ pub(super) async fn handle_add_wire(
 
     let (x1, y1) = snap_point(x1, y1, 1.27);
     let (x2, y2) = snap_point(x2, y2, 1.27);
+    if (x1, y1) == (x2, y2) {
+        return Ok(invalid_arg("x2", COLLAPSED_WIRE));
+    }
 
     let mut sch = cse::Schematic::load(&sch_path)?;
 
@@ -338,13 +345,16 @@ pub(super) async fn handle_batch_add_wire(
         .map(|(_, tree)| crate::tools::junction_exit_points(&tree))
         .unwrap_or_default();
 
-    for w in &wires {
+    for (i, w) in wires.iter().enumerate() {
         let x1 = w["x1"].as_f64().unwrap_or(0.0);
         let y1 = w["y1"].as_f64().unwrap_or(0.0);
         let x2 = w["x2"].as_f64().unwrap_or(0.0);
         let y2 = w["y2"].as_f64().unwrap_or(0.0);
         let (x1, y1) = snap_point(x1, y1, 1.27);
         let (x2, y2) = snap_point(x2, y2, 1.27);
+        if (x1, y1) == (x2, y2) {
+            return Ok(invalid_arg(&format!("wires[{i}]"), COLLAPSED_WIRE));
+        }
 
         // T-junction detection for each wire added incrementally.
         let mut existing_wires = cse_wires_to_sexp(&sch);

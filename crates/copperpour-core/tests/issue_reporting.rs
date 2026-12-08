@@ -148,6 +148,70 @@ async fn add_layer_refusals_add_no_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+async fn assert_collapsed_wire_refused(tool: &str, mut arguments: Value, field: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let schematic = dir.path().join("sheet.kicad_sch");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/wire_over_label_kicad10.kicad_sch"),
+        &schematic,
+    )
+    .unwrap();
+    let before = std::fs::read(&schematic).unwrap();
+    arguments["schematic"] = json!(schematic);
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "sch_wiring"})).await;
+    assert!(!is_error, "{body}");
+
+    let (is_error, body) = call_tool(&handler, tool, arguments).await;
+    let after = std::fs::read(&schematic).unwrap();
+    assert!(
+        is_error,
+        "{tool}: {body}; schematic changed: {}",
+        after != before
+    );
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], field, "{body}");
+    assert_eq!(
+        body["message"],
+        format!("Argument '{field}' is invalid: wire endpoints coincide after snapping to the 1.27 mm grid")
+    );
+    assert_eq!(after, before);
+    assert!(handler.issue_reporter().list_pending().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn add_wire_refuses_collapsed_wire_without_writing() {
+    assert_collapsed_wire_refused(
+        "add_wire",
+        json!({"x1": 10, "y1": 10, "x2": 10.4, "y2": 10.3}),
+        "x2",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn batch_add_wire_refuses_collapsed_wire_without_writing_any_segment() {
+    assert_collapsed_wire_refused(
+        "batch_add_wire",
+        json!({"wires": [
+            {"x1": 20.32, "y1": 20.32, "x2": 25.4, "y2": 20.32},
+            {"x1": 10, "y1": 10, "x2": 10.4, "y2": 10.3}
+        ]}),
+        "wires[1]",
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn schematic_analysis_directory_is_invalid_without_a_report() {
     let dir = tempfile::tempdir().unwrap();
