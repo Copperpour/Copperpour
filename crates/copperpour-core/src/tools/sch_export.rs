@@ -237,7 +237,11 @@ pub fn tools() -> Vec<ToolDef> {
              The apply of that dry run's plan then reports `routed_copper`, each named net's \
              copper before and after as KiCad's commit left it, and `drc` of the result, and \
              names the copper still connected to a reassigned pad on its old net \
-             (`connected_copper_on_old_net`) and the other tracks left on such an old net \
+             (`connected_copper_on_old_net`; when KiCad's pre-commit list joins the pad to a \
+             filled zone, only copper chained to the pad's centre by track and arc ends and \
+             via centres that meet exactly, layer by layer, is named, and the rest of that \
+             list still on the old net is counted per pad in `connected_copper_through_zone` \
+             for inspection) and the other tracks left on such an old net \
              when it left the schematic (`track_net_not_in_schematic`); it does not list all \
              copper on an old net, and tracks on other nets that left the schematic are not \
              checked. When that check cannot run, for example on KiCad before 10.0.1, a \

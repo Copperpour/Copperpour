@@ -426,6 +426,7 @@ async fn copper_named_after(
         .iter()
         .filter(|note| {
             note["code"] == "connected_copper_on_old_net"
+                || note["code"] == "connected_copper_through_zone"
                 || note["code"] == "track_net_not_in_schematic"
         })
         .map(|note| {
@@ -447,6 +448,33 @@ fn pad_kiid(pad: prost_types::Any) -> String {
         .id
         .unwrap()
         .value
+}
+
+/// R1's pad 2 moves from GND to NEW_NET, and R2, on the `/Power/` sheet,
+/// keeps GND on its pad 2.
+fn netlist_r1_leaving_gnd_r2_keeps() -> String {
+    let r2 = r#"    (comp (ref "R2") (value "1k") (footprint "Resistor_SMD:R_0402")
+      (sheetpath (names "/Power/") (tstamps "/sheet-uuid/"))
+      (tstamps "r2-symbol-uuid"))
+"#;
+    r1_netlist_with(
+        "1k",
+        "Resistor_SMD:R_0402",
+        r2,
+        r#"    (net (code "3") (name "NEW_NET") (class "Default")
+      (node (ref "R1") (pin "2") (pintype "passive")))
+"#,
+    )
+    .replace(
+        r#"(node (ref "R1") (pin "1") (pintype "passive"))"#,
+        r#"(node (ref "R1") (pin "1") (pintype "passive")) (node (ref "R2") (pin "1") (pintype "passive"))"#,
+    )
+    .replace(
+        r#"(node (ref "R1") (pin "2") (pintype "passive")))
+    (net (code "3")"#,
+        r#"(node (ref "R2") (pin "2") (pintype "passive")))
+    (net (code "3")"#,
+    )
 }
 
 /// #1224: R1's pad 2 moves off GND, which R2's pad 2 keeps. A track and a
@@ -473,30 +501,7 @@ async fn connected_copper_kicad_leaves_on_the_old_net_is_named() {
         .lock()
         .unwrap()
         .insert(r1_pad_2, vec![track, via]);
-    let r2 = r#"    (comp (ref "R2") (value "1k") (footprint "Resistor_SMD:R_0402")
-      (sheetpath (names "/Power/") (tstamps "/sheet-uuid/"))
-      (tstamps "r2-symbol-uuid"))
-"#;
-    let netlist = r1_netlist_with(
-        "1k",
-        "Resistor_SMD:R_0402",
-        r2,
-        r#"    (net (code "3") (name "NEW_NET") (class "Default")
-      (node (ref "R1") (pin "2") (pintype "passive")))
-"#,
-    )
-    .replace(
-        r#"(node (ref "R1") (pin "1") (pintype "passive"))"#,
-        r#"(node (ref "R1") (pin "1") (pintype "passive")) (node (ref "R2") (pin "1") (pintype "passive"))"#,
-    )
-    .replace(
-        r#"(node (ref "R1") (pin "2") (pintype "passive")))
-    (net (code "3")"#,
-        r#"(node (ref "R2") (pin "2") (pintype "passive")))
-    (net (code "3")"#,
-    );
-
-    let (applied, named) = copper_named_after(&served, &netlist).await;
+    let (applied, named) = copper_named_after(&served, &netlist_r1_leaving_gnd_r2_keeps()).await;
 
     let named_with_r1 = |kiid: &str| {
         [
@@ -556,6 +561,35 @@ async fn connected_copper_kicad_moves_with_the_pad_is_not_named() {
     );
 }
 
+/// R1's pad 2 moves from GND to NEW_NET and R2's, on the `/Power/` sheet,
+/// to OTHER_NET, so GND leaves the schematic.
+fn netlist_r1_and_r2_leaving_gnd() -> String {
+    let r2 = r#"    (comp (ref "R2") (value "1k") (footprint "Resistor_SMD:R_0402")
+      (sheetpath (names "/Power/") (tstamps "/sheet-uuid/"))
+      (tstamps "r2-symbol-uuid"))
+"#;
+    r1_netlist_with(
+        "1k",
+        "Resistor_SMD:R_0402",
+        r2,
+        r#"    (net (code "3") (name "NEW_NET") (class "Default")
+      (node (ref "R1") (pin "2") (pintype "passive")))
+    (net (code "4") (name "OTHER_NET") (class "Default")
+      (node (ref "R2") (pin "2") (pintype "passive")))
+"#,
+    )
+    .replace(
+        r#"(node (ref "R1") (pin "1") (pintype "passive"))"#,
+        r#"(node (ref "R1") (pin "1") (pintype "passive")) (node (ref "R2") (pin "1") (pintype "passive"))"#,
+    )
+    .replace(
+        r#"    (net (code "2") (name "GND") (class "Default")
+      (node (ref "R1") (pin "2") (pintype "passive")))
+"#,
+        "",
+    )
+}
+
 /// #1224: R1's pad 2 moves from GND to NEW_NET and R2's to OTHER_NET, and
 /// GND leaves the schematic. One track joins the two pads, so KiCad lists it
 /// as connected to each and, the pads keeping different nets, leaves it on
@@ -580,32 +614,7 @@ async fn copper_two_changed_pads_share_is_named_once() {
             .unwrap()
             .insert(pad, vec![shared.clone()]);
     }
-    let r2 = r#"    (comp (ref "R2") (value "1k") (footprint "Resistor_SMD:R_0402")
-      (sheetpath (names "/Power/") (tstamps "/sheet-uuid/"))
-      (tstamps "r2-symbol-uuid"))
-"#;
-    let netlist = r1_netlist_with(
-        "1k",
-        "Resistor_SMD:R_0402",
-        r2,
-        r#"    (net (code "3") (name "NEW_NET") (class "Default")
-      (node (ref "R1") (pin "2") (pintype "passive")))
-    (net (code "4") (name "OTHER_NET") (class "Default")
-      (node (ref "R2") (pin "2") (pintype "passive")))
-"#,
-    )
-    .replace(
-        r#"(node (ref "R1") (pin "1") (pintype "passive"))"#,
-        r#"(node (ref "R1") (pin "1") (pintype "passive")) (node (ref "R2") (pin "1") (pintype "passive"))"#,
-    )
-    .replace(
-        r#"    (net (code "2") (name "GND") (class "Default")
-      (node (ref "R1") (pin "2") (pintype "passive")))
-"#,
-        "",
-    );
-
-    let (applied, named) = copper_named_after(&served, &netlist).await;
+    let (applied, named) = copper_named_after(&served, &netlist_r1_and_r2_leaving_gnd()).await;
 
     assert_eq!(
         named,
@@ -623,6 +632,314 @@ async fn copper_two_changed_pads_share_is_named_once() {
                 json!("track-loose"),
             ],
         ],
+        "{applied:#}"
+    );
+}
+
+/// A GND track, or arc when `mid` is given, on `layer` from `start` to
+/// `end`, as KiCad lists it.
+fn gnd_copper(
+    kiid: &str,
+    layer: &str,
+    start: Option<copperpour_ipc::gen::kiapi::common::types::Vector2>,
+    mid: Option<copperpour_ipc::gen::kiapi::common::types::Vector2>,
+    end: Option<copperpour_ipc::gen::kiapi::common::types::Vector2>,
+) -> prost_types::Any {
+    use copperpour_ipc::builders::{build_track, build_track_arc, pack_any};
+    let id = Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+        value: kiid.to_string(),
+    });
+    if mid.is_some() {
+        let mut arc = build_track_arc("GND", 1, layer, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        (arc.id, arc.start, arc.mid, arc.end) = (id, start, mid, end);
+        pack_any(&arc, "kiapi.board.types.Arc")
+    } else {
+        let mut track = build_track("GND", 1, layer, 0.25, 0.0, 0.0, 0.0, 0.0);
+        (track.id, track.start, track.end) = (id, start, end);
+        pack_any(&track, "kiapi.board.types.Track")
+    }
+}
+
+/// #1305: KiCad lists R1's pad 2 (F.Cu) as connected to the GND pour and to
+/// all the copper the pour joins to it. Routed from the pad's centre: an
+/// F.Cu track to a through via, an In1.Cu track on from the via, an F.Cu arc
+/// and an F.Cu track on from the arc's end. Joined only through the pour: a
+/// B.Cu track starting under the arc's end, where no via joins the layers,
+/// and a B.Cu track elsewhere. Copper further from the pad is listed first,
+/// as KiCad's list can put it.
+fn hold_copper_routed_and_through_the_pour(served: &ServedSync) {
+    use copperpour_ipc::builders::vec2;
+    use copperpour_ipc::gen::kiapi::board::types::{Pad, Via};
+    let via = via_on("via-routed", "GND");
+    let at_via = Via::decode(via.value.as_slice()).unwrap().position;
+    let at_pad = Pad::decode(r1_pad("2").value.as_slice()).unwrap().position;
+    let arc_end = Some(vec2(100.5, 60.0));
+    let copper = vec![
+        gnd_copper(
+            "track-after-arc",
+            "F.Cu",
+            arc_end,
+            None,
+            Some(vec2(100.5, 70.0)),
+        ),
+        gnd_copper(
+            "track-inner-via",
+            "In1.Cu",
+            at_via,
+            None,
+            Some(vec2(130.0, 100.0)),
+        ),
+        gnd_copper(
+            "arc-routed",
+            "F.Cu",
+            at_pad,
+            Some(vec2(105.0, 55.0)),
+            arc_end,
+        ),
+        gnd_copper(
+            "track-under",
+            "B.Cu",
+            arc_end,
+            None,
+            Some(vec2(110.0, 60.0)),
+        ),
+        gnd_copper("track-routed", "F.Cu", at_pad, None, at_via),
+        gnd_copper(
+            "track-pour",
+            "B.Cu",
+            Some(vec2(1.0, 1.0)),
+            None,
+            Some(vec2(2.0, 1.0)),
+        ),
+    ];
+    *served.tracks.lock().unwrap() = copper.clone();
+    *served.vias.lock().unwrap() = vec![via.clone()];
+    let mut listed = vec![
+        zone_item(GND_POUR),
+        copper[0].clone(),
+        copper[1].clone(),
+        via,
+    ];
+    listed.extend(copper[2..].iter().cloned());
+    served
+        .connected
+        .lock()
+        .unwrap()
+        .insert(pad_kiid(r1_pad("2")), listed);
+}
+
+/// #1305: KiCad 10.0.8's `GetConnectedItems` reply for R1's pad 1 under a
+/// filled F.Cu GND zone (`issue_1305_ipc.README.md`) lists the zone, a track
+/// from the pad's centre to a through via, the via, a track from the via to
+/// R3's pad, and R2's track, which reaches the pad only through the zone.
+/// Only R2's track is left to inspect.
+#[test]
+fn kicad_lists_copper_joined_to_a_pad_through_a_zone_with_the_routed_copper() {
+    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    let r1 = FootprintInstance::decode(
+        include_bytes!("../../../../tests/fixtures/issue_1305_r1.ipc.bin").as_slice(),
+    )
+    .unwrap();
+    let pad = r1
+        .definition
+        .unwrap()
+        .items
+        .iter()
+        .filter(|child| copperpour_ipc::builders::any_is(child, "kiapi.board.types.Pad"))
+        .map(|child| Pad::decode(child.value.as_slice()).unwrap())
+        .find(|pad| pad.number == "1")
+        .unwrap();
+    let listed = copperpour_ipc::gen::kiapi::common::commands::GetItemsResponse::decode(
+        include_bytes!("../../../../tests/fixtures/issue_1305_r1_pad_1_connected.ipc.bin")
+            .as_slice(),
+    )
+    .unwrap()
+    .items;
+
+    let (routed, to_inspect) = super::super::live_board::split_by_route(&pad, &listed).unwrap();
+
+    let kiids = |kiids: &[&str]| kiids.iter().map(|kiid| kiid.to_string()).collect();
+    assert_eq!(
+        routed,
+        kiids(&[
+            "3a9b8be2-8aea-4ea1-968d-5677f22ee609",
+            "5fced306-fc85-4e64-9624-af77eb8a79d0",
+            "8bd71cc0-d487-44ea-84d0-41236afe783c",
+        ])
+    );
+    assert_eq!(to_inspect, kiids(&["41d5e944-fee4-47f2-9bb8-77a020852a38"]));
+}
+
+/// #1305: R1's pad 2 moves off GND, which R2's pad 2 keeps. Only the copper
+/// routed to the pad is named to reroute; the two tracks the GND pour alone
+/// joins to it are counted in one note asking for inspection.
+#[tokio::test]
+async fn copper_joined_to_a_pad_only_through_a_zone_is_not_named_to_reroute() {
+    let served = ServedSync::holding(HeldBoard {
+        footprints: vec![schematic_backed_resistor(), r2_on_the_power_sheet()],
+        zones: vec![zone_item(GND_POUR)],
+        nets: vec!["VCC", "GND"],
+    })
+    .await;
+    served.hold_drc_report(r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#);
+    hold_copper_routed_and_through_the_pour(&served);
+
+    let (applied, named) = copper_named_after(&served, &netlist_r1_leaving_gnd_r2_keeps()).await;
+
+    let r1 = |code: &str, kiid: serde_json::Value| {
+        [
+            json!(code),
+            json!("R1"),
+            json!({ "pad": "2", "from": "GND", "to": "NEW_NET" }),
+            kiid,
+        ]
+    };
+    assert_eq!(
+        named,
+        vec![
+            r1("connected_copper_through_zone", json!(null)),
+            r1("connected_copper_on_old_net", json!("arc-routed")),
+            r1("connected_copper_on_old_net", json!("track-after-arc")),
+            r1("connected_copper_on_old_net", json!("track-inner-via")),
+            r1("connected_copper_on_old_net", json!("track-routed")),
+            r1("connected_copper_on_old_net", json!("via-routed")),
+        ],
+        "{applied:#}"
+    );
+    let counted = applied["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|note| note["code"] == "connected_copper_through_zone")
+        .unwrap();
+    assert_eq!(
+        counted["message"],
+        "2 track, arc or via item(s) KiCad connected to R1 pad 2 before the update, through a \
+         copper zone or by a route this check cannot follow from the pad's centre, are still on \
+         'GND'; inspect them for a direct route to the pad",
+        "{counted:#}"
+    );
+}
+
+/// #1305: R1 has a second pad numbered 2, as a thermal pad often is, and
+/// both move off GND, which R2's pad 2 keeps. KiCad lists the GND pour and
+/// a track for each; the track starts at the first pad's centre, so it is
+/// routed to that pad and only pour-joined to the second. It is named once
+/// to reroute and not counted for inspection as well.
+#[tokio::test]
+async fn copper_routed_to_one_of_two_same_numbered_pads_is_not_counted_to_inspect() {
+    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    use copperpour_ipc::gen::kiapi::common::types::Kiid;
+    let mut r1 = FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
+    let mut second = Pad::decode(r1_pad("2").value.as_slice()).unwrap();
+    second.id = Some(Kiid {
+        value: "R1-pad-2-second".to_string(),
+    });
+    second.position = Some(copperpour_ipc::builders::vec2(100.5, 52.0));
+    r1.definition
+        .as_mut()
+        .unwrap()
+        .items
+        .push(copperpour_ipc::builders::pack_any(
+            &second,
+            "kiapi.board.types.Pad",
+        ));
+    let served = ServedSync::holding(HeldBoard {
+        footprints: vec![
+            copperpour_ipc::builders::pack_any(&r1, "kiapi.board.types.FootprintInstance"),
+            r2_on_the_power_sheet(),
+        ],
+        zones: vec![zone_item(GND_POUR)],
+        nets: vec!["VCC", "GND"],
+    })
+    .await;
+    served.hold_drc_report(r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#);
+    let at_pad = Pad::decode(r1_pad("2").value.as_slice()).unwrap().position;
+    let routed = gnd_copper(
+        "track-routed",
+        "F.Cu",
+        at_pad,
+        None,
+        Some(copperpour_ipc::builders::vec2(100.5, 40.0)),
+    );
+    *served.tracks.lock().unwrap() = vec![routed.clone()];
+    for pad in [pad_kiid(r1_pad("2")), "R1-pad-2-second".to_string()] {
+        served
+            .connected
+            .lock()
+            .unwrap()
+            .insert(pad, vec![zone_item(GND_POUR), routed.clone()]);
+    }
+
+    let (applied, named) = copper_named_after(&served, &netlist_r1_leaving_gnd_r2_keeps()).await;
+
+    assert_eq!(
+        named,
+        vec![[
+            json!("connected_copper_on_old_net"),
+            json!("R1"),
+            json!({ "pad": "2", "from": "GND", "to": "NEW_NET" }),
+            json!("track-routed"),
+        ]],
+        "{applied:#}"
+    );
+}
+
+/// #1305: R1's pad 2 leaves GND, which leaves the schematic, and the GND
+/// pour alone joins a track to it. When R2's pad 2 takes another net, KiCad
+/// leaves the track on GND, and it is named as on a net that left the
+/// schematic as well as counted. When R1 is GND's only pad, KiCad moves it
+/// with the pad, and nothing is named or counted.
+#[tokio::test]
+async fn zone_joined_copper_on_a_net_that_left_is_named_unless_kicad_moved_it() {
+    let split = ServedSync::holding(HeldBoard {
+        footprints: vec![schematic_backed_resistor(), r2_on_the_power_sheet()],
+        zones: vec![zone_item(GND_POUR)],
+        nets: vec!["VCC", "GND"],
+    })
+    .await;
+    let moved = served_r1_under_the_gnd_pour().await;
+    for served in [&split, &moved] {
+        served.hold_drc_report(r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#);
+        *served.tracks.lock().unwrap() = vec![track_on("track-pour", "GND")];
+        served.connected.lock().unwrap().insert(
+            pad_kiid(r1_pad("2")),
+            vec![zone_item(GND_POUR), track_on("track-pour", "GND")],
+        );
+    }
+    *moved.tracks_after_commit.lock().unwrap() = Some(vec![track_on("track-pour", "NEW_NET")]);
+
+    let (applied, named) = copper_named_after(&split, &netlist_r1_and_r2_leaving_gnd()).await;
+
+    assert_eq!(
+        named,
+        vec![
+            [
+                json!("connected_copper_through_zone"),
+                json!("R1"),
+                json!({ "pad": "2", "from": "GND", "to": "NEW_NET" }),
+                json!(null),
+            ],
+            [
+                json!("track_net_not_in_schematic"),
+                json!(null),
+                json!(null),
+                json!("track-pour"),
+            ],
+        ],
+        "{applied:#}"
+    );
+
+    let (applied, named) = copper_named_after(&moved, &netlist_moving_off("GND")).await;
+
+    assert_eq!(named, Vec::<[serde_json::Value; 4]>::new(), "{applied:#}");
+    // The check ran: nothing was named because the track moved.
+    assert!(
+        !applied["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["code"] == "connected_copper_unchecked"),
         "{applied:#}"
     );
 }

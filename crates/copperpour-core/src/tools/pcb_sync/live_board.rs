@@ -601,15 +601,33 @@ pub(super) fn acknowledged_apply_evidence(
     Ok((routing, tracks))
 }
 
+/// The tracks, arcs and vias KiCad connects to one acknowledged pad change
+/// (#1224).
+#[derive(Debug, PartialEq)]
+pub(super) struct PadCopper {
+    reference: String,
+    change: NetChange,
+    /// Routed to the pad.
+    routed: BTreeSet<String>,
+    /// The rest, which KiCad joins to the pad through a copper zone, or by a
+    /// route [`split_by_route`] does not follow (#1305).
+    to_inspect: BTreeSet<String>,
+}
+
 /// Each acknowledged pad change with an old net, by its part, with no copper
 /// yet (#1224). A pad on no net before has no old net to leave copper on.
-pub(super) fn acknowledged_changes(plan: &SyncPlan) -> Vec<(String, NetChange, BTreeSet<String>)> {
+pub(super) fn acknowledged_changes(plan: &SyncPlan) -> Vec<PadCopper> {
     plan.diagnostics
         .iter()
         .filter(|note| note.code == "routed_pad_net_change_acknowledged")
         .filter_map(|note| Some((note.reference.clone()?, note.net_change.clone()?)))
         .filter(|(_, change)| !change.from.is_empty())
-        .map(|(reference, change)| (reference, change, BTreeSet::new()))
+        .map(|(reference, change)| PadCopper {
+            reference,
+            change,
+            routed: BTreeSet::new(),
+            to_inspect: BTreeSet::new(),
+        })
         .collect()
 }
 
@@ -621,16 +639,10 @@ pub(super) fn copper_connected_to_acknowledged_pads(
     client: &copperpour_ipc::KiCadIpcClient,
     snapshot: &LiveSnapshot,
     plan: &SyncPlan,
-) -> Result<Vec<(String, NetChange, BTreeSet<String>)>> {
-    use copperpour_ipc::gen::kiapi::board::types::{Arc, FootprintInstance, Pad, Track, Via};
+) -> Result<Vec<PadCopper>> {
+    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
     use copperpour_ipc::gen::kiapi::common::types::KiCadObjectType as ObjectType;
 
-    // An identity KiCad left out makes the check incomplete, not empty.
-    let kiid_of = |id: Option<copperpour_ipc::gen::kiapi::common::types::Kiid>, what: &str| {
-        id.map(|id| id.value)
-            .filter(|id| !id.is_empty())
-            .with_context(|| format!("KiCad listed {what} without a KIID"))
-    };
     let mut connected = acknowledged_changes(plan);
     if connected.is_empty() {
         return Ok(connected);
@@ -653,34 +665,143 @@ pub(super) fn copper_connected_to_acknowledged_pads(
             .filter(|child| copperpour_ipc::builders::any_is(child, "kiapi.board.types.Pad"))
             .map(|child| Pad::decode(child.value.as_slice()))
             .collect::<Result<Vec<_>, _>>()?;
-        for (_, net_change, kiids) in connected
+        for entry in connected
             .iter_mut()
-            .filter(|(noted, _, _)| noted == reference)
+            .filter(|entry| &entry.reference == reference)
         {
             // Every pad with the number: a thermal or mounting pad often
             // shares it.
-            for pad in pads.iter().filter(|pad| pad.number == net_change.pad) {
-                let pad = kiid_of(pad.id.clone(), &format!("{reference} pad {}", pad.number))?;
-                for item in client.get_connected_items_in(
+            for pad in pads.iter().filter(|pad| pad.number == entry.change.pad) {
+                let id = listed_kiid(pad.id.clone(), &format!("{reference} pad {}", pad.number))?;
+                let listed = client.get_connected_items_in(
                     snapshot.document.clone(),
-                    &pad,
+                    &id,
                     &[
                         ObjectType::KotPcbTrace,
                         ObjectType::KotPcbArc,
                         ObjectType::KotPcbVia,
+                        ObjectType::KotPcbZone,
                     ],
-                )? {
-                    let id = match item.type_url.rsplit('.').next() {
-                        Some("Track") => Track::decode(item.value.as_slice())?.id,
-                        Some("Arc") => Arc::decode(item.value.as_slice())?.id,
-                        _ => Via::decode(item.value.as_slice())?.id,
-                    };
-                    kiids.insert(kiid_of(id, "copper connected to a pad")?);
-                }
+                )?;
+                let (routed, to_inspect) = split_by_route(pad, &listed)?;
+                entry.routed.extend(routed);
+                entry.to_inspect.extend(to_inspect);
             }
         }
     }
     Ok(connected)
+}
+
+/// An identity KiCad left out makes the check incomplete, not empty.
+fn listed_kiid(
+    id: Option<copperpour_ipc::gen::kiapi::common::types::Kiid>,
+    what: &str,
+) -> Result<String> {
+    id.map(|id| id.value)
+        .filter(|id| !id.is_empty())
+        .with_context(|| format!("KiCad listed {what} without a KIID"))
+}
+
+/// The tracks, arcs and vias KiCad lists as connected to `pad`, split by
+/// KIID into those routed to it and the rest (#1305). KiCad's list runs
+/// through filled zones, so when it holds a copper zone only the copper
+/// reached from the pad's centre on its layers, through track and arc ends
+/// and via centres that meet exactly on a shared layer, is routed. A track
+/// routed to the pad that ends off its centre is not reached, so it is
+/// inspected, never rerouted.
+pub(super) fn split_by_route(
+    pad: &copperpour_ipc::gen::kiapi::board::types::Pad,
+    listed: &[prost_types::Any],
+) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
+    use copperpour_ipc::gen::kiapi::board::types::{Arc, Track, Via};
+
+    let mut has_zone = false;
+    let mut copper = Vec::new();
+    for item in listed {
+        let (id, ends, layers) = match item.type_url.rsplit('.').next() {
+            Some("Zone") => {
+                has_zone = true;
+                continue;
+            }
+            Some("Track") => {
+                let track = Track::decode(item.value.as_slice())?;
+                (track.id, vec![track.start, track.end], vec![track.layer])
+            }
+            Some("Arc") => {
+                let arc = Arc::decode(item.value.as_slice())?;
+                (arc.id, vec![arc.start, arc.end], vec![arc.layer])
+            }
+            _ => {
+                let via = Via::decode(item.value.as_slice())?;
+                // KiCad lists a through via's pad stack on its outer layers
+                // only; its drill spans the rest.
+                let drill = via
+                    .pad_stack
+                    .and_then(|stack| stack.drill)
+                    .unwrap_or_default();
+                let (start, end) = (drill.start_layer, drill.end_layer);
+                let layers = (start.min(end)..=start.max(end)).collect();
+                (via.id, vec![via.position], layers)
+            }
+        };
+        let kiid = listed_kiid(id, "copper connected to a pad")?;
+        copper.push((kiid, points(ends.iter().flatten(), &layers)));
+    }
+    if !has_zone {
+        let routed = copper.into_iter().map(|(kiid, _)| kiid).collect();
+        return Ok((routed, BTreeSet::new()));
+    }
+    // Join the copper and the pad that share a point; the pad is the last
+    // node.
+    let pad_node = copper.len();
+    let layers = pad
+        .pad_stack
+        .as_ref()
+        .map_or(&[][..], |stack| &stack.layers);
+    let nodes = copper
+        .iter()
+        .enumerate()
+        .flat_map(|(node, (_, item_points))| item_points.iter().map(move |point| (node, *point)))
+        .chain(
+            points(&pad.position, layers)
+                .into_iter()
+                .map(|point| (pad_node, point)),
+        );
+    let mut parent = (0..=pad_node).collect::<Vec<_>>();
+    let mut first_at = BTreeMap::new();
+    for (node, point) in nodes {
+        let first = *first_at.entry(point).or_insert(node);
+        let joined = root(&mut parent, first);
+        let node = root(&mut parent, node);
+        parent[node] = joined;
+    }
+    let pad_root = root(&mut parent, pad_node);
+    let (routed, to_inspect): (Vec<_>, Vec<_>) = copper
+        .into_iter()
+        .enumerate()
+        .partition(|(node, _)| root(&mut parent, *node) == pad_root);
+    let kiids = |items: Vec<(usize, (String, Points))>| {
+        items.into_iter().map(|(_, (kiid, _))| kiid).collect()
+    };
+    Ok((kiids(routed), kiids(to_inspect)))
+}
+
+/// The root of `node`'s set, halving the path to it.
+fn root(parent: &mut [usize], mut node: usize) -> usize {
+    while parent[node] != node {
+        parent[node] = parent[parent[node]];
+        node = parent[node];
+    }
+    node
+}
+
+/// Points on board layers: x and y in nanometres, and the `BoardLayer`.
+type Points = Vec<(i64, i64, i32)>;
+
+fn points<'a>(ends: impl IntoIterator<Item = &'a Vector2>, layers: &[i32]) -> Points {
+    ends.into_iter()
+        .flat_map(|at| layers.iter().map(|layer| (at.x_nm, at.y_nm, *layer)))
+        .collect()
 }
 
 /// The copper the acknowledged pad changes left on a pad's old net (#1224),
@@ -688,31 +809,64 @@ pub(super) fn copper_connected_to_acknowledged_pads(
 /// reaches no pad that keeps another net (`propagateConnections`). A track
 /// on an old net that left the schematic stays too, where KiCad's Update PCB
 /// removes the net (`RemoveUnusedNets`); vias on such a net are moved or
-/// noted in the plan.
+/// noted in the plan. Copper joined to a pad only through a zone is counted
+/// per pad, not named as connected to it (#1305).
 pub(super) fn copper_left_on_old_nets(
     tracks: &TrackNets,
     copper: &[CopperItem],
-    connected: Vec<(String, NetChange, BTreeSet<String>)>,
+    connected: Vec<PadCopper>,
     net_names: &BTreeSet<String>,
 ) -> Vec<SyncDiagnostic> {
     let mut notes = Vec::new();
     let mut named = BTreeSet::new();
     let mut gone = BTreeSet::new();
-    for (reference, change, kiids) in connected {
+    // The kind of a track, arc or via still on `from`.
+    let left_on = |kiid: &str, from: &str| {
+        tracks
+            .get(kiid)
+            .map(|(kind, net)| (*kind, net))
+            .or_else(|| {
+                copper
+                    .iter()
+                    .find(|item| item.kind == CopperKind::Via && item.kiid == kiid)
+                    .map(|via| ("via", &via.net))
+            })
+            .filter(|(_, net)| *net == from)
+            .map(|(kind, _)| kind)
+    };
+    for PadCopper {
+        reference,
+        change,
+        routed,
+        to_inspect,
+    } in connected
+    {
         if !net_names.contains(&change.from) {
             gone.insert(change.from.clone());
         }
-        for kiid in kiids {
-            let found = tracks
-                .get(&kiid)
-                .map(|(kind, net)| (*kind, net))
-                .or_else(|| {
-                    copper
-                        .iter()
-                        .find(|item| item.kind == CopperKind::Via && item.kiid == kiid)
-                        .map(|via| ("via", &via.net))
-                });
-            let Some((kind, _)) = found.filter(|(_, net)| **net == change.from) else {
+        // Not named one by one: a pour can join most of a net's copper to
+        // the pad, and that copper can stay on its net (#1305).
+        let count = to_inspect
+            .difference(&routed)
+            .filter(|kiid| left_on(kiid, &change.from).is_some())
+            .count();
+        if count > 0 {
+            let mut note = super::plan::conflict(
+                "connected_copper_through_zone",
+                format!(
+                    "{count} track, arc or via item(s) KiCad connected to {reference} pad {} \
+                     before the update, through a copper zone or by a route this check cannot \
+                     follow from the pad's centre, are still on '{}'; inspect them for a direct \
+                     route to the pad",
+                    change.pad, change.from
+                ),
+                Some(&reference),
+            );
+            note.net_change = Some(change.clone());
+            notes.push(note);
+        }
+        for kiid in routed {
+            let Some(kind) = left_on(&kiid, &change.from) else {
                 continue;
             };
             // Two changed pads can share the copper.
