@@ -423,7 +423,7 @@ fn measure_arg(
     };
     if mm < minimum {
         Err(invalid_arg(key, &format!("must be at least {minimum}")))
-    } else if !mm.is_finite() || (mm * UNITS_PER_MM).abs() > UNITS_LIMIT {
+    } else if (mm * UNITS_PER_MM).abs() > UNITS_LIMIT {
         Err(invalid_arg(key, "is beyond the 151848 mm KiCad reads"))
     } else {
         Ok(Some((mm * UNITS_PER_MM).round() as i64))

@@ -256,7 +256,6 @@ fn number(args: &Value, field: &str) -> Result<Option<f64>, CallToolResult> {
         Value::Null => Ok(None),
         value => value
             .as_f64()
-            .filter(|v| v.is_finite())
             .map(Some)
             .ok_or_else(|| invalid_arg(field, "must be a number of millimetres")),
     }
@@ -267,7 +266,7 @@ fn coordinate(value: &Value, field: &str) -> Result<i64, CallToolResult> {
         return Err(invalid_arg(field, "must be a number of millimetres"));
     };
     let nm = (mm * 1e6).round();
-    if !nm.is_finite() || nm.abs() > COORDINATE_LIMIT_NM as f64 {
+    if nm.abs() > COORDINATE_LIMIT_NM as f64 {
         return Err(invalid_arg(
             field,
             &format!("{mm} mm is beyond the coordinates KiCad keeps on a board"),

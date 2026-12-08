@@ -349,10 +349,7 @@ async fn create_symbol_graphics_emit_every_primitive() {
     );
 }
 
-/// Malformed geometry is refused, not drawn wrongly and not dropped. The
-/// dispatch validates required *arguments*, not a `oneOf` inside an array
-/// item, so without this a misspelled `type` emits nothing at all and the
-/// call still reports success. Found by adversarial review of this feature.
+/// A direct handler call must refuse malformed geometry before writing.
 #[tokio::test]
 async fn create_symbol_graphics_refuse_malformed_primitives_without_writing() {
     let cases: Vec<(&str, serde_json::Value)> = vec![
@@ -748,10 +745,8 @@ async fn create_symbol_requires_a_fill_on_the_closed_primitives() {
     }
 }
 
-/// Every primitive schema declares `additionalProperties: false`, but the
-/// dispatch does not enforce a `oneOf` inside an array item, so an extra
-/// key reached the emitter and was dropped without a word — including a key
-/// that is real on a different primitive. Found in review of #502.
+/// Direct handler calls must reject extra keys too, including keys
+/// that belong to a different primitive.
 #[tokio::test]
 async fn create_symbol_rejects_unknown_keys_on_a_primitive() {
     for (key, primitive) in [
@@ -796,11 +791,8 @@ async fn create_symbol_rejects_unknown_keys_on_a_primitive() {
     }
 }
 
-/// `graphics_primitive_keys` copies the schema's property list by hand,
-/// because the dispatch cannot enforce the nested `oneOf`. This is what
-/// keeps the copy honest — and it also pins the property that makes one
-/// list serve for both checks: on these primitives every declared property
-/// is also required.
+/// Keep the key lists for direct handler calls in sync with the item schema.
+/// Each branch declares only required properties.
 #[test]
 fn symbol_graphics_allow_exactly_the_schema_keys() {
     let schema = symbol_graphics_schema();

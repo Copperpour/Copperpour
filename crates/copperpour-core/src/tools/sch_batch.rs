@@ -2061,7 +2061,7 @@ fn schematic_text_font(args: &serde_json::Value, size: f64) -> Result<String, Ca
         let thickness = thickness
             .as_f64()
             .ok_or_else(|| invalid_arg("thickness", "must be a number"))?;
-        if !(thickness.is_finite() && thickness > 0.0) {
+        if thickness <= 0.0 {
             return Err(invalid_arg(
                 "thickness",
                 &format!("must be a positive number, got {thickness}"),
