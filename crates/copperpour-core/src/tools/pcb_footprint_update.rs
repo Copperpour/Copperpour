@@ -201,7 +201,8 @@ pub(crate) async fn handle_update_footprints_from_library(
                 Ok(planned) => planned,
                 Err(error) => {
                     return Ok(refused_refresh(
-                        preflight_conflict(format!("{error:#}")),
+                        unready_refusal(&error, "could not read the live board for planning")
+                            .unwrap_or_else(|| preflight_conflict(format!("{error:#}"))),
                         &ipc_board_path,
                         "live_editor",
                         1,
@@ -248,7 +249,8 @@ pub(crate) async fn handle_update_footprints_from_library(
                     ));
                 }
                 return Ok(refused_refresh(
-                    preflight_conflict(format!("{error:#}")),
+                    unready_refusal(&error, "was not applied")
+                        .unwrap_or_else(|| preflight_conflict(format!("{error:#}"))),
                     &ipc_board_path,
                     "live_editor",
                     update_count,
@@ -342,22 +344,7 @@ fn board_gate_refusal(result: CallToolResult) -> CallToolResult {
     let reason = body["error"]["reason"].as_str().unwrap_or_default();
     match (body["error"]["kind"].as_str(), unready) {
         (Some("handler_error"), Some(status)) => {
-            let (cause, advice) = super::pcb_board::unready(status);
-            let mut refusal = copperpour_ipc::PreflightRefusal::check_failed(format!(
-                "{cause} ({status}), so the footprint library update could not identify the \
-                 open board: {reason}. {advice}"
-            ));
-            refusal.kicad_status = Some(status.to_string());
-            let error = super::pcb_board::preflight_refusal_kind(
-                "update_footprints_from_library",
-                &refusal,
-                |_, field| field.to_string(),
-            );
-            let recovery = super::ipc_recovery::for_preflight_refusal(&refusal);
-            gate_refusal(
-                refusal.reason,
-                json!({ "error": error, "recovery": recovery }),
-            )
+            unready_plan_blocked(status, "could not identify the open board", reason)
         }
         (Some("ipc_outcome_unknown"), _) => {
             crate::mcp::handler::ToolFailureCapture::ReportDiagnostic.apply_to_current_call();
@@ -397,6 +384,37 @@ fn board_gate_refusal(result: CallToolResult) -> CallToolResult {
             gate_refusal(message, serde_json::Value::Object(typed))
         }
     }
+}
+
+/// KiCad answering one of [`super::pcb_board::UNREADY_STATUSES`] to a request
+/// the update made, as `plan_blocked`. KiCad kept no change: a refused
+/// planning read came before any edit, and a refused commit was never begun
+/// or was dropped (a drop that fails takes the unknown-outcome branch first).
+fn unready_refusal(error: &anyhow::Error, what: &str) -> Option<CallToolResult> {
+    let status = &copperpour_ipc::client::ApiStatusError::from_error(error)?.code_name;
+    super::pcb_board::UNREADY_STATUSES
+        .contains(&status.as_str())
+        .then(|| unready_plan_blocked(status, what, &format!("{error:#}")))
+}
+
+/// The `plan_blocked` refusal for KiCad answering `status` (`AS_BUSY` or
+/// `AS_NOT_READY`): the update `what`, because of `reason`.
+fn unready_plan_blocked(status: &str, what: &str, reason: &str) -> CallToolResult {
+    let (cause, advice) = super::pcb_board::unready(status);
+    let mut refusal = copperpour_ipc::PreflightRefusal::check_failed(format!(
+        "{cause} ({status}), so the footprint library update {what}: {reason}. {advice}"
+    ));
+    refusal.kicad_status = Some(status.to_string());
+    let error = super::pcb_board::preflight_refusal_kind(
+        "update_footprints_from_library",
+        &refusal,
+        |_, field| field.to_string(),
+    );
+    let recovery = super::ipc_recovery::for_preflight_refusal(&refusal);
+    gate_refusal(
+        refusal.reason,
+        json!({ "error": error, "recovery": recovery }),
+    )
 }
 
 /// The preflight conflict for a refusal before the update ran, as an error

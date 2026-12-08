@@ -509,6 +509,24 @@ enum FaultyReply {
     MissingPublishPayload,
     WrongPublishPayload,
     WrongDropPayload,
+    // KiCad refusing the footprint read, the commit, the update, or the
+    // update and then its drop, with a status.
+    RefusedInventory(kiapi::common::ApiStatusCode),
+    RefusedBegin(kiapi::common::ApiStatusCode),
+    RefusedUpdate(kiapi::common::ApiStatusCode),
+    RefusedUpdateAndDrop(kiapi::common::ApiStatusCode),
+}
+
+/// KiCad's reply refusing a command with `status`.
+pub(super) fn api_refusal(status: kiapi::common::ApiStatusCode) -> kiapi::common::ApiResponse {
+    kiapi::common::ApiResponse {
+        status: Some(kiapi::common::ApiResponseStatus {
+            status: status as i32,
+            error_message: "the double refuses the command".to_string(),
+        }),
+        header: None,
+        message: None,
+    }
 }
 
 /// Simulates KiCad 10.0.6+ regenerating every child's read-only `parent`
@@ -723,6 +741,9 @@ pub(super) fn spawn_planner_mock_with_readback(
                 if faulty_reply == Some(FaultyReply::MissingInventory) {
                     return api_ok();
                 }
+                if let Some(FaultyReply::RefusedInventory(status)) = faulty_reply {
+                    return api_refusal(status);
+                }
                 if faulty_reply == Some(FaultyReply::WrongInventoryItem) {
                     vec![prost_types::Any {
                         type_url: "type.googleapis.com/kiapi.common.commands.Ping".to_string(),
@@ -804,6 +825,9 @@ pub(super) fn spawn_planner_mock_with_readback(
             if faulty_reply == Some(FaultyReply::MissingBeginPayload) {
                 return api_ok();
             }
+            if let Some(FaultyReply::RefusedBegin(status)) = faulty_reply {
+                return api_refusal(status);
+            }
             *before_commit.lock().unwrap() = footprints.lock().unwrap().clone();
             api_reply(builders::pack_any(
                 &kiapi::common::commands::BeginCommitResponse {
@@ -824,6 +848,12 @@ pub(super) fn spawn_planner_mock_with_readback(
                 let mut guard = captured.lock().unwrap();
                 guard.update_batches.push(update.items.len());
                 guard.updated_items.push(update.items.clone());
+            }
+            if let Some(
+                FaultyReply::RefusedUpdate(status) | FaultyReply::RefusedUpdateAndDrop(status),
+            ) = faulty_reply
+            {
+                return api_refusal(status);
             }
             let accepted = if fail_update {
                 update.items.len().saturating_sub(1)
@@ -896,6 +926,9 @@ pub(super) fn spawn_planner_mock_with_readback(
                         type_url: "type.googleapis.com/kiapi.common.commands.Ping".to_string(),
                         value: vec![],
                     })
+                }
+                (CmaDrop, Some(FaultyReply::RefusedUpdateAndDrop(status))) => {
+                    return api_refusal(status)
                 }
                 _ => {}
             }

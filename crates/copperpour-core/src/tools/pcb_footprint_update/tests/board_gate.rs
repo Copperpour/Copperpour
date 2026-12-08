@@ -10,16 +10,7 @@ use kiapi::common::ApiStatusCode;
 
 /// A KiCad that answers every command with `status`.
 fn answering(status: ApiStatusCode) -> MockIpcServer {
-    MockIpcServer::spawn("footprint-update-gate", move |_| {
-        kiapi::common::ApiResponse {
-            status: Some(kiapi::common::ApiResponseStatus {
-                status: status as i32,
-                error_message: "the double refuses the command".to_string(),
-            }),
-            header: None,
-            message: None,
-        }
-    })
+    MockIpcServer::spawn("footprint-update-gate", move |_| api_refusal(status))
 }
 
 /// A refusal the gate classified keeps its kind and recovery, as an error
@@ -274,4 +265,175 @@ async fn an_unexpected_board_gate_failure_is_reported() {
             assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
         }
     }
+}
+
+/// KiCad refusing the update's planning read as busy is `plan_blocked`
+/// (#1251); any other status keeps the conflict it had.
+#[tokio::test]
+async fn kicad_refusing_the_planning_read_as_busy_blocks_the_update() {
+    let (result, refused, sent) =
+        refused_after_the_gate(FaultyReply::RefusedInventory(ApiStatusCode::AsBusy)).await;
+    assert_plan_blocked(
+        &result,
+        &refused,
+        "KiCad is busy (AS_BUSY), so the footprint library update could not read the live \
+         board for planning: ",
+        "AS_BUSY",
+        "Finish the dialog, tool or zone fill that holds it, then retry.",
+    );
+    assert_eq!(sent.begin_count, 0);
+
+    let (result, refused, _) =
+        refused_after_the_gate(FaultyReply::RefusedInventory(ApiStatusCode::AsBadRequest)).await;
+    assert!(!result.is_error, "{refused:#}");
+    assert!(refused.get("error").is_none(), "{refused:#}");
+    let message = refused["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.ends_with("(AS_BAD_REQUEST)"), "{message}");
+}
+
+/// KiCad refusing the apply's `BeginCommit` with `AS_BUSY` or `AS_NOT_READY`
+/// is `plan_blocked` (#1251).
+#[tokio::test]
+async fn kicad_refusing_the_commit_as_unready_blocks_the_update() {
+    for (status, name, cause, advice) in [
+        (
+            ApiStatusCode::AsBusy,
+            "AS_BUSY",
+            "KiCad is busy",
+            "Finish the dialog, tool or zone fill that holds it, then retry.",
+        ),
+        (
+            ApiStatusCode::AsNotReady,
+            "AS_NOT_READY",
+            "KiCad is not ready",
+            "Wait until it has started, closing any startup dialog, then retry.",
+        ),
+    ] {
+        let (result, refused, sent) =
+            refused_after_the_gate(FaultyReply::RefusedBegin(status)).await;
+        assert_plan_blocked(
+            &result,
+            &refused,
+            &format!("{cause} ({name}), so the footprint library update was not applied: "),
+            name,
+            advice,
+        );
+        assert_eq!(sent.begin_count, 1, "{name}");
+        assert!(sent.update_batches.is_empty(), "{name}");
+        assert!(sent.commit_actions.is_empty(), "{name}");
+    }
+}
+
+/// KiCad refusing the apply's `UpdateItems` as busy, then dropping the
+/// commit, is `plan_blocked` (#1251).
+#[tokio::test]
+async fn kicad_refusing_the_update_as_busy_blocks_it_after_the_drop() {
+    let (result, refused, sent) =
+        refused_after_the_gate(FaultyReply::RefusedUpdate(ApiStatusCode::AsBusy)).await;
+    assert_plan_blocked(
+        &result,
+        &refused,
+        "KiCad is busy (AS_BUSY), so the footprint library update was not applied: ",
+        "AS_BUSY",
+        "Finish the dialog, tool or zone fill that holds it, then retry.",
+    );
+    assert_eq!(sent.update_batches, [1]);
+    assert_eq!(
+        sent.commit_actions,
+        [kiapi::common::commands::CommitAction::CmaDrop]
+    );
+}
+
+/// The update's reply when the double answers the board binding, as KiCad
+/// 10.0.8 does while busy, and refuses the footprint read of a dry run, or the
+/// `BeginCommit` or `UpdateItems` of an apply planned beforehand, as `fault`
+/// says. Checks that the board file is unchanged, no commit was published and
+/// nothing was reported; returns what the double was sent.
+async fn refused_after_the_gate(
+    fault: FaultyReply,
+) -> (
+    crate::mcp::protocol::CallToolResult,
+    serde_json::Value,
+    MutationCapture,
+) {
+    let call = |handler, arguments| {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            served_call(handler, arguments),
+        )
+    };
+    let (_temp, board, items) = plan_fixture();
+    let mock = spawn_planner_mock(&board, items[2].clone(), false);
+    let handler = served(mock.kicad.address()).await;
+    let mut arguments = json!({ "board": board });
+    if !matches!(fault, FaultyReply::RefusedInventory(_)) {
+        let planned = result_json(&call(&handler, arguments.clone()).await.unwrap());
+        assert_eq!(planned["status"], "ready", "{planned}");
+        arguments["dry_run"] = json!(false);
+        arguments["expected_plan_revision"] = planned["plan_revision"].clone();
+    }
+    *mock.faulty_reply.lock().unwrap() = Some(fault);
+    // One report already queued, so a refusal that adds to it shows.
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+    #[cfg(feature = "issue-reporting")]
+    reporter.capture_tool_error(
+        "capture_control",
+        "handler_error",
+        "synthetic positive control",
+        None,
+        None,
+        Vec::new(),
+    );
+    let before = std::fs::read(&board).unwrap();
+
+    let result = call(&handler, arguments).await.expect("the update answers");
+    let refused = result_json(&result);
+
+    assert_eq!(std::fs::read(&board).unwrap(), before, "{refused:#}");
+    let capture = std::mem::take(&mut *mock.capture.lock().unwrap());
+    assert!(
+        !capture
+            .commit_actions
+            .contains(&kiapi::common::commands::CommitAction::CmaCommit),
+        "{refused:#}"
+    );
+    #[cfg(feature = "issue-reporting")]
+    {
+        let reports = reporter.list_pending();
+        assert_eq!(reports.len(), 1, "{refused:#}");
+        assert_eq!(reports[0].count, 1, "{refused:#}");
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+    (result, refused, capture)
+}
+
+/// `refused` is the `plan_blocked` refusal for KiCad answering `status`, its
+/// diagnostic starting with `premise` and ending with `advice`.
+fn assert_plan_blocked(
+    result: &crate::mcp::protocol::CallToolResult,
+    refused: &serde_json::Value,
+    premise: &str,
+    status: &str,
+    advice: &str,
+) {
+    assert!(result.is_error, "{refused:#}");
+    assert_eq!(refused["error"]["kind"], "plan_blocked", "{refused:#}");
+    assert_eq!(
+        refused["error"]["operation"],
+        "update_footprints_from_library"
+    );
+    let message = refused["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(premise) && message.ends_with(advice),
+        "{message}"
+    );
+    assert_eq!(refused["error"]["reasons"], json!([message]));
+    assert_eq!(refused["diagnostics"][0]["code"], "preflight_conflict");
+    assert_eq!(refused["recovery"]["evidence"]["status"], status);
+    assert_eq!(refused["recovery"]["mutation_outcome"], "none");
+    assert_eq!(refused["status"], "conflict");
+    assert_eq!(refused["outcome"]["status"], "failed");
+    assert_eq!(refused["outcome"]["source"], "live_editor");
+    assert_eq!(refused["outcome"]["retry"]["scope"], "whole_request");
 }
