@@ -1060,8 +1060,8 @@ mod tests {
                 .as_ref()
                 .is_some_and(|message| message.type_url.ends_with("GetOpenDocuments")));
             ok(open_documents(board(
-                "layout.kicad_pcb",
-                "nav",
+                "rev1.2.kicad_pcb",
+                "rev1.2",
                 &project_path,
             )))
         })
@@ -1340,14 +1340,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn public_resolver_keeps_live_and_structural_evidence_separate() {
+    async fn public_resolver_keeps_dotted_project_pcb_evidence_separate() {
         let temp = tempfile::tempdir().unwrap();
-        std::fs::write(temp.path().join("nav.kicad_pro"), "{}").unwrap();
-        let board = temp.path().join("layout.kicad_pcb");
+        let project_file = temp.path().join("rev1.2.kicad_pro");
+        std::fs::write(&project_file, "{}").unwrap();
+        let board = temp.path().join("rev1.2.kicad_pcb");
         std::fs::write(
             &board,
-            "(kicad_pcb (footprint \"Capacitor:C\" (layer \"F.Cu\") (at 1 2) \
-             (uuid \"fp-c10\") (property \"Reference\" \"C10\")))",
+            include_bytes!("../../tests/fixtures/board_source_divergence_kicad10.kicad_pcb"),
         )
         .unwrap();
         let project_path = temp.path().display().to_string();
@@ -1355,24 +1355,31 @@ mod tests {
         let result = handle_resolve_navigation_target(
             &json!({
                 "editor": "pcb",
-                "project_name": "nav",
+                "project_name": "rev1.2",
                 "project_path": project_path.clone(),
                 "document_path": board.display().to_string(),
-                "human_reference": "C10"
+                "human_reference": "R1"
             }),
             &context(kicad.address()),
         )
         .await
         .expect("handler result");
-        assert!(!result.is_error);
+        assert!(!result.is_error, "{result:?}");
         let ToolContent::Text { text } = &result.content[0] else {
             panic!("expected text result");
         };
         let body: serde_json::Value = serde_json::from_str(text).unwrap();
-        assert_eq!(body["target"]["object"]["kiid"], "fp-c10");
+        assert_eq!(
+            body["target"]["object"]["kiid"],
+            "11111111-1111-4111-8111-111111111111"
+        );
         assert_eq!(
             body["target"]["structural_evidence"]["source"],
             "saved_kicad_structure"
+        );
+        assert_eq!(
+            body["target"]["structural_evidence"]["project_file"],
+            project_file.display().to_string()
         );
         assert_eq!(
             body["live_context_evidence"]["source"],

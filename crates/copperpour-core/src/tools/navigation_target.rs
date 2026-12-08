@@ -77,9 +77,8 @@ impl std::error::Error for NavigationTargetError {}
 pub(crate) fn resolve_navigation_target(
     request: &NavigationTargetRequest,
 ) -> Result<ResolvedNavigationTarget, NavigationTargetError> {
-    let project_file = PathBuf::from(&request.project.path)
-        .join(&request.project.name)
-        .with_extension("kicad_pro");
+    let project_file =
+        Path::new(&request.project.path).join(format!("{}.kicad_pro", request.project.name));
     if !project_file.is_file() {
         return Err(target_error(
             NavigationTargetErrorKind::WrongProject,
@@ -559,6 +558,39 @@ mod tests {
         assert_eq!(target.object.object_type, "schematic_symbol");
         assert_eq!(target.structural_evidence.source, "saved_kicad_structure");
         assert_eq!(target.structural_evidence.resolver, "exact_kiid");
+    }
+
+    #[test]
+    fn dotted_project_schematic_resolves_a_saved_wire() {
+        let temp = tempfile::tempdir().unwrap();
+        let project_file = temp.path().join("rev1.2.kicad_pro");
+        write(&project_file, "{}");
+        let document_path = temp.path().join("rev1.2.kicad_sch");
+        fs::write(
+            &document_path,
+            include_bytes!("../../tests/fixtures/bus_connectivity_kicad10.kicad_sch"),
+        )
+        .unwrap();
+        let request = NavigationTargetRequest {
+            editor: IpcEditorKind::Schematic,
+            project: IpcProjectIdentity {
+                name: "rev1.2".to_string(),
+                path: temp.path().display().to_string(),
+            },
+            document_path,
+            sheet_instance_path: Some(IpcSheetInstancePath {
+                kiids: vec!["5ea55328-2c02-41aa-b1f8-f331e163e7a2".to_string()],
+                human_readable: "/".to_string(),
+            }),
+            object_kiid: Some("17d6351b-9304-4c7a-b32f-dea2cbbd6801".to_string()),
+            human_reference: None,
+        };
+        let target = resolve_navigation_target(&request).unwrap();
+        assert_eq!(target.object.object_type, "schematic_wire");
+        assert_eq!(
+            target.structural_evidence.project_file,
+            project_file.display().to_string()
+        );
     }
 
     #[test]
