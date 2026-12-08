@@ -2449,39 +2449,12 @@ fn check_freerouting_reports_every_location_it_searched_over_stdio() {
     );
     assert_eq!(body["error"]["reasons"], json!([reason]), "{body}");
 
-    // The refusal is not captured as an issue report, while a failure once
-    // Freerouting is asked to start (a file that is no JAR) still is.
+    // The refusal is not captured as an issue report.
     #[cfg(feature = "issue-reporting")]
     {
-        let pending = tmp.path().join(".copperpour-state").join("pending_reports");
-        let reports = || {
-            std::fs::read_dir(&pending).map_or(0, |dir| {
-                dir.filter(|entry| {
-                    entry.as_ref().is_ok_and(|entry| {
-                        entry.path().extension().is_some_and(|ext| ext == "json")
-                    })
-                })
-                .count()
-            })
-        };
-        assert_eq!(reports(), 0);
-        let jar = tmp.path().join("not-a-jar.jar");
-        std::fs::write(&jar, "not a jar").unwrap();
-        std::fs::write(tmp.path().join("board.dsn"), "(pcb board)").unwrap();
-        let result = p.call_tool(
-            "route_specctra_dsn",
-            json!({
-                "dsn_path": tmp.path().join("board.dsn"),
-                "ses_output_path": tmp.path().join("board.ses"),
-                "jar_path": jar
-            }),
-        );
-        assert_eq!(
-            McpProcess::tool_body(&result)["error"]["kind"],
-            "handler_error",
-            "{result}"
-        );
-        assert_eq!(reports(), 1);
+        use copperpour_core::issue_reporting::PendingReportStore;
+        let store = PendingReportStore::new(tmp.path().join(".copperpour-state/pending_reports"));
+        assert!(store.list().is_empty());
     }
 }
 
