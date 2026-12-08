@@ -1,8 +1,8 @@
 //! Read the exported netlist and saved schematic hierarchy used by the sync.
 
 use super::{
-    DesignComponent, ExportedDesign, SkippedComponent, SymbolField, SymbolSheet, SymbolUnit,
-    UnassignedComponent,
+    DesignComponent, ExportedDesign, PadPin, SkippedComponent, SymbolField, SymbolSheet,
+    SymbolUnit, UnassignedComponent,
 };
 use crate::mcp::error::ToolErrorKind;
 use anyhow::{bail, Context, Result};
@@ -255,6 +255,7 @@ pub(super) fn parse_exported_netlist(source: &str) -> Result<ExportedDesign> {
             dnp,
             exclude_from_bom,
             pad_nets: BTreeMap::new(),
+            pad_pins: BTreeMap::new(),
             unconnected_pins: BTreeSet::new(),
             fields: symbol_fields(component_node),
             sheet: symbol_sheet(component_node),
@@ -308,6 +309,15 @@ pub(super) fn parse_exported_netlist(source: &str) -> Result<ExportedDesign> {
                 {
                     bail!("component {reference} pad {pin} appears in more than one net");
                 }
+                // The node's pin function and type, which KiCad's netlist
+                // reader takes with its net (`KICAD_NETLIST_PARSER::parseNet`).
+                components[index].pad_pins.insert(
+                    pin,
+                    PadPin::from_netlist(
+                        node.find_str("pinfunction").unwrap_or_default(),
+                        node.find_str("pintype").unwrap_or_default(),
+                    ),
+                );
             }
         }
     }
