@@ -19,14 +19,34 @@ pub fn project_state_dir(project_dir: &Path) -> PathBuf {
 }
 
 /// Why a per-user path could not be resolved, for refusal messages.
-pub const NO_USER_DIR: &str = "the user's home directory is unknown (HOME is relative, or unset \
-     with no account entry; on Windows, APPDATA and the roaming profile folder are unavailable)";
+pub const NO_USER_DIR: &str = "the user's home directory is unknown (COPPERPOUR_HOME or HOME is \
+     relative, or HOME is unset with no account entry; on Windows, APPDATA and the roaming \
+     profile folder are unavailable)";
 
-/// The user's home directory: `HOME`, or the account's own entry when `HOME`
-/// is unset or empty. `None` when that is not an absolute path (a relative
-/// `HOME` included), so a per-user file is never looked up relative to the
-/// working directory (#171).
+/// The environment variable naming the home directory Copperpour uses in
+/// place of the account's (#1217).
+pub const HOME_OVERRIDE: &str = "COPPERPOUR_HOME";
+
+/// The user's home directory: `COPPERPOUR_HOME` when it is set, else `HOME`,
+/// or the account's own entry when `HOME` is unset or empty. On Windows
+/// `dirs::home_dir` asks for the profile folder and ignores `HOME`, so
+/// `COPPERPOUR_HOME` is the one way to redirect it there, as the tests do.
+/// `None` when the chosen path is not absolute (a relative `COPPERPOUR_HOME`
+/// or `HOME` included): a per-user file is never looked up relative to the
+/// working directory (#171), and a relative override never falls back to the
+/// account's home.
 pub fn home_dir() -> Option<PathBuf> {
+    match std::env::var_os(HOME_OVERRIDE).filter(|value| !value.is_empty()) {
+        Some(home) => Some(PathBuf::from(home)),
+        None => dirs::home_dir(),
+    }
+    .filter(|path| path.is_absolute())
+}
+
+/// The account's own home directory, whatever `COPPERPOUR_HOME` says: for
+/// redacting it from issue reports, since paths under it can name the user's
+/// projects even while Copperpour works in an overridden home (#1217).
+pub fn account_home_dir() -> Option<PathBuf> {
     dirs::home_dir().filter(|path| path.is_absolute())
 }
 
@@ -178,6 +198,7 @@ mod tests {
                 ])
                 .env(CHILD, "1")
                 .env("HOME", "relative")
+                .env_remove(HOME_OVERRIDE)
                 .env("APPDATA", "relative")
                 .env("XDG_DATA_HOME", "")
                 .output()
@@ -210,6 +231,79 @@ mod tests {
             ],
             [None, None, None, None]
         );
+    }
+
+    /// `COPPERPOUR_HOME` is the home directory on every platform, also on
+    /// Windows, where `HOME` is ignored (#1217). A relative one gives no home
+    /// rather than the account's, and an empty one counts as unset. Run in
+    /// child processes, since the variables are process-wide.
+    #[test]
+    fn copperpour_home_is_the_home_directory() {
+        const CHILD: &str = "COPPERPOUR_TEST_HOME_OVERRIDE_EXPECTED";
+        match std::env::var_os(CHILD) {
+            None => {
+                let home = tempfile::tempdir().unwrap();
+                let account = tempfile::tempdir().unwrap();
+                for (value, expected) in [
+                    (home.path().as_os_str(), home.path().as_os_str()),
+                    (
+                        std::ffi::OsStr::new("relative"),
+                        std::ffi::OsStr::new("none"),
+                    ),
+                    (std::ffi::OsStr::new(""), std::ffi::OsStr::new("account")),
+                ] {
+                    let output = std::process::Command::new(std::env::current_exe().unwrap())
+                        .args([
+                            "--exact",
+                            "app_dirs::tests::copperpour_home_is_the_home_directory",
+                            "--nocapture",
+                        ])
+                        .env(CHILD, expected)
+                        .env(HOME_OVERRIDE, value)
+                        .env("HOME", account.path())
+                        .output()
+                        .unwrap();
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    assert!(
+                        output.status.success() && stdout.contains("1 passed"),
+                        "{value:?}: {stdout}\n{}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+            }
+            Some(expected) if expected == "none" => assert_eq!(home_dir(), None),
+            // An empty override leaves the account's home, whatever it is here.
+            Some(expected) if expected == "account" => {
+                assert_eq!(
+                    home_dir(),
+                    dirs::home_dir().filter(|path| path.is_absolute())
+                );
+            }
+            Some(expected) => {
+                assert_eq!(home_dir(), Some(PathBuf::from(&expected)));
+                // The account's own home stays the account's, and issue
+                // reports scrub it beside the override.
+                assert_ne!(account_home_dir(), Some(PathBuf::from(&expected)));
+                #[cfg(feature = "issue-reporting")]
+                {
+                    let scrub = crate::issue_reporting::ScrubContext::from_environment(None);
+                    assert_eq!(
+                        scrub.home_dir.as_deref(),
+                        Some(PathBuf::from(&expected).display().to_string().as_str())
+                    );
+                    assert!(scrub.account_home_dir.is_some(), "{scrub:?}");
+                    assert_eq!(
+                        scrub.account_home_dir,
+                        account_home_dir().map(|home| home.display().to_string())
+                    );
+                }
+                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                assert_eq!(
+                    user_state_dir(),
+                    Some(PathBuf::from(&expected).join(".copperpour"))
+                );
+            }
+        }
     }
 
     #[test]

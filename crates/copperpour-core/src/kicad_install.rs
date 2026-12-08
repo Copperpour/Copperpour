@@ -483,6 +483,7 @@ mod tests {
                 .current_dir(cwd.path())
                 .env(CHILD, "1")
                 .env("HOME", "home")
+                .env_remove(crate::app_dirs::HOME_OVERRIDE)
                 .env("XDG_DATA_HOME", "")
                 .env("COPPERPOUR_BRIDGE_DIR", "")
                 .env("KONNECT_BRIDGE_DIR", "")

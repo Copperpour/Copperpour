@@ -206,6 +206,9 @@ mod imp {
     #[derive(Debug, Clone, Default)]
     pub struct ScrubContext {
         pub home_dir: Option<String>,
+        /// The account's own home when `COPPERPOUR_HOME` points elsewhere,
+        /// scrubbed as `home_dir` is (#1217).
+        pub account_home_dir: Option<String>,
         pub project_dir: Option<String>,
         pub username: Option<String>,
         pub hostname: Option<String>,
@@ -214,6 +217,9 @@ mod imp {
     impl ScrubContext {
         pub fn from_environment(project_dir: Option<&Path>) -> Self {
             let home_dir = crate::app_dirs::home_dir().map(|p| p.display().to_string());
+            let account_home_dir = crate::app_dirs::account_home_dir()
+                .map(|p| p.display().to_string())
+                .filter(|account| home_dir.as_ref() != Some(account));
             let project_dir = project_dir.map(|p| p.display().to_string());
             let username = std::env::var("USER")
                 .or_else(|_| std::env::var("USERNAME"))
@@ -223,6 +229,7 @@ mod imp {
             let hostname = detect_hostname();
             Self {
                 home_dir,
+                account_home_dir,
                 project_dir,
                 username,
                 hostname,
@@ -267,11 +274,19 @@ mod imp {
         static UNIX_ABS_PATH: OnceLock<Regex> = OnceLock::new();
         static WIN_ABS_PATH: OnceLock<Regex> = OnceLock::new();
         static UNC_PATH: OnceLock<Regex> = OnceLock::new();
+        static VERBATIM_PATH: OnceLock<Regex> = OnceLock::new();
+        static ENCODED_PATH: OnceLock<Regex> = OnceLock::new();
+        static TERMINAL_CSI: OnceLock<Regex> = OnceLock::new();
         static IPV4_RE: OnceLock<Regex> = OnceLock::new();
         static IPV6_CANDIDATE_RE: OnceLock<Regex> = OnceLock::new();
 
+        // An absolute path starts at a `/` after anything but a letter, digit,
+        // `.`, `~` or `/`, which continue a relative path or a date (`src/x`,
+        // `2026/12`, `./x`, `~/x`, `a//b`), and after `~~`. So it also starts
+        // inside Markdown's `**`, `_`, `~~` and `|` (#1217). A URL's path
+        // (`https://host/x`) follows its host and stays.
         let unix_abs = UNIX_ABS_PATH.get_or_init(|| {
-            Regex::new(r#"(?:^|(?P<pre>[\s"'`(\[{=:,;]))(?P<path>/(?:[^\s"'`)\]},;:<>]+/)*[^\s"'`)\]},;:<>]+)"#)
+            Regex::new(r#"(?:^|(?P<pre>~~|[^\p{L}\p{N}.~/]))(?P<path>/(?:[^\s"'`)\]},;:<>]+/)*[^\s"'`)\]},;:<>]+)"#)
                 .expect("valid unix path regex")
         });
         let win_abs = WIN_ABS_PATH.get_or_init(|| {
@@ -282,13 +297,54 @@ mod imp {
             Regex::new(r#"\\\\[^\s\\"'`)\]},;:<>]+\\[^\s"'`)\]},;:<>]+"#)
                 .expect("valid unc path regex")
         });
+        let verbatim = VERBATIM_PATH.get_or_init(|| {
+            Regex::new(r#"\\\\[?.]\\[A-Za-z]:\\(?:[^\s"'`)\]},;:<>]+\\)*[^\s"'`)\]},;:<>]*"#)
+                .expect("valid verbatim path regex")
+        });
+        // A path whose separators are percent-encoded (`%2F`, `%5C`), as in a
+        // URL's query: from its first encoded separator on (#1217).
+        let encoded = ENCODED_PATH.get_or_init(|| {
+            Regex::new(r#"(?i)%(?:2F|5C)(?:[^\s"'`)\]},;<>%]|%[0-9A-F]{2})+"#)
+                .expect("valid encoded path regex")
+        });
+        // A terminal control sequence (ECMA-48 CSI: colours, cursor moves),
+        // introduced by ESC `[` or the 8-bit CSI, or by ESC as text escapes
+        // write it: `\u001b` (JSON), `\u{1b}` (Rust's Debug), `\x1b`, `\033`,
+        // `\e`.
+        let terminal_csi = TERMINAL_CSI.get_or_init(|| {
+            Regex::new(r"(?:\x1b\[|\x{9b}|(?:\\u00|\\x)1[bB]\[|\\u\{1[bB]\}\[|\\033\[|\\e\[)[0-?]*[ -/]*[@-~]")
+                .expect("valid terminal control sequence regex")
+        });
         let ipv4 = IPV4_RE
             .get_or_init(|| Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b").expect("valid ipv4 regex"));
         let ipv6_candidate = IPV6_CANDIDATE_RE.get_or_init(|| {
             Regex::new(r"[0-9a-fA-F:]{2,39}(?:\.\d{1,3}){0,3}").expect("valid ipv6 candidate regex")
         });
 
-        let mut out = input.to_string();
+        // 0. Drop terminal control sequences: they carry no diagnosis, and a
+        //    path right after a colour code (`\x1b[31m/srv/...`) follows its
+        //    final letter, after which no pass below starts a path (#1217).
+        //    One between text and the start of a path becomes a space, so
+        //    the text (`Failed\x1b[31m/srv/...`) does not join the path; one
+        //    inside a path (`/srv/amp/\x1b[31mmain.kicad_pcb`) is removed, so
+        //    the path stays whole.
+        let mut out = terminal_csi
+            .replace_all(input, |caps: &regex::Captures| {
+                let Some(found) = caps.get(0) else {
+                    return "";
+                };
+                let joined = input[..found.start()]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|before| !before.is_whitespace())
+                    && starts_a_path(&input[found.end()..]);
+                if joined {
+                    " "
+                } else {
+                    ""
+                }
+            })
+            .into_owned();
 
         // 1. Replace project root (and drop trailing project-specific components).
         if let Some(proj) = ctx.project_dir.as_deref().filter(|s| !s.is_empty()) {
@@ -296,12 +352,27 @@ mod imp {
         }
 
         // 2. Replace home directory (preserve only well-known Copperpour paths
-        //    directly under home, drop other path components).
-        if let Some(home) = ctx.home_dir.as_deref().filter(|s| !s.is_empty()) {
+        //    directly under home, drop other path components). With
+        //    `COPPERPOUR_HOME` set, the account's own home too, the longer
+        //    first, so one inside the other is replaced as a whole.
+        let mut homes: Vec<&str> = [ctx.home_dir.as_deref(), ctx.account_home_dir.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .collect();
+        homes.sort_by_key(|home| std::cmp::Reverse(home.len()));
+        for home in homes {
             out = replace_root_path(&out, home, "~", true);
         }
 
-        // 3. Scrub remaining Windows UNC and drive paths.
+        // 3. Scrub remaining Windows UNC and drive paths, a verbatim one such
+        //    as `\\?\C:\Users\...` (what `std::fs::canonicalize` returns)
+        //    first: the UNC pattern would take only `\\?\C` and leave the
+        //    rest, and a letter and `:` right before it (`at:\\?\C:...`)
+        //    would read as a drive (#1217).
+        out = verbatim
+            .replace_all(&out, |caps: &regex::Captures| scrub_single_path(&caps[0]))
+            .into_owned();
         out = unc
             .replace_all(&out, |caps: &regex::Captures| scrub_single_path(&caps[0]))
             .into_owned();
@@ -310,18 +381,51 @@ mod imp {
             .into_owned();
 
         // 4. Scrub remaining Unix absolute paths (preserving Copperpour crate
-        //    source paths and ignoring URLs like `https://...`).
+        //    source paths and ignoring URLs like `https://...`). A URL with an
+        //    empty host, such as `file:///srv/...`, names a local path: it is
+        //    scrubbed after its `//`, except a Windows drive letter
+        //    (`file:///C:`), whose path the patterns above and below handle.
+        //    Only a scheme's `:` makes `//` the start of a host: a bare
+        //    `//srv/...` is a path, scrubbed whole (#1217). The host
+        //    `localhost` names the local machine as an empty one does.
         out = unix_abs
             .replace_all(&out, |caps: &regex::Captures| {
                 let pre = caps.name("pre").map(|m| m.as_str()).unwrap_or("");
                 let path = &caps["path"];
-                if path.starts_with("//") {
+                let start = caps.get(0).map_or(0, |m| m.start());
+                // A URL's path after an IPv6 host (`https://[::1]/api`)
+                // stays, as after any other host.
+                if pre == "]" && ends_in_ipv6_host(&out[..start]) {
+                    return format!("{pre}{path}");
+                }
+                // `localhost` is this machine in a `file:` URL or a bare
+                // `//localhost/...`; after another scheme it is a server
+                // (`http://localhost/api`), whose path stays a URL's. An
+                // empty host is local whatever the scheme.
+                let host_end = local_host_end(path)
+                    .filter(|&end| end == 2 || pre != ":" || ends_in_file_scheme(&out[..start]));
+                // A drive is a letter with its `:` (`file:///C:/...`); a lone
+                // letter (`file:///a`) is a path like any other.
+                let after = caps.get(0).map_or(start, |m| m.end());
+                let drive =
+                    |local: &str| is_drive_letter(&local[1..]) && out[after..].starts_with(':');
+                if let Some(local) = host_end
+                    .map(|end| &path[end..])
+                    .filter(|local| local.starts_with('/') && !drive(local))
+                {
+                    let host = &path[..path.len() - local.len()];
+                    return format!("{pre}{host}{}", scrub_single_path(local));
+                }
+                if path.starts_with("//") && pre == ":" {
                     return format!("{pre}{path}");
                 }
                 let replaced = scrub_single_path(path);
                 format!("{pre}{replaced}")
             })
             .into_owned();
+
+        // 4b. Scrub paths written with percent-encoded separators.
+        out = encoded.replace_all(&out, "<path>").into_owned();
 
         // 5. Scrub IPv6 (validated with `std::net::Ipv6Addr` so compressed
         //    addresses like `::1` and `fe80::1` match while `12:34:56` does not),
@@ -355,6 +459,112 @@ mod imp {
         out
     }
 
+    /// Whether `c`, right after a path, continues its last component: anything
+    /// but the characters the path patterns stop at. In a `file://` URL's path
+    /// (`in_file_url`), a `#` fragment or `?` query ends it too, as in
+    /// `file:///home/a#L10`; elsewhere they are part of a file name.
+    fn continues_path_component(c: char, in_file_url: bool) -> bool {
+        !(c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\'' | '`' | ')' | ']' | '}' | ',' | ';' | ':' | '<' | '>'
+            )
+            || (in_file_url && matches!(c, '#' | '?')))
+    }
+
+    /// Where a local URL's path starts in `path`, after its `//` and an empty
+    /// host or `localhost` (`file:///srv/...`, `file://localhost/srv/...`).
+    fn local_host_end(path: &str) -> Option<usize> {
+        const LOCALHOST: &str = "//localhost/";
+        if path
+            .get(..LOCALHOST.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(LOCALHOST))
+        {
+            return Some(LOCALHOST.len() - 1);
+        }
+        path.starts_with("//").then_some(2)
+    }
+
+    /// Whether text ending in `before` puts what follows in a local `file://`
+    /// URL's path: after `file://` or `file://localhost`.
+    fn ends_in_local_file_url(before: &str) -> bool {
+        ["file://", "file://localhost"].iter().any(|suffix| {
+            before
+                .len()
+                .checked_sub(suffix.len())
+                .and_then(|start| before.get(start..))
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+        })
+    }
+
+    /// Whether `after`, the text right after a terminal control sequence,
+    /// starts a path of its own: `/`, `~/`, a drive (`C:\`, `C:/`), a
+    /// percent-encoded separator, JSON's `\/`, or a URL (`file://`). Text
+    /// that only continues a path does not: `main.kicad_pcb`, or `\\` and a
+    /// name in a JSON-escaped Windows path. A UNC path (`\\server\share`) is
+    /// found wherever it starts.
+    fn starts_a_path(after: &str) -> bool {
+        let bytes = after.as_bytes();
+        let scheme = bytes
+            .iter()
+            .take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+            .count();
+        match bytes {
+            [b'/', ..] | [b'\\', b'/', ..] | [b'~', b'/', ..] => true,
+            [b'%', b'2', b'f' | b'F', ..] | [b'%', b'5', b'c' | b'C', ..] => true,
+            [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic() => true,
+            [first, ..] if first.is_ascii_alphabetic() => bytes[scheme..].starts_with(b"://"),
+            _ => false,
+        }
+    }
+
+    /// Whether `before`, the text before a `]`, ends in a URL's IPv6 host
+    /// (`https://[2001:db8::1`, also after `user@`). Only its last 64 bytes
+    /// are read: an address with a zone fits.
+    fn ends_in_ipv6_host(before: &str) -> bool {
+        let from = (0..=before.len().saturating_sub(64))
+            .rev()
+            .find(|&at| before.is_char_boundary(at))
+            .unwrap_or(0);
+        let window = &before[from..];
+        let Some(open) = window.rfind('[') else {
+            return false;
+        };
+        let address = &window[open + 1..];
+        let is_address = address.contains(':')
+            && address
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '.' | '%'));
+        let head = &window[..open];
+        is_address
+            && head.rfind("://").is_some_and(|at| {
+                let user = &head[at + 3..];
+                user.is_empty()
+                    || (user.ends_with('@')
+                        && !user.contains(|c: char| c == '/' || c.is_whitespace()))
+            })
+    }
+
+    /// Whether `before`, the text before a URL's `:`, ends in the scheme
+    /// `file` (in any case), not in a longer scheme such as `myfile`.
+    fn ends_in_file_scheme(before: &str) -> bool {
+        let Some(scheme_start) = before.len().checked_sub("file".len()) else {
+            return false;
+        };
+        before
+            .get(scheme_start..)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file"))
+            && !before[..scheme_start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    }
+
+    /// Whether `text` is a lone drive letter, as in `file:///C:/...`.
+    fn is_drive_letter(text: &str) -> bool {
+        text.len() == 1 && text.chars().all(|c| c.is_ascii_alphabetic())
+    }
+
     fn replace_root_path(
         text: &str,
         root: &str,
@@ -375,9 +585,28 @@ mod imp {
             let escaped = regex::escape(&variant);
             let pattern = format!(r#"{escaped}(?:[/\\][^\s"'`)\]}},;:<>]*)?"#);
             if let Ok(re) = Regex::new(&pattern) {
+                let haystack = std::mem::take(&mut out);
                 out = re
-                    .replace_all(&out, |caps: &regex::Captures| {
+                    .replace_all(&haystack, |caps: &regex::Captures| {
                         let matched = &caps[0];
+                        // The root ends where a path component ends: for the
+                        // root `/home/a/project`, `/home/a/project-old/x` is
+                        // another directory, left whole for a shorter root or
+                        // the generic path passes, not cut to `~-old/x`.
+                        let (start, end) = caps.get(0).map_or((0, 0), |m| (m.start(), m.end()));
+                        // The root as a local `file://` URL's path. Any other
+                        // spelling, and a Windows path in a URL, is left whole
+                        // for the generic pass, which scrubs it all.
+                        let in_file_url = ends_in_local_file_url(&haystack[..start]);
+                        let after = &haystack[end..];
+                        if matched.len() == variant.len()
+                            && after
+                                .chars()
+                                .next()
+                                .is_some_and(|c| continues_path_component(c, in_file_url))
+                        {
+                            return matched.to_string();
+                        }
                         if let Some(own) = extract_copperpour_own_path(matched) {
                             return own;
                         }
@@ -1382,6 +1611,7 @@ mod imp {
         fn scrubbing_removes_project_home_user_host_ip_and_absolute_paths() {
             let scrub = ScrubContext {
                 home_dir: Some("/home/alice_unique_99".to_string()),
+                account_home_dir: None,
                 project_dir: Some("/home/alice_unique_99/boards/secret_board_xyz".to_string()),
                 username: Some("alice_unique_99".to_string()),
                 hostname: Some("workstation-host-77".to_string()),
@@ -1800,10 +2030,360 @@ mod imp {
             assert_eq!(parsed_json["issue_reporting"]["capture"], false);
         }
 
+        /// With `COPPERPOUR_HOME` set, paths under the account's own home are
+        /// scrubbed as well as those under the override (#1217): a private
+        /// project path, also in a `file://` URL, never reaches a report.
+        #[test]
+        fn scrubbing_removes_the_account_home_beside_an_overridden_one() {
+            let scrub = ScrubContext {
+                home_dir: Some("/tmp/isolated_home_42".to_string()),
+                account_home_dir: Some("/home/alice_unique_77".to_string()),
+                project_dir: None,
+                username: None,
+                hostname: None,
+            };
+            let raw = "Opened file:///home/alice_unique_77/private-board/design.kicad_pcb                        and /home/alice_unique_77/secret_proj_9/main.kicad_sch                        with guidance in /tmp/isolated_home_42/.claude/skills";
+            let scrubbed = scrub_text(raw, &scrub);
+            for private in [
+                "alice_unique_77",
+                "private-board",
+                "secret_proj_9",
+                "isolated_home_42",
+            ] {
+                assert!(!scrubbed.contains(private), "{private}: {scrubbed}");
+            }
+        }
+
+        /// A root is replaced only where one of its path components ends
+        /// (#1217): with `COPPERPOUR_HOME` inside the account's home, a sibling
+        /// such as `project-secret` goes with the account's home as a whole
+        /// instead of staying behind as `~-secret/...`. The project root
+        /// likewise, its sibling then scrubbed by the generic path pass, also
+        /// one inside angle brackets (`</srv/.../amp-backup/...>`).
+        #[test]
+        fn a_root_is_replaced_only_where_one_of_its_path_components_ends() {
+            let scrub = ScrubContext {
+                home_dir: Some("/home/alice_unique_78/project".to_string()),
+                account_home_dir: Some("/home/alice_unique_78".to_string()),
+                project_dir: Some("/srv/boards_88/amp".to_string()),
+                username: None,
+                hostname: None,
+            };
+            let raw = "Opened /home/alice_unique_78/project-secret/design.kicad_pcb, \
+                       /home/alice_unique_78/project/.copperpour and \
+                       /srv/boards_88/amp-old/notes.txt beside /srv/boards_88/amp/main.kicad_pcb \
+                       (failed at </srv/boards_88/amp-backup/old.kicad_pcb>)";
+            let scrubbed = scrub_text(raw, &scrub);
+            assert_eq!(
+                scrubbed,
+                "Opened ~, ~/.copperpour and <path> beside <project> (failed at <<path>>)"
+            );
+        }
+
+        /// A root's sibling inside Markdown delimiters (`**`, `_`, `~~`, `|`)
+        /// is scrubbed by the generic path pass as a whole (#1217), while a
+        /// relative path, one under `.`, a date and a URL's path stay as they are.
+        #[test]
+        fn a_sibling_inside_markdown_delimiters_is_scrubbed() {
+            let scrub = ScrubContext {
+                home_dir: None,
+                account_home_dir: None,
+                project_dir: Some("/srv/customer_acme/amp".to_string()),
+                username: None,
+                hostname: None,
+            };
+            let raw = "Failed at **/srv/customer_acme/amp-backup/notes.txt**, \
+                       _/srv/customer_acme/amp-old/a.txt_, ~~/srv/customer_acme/amp-v1/b.txt~~, \
+                       |/srv/customer_acme/amp-2/c.txt| and **/srv/customer_acme/amp/main.kicad_pcb**; \
+                       kept src/main.rs, ./build/out.txt, 2026/12/07 and https://example.com/srv/docs";
+            let scrubbed = scrub_text(raw, &scrub);
+            assert_eq!(
+                scrubbed,
+                "Failed at **<path>, _<path>, ~~<path>, |<path> and **<project>; \
+                 kept src/main.rs, ./build/out.txt, 2026/12/07 and https://example.com/srv/docs"
+            );
+        }
+
+        /// A path written with two leading slashes is a path, scrubbed whole
+        /// (#1217): a root's sibling such as `//srv/.../amp-backup/...` too,
+        /// which the root's component guard leaves to the generic pass. Only
+        /// after a scheme's `:` does `//` start a host, whose path stays.
+        #[test]
+        fn a_path_with_two_leading_slashes_is_scrubbed() {
+            let scrub = ScrubContext {
+                home_dir: None,
+                account_home_dir: None,
+                project_dir: Some("/srv/customer_acme/amp".to_string()),
+                username: None,
+                hostname: None,
+            };
+            let raw = "Failed at //srv/customer_acme/amp-backup/notes.txt and \
+                       (//srv/customer_acme/amp-old/a.txt); kept https://example.com/srv/docs \
+                       and file://nas/share/x";
+            let scrubbed = scrub_text(raw, &scrub);
+            assert_eq!(
+                scrubbed,
+                "Failed at <path> and (<path>); kept https://example.com/srv/docs \
+                 and file://nas/share/x"
+            );
+        }
+
+        /// No spelling of a root, of a path under it or of a sibling leaks a
+        /// private directory name (#1217): every root (project, home, the
+        /// account's home beside an overriding `COPPERPOUR_HOME`) and its
+        /// siblings, written with each separator encoding and inside each
+        /// delimiter a message or a Markdown summary may put around a path.
+        #[test]
+        fn no_spelling_of_a_root_or_its_sibling_leaks_a_private_name() {
+            const PRIVATE: [&str; 4] = ["customer_acme", "alice_h7", "acct_k9", "board_w3"];
+            let unix = ScrubContext {
+                home_dir: Some("/home/acct_k9/cp_home".to_string()),
+                account_home_dir: Some("/home/acct_k9".to_string()),
+                project_dir: Some("/srv/customer_acme/amp".to_string()),
+                username: None,
+                hostname: None,
+            };
+            let windows = ScrubContext {
+                home_dir: Some(r"C:\Users\alice_h7".to_string()),
+                account_home_dir: None,
+                project_dir: Some(r"D:\board_w3\amp".to_string()),
+                username: None,
+                hostname: None,
+            };
+            let unix_roots = [
+                "/srv/customer_acme/amp",
+                "/home/acct_k9/cp_home",
+                "/home/acct_k9",
+            ];
+            let windows_roots = [r"C:\Users\alice_h7", r"D:\board_w3\amp"];
+            // What follows a root: itself, a file under it, siblings.
+            let tails = [
+                "",
+                "/main.kicad_pcb",
+                "-backup/notes.txt",
+                "_old/a.txt",
+                ".v2/b.txt",
+                "2/c.txt",
+                "#x/d.txt",
+                "?x",
+                "~/e.txt",
+                " copy/f.txt",
+            ];
+            let wrappers = [
+                "{}",
+                "at {} now",
+                "\"{}\"",
+                "'{}'",
+                "`{}`",
+                "({})",
+                "[{}]",
+                "{{{}}}",
+                "<{}>",
+                "**{}**",
+                "*{}*",
+                "_{}_",
+                "~~{}~~",
+                "|{}|",
+                "x={}",
+                "x:{}",
+                "a,{}",
+                "a;{}",
+                "!{}",
+                "+{}",
+                "#{}",
+                "@{}",
+                "&{}",
+                ">{}",
+                "\n{}\n",
+                "\t{}",
+                "\u{2192}{}",
+                "\u{ab}{}\u{bb}",
+                "{}.",
+                "{}:12:5",
+                "file://{}",
+                "file://localhost{}",
+                "/{}",
+                "\"path\":\"{}\"",
+                "\u{1b}[31m{}\u{1b}[0m",
+                "\u{1b}[1;31m{}\u{1b}[m",
+                "\u{9b}31m{}",
+                "\\u{1b}[31m{}\\u{1b}[0m",
+                "\\x1b[31m{}",
+                "\\033[31m{}",
+                "\\e[31m{}",
+                "Failed\u{1b}[31m{}\u{1b}[0m",
+                "Failed\u{9b}31m{}",
+                "Failed\\u{1b}[31m{}",
+                "Failed\\x1b[31m{}",
+                "Failed\\033[31m{}",
+                "Failed\\e[31m{}",
+                "[x]{}",
+                "\u{1b}]8;;file://{}\u{1b}\\link\u{1b}]8;;\u{1b}\\",
+                "\u{1b}]8;;{}\u{7}link\u{1b}]8;;\u{7}",
+            ];
+            let mut leaks = Vec::new();
+            // Each message as written and as a JSON string escapes it, all of
+            // one spelling scrubbed as one text between separator lines,
+            // which no pattern reaches across.
+            const SEPARATOR: &str = "\n\u{b6}\n";
+            let mut probe = |ctx: &ScrubContext, path: String| {
+                let raws: Vec<String> = wrappers
+                    .iter()
+                    .map(|wrapper| wrapper.replace("{}", &path))
+                    .flat_map(|raw| {
+                        let json = raw
+                            .replace('\\', r"\\")
+                            .replace('/', r"\/")
+                            .replace('\u{1b}', r"\u001b")
+                            .replace('\u{7}', r"\u0007");
+                        [raw, json]
+                    })
+                    .collect();
+                let scrubbed = scrub_text(&raws.join(SEPARATOR), ctx);
+                let pieces: Vec<&str> = scrubbed.split(SEPARATOR).collect();
+                assert_eq!(pieces.len(), raws.len(), "{scrubbed}");
+                for (raw, scrubbed) in raws.iter().zip(pieces) {
+                    if PRIVATE.iter().any(|name| scrubbed.contains(name)) {
+                        leaks.push(format!("{raw:?} -> {scrubbed:?}"));
+                    }
+                }
+            };
+            for root in unix_roots {
+                for tail in tails {
+                    let path = format!("{root}{tail}");
+                    let cut = path.rfind('/').unwrap_or(0);
+                    for spelled in [
+                        path.clone(),
+                        format!("{}\u{1b}[31m{}", &path[..=cut], &path[cut + 1..]),
+                        format!("{}\u{1b}[31m{}", &path[..cut], &path[cut..]),
+                        path.replace('/', "%2F"),
+                        path.replace('/', "%2f"),
+                        path.replace(' ', "%20"),
+                    ] {
+                        probe(&unix, spelled);
+                    }
+                }
+            }
+            for root in windows_roots {
+                for tail in tails {
+                    let path = format!("{root}{}", tail.replace('/', r"\"));
+                    let cut = path.rfind('\\').unwrap_or(0);
+                    for spelled in [
+                        path.clone(),
+                        format!("{}\u{1b}[31m{}", &path[..=cut], &path[cut + 1..]),
+                        format!("{}\u{1b}[31m{}", &path[..cut], &path[cut..]),
+                        path.replace('\\', "/"),
+                        path.to_lowercase(),
+                        format!(r"\\?\{path}"),
+                        format!(r"\\.\{path}"),
+                        path.replace('\\', "%5C").replace(':', "%3A"),
+                    ] {
+                        probe(&windows, spelled);
+                    }
+                }
+            }
+            assert!(
+                leaks.is_empty(),
+                "{} leaks:\n{}",
+                leaks.len(),
+                leaks.join("\n")
+            );
+        }
+
+        /// In a `file://` URL (#1217), a `#` fragment or `?` query ends the
+        /// root's last component, and a local path no root covers, such as a
+        /// sibling of the project, is scrubbed like any other; a Windows one
+        /// keeps its drive letter. In a `file:` URL, in any case, the host
+        /// `localhost` is the local machine, as an empty host is; after another
+        /// scheme it is a server, and a URL with another host or scheme keeps
+        /// its path.
+        #[test]
+        fn local_file_urls_are_scrubbed_up_to_their_fragment() {
+            let scrub = ScrubContext {
+                home_dir: Some("/srv/private_profile_42".to_string()),
+                account_home_dir: None,
+                project_dir: Some("/srv/customer_acme/amp".to_string()),
+                username: None,
+                hostname: None,
+            };
+            let raw = "See file:///srv/private_profile_42#L10, \
+                       file:///srv/private_profile_42?line=3, \
+                       file:///srv/customer_acme/amp-backup/notes.txt, \
+                       file:///srv/customer_acme/amp/main.kicad_pcb, \
+                       file:///C:/Users/ed_secret/board.kicad_pcb, file:///a, file://localhost/a, \
+                       file://localhost/srv/private_profile_42#L10, \
+                       file://localhost/srv/customer_acme/amp-backup/notes.txt, \
+                       FILE://LOCALHOST/srv/customer_acme/amp-backup/notes.txt, \
+                       http://localhost/api/boards, HTTP://LOCALHOST/api/v1, \
+                       myfile://localhost/api/v2, \
+                       \u{e9}abcdefghfile:///srv/customer_acme/amp/main.kicad_pcb, \
+                       https://[2001:db8::1]/api/boards, http://user@[fe80::1%25eth0]/status, \
+                       [2001:db8::1]/srv/customer_acme/amp-backup/notes.txt and \
+                       https://example.com/srv/docs";
+            let scrubbed = scrub_text(raw, &scrub);
+            assert_eq!(
+                scrubbed,
+                "See file://~#L10, file://~?line=3, file://<path>, file://<project>, \
+                 file:///C:<path>, file://<path>, file://localhost<path>, file://localhost~#L10, \
+                 file://localhost<path>, \
+                 FILE://LOCALHOST<path>, http://localhost/api/boards, \
+                 HTTP://LOCALHOST/api/v1, myfile://localhost/api/v2, \
+                 \u{e9}abcdefghfile://<project>, https://[<ip>]/api/boards, http://user@[<ip>%25eth0]/status, [<ip>]<path> and \
+                 https://example.com/srv/docs"
+            );
+        }
+
+        /// A terminal colour code before a path (#1217), as written, as JSON
+        /// escapes it and as Rust's Debug writes it, is dropped, so a sibling
+        /// of the project right after one is scrubbed like any other path.
+        #[test]
+        fn terminal_colour_codes_do_not_hide_a_path() {
+            let scrub = ScrubContext {
+                home_dir: Some("/srv/private_profile_42".to_string()),
+                account_home_dir: None,
+                project_dir: Some("/srv/customer_acme/amp".to_string()),
+                username: None,
+                hostname: None,
+            };
+            let raw = "\u{1b}[31m/srv/customer_acme/amp-backup/notes.txt\u{1b}[0m failed; \
+                       \"msg\":\"\\u001b[1;31m/srv/customer_acme/amp-backup/a.txt\\u001b[0m\"; \
+                       \\u{1b}[31m/srv/customer_acme/amp/main.kicad_pcb; \
+                       Failed\u{1b}[31m/srv/customer_acme/amp-backup/notes.txt\u{1b}[0m; \
+                       \"msg\":\"Failed\\u001b[31m/srv/customer_acme/amp-backup/b.txt\"; \
+                       Failed \u{1b}[31m/srv/customer_acme/amp-backup/c.txt";
+            let scrubbed = scrub_text(raw, &scrub);
+            assert_eq!(
+                scrubbed,
+                "<path> failed; \"msg\":\" <path>\"; <project>; Failed <path>; \
+                 \"msg\":\"Failed <path>\"; Failed <path>"
+            );
+        }
+
+        /// Outside a `file://` URL, `#` and `?` are part of a file name
+        /// (#1217): a name that continues a root with them is another
+        /// directory, scrubbed whole by the generic path pass, not cut after
+        /// the root with its private rest left behind.
+        #[test]
+        fn a_hash_or_question_mark_after_a_root_outside_a_url_is_part_of_the_name() {
+            let scrub = ScrubContext {
+                home_dir: Some("/srv/private_profile_42".to_string()),
+                account_home_dir: None,
+                project_dir: Some("/srv/customer_acme/amp".to_string()),
+                username: None,
+                hostname: None,
+            };
+            let raw = "Saved /srv/private_profile_42#customer_secret/design.kicad_pcb, \
+                       /srv/private_profile_42?draft_secret.txt and \
+                       /srv/customer_acme/amp#old_secret/notes.txt";
+            let scrubbed = scrub_text(raw, &scrub);
+            assert_eq!(scrubbed, "Saved <path>, <path> and <path>");
+        }
+
         #[test]
         fn scrubbing_handles_compressed_ipv6_timestamps_windows_paths_and_user_copperpour_dirs() {
             let scrub = ScrubContext {
                 home_dir: Some("/home/ed".to_string()),
+                account_home_dir: None,
                 project_dir: None,
                 username: Some("ed".to_string()),
                 hostname: Some("pi".to_string()),

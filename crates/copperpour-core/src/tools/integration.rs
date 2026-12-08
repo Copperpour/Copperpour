@@ -297,6 +297,7 @@ mod configured_db_path_tests {
                 .env(CHILD, "1")
                 .env("APPDATA", dir.path())
                 .env("HOME", dir.path())
+                .env(crate::app_dirs::HOME_OVERRIDE, dir.path())
                 .output()
                 .unwrap();
             assert!(
@@ -3967,6 +3968,7 @@ mod catalog_unknown_values_tests {
                 .current_dir(dir.path())
                 .env(CHILD, "1")
                 .env("HOME", "relative")
+                .env_remove(crate::app_dirs::HOME_OVERRIDE)
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);

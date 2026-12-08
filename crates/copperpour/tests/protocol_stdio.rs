@@ -46,7 +46,9 @@ impl McpProcess {
     /// `HOME` (`APPDATA` on Windows), so on a developer machine that already has
     /// `~/Library/Application Support/konnect/config.toml` a "no config exists"
     /// test silently resolves to that real file instead. Redirecting HOME makes
-    /// the candidate list depend only on the temp dir.
+    /// the candidate list depend only on the temp dir. `COPPERPOUR_HOME` is set
+    /// beside it, since Windows ignores `HOME`; without it the child's guidance
+    /// check would read and update the developer's own `~/.claude` (#1217).
     fn spawn_configured(dir: Option<&std::path::Path>, isolate_home: bool) -> Self {
         Self::spawn_with_env(dir, isolate_home, &[])
     }
@@ -80,6 +82,7 @@ impl McpProcess {
             command.current_dir(dir);
             if isolate_home {
                 command.env("HOME", dir);
+                command.env("COPPERPOUR_HOME", dir);
                 command.env("APPDATA", dir);
                 let state_overridden = env.iter().any(|(k, _)| *k == "COPPERPOUR_STATE_DIR")
                     || removed_env.contains(&"COPPERPOUR_STATE_DIR");
@@ -1017,6 +1020,7 @@ fn startup_logs_selected_and_skipped_config_paths() {
     let output = Command::new(env!("CARGO_BIN_EXE_copperpour"))
         .current_dir(tmp.path())
         .env("HOME", tmp.path())
+        .env("COPPERPOUR_HOME", tmp.path())
         .env("APPDATA", tmp.path())
         .env("RUST_LOG", "info")
         .output()
@@ -1357,6 +1361,7 @@ fn run_expecting_startup_failure(dir: &std::path::Path, args: &[&str]) -> (bool,
         .args(args)
         .current_dir(dir)
         .env("HOME", dir)
+        .env("COPPERPOUR_HOME", dir)
         .env("APPDATA", dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1746,9 +1751,8 @@ fn an_absent_user_configuration_reports_defaults_over_stdio() {
 /// with the same install neither rescans nor repeats the notice. The marker is
 /// written where a build before the rename put it, `.konnect`, which the first
 /// start moves.
-/// Unix only: `dirs::home_dir` ignores `HOME` on Windows, so the child would
-/// read the real profile there.
-#[cfg(unix)]
+/// On Windows too: `COPPERPOUR_HOME` redirects the home the child reads, which
+/// `HOME` cannot do there (#1217).
 #[test]
 fn a_legacy_guidance_marker_is_reported_on_the_first_start_only() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2005,6 +2009,7 @@ fn dev_build_install_marker_and_drift_notice_include_build_commit() {
     let init = std::process::Command::new(env!("CARGO_BIN_EXE_copperpour"))
         .args(["init", "--client", "claude"])
         .env("HOME", tmp.path())
+        .env("COPPERPOUR_HOME", tmp.path())
         .output()
         .unwrap();
     assert!(
@@ -2039,6 +2044,7 @@ fn dev_build_install_marker_and_drift_notice_include_build_commit() {
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_copperpour"))
         .args(["status", "--client", "claude"])
         .env("HOME", tmp.path())
+        .env("COPPERPOUR_HOME", tmp.path())
         .output()
         .unwrap();
     assert!(status.status.success());
@@ -2074,6 +2080,7 @@ fn auto_updates_unmodified_guidance_on_upgrade_over_stdio() {
     let init = std::process::Command::new(env!("CARGO_BIN_EXE_copperpour"))
         .args(["init", "--client", "claude"])
         .env("HOME", tmp.path())
+        .env("COPPERPOUR_HOME", tmp.path())
         .output()
         .unwrap();
     assert!(
@@ -2145,6 +2152,7 @@ fn mixed_upgrade_preserves_user_edits_and_reports_runnable_exe_path_over_stdio()
     let init = std::process::Command::new(env!("CARGO_BIN_EXE_copperpour"))
         .args(["init", "--client", "claude"])
         .env("HOME", tmp.path())
+        .env("COPPERPOUR_HOME", tmp.path())
         .output()
         .unwrap();
     assert!(init.status.success());
@@ -2213,6 +2221,7 @@ fn auto_updates_legacy_lowercase_hook_matcher_and_agent_tools_over_stdio() {
     let init = std::process::Command::new(env!("CARGO_BIN_EXE_copperpour"))
         .args(["init", "--client", "claude"])
         .env("HOME", tmp.path())
+        .env("COPPERPOUR_HOME", tmp.path())
         .output()
         .unwrap();
     assert!(
@@ -2551,6 +2560,7 @@ fn a_relative_home_never_reaches_the_working_directory() {
         false,
         &[
             ("HOME", "home"),
+            ("COPPERPOUR_HOME", ""),
             ("XDG_CONFIG_HOME", ""),
             ("XDG_DATA_HOME", ""),
             ("COPPERPOUR_STATE_DIR", ""),
@@ -3556,6 +3566,7 @@ fn spawn_with_broken_stderr(dir: &std::path::Path) -> (Child, ChildStdin, BufRea
     let mut child = Command::new(env!("CARGO_BIN_EXE_copperpour"))
         .current_dir(dir)
         .env("HOME", dir)
+        .env("COPPERPOUR_HOME", dir)
         .env("USERPROFILE", dir)
         .env("APPDATA", dir)
         .env("XDG_CONFIG_HOME", dir.join(".config"))
@@ -3686,6 +3697,7 @@ fn stdio_warns_on_invalid_config_log_level_and_falls_back_to_info() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_copperpour"))
         .current_dir(tmp.path())
         .env("HOME", tmp.path())
+        .env("COPPERPOUR_HOME", tmp.path())
         .env("USERPROFILE", tmp.path())
         .env("APPDATA", tmp.path())
         .env("XDG_CONFIG_HOME", tmp.path().join(".config"))
@@ -3749,6 +3761,7 @@ fn stdio_warns_on_invalid_rust_log_even_when_config_log_level_is_error() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_copperpour"))
         .current_dir(tmp.path())
         .env("HOME", tmp.path())
+        .env("COPPERPOUR_HOME", tmp.path())
         .env("USERPROFILE", tmp.path())
         .env("APPDATA", tmp.path())
         .env("XDG_CONFIG_HOME", tmp.path().join(".config"))
