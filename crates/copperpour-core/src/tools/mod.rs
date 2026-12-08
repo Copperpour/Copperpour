@@ -136,6 +136,8 @@ mod solder_margins;
 #[cfg(test)]
 mod stub_obstacle_tests;
 pub mod svg_import;
+#[cfg(test)]
+mod svg_import_served_tests;
 pub(crate) mod symbol_copy;
 pub(crate) mod symbol_derive;
 mod symbol_fields;
