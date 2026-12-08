@@ -1,6 +1,6 @@
 # Custom pad fixtures
 
-Four stock KiCad footprints with custom-shape pads, each loaded and saved
+Five stock KiCad footprints with custom-shape pads, each loaded and saved
 unchanged by KiCad's own footprint writer. `pad_primitives`' tests read every
 custom pad in them and require the `(options …)` and `(primitives …)` it writes
 back to be KiCad's text, byte for byte.
@@ -14,6 +14,7 @@ uses for custom pads:
 | `pad_primitives_microsd_kicad10.kicad_mod` | `Connector_Card:SD-SIM_microSD-microSIM_Molex_104168-1620` | 2 | rect anchors, `gr_poly` whose points wrap at column 99, `gr_circle` |
 | `pad_primitives_wuerth_kicad10.kicad_mod` | `Mounting_Wuerth:Mounting_Wuerth_WA-SMSE-ExternalM3_H10mm_9771100360` | 3 | `gr_arc` and `gr_line` (unfilled, width 0.2) |
 | `pad_primitives_fiducial_kicad10.kicad_mod` | `Fiducial:Fiducial_Cross_1.5mm_Mask2mm` | 1 | `gr_rect`, the only stock footprint with it |
+| `pad_primitives_vqfn29_kicad10.kicad_mod` | `Package_DFN_QFN:Texas_RQM0029A_VQFN-29_4x4mm_P0.4mm` | 4 | a `gr_poly` of 157 points whose last repeats its first, the only stock footprint with one (#1216) |
 
 In KiCad 10.0.8's stock library, custom pads use `(clearance outline)` only
 (2,027 pads, none `convexhull`) and circle (1,686) or rect (341) anchors; their
@@ -29,7 +30,7 @@ that no others are refused.
 |---|---|
 | KiCad | 10.0.8, Windows 11 |
 | How | KiCad's Python: `PCB_IO_KICAD_SEXPR().FootprintLoad(<stock .pretty>, name, True)`, then `FootprintSave` into an empty `.pretty`, nothing changed in between |
-| Written | 2026-11-20 |
+| Written | 2026-11-20; the VQFN-29 on 2026-12-06 |
 | Line endings | CRLF, as KiCad wrote them on Windows (the directory is `-text`); the model writes `\n`, so the tests compare with line endings normalised |
 
 | Fixture | SHA-256 (first 16) | Bytes |
@@ -38,6 +39,7 @@ that no others are refused.
 | `pad_primitives_microsd_kicad10.kicad_mod` | `8f533251fd1c7351` | 13447 |
 | `pad_primitives_wuerth_kicad10.kicad_mod` | `30808f54e8488a1a` | 10390 |
 | `pad_primitives_fiducial_kicad10.kicad_mod` | `9ee21bef238a8227` | 2534 |
+| `pad_primitives_vqfn29_kicad10.kicad_mod` | `5eb748c1153fb1a4` | 22220 |
 
 The stock files carry no UUIDs, so KiCad gave every item a new one on load.
 Nothing in these tests compares UUIDs.
@@ -53,6 +55,7 @@ for library, name in [
     ("Connector_Card", "SD-SIM_microSD-microSIM_Molex_104168-1620"),
     ("Mounting_Wuerth", "Mounting_Wuerth_WA-SMSE-ExternalM3_H10mm_9771100360"),
     ("Fiducial", "Fiducial_Cross_1.5mm_Mask2mm"),
+    ("Package_DFN_QFN", "Texas_RQM0029A_VQFN-29_4x4mm_P0.4mm"),
 ]:
     fp = io.FootprintLoad(os.path.join(stock, library + ".pretty"), name, True)
     os.makedirs(library + ".pretty", exist_ok=True)

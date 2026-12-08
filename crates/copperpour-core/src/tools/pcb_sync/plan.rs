@@ -41,6 +41,7 @@ pub(super) fn plan_sync_acknowledging(
     // Reported beside the plan without refusing it, as KiCad's Update PCB
     // reports a warning.
     let mut notes = Vec::new();
+    let mut locked_omission = false;
     // Parts skipped rather than refusing the plan (`SyncPlan::refused_updates`).
     let mut refused_updates = Vec::new();
     let mut counts = SyncCounts::default();
@@ -338,6 +339,7 @@ pub(super) fn plan_sync_acknowledging(
         let replace_footprint = if footprint.footprint_id == component.footprint_id {
             None
         } else if footprint.locked {
+            locked_omission = true;
             notes.push(conflict(
                 "footprint_locked_not_replaced",
                 format!(
@@ -413,10 +415,11 @@ pub(super) fn plan_sync_acknowledging(
                     let mut note = conflict(
                         "routed_pad_net_change_acknowledged",
                         format!(
-                            "{} pad {} changes from '{}' to '{}' as acknowledged; KiCad's commit \
-                             carries the tracks joined to it, the vias and zones of a net that \
-                             leaves the schematic are moved as copper_net_changes, and the apply \
-                             reports the routed copper on both nets and runs DRC",
+                            "{} pad {} changes from '{}' to '{}' as acknowledged. KiCad moves \
+                             the copper connected to the pad only when it reaches no pad keeping \
+                             another net; the apply names copper left on an old net, reports the \
+                             routed copper on both nets and runs DRC. The vias and zones of a net \
+                             that leaves the schematic move as copper_net_changes",
                             component.reference, number, old_net, new_net
                         ),
                         Some(&component.reference),
@@ -562,6 +565,7 @@ pub(super) fn plan_sync_acknowledging(
             continue;
         }
         if deleting {
+            locked_omission = true;
             notes.push(conflict(
                 "footprint_locked_not_deleted",
                 format!(
@@ -597,6 +601,7 @@ pub(super) fn plan_sync_acknowledging(
         counts,
         changes,
         diagnostics,
+        locked_omission,
         unassigned,
         // Set by the handler's preflight, which reads the library.
         skipped: Vec::new(),
@@ -607,6 +612,7 @@ pub(super) fn plan_sync_acknowledging(
         // Set by the handler from the snapshot this plan was made against.
         staging: None,
         acknowledged_apply: None,
+        blocked: None,
     }
 }
 
@@ -907,7 +913,11 @@ pub(super) fn plan_copper_nets(
 /// Remove the updates identified by
 /// [`updates_not_carried`](super::live_board::updates_not_carried) and keep their
 /// diagnostics. A plan left with no change is a no-op.
-pub(super) fn leave_out_updates(plan: &mut SyncPlan, left_out: Vec<(String, SyncDiagnostic)>) {
+pub(super) fn leave_out_updates(
+    plan: &mut SyncPlan,
+    left_out: Vec<(String, SyncDiagnostic)>,
+) -> bool {
+    let before = plan.changes.len();
     for (kiid, diagnostic) in left_out {
         let planned = plan.changes.len();
         plan.changes.retain(
@@ -922,6 +932,7 @@ pub(super) fn leave_out_updates(plan: &mut SyncPlan, left_out: Vec<(String, Sync
     if plan.changes.is_empty() && plan.status == PlanStatus::Ready {
         plan.status = PlanStatus::Noop;
     }
+    plan.changes.len() < before
 }
 
 /// Take the parts these preflight diagnostics name off the plan and report
@@ -1079,11 +1090,63 @@ pub(super) fn planned_deletions(plan: &SyncPlan) -> Vec<FootprintWithoutSymbol> 
         .collect()
 }
 
+/// The space between staged footprints' boxes, and between the board and the
+/// first column.
+const STAGING_GAP_MM: f64 = 5.0;
+
+/// The largest coordinate, in mm, KiCad keeps on a board.
+const COORDINATE_LIMIT_MM: f64 =
+    crate::tools::pcb_board_outline::COORDINATE_LIMIT_NM as f64 / 1_000_000.0;
+
+/// A staged footprint's box about its anchor. Every addition left in the plan
+/// was prepared; a missing one is staged as a point.
+fn staged_extent(prepared: &BTreeMap<String, PreparedFootprint>, footprint_id: &str) -> Bounds {
+    prepared
+        .get(footprint_id)
+        .map_or(Bounds::default(), |part| part.extent)
+}
+
+/// Stage each addition to the right of the board in columns, each part's whole
+/// box in its own slot `STAGING_GAP_MM` from its neighbours; a part taller
+/// than a column gets one of its own. Columns first end at the board's height
+/// or the side of the square the additions fill, whichever is taller. If any
+/// part would then lie past KiCad's coordinate limit, columns run to the limit
+/// instead. One unbounded column put 567 of 853 parts past the limit (#1199).
+/// Returns a conflict for each part still past it.
 pub(super) fn restage_additions(
     plan: &mut SyncPlan,
     prepared: &BTreeMap<String, PreparedFootprint>,
     bounds: Bounds,
+) -> Vec<SyncDiagnostic> {
+    let area = plan
+        .changes
+        .iter()
+        .filter_map(|change| match change {
+            PlannedChange::Add { footprint_id, .. } => Some(staged_extent(prepared, footprint_id)),
+            _ => None,
+        })
+        .map(|part| {
+            (part.max_x - part.min_x + STAGING_GAP_MM) * (part.max_y - part.min_y + STAGING_GAP_MM)
+        })
+        .sum::<f64>();
+    let square = bounds.min_y + (bounds.max_y - bounds.min_y).max(area.sqrt());
+    stage_in_columns(plan, prepared, bounds, square);
+    let out_of_range = additions_out_of_range(plan, prepared);
+    if out_of_range.is_empty() {
+        return out_of_range;
+    }
+    stage_in_columns(plan, prepared, bounds, COORDINATE_LIMIT_MM);
+    additions_out_of_range(plan, prepared)
+}
+
+fn stage_in_columns(
+    plan: &mut SyncPlan,
+    prepared: &BTreeMap<String, PreparedFootprint>,
+    bounds: Bounds,
+    column_bottom: f64,
 ) {
+    let mut column_x = bounds.max_x + STAGING_GAP_MM;
+    let mut column_width = 0.0_f64;
     let mut next_y = bounds.min_y;
     for change in &mut plan.changes {
         let PlannedChange::Add {
@@ -1094,13 +1157,63 @@ pub(super) fn restage_additions(
         else {
             continue;
         };
-        let dimensions = prepared.get(footprint_id);
-        let width = dimensions.map(|part| part.width).unwrap_or(10.0);
-        let height = dimensions.map(|part| part.height).unwrap_or(10.0);
+        let part = staged_extent(prepared, footprint_id);
+        let height = part.max_y - part.min_y;
+        if next_y > bounds.min_y && next_y + height > column_bottom {
+            column_x += column_width + STAGING_GAP_MM;
+            column_width = 0.0;
+            next_y = bounds.min_y;
+        }
         *position = Point {
-            x: bounds.max_x + 5.0 + width / 2.0,
-            y: next_y + height / 2.0,
+            x: column_x - part.min_x,
+            y: next_y - part.min_y,
         };
-        next_y += height + 5.0;
+        next_y += height + STAGING_GAP_MM;
+        column_width = column_width.max(part.max_x - part.min_x);
     }
+}
+
+/// A `staging_out_of_range` conflict for each addition whose staged box
+/// reaches past the coordinates KiCad keeps on a board. KiCad's API reads a
+/// coordinate into a 32-bit integer unchecked (`UnpackVector2`,
+/// `common/api/api_utils.cpp:92`, KiCad 10.0.8), so a part sent beyond it
+/// lands 2^32 nm away, on top of others (#1199). The handler refuses such a
+/// plan whole, before any PCB change is sent.
+fn additions_out_of_range(
+    plan: &SyncPlan,
+    prepared: &BTreeMap<String, PreparedFootprint>,
+) -> Vec<SyncDiagnostic> {
+    use crate::tools::pcb_board_outline::{mm_text, COORDINATE_LIMIT_NM};
+
+    let in_range = |mm: f64| (mm * 1e6).round().abs() <= COORDINATE_LIMIT_NM as f64;
+    plan.changes
+        .iter()
+        .filter_map(|change| {
+            let PlannedChange::Add {
+                reference,
+                footprint_id,
+                position,
+                ..
+            } = change
+            else {
+                return None;
+            };
+            let part = staged_extent(prepared, footprint_id);
+            let (min_x, min_y) = (position.x + part.min_x, position.y + part.min_y);
+            let (max_x, max_y) = (position.x + part.max_x, position.y + part.max_y);
+            (![min_x, min_y, max_x, max_y].into_iter().all(in_range)).then(|| {
+                conflict(
+                    "staging_out_of_range",
+                    format!(
+                        "{reference} would be staged across x {min_x:.3}..{max_x:.3} mm, \
+                         y {min_y:.3}..{max_y:.3} mm, past the ±{} mm Copperpour sends to KiCad. \
+                         No PCB change was sent; move the board toward the origin or add \
+                         fewer parts at a time.",
+                        mm_text(COORDINATE_LIMIT_NM),
+                    ),
+                    Some(reference),
+                )
+            })
+        })
+        .collect()
 }

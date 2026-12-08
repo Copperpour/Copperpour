@@ -65,8 +65,13 @@ of the template's behavior table using the [reliability contract](docs/RELIABILI
 Follow [the merge rules](GOVERNANCE.md#merging) and
 [review workflow](docs/BRANCH_AND_PULL_REQUEST_WORKFLOW.md#reviews).
 A contributor PR needs a maintainer's approval and required checks on the same
-head. Resolve conversations and conflicts before merge. Fold fixes into their
-commits and use `--force-with-lease` when rewriting the branch.
+head. Resolve conversations and conflicts before merge.
+
+Automated review (CodeRabbit) runs as a single first-pass pre-filter. Fix real
+defects it catches; for minor or out-of-scope suggestions, reply briefly and
+let the maintainer review the updated head rather than chasing repeated bot
+rounds. During review, you may push follow-up commits instead of amending and
+force-pushing after every round — PRs are normally squash-merged into `main`.
 
 For environment-dependent checks, name any missing environment and provide
 deterministic and hosted CI evidence. Identify a reporter or tester who can

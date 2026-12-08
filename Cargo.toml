@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.18.0"
+version = "0.19.0"
 edition = "2021"
 authors = ["Copperpour contributors"]
 license = "AGPL-3.0-only"
@@ -28,7 +28,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"
 csv = "1"
-jsonschema = { version = "0.63", default-features = false }
+jsonschema = { version = "0.64", default-features = false }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }

@@ -733,17 +733,7 @@ async fn run_check(
                     client.wait_for_board_ready(READY_TIMEOUT)?;
                 }
                 client.save_board()?;
-                client.wait_for_board_ready(READY_TIMEOUT)?;
-                let live = client.save_document_to_string()?;
-                let saved = std::fs::read_to_string(&path)?;
-                let mut live_tree = copperpour_sexp::parse_sexp(&live)?;
-                let mut saved_tree = copperpour_sexp::parse_sexp(&saved)?;
-                normalize_snapshot_metadata(&mut live_tree);
-                normalize_snapshot_metadata(&mut saved_tree);
-                if live_tree != saved_tree {
-                    anyhow::bail!("saved PCB does not match the observed live document");
-                }
-                Ok(saved)
+                verify_saved_board(client, &path)
             };
             Ok(operation().map_err(|error| {
                 let result = uncertain(&path, "synchronize_drc_source", error);
@@ -853,6 +843,27 @@ async fn run_check(
         },
         saved_snapshot,
     )))
+}
+
+/// Once the board accepts requests again, prove the file KiCad saved at
+/// `path` holds the board it has open, and return the file's text. KiCad's
+/// in-memory snapshot formats some forms differently and stamps each
+/// footprint with its file version, so the two are compared as trees.
+pub(crate) fn verify_saved_board(
+    client: &copperpour_ipc::KiCadIpcClient,
+    path: &Path,
+) -> anyhow::Result<String> {
+    client.wait_for_board_ready(READY_TIMEOUT)?;
+    let live = client.save_document_to_string()?;
+    let saved = std::fs::read_to_string(path)?;
+    let mut live_tree = copperpour_sexp::parse_sexp(&live)?;
+    let mut saved_tree = copperpour_sexp::parse_sexp(&saved)?;
+    normalize_snapshot_metadata(&mut live_tree);
+    normalize_snapshot_metadata(&mut saved_tree);
+    if live_tree != saved_tree {
+        anyhow::bail!("saved PCB does not match the observed live document");
+    }
+    Ok(saved)
 }
 
 // IPC serializes embedded footprints with standalone library format metadata;
@@ -3050,6 +3061,10 @@ mod tests {
                 name: "issue408-live-refill",
                 priority: 1,
                 connection: kiapi::board::types::ZoneConnectionStyle::ZcsFull,
+                thermal_gap_mm: copperpour_ipc::builders::ZONE_THERMAL_RELIEF_MM,
+                thermal_spoke_width_mm: copperpour_ipc::builders::ZONE_THERMAL_RELIEF_MM,
+                island_mode: kiapi::board::types::IslandRemovalMode::IrmAlways,
+                min_island_area_mm2: 0.0,
             },
             net.netcode,
         );
@@ -3140,8 +3155,7 @@ mod tests {
             observed.filled && !observed.filled_polygons.is_empty(),
             "refill must actually compute copper"
         );
-        eprintln!("{tool}: stale via {uuid}; zone {zone_id} filled with {} polygons; saved and synchronized receipts: {} {}",
-            observed.filled_polygons.len(), stale["source_evidence"], result["source_evidence"]);
+        eprintln!("{tool}: verified via removal and zone fill after synchronized DRC");
         client.delete_items(vec![zone_id]).unwrap();
         client.save_board().unwrap();
         uuid

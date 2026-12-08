@@ -1,10 +1,11 @@
 use super::library_footprint::{LibraryFootprint, ReplacementFootprint};
 use super::normalize::{
-    changed_domains, degrees_in_turn, field_text, normalized_field_for_compare, normalized_items,
+    degrees_in_turn, field_text, normalized_field_for_compare, normalized_items,
+    planned_changed_domains,
 };
 use super::plan::{ChangedDomain, PreservedState};
 use crate::tools::library_footprint::{
-    apply_pad_margins, apply_reference_points, fab_property, PadZoneSettings,
+    apply_pad_margins, apply_reference_points, apply_rule_areas, fab_property, PadZoneSettings,
 };
 use anyhow::{bail, Context, Result};
 use copperpour_ipc::gen::kiapi;
@@ -17,10 +18,17 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct PreparedUpdate {
     pub(super) item: prost_types::Any,
     pub(super) expected_pads: Option<Vec<Vec<u8>>>,
+    /// Normalized rule areas to confirm after the update, when either side
+    /// has any.
+    pub(super) expected_rule_areas: Option<Vec<Vec<u8>>>,
     pub(super) changed_domains: BTreeSet<ChangedDomain>,
+    pub(super) verify_reloaded_graphics: bool,
     pub(super) preserved: PreservedState,
     pub(super) text_effects: Vec<FieldEffectsChange>,
     pub(super) old_nets: BTreeMap<String, kiapi::board::types::Net>,
+    /// Whether `item` holds a polygon sent open (#949), so an applied
+    /// refresh notes that DRC sees it only after a save and reopen.
+    pub(super) sends_open_polygon: bool,
 }
 
 /// A field's text effects, in board millimetres and degrees. A `None`
@@ -391,6 +399,14 @@ pub(super) fn build_updated_instance(
         rotation,
         is_back.then_some(stack),
     )?;
+    apply_rule_areas(
+        &mut definition,
+        &library.rule_areas,
+        &position,
+        rotation,
+        Some(stack),
+        is_back,
+    )?;
     // The builder emits the pads in the library's order.
     let mut pad_properties = library
         .pad_properties
@@ -484,13 +500,16 @@ pub(super) fn build_updated_instance(
     }
     updated.attributes = Some(attributes);
     if resets.clearance_overrides {
-        // The refresh refuses a library footprint with its own clearance or
-        // zone connection, so the library's are none and inherited.
+        // The refresh refuses a library footprint with its own clearance,
+        // so the library's is none.
         updated.overrides = Some(kiapi::board::types::FootprintDesignRuleOverrides {
             solder_mask: library.margins.mask_overrides(),
             solder_paste: library.margins.paste_overrides(),
             copper_clearance: None,
-            zone_connection: kiapi::board::types::ZoneConnectionStyle::ZcsInherited as i32,
+            zone_connection: library
+                .zone_connection
+                .unwrap_or(kiapi::board::types::ZoneConnectionStyle::ZcsInherited)
+                as i32,
         });
     }
 
@@ -542,15 +561,27 @@ pub(super) fn build_updated_instance(
     } else {
         None
     };
-    let changed_domains = changed_domains(current, &updated)?;
+    let expected_rule_areas = {
+        let definition = updated
+            .definition
+            .as_ref()
+            .context("updated footprint has no definition")?;
+        let expected = normalized_items(definition, "Zone")?;
+        let had = normalized_items(current_definition, "Zone")?;
+        (!expected.is_empty() || !had.is_empty()).then_some(expected)
+    };
+    let (changed_domains, verify_reloaded_graphics) = planned_changed_domains(current, &updated)?;
     let preserved = PreservedState::derive(current, &updated, &old_nets);
     Ok(PreparedUpdate {
         item: copperpour_ipc::builders::pack_any(&updated, "kiapi.board.types.FootprintInstance"),
         expected_pads,
+        expected_rule_areas,
         changed_domains,
+        verify_reloaded_graphics,
         preserved,
         text_effects,
         old_nets,
+        sends_open_polygon: copperpour_ipc::builders::footprint_holds_open_polygon(&updated),
     })
 }
 

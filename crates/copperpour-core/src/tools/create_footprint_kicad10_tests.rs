@@ -1,6 +1,7 @@
 //! `create_footprint` writes the KiCad 10 format KiCad itself writes, and its
 //! courtyard and silk go around the body (#711).
 
+use super::footprint_ops::FootprintLayers;
 use super::*;
 use crate::router::ToolRouter;
 use crate::tools::footprint_kicad10::{Graphic, Shape};
@@ -80,6 +81,40 @@ async fn create_footprint_writes_what_kicad_writes() {
     }
 }
 
+/// Back-only pad coordinates are already defined on the back. The default
+/// silk outline and pin-1 dot, fab outline, and visible fields follow them.
+#[tokio::test]
+async fn create_footprint_back_silkscreen_matches_kicad() {
+    for (name, body, kicad) in [
+        (
+            "BackOutline",
+            None,
+            include_str!("../../tests/fixtures/create_footprint_back_outline_kicad10.kicad_mod"),
+        ),
+        (
+            "BackBody",
+            Some((6, 3)),
+            include_str!("../../tests/fixtures/create_footprint_back_body_kicad10.kicad_mod"),
+        ),
+    ] {
+        let mut arguments = json!({
+            "name": name,
+            "pads": [
+                {"number": "1", "type": "smd", "shape": "rect",
+                 "x": -2, "y": 0, "width": 1, "height": 1, "layers": ["B.Cu", "B.Mask"]},
+                {"number": "2", "type": "smd", "shape": "rect",
+                 "x": 2, "y": 0, "width": 1, "height": 1, "layers": ["B.Cu", "B.Mask"]}
+            ]
+        });
+        if let Some((width, height)) = body {
+            arguments["body_width"] = json!(width);
+            arguments["body_height"] = json!(height);
+        }
+        let written = created(arguments).await;
+        assert_eq!(masked(&written), masked(kicad), "{name}");
+    }
+}
+
 /// Two writes of the same footprint differ in their UUIDs only.
 #[tokio::test]
 async fn each_write_gives_new_uuids() {
@@ -143,7 +178,7 @@ fn the_courtyard_and_silk_go_around_the_body() {
     let outlines = build_footprint_graphics(
         &json!({ "body_width": 12.62, "body_height": 8.48 }),
         &pads,
-        &["F.CrtYd"],
+        &FootprintLayers::FRONT,
         Silkscreen::Outline,
     );
     assert_eq!(
@@ -184,7 +219,7 @@ fn the_silk_is_broken_near_pads() {
     let outlines = build_footprint_graphics(
         &json!({ "body_width": 3.0, "body_height": 3.0 }),
         &pads,
-        &["F.CrtYd"],
+        &FootprintLayers::FRONT,
         Silkscreen::Outline,
     );
     let keep_out = SILK_PAD_CLEARANCE + SILK_WIDTH / 2.0;
@@ -215,7 +250,12 @@ fn the_silk_is_broken_near_pads() {
 #[test]
 fn without_a_body_the_outlines_follow_the_pads() {
     let pads = [pad("1", -1.0, 0.0, 0.6, 0.8), pad("2", 1.0, 0.0, 0.6, 0.8)];
-    let outlines = build_footprint_graphics(&json!({}), &pads, &["F.CrtYd"], Silkscreen::Outline);
+    let outlines = build_footprint_graphics(
+        &json!({}),
+        &pads,
+        &FootprintLayers::FRONT,
+        Silkscreen::Outline,
+    );
     assert_eq!(
         rounded(on(&outlines, "F.CrtYd")),
         [Shape::Rect {
@@ -238,8 +278,12 @@ fn pin1_dot_is_omitted_when_no_interior_position_fits() {
         [pad("1", 0.0, -1.0, 0.2, 0.2), pad("2", 0.0, 1.0, 0.2, 0.2)],
         [pad("1", 0.0, -0.5, 0.8, 0.8), pad("2", 0.0, 0.5, 0.8, 0.8)],
     ] {
-        let outlines =
-            build_footprint_graphics(&json!({}), &pads, &["F.CrtYd"], Silkscreen::Pin1Only);
+        let outlines = build_footprint_graphics(
+            &json!({}),
+            &pads,
+            &FootprintLayers::FRONT,
+            Silkscreen::Pin1Only,
+        );
         assert!(on(&outlines, "F.SilkS").is_empty(), "{pads:?}");
         assert!(matches!(
             on(&outlines, "F.Fab").as_slice(),
@@ -291,8 +335,12 @@ fn pin1_dot_tries_both_directions_on_a_centered_axis() {
             make_pad("3", 2.0, 1.0),
             make_pad("4", blocked, 0.5),
         ];
-        let outlines =
-            build_footprint_graphics(&json!({}), &pads, &["F.CrtYd"], Silkscreen::Pin1Only);
+        let outlines = build_footprint_graphics(
+            &json!({}),
+            &pads,
+            &FootprintLayers::FRONT,
+            Silkscreen::Pin1Only,
+        );
         let silk = on(&outlines, "F.SilkS");
         let [Shape::Circle { center, .. }] = silk.as_slice() else {
             panic!(

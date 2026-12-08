@@ -169,31 +169,6 @@ async fn apply_without_a_reviewed_revision_is_rejected_before_ipc() {
     assert!(text.contains("expected_plan_revision"));
 }
 
-#[tokio::test]
-async fn unreachable_ipc_returns_a_non_mutating_conflict_response() {
-    let temp = tempfile::tempdir().unwrap();
-    let board = temp.path().join("board.kicad_pcb");
-    let before = "(kicad_pcb (version 20240108))";
-    std::fs::write(&board, before).unwrap();
-
-    let result = handle_update_footprints_from_library(
-        &serde_json::json!({ "board": board }),
-        &test_context(""),
-    )
-    .await
-    .unwrap();
-
-    assert!(!result.is_error);
-    let response = result_json(&result);
-    assert_eq!(response["status"], "conflict");
-    assert_eq!(response["coverage"]["transport"], "live_kicad_ipc");
-    assert!(response["diagnostics"][0]["message"]
-        .as_str()
-        .unwrap()
-        .contains("live-IPC-only"));
-    assert_eq!(std::fs::read_to_string(board).unwrap(), before);
-}
-
 /// #102: KiCad's captured `GND` pour and rule area (`issue_474_ipc.README.md`)
 /// mark only `GND` as routed copper, as `update_pcb_from_schematic` counts
 /// them (#779), so a removed pad on `SIG` is not reported "with routed

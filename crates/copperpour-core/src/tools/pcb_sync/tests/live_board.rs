@@ -477,6 +477,7 @@ async fn a_locked_footprint_without_a_symbol_is_kept_and_noted() {
     assert_eq!(applied["status"], "applied", "{applied:#}");
     assert_eq!(served.sent("DeleteItems"), 0);
     assert_eq!(held_references(&served), ["R1", "R3", "MH1"]);
+    assert_eq!(applied["outcome"]["status"], "partial");
 }
 
 /// KiCad before 10.0.7 answers a delete with no per-item results, so a
@@ -513,6 +514,80 @@ async fn a_footprint_kicad_kept_after_its_deletion_is_reported() {
     assert_eq!(applied["coverage"]["footprints_deleted"]["planned"], 1);
     assert_eq!(applied["coverage"]["board_only_preserved"]["applied"], 2);
     assert_eq!(named_without_symbols(&applied), r3_named(false));
+    assert_eq!(applied["outcome"]["status"], "partial");
+}
+
+#[tokio::test]
+async fn sync_verifies_additions_and_deletions_from_one_footprint_inventory() {
+    let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
+    served
+        .keeps_deleted
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    *served.reply_fault.lock().unwrap() =
+        Some(SyncReplyFault::PostCommitSecondFootprintInventoryDiffers);
+    let netlist = r1_on_beside_c1(STOCK_0603);
+    let mut request = json!({"delete_footprints_without_symbols": true});
+    let (_, plan) = served.sync(&netlist, request.clone()).await;
+    assert_eq!(plan["status"], "ready", "{plan:#}");
+    request["dry_run"] = json!(false);
+    request["expected_plan_revision"] = plan["plan_revision"].clone();
+    let (is_error, applied) = served.sync(&netlist, request).await;
+
+    assert!(!is_error, "{applied:#}");
+    assert_eq!(applied["status"], "applied");
+    assert_eq!(applied["outcome"]["status"], "partial");
+    assert_eq!(applied["coverage"]["footprints_added"]["applied"], 1);
+    assert_eq!(applied["coverage"]["footprints_deleted"]["applied"], 0);
+    assert_eq!(named_without_symbols(&applied), r3_named(false));
+    assert_eq!(served.sent("DeleteItems"), 1);
+}
+
+#[tokio::test]
+async fn sync_does_not_count_an_unreadable_inventory_as_a_verified_deletion() {
+    for fault in [
+        SyncReplyFault::PostCommitMissingFootprintInventory,
+        SyncReplyFault::PostCommitMalformedFootprint,
+    ] {
+        let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
+        served
+            .keeps_deleted
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        *served.reply_fault.lock().unwrap() = Some(fault);
+        let netlist = r1_on(STOCK_0603);
+        let request = json!({"delete_footprints_without_symbols": true});
+        let (_, plan) = served.sync(&netlist, request.clone()).await;
+        assert_eq!(plan["status"], "ready");
+        let mut apply = request;
+        apply["dry_run"] = json!(false);
+        apply["expected_plan_revision"] = plan["plan_revision"].clone();
+        let (is_error, applied) = served.sync(&netlist, apply).await;
+
+        assert!(is_error);
+        assert_eq!(applied["status"], "applied");
+        assert_eq!(applied["outcome"]["status"], "uncertain");
+        assert_eq!(applied["coverage"]["footprints_deleted"]["applied"], 0);
+        assert_eq!(applied["coverage"]["footprints_deleted"]["planned"], 1);
+        assert_eq!(applied["coverage"]["footprints_updated"]["applied"], 0);
+        assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
+        let unchecked = applied["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|note| note["code"] == "apply_readback_unchecked")
+            .filter_map(|note| note["message"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(unchecked.len(), 2, "{applied:#}");
+        for expected in ["the footprints it sent", "deletion coverage is unverified"] {
+            assert!(
+                unchecked.iter().any(|message| message.contains(expected)),
+                "{applied:#}"
+            );
+        }
+        assert!(held_references(&served)
+            .iter()
+            .any(|reference| reference == "R3"));
+        assert_eq!(served.sent("DeleteItems"), 1);
+    }
 }
 
 /// KiCad 10.0.7+ reports each deleted item, and `delete_items_in` holds
@@ -567,16 +642,18 @@ async fn a_readback_that_fails_after_the_commit_is_reported_on_the_applied_respo
         .iter()
         .filter(|note| note["code"] == "apply_readback_unchecked")
         .count();
-    // R1's replacement and R3's deletion are each read back.
+    // The failed inventory leaves both R1's replacement and R3's deletion unverified.
     assert_eq!(unchecked, 2, "{applied:#}");
     assert_eq!(held_references(&served), ["R1", "MH1"]);
+    assert_eq!(applied["outcome"]["status"], "uncertain");
+    assert_eq!(applied["outcome"]["completed"], 1);
+    assert_eq!(applied["outcome"]["retry"]["safe"], false);
+    assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
 }
 
-/// Each readback after the commit flags the response on its own: with
-/// no deletion, the footprints KiCad was sent; with the first readback
-/// answered, the footprints it deleted.
+/// With no deletion, a failed inventory reports only the unverified updates.
 #[tokio::test]
-async fn each_readback_that_fails_after_the_commit_flags_the_response() {
+async fn a_readback_failure_without_deletions_reports_only_the_unverified_updates() {
     let unchecked = |applied: &serde_json::Value| {
         applied["diagnostics"]
             .as_array()
@@ -603,22 +680,9 @@ async fn each_readback_that_fails_after_the_commit_flags_the_response() {
     assert!(is_error, "{applied:#}");
     assert_eq!(applied["status"], "applied", "{applied:#}");
     assert_eq!(unchecked(&applied), 1, "{applied:#}");
-
-    // The readback of R1's replacement is answered; R3's deletion's fails.
-    let deleted = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
-    deleted
-        .fails_readback
-        .store(1, std::sync::atomic::Ordering::SeqCst);
-    let deleting = serde_json::json!({ "delete_footprints_without_symbols": true });
-    let (_, plan) = deleted.sync(&netlist, deleting.clone()).await;
-    assert_eq!(plan["status"], "ready", "{plan:#}");
-    let mut apply = deleting;
-    apply["dry_run"] = serde_json::json!(false);
-    apply["expected_plan_revision"] = plan["plan_revision"].clone();
-    let (is_error, applied) = deleted.sync(&netlist, apply).await;
-    assert!(is_error, "{applied:#}");
-    assert_eq!(applied["status"], "applied", "{applied:#}");
-    assert_eq!(unchecked(&applied), 1, "{applied:#}");
+    assert_eq!(applied["outcome"]["status"], "uncertain");
+    assert_eq!(applied["coverage"]["footprints_updated"]["planned"], 1);
+    assert_eq!(applied["coverage"]["footprints_updated"]["applied"], 0);
 }
 
 /// An explicit `false` is the default: nothing is deleted, R3 is named.

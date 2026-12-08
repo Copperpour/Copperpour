@@ -28,10 +28,16 @@ settings or the `main` ruleset.
   PR-shape entries route review requests under the general merge rules.
   Manufacturing review requests to @mn89h are optional.
 - **A substantive review finding stops the merge**, whoever wrote the PR, until
-  the author resolves it and the new head is reviewed again.
-- **Merge commits only** (`gh pr merge N --merge`), so authorship survives.
+  the author resolves it and the new head is reviewed again. Automated review
+  (CodeRabbit) is a single first-pass pre-filter: after the author addresses
+  that pass, a maintainer reviews the updated head directly instead of running
+  repeated bot rounds.
+- **Squash merge by default** (`gh pr merge N --squash`), so contributors can
+  push follow-up review commits without rewriting history while keeping `main`
+  linear and preserving authorship. Merge commits (`--merge`) remain available
+  when distinct commits in a multi-commit PR should stay separate.
 - **The `main` ruleset enforces the rest:** pull requests only, resolved review
-  conversations, merge commits only, no force-push or deletion, and these
+  conversations, squash or merge commits, no force-push or deletion, and these
   required checks: Check & Test on `ubuntu-latest`, Clippy, Format, Plugin
   (Python), Nix flake, PCM packaging validation and Dependency licenses.
   Check & Test on `windows-latest` joins them later (see

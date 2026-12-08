@@ -24,18 +24,58 @@ mod readback;
 pub(crate) use apply::replace_footprint;
 pub(in crate::tools) use apply::transform_library_property;
 pub(crate) use library_footprint::ReplacementFootprint;
+pub(crate) use normalize::normalized_rule_areas;
 #[cfg(test)]
 pub(crate) use owned_groups::OwnedGroupReason;
 pub(crate) use owned_groups::{owned_group_reasons, refuse_owned_groups};
 
 use plan::{
-    parse_filters, plan_response, plan_updates, refuse_group_replacements, snapshot_routed_nets,
-    CountPair, PlanStatus, UpdateDiagnostic, UpdateFilters, UpdatePlan,
+    parse_filters, plan_response, plan_updates, refuse_group_replacements, reopen_notes,
+    snapshot_routed_nets, CountPair, PlanStatus, UpdateDiagnostic, UpdateFilters, UpdatePlan,
 };
 use readback::{uncertain_after_commit, verify_refresh};
 
 #[cfg(test)]
 use owned_groups::owned_group_reasons_in;
+
+/// The code of the note a reply carries for footprints it sent with a polygon
+/// KiCad holds open until the board is saved and reopened (#949).
+pub(crate) const REOPEN_FOR_DRC: &str = "lib_footprint_mismatch_until_reopen";
+
+/// That note's message, the same in every tool that sends library
+/// footprints: placement, this refresh and the sync's add and replace.
+pub(crate) fn reopen_for_drc_message(footprints: usize) -> String {
+    let subject = if footprints == 1 {
+        "The footprint this note names"
+    } else {
+        "Each footprint this note names"
+    };
+    format!(
+        "{subject} holds a polygon whose last point repeats its first. KiCad keeps it as an \
+         open outline until the board is saved and reopened, so the PCB Editor's DRC can \
+         report lib_footprint_mismatch for the footprint until then: save the board, reopen \
+         it, then run DRC. kicad-cli pcb drc on the saved board is not affected."
+    )
+}
+
+/// The note for one footprint sent with such a polygon, in the refresh's
+/// diagnostic shape, for the replies that build their diagnostics as JSON
+/// (placement and `repair_corrupted_footprints`).
+pub(crate) fn reopen_for_drc_note(reference: &str) -> serde_json::Value {
+    json!({
+        "code": REOPEN_FOR_DRC,
+        "message": reopen_for_drc_message(1),
+        "reference": reference,
+    })
+}
+
+/// Whether the footprint `item` sent to KiCad holds such a polygon
+/// ([`copperpour_ipc::builders::footprint_holds_open_polygon`]).
+pub(crate) fn sends_open_polygon(item: &prost_types::Any) -> bool {
+    use prost::Message;
+    kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
+        .is_ok_and(|footprint| copperpour_ipc::builders::footprint_holds_open_polygon(&footprint))
+}
 
 pub(crate) fn tool() -> ToolDef {
     tool!(
@@ -153,6 +193,8 @@ pub(crate) async fn handle_update_footprints_from_library(
         ctx,
         &board_path,
         operation,
+        // Return Ok for every outcome: `board_gate_refusal` reports each
+        // gate refusal as made before any edit.
         move |client, document| {
             let planned = plan_live_refresh(client, &document, &ipc_board_path, &filters);
             let (mut plan, kicad) = match planned {
@@ -175,7 +217,7 @@ pub(crate) async fn handle_update_footprints_from_library(
                 plan.coverage.conflicts.planned += 1;
                 plan.diagnostics.push(UpdateDiagnostic {
                     code: "stale_plan_revision".to_string(),
-                    message: "The live board, selected libraries, or filters changed; rerun dry run and apply its new plan revision."
+                    message: "The revision does not match the current plan. Rerun dry run and apply its new plan revision."
                         .to_string(),
                     reference: None,
                 });
@@ -195,9 +237,6 @@ pub(crate) async fn handle_update_footprints_from_library(
                 client.update_items_in(document, plan.prepared_items.clone())
             });
             if let Err(error) = commit {
-                // A failed planning read also uses IPC but cannot have edited
-                // the board. Preserve commit failures before the gate folds
-                // ordinary refusals into the legacy preflight response.
                 if error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
                     return Ok(unverified_refresh(
                         crate::tools::ipc_uncertain_result(&format!("{error:#}")),
@@ -264,23 +303,108 @@ pub(crate) async fn handle_update_footprints_from_library(
 
     Ok(match result {
         BoardWrite::Ipc(response) => response,
-        BoardWrite::File(reason) => refused(preflight_conflict(format!(
-            "{} update_footprints_from_library is live-IPC-only and never edits the board \
-             file directly. Open the requested board in KiCad and retry.",
-            reason.premise()
-        ))),
-        BoardWrite::Refused(result) => {
-            let message = result
-                .content
-                .into_iter()
-                .find_map(|content| match content {
-                    ToolContent::Text { text } => Some(text),
-                    _ => None,
-                })
-                .unwrap_or_else(|| "KiCad refused the footprint library update".to_string());
-            refused(preflight_conflict(message))
+        BoardWrite::File(reason) => {
+            let error = ToolErrorKind::EditorUnavailable {
+                editor: "pcb".to_string(),
+                reason: reason.premise(),
+            };
+            refused(gate_refusal(
+                format!(
+                    "{} update_footprints_from_library is live-IPC-only and never edits the \
+                     board file directly. Open the requested board in KiCad and retry.",
+                    reason.premise()
+                ),
+                json!({ "error": error }),
+            ))
         }
+        BoardWrite::Refused(result) => refused(board_gate_refusal(result)),
     })
+}
+
+/// The refusal for what the board gate refused before the update ran. A
+/// refusal the gate classified keeps its `error` and `recovery`, except
+/// KiCad answering that it cannot take requests yet, which is refused as
+/// `plan_blocked`. The update sent no edit, so a lost reply to the gate's
+/// read stays kindless and reportable without the gate's outcome-unknown
+/// recovery, and a rejected read reports no mutation.
+fn board_gate_refusal(result: CallToolResult) -> CallToolResult {
+    let body = result
+        .content
+        .into_iter()
+        .find_map(|content| match content {
+            ToolContent::Text { text } => serde_json::from_str::<serde_json::Value>(&text).ok(),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let unready = body["recovery"]["evidence"]["status"]
+        .as_str()
+        .filter(|status| super::pcb_board::UNREADY_STATUSES.contains(status));
+    let reason = body["error"]["reason"].as_str().unwrap_or_default();
+    match (body["error"]["kind"].as_str(), unready) {
+        (Some("handler_error"), Some(status)) => {
+            let (cause, advice) = super::pcb_board::unready(status);
+            let mut refusal = copperpour_ipc::PreflightRefusal::check_failed(format!(
+                "{cause} ({status}), so the footprint library update could not identify the \
+                 open board: {reason}. {advice}"
+            ));
+            refusal.kicad_status = Some(status.to_string());
+            let error = super::pcb_board::preflight_refusal_kind(
+                "update_footprints_from_library",
+                &refusal,
+                |_, field| field.to_string(),
+            );
+            let recovery = super::ipc_recovery::for_preflight_refusal(&refusal);
+            gate_refusal(
+                refusal.reason,
+                json!({ "error": error, "recovery": recovery }),
+            )
+        }
+        (Some("ipc_outcome_unknown"), _) => {
+            crate::mcp::handler::ToolFailureCapture::ReportDiagnostic.apply_to_current_call();
+            let reason = reason.replace(IpcOutcomeUnknown::MUTATION_RETRY_ADVICE, "");
+            gate_refusal(
+                format!(
+                    "KiCad did not return a usable reply to identify the open board. No edits \
+                     were sent. {reason}"
+                ),
+                json!({}),
+            )
+        }
+        (kind, _) => {
+            let mut typed: serde_json::Map<_, _> = ["error", "recovery"]
+                .into_iter()
+                .filter_map(|key| Some((key.to_string(), body.get(key)?.clone())))
+                .collect();
+            let mut message = body["message"].as_str().unwrap_or_default().to_string();
+            // The gate words this for a write; KiCad rejected the read that
+            // identifies the board, before the update ran.
+            if let (Some("handler_error"), Some(recovery)) = (kind, typed.get_mut("recovery")) {
+                message = format!(
+                    "KiCad rejected the request that identifies the open board, so the \
+                     footprint library update did not run: {reason}"
+                );
+                recovery["observed"] = json!(
+                    "KiCad rejected the read that identifies the open board; no edit was sent."
+                );
+                recovery["mutation_outcome"] = json!("none");
+                recovery["retry_prerequisites"] =
+                    json!(["Address the reported KiCad error before retrying."]);
+                recovery["next_steps"] = json!([{
+                    "actor": "agent",
+                    "action": "Address the reported KiCad error, then run the request again."
+                }]);
+            }
+            gate_refusal(message, serde_json::Value::Object(typed))
+        }
+    }
+}
+
+/// The preflight conflict for a refusal before the update ran, as an error
+/// with `typed` (its `error` and `recovery`, when classified) added.
+fn gate_refusal(message: String, typed: serde_json::Value) -> CallToolResult {
+    let mut result = outcome::extend(preflight_conflict(message), typed);
+    result.is_error = true;
+    result
 }
 
 fn plan_live_refresh(
@@ -357,12 +481,21 @@ fn unverified_refresh(
         }
     }
     let completed = verified_footprints.len();
+    // An acknowledged commit sent the footprints whatever its readback finds,
+    // so the reply notes them as an applied refresh does, as the sync does
+    // before its readback (#949).
+    let reopen: Vec<UpdateDiagnostic> = if commit_acknowledged {
+        reopen_notes(plan).collect()
+    } else {
+        Vec::new()
+    };
     let result = outcome::extend(
         result,
         json!({
             "plan_revision": plan.plan_revision,
             "update_started": update_started,
             "commit_acknowledged": commit_acknowledged,
+            "diagnostics": reopen,
             "verified_footprints": verified_footprints,
             "unverified_footprints": unverified_footprints,
         }),
@@ -416,3 +549,7 @@ mod footprint_groups_tests;
 #[cfg(test)]
 #[path = "padstack_tests.rs"]
 mod padstack_tests;
+
+#[cfg(test)]
+#[path = "rule_area_tests.rs"]
+mod rule_area_tests;

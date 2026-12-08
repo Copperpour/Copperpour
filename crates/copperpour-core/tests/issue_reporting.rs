@@ -95,6 +95,60 @@ async fn call_initialize(handler: &McpHandler) -> Value {
 }
 
 #[tokio::test]
+async fn add_layer_refusals_add_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        &board,
+    )
+    .unwrap();
+    let before = std::fs::read_to_string(&board).unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "pcb_board"})).await;
+    assert!(!is_error, "{body}");
+
+    for (layer_name, layer_type, field, message) in [
+        (
+            "F.Cu",
+            None,
+            "layer_name",
+            "'F.Cu' is already in the board's layer table. Nothing was written.",
+        ),
+        (
+            "User.1",
+            Some("signal"),
+            "layer_type",
+            "KiCad does not give User.1 the type 'signal'; it takes one of user, front, back. \
+             Nothing was written.",
+        ),
+    ] {
+        let mut arguments = json!({"board": board, "layer_name": layer_name});
+        if let Some(layer_type) = layer_type {
+            arguments["layer_type"] = json!(layer_type);
+        }
+        let (is_error, body) = call_tool(&handler, "add_layer", arguments).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], field, "{body}");
+        assert_eq!(body["message"], message, "{body}");
+        assert!(handler.issue_reporter().list_pending().is_empty());
+    }
+
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), before);
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn schematic_analysis_directory_is_invalid_without_a_report() {
     let dir = tempfile::tempdir().unwrap();
     let schematic = dir.path().join("sheet.kicad_sch");
@@ -134,6 +188,352 @@ async fn schematic_analysis_directory_is_invalid_without_a_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+/// #1200, inline because the stock libraries carry no such value: a
+/// footprint whose own `zone_connect` is not a connection KiCad defines is
+/// refused as `malformed_file` before any board access, with no report.
+#[tokio::test]
+async fn place_component_malformed_footprint_zone_connect_is_refused_without_a_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let jumper = include_str!("fixtures/solder_jumper_open_kicad10.kicad_mod");
+    assert_eq!(jumper.matches("\t(zone_connect 1)").count(), 1);
+    let pretty = dir.path().join("Jumper.pretty");
+    std::fs::create_dir(&pretty).unwrap();
+    std::fs::write(
+        pretty.join("Jumper.kicad_mod"),
+        jumper.replace("\t(zone_connect 1)", "\t(zone_connect 7)"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("fp-lib-table"),
+        "(fp_lib_table\n  (version 7)\n  (lib (name \"Jumper\")(type \"KiCad\")(uri \"${KIPRJMOD}/Jumper.pretty\")(options \"\")(descr \"\")))\n",
+    )
+    .unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    let source = "(kicad_pcb (version 20241229) (generator \"pcbnew\"))\n";
+    std::fs::write(&board, source).unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) =
+        call_tool(&handler, "load_toolset", json!({"name": "pcb_components"})).await;
+    assert!(!is_error, "{body}");
+
+    let (is_error, body) = call_tool(
+        &handler,
+        "place_component",
+        json!({
+            "board": board,
+            "footprint": "Jumper:Jumper",
+            "reference": "JP1",
+            "x": 10.0,
+            "y": 10.0,
+        }),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("footprint zone_connect '7' is not a zone connection KiCad defines"),
+        "{body}"
+    );
+    assert!(handler.issue_reporter().list_pending().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(&board).unwrap(), source);
+}
+
+/// #1223: a pad layer create_footprint cannot write is the caller's to
+/// correct, named by its place in the request, before any file is written.
+#[tokio::test]
+async fn create_footprint_unsupported_pad_layer_is_refused_without_a_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("House.pretty").join("TP.kicad_mod");
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
+    assert!(!is_error, "{body}");
+
+    let (is_error, body) = call_tool(
+        &handler,
+        "create_footprint",
+        json!({"output": output, "name": "TP", "pads": [{
+            "number": "1", "type": "smd", "shape": "rect", "x": 0, "y": 0,
+            "width": 1.5, "height": 1.5, "layers": ["F.Cu", "F.SilkS"]
+        }]}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "pads[0].layers[1]", "{body}");
+    assert!(!output.exists());
+    assert!(!output.parent().unwrap().exists());
+
+    let (is_error, body) = call_tool(
+        &handler,
+        "create_footprint",
+        json!({"output": output, "name": "TP", "pads": [{
+            "number": "1", "type": "smd", "shape": "rect", "x": 0, "y": 0,
+            "width": 1.5, "height": 1.5, "layers": []
+        }]}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "pads[0].layers", "{body}");
+    assert!(!output.parent().unwrap().exists());
+
+    assert!(handler.issue_reporter().list_pending().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+}
+
+/// #1226: deleting a symbol the library does not hold, or from a library
+/// that does not exist yet, is the caller's to correct, not a tool failure;
+/// a library that does not parse is refused as malformed.
+#[tokio::test]
+async fn delete_symbol_absent_symbol_or_library_is_refused_without_a_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("House.kicad_sym");
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
+    assert!(!is_error, "{body}");
+    let delete = json!({"library_path": library, "symbol_name": "R_10k"});
+
+    let (is_error, body) = call_tool(&handler, "delete_symbol", delete.clone()).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+    assert_eq!(
+        body["message"],
+        format!("Symbol library not found: {}", library.display())
+    );
+    assert!(!library.exists());
+
+    let (is_error, body) = call_tool(
+        &handler,
+        "create_symbol",
+        json!({"library_path": library, "name": "RealPart", "reference_prefix": "U",
+               "pins": [{"number": "1", "name": "A", "type": "passive"}]}),
+    )
+    .await;
+    assert!(!is_error, "{body}");
+    let source = std::fs::read_to_string(&library).unwrap();
+
+    let (is_error, body) = call_tool(&handler, "delete_symbol", delete).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "symbol_name", "{body}");
+    assert_eq!(
+        body["error"]["reason"],
+        format!(
+            "Symbol 'R_10k' not found in library '{}'; nothing was deleted. \
+             Run list_symbols_in_library to see the names it holds",
+            library.display()
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&library).unwrap(), source);
+
+    // A library cut short is malformed, not a library without the symbol.
+    let truncated = &source[..source.trim_end().len() - 1];
+    std::fs::write(&library, truncated).unwrap();
+    let (is_error, body) = call_tool(
+        &handler,
+        "delete_symbol",
+        json!({"library_path": library, "symbol_name": "RealPart"}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    assert_eq!(body["error"]["path"], library.display().to_string());
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("the symbol library does not parse: "),
+        "{body}"
+    );
+    assert_eq!(std::fs::read_to_string(&library).unwrap(), truncated);
+
+    // A well-formed file that is not a symbol library is not one without the
+    // symbol: the wrong file was named, whatever its extension.
+    for (name, text, root) in [
+        (
+            "a.kicad_mod",
+            "(footprint \"R_10k\" (layer \"F.Cu\"))\n",
+            "footprint",
+        ),
+        (
+            "b.kicad_sym",
+            "(kicad_sch (version 20231120) (generator \"eeschema\"))\n",
+            "kicad_sch",
+        ),
+    ] {
+        let other = dir.path().join(name);
+        std::fs::write(&other, text).unwrap();
+        let (is_error, body) = call_tool(
+            &handler,
+            "delete_symbol",
+            json!({"library_path": other, "symbol_name": "R_10k"}),
+        )
+        .await;
+        assert!(is_error, "{name}: {body}");
+        assert_eq!(body["error"]["kind"], "malformed_file", "{name}: {body}");
+        assert_eq!(body["error"]["path"], other.display().to_string());
+        assert_eq!(
+            body["message"],
+            format!(
+                "the file is not a symbol library: its root is ({root} ...), \
+                 not (kicad_symbol_lib ...); nothing was deleted"
+            )
+        );
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), text);
+    }
+
+    // A library followed by stray content is not one document, whatever its
+    // first item is.
+    let trailing = format!("{source})\n");
+    std::fs::write(&library, &trailing).unwrap();
+    let (is_error, body) = call_tool(
+        &handler,
+        "delete_symbol",
+        json!({"library_path": library, "symbol_name": "RealPart"}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    assert_eq!(
+        body["message"],
+        "the file is not a single (kicad_symbol_lib ...) document: it has content after or \
+         around its top-level item; nothing was deleted"
+    );
+    assert_eq!(std::fs::read_to_string(&library).unwrap(), trailing);
+
+    assert!(handler.issue_reporter().list_pending().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+}
+
+/// #1063: a DSN that is missing or not a DSN, and an SES left by an earlier
+/// run, are refused before Freerouting starts, as the caller's to correct.
+#[cfg(feature = "freerouting")]
+#[tokio::test]
+async fn route_specctra_dsn_path_refusals_add_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let jar = dir.path().join("freerouting.jar");
+    let dsn = dir.path().join("board.dsn");
+    let ses = dir.path().join("board.ses");
+    let board = dir.path().join("board.kicad_pcb");
+    for path in [&jar, &dsn, &board] {
+        std::fs::write(path, "never read").unwrap();
+    }
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) =
+        call_tool(&handler, "load_toolset", json!({"name": "integration"})).await;
+    assert!(!is_error, "{body}");
+    let route =
+        |dsn: &std::path::Path| json!({"dsn_path": dsn, "ses_output_path": ses, "jar_path": jar});
+
+    let missing = dir.path().join("missing.dsn");
+    let (is_error, body) = call_tool(&handler, "route_specctra_dsn", route(&missing)).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+    assert_eq!(
+        body["message"],
+        format!(
+            "DSN input must be an existing .dsn file: {}. Nothing was routed.",
+            missing.display()
+        )
+    );
+
+    let (is_error, body) = call_tool(&handler, "route_specctra_dsn", route(&board)).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "dsn_path", "{body}");
+    assert_eq!(
+        body["message"],
+        format!(
+            "DSN input must be an existing .dsn file: {}. Nothing was routed.",
+            board.display()
+        )
+    );
+
+    std::fs::write(&ses, "earlier run").unwrap();
+    let (is_error, body) = call_tool(&handler, "route_specctra_dsn", route(&dsn)).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "conflict", "{body}");
+    assert_eq!(body["error"]["paths"], json!([ses.display().to_string()]));
+    assert_eq!(
+        body["message"],
+        format!(
+            "SES output already exists: {}. Nothing was routed.",
+            ses.display()
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&ses).unwrap(), "earlier run");
+
+    // The earlier run's log alone, beside an SES the caller removed.
+    std::fs::remove_file(&ses).unwrap();
+    let log = dir.path().join("board.freerouting.log");
+    std::fs::write(&log, "earlier run").unwrap();
+    let (is_error, body) = call_tool(&handler, "route_specctra_dsn", route(&dsn)).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "conflict", "{body}");
+    assert_eq!(body["error"]["paths"], json!([log.display().to_string()]));
+    assert_eq!(
+        body["message"],
+        format!(
+            "Freerouting diagnostics output already exists: {}. Nothing was routed.",
+            log.display()
+        )
+    );
+
+    let text = dir.path().join("board.txt");
+    let (is_error, body) = call_tool(
+        &handler,
+        "route_specctra_dsn",
+        json!({"dsn_path": dsn, "ses_output_path": text, "jar_path": jar}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "ses_output_path", "{body}");
+    assert_eq!(
+        body["message"],
+        "SES output must have the .ses extension. Nothing was routed."
+    );
+
+    assert!(handler.issue_reporter().list_pending().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() {
@@ -156,6 +556,7 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
             .env(CHILD_FIXTURE, fixture.path())
             .env("COPPERPOUR_STATE_DIR", fixture.path())
             .env("HOME", fixture.path())
+            .env("COPPERPOUR_HOME", fixture.path())
             .env("XDG_CONFIG_HOME", fixture.path())
             .env("XDG_DATA_HOME", fixture.path())
             .env("XDG_CACHE_HOME", fixture.path())
@@ -261,6 +662,75 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
     }));
     assert!(events.lock().unwrap().is_empty());
     println!("Verified directory refusal and captured both permission failures");
+}
+
+#[tokio::test]
+async fn set_custom_rule_disallow_refusals_add_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        &board,
+    )
+    .unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) =
+        call_tool(&handler, "load_toolset", json!({"name": "verification"})).await;
+    assert!(!is_error, "{body}");
+
+    for (constraints, field, reason) in [
+        (
+            json!([{"type": "disallow"}]),
+            "constraints[0].items",
+            "disallow needs items, one or more of the item types it disallows: track, via, \
+             through_via, blind_via, buried_via, micro_via, pad, zone, text, graphic, hole, \
+             footprint",
+        ),
+        (
+            json!([{"type": "disallow", "items": []}]),
+            "constraints[0].items",
+            "[] has less than 1 item",
+        ),
+        (
+            json!([{"type": "disallow", "items": ["trace"]}]),
+            "constraints[0].items[0]",
+            "\"trace\" is not one of \"track\", \"via\" or 10 other candidates",
+        ),
+        (
+            json!([{"type": "disallow", "items": ["track"], "min": 0.1}]),
+            "constraints[0].min",
+            "disallow takes no min, opt or max; it takes the item types it disallows in items",
+        ),
+        (
+            json!([{"type": "clearance", "min": 0.1, "items": ["track"]}]),
+            "constraints[0].items",
+            "clearance takes no items; only disallow does",
+        ),
+    ] {
+        let (is_error, body) = call_tool(
+            &handler,
+            "set_custom_rule",
+            json!({"board": board, "name": "keepout", "constraints": constraints}),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], field, "{body}");
+        assert_eq!(body["error"]["reason"], reason, "{body}");
+        assert!(handler.issue_reporter().list_pending().is_empty());
+    }
+
+    assert!(!board.with_extension("kicad_dru").exists());
+    assert!(events.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -712,4 +1182,137 @@ async fn duplicate_pending_ids_send_once_and_capture_false_silences_initialize()
     let (is_err, body) = call_tool(&handler, "discard_pending_reports", json!({"all": true})).await;
     assert!(!is_err, "{body}");
     assert_eq!(body["remaining_count"], 0);
+}
+
+const WRITER_ROLE: &str = "COPPERPOUR_TEST_PENDING_STORE_ROLE";
+const WRITER_DIR: &str = "COPPERPOUR_TEST_PENDING_STORE_DIR";
+const CAPTURES: u32 = 100;
+
+fn store_reporter(dir: PathBuf) -> IssueReporter {
+    IssueReporter::with_overrides(
+        IssueReportingConfig::default(),
+        None,
+        Some(dir),
+        None,
+        None,
+        "stdio".to_string(),
+        None,
+    )
+}
+
+/// In a process started by `spawn_writer`, run `role` on its store and
+/// return true.
+fn as_store_writer(role: impl FnOnce(&str, PathBuf)) -> bool {
+    let (Ok(name), Some(dir)) = (std::env::var(WRITER_ROLE), std::env::var_os(WRITER_DIR)) else {
+        return false;
+    };
+    role(&name, PathBuf::from(dir));
+    true
+}
+
+/// Run this test binary's `test` in another process as a `role` writer.
+fn spawn_writer(test: &str, role: &str, dir: &std::path::Path) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env(WRITER_ROLE, role)
+        .env(WRITER_DIR, dir)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+fn capture(reporter: &IssueReporter) {
+    assert!(reporter
+        .capture_panic("boom", Some("src/x.rs:1:1"))
+        .is_some());
+}
+
+#[test]
+fn pending_store_counts_every_capture_from_two_processes() {
+    const TEST: &str = "pending_store_counts_every_capture_from_two_processes";
+    let is_writer = as_store_writer(|_, dir| {
+        let reporter = store_reporter(dir);
+        for _ in 0..CAPTURES {
+            capture(&reporter);
+        }
+    });
+    if is_writer {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let writers = [
+        spawn_writer(TEST, "a", dir.path()),
+        spawn_writer(TEST, "b", dir.path()),
+    ];
+    let statuses = writers.map(|mut writer| writer.wait().unwrap());
+    assert!(statuses.iter().all(|s| s.success()), "{statuses:?}");
+    let counts: Vec<u32> = store_reporter(dir.path().to_path_buf())
+        .list_pending()
+        .iter()
+        .map(|r| r.count)
+        .collect();
+    assert_eq!(counts, [2 * CAPTURES]);
+}
+
+#[test]
+fn a_discarded_pending_report_stays_discarded_while_another_process_captures() {
+    const TEST: &str = "a_discarded_pending_report_stays_discarded_while_another_process_captures";
+    // Not a report: the store reads only `.json` files.
+    const DISCARDS_DONE: &str = "discards-done";
+    let is_writer = as_store_writer(|role, dir| {
+        let reporter = store_reporter(dir.clone());
+        if role == "capture" {
+            while !dir.join(DISCARDS_DONE).exists() {
+                capture(&reporter);
+            }
+            return;
+        }
+        let mut discarded = std::collections::HashSet::new();
+        while discarded.len() < 20 {
+            // Discard while the other process rewrites an existing report:
+            // the store writes a temporary file, then renames it over the report.
+            let names: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            if !names.iter().any(|n| n.ends_with(".tmp"))
+                || !names.iter().any(|n| n.ends_with(".json"))
+            {
+                continue;
+            }
+            for id in reporter.store().unwrap().remove(&[], true).unwrap().0 {
+                assert!(
+                    discarded.insert(id.clone()),
+                    "{id} came back after its discard"
+                );
+            }
+        }
+        std::fs::write(dir.join(DISCARDS_DONE), "").unwrap();
+    });
+    if is_writer {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut capturer = spawn_writer(TEST, "capture", dir.path());
+    let mut discarder = spawn_writer(TEST, "discard", dir.path());
+    let discarded = loop {
+        if let Some(status) = discarder.try_wait().unwrap() {
+            break status;
+        }
+        // The capturing process stops only once the discards are done.
+        if capturer.try_wait().unwrap().is_some() && !dir.path().join(DISCARDS_DONE).exists() {
+            discarder.kill().unwrap();
+            discarder.wait().unwrap();
+            panic!("the capturing process stopped first");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let done = dir.path().join(DISCARDS_DONE).exists();
+    if !done {
+        capturer.kill().unwrap();
+    }
+    let captured = capturer.wait().unwrap();
+    assert!(discarded.success() && done, "{discarded}");
+    assert!(captured.success());
 }

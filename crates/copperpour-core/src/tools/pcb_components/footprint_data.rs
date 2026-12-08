@@ -804,16 +804,29 @@ pub(crate) fn normalize_root_angle(degrees: f64) -> f64 {
 
 /// Render `(at x y angle)`, dropping a zero angle as KiCad's writer does and
 /// trimming trailing zeros from the decimals.
+fn format_number(v: f64) -> String {
+    let s = format!("{v:.6}");
+    let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+    if s == "-0" {
+        "0".to_string()
+    } else {
+        s
+    }
+}
+
+/// KiCad 10.99's root placement form, written as its pcbnew writes it.
+pub(super) fn format_transform(x: f64, y: f64, angle: f64) -> String {
+    let n = format_number;
+    format!(
+        "(transform\n\t\t\t(translate {} {})\n\t\t\t(rotate {})\n\t\t\t(scale 1 1)\n\t\t)",
+        n(x),
+        n(y),
+        n(angle)
+    )
+}
+
 pub(super) fn format_at(x: f64, y: f64, angle: f64) -> String {
-    let n = |v: f64| {
-        let s = format!("{v:.6}");
-        let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
-        if s == "-0" {
-            "0".to_string()
-        } else {
-            s
-        }
-    };
+    let n = format_number;
     if angle == 0.0 {
         format!("(at {} {})", n(x), n(y))
     } else {
@@ -967,10 +980,13 @@ struct LibraryFootprintData {
     pad_zones: Vec<crate::tools::library_footprint::PadZoneSettings>,
     pad_margins: Vec<crate::tools::library_footprint::SolderMargins>,
     margins: crate::tools::library_footprint::SolderMargins,
+    zone_connection: Option<copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle>,
     points: Vec<crate::tools::library_footprint::LibraryPoint>,
     /// The library's net-tie pad groups, which KiCad's API keeps from
     /// 10.0.1 (#85).
     net_ties: Vec<copperpour_ipc::gen::kiapi::board::types::NetTieDefinition>,
+    /// The library's rule areas (#1047).
+    rule_areas: Vec<crate::tools::library_footprint::LibraryRuleArea>,
     unsupported: Vec<String>,
 }
 
@@ -1035,8 +1051,10 @@ impl PreparedFootprintPlacement {
             pad_zones: crate::tools::library_footprint::pad_zones(&pad_nodes)?,
             pad_margins: crate::tools::library_footprint::pad_margins(&root, &pad_nodes)?,
             margins: crate::tools::library_footprint::SolderMargins::of_footprint(&root)?,
+            zone_connection: crate::tools::library_footprint::footprint_zone_connection(&root)?,
             points: crate::tools::library_footprint::points(&root)?,
             net_ties: crate::tools::library_footprint::net_ties(&root)?,
+            rule_areas: crate::tools::library_footprint::rule_areas(&root)?,
             unsupported: crate::tools::library_footprint::unsupported_features(&root)?,
         };
         let board_sexp = if let Some(dir) = project_dir {
@@ -1193,8 +1211,9 @@ impl PreparedFootprintPlacement {
 
     /// The F.Cu `FootprintInstance` the IPC path creates, with the library's
     /// 3D models, attributes, description and keywords, pad zone settings,
-    /// pad and footprint solder mask and paste margins, fields (Reference,
-    /// Value, Datasheet, Description and custom properties), and, as
+    /// pad and footprint solder mask and paste margins, the footprint's zone
+    /// connection, fields (Reference, Value, Datasheet, Description and
+    /// custom properties), and, as
     /// `carried` says, pad fabrication properties and reference points and
     /// net-tie pad groups on it.
     pub(crate) fn ipc_item(
@@ -1224,7 +1243,11 @@ impl PreparedFootprintPlacement {
             item.value.as_slice(),
         )?;
         footprint.attributes = Some(library.attributes.clone());
-        crate::tools::library_footprint::apply_footprint_margins(&mut footprint, &library.margins);
+        crate::tools::library_footprint::apply_footprint_overrides(
+            &mut footprint,
+            &library.margins,
+            library.zone_connection,
+        );
         let position = footprint
             .position
             .context("built footprint has no position")?;
@@ -1255,6 +1278,16 @@ impl PreparedFootprintPlacement {
         if carried.net_ties {
             definition.net_ties = library.net_ties.clone();
         }
+        // On the front, with every layer the library names: KiCad keeps them
+        // all until it saves the board, as for a footprint it placed itself.
+        crate::tools::library_footprint::apply_rule_areas(
+            definition,
+            &library.rule_areas,
+            &position,
+            self.front_rotation,
+            None,
+            false,
+        )?;
         if let Ok(properties) = &library.properties {
             apply_library_properties(&mut footprint, properties, reference, &self.value)?;
         }

@@ -3,8 +3,8 @@
 use super::outline::closed_outline;
 use super::writer::{oval_spine, roundrect_outline};
 use super::{
-    class_name, ExportBundle, Manifest, ManifestPadstack, PadShape, RoutingSnapshot, RuleAreaKind,
-    I64_UPPER_EXCLUSIVE, PIN_POSITION_TOLERANCE_UM,
+    class_name, DsnPinNames, ExportBundle, Manifest, ManifestPadstack, PadShape, RoutingSnapshot,
+    RuleAreaKind, I64_UPPER_EXCLUSIVE, PIN_POSITION_TOLERANCE_UM,
 };
 use anyhow::{bail, Context, Result};
 use copperpour_sexp::{parse_sexp, SexpNode};
@@ -197,25 +197,10 @@ fn adopt_native_with_identity(
 ) -> Result<ExportBundle> {
     let mut manifest: Manifest =
         serde_json::from_str(&baseline.manifest).context("parse baseline routing manifest")?;
-    // KiCad names repeated pads by file order and Copperpour by UUID; until a
-    // native fixture proves a one-to-one mapping, adoption refuses (#338).
-    if let Some((component, pin)) = manifest
-        .components
-        .iter()
-        .flat_map(|component| component.pads.iter().map(move |pin| (component, pin)))
-        .find(|(component, pin)| {
-            pin.dsn_pin != format!("{}-{}", component.reference, pin.pad_number)
-        })
-    {
-        bail!(
-            "KiCad native DSN adoption does not map repeated pad numbers yet: {} has more than one pad '{}'",
-            component.reference,
-            pin.pad_number
-        );
-    }
     validate_dsn_syntax(&native_dsn, "KiCad native DSN")?;
     let native_tree = parse_dsn_sexp(&native_dsn).context("parse KiCad native DSN")?;
     let native_identity = dsn_identity(&native_tree)?;
+    let pin_renames = correlate_repeated_pins(&manifest, &baseline_identity, &native_identity)?;
 
     let layer_names = correlate_layers(&baseline_identity, &native_identity)?;
     let (class_names, via_names) = correlate_classes(&baseline_identity, &native_identity)?;
@@ -225,10 +210,14 @@ fn adopt_native_with_identity(
         .filter(|padstack| padstack.shape == PadShape::RoundRect)
         .map(|padstack| (padstack.name.as_str(), padstack))
         .collect();
-    let padstack_names =
-        correlate_components(&baseline_identity, &native_identity, &roundrect_models)?;
+    let padstack_names = correlate_components(
+        &baseline_identity,
+        &native_identity,
+        &roundrect_models,
+        &pin_renames,
+    )?;
     refuse_merged_padstacks(&manifest, &padstack_names)?;
-    validate_native_nets(&baseline_identity, &native_identity)?;
+    validate_native_nets(&baseline_identity, &native_identity, &pin_renames)?;
     if baseline_identity.planes != native_identity.planes {
         bail!("native DSN changed the copper-zone planes");
     }
@@ -249,6 +238,9 @@ fn adopt_native_with_identity(
             .with_context(|| format!("native DSN omitted component '{}'", component.reference))?;
         component.image_name = native.image_name.clone();
         for pin in &mut component.pads {
+            if let Some(native_pin) = pin_renames.get(&pin.dsn_pin) {
+                pin.dsn_pin = native_pin.clone();
+            }
             pin.padstack_name = padstack_names
                 .get(&pin.padstack_name)
                 .with_context(|| {
@@ -261,6 +253,12 @@ fn adopt_native_with_identity(
         }
     }
     for net in &mut manifest.nets {
+        for pin in &mut net.pins {
+            if let Some(native_pin) = pin_renames.get(pin) {
+                *pin = native_pin.clone();
+            }
+        }
+        net.pins.sort();
         net.class_name = class_names
             .get(&net.class_name)
             .with_context(|| format!("native DSN omitted class mapping for '{}'", net.name))?
@@ -280,6 +278,9 @@ fn adopt_native_with_identity(
     manifest
         .padstacks
         .sort_by(|left, right| left.name.cmp(&right.name));
+    if !pin_renames.is_empty() {
+        manifest.dsn_pin_names = DsnPinNames::Kicad;
+    }
     baseline.manifest =
         serde_json::to_string_pretty(&manifest).context("serialize native routing manifest")?;
     baseline.dsn = native_dsn;
@@ -823,10 +824,106 @@ fn correlate_layers(
     Ok(mappings)
 }
 
+/// For the pads of each repeated pad number, the native DSN's name of each
+/// Copperpour pin whose name differs, as full `<reference>-<pin>` names.
+/// Copperpour numbers a repeated pad number's `@1`, `@2` by pad UUID, and
+/// KiCad's exporter by its in-memory pad order, which the saved board does not
+/// record: KiCad sorts the pads when it saves. A pad's position in its image
+/// identifies it, so each pad is matched to the one native pin of its number
+/// at that position; two pads of one number at one position are refused as
+/// ambiguous (#386).
+fn correlate_repeated_pins(
+    manifest: &Manifest,
+    baseline: &DsnIdentity,
+    native: &DsnIdentity,
+) -> Result<BTreeMap<String, String>> {
+    let mut renames = BTreeMap::new();
+    for component in &manifest.components {
+        let reference = component.reference.as_str();
+        let mut by_number = BTreeMap::<&str, Vec<&str>>::new();
+        for pin in &component.pads {
+            let name = pin
+                .dsn_pin
+                .strip_prefix(reference)
+                .and_then(|name| name.strip_prefix('-'))
+                .with_context(|| {
+                    format!("manifest pin '{}' is not one of {reference}'s", pin.dsn_pin)
+                })?;
+            by_number.entry(&pin.pad_number).or_default().push(name);
+        }
+        by_number.retain(|_, names| names.len() > 1);
+        if by_number.is_empty() {
+            continue;
+        }
+        let baseline_pins = component_pins(baseline, reference, "baseline")?;
+        let native_pins = component_pins(native, reference, "native")?;
+        let position = |pins: &BTreeMap<String, DsnPinIdentity>, name: &str| {
+            pins.get(name).map(|pin| (pin.x.value(), pin.y.value()))
+        };
+        let within = |a: (f64, f64), b: (f64, f64), tolerance: f64| {
+            (a.0 - b.0).abs() <= tolerance && (a.1 - b.1).abs() <= tolerance
+        };
+        for (number, names) in by_number {
+            for &name in &names {
+                let here = position(baseline_pins, name)
+                    .with_context(|| format!("baseline DSN omitted pin {reference}-{name}"))?;
+                // Two pads that one native pin could match are not told apart;
+                // past this, no native pin matches two pads.
+                if names.iter().any(|&other| {
+                    other != name
+                        && position(baseline_pins, other).is_some_and(|there| {
+                            within(here, there, 2.0 * PIN_POSITION_TOLERANCE_UM)
+                        })
+                }) {
+                    bail!(
+                        "KiCad native DSN adoption cannot tell {reference}'s pads '{number}' apart: two of them sit at ({}, {}) um",
+                        here.0,
+                        here.1
+                    );
+                }
+                let at_here = names
+                    .iter()
+                    .filter(|&&candidate| {
+                        position(native_pins, candidate)
+                            .is_some_and(|there| within(here, there, PIN_POSITION_TOLERANCE_UM))
+                    })
+                    .collect::<Vec<_>>();
+                let [&native_name] = at_here[..] else {
+                    bail!(
+                        "native DSN has no single pin '{number}' of {reference} at ({}, {}) um",
+                        here.0,
+                        here.1
+                    );
+                };
+                if native_name != name {
+                    renames.insert(
+                        format!("{reference}-{name}"),
+                        format!("{reference}-{native_name}"),
+                    );
+                }
+            }
+        }
+    }
+    Ok(renames)
+}
+
+fn component_pins<'a>(
+    identity: &'a DsnIdentity,
+    reference: &str,
+    side: &str,
+) -> Result<&'a BTreeMap<String, DsnPinIdentity>> {
+    identity
+        .components
+        .get(reference)
+        .map(|component| &component.pins)
+        .with_context(|| format!("{side} DSN omitted component '{reference}'"))
+}
+
 fn correlate_components(
     baseline: &DsnIdentity,
     native: &DsnIdentity,
     roundrect_models: &BTreeMap<&str, &ManifestPadstack>,
+    pin_renames: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
     if baseline.components.len() != native.components.len() {
         bail!("native DSN changed the component count");
@@ -847,7 +944,13 @@ fn correlate_components(
             bail!("native DSN changed placement or pins for component '{reference}'");
         }
         for (pin, baseline_pin) in &baseline_component.pins {
-            let native_pin = native_component.pins.get(pin).unwrap();
+            // A repeated pad number's pin may carry another name in the native DSN.
+            let native_name = pin_renames
+                .get(&format!("{reference}-{pin}"))
+                .and_then(|renamed| renamed.strip_prefix(reference.as_str()))
+                .and_then(|renamed| renamed.strip_prefix('-'))
+                .unwrap_or(pin);
+            let native_pin = native_component.pins.get(native_name).unwrap();
             if (baseline_pin.x.value() - native_pin.x.value()).abs() > PIN_POSITION_TOLERANCE_UM
                 || (baseline_pin.y.value() - native_pin.y.value()).abs() > PIN_POSITION_TOLERANCE_UM
             {
@@ -954,8 +1057,23 @@ fn pad_geometry_matches(
     }
 }
 
-fn validate_native_nets(baseline: &DsnIdentity, native: &DsnIdentity) -> Result<()> {
-    if baseline.nets != native.nets {
+fn validate_native_nets(
+    baseline: &DsnIdentity,
+    native: &DsnIdentity,
+    pin_renames: &BTreeMap<String, String>,
+) -> Result<()> {
+    let renamed = baseline
+        .nets
+        .iter()
+        .map(|(net, pins)| {
+            let pins = pins
+                .iter()
+                .map(|pin| pin_renames.get(pin).unwrap_or(pin).clone())
+                .collect::<BTreeSet<_>>();
+            (net.clone(), pins)
+        })
+        .collect::<BTreeMap<_, _>>();
+    if renamed != native.nets {
         bail!("native DSN changed net or pin membership");
     }
     Ok(())

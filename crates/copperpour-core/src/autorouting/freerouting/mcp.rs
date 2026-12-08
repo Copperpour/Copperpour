@@ -4,6 +4,7 @@
 //! Freerouting JAR in its documented headless stdio MCP mode, follows the
 //! server's routing state machine, and returns only compact job evidence.
 
+use crate::mcp::error::ToolErrorKind;
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::{json, Map, Number, Value};
@@ -393,23 +394,39 @@ fn validate_inputs(
     if !jar.is_file() {
         bail!("Freerouting JAR does not exist: {}", jar.display());
     }
-    if !dsn.is_file() || !extension_is(dsn, "dsn") {
-        bail!("DSN input must be an existing .dsn file: {}", dsn.display());
+    let dsn_refusal = || format!("DSN input must be an existing .dsn file: {}", dsn.display());
+    if !dsn.is_file() {
+        return Err(InputRefused::new(ToolErrorKind::file_not_found(dsn), dsn_refusal()).into());
+    }
+    if !extension_is(dsn, "dsn") {
+        return Err(InputRefused::invalid("dsn_path", dsn_refusal()).into());
     }
     if !extension_is(ses_output, "ses") {
-        bail!("SES output must have the .ses extension");
+        return Err(InputRefused::invalid(
+            "ses_output_path",
+            "SES output must have the .ses extension".to_string(),
+        )
+        .into());
     }
     if ses_output.exists() {
-        bail!("SES output already exists: {}", ses_output.display());
+        return Err(InputRefused::existing(
+            ses_output,
+            format!("SES output already exists: {}", ses_output.display()),
+        )
+        .into());
     }
     // write_diagnostics refuses to replace this file, but only once routing is
     // over: refuse now rather than after a run that can take many minutes.
     let diagnostics = diagnostics_path(ses_output);
     if diagnostics.exists() {
-        bail!(
-            "Freerouting diagnostics output already exists: {}",
-            diagnostics.display()
-        );
+        return Err(InputRefused::existing(
+            &diagnostics,
+            format!(
+                "Freerouting diagnostics output already exists: {}",
+                diagnostics.display()
+            ),
+        )
+        .into());
     }
     if let Some(max_passes) = settings.max_passes {
         if !(1..=100).contains(&max_passes) {
@@ -581,6 +598,47 @@ impl SettingsNotApplied {
         error.downcast_ref::<Self>()
     }
 }
+
+/// A DSN or SES path the run refuses before Freerouting starts: the caller's
+/// to correct, with the kind the handler reports it as.
+#[derive(Debug)]
+pub(crate) struct InputRefused {
+    pub(crate) kind: ToolErrorKind,
+    message: String,
+}
+
+impl InputRefused {
+    fn new(kind: ToolErrorKind, message: String) -> Self {
+        Self { kind, message }
+    }
+
+    fn invalid(field: &str, message: String) -> Self {
+        let kind = ToolErrorKind::InvalidArgument {
+            field: field.to_string(),
+            reason: message.clone(),
+        };
+        Self::new(kind, message)
+    }
+
+    /// An output path that already exists, which a run never replaces.
+    fn existing(path: &Path, message: String) -> Self {
+        let paths = vec![copperpour_sexp::paths::display_path(path)];
+        Self::new(ToolErrorKind::Conflict { paths }, message)
+    }
+
+    /// The [`InputRefused`] `error` carries.
+    pub(crate) fn in_error(error: &anyhow::Error) -> Option<&Self> {
+        error.downcast_ref::<Self>()
+    }
+}
+
+impl std::fmt::Display for InputRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for InputRefused {}
 
 /// Freerouting 2.5's `BatchOptimizer` reads an improvement threshold above 0
 /// and below 0.1 as a fraction and multiplies it by 100, so such a value never

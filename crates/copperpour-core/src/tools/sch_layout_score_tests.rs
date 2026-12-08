@@ -19,6 +19,8 @@ const TOOL: &str = "compare_schematic_layout";
 
 #[path = "sch_layout_area_style_tests.rs"]
 mod area_style;
+#[path = "sch_layout_score_geometry_tests.rs"]
+mod geometry;
 #[path = "sch_layout_project_variable_tests.rs"]
 mod project_variables;
 #[path = "sch_layout_properties_tests.rs"]
@@ -150,6 +152,26 @@ async fn wire(handler: &McpHandler, sheet: &Sheet, wires: &[[f64; 4]]) {
         .map(|&[x1, y1, x2, y2]| json!({"x1": x1, "y1": y1, "x2": x2, "y2": y2}))
         .collect();
     ok(handler, sheet, "batch_add_wire", json!({"wires": wires})).await;
+}
+
+async fn delete_junction_at(handler: &McpHandler, sheet: &Sheet, x: f64, y: f64) {
+    let at_point = |node: &SexpNode| {
+        copperpour_sexp::schematic::parse_at(node)
+            .is_some_and(|(a, b, _)| (a - x).abs() < 1e-6 && (b - y).abs() < 1e-6)
+    };
+    let tree = sheet.tree();
+    let junction = tree
+        .find_all("junction")
+        .into_iter()
+        .find(|node| at_point(node))
+        .unwrap_or_else(|| panic!("no junction at ({x}, {y}) before deletion"))
+        .find_str("uuid")
+        .unwrap();
+    ok(handler, sheet, "batch_delete", json!({"uuids": [junction]})).await;
+    assert!(
+        !sheet.tree().find_all("junction").into_iter().any(at_point),
+        "junction remains at ({x}, {y}) after deletion"
+    );
 }
 
 fn reasons(result: &Value) -> String {
@@ -814,6 +836,106 @@ async fn changed_embedded_pin_numbers_block_a_same_identity_comparison() {
 }
 
 #[tokio::test]
+async fn a_sheet_port_rename_changes_the_pin_key_even_if_its_net_stays_the_same() {
+    let handler = handler().await;
+    let before = Sheet::input("sheet_pin_edges/sheet_pin_edges.kicad_sch");
+    let after = before.fork();
+    ok(
+        &handler,
+        &after,
+        "edit_sheet_pin",
+        json!({"sheet_name": "child", "pin_name": "A", "new_name": "RENAMED"}),
+    )
+    .await;
+    let result = compare(&handler, &before, &after, &[]).await;
+    assert_verdict(&result, "blocked");
+    assert_eq!(
+        result["reasons"],
+        json!(["the move changes which pins the sheet places"]),
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn disconnecting_ch1_out_reports_the_lost_sheet_pin() {
+    let handler = handler().await;
+    let before = Sheet::input("multichannel_mixer.kicad_sch");
+    let after = before.fork();
+    ok(
+        &handler,
+        &after,
+        "batch_delete",
+        json!({"uuids": ["2ef04f8e-711c-48e4-9835-d2e3e602ced5"]}),
+    )
+    .await;
+    let result = compare(&handler, &before, &after, &[]).await;
+    assert_verdict(&result, "blocked");
+    // Only the lost pin is compared: the baseline net list also names IC1
+    // pin 3 from the op-amp's unselected body style, which KiCad keeps on
+    // vbias.
+    let [reason] = result["reasons"].as_array().unwrap().as_slice() else {
+        panic!("expected exactly one reason: {result}");
+    };
+    let lost = reason
+        .as_str()
+        .and_then(|reason| reason.split_once(" would lose "));
+    assert_eq!(
+        lost.map(|(_, lost)| lost),
+        Some("[sheet 8b945230-5f99-4834-98ec-44a11b86c8e7 pin OUT]"),
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn removing_a_label_reports_the_name_derived_from_the_remaining_pins() {
+    let handler = handler().await;
+    let before = Sheet::input(SPARSE);
+    let after = before.fork();
+    let tree = before.tree();
+    let label = tree
+        .find_all("label")
+        .into_iter()
+        .find(|label| label.get(1).and_then(SexpNode::as_str) == Some("SIG_C"))
+        .unwrap();
+    let uuid = label.find_str("uuid").unwrap();
+    ok(&handler, &after, "batch_delete", json!({"uuids": [uuid]})).await;
+    let result = compare(&handler, &before, &after, &[]).await;
+    assert_verdict(&result, "blocked");
+    assert_eq!(
+        result["reasons"],
+        json!([
+            "the net of [R1 pin 2, R2 pin 1] would be renamed from SIG_C to Net-(R1-Pad2)",
+            "net SIG_C no longer has its baseline name and scope on the sheet"
+        ]),
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn adding_a_label_to_a_lone_pin_reports_its_unnamed_baseline() {
+    let handler = handler().await;
+    let unnamed = Sheet::input("route_elbows_kicad10.kicad_sch");
+    let named = unnamed.fork();
+    ok(
+        &handler,
+        &named,
+        "add_schematic_net_label",
+        json!({"net": "PROBE", "x": 50.8, "y": 54.61}),
+    )
+    .await;
+    let result = compare(&handler, &unnamed, &named, &[]).await;
+    assert_verdict(&result, "blocked");
+    assert_eq!(
+        result["reasons"],
+        json!([
+            "the net of [R1 pin 2] would be renamed from (unnamed) to PROBE",
+            "net PROBE has a new name or scope on the sheet"
+        ]),
+        "{result}"
+    );
+}
+
+#[tokio::test]
 async fn replacing_a_local_label_with_a_global_label_is_not_layout_only() {
     let handler = handler().await;
     let before = Sheet::input(SPARSE);
@@ -1009,6 +1131,21 @@ async fn simple_wire_joints_exclude_pins_and_labels() {
 
 #[tokio::test]
 async fn unavailable_geometry_is_null_on_either_side_of_a_comparison() {
+    let unavailable = [
+        "component_overlap",
+        "wire_overlap",
+        "dangling_wire_end",
+        "floating_label",
+        "unconnected_pin",
+        "text_overlap_body",
+        "wire_pin_text_overlap",
+        "pin_contact",
+        "short_pin_wire",
+        "wire_symbol_clearance",
+        "wire_bends",
+        "split_runs",
+        "redundant_power_symbols",
+    ];
     let handler = handler().await;
     let intact = Sheet::input(SPARSE);
     let missing = intact.fork();
@@ -1025,21 +1162,17 @@ async fn unavailable_geometry_is_null_on_either_side_of_a_comparison() {
         assert!(reasons(&result).contains(crate::tools::UNRESOLVED_PIN_GEOMETRY));
         let unresolved = result[side]["bounds_unresolved"].as_array().unwrap();
         assert!(unresolved.contains(&json!("R1")) && unresolved.contains(&json!("R2")));
-        for key in [
-            "component_overlap",
-            "unconnected_pin",
-            "wire_bends",
-            "pin_contact",
-            "short_pin_wire",
-            "wire_symbol_clearance",
-        ] {
-            assert_eq!(result[side][key], Value::Null);
-            assert_eq!(result["delta"].get(key), Some(&Value::Null));
-            assert!(result["not_compared"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(key)));
+        let not_compared = result["not_compared"].as_array().unwrap();
+        for key in unavailable {
+            assert_eq!(result[side].get(key), Some(&Value::Null), "{key}: {result}");
+            assert_eq!(
+                result["delta"].get(key),
+                Some(&Value::Null),
+                "{key}: {result}"
+            );
+            assert!(not_compared.contains(&json!(key)), "{key}: {result}");
         }
+        assert_eq!(result[side].get("power_symbols"), Some(&Value::Null));
         assert_eq!(result["delta"]["wire_length_mm"], 0.0);
     }
 }
@@ -1073,25 +1206,7 @@ async fn a_power_pin_mid_wire_connects_only_with_the_junction() {
     wire(&handler, &before, &[[x - 12.7, y, x + 12.7, y]]).await;
     ok(&handler, &before, "add_junction", json!({"x": x, "y": y})).await;
     let after = before.fork();
-    let junction = before
-        .tree()
-        .find_all("junction")
-        .into_iter()
-        .find(|node| {
-            copperpour_sexp::schematic::parse_at(node)
-                .is_some_and(|(a, b, _)| (a - x).abs() < 1e-6 && (b - y).abs() < 1e-6)
-        })
-        .unwrap()
-        .find_str("uuid")
-        .unwrap()
-        .to_owned();
-    ok(
-        &handler,
-        &after,
-        "batch_delete",
-        json!({"uuids": [junction]}),
-    )
-    .await;
+    delete_junction_at(&handler, &after, x, y).await;
     let result = compare(&handler, &before, &after, &[]).await;
     assert_verdict(&result, "blocked");
     assert!(reasons(&result).contains("R2 pin 1"), "{result}");
@@ -1134,17 +1249,23 @@ fn collinear_overlap_is_invariant_under_wire_and_endpoint_order() {
         y2,
         uuid: None,
     };
-    let long = wire([0.0, 0.0, 10.0, 0.0]);
-    for (other, expected) in [
-        ([0.0, 0.0, 10.0, 0.0], true),
-        ([5.0, 0.0, 15.0, 0.0], true),
-        ([10.0, 0.0, 15.0, 0.0], false),
-        ([5.0, 0.0, 5.5, 0.00009], false),
+    let directions = |[x1, y1, x2, y2]: [f64; 4]| [wire([x1, y1, x2, y2]), wire([x2, y2, x1, y1])];
+    let horizontal = [0.0, 0.0, 10.0, 0.0];
+    for (first, other, expected) in [
+        (horizontal, horizontal, true),
+        (horizontal, [5.0, 0.0, 15.0, 0.0], true),
+        (horizontal, [10.0, 0.0, 15.0, 0.0], false),
+        (horizontal, [5.0, 0.0, 5.5, 0.00009], false),
+        // Projection rounding can give these touching diagonals a positive overlap.
+        ([7.62, 7.62, 12.7, 12.7], [24.13, 24.13, 12.7, 12.7], false),
+        // The shared endpoint projects onto both axes; the other endpoint must too.
+        ([20.32, 12.7, 12.7, 12.7], [20.32, 20.32, 12.7, 12.7], false),
     ] {
-        let [x1, y1, x2, y2] = other;
-        for short in [wire(other), wire([x2, y2, x1, y1])] {
-            assert_eq!(collinear_overlap(&long, &short), expected);
-            assert_eq!(collinear_overlap(&short, &long), expected);
+        for first in directions(first) {
+            for second in directions(other) {
+                assert_eq!(collinear_overlap(&first, &second), expected);
+                assert_eq!(collinear_overlap(&second, &first), expected);
+            }
         }
     }
 }

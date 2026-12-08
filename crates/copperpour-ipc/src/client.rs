@@ -28,7 +28,7 @@ pub use teardrops::{
     diff_nodes, legacy_teardrops_in_board_text, supports_teardrop_settings,
     teardrop_targets_from_items, IpcTeardropApplied, IpcTeardropApplyOutcome, IpcTeardropEdit,
     IpcTeardropRefusal, IpcTeardropSettings, IpcTeardropTarget, IpcTeardropTargetKind,
-    IpcTeardropZone, TeardropReadError, TEARDROP_SETTINGS_MIN_KICAD_VERSION,
+    IpcTeardropZone, TeardropReadError, DIFF_NODES_LIMIT, TEARDROP_SETTINGS_MIN_KICAD_VERSION,
 };
 pub use text_edit::TextTargetError;
 
@@ -47,6 +47,15 @@ const LAYER_NAME_BUDGET: std::time::Duration = std::time::Duration::from_secs(10
 /// How long a command waits for KiCad's reply when the caller has no deadline
 /// of its own. Long enough for slow board operations like a zone refill.
 const COMMAND_RECV_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long `SaveDocument` waits for KiCad's reply. KiCad answers a save
+/// only once the file is written: on a local disk a board of 1,125 footprints
+/// (85 MB) took 3.9 s on KiCad 10.0.8, but a save of an 855-footprint board to
+/// a shared workspace outlasted [`COMMAND_RECV_TIMEOUT`] while the file was
+/// written. Past this bound the reply counts as lost, and the save's outcome
+/// is unknown.
+const SAVE_DOCUMENT_RECV_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const _: () = assert!(SAVE_DOCUMENT_RECV_TIMEOUT.as_secs() > COMMAND_RECV_TIMEOUT.as_secs());
 
 /// How long a command waits to hand its request to the transport. The socket
 /// is already dialed by then, so this only bounds a send queue that will not
@@ -1452,6 +1461,14 @@ impl std::fmt::Display for PreflightRefusal {
 
 impl std::error::Error for PreflightRefusal {}
 
+/// KiCad's reply did not decode as an IPC response envelope with a known
+/// status. The client puts it under an [`IpcOutcomeUnknown`], so the caller
+/// still treats the command's outcome as unknown, and lets it tell a
+/// malformed reply from one that never arrived.
+#[derive(Debug, thiserror::Error)]
+#[error("the reply is not a well-formed KiCad IPC response")]
+pub struct MalformedReply;
+
 /// The request was sent, but no authoritative response was obtained.
 #[derive(Debug)]
 pub struct IpcOutcomeUnknown {
@@ -1459,13 +1476,47 @@ pub struct IpcOutcomeUnknown {
     pub reason: String,
 }
 
+impl IpcOutcomeUnknown {
+    /// The advice appended to the diagnostic when the caller may have written.
+    pub const MUTATION_RETRY_ADVICE: &str =
+        ". Do not retry the mutation until the live board has been reconciled";
+
+    /// Diagnostic for a caller that knows the failed exchange was read-only.
+    pub fn read_failure(&self) -> String {
+        format!(
+            "KiCad could not complete IPC read {}: {}",
+            self.command, self.reason
+        )
+    }
+
+    fn format_read_error(error: &anyhow::Error) -> String {
+        error
+            .downcast_ref::<Self>()
+            .map_or_else(|| format!("{error:#}"), Self::read_failure)
+    }
+}
+
 impl std::fmt::Display for IpcOutcomeUnknown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "KiCad IPC outcome unknown for {}: {}. Do not retry the mutation until the live board has been reconciled", self.command, self.reason)
+        write!(
+            f,
+            "KiCad IPC outcome unknown for {}: {}{}",
+            self.command,
+            self.reason,
+            Self::MUTATION_RETRY_ADVICE
+        )
     }
 }
 
 impl std::error::Error for IpcOutcomeUnknown {}
+
+/// A zone [`KiCadIpcClient::add_zone`] created: its id when KiCad reported
+/// one, and how the refill KiCad was asked for after it went.
+#[derive(Debug)]
+pub struct AddedZone {
+    pub id: Option<String>,
+    pub refill: Result<()>,
+}
 
 fn verify_after_write<T>(
     command: &str,
@@ -1844,24 +1895,22 @@ impl KiCadIpcClient {
             window.deadline = Some(receive_started + recv_timeout + window.budget);
         }
 
-        let response = kiapi::common::ApiResponse::decode(reply.as_slice()).map_err(|error| {
-            anyhow::Error::new(IpcOutcomeUnknown {
+        let malformed = |reason: String| {
+            anyhow::Error::new(MalformedReply).context(IpcOutcomeUnknown {
                 command: type_name.to_string(),
-                reason: format!("Failed to decode ApiResponse: {error}"),
+                reason,
             })
-        })?;
+        };
+        let response = kiapi::common::ApiResponse::decode(reply.as_slice())
+            .map_err(|error| malformed(format!("Failed to decode ApiResponse: {error}")))?;
 
         // A response without an envelope status is malformed, not success.
-        let status = response.status.as_ref().ok_or_else(|| IpcOutcomeUnknown {
-            command: type_name.to_string(),
-            reason: "KiCad IPC response is missing its status".to_string(),
-        })?;
-        let code = kiapi::common::ApiStatusCode::try_from(status.status).map_err(|_| {
-            IpcOutcomeUnknown {
-                command: type_name.to_string(),
-                reason: "unknown response status code".into(),
-            }
-        })?;
+        let status = response
+            .status
+            .as_ref()
+            .ok_or_else(|| malformed("KiCad IPC response is missing its status".to_string()))?;
+        let code = kiapi::common::ApiStatusCode::try_from(status.status)
+            .map_err(|_| malformed("unknown response status code".to_string()))?;
         if late {
             // BeginCommit has no known id yet; EndCommit may have published.
             // Neither may be followed by a blind drop.
@@ -1881,7 +1930,8 @@ impl KiCadIpcClient {
                 status.error_message.clone()
             };
             if deadline.is_some() {
-                debug!("[BETA] IPC health probe ← {}", code.as_str_name());
+                // A deadline is a health probe's or a save's; name which.
+                debug!("[BETA] IPC {} ← {}", type_name, code.as_str_name());
             } else {
                 debug!("[BETA] IPC ← error: {} ({})", msg, code.as_str_name());
             }
@@ -1932,6 +1982,26 @@ impl KiCadIpcClient {
             operation,
             COMMAND_RECV_TIMEOUT,
             std::time::Duration::from_secs(30),
+            false,
+        )
+    }
+
+    /// Recover a late write using an exact snapshot, which must be one
+    /// `kicad_pcb` S-expression, and require typed acknowledgement of the
+    /// commit boundaries.
+    pub fn run_commit_recovering_checked_in<T>(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        description: &str,
+        operation: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        self.run_commit_recovering_with_limits(
+            document,
+            description,
+            operation,
+            COMMAND_RECV_TIMEOUT,
+            std::time::Duration::from_secs(30),
+            true,
         )
     }
 
@@ -1942,12 +2012,42 @@ impl KiCadIpcClient {
         operation: impl FnOnce(&Self) -> Result<T>,
         receive_timeout: std::time::Duration,
         budget: std::time::Duration,
+        checked: bool,
     ) -> Result<T> {
-        anyhow::ensure!(
-            self.get_board_document()? == document,
-            "recovery target changed before batch"
-        );
-        let contents = self.recovery_snapshot_in(document.clone())?;
+        let snapshot = || {
+            anyhow::ensure!(
+                self.get_board_document()? == document,
+                "recovery target changed before batch"
+            );
+            self.recovery_snapshot_in(document.clone(), checked)
+        };
+        // A checked rollback is proven by byte equality with this snapshot,
+        // so it must be a board: the post-drop read then is one too.
+        let contents = if checked {
+            snapshot()
+                .and_then(|contents| {
+                    let root = copperpour_sexp::parse_sexp(&contents)
+                        .context("the reply does not parse")?;
+                    // `parse_sexp` wraps several top-level forms, or a list
+                    // and a tail it cannot parse, in one list whose first
+                    // child is no atom; text that opens with an atom is
+                    // refused by the leading `(`.
+                    anyhow::ensure!(
+                        contents.trim_start().starts_with('(')
+                            && matches!(root.get(0), Some(copperpour_sexp::SexpNode::Atom(head)) if head == "kicad_pcb"),
+                        "the reply is not a kicad_pcb document"
+                    );
+                    Ok(contents)
+                })
+                .map_err(|error| {
+                    PreflightRefusal::check_failed(format!(
+                        "Cannot read the pre-commit recovery snapshot: {}",
+                        IpcOutcomeUnknown::format_read_error(&error)
+                    ))
+                })?
+        } else {
+            snapshot()?
+        };
         let scoped = Self {
             socket_path: self.socket_path.clone(),
             ambiguous_candidates: self.ambiguous_candidates.clone(),
@@ -1967,10 +2067,10 @@ impl KiCadIpcClient {
                 deadline: None,
             })),
         };
-        scoped.run_commit(description, operation)
+        scoped.run_commit_with_reply_policy(description, operation, checked)
     }
 
-    fn recover_late_batch(&self, commit_id: &str) -> Result<()> {
+    fn recover_late_batch(&self, commit_id: &str, checked: bool) -> Result<()> {
         let window = self.recovery.as_ref().context("no batch recovery window")?;
         let (document, contents) = {
             let window = window
@@ -1983,30 +2083,53 @@ impl KiCadIpcClient {
             self.get_board_document()? == document,
             "recovery target changed before drop"
         );
-        self.drop_commit(commit_id)?;
+        if checked {
+            self.end_commit_checked(
+                commit_id,
+                kiapi::common::commands::CommitAction::CmaDrop,
+                "",
+            )?;
+        } else {
+            self.drop_commit(commit_id)?;
+        }
         anyhow::ensure!(
             self.get_board_document()? == document,
             "recovery target changed after drop"
         );
-        let observed = self.recovery_snapshot_in(document)?;
+        let observed = self.recovery_snapshot_in(document, checked)?;
         self.recovery_remaining()?;
         anyhow::ensure!(observed == contents, "live snapshot differs after rollback");
         Ok(())
     }
 
-    fn recovery_snapshot_in(
+    /// Read the exact bound board's serialized contents without saving.
+    pub fn save_verified_board_snapshot_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
     ) -> Result<String> {
-        let response = unpack_required::<kiapi::common::commands::SavedDocumentResponse>(
-            self.send_command(
-                &kiapi::common::commands::SaveDocumentToString {
-                    document: Some(document.clone()),
-                },
-                "kiapi.common.commands.SaveDocumentToString",
-            )?,
-            "SaveDocumentToString",
+        self.recovery_snapshot_in(document, true)
+    }
+
+    fn recovery_snapshot_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        checked: bool,
+    ) -> Result<String> {
+        let reply = self.send_command(
+            &kiapi::common::commands::SaveDocumentToString {
+                document: Some(document.clone()),
+            },
+            "kiapi.common.commands.SaveDocumentToString",
         )?;
+        let response: kiapi::common::commands::SavedDocumentResponse = if checked {
+            unpack_typed(
+                reply,
+                "SaveDocumentToString",
+                "kiapi.common.commands.SavedDocumentResponse",
+            )?
+        } else {
+            unpack_required(reply, "SaveDocumentToString")?
+        };
         anyhow::ensure!(
             response.document.as_ref() == Some(&document),
             "snapshot response names a different or missing document"
@@ -2892,6 +3015,32 @@ impl KiCadIpcClient {
         }
     }
 
+    /// As [`Self::get_items_of_types_in`], requiring KiCad's typed
+    /// `GetItemsResponse`: a missing or unrelated reply is refused, not read as
+    /// a board without such items, while a typed reply with no items is an
+    /// empty list. A reply naming another board is refused.
+    pub fn get_items_of_types_verified_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        item_types: &[kiapi::common::types::KiCadObjectType],
+    ) -> Result<Vec<prost_types::Any>> {
+        let reply = self.get_items_response_in(document.clone(), item_types)?;
+        let response: kiapi::common::commands::GetItemsResponse =
+            unpack_typed(reply, "GetItems", "kiapi.common.commands.GetItemsResponse")?;
+        ensure_item_request_ok(response.status, "item retrieval")?;
+        if let Some(observed) = response.header.and_then(|header| header.document) {
+            anyhow::ensure!(
+                observed == document
+                    || matches!(
+                        (board_document_path(&observed), board_document_path(&document)),
+                        (Some(observed), Some(expected)) if observed == expected
+                    ),
+                "GetItems response names a different board"
+            );
+        }
+        Ok(response.items)
+    }
+
     fn get_items_response_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
@@ -2936,6 +3085,20 @@ impl KiCadIpcClient {
         expected: &str,
         kiid: impl Fn(&M) -> Option<&kiapi::common::types::Kiid>,
     ) -> Result<std::collections::BTreeMap<String, M>> {
+        Ok(self
+            .read_item_inventory_in_order(document, kind, expected, kiid)?
+            .into_iter()
+            .collect())
+    }
+
+    /// Read typed items in KiCad's order, rejecting invalid or ambiguous replies.
+    pub fn read_item_inventory_in_order<M: Message + Default>(
+        &self,
+        document: &kiapi::common::types::DocumentSpecifier,
+        kind: kiapi::common::types::KiCadObjectType,
+        expected: &str,
+        kiid: impl Fn(&M) -> Option<&kiapi::common::types::Kiid>,
+    ) -> Result<Vec<(String, M)>> {
         let reply = self.get_items_response_in(document.clone(), &[kind])?;
         let response: kiapi::common::commands::GetItemsResponse =
             unpack_typed(reply, "GetItems", "kiapi.common.commands.GetItemsResponse")?;
@@ -2950,7 +3113,8 @@ impl KiCadIpcClient {
                 "GetItems response names a different board"
             );
         }
-        let mut inventory = std::collections::BTreeMap::new();
+        let mut inventory = Vec::with_capacity(response.items.len());
+        let mut ids = std::collections::BTreeSet::new();
         for item in response.items {
             anyhow::ensure!(
                 crate::builders::any_is(&item, expected),
@@ -2962,11 +3126,9 @@ impl KiCadIpcClient {
                 .map(|id| id.value.as_str())
                 .filter(|id| !id.is_empty())
                 .with_context(|| format!("{expected} has no readable KIID"))?;
-            anyhow::ensure!(
-                !inventory.contains_key(id),
-                "duplicate KIID '{id}' in inventory"
-            );
-            inventory.insert(id.to_owned(), item);
+            let id = id.to_owned();
+            anyhow::ensure!(ids.insert(id.clone()), "duplicate KIID '{id}' in inventory");
+            inventory.push((id, item));
         }
         Ok(inventory)
     }
@@ -3506,13 +3668,21 @@ impl KiCadIpcClient {
         }
     }
 
-    /// Save the open board document.
+    /// Save the open board document, waiting up to
+    /// [`SAVE_DOCUMENT_RECV_TIMEOUT`] for KiCad to finish writing it.
     pub fn save_board(&self) -> Result<()> {
         let doc = self.get_board_document()?;
         let cmd = kiapi::common::commands::SaveDocument {
             document: Some(doc),
         };
-        self.send_command(&cmd, "kiapi.common.commands.SaveDocument")?;
+        // As a deadline, so NNG's request timer, which resends after 60 s by
+        // default, cannot send the save a second time while KiCad writes.
+        self.send_command_with_deadline(
+            &cmd,
+            "kiapi.common.commands.SaveDocument",
+            SAVE_DOCUMENT_RECV_TIMEOUT,
+            Some(std::time::Instant::now() + SAVE_DOCUMENT_RECV_TIMEOUT),
+        )?;
         Ok(())
     }
 
@@ -3723,7 +3893,7 @@ impl KiCadIpcClient {
             }
             Ok(Err(operation_error)) => {
                 if operation_error.downcast_ref::<LateReply>().is_some() {
-                    return match self.recover_late_batch(&commit_id) {
+                    return match self.recover_late_batch(&commit_id, checked) {
                         Ok(()) => Err(anyhow::Error::new(IpcBatchRecovered { commit_id })),
                         Err(recovery_error) => Err(operation_error.context(IpcOutcomeUnknown {
                             command: "batch recovery".into(),
@@ -4183,22 +4353,32 @@ impl KiCadIpcClient {
     /// The refill is part of the operation rather than the caller's problem: a
     /// zone created over IPC arrives unfilled, so without it the user sees an
     /// outline and no copper and reasonably concludes the tool did nothing.
-    pub fn add_zone(&self, spec: &crate::builders::ZoneSpec<'_>) -> Result<Option<String>> {
+    ///
+    /// An error KiCad answered with a status means no zone was created. An
+    /// error carrying [`IpcOutcomeUnknown`] means the reply to `CreateItems`
+    /// was lost: the zone may exist, so inspect the board before adding it
+    /// again. Once the zone exists, the refill's outcome is reported beside
+    /// its id: a refill KiCad refuses leaves the zone in place, and adding it
+    /// again would duplicate it.
+    pub fn add_zone(&self, spec: &crate::builders::ZoneSpec<'_>) -> Result<AddedZone> {
         let net_code = self.resolve_net_code(spec.net_name)?;
         let zone = crate::builders::build_zone(spec, net_code);
         let any = crate::builders::pack_any(&zone, "kiapi.board.types.Zone");
         let created = self.create_items_returning(vec![any])?;
-        self.refill_zones()?;
+        // The zone exists from here on: a refill that fails is reported
+        // beside it, not in place of it.
+        let refill = self.refill_zones();
         // Discriminate on the declared type, never on whether a decode happens
         // to succeed — see `builders::any_is` for why that distinction cost
         // every synced footprint its graphics (#244).
-        Ok(created
+        let id = created
             .iter()
             .find(|item| crate::builders::any_is(item, "kiapi.board.types.Zone"))
             .and_then(|item| kiapi::board::types::Zone::decode(item.value.as_slice()).ok())
             .and_then(|zone| zone.id)
             .map(|id| id.value)
-            .filter(|id| !id.is_empty()))
+            .filter(|id| !id.is_empty());
+        Ok(AddedZone { id, refill })
     }
 
     /// One BGA-fanout element: a via and the stub track reaching it.
@@ -7782,6 +7962,7 @@ mod recovery_tests {
         Late,
         Exhausted,
         DropFailed,
+        DropWrongReplyType,
         Changed,
         TargetChanged,
         Malformed,
@@ -7804,6 +7985,13 @@ mod recovery_tests {
     const HUNG: Duration = Duration::from_secs(30);
 
     fn exercise(scenario: Scenario) -> (Result<()>, Vec<String>, Duration) {
+        exercise_with_policy(scenario, false)
+    }
+
+    fn exercise_with_policy(
+        scenario: Scenario,
+        checked: bool,
+    ) -> (Result<()>, Vec<String>, Duration) {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let address = format!(
             "inproc://bounded-recovery-{}",
@@ -7946,7 +8134,11 @@ mod recovery_tests {
                         }
                         response.message = Some(pack_any(
                             &kiapi::common::commands::EndCommitResponse {},
-                            "kiapi.common.commands.EndCommitResponse",
+                            if matches!(scenario, Scenario::DropWrongReplyType) {
+                                "kiapi.common.commands.BeginCommitResponse"
+                            } else {
+                                "kiapi.common.commands.EndCommitResponse"
+                            },
                         ));
                     }
                     other => panic!("unexpected {other}"),
@@ -7969,6 +8161,7 @@ mod recovery_tests {
             },
             RECEIVE_TIMEOUT,
             BUDGET,
+            checked,
         );
         let elapsed = started.elapsed();
         drop(release);
@@ -8009,6 +8202,41 @@ mod recovery_tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn checked_recovery_needs_a_typed_drop_reply_and_an_exact_restored_snapshot() {
+        for (scenario, recovered, snapshots) in [
+            (Scenario::Late, true, 2),
+            (Scenario::DropWrongReplyType, false, 1),
+        ] {
+            let (result, calls, _) = exercise_with_policy(scenario, true);
+            let failure = IpcFailure::from_error(result.unwrap_err());
+            if recovered {
+                assert!(matches!(failure, IpcFailure::Recovered(_)), "{failure:?}");
+            } else {
+                assert!(matches!(failure, IpcFailure::Uncertain(_)), "{failure:?}");
+            }
+            assert_eq!(calls.iter().filter(|s| *s == "Ping").count(), 1);
+            let actions = calls
+                .iter()
+                .filter(|s| s.starts_with("action:"))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                actions,
+                [&format!(
+                    "action:{}",
+                    kiapi::common::commands::CommitAction::CmaDrop as i32
+                )]
+            );
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|s| *s == "SaveDocumentToString")
+                    .count(),
+                snapshots
+            );
+        }
     }
 
     #[test]
@@ -8124,7 +8352,7 @@ mod recovery_tests {
         let client = KiCadIpcClient::new(address);
         let outcome = (|| -> Result<()> {
             let document = client.find_open_board(&board)?;
-            let before = client.recovery_snapshot_in(document.clone())?;
+            let before = client.save_verified_board_snapshot_in(document.clone())?;
             let track = crate::builders::build_track("", 0, "F.Cu", 0.25, 5.0, 5.0, 6.0, 5.0);
             let result = client.run_commit_recovering_with_limits(
                 document.clone(),
@@ -8138,6 +8366,7 @@ mod recovery_tests {
                 },
                 Duration::from_millis(500),
                 Duration::from_secs(5),
+                true,
             );
             let error = match result {
                 Err(error) => error,
@@ -8148,7 +8377,7 @@ mod recovery_tests {
                 "{error:#}"
             );
             anyhow::ensure!(
-                client.recovery_snapshot_in(document)? == before,
+                client.save_verified_board_snapshot_in(document)? == before,
                 "live board was not restored"
             );
             Ok(())
@@ -8789,6 +9018,46 @@ mod footprint_graphics_tests {
             })
             .collect();
         assert_eq!(flags, [(true, true), (false, true)]);
+    }
+
+    /// #949: a library polygon whose last point repeats its first reaches
+    /// KiCad open with that point, placed and turned, so KiCad keeps it, as
+    /// placement, the refresh and the sync's replace all build it here.
+    #[test]
+    fn a_polygon_repeating_its_first_point_is_sent_open_with_every_point() {
+        use kiapi::common::types::graphic_shape::Geometry;
+        let poly = |points: Vec<(f64, f64)>| IpcGraphicDefinition::Poly {
+            points,
+            layer: "B.SilkS".to_string(),
+            width: 0.12,
+            line_style: crate::IpcLineStyle::Solid,
+            filled: true,
+        };
+        let graphics = vec![
+            poly(vec![
+                (-3.18, 7.52),
+                (-3.18, 8.0),
+                (-3.66, 7.52),
+                (-3.18, 7.52),
+            ]),
+            poly(vec![(-3.18, 7.52), (-3.18, 8.0), (-3.66, 7.52)]),
+        ];
+        let fp = build(&graphics, 100.0, 50.0, 30.0);
+        let outlines: Vec<_> = shapes(&fp)
+            .iter()
+            .map(
+                |shape| match shape.shape.as_ref().unwrap().geometry.as_ref().unwrap() {
+                    Geometry::Polygon(set) => set.polygons[0].outline.clone().unwrap(),
+                    other => panic!("expected a polygon, got {other:?}"),
+                },
+            )
+            .collect();
+        assert_eq!(outlines.len(), 2);
+        assert!(!outlines[0].closed);
+        assert_eq!(outlines[0].nodes.len(), 4);
+        assert_eq!(outlines[0].nodes.first(), outlines[0].nodes.last());
+        assert!(outlines[1].closed);
+        assert_eq!(outlines[1].nodes.len(), 3);
     }
 
     /// KiCad keeps a footprint text's angle as placed, 180° here, and turns

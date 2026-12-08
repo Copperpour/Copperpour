@@ -7,7 +7,14 @@ use super::*;
 fn the_response_names_the_collection_in_the_plural_and_the_count_in_the_singular() {
     let design = unassigned_design();
     let plan = plan_sync(UNASSIGNED, &design, &board_with(vec![]));
-    let result = sync_response(&plan, "ready", 1, false, &ResponseOptions::default());
+    let result = sync_response(
+        &plan,
+        "ready",
+        1,
+        &ResponseOptions::default(),
+        Path::new("test.kicad_pcb"),
+        SyncExecution::Preview,
+    );
     let text = match result.content.first() {
         Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
         other => panic!("expected text content, got {other:?}"),

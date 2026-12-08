@@ -409,3 +409,91 @@ async fn served_dry_run_on_kicad_10_0_6_refuses_them_naming_10_0_7() {
         );
     }
 }
+
+/// Each custom pad polygon outline of `instance`, mutably.
+fn custom_outlines(
+    instance: &mut kiapi::board::types::FootprintInstance,
+    mut edit: impl FnMut(&mut kiapi::common::types::PolyLine),
+) -> usize {
+    let mut outlines = 0;
+    for item in &mut instance.definition.as_mut().unwrap().items {
+        if !item.type_url.ends_with("kiapi.board.types.Pad") {
+            continue;
+        }
+        let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap();
+        for layer in &mut pad.pad_stack.as_mut().unwrap().copper_layers {
+            for shape in &mut layer.custom_shapes {
+                if let Some(kiapi::common::types::graphic_shape::Geometry::Polygon(set)) = shape
+                    .shape
+                    .as_mut()
+                    .and_then(|shape| shape.geometry.as_mut())
+                {
+                    for polygon in &mut set.polygons {
+                        edit(polygon.outline.as_mut().unwrap());
+                        outlines += 1;
+                    }
+                }
+            }
+        }
+        item.value = pad.encode_to_vec();
+    }
+    outlines
+}
+
+/// #1216: a custom pad polygon that repeats its first point plans no change
+/// in any form KiCad reports it: sent open with all 157 points, as the
+/// refresh and placement send it; held closed with 157 after the board is
+/// saved and reopened; and closed with 156, as a footprint placed before
+/// #1216 has it. The comparison treats them as one loop, as for graphics.
+#[test]
+fn a_custom_pad_polygon_with_its_repeated_point_matches_the_library_in_every_form() {
+    const VQFN29_ID: &str = "Package_DFN_QFN:Texas_RQM0029A_VQFN-29_4x4mm_P0.4mm";
+    const VQFN29: &str =
+        include_str!("../../../../tests/fixtures/pad_primitives_vqfn29_kicad10.kicad_mod");
+    // A placed footprint to refresh from the VQFN-29: KiCad's VQFN-20
+    // capture under the VQFN-29's library id, so the update is the VQFN-29
+    // as the refresh sends it.
+    let (capture, _) = CUSTOM_PAD_CAPTURES[0];
+    let mut seed = kiapi::board::types::FootprintInstance::decode(capture).unwrap();
+    let id = seed.definition.as_mut().unwrap().id.as_mut().unwrap();
+    let (nickname, entry) = VQFN29_ID.split_once(':').unwrap();
+    id.library_nickname = nickname.to_string();
+    id.entry_name = entry.to_string();
+    let library = parse_library_footprint(VQFN29_ID, VQFN29).unwrap();
+    let refresh = |current: &kiapi::board::types::FootprintInstance| {
+        build_updated_instance(
+            current,
+            &library,
+            two_layers(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            Resets::default(),
+        )
+        .unwrap()
+    };
+    let sent = kiapi::board::types::FootprintInstance::decode(refresh(&seed).item.value.as_slice())
+        .unwrap();
+    let mut open = sent.clone();
+    assert_eq!(
+        custom_outlines(&mut open, |outline| {
+            assert!(!outline.closed);
+            assert_eq!(outline.nodes.len(), 157);
+        }),
+        4
+    );
+    let mut reopened = sent.clone();
+    custom_outlines(&mut reopened, |outline| outline.closed = true);
+    let mut before = sent.clone();
+    custom_outlines(&mut before, |outline| {
+        outline.closed = true;
+        outline.nodes.pop();
+    });
+    for (state, current) in [
+        ("sent", &open),
+        ("reopened", &reopened),
+        ("placed before", &before),
+    ] {
+        let changed = refresh(current).changed_domains;
+        assert!(changed.is_empty(), "{state}: {changed:?}");
+    }
+}

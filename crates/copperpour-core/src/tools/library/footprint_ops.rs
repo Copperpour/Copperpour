@@ -130,8 +130,8 @@ fn point_toward(from: (f64, f64), toward: (f64, f64), d: f64) -> (f64, f64) {
 }
 
 /// Ordered vertices of a rectangle outline whose corner nearest `(px, py)` is
-/// chamfered by `chamfer` mm (clamped to 40% of the shorter side) — the F.Fab
-/// pin-1 marker. Clockwise, KiCAD footprint Y-down.
+/// chamfered by `chamfer` mm (clamped to 40% of the shorter side) for the fab
+/// pin-1 marker. Clockwise, KiCad footprint Y-down.
 pub(super) fn chamfered_rect_points(
     min_x: f64,
     min_y: f64,
@@ -334,6 +334,7 @@ fn pin1_dot(
     pin: &PadGeom,
     pads: &[PadGeom],
     bounds: (f64, f64, f64, f64),
+    silk_layer: &'static str,
 ) -> Option<footprint_kicad10::Graphic> {
     const RADIUS: f64 = 0.15;
     const STROKE: f64 = 0.1;
@@ -380,10 +381,40 @@ fn pin1_dot(
             center: (x, y),
             end: (x + RADIUS, y),
         },
-        layer: "F.SilkS",
+        layer: silk_layer,
         width: STROKE,
         filled: true,
     })
+}
+
+pub(super) struct FootprintLayers {
+    courtyard: &'static [&'static str],
+    silk: &'static str,
+    fab: &'static str,
+}
+
+impl FootprintLayers {
+    pub(super) const FRONT: Self = Self {
+        courtyard: &["F.CrtYd"],
+        silk: "F.SilkS",
+        fab: "F.Fab",
+    };
+
+    fn for_pad_sides(front: bool, back: bool) -> Self {
+        match (front, back) {
+            (false, true) => Self {
+                courtyard: &["B.CrtYd"],
+                silk: "B.SilkS",
+                fab: "B.Fab",
+            },
+            (true, true) => Self {
+                courtyard: &["F.CrtYd", "B.CrtYd"],
+                ..Self::FRONT
+            },
+            // Technical-layer-only pads also use the front drawings.
+            _ => Self::FRONT,
+        }
+    }
 }
 
 /// Build the courtyard, silkscreen, fab outline and pin-1 marker (silk dot +
@@ -394,7 +425,7 @@ fn pin1_dot(
 pub(super) fn build_footprint_graphics(
     args: &serde_json::Value,
     pads: &[PadGeom],
-    courtyard_layers: &[&'static str],
+    layers: &FootprintLayers,
     silkscreen: Silkscreen,
 ) -> FootprintOutlines {
     use footprint_kicad10::{Graphic, Shape};
@@ -442,7 +473,8 @@ pub(super) fn build_footprint_graphics(
         start: (cmin_x, cmin_y),
         end: (cmax_x, cmax_y),
     };
-    let mut graphics: Vec<_> = courtyard_layers
+    let mut graphics: Vec<_> = layers
+        .courtyard
         .iter()
         .map(|&layer| line(courtyard.clone(), layer, 0.05))
         .collect();
@@ -471,7 +503,7 @@ pub(super) fn build_footprint_graphics(
                         } else {
                             ((across, start), (across, end))
                         };
-                        graphics.push(line(Shape::Line { start, end }, "F.SilkS", SILK_WIDTH));
+                        graphics.push(line(Shape::Line { start, end }, layers.silk, SILK_WIDTH));
                     }
                 }
             }
@@ -488,7 +520,7 @@ pub(super) fn build_footprint_graphics(
                         start: (outline.0, outline.1),
                         end: (outline.2, outline.3),
                     },
-                    "F.SilkS",
+                    layers.silk,
                     SILK_WIDTH,
                 ));
             }
@@ -499,30 +531,31 @@ pub(super) fn build_footprint_graphics(
     // pads — fab is a documentation layer, not subject to silk-over-pad rules.
     let (fmin_x, fmin_y, fmax_x, fmax_y) = body_box.unwrap_or((pmin_x, pmin_y, pmax_x, pmax_y));
 
-    if let Some(i1) = pin1_index(pads) {
+    let fab = if let Some(i1) = pin1_index(pads) {
         let p1 = &pads[i1];
 
         // Fab outline with the pin-1 corner chamfered.
         let chamfer = (0.25 * (fmax_x - fmin_x).min(fmax_y - fmin_y)).clamp(0.3, 1.0);
         let points = chamfered_rect_points(fmin_x, fmin_y, fmax_x, fmax_y, p1.x, p1.y, chamfer);
-        graphics.push(line(Shape::Poly { points }, "F.Fab", 0.1));
-
         if silkscreen != Silkscreen::None {
-            graphics.extend(pin1_dot(p1, pads, (fmin_x, fmin_y, fmax_x, fmax_y)));
+            graphics.extend(pin1_dot(
+                p1,
+                pads,
+                (fmin_x, fmin_y, fmax_x, fmax_y),
+                layers.silk,
+            ));
         }
+        Shape::Poly { points }
     } else {
         // No pads to mark pin 1 against — plain fab rectangle.
-        graphics.push(line(
-            Shape::Rect {
-                start: (fmin_x, fmin_y),
-                end: (fmax_x, fmax_y),
-            },
-            "F.Fab",
-            0.1,
-        ));
-    }
+        Shape::Rect {
+            start: (fmin_x, fmin_y),
+            end: (fmax_x, fmax_y),
+        }
+    };
+    graphics.push(line(fab, layers.fab, 0.1));
 
-    // Reference above the courtyard (F.SilkS), value below it (F.Fab).
+    // Reference above the courtyard, value below it.
     FootprintOutlines {
         graphics,
         reference_at: (cx, cmin_y - 1.0),
@@ -530,9 +563,29 @@ pub(super) fn build_footprint_graphics(
     }
 }
 
+/// Which pads choose the courtyard sides.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CourtyardSides {
+    /// Every pad's sides, with any through hole counting as both sides.
+    AllPads,
+    /// Copper pads only. A non-plated hole marks no side, as in KiCad's own
+    /// SMD connector footprints with locating holes. Only the EasyEDA
+    /// importer uses it.
+    #[cfg_attr(not(feature = "jlcpcb"), allow(dead_code))]
+    CopperPads,
+}
+
 pub(crate) async fn handle_create_footprint(
     args: &serde_json::Value,
+    ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    create_footprint(args, ctx, CourtyardSides::AllPads).await
+}
+
+pub(crate) async fn create_footprint(
+    args: &serde_json::Value,
     _ctx: &ToolContext,
+    courtyard_sides: CourtyardSides,
 ) -> anyhow::Result<CallToolResult> {
     let output = get_path(args, "output")?;
     // Both are schema-required. Defaulting them meant a call with neither
@@ -627,10 +680,13 @@ pub(crate) async fn handle_create_footprint(
         } else {
             vec!["*.Cu", "*.Mask"]
         };
-        let both = matches!(pad_type.as_str(), "thru_hole" | "np_thru_hole")
-            || layer_names.contains(&"*.Cu");
-        front |= both || layer_names.contains(&"F.Cu");
-        back |= both || layer_names.contains(&"B.Cu");
+        let marks_sides = courtyard_sides == CourtyardSides::AllPads || pad_type != "np_thru_hole";
+        if marks_sides {
+            let both = matches!(pad_type.as_str(), "thru_hole" | "np_thru_hole")
+                || layer_names.contains(&"*.Cu");
+            front |= both || layer_names.contains(&"F.Cu");
+            back |= both || layer_names.contains(&"B.Cu");
+        }
         let layers = kicad_pad_layers(&layer_names);
 
         // KiCad keeps a pad's orientation in [0, 360) (`EDA_ANGLE::Normalize`).
@@ -761,14 +817,9 @@ pub(crate) async fn handle_create_footprint(
     let pad_geoms: Vec<PadGeom> = pads.iter().map(|pad| pad.geometry.clone()).collect();
 
     // Courtyard, silk, fab and pin-1 marker, derived from the pads and body.
-    let courtyard_layers: &[_] = match (front, back) {
-        (true, true) => &["F.CrtYd", "B.CrtYd"],
-        (false, true) => &["B.CrtYd"],
-        // Preserve the front courtyard for pads defined on technical layers only.
-        _ => &["F.CrtYd"],
-    };
+    let layers = FootprintLayers::for_pad_sides(front, back);
     let outlines = (!pad_geoms.is_empty())
-        .then(|| build_footprint_graphics(args, &pad_geoms, courtyard_layers, silkscreen));
+        .then(|| build_footprint_graphics(args, &pad_geoms, &layers, silkscreen));
     let model_sexp = build_model_sexp(args);
 
     let attr = if pad_geoms.iter().any(|p| p.pad_type == "smd") {
@@ -801,11 +852,11 @@ pub(crate) async fn handle_create_footprint(
             "Reference",
             "REF**",
             reference_at,
-            "F.SilkS",
+            layers.silk,
             false,
             text_font,
         ),
-        footprint_kicad10::field_sexp("Value", name, value_at, "F.Fab", false, text_font),
+        footprint_kicad10::field_sexp("Value", name, value_at, layers.fab, false, text_font),
         footprint_kicad10::field_sexp("Datasheet", "", (0.0, 0.0), "F.Fab", true, hidden_font),
         footprint_kicad10::field_sexp("Description", "", (0.0, 0.0), "F.Fab", true, hidden_font),
     ] {

@@ -1296,6 +1296,7 @@ mod tests {
             .env(CHILD, "1")
             .env("APPDATA", home.path())
             .env("HOME", home.path())
+            .env(crate::app_dirs::HOME_OVERRIDE, home.path())
             .env("COPPERPOUR_STATE_DIR", home.path().join("state"))
             .output()
             .unwrap();

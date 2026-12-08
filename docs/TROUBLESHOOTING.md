@@ -64,7 +64,8 @@ Check `recovery.evidence.rejected_items` for the item statuses KiCad reported. `
 
 The apply was aborted after a late IPC reply, not published. Copperpour confirmed
 the known commit was dropped and compared a fresh serialized live snapshot
-with the exact target's pre-apply snapshot. This reports `board_state: unchanged`,
+with the exact target's pre-apply snapshot, which it had checked was one
+complete S-expression with a `kicad_pcb` root. This reports `board_state: unchanged`,
 `drop_confirmed: true`, and `retry_safe: false`. Review the live board and run a
 fresh dry run before deciding whether to apply again; do not replay the old
 apply automatically or edit the saved file as a workaround.
@@ -798,7 +799,7 @@ callable tools, the fix is to make the *first* listing complete:
 ```
 
 in `copperpour.toml` in the working directory, or a `settings.json` beside the binary. Every toolset is then loaded at
-startup, so `tools/list` carries all 309 tools from the first call.
+startup, so `tools/list` carries all 319 tools from the first call.
 
 It is off by default because it costs what the router exists to save: roughly
 25K tokens per listing instead of ~2K. Turn it on only if your client needs it.
@@ -900,7 +901,7 @@ persistently across restarts.
 
 Unlike VS Code Copilot ([#325](https://github.com/mixelpixx/Konnect/issues/325)),
 no client-side tool cap has been observed, so `eager_toolsets = true` fully
-resolves it: the first listing carries the whole catalog (all 309 tools) and
+resolves it: the first listing carries the whole catalog (all 319 tools) and
 every tool resolves with no further loading. Prefer
 `settings.json` beside the binary — a harness-spawned server may run with a
 redirected environment that never sees a user-profile config file. Then

@@ -269,10 +269,7 @@ pub(super) fn footprint_root_at(content: &str, reference: &str) -> Option<(f64, 
         .filter_map(|(start, end)| copperpour_sexp::parse_sexp(&content[start..end]).ok())
         .filter(|node| node.head() == Some("footprint"))
         .find(|node| footprint_reference(node).as_deref() == Some(reference))
-        .and_then(|node| {
-            let at = node.find("at")?;
-            Some((at.get_f64(1)?, at.get_f64(2)?, at.get_f64(3).unwrap_or(0.0)))
-        })
+        .and_then(|node| copperpour_sexp::board::footprint_placement(&node).ok())
 }
 
 /// A dry run on the closed-file path: the updates are prepared exactly as an
@@ -375,25 +372,32 @@ pub(super) fn update_footprint_placement(
     footprint: &str,
     update: FootprintPlacementUpdate,
 ) -> anyhow::Result<String> {
+    // The root placement is `(at ...)`, or `(transform ...)` in KiCad 10.99 files (#74).
     let at_ranges: Vec<_> = find_direct_child_blocks(footprint, "footprint")
         .into_iter()
-        .filter(|(start, end)| {
-            copperpour_sexp::parse_sexp(&footprint[*start..*end])
-                .ok()
-                .is_some_and(|node| node.head() == Some("at"))
+        .filter_map(|(start, end)| {
+            let head = copperpour_sexp::parse_sexp(&footprint[start..end]).ok()?;
+            matches!(head.head(), Some("at" | "transform"))
+                .then(|| (start, end, head.head() == Some("transform")))
         })
         .collect();
-    let [(at_start, at_end)] = at_ranges.as_slice() else {
-        anyhow::bail!("footprint must contain exactly one root placement (at ...) block");
+    let [(at_start, at_end, is_transform)] = at_ranges.as_slice() else {
+        anyhow::bail!(
+            "footprint must contain exactly one root placement (at ...) or (transform ...) block"
+        );
     };
-    let at = copperpour_sexp::parse_sexp(&footprint[*at_start..*at_end])?;
-    let old_x = at
-        .get_f64(1)
-        .context("footprint root placement has an invalid X position")?;
-    let old_y = at
-        .get_f64(2)
-        .context("footprint root placement has an invalid Y position")?;
-    let old_rotation = at.get_f64(3).unwrap_or(0.0);
+    let (old_x, old_y, old_rotation) = if *is_transform {
+        copperpour_sexp::board::footprint_placement(&copperpour_sexp::parse_sexp(footprint)?)?
+    } else {
+        let at = copperpour_sexp::parse_sexp(&footprint[*at_start..*at_end])?;
+        (
+            at.get_f64(1)
+                .context("footprint root placement has an invalid X position")?,
+            at.get_f64(2)
+                .context("footprint root placement has an invalid Y position")?,
+            at.get_f64(3).unwrap_or(0.0),
+        )
+    };
 
     // A move preserves the existing orientation *exactly as spelled* — it is
     // not this tool's business to renormalise an angle the caller did not ask
@@ -428,7 +432,11 @@ pub(super) fn update_footprint_placement(
         vec![SexpEdit::replace(
             *at_start,
             *at_end,
-            format_at(x, y, rotation),
+            if *is_transform {
+                super::footprint_data::format_transform(x, y, rotation)
+            } else {
+                format_at(x, y, rotation)
+            },
         )],
     );
     let updated = match update {
@@ -812,16 +820,26 @@ pub(super) fn flip_footprint_block(footprint: &str, stack: CopperStack) -> anyho
     if root.head() != Some("footprint") {
         anyhow::bail!("expected a footprint root");
     }
-    let (root_at_start, root_at_end) = exactly_one_direct_child(footprint, "footprint", "at")?;
-    let (x, y, angle, suffix) = at_components(&footprint[root_at_start..root_at_end])?;
+    // KiCad 10.99 spells the root placement `(transform ...)`; children stay mirrored as before (#74).
+    let root_placement = if root.find("transform").is_some() {
+        let (start, end) = exactly_one_direct_child(footprint, "footprint", "transform")?;
+        let (x, y, angle) = copperpour_sexp::board::footprint_placement(&root)?;
+        let flipped = normalize_angle_180(-angle);
+        (
+            start,
+            end,
+            super::footprint_data::format_transform(x, y, flipped),
+        )
+    } else {
+        let (start, end) = exactly_one_direct_child(footprint, "footprint", "at")?;
+        let (x, y, angle, suffix) = at_components(&footprint[start..end])?;
+        let flipped = normalize_angle_180(-angle);
+        (start, end, format_at_with_suffix(x, y, flipped, &suffix))
+    };
     let (root_layer_start, root_layer_end) =
         exactly_one_direct_child(footprint, "footprint", "layer")?;
     let mut edits = vec![
-        SexpEdit::replace(
-            root_at_start,
-            root_at_end,
-            format_at_with_suffix(x, y, normalize_angle_180(-angle), &suffix),
-        ),
+        SexpEdit::replace(root_placement.0, root_placement.1, root_placement.2),
         SexpEdit::replace(
             root_layer_start,
             root_layer_end,
@@ -999,15 +1017,12 @@ pub(super) fn prepare_closed_board_footprint_side(
             None => footprint_ref.as_deref() == Some(reference),
         };
         if named {
-            let at = footprint.find("at");
+            let at = copperpour_sexp::board::footprint_placement(&footprint).unwrap_or_default();
             targets.push(ClosedBoardTarget {
                 span: (start, end),
                 uuid,
                 reference: footprint_ref,
-                at: (
-                    at.and_then(|at| at.get_f64(1)).unwrap_or_default(),
-                    at.and_then(|at| at.get_f64(2)).unwrap_or_default(),
-                ),
+                at: (at.0, at.1),
             });
         }
     }

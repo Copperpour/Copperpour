@@ -325,11 +325,10 @@ pub fn build_via(
     }
 }
 
-/// KiCad's default thermal-relief geometry. Kept as a constant because the
-/// S-expression fallback in `add_zone` writes the same numbers as
-/// `(thermal_gap …)` / `(thermal_bridge_width …)` — the two paths must produce
-/// the same zone or a board grown half over IPC and half over the file would
-/// fill differently.
+/// KiCad's default thermal-relief gap and spoke width for a new zone, and
+/// `add_zone`'s default for both on its IPC and S-expression paths alike — the
+/// two paths must produce the same zone or a board grown half over IPC and
+/// half over the file would fill differently.
 pub const ZONE_THERMAL_RELIEF_MM: f64 = 0.5;
 
 /// `(hatch edge 0.508)` — the border hatch pcbnew gives a freshly drawn zone.
@@ -354,6 +353,14 @@ pub struct ZoneSpec<'a> {
     pub priority: u32,
     /// How the pour attaches to pads on its net.
     pub connection: kiapi::board::types::ZoneConnectionStyle,
+    /// Gap between a pad and the pour round its thermal relief.
+    pub thermal_gap_mm: f64,
+    /// Width of a thermal relief's spokes.
+    pub thermal_spoke_width_mm: f64,
+    /// Which isolated islands KiCad's fill removes.
+    pub island_mode: kiapi::board::types::IslandRemovalMode,
+    /// The smallest island kept under `IrmArea`.
+    pub min_island_area_mm2: f64,
 }
 
 fn closed_polygon_outline(
@@ -385,9 +392,9 @@ fn closed_polygon_outline(
 /// hand KiCad a fill that ignores every clearance it knows about.
 pub fn build_zone(spec: &ZoneSpec<'_>, net_code: i32) -> kiapi::board::types::Zone {
     use kiapi::board::types::{
-        CopperZoneSettings, IslandRemovalMode, ThermalSpokeSettings, ZoneBorderSettings,
-        ZoneBorderStyle, ZoneConnectionSettings, ZoneCornerSmoothingMode, ZoneFillMode,
-        ZoneTeardropSettings, ZoneTeardropType, ZoneType,
+        CopperZoneSettings, ThermalSpokeSettings, ZoneBorderSettings, ZoneBorderStyle,
+        ZoneConnectionSettings, ZoneCornerSmoothingMode, ZoneFillMode, ZoneTeardropSettings,
+        ZoneTeardropType, ZoneType,
     };
 
     let outline = closed_polygon_outline(spec.points.iter().map(|&(x, y)| vec2(x, y)));
@@ -396,8 +403,8 @@ pub fn build_zone(spec: &ZoneSpec<'_>, net_code: i32) -> kiapi::board::types::Zo
         connection: Some(ZoneConnectionSettings {
             zone_connection: spec.connection as i32,
             thermal_spokes: Some(ThermalSpokeSettings {
-                width: Some(distance(ZONE_THERMAL_RELIEF_MM)),
-                gap: Some(distance(ZONE_THERMAL_RELIEF_MM)),
+                width: Some(distance(spec.thermal_spoke_width_mm)),
+                gap: Some(distance(spec.thermal_gap_mm)),
                 angle: Some(kiapi::common::types::Angle {
                     value_degrees: 45.0,
                 }),
@@ -405,8 +412,12 @@ pub fn build_zone(spec: &ZoneSpec<'_>, net_code: i32) -> kiapi::board::types::Zo
         }),
         clearance: Some(distance(spec.clearance_mm)),
         min_thickness: Some(distance(spec.min_thickness_mm)),
-        island_mode: IslandRemovalMode::IrmAlways as i32,
-        min_island_area: 0,
+        island_mode: spec.island_mode as i32,
+        // In nm². A board file keeps the area to 10⁻⁶ mm² (KiCad 10.0.8
+        // `pcb_io_kicad_sexpr_parser.cpp:8271-8276`), so it is sent at that
+        // resolution and the live zone holds what its save reloads.
+        min_island_area: ((spec.min_island_area_mm2 * 1_000_000.0).round() as u64)
+            .saturating_mul(1_000_000),
         fill_mode: ZoneFillMode::ZfmSolid as i32,
         // Only read when fill_mode is ZFM_HATCHED.
         hatch_settings: None,
@@ -785,6 +796,18 @@ pub fn board_arc(
 /// `import_svg_logo` to place flattened SVG artwork as filled board graphics
 /// (stroke width 0) and by footprint placement for `fp_poly` outlines and
 /// non-cardinal-rotation rectangles, which keep their stroke width.
+///
+/// An outline whose last point repeats its first goes out open, so KiCad
+/// keeps that point, as it does when it loads the footprint from its file
+/// (#949). KiCad 10.0.8's `UnpackPolyLine` (`common/api/api_utils.cpp`)
+/// appends the nodes, then calls `SetClosed( closed )`, and on a closed chain
+/// `SHAPE_LINE_CHAIN::SetClosed` runs `mergeFirstLastPointIfNeeded`, which
+/// drops that point. KiCad's parity check (`shapeNeedsUpdate`) compares point
+/// counts, so a footprint sent closed is reported as `lib_footprint_mismatch`.
+/// The file parser (`parsePCB_SHAPE`) starts from `EDA_SHAPE::SetPolyPoints( {} )`,
+/// a closed outline from `SHAPE_POLY_SET::NewOutline`, and only appends, so the
+/// merge never runs there; a board saved after an open send holds the same
+/// points as KiCad's own save.
 pub fn board_polygon(
     layer: &str,
     width_mm: f64,
@@ -793,19 +816,24 @@ pub fn board_polygon(
 ) -> kiapi::board::types::BoardGraphicShape {
     let polygons = outlines
         .iter()
-        .map(|pts| kiapi::common::types::PolygonWithHoles {
-            outline: Some(kiapi::common::types::PolyLine {
-                nodes: pts
-                    .iter()
-                    .map(|&(x, y)| kiapi::common::types::PolyLineNode {
-                        geometry: Some(kiapi::common::types::poly_line_node::Geometry::Point(
-                            vec2(x, y),
-                        )),
-                    })
-                    .collect(),
-                closed: true,
-            }),
-            holes: vec![],
+        .map(|pts| {
+            let nodes: Vec<kiapi::common::types::PolyLineNode> = pts
+                .iter()
+                .map(|&(x, y)| kiapi::common::types::PolyLineNode {
+                    geometry: Some(kiapi::common::types::poly_line_node::Geometry::Point(vec2(
+                        x, y,
+                    ))),
+                })
+                .collect();
+            // Compared in nanometres, as KiCad compares the points it merges.
+            let repeats_first = nodes.len() > 1 && nodes.first() == nodes.last();
+            kiapi::common::types::PolygonWithHoles {
+                outline: Some(kiapi::common::types::PolyLine {
+                    nodes,
+                    closed: !repeats_first,
+                }),
+                holes: vec![],
+            }
         })
         .collect();
 
@@ -816,6 +844,52 @@ pub fn board_polygon(
             polygons,
         }),
     )
+}
+
+/// Whether `footprint` holds a polygon outline sent open, as [`board_polygon`]
+/// sends one whose last point repeats its first (#949), among its graphics or
+/// its custom pads' primitives.
+///
+/// KiCad holds such an outline open until the board is saved and reopened.
+/// Its library parity check (`shapeNeedsUpdate` for graphics and
+/// `primitiveNeedsUpdate` for pad primitives, KiCad 10.0.8
+/// `pcbnew/drc/drc_test_provider_library_parity.cpp`) compares outlines with
+/// `SHAPE_LINE_CHAIN::CompareGeometry`, whose `Simplify` drops a closed
+/// outline's repeated point but keeps an open one's, so the PCB Editor's DRC
+/// can report `lib_footprint_mismatch` for the footprint until then.
+pub fn footprint_holds_open_polygon(footprint: &kiapi::board::types::FootprintInstance) -> bool {
+    use prost::Message;
+
+    fn open(shape: &kiapi::board::types::BoardGraphicShape) -> bool {
+        matches!(
+            shape.shape.as_ref().and_then(|shape| shape.geometry.as_ref()),
+            Some(kiapi::common::types::graphic_shape::Geometry::Polygon(set))
+                if set.polygons.iter().any(|polygon| {
+                    polygon.outline.as_ref().is_some_and(|outline| !outline.closed)
+                })
+        )
+    }
+    let Some(definition) = footprint.definition.as_ref() else {
+        return false;
+    };
+    definition.items.iter().any(|item| {
+        if any_is(item, "kiapi.board.types.BoardGraphicShape") {
+            kiapi::board::types::BoardGraphicShape::decode(item.value.as_slice())
+                .is_ok_and(|shape| open(&shape))
+        } else if any_is(item, "kiapi.board.types.Pad") {
+            kiapi::board::types::Pad::decode(item.value.as_slice()).is_ok_and(|pad| {
+                pad.pad_stack.as_ref().is_some_and(|stack| {
+                    stack
+                        .copper_layers
+                        .iter()
+                        .flat_map(|layer| &layer.custom_shapes)
+                        .any(open)
+                })
+            })
+        } else {
+            false
+        }
+    })
 }
 
 /// Styling flags and stroke width for a [`kiapi::board::types::BoardText`].
@@ -1070,7 +1144,11 @@ pub(crate) mod tests {
                 min_thickness_mm: 0.25,
                 name: "ground pour",
                 priority: 2,
-                connection: ZoneConnectionStyle::ZcsFull,
+                connection: ZoneConnectionStyle::ZcsPthThermal,
+                thermal_gap_mm: 0.3,
+                thermal_spoke_width_mm: 0.4,
+                island_mode: IslandRemovalMode::IrmArea,
+                min_island_area_mm2: 0.1234567,
             },
             7,
         );
@@ -1120,12 +1198,18 @@ pub(crate) mod tests {
             settings.min_thickness.expect("min thickness").value_nm,
             250_000
         );
+        let connection = settings.connection.expect("connection");
         assert_eq!(
-            settings.connection.expect("connection").zone_connection,
-            ZoneConnectionStyle::ZcsFull as i32
+            connection.zone_connection,
+            ZoneConnectionStyle::ZcsPthThermal as i32
         );
+        let spokes = connection.thermal_spokes.expect("thermal spokes");
+        assert_eq!(spokes.gap.expect("thermal gap").value_nm, 300_000);
+        assert_eq!(spokes.width.expect("spoke width").value_nm, 400_000);
         assert_eq!(settings.fill_mode, ZoneFillMode::ZfmSolid as i32);
-        assert_eq!(settings.island_mode, IslandRemovalMode::IrmAlways as i32);
+        assert_eq!(settings.island_mode, IslandRemovalMode::IrmArea as i32);
+        // nm², at the 10⁻⁶ mm² a board file keeps.
+        assert_eq!(settings.min_island_area, 123_457_000_000);
     }
 
     /// A zone must go over the wire unfilled: the fill polygons are KiCad's to
@@ -1144,6 +1228,10 @@ pub(crate) mod tests {
                 name: "",
                 priority: 0,
                 connection: kiapi::board::types::ZoneConnectionStyle::ZcsThermal,
+                thermal_gap_mm: ZONE_THERMAL_RELIEF_MM,
+                thermal_spoke_width_mm: ZONE_THERMAL_RELIEF_MM,
+                island_mode: kiapi::board::types::IslandRemovalMode::IrmAlways,
+                min_island_area_mm2: 0.0,
             },
             1,
         );
@@ -1167,6 +1255,10 @@ pub(crate) mod tests {
                     name: "",
                     priority: 0,
                     connection: kiapi::board::types::ZoneConnectionStyle::ZcsThermal,
+                    thermal_gap_mm: ZONE_THERMAL_RELIEF_MM,
+                    thermal_spoke_width_mm: ZONE_THERMAL_RELIEF_MM,
+                    island_mode: kiapi::board::types::IslandRemovalMode::IrmAlways,
+                    min_island_area_mm2: 0.0,
                 },
                 1,
             );
@@ -1491,6 +1583,102 @@ pub(crate) mod tests {
             }
             _ => panic!("expected Polygon geometry"),
         }
+    }
+
+    /// #949: an outline whose last point repeats its first goes out open
+    /// with every point, so KiCad keeps the point; any other stays closed.
+    /// Equal is judged in nanometres, as KiCad merges points.
+    #[test]
+    fn polygon_repeating_its_first_point_goes_out_open_with_every_point() {
+        let outline = |points: Vec<(f64, f64)>| match board_polygon("F.SilkS", 0.0, true, &[points])
+            .shape
+            .unwrap()
+            .geometry
+            .unwrap()
+        {
+            Geometry::Polygon(poly_set) => poly_set.polygons[0].outline.clone().unwrap(),
+            _ => panic!("expected Polygon geometry"),
+        };
+        let repeated = outline(vec![
+            (-3.18, 7.52),
+            (-3.18, 8.0),
+            (-3.66, 7.52),
+            (-3.18, 7.52),
+        ]);
+        assert!(!repeated.closed);
+        assert_eq!(repeated.nodes.len(), 4);
+        assert_eq!(repeated.nodes.first(), repeated.nodes.last());
+        let within_a_nanometre = outline(vec![
+            (-3.18, 7.52),
+            (-3.18, 8.0),
+            (-3.66, 7.52),
+            (-3.180_000_000_1, 7.52),
+        ]);
+        assert!(!within_a_nanometre.closed);
+        assert_eq!(within_a_nanometre.nodes.len(), 4);
+        let plain = outline(vec![(-3.18, 7.52), (-3.18, 8.0), (-3.66, 7.52)]);
+        assert!(plain.closed);
+        assert_eq!(plain.nodes.len(), 3);
+        let one_point = outline(vec![(1.0, 2.0)]);
+        assert!(one_point.closed);
+    }
+
+    /// #949: a footprint holds an open polygon when one of its graphics, or
+    /// a custom pad's primitive, repeats its first point; KiCad's parity
+    /// check compares both the same way.
+    #[test]
+    fn a_footprint_holds_an_open_polygon_in_its_graphics_or_its_pad_primitives() {
+        let repeated = vec![(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.0, 0.0)];
+        let plain = vec![(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)];
+        let graphic = |points: &Vec<(f64, f64)>| {
+            pack_any(
+                &board_polygon("F.SilkS", 0.12, true, std::slice::from_ref(points)),
+                "kiapi.board.types.BoardGraphicShape",
+            )
+        };
+        let pad = |points: &Vec<(f64, f64)>| {
+            pack_any(
+                &kiapi::board::types::Pad {
+                    pad_stack: Some(kiapi::board::types::PadStack {
+                        copper_layers: vec![kiapi::board::types::PadStackLayer {
+                            custom_shapes: vec![board_polygon(
+                                "F.Cu",
+                                0.0,
+                                true,
+                                std::slice::from_ref(points),
+                            )],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                "kiapi.board.types.Pad",
+            )
+        };
+        let footprint = |items: Vec<prost_types::Any>| kiapi::board::types::FootprintInstance {
+            definition: Some(kiapi::board::types::Footprint {
+                items,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(footprint_holds_open_polygon(&footprint(vec![
+            graphic(&plain),
+            graphic(&repeated),
+        ])));
+        assert!(footprint_holds_open_polygon(&footprint(vec![
+            graphic(&plain),
+            pad(&repeated),
+        ])));
+        assert!(!footprint_holds_open_polygon(&footprint(vec![
+            graphic(&plain),
+            pad(&plain),
+        ])));
+        assert!(!footprint_holds_open_polygon(&footprint(Vec::new())));
+        assert!(!footprint_holds_open_polygon(
+            &kiapi::board::types::FootprintInstance::default()
+        ));
     }
 
     #[test]

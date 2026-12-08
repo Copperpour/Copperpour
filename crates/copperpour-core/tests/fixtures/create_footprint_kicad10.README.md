@@ -1,15 +1,19 @@
 # create_footprint round-trip footprints
 
-Four footprints `create_footprint` wrote, each saved again by KiCad, used to
+Six footprints `create_footprint` wrote, each saved again by KiCad, used to
 check that `create_footprint` writes the KiCad 10 format KiCad itself writes
 (#711): `kicad-cli fp upgrade --force` of its file gives the file back, UUIDs
 and the generator aside.
 
 ## Provenance
 
-Each file is `kicad-cli fp upgrade --force` (KiCad 10.0.8 on Linux, format
-20260206) of what `create_footprint` wrote, through `tools/call`, for the
-arguments below (`output` aside). Nothing was edited by hand. KiCad gives every
+Each file was saved with `kicad-cli fp upgrade --force` (KiCad 10.0.8 on Linux,
+format 20260206). The initial footprints came from `create_footprint` through
+`tools/call` for the arguments below (`output` aside). To establish the expected
+layers independently for #967, KiCad's `pcbnew` API moved the three `Back*` footprints'
+silk and fab graphics and their Reference and Value to the matching back layers.
+It set `SetMirrored(True)` on those two fields and saved the library before the
+CLI round-trip. KiCad gives every
 item a new UUID on each save and writes `(generator "pcbnew")` where
 `create_footprint` writes `(generator "copperpour")`; the tests mask both and
 compare everything else byte for byte. KiCad on Linux writes LF line endings.
@@ -19,7 +23,9 @@ compare everything else byte for byte. KiCad on Linux writes LF line endings.
 | `create_footprint_smd_body_kicad10.kicad_mod` | `SMD2`: a rect and a roundrect SMD pad given out of order, a body wider than the pads (`body_width` 4, `body_height` 2), a description with quotes, a model with an offset and a rotation | `cdddf82ab88da77e` |
 | `create_footprint_tht_kicad10.kicad_mod` | `THT3`: pads `10` (castellated), `2` (oval drill, rotation 90), an unnumbered NPTH and `3` (rotation -90), no body | `be74b546a4af71d3` |
 | `create_footprint_large_body_kicad10.kicad_mod` | `BOURNS`: two 2.5 x 3 mm SMD pads at x ±5.715 and a custom pad, body 12.62 x 8.48 mm (the size of a Bourns 70AAJ-5-M0) | `245062f4ec850eaa` |
-| `create_footprint_back_kicad10.kicad_mod` | `Back`: two back copper SMD pads and `silkscreen: "none"` | `c748ba100c3fe834` |
+| `create_footprint_back_kicad10.kicad_mod` | `Back`: two back copper SMD pads and `silkscreen: "none"` | `3f732146734ad91c` |
+| `create_footprint_back_outline_kicad10.kicad_mod` | `BackOutline`: same pads, default silkscreen, no body dimensions | `bf39b624abd25775` |
+| `create_footprint_back_body_kicad10.kicad_mod` | `BackBody`: same pads, default silkscreen with a 6 × 3 mm body | `20f4175ea34f111d` |
 
 The arguments, as JSON:
 
@@ -46,6 +52,10 @@ The arguments, as JSON:
           {"number": "2", "type": "smd", "shape": "rect", "x": 2, "y": 0, "width": 1, "height": 1, "layers": ["B.Cu", "B.Mask"]}]}
 ```
 
+For `BackOutline`, use the `Back` arguments with `name` changed and omit
+`silkscreen`. For `BackBody`, use the same arguments as `BackOutline` with
+`name: "BackBody"`, `body_width: 6` and `body_height: 3`.
+
 ## What they show
 
 - KiCad's footprint writer (`PCB_IO_KICAD_SEXPR::format( const FOOTPRINT* )`,
@@ -63,10 +73,18 @@ The arguments, as JSON:
   runs 0.11 mm outside the body, broken where it would come within 0.2 mm of a
   pad (`BOURNS`: silk at x ±6.42, broken at both side pads).
 
-- KiCad preserves the front and back courtyard rectangles for `THT3`. It
-  preserves only the back courtyard for `Back`, where Reference is the only
-  item on `F.SilkS` and the fab chamfer is present.
-- KiCad preserves the interior pin-1 circle in the other three cases.
+- KiCad preserves the front and back courtyard rectangles for `THT3` together
+  with its front silk and fab graphics and fields.
+- The three back-only cases have one `B.CrtYd` rectangle, a chamfered `B.Fab` outline,
+  and mirrored Reference and Value on `B.SilkS` and `B.Fab`. `Back` has no silk graphics.
+  `BackOutline` has a silk rectangle and pin-1 circle on `B.SilkS`. `BackBody` has
+  silk lines and the same pin-1 circle on `B.SilkS`.
+- KiCad 10.0.8 DRC reported zero violations and zero unconnected items on a
+  `pcbnew` test board with the round-tripped `BackOutline` at (10, 10) mm and
+  `BackBody` at (25, 10) mm inside a 40 × 20 mm `Edge.Cuts` rectangle starting at
+  (0, 0). Load both with `pcbnew.FootprintLoad`, assign references U1 and U2 and
+  save the board with `pcbnew.SaveBoard`. Run
+  `kicad-cli pcb drc --exit-code-violations --format json -o drc.json board.kicad_pcb`.
 
 ## Regenerating
 

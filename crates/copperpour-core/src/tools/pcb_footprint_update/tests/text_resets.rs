@@ -162,12 +162,15 @@ fn a_field_missing_only_its_thickness_gets_the_library_thickness() {
         library_id: "Test:Socket".to_string(),
         kiid: "instance-kiid".to_string(),
         changed_domains: prepared.changed_domains.clone(),
+        verify_reloaded_graphics: prepared.verify_reloaded_graphics,
         preserved: prepared.preserved.clone(),
         text_effects: prepared.text_effects.clone(),
         net_ties: Vec::new(),
         before: applied.clone(),
         expected_pads: None,
+        expected_rule_areas: None,
         old_nets: prepared.old_nets.clone(),
+        sends_open_polygon: prepared.sends_open_polygon,
     };
     let unchanged = builders::pack_any(&applied, "kiapi.board.types.FootprintInstance");
     assert_eq!(

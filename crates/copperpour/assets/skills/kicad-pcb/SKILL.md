@@ -247,6 +247,8 @@ an unproved outline is not completion evidence.
   `outline_unproven` like `outline_missing`, not like `pass`; validate a
   non-rectangular board's real fit with KiCad DRC and report `BLOCKED` for the
   unavailable containment proof.
+- `unscored` means no footprint was scored (`footprints_scored: 0`), so nothing
+  was checked. It is never a pass; read `footprints_skipped` for why.
 - `auto_place_from_schematic` returns a deterministic net-clustered starting
   plan for diagnosis. It never writes: `dry_run: false` returns structured
   **plan_blocked**.
@@ -419,17 +421,23 @@ Creates a copper pour area (polygon fill).
 
 ```
 add_zone(board, net_name, layer, points, clearance?, min_width?,
-         name?, priority?, pad_connection?)
+         name?, priority?, pad_connection?, thermal_gap?,
+         thermal_spoke_width?, island_removal?, min_island_area_mm2?)
 ```
 
 - Almost always GND net on both F.Cu and B.Cu
 - `points` is the outline polygon; define it slightly inside the board edge
   (0.5mm inset)
 - `priority` defaults to 0; the higher priority wins where two pours overlap
-- `pad_connection` is `solid` | `thermal` | `none`, defaulting to `thermal`
-  as KiCad does
+- `pad_connection` is `solid` | `thermal` | `thermal_pth` | `none`, defaulting
+  to `thermal` as KiCad does
+- `island_removal` is `always` | `never` | `area`, defaulting to `always`;
+  `list_zones` gives each copper zone's settings under these names
 - With KiCad running on this board the zone is created over IPC and refilled
-  for you, so it appears at once and is in KiCad's undo stack. Without a live
+  for you, so it appears at once and is in KiCad's undo stack. If KiCad is
+  busy when asked to refill, the zone is still created: the result has
+  `zones_refilled: false` and a `warning`. Run `refill_zones` once KiCad is
+  free; do not add the zone again. Without a live
   KiCad it goes into the file instead, and the result says so (`source: file`)
   and carries a `warning` describing the process-local evidence and cold-start
   limitation. A board observed live earlier in this server session fails with

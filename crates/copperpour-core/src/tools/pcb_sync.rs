@@ -14,37 +14,43 @@ pub(super) use footprints::apply_library_fields;
 pub(crate) use live_board::{zone_net, ZoneNet};
 
 use crate::hex::encode_hex;
+use crate::mcp::handler::ToolFailureCapture;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
+use crate::outcome::{self, OutcomeStatus};
 use crate::tools::library::PadFabricationProperty;
 use crate::tools::library_footprint::{
     carries_kicad_10_0_7_fields, carries_net_ties, CarriedByKiCad,
 };
-use crate::tools::pcb_board::{attempt_ipc_write, BoardWrite};
+use crate::tools::pcb_board::{attempt_ipc_write_naming, unready, BoardWrite, UNREADY_STATUSES};
 use crate::tools::{BoundedList, ToolContext};
 use anyhow::Result;
 use copperpour_ipc::gen::kiapi::board::types::SymbolPinInfo;
 use copperpour_ipc::gen::kiapi::common::types::ElectricalPinType;
 use footprints::{
-    additions_missing_pads, carries_symbol_units, kicad_10_0_7_not_carried,
+    additions_missing_pads, adds_rule_areas, carries_symbol_units, kicad_10_0_7_not_carried,
     leave_out_unconnected_pins, library_fields_not_carried, net_ties_not_carried,
     prepare_additions, prepare_replacements, replacements_that_cannot_be_built,
     symbol_units_not_carried, unsupported_features_not_carried, UnpreparedFootprint,
 };
 use live_board::{
-    acknowledged_apply_evidence, build_mutation_items, connected_zone_pads, copper_net_updates,
-    copper_not_moved, create_sync_items_in, footprint_shapes, footprints_still_on_board,
-    kicad_version, snapshot_board, updates_not_carried, verify_board_matches_what_was_sent,
+    acknowledged_apply_drc, acknowledged_apply_evidence, acknowledged_changes,
+    build_mutation_items, connected_zone_pads, copper_connected_to_acknowledged_pads,
+    copper_left_on_old_nets, copper_net_updates, create_sync_items_in, footprint_shapes,
+    footprints_still_on_board, kicad_version, read_copper_items, references_with_open_polygons,
+    snapshot_board, updates_not_carried, verify_board_matches_what_was_sent,
 };
 use netlist::{apply_saved_symbol_flags, parse_exported_netlist, saved_hierarchy_files};
 use plan::{
-    clear_changes, conflict, leave_out_updates, plan_copper_nets, plan_sync_acknowledging,
-    planned_deletions, refresh_revision_with_staging, refuse_plan, restage_additions, skip_parts,
+    changed_pad_count, clear_changes, conflict, leave_out_updates, plan_copper_nets,
+    plan_sync_acknowledging, planned_deletions, refresh_revision_with_staging, refuse_plan,
+    restage_additions, skip_parts,
 };
 use serde::Serialize;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ExportedDesign {
@@ -288,7 +294,7 @@ struct Point {
     y: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 struct Bounds {
     min_x: f64,
     min_y: f64,
@@ -567,8 +573,9 @@ struct CopperNetChange {
 /// What an apply that took acknowledged net changes leaves for DRC (#38).
 #[derive(Debug, Clone, PartialEq)]
 struct AcknowledgedApply {
-    routed_copper: Vec<RoutedCopper>,
-    drc: serde_json::Value,
+    routed_copper: Option<Vec<RoutedCopper>>,
+    drc: Option<serde_json::Value>,
+    drc_complete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -578,6 +585,8 @@ struct SyncPlan {
     counts: SyncCounts,
     changes: Vec<PlannedChange>,
     diagnostics: Vec<SyncDiagnostic>,
+    #[serde(skip)]
+    locked_omission: bool,
     /// Survives a conflict: it is a report about the schematic, not a change
     /// the plan would make.
     unassigned: Vec<UnassignedFootprint>,
@@ -608,6 +617,18 @@ struct SyncPlan {
     /// reports it.
     #[serde(skip)]
     acknowledged_apply: Option<AcknowledgedApply>,
+    /// Set on a plan refused before any edit as a typed error (#1199), which
+    /// `sync_response` reports with `message` and `error`, and as an error.
+    #[serde(skip)]
+    blocked: Option<Blocked>,
+}
+
+/// Why a plan was refused before any edit, as `sync_response` reports it.
+#[derive(Debug, Clone, PartialEq)]
+struct Blocked {
+    message: String,
+    /// `error.reasons`: one per refused part.
+    reasons: Vec<String>,
 }
 
 /// What added footprints were staged beside (#688).
@@ -667,9 +688,9 @@ struct LiveSnapshot {
     staging: StagingEvidence,
     items: BTreeMap<String, prost_types::Any>,
     net_codes: BTreeMap<String, i32>,
-    /// Each net's routed copper as counted, before an unreadable zone marks
-    /// every net routed in `state.routed_nets`.
-    routed_copper: BTreeMap<String, usize>,
+    /// Counts observed before commit. An unreadable zone can belong to any
+    /// net, so the counts are unavailable even if that zone is readable later.
+    routed_copper: Option<BTreeMap<String, usize>>,
     /// The board's vias and copper zones, in KiCad's order, and each as KiCad
     /// listed it, by KIID (#862).
     copper: Vec<CopperItem>,
@@ -701,15 +722,20 @@ struct PreparedFootprint {
     pad_margins: Vec<super::library_footprint::SolderMargins>,
     /// The footprint's own solder mask and paste margins.
     margins: super::library_footprint::SolderMargins,
+    /// The footprint's own zone connection, `None` without the clause.
+    zone_connection: Option<copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle>,
     /// Reference points declared in the library footprint.
     points: Vec<super::library_footprint::LibraryPoint>,
     /// The library's net-tie pad groups, which KiCad's API keeps from 10.0.1
     /// (#85).
     net_ties: Vec<copperpour_ipc::gen::kiapi::board::types::NetTieDefinition>,
+    /// The library's rule areas, which an addition carries as placement does
+    /// (#1244).
+    rule_areas: Vec<super::library_footprint::LibraryRuleArea>,
     /// Library footprint clauses or children that typed placement leaves out.
     unsupported: Vec<String>,
-    width: f64,
-    height: f64,
+    /// The box around everything the footprint sends, footprint-local mm.
+    extent: Bounds,
 }
 
 pub(crate) async fn handle_update_pcb_from_schematic(
@@ -718,6 +744,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
 ) -> Result<CallToolResult> {
     let schematic = crate::tools::get_path(args, "schematic")?;
     let board = crate::tools::get_path(args, "board")?;
+    let refused = |result| sync_refused(result, &board, "unresolved");
     let dry_run = args["dry_run"].as_bool().unwrap_or(true);
     let expected_revision = args["expected_plan_revision"].as_str().map(str::to_string);
     let delete_without_symbols = args["delete_footprints_without_symbols"]
@@ -725,27 +752,27 @@ pub(crate) async fn handle_update_pcb_from_schematic(
         .unwrap_or(false);
     let options = ResponseOptions::from_args(args);
     if !dry_run && expected_revision.is_none() {
-        return Ok(CallToolResult::error_kind(
+        return Ok(refused(CallToolResult::error_kind(
             crate::mcp::error::ToolErrorKind::InvalidArgument {
                 field: "expected_plan_revision".to_string(),
                 reason: "required when dry_run is false".to_string(),
             },
             "Apply requires the plan revision returned by a current dry run.",
-        ));
+        )));
     }
     let acknowledged = match &args["acknowledged_net_changes"] {
         serde_json::Value::Null => BTreeSet::new(),
         value => match serde_json::from_value::<Vec<AcknowledgedNetChange>>(value.clone()) {
             Ok(changes) => changes.into_iter().collect::<BTreeSet<_>>(),
             Err(error) => {
-                return Ok(CallToolResult::error_kind(
+                return Ok(refused(CallToolResult::error_kind(
                     crate::mcp::error::ToolErrorKind::InvalidArgument {
                         field: "acknowledged_net_changes".to_string(),
                         reason: error.to_string(),
                     },
                     "Each acknowledged net change names a reference, pad, from and to, copied \
                      from a routed_pad_net_change diagnostic. Nothing was planned or applied.",
-                ))
+                )))
             }
         },
     };
@@ -755,17 +782,18 @@ pub(crate) async fn handle_update_pcb_from_schematic(
         } else {
             &board
         };
-        return Ok(CallToolResult::error_kind(
+        return Ok(refused(CallToolResult::error_kind(
             crate::mcp::error::ToolErrorKind::file_not_found(missing),
             format!("{} does not exist", missing.display()),
-        ));
+        )));
     }
 
     let hierarchy = match saved_hierarchy_files(&schematic) {
         Ok(files) => files,
         Err(error) => {
-            return Ok(conflict_result(format!(
-                "saved schematic preflight failed: {error:#}"
+            return Ok(refused(preflight_refusal(
+                "saved schematic preflight failed",
+                error,
             )))
         }
     };
@@ -778,7 +806,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
             .chain([board.as_path()])
             .collect::<Vec<_>>();
         if super::drc::output_is_unusable(output, &sources) {
-            return Ok(CallToolResult::error_kind(
+            return Ok(refused(CallToolResult::error_kind(
                 crate::mcp::error::ToolErrorKind::InvalidArgument {
                     field: "output".to_string(),
                     reason: "destination aliases the board or a schematic file, is a directory \
@@ -786,37 +814,46 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                         .to_string(),
                 },
                 "Choose a writable file path for the response. Nothing was planned or applied.",
-            ));
+            )));
         }
     }
-    let temp = tempfile::Builder::new().suffix(".net").tempfile()?;
+    let temp = match tempfile::Builder::new().suffix(".net").tempfile() {
+        Ok(temp) => temp,
+        Err(error) => {
+            return Ok(refused(conflict_result(format!(
+                "could not prepare netlist export: {error:#}"
+            ))))
+        }
+    };
     if let Err(error) =
         super::cli::export_netlist(&ctx.config.kicad_cli, &schematic, temp.path(), "kicadsexpr")
             .await
     {
-        return Ok(conflict_result(format!(
+        return Ok(refused(conflict_result(format!(
             "KiCad netlist export failed: {error:#}"
-        )));
+        ))));
     }
     let netlist_source = match std::fs::read_to_string(temp.path()) {
         Ok(source) => source,
         Err(error) => {
-            return Ok(conflict_result(format!(
+            return Ok(refused(conflict_result(format!(
                 "KiCad netlist export could not be read: {error}"
-            )))
+            ))))
         }
     };
     let mut design = match parse_exported_netlist(&netlist_source) {
         Ok(design) => design,
         Err(error) => {
-            return Ok(conflict_result(format!(
-                "netlist preflight failed: {error:#}"
+            return Ok(refused(preflight_refusal(
+                "netlist preflight failed",
+                error,
             )))
         }
     };
     if let Err(error) = apply_saved_symbol_flags(&hierarchy, &mut design) {
-        return Ok(conflict_result(format!(
-            "schematic flag preflight failed: {error:#}"
+        return Ok(refused(preflight_refusal(
+            "schematic flag preflight failed",
+            error,
         )));
     }
 
@@ -830,12 +867,34 @@ pub(crate) async fn handle_update_pcb_from_schematic(
     let drc_board = board.clone();
     let cli = ctx.config.kicad_cli.clone();
     let runtime = tokio::runtime::Handle::current();
-    let result = attempt_ipc_write(
+    let result = attempt_ipc_write_naming(
         ctx,
         &board,
         what,
-        move |client| {
-            let snapshot = snapshot_board(client, &ipc_board)?;
+        sync_preflight_kind,
+        move |client, document| {
+            let default_capture = |result| Ok((result, ToolFailureCapture::Default));
+            let snapshot = match snapshot_board(client, document) {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    let error = planning_read_error(error);
+                    // KiCad that cannot take requests (`unready_refusal`) is
+                    // refused by the gate, with its kind.
+                    if copperpour_ipc::PreflightRefusal::from_error(&error).is_some() {
+                        return Err(error);
+                    }
+                    let result = conflict_result(format!(
+                        "Cannot read the live board for planning: {error:#}"
+                    ));
+                    return Ok((
+                        sync_refused(result, &ipc_board, SYNC_LIVE_SOURCE),
+                        ToolFailureCapture::ReportDiagnostic,
+                    ));
+                }
+            };
+            let respond = |plan, status| sync_response(
+                plan, status, hierarchy.len(), &options, &ipc_board, SyncExecution::Preview
+            );
             let mut asked_version = None;
             // KiCad before 10.0.8 neither serves a footprint's units over its
             // API nor takes them, so the plan leaves them as the board has
@@ -845,7 +904,8 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 .iter()
                 .any(|component| !component.sheet.symbol_units.is_empty())
             {
-                let kicad = kicad_version(client, &mut asked_version)?;
+                let kicad = kicad_version(client, &mut asked_version)
+                    .map_err(planning_read_error)?;
                 (!carries_symbol_units(&kicad)).then_some(kicad)
             } else {
                 None
@@ -890,12 +950,14 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 matches!(change, PlannedChange::Update { replace_footprint: Some(_), .. })
             });
             let (replacements, copper_layers) = if replacing {
-                let kicad = kicad_version(client, &mut asked_version)?;
+                let kicad = kicad_version(client, &mut asked_version)
+                    .map_err(planning_read_error)?;
                 let (replacements, refused) =
                     prepare_replacements(&library_board, &plan, &snapshot.state, &kicad);
                 preflight.extend(refused);
                 let copper = client
-                    .get_enabled_layers_in(snapshot.document.clone())?
+                    .get_enabled_layers_in(snapshot.document.clone())
+                    .map_err(planning_read_error)?
                     .copper_layer_count;
                 preflight.extend(replacements_that_cannot_be_built(
                     &plan,
@@ -914,12 +976,37 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 .iter()
                 .any(|change| matches!(change, PlannedChange::Update { .. }))
             {
-                let board_text = client.save_document_to_string_in(snapshot.document.clone())?;
-                let found = updates_not_carried(&plan, &snapshot.state.footprints, &board_text);
+                let board_text = match client.save_verified_board_snapshot_in(snapshot.document.clone()) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        preflight.push(conflict(
+                            "board_snapshot_unavailable",
+                            format!(
+                                "Cannot check what the updated footprints own: {:#}",
+                                planning_read_error(error)
+                            ),
+                            None,
+                        ));
+                        refuse_plan(&mut plan, preflight);
+                        let mut result = respond(&plan, "conflict");
+                        result.is_error = true;
+                        return Ok((result, ToolFailureCapture::ReportDiagnostic));
+                    }
+                };
+                let found = updates_not_carried(
+                    &plan,
+                    &snapshot.state.footprints,
+                    &board_text,
+                    &snapshot.items,
+                    || kicad_version(client, &mut asked_version),
+                )
+                .map_err(planning_read_error)?;
                 preflight.extend(found.refused);
                 if found.unknown {
                     refuse_plan(&mut plan, preflight);
-                    return Ok(sync_response(&plan, "conflict", hierarchy.len(), false, &options));
+                    let mut result = respond(&plan, "conflict");
+                    result.is_error |= found.malformed_snapshot;
+                    return Ok((result, ToolFailureCapture::ReportDiagnostic));
                 }
                 left_out = found.left_out;
             }
@@ -932,13 +1019,14 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                     .map(|(kiid, _)| kiid.as_str())
                     .collect::<BTreeSet<_>>();
                 if !skip_parts(&mut plan, preflight, &snapshot.state, &left_out_kiids) {
-                    return Ok(sync_response(&plan, "conflict", hierarchy.len(), false, &options));
+                    return default_capture(respond(&plan, "conflict"));
                 }
             }
-            leave_out_updates(&mut plan, left_out);
+            let updates_omitted = leave_out_updates(&mut plan, left_out);
             // After the preflight's skips, so a part it left out moves no
             // via or zone (#862).
-            let zone_pads = connected_zone_pads(client, &snapshot, &plan, &design.net_names)?;
+            let zone_pads = connected_zone_pads(client, &snapshot, &plan, &design.net_names)
+                .map_err(planning_read_error)?;
             if zone_pads.unread {
                 plan.diagnostics.push(conflict(
                     "zone_pads_not_read",
@@ -958,8 +1046,21 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 &design.net_names,
                 &zone_pads.pads,
             );
-            restage_additions(&mut plan, &prepared, snapshot.state.bounds);
+            let out_of_range = restage_additions(&mut plan, &prepared, snapshot.state.bounds);
+            if !out_of_range.is_empty() {
+                plan.blocked = Some(Blocked {
+                    message: format!(
+                        "{} addition(s) would be staged past KiCad's coordinate limit; no PCB \
+                         change was sent.",
+                        out_of_range.len()
+                    ),
+                    reasons: out_of_range.iter().map(|found| found.message.clone()).collect(),
+                });
+                refuse_plan(&mut plan, out_of_range);
+                return default_capture(respond(&plan, "conflict"));
+            }
             refresh_revision_with_staging(&mut plan);
+            let before_omissions = plan.diagnostics.len();
             plan.diagnostics
                 .extend(library_fields_not_carried(&plan, &prepared));
             plan.diagnostics
@@ -971,7 +1072,8 @@ pub(crate) async fn handle_update_pcb_from_schematic(
             });
             let has_net_ties = prepared.values().any(|part| !part.net_ties.is_empty());
             let carried = if needs_10_0_7 || has_net_ties {
-                let kicad = kicad_version(client, &mut asked_version)?;
+                let kicad = kicad_version(client, &mut asked_version)
+                    .map_err(planning_read_error)?;
                 let carried = CarriedByKiCad {
                     fields_10_0_7: needs_10_0_7 && carries_kicad_10_0_7_fields(&kicad),
                     net_ties: carries_net_ties(&kicad),
@@ -1003,6 +1105,8 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 plan.diagnostics
                     .extend(symbol_units_not_carried(&plan, &design, kicad));
             }
+            let omissions = updates_omitted || plan.locked_omission || !plan.skipped.is_empty()
+                || plan.diagnostics.len() > before_omissions;
 
             if dry_run || plan.status == PlanStatus::Conflict {
                 let status = match plan.status {
@@ -1010,7 +1114,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                     PlanStatus::Noop => "noop",
                     PlanStatus::Conflict => "conflict",
                 };
-                return Ok(sync_response(&plan, status, hierarchy.len(), false, &options));
+                return default_capture(respond(&plan, status));
             }
             if expected_revision.as_deref() != Some(plan.plan_revision.as_str()) {
                 plan.status = PlanStatus::Conflict;
@@ -1022,12 +1126,25 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                     None,
                 ));
                 clear_changes(&mut plan);
-                return Ok(sync_response(&plan, "conflict", hierarchy.len(), false, &options));
+                return default_capture(respond(&plan, "conflict"));
             }
             if plan.status == PlanStatus::Noop {
-                return Ok(sync_response(&plan, "noop", hierarchy.len(), false, &options));
+                return default_capture(sync_response(
+                    &plan, "noop", hierarchy.len(), &options, &ipc_board,
+                    if omissions { SyncExecution::Omitted } else { SyncExecution::Preview },
+                ));
             }
 
+            // An addition's rule areas go on the board's copper layers, as
+            // KiCad keeps them when it saves the board (#1244).
+            let copper_layers = if copper_layers == 0 && adds_rule_areas(&plan, &prepared) {
+                client
+                    .get_enabled_layers_in(snapshot.document.clone())
+                    .map_err(planning_read_error)?
+                    .copper_layer_count
+            } else {
+                copper_layers
+            };
             let (creates, updates) = build_mutation_items(
                 &plan,
                 &prepared,
@@ -1040,7 +1157,14 @@ pub(crate) async fn handle_update_pcb_from_schematic(
             let copper_updates = copper_net_updates(&plan, &snapshot)?;
             // What we are about to send, so the board can be held to it.
             let expected = footprint_shapes(creates.iter().chain(updates.iter()));
-            let commit = client.run_commit_recovering_in(snapshot.document.clone(), "Update PCB from saved schematic", |client| {
+            let open_polygons = references_with_open_polygons(creates.iter().chain(updates.iter()));
+            // Before the commit, which takes each pad off the net KiCad lists
+            // its connected copper on (#1224); reported after it, and dropped
+            // if the commit fails.
+            let connected = copper_connected_to_acknowledged_pads(client, &snapshot, &plan);
+            let mut update_started = false;
+            let commit = client.run_commit_recovering_checked_in(snapshot.document.clone(), "Update PCB from saved schematic", |client| {
+                update_started = true;
                 create_sync_items_in(client, &snapshot.document, &creates)?;
                 client.update_items_in(snapshot.document.clone(), updates)?;
                 // After the footprints, whose pads bring any new net onto the
@@ -1058,51 +1182,94 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 Ok(())
             });
             if let Err(error) = commit {
-                if error.downcast_ref::<copperpour_ipc::client::ItemRejection>().is_some() {
-                    return Ok(crate::tools::ipc_failure_result(
-                        copperpour_ipc::IpcFailure::from_error(error),
-                    ));
-                }
-                return Err(error);
+                // Only before the update starts: after it, the refusal's
+                // "did not begin" would be wrong in the uncertain reason.
+                let error = match unready_refusal(&error, "did not begin its commit") {
+                    Some(refusal) if !update_started => error.context(refusal),
+                    _ => error,
+                };
+                return Ok(sync_commit_failure(
+                    copperpour_ipc::IpcFailure::from_error(error),
+                    &ipc_board,
+                    &plan,
+                    options.limit,
+                    update_started,
+                ));
+            }
+            // The commit sent them, so this holds whatever a readback finds.
+            if !open_polygons.is_empty() {
+                plan.diagnostics.push(reopen_for_drc(open_polygons));
             }
             // The commit stands whatever a readback finds, so one that cannot
             // finish is reported on the applied response with `is_error`, never
             // as a refusal, as `acknowledged_apply_unchecked` is.
             let mut unchecked = false;
-            match verify_board_matches_what_was_sent(client, &snapshot.document, &expected) {
-                Ok(details) => {
-                    for detail in details {
+            let mut differs = omissions;
+            let footprints = if expected.is_empty() && deletions.is_empty() {
+                Ok(Vec::new())
+            } else {
+                client.get_footprints_verified_in(snapshot.document.clone())
+            };
+            match &footprints {
+                Ok(items) => {
+                    let readback = verify_board_matches_what_was_sent(
+                        items, &expected, design.root_sheet_uuid.as_deref(),
+                    );
+                    differs |= !readback.differences.is_empty();
+                    if !readback.uncertain.is_empty() {
+                        unchecked = true;
+                        plan.diagnostics.push(readback_unchecked(
+                            "the footprints it sent",
+                            &anyhow::anyhow!(readback.uncertain.join("; ")),
+                        ));
+                    }
+                    for change in &plan.changes {
+                        match change {
+                            PlannedChange::Add { reference, .. } if readback.verified.contains(reference.as_str()) => {
+                                plan.counts.added.applied += 1;
+                            }
+                            PlannedChange::Update { kiid, reference, pad_nets, .. }
+                                if readback.verified.contains(reference.as_str()) => {
+                                plan.counts.updated.applied += 1;
+                                if let Some(before) = snapshot.state.footprints.iter().find(|footprint| &footprint.kiid == kiid) {
+                                    plan.counts.pads_reassigned.applied += changed_pad_count(pad_nets, &before.pad_nets);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    for detail in readback.differences {
                         plan.diagnostics.push(conflict(
                             "board_readback_differs",
                             format!(
-                                "the board KiCad wrote differs from what was sent — {detail}. \
-                                 No pad was invented, so this is reported rather than \
-                                 refused; check the footprint before relying on it."
+                                "the board KiCad wrote differs from what was sent: {detail}. \
+                                 Check the footprint before relying on it."
                             ),
                             None,
                         ));
                     }
                 }
-                Err(error) => {
+                Err(error) if !expected.is_empty() => {
                     unchecked = true;
-                    plan.diagnostics.push(readback_unchecked("the footprints it sent", &error));
+                    plan.diagnostics.push(readback_unchecked("the footprints it sent", error));
                 }
+                Err(_) => {}
             }
-            plan.counts.added.applied = plan.counts.added.planned;
-            plan.counts.updated.applied = plan.counts.updated.planned;
-            plan.counts.pads_reassigned.applied = plan.counts.pads_reassigned.planned;
             plan.counts.board_only_preserved.applied =
                 plan.counts.board_only_preserved.planned;
             plan.counts.skipped_by_flag.applied = plan.counts.skipped_by_flag.planned;
             plan.counts.unassigned_footprint.applied = plan.counts.unassigned_footprint.planned;
             plan.counts.skipped_footprint.applied = plan.counts.skipped_footprint.planned;
-            plan.counts.deleted.applied = plan.counts.deleted.planned;
             // KiCad before 10.0.7 answers a delete without per-item results
             // (10.0.7 added them, KiCad 77e2d53da2, and `delete_items_in`
             // checks them), so the board is read back to show each footprint
             // is gone. One KiCad still lists is counted and listed as kept.
-            match footprints_still_on_board(client, &snapshot.document, &deletions) {
+            match footprints.as_ref().map_err(|error| anyhow::anyhow!("{error:#}"))
+                .and_then(|items| footprints_still_on_board(items, &deletions))
+            {
                 Ok(kept) => {
+                    plan.counts.deleted.applied = plan.counts.deleted.planned - kept.len();
+                    differs |= !kept.is_empty();
                     for footprint in kept {
                         plan.diagnostics.push(conflict(
                             "board_readback_differs",
@@ -1113,115 +1280,265 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                             ),
                             Some(&footprint.reference),
                         ));
-                        plan.counts.deleted.applied -= 1;
                         plan.counts.board_only_preserved.applied += 1;
                         plan.without_symbols.push(footprint);
                     }
                 }
-                Err(error) => {
+                Err(error) if !deletions.is_empty() => {
                     unchecked = true;
                     plan.diagnostics.push(readback_unchecked(
-                        "the footprints it deleted (KiCad accepted each deletion)",
+                        "which planned footprints were deleted; deletion coverage is unverified",
                         &error,
                     ));
                 }
+                Err(_) => {}
             }
             // Each moved via and zone is read back, and one KiCad left on
             // another net is counted as not moved (#862).
-            plan.counts.copper_net_changes.applied = plan.counts.copper_net_changes.planned;
-            match copper_not_moved(client, &snapshot.document, &plan.copper_net_changes) {
-                Ok(not_moved) => {
-                    for (moved, net) in not_moved {
-                        let mut note = conflict(
-                            "board_readback_differs",
-                            format!(
-                                "the {} {} reads back on '{net}' after the sync moved it to \
-                                 '{}'; it is counted as not moved.",
-                                match moved.kind {
-                                    CopperKind::Via => "via",
-                                    CopperKind::Zone => "copper zone",
-                                },
-                                moved.kiid,
-                                moved.to
-                            ),
-                            None,
-                        );
+            let check_acknowledged_copper = plan.diagnostics.iter()
+                .any(|note| note.code == "routed_pad_net_change_acknowledged");
+            let needs_move_readback = !plan.copper_net_changes.is_empty();
+            if !check_acknowledged_copper && !needs_move_readback {
+                return default_capture(applied_response(&plan, hierarchy.len(), &options, &ipc_board, unchecked, differs, false));
+            }
+            let observed_copper = read_copper_items(client, &snapshot.document);
+            match &observed_copper {
+                Ok(copper) => {
+                    for moved in &plan.copper_net_changes {
+                        let kind = match moved.kind {
+                            CopperKind::Via => "via",
+                            CopperKind::Zone => "copper zone",
+                        };
+                        let mut note = if moved.kind == CopperKind::Zone
+                            && copper.unreadable_zones.contains(&moved.kiid)
+                        {
+                            unchecked = true;
+                            readback_unchecked(
+                                "the vias and zones it moved",
+                                &anyhow::anyhow!("the copper zone {} has no readable net", moved.kiid),
+                            )
+                        } else {
+                            let observed = copper.entries.iter().find(|item| {
+                                item.kind == moved.kind && item.kiid == moved.kiid
+                            });
+                            if observed.is_some_and(|item| item.net == moved.to) {
+                                plan.counts.copper_net_changes.applied += 1;
+                                continue;
+                            }
+                            differs = true;
+                            let detail = observed.map_or_else(
+                                || "is missing from the board readback".to_string(),
+                                |item| format!("reads back on '{}'", item.net),
+                            );
+                            conflict(
+                                "board_readback_differs",
+                                format!(
+                                    "the {kind} {} {detail} after the sync moved it to \
+                                     '{}'; it is counted as not moved.",
+                                    moved.kiid, moved.to
+                                ),
+                                None,
+                            )
+                        };
                         note.kiid = Some(moved.kiid.clone());
                         plan.diagnostics.push(note);
-                        plan.counts.copper_net_changes.applied -= 1;
                     }
                 }
-                Err(error) => {
+                Err(error) if needs_move_readback => {
                     unchecked = true;
                     plan.diagnostics
-                        .push(readback_unchecked("the vias and zones it moved", &error));
+                        .push(readback_unchecked("the vias and zones it moved", error));
                 }
+                Err(_) => {}
             }
             // Checked only when an acknowledged change is still planned: one
             // whose part was skipped went with the part, so nothing was made
             // that this would report on.
-            if !plan
-                .diagnostics
-                .iter()
-                .any(|note| note.code == "routed_pad_net_change_acknowledged")
-            {
-                return Ok(applied_response(&plan, hierarchy.len(), &options, unchecked));
+            if !check_acknowledged_copper {
+                return default_capture(applied_response(&plan, hierarchy.len(), &options, &ipc_board, unchecked, differs, false));
             }
             // The commit stands whatever this finds, so a check that cannot
             // finish is reported on the applied response, never as a refusal.
-            match acknowledged_apply_evidence(client, &snapshot, &plan, &runtime, &cli, &drc_board)
-            {
-                Ok(evidence) => {
-                    plan.acknowledged_apply = Some(evidence);
-                    Ok(applied_response(&plan, hierarchy.len(), &options, unchecked))
+            // A note of its own when it cannot run, as `zone_pads_not_read`
+            // (#1224).
+            let connected_unchecked = |error: &anyhow::Error| conflict(
+                "connected_copper_unchecked",
+                format!(
+                    "the apply could not check which copper stayed on a reassigned pad's old \
+                     net: {error:#}"
+                ),
+                None,
+            );
+            let (routed_copper, route_issue) = match observed_copper.and_then(|copper| {
+                acknowledged_apply_evidence(client, &snapshot, &plan, &copper)
+                    .map(|(routing, tracks)| (routing, tracks, copper))
+            }) {
+                Ok((routing, tracks, copper)) => {
+                    // The tally and DRC stand whatever this finds. Without
+                    // the connected copper, the tracks on departed nets are
+                    // still named.
+                    let connected = connected.unwrap_or_else(|error| {
+                        plan.diagnostics.push(connected_unchecked(&error));
+                        acknowledged_changes(&plan)
+                    });
+                    plan.diagnostics.extend(copper_left_on_old_nets(
+                        &tracks, &copper.entries, connected, &design.net_names,
+                    ));
+                    (Some(routing), None)
                 }
                 Err(error) => {
-                    plan.diagnostics.push(conflict(
-                        "acknowledged_apply_unchecked",
-                        format!(
-                            "the commit was applied, but reading back its copper or running DRC \
-                             failed: {error:#}. Do not apply this plan again; check the board \
-                             with run_drc and sync_live_board."
-                        ),
-                        None,
-                    ));
-                    let mut result =
-                        sync_response(&plan, "applied", hierarchy.len(), true, &options);
-                    result.is_error = true;
-                    Ok(result)
+                    // A pad that had no net leaves no old-net copper to check.
+                    if !acknowledged_changes(&plan).is_empty() {
+                        plan.diagnostics.push(connected_unchecked(&error));
+                    }
+                    (None, Some(format!("{error:#}")))
                 }
+            };
+            let (drc, drc_issue) = match acknowledged_apply_drc(
+                client, &snapshot.document, &runtime, &cli, &drc_board,
+            ) {
+                Ok((report, issue)) => (Some(report), issue),
+                Err(error) => (None, Some(format!("{error:#}"))),
+            };
+            let drc_complete = drc_issue.is_none()
+                && drc.as_ref().is_some_and(|report| report["project_rules_applied"] == true);
+            plan.acknowledged_apply = Some(AcknowledgedApply {
+                routed_copper,
+                drc,
+                drc_complete,
+            });
+            let check_issues = route_issue.into_iter().chain(drc_issue).collect::<Vec<_>>();
+            if !check_issues.is_empty() {
+                let reason = check_issues.join("; ");
+                plan.diagnostics.push(conflict(
+                    "acknowledged_apply_unchecked",
+                    format!(
+                        "the commit was applied, but its copper or DRC check is incomplete: \
+                         {reason}. Do not apply this plan again; check the board \
+                         with run_drc and sync_live_board."
+                    ),
+                    None,
+                ));
             }
+            default_capture(applied_response(&plan, hierarchy.len(), &options, &ipc_board, unchecked, differs, !check_issues.is_empty()))
         },
     )
     .await?;
 
     Ok(match result {
-        BoardWrite::Ipc(result) => result,
-        BoardWrite::File(reason) => conflict_result(format!(
-            "{} update_pcb_from_schematic is live-IPC-only and never edits the board file \
-             directly. Open the requested board in KiCad and retry.",
-            reason.premise()
-        )),
+        BoardWrite::Ipc((result, capture)) => {
+            capture.apply_to_current_call();
+            result
+        }
+        BoardWrite::File(reason) => {
+            let message = format!(
+                "{} update_pcb_from_schematic is live-IPC-only and never edits the board file \
+                 directly. Open the requested board in KiCad and retry.",
+                reason.premise()
+            );
+            let error = crate::mcp::error::ToolErrorKind::EditorUnavailable {
+                editor: "pcb".to_string(),
+                reason: reason.premise(),
+            };
+            refused(outcome::extend(
+                conflict_result(message),
+                json!({ "error": error }),
+            ))
+        }
         BoardWrite::Refused(result) => {
-            // Preserve the structured uncertain outcome instead of claiming
-            // the sync was a preflight conflict with no applied changes.
-            if matches!(
-                crate::mcp::error::extract_error_kind(&result).as_deref(),
-                Some("ipc_outcome_unknown" | "ipc_batch_recovered")
-            ) {
-                return Ok(result);
-            }
             let message = result
                 .content
                 .into_iter()
                 .find_map(|content| match content {
-                    ToolContent::Text { text } => Some(text),
+                    ToolContent::Text { text } => Some(sync_board_gate_refusal(text)),
                     _ => None,
                 })
-                .unwrap_or_else(|| "KiCad refused the sync request".to_string());
-            conflict_result(message)
+                .unwrap_or_else(|| conflict_result("KiCad refused the sync request".to_string()));
+            refused(message)
         }
     })
+}
+
+/// The sync's refusal for what the board gate refused. A refusal the gate
+/// classified keeps its `error` and `recovery`; a read whose reply was lost
+/// or that failed unclassified stays kindless and is reported.
+fn sync_board_gate_refusal(text: String) -> CallToolResult {
+    let Ok(body) = serde_json::from_str::<Value>(&text) else {
+        return conflict_result(text);
+    };
+    let message = match body["error"]["kind"].as_str() {
+        // The commit result is handled inside the bound operation. An
+        // outcome-unknown refusal from the gate therefore describes a read.
+        Some("ipc_outcome_unknown") => {
+            ToolFailureCapture::ReportDiagnostic.apply_to_current_call();
+            let reason = body["error"]["reason"].as_str().unwrap_or_default();
+            let reason = reason.replace(
+                copperpour_ipc::client::IpcOutcomeUnknown::MUTATION_RETRY_ADVICE,
+                "",
+            );
+            format!(
+                "KiCad did not return a usable reply to identify the open board. \
+                 No edits were sent. {reason}"
+            )
+        }
+        Some("handler_error") => {
+            // KiCad answered the board binding (`GetOpenDocuments`) with a
+            // status that says it cannot take requests yet.
+            if let Some(status) = body["recovery"]["evidence"]["status"]
+                .as_str()
+                .filter(|status| UNREADY_STATUSES.contains(status))
+            {
+                let reason = body["error"]["reason"].as_str().unwrap_or_default();
+                let (cause, advice) = unready(status);
+                let mut refusal = copperpour_ipc::PreflightRefusal::check_failed(format!(
+                    "{cause}, so the sync could not identify the open board: {reason}. {advice}"
+                ));
+                refusal.kicad_status = Some(status.to_string());
+                return ipc_preflight_refusal(refusal);
+            }
+            ToolFailureCapture::ReportDiagnostic.apply_to_current_call();
+            body["message"].as_str().map_or(text, str::to_owned)
+        }
+        // The gate words a refusal as an unwritten edit; the sync's own
+        // refusal (`unready_refusal`) is worded for a dry run too.
+        Some("plan_blocked") => {
+            let reason = body["error"]["reasons"][0].as_str().unwrap_or_default();
+            return classified_refusal(reason.to_string(), &body);
+        }
+        Some(_) => {
+            let message = body["message"].as_str().map_or(text, str::to_owned);
+            return classified_refusal(message, &body);
+        }
+        None => text,
+    };
+    conflict_result(message)
+}
+
+/// The refusal before any plan with the `error` and `recovery` of `typed`,
+/// the result that classified it.
+fn classified_refusal(message: String, typed: &Value) -> CallToolResult {
+    let classified = ["error", "recovery"]
+        .into_iter()
+        .filter_map(|key| Some((key.to_string(), typed.get(key)?.clone())))
+        .collect();
+    outcome::extend(conflict_result(message), Value::Object(classified))
+}
+
+fn sync_preflight_kind(
+    refusal: &copperpour_ipc::PreflightRefusal,
+) -> crate::mcp::error::ToolErrorKind {
+    super::pcb_board::preflight_refusal_kind(SYNC_TOOL, refusal, |_, field| field.to_string())
+}
+
+/// The sync's refusal for a [`copperpour_ipc::PreflightRefusal`]: Copperpour
+/// stopped before any edit, with KiCad's status as recovery evidence when
+/// KiCad's answer is why.
+fn ipc_preflight_refusal(refusal: copperpour_ipc::PreflightRefusal) -> CallToolResult {
+    let mut fields = json!({ "error": sync_preflight_kind(&refusal) });
+    if refusal.kicad_status.is_some() {
+        fields["recovery"] = json!(super::ipc_recovery::for_preflight_refusal(&refusal));
+    }
+    outcome::extend(conflict_result(refusal.reason), fields)
 }
 
 /// How many planned changes a response lists, and where the whole response
@@ -1260,10 +1577,16 @@ impl ResponseOptions {
 /// plan revision and the counts first, the planned changes last (#69).
 /// `json!` sorts its keys, which put `status` and `plan_revision` after every
 /// change.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct SyncResponse<'a> {
+    /// With `error`, only on a plan refused before any edit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<crate::mcp::error::ToolErrorKind>,
     status: &'a str,
     plan_revision: &'a str,
+    outcome: Value,
     coverage: serde_json::Value,
     /// `changes` holds the first `changes_shown` of `changes_count` planned
     /// changes, as `run_drc` reports `shown` and `truncated` beside its list.
@@ -1317,8 +1640,19 @@ impl<'a> SyncResponse<'a> {
     ) -> Self {
         let changes = BoundedList::new(&plan.changes, limit);
         Self {
+            message: plan
+                .blocked
+                .as_ref()
+                .map(|blocked| blocked.message.as_str()),
+            error: plan.blocked.as_ref().map(|blocked| {
+                crate::mcp::error::ToolErrorKind::PlanBlocked {
+                    operation: "update_pcb_from_schematic".to_string(),
+                    reasons: blocked.reasons.clone(),
+                }
+            }),
             status,
             plan_revision: &plan.plan_revision,
+            outcome: Value::Null,
             changes_count: changes.count,
             changes_shown: changes.shown,
             changes_truncated: changes.truncated,
@@ -1344,8 +1678,11 @@ impl<'a> SyncResponse<'a> {
             routed_copper: plan
                 .acknowledged_apply
                 .as_ref()
-                .map(|apply| apply.routed_copper.as_slice()),
-            drc: plan.acknowledged_apply.as_ref().map(|apply| &apply.drc),
+                .and_then(|apply| apply.routed_copper.as_deref()),
+            drc: plan
+                .acknowledged_apply
+                .as_ref()
+                .and_then(|apply| apply.drc.as_ref()),
             diagnostics: Cow::Borrowed(&plan.diagnostics),
             unassigned_footprints: &plan.unassigned,
             skipped_footprints: &plan.skipped,
@@ -1355,23 +1692,133 @@ impl<'a> SyncResponse<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SyncExecution {
+    Preview,
+    Omitted,
+    Applied {
+        readback_unchecked: bool,
+        differs: bool,
+        checks_incomplete: bool,
+    },
+}
+
+const SYNC_LIVE_SOURCE: &str = "saved_schematic_hierarchy_and_live_editor";
+const SYNC_TOOL: &str = "update_pcb_from_schematic";
+
+impl SyncExecution {
+    fn outcome(self, board: &Path, plan: &SyncPlan, status: &str, report: Option<bool>) -> Value {
+        let report_requested = usize::from(report.is_some());
+        let report_completed = usize::from(report == Some(true));
+        let (state, requested, completed, retry) = match self {
+            Self::Preview => {
+                let ready = status != "conflict";
+                let complete = ready && report != Some(false);
+                (
+                    if complete {
+                        OutcomeStatus::Complete
+                    } else {
+                        OutcomeStatus::Failed
+                    },
+                    1 + report_requested,
+                    usize::from(ready) + report_completed,
+                    (!complete).then(outcome::retry_whole_request),
+                )
+            }
+            Self::Omitted => (
+                OutcomeStatus::Failed,
+                1 + report_requested,
+                report_completed,
+                Some(outcome::retry_whole_request()),
+            ),
+            Self::Applied {
+                readback_unchecked,
+                differs,
+                checks_incomplete: _,
+            } => {
+                let checks = plan.acknowledged_apply.as_ref();
+                let drc_requested = usize::from(checks.is_some());
+                let drc_complete = checks.is_some_and(|apply| apply.drc_complete);
+                let routing_complete = checks.is_none_or(|apply| apply.routed_copper.is_some());
+                let readback_complete = !readback_unchecked && !differs && routing_complete;
+                let state = if readback_unchecked {
+                    OutcomeStatus::Uncertain
+                } else if readback_complete
+                    && usize::from(drc_complete) == drc_requested
+                    && report != Some(false)
+                {
+                    OutcomeStatus::Complete
+                } else {
+                    OutcomeStatus::Partial
+                };
+                let retry = (state != OutcomeStatus::Complete).then(outcome::inspect_before_retry);
+                (
+                    state,
+                    2 + drc_requested + report_requested,
+                    1 + usize::from(readback_complete)
+                        + usize::from(drc_complete)
+                        + report_completed,
+                    retry,
+                )
+            }
+        };
+        outcome::summary(
+            state,
+            board.display().to_string(),
+            SYNC_LIVE_SOURCE,
+            requested,
+            completed,
+            requested - completed,
+            retry,
+        )
+    }
+
+    fn has_error(self) -> bool {
+        matches!(
+            self,
+            Self::Applied {
+                readback_unchecked: true,
+                ..
+            } | Self::Applied {
+                checks_incomplete: true,
+                ..
+            }
+        )
+    }
+}
+
 fn sync_response(
     plan: &SyncPlan,
     status: &str,
     hierarchy_files: usize,
-    applied: bool,
     options: &ResponseOptions,
+    board: &Path,
+    execution: SyncExecution,
 ) -> CallToolResult {
+    let applied = matches!(execution, SyncExecution::Applied { .. });
     let mut response = SyncResponse::new(plan, status, hierarchy_files, applied, options.limit);
-    let Some(output) = &options.output else {
-        return CallToolResult::json(&response);
+    response.outcome =
+        execution.outcome(board, plan, status, options.output.as_ref().map(|_| true));
+    let result_with_error = |response: &SyncResponse<'_>, is_error: bool| {
+        let mut result = CallToolResult::json(response);
+        // A plan refused before any edit is a typed error (#1199).
+        result.is_error = is_error || plan.blocked.is_some();
+        result
     };
-    let whole = SyncResponse::new(plan, status, hierarchy_files, applied, usize::MAX);
+    let Some(output) = &options.output else {
+        return result_with_error(&response, execution.has_error());
+    };
+    let whole = SyncResponse {
+        changes: &plan.changes,
+        changes_shown: response.changes_count,
+        changes_truncated: false,
+        ..response.clone()
+    };
     let written = serde_json::to_string_pretty(&whole)
         .map_err(anyhow::Error::from)
         .and_then(|text| super::drc::write_report_blocking(output, &text));
     let Err(error) = written else {
-        return CallToolResult::json(&response);
+        return result_with_error(&response, execution.has_error());
     };
     let reason = format!(
         "the full response was not written to {}: {error:#}",
@@ -1380,10 +1827,14 @@ fn sync_response(
     // As `run_drc` answers a report it could not write: with nothing applied
     // the call fails and can be repeated; after an apply it fails carrying the
     // applied response, so the commit is not repeated blindly.
+    let failed_outcome = execution.outcome(board, plan, status, Some(false));
     if !applied {
-        return CallToolResult::error_kind(
-            crate::mcp::error::ToolErrorKind::HandlerError { reason },
-            "Nothing was applied. Choose a writable output path and run the sync again.",
+        return outcome::attach(
+            CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::HandlerError { reason },
+                "Nothing was applied. Choose a writable output path and run the sync again.",
+            ),
+            failed_outcome,
         );
     }
     response.diagnostics.to_mut().push(conflict(
@@ -1391,9 +1842,146 @@ fn sync_response(
         format!("{reason}. The commit was applied; do not apply this plan again."),
         None,
     ));
-    let mut result = CallToolResult::json(&response);
-    result.is_error = true;
-    result
+    response.outcome = failed_outcome;
+    result_with_error(&response, true)
+}
+
+/// A lost or malformed reply to a planning read says nothing about a mutation:
+/// sync has not sent one. Keep the command and cause without write recovery advice.
+/// KiCad answering that it cannot take requests is a refusal before any edit
+/// (`unready_refusal`).
+fn planning_read_error(error: anyhow::Error) -> anyhow::Error {
+    if let Some(reply) = error.downcast_ref::<copperpour_ipc::client::IpcOutcomeUnknown>() {
+        anyhow::anyhow!("{}", reply.read_failure())
+    } else if let Some(refusal) =
+        unready_refusal(&error, "could not read the live board for planning")
+    {
+        error.context(refusal)
+    } else {
+        error
+    }
+}
+
+/// KiCad's answer that it cannot take requests now, as a refusal: KiCad did
+/// nothing with the command.
+fn unready_refusal(error: &anyhow::Error, what: &str) -> Option<copperpour_ipc::PreflightRefusal> {
+    let status = copperpour_ipc::client::ApiStatusError::from_error(error)?;
+    UNREADY_STATUSES
+        .contains(&status.code_name.as_str())
+        .then(|| {
+            let (cause, advice) = unready(&status.code_name);
+            let mut refusal = copperpour_ipc::PreflightRefusal::check_incomplete(
+                format!("{cause}, so the sync {what}"),
+                error,
+            );
+            refusal.reason = format!("{}. {advice}", refusal.reason);
+            refusal
+        })
+}
+
+fn sync_refused(result: CallToolResult, board: &Path, source: &str) -> CallToolResult {
+    outcome::attach(
+        result,
+        outcome::summary(
+            OutcomeStatus::Failed,
+            board.display().to_string(),
+            source,
+            1,
+            0,
+            1,
+            Some(outcome::retry_whole_request()),
+        ),
+    )
+}
+
+fn sync_commit_failure(
+    failure: copperpour_ipc::IpcFailure,
+    board: &Path,
+    plan: &SyncPlan,
+    limit: usize,
+    update_started: bool,
+) -> (CallToolResult, ToolFailureCapture) {
+    use copperpour_ipc::client::ItemRejectionRollback;
+    use copperpour_ipc::IpcFailure;
+    let (result, status, capture) = match failure {
+        IpcFailure::Uncertain(_)
+        | IpcFailure::ItemRejected {
+            rollback: ItemRejectionRollback::Unconfirmed,
+            ..
+        } => (
+            crate::tools::ipc_failure_result(failure),
+            OutcomeStatus::Uncertain,
+            ToolFailureCapture::ReportUncertain,
+        ),
+        IpcFailure::ItemRejected { .. } => (
+            crate::tools::ipc_failure_result(failure),
+            OutcomeStatus::Uncertain,
+            ToolFailureCapture::Default,
+        ),
+        IpcFailure::Recovered(_) => (
+            crate::tools::ipc_failure_result(failure),
+            OutcomeStatus::Failed,
+            ToolFailureCapture::Default,
+        ),
+        _ if update_started => (
+            crate::tools::ipc_uncertain_result(failure.message()),
+            OutcomeStatus::Uncertain,
+            ToolFailureCapture::ReportUncertain,
+        ),
+        IpcFailure::Preflight(refusal) => {
+            return (
+                sync_refused(ipc_preflight_refusal(refusal), board, SYNC_LIVE_SOURCE),
+                ToolFailureCapture::Default,
+            );
+        }
+        _ => {
+            return (
+                sync_refused(
+                    conflict_result(failure.message().to_string()),
+                    board,
+                    SYNC_LIVE_SOURCE,
+                ),
+                ToolFailureCapture::Default,
+            );
+        }
+    };
+    let targets = BoundedList::new(&plan.changes, limit);
+    let result = outcome::extend(
+        result,
+        json!({
+            "plan_revision": plan.plan_revision,
+            "update_started": update_started,
+            "changes": targets.items,
+            "changes_count": targets.count,
+            "changes_shown": targets.shown,
+            "changes_truncated": targets.truncated,
+            "copper_net_changes": plan.copper_net_changes,
+        }),
+    );
+    let result = outcome::attach(
+        result,
+        outcome::summary(
+            status,
+            board.display().to_string(),
+            SYNC_LIVE_SOURCE,
+            1,
+            0,
+            1,
+            Some(outcome::inspect_before_retry()),
+        ),
+    );
+    (result, capture)
+}
+
+/// A preflight failure of the saved schematic or its netlist. One that the
+/// design causes carries its `error` kind and is not reported; any other
+/// stays a kindless conflict, which dispatch reports as `handler_error`.
+fn preflight_refusal(stage: &str, error: anyhow::Error) -> CallToolResult {
+    let result = conflict_result(format!("{stage}: {error:#}"));
+    match error.downcast_ref::<netlist::DesignRefusal>() {
+        Some(refusal) => outcome::extend(result, json!({ "error": refusal.kind })),
+        None => result,
+    }
 }
 
 /// A refusal before any plan exists: the saved hierarchy, the netlist export
@@ -1432,11 +2020,23 @@ fn applied_response(
     plan: &SyncPlan,
     hierarchy_files: usize,
     options: &ResponseOptions,
-    unchecked: bool,
+    board: &Path,
+    readback_unchecked: bool,
+    differs: bool,
+    checks_incomplete: bool,
 ) -> CallToolResult {
-    let mut result = sync_response(plan, "applied", hierarchy_files, true, options);
-    result.is_error |= unchecked;
-    result
+    sync_response(
+        plan,
+        "applied",
+        hierarchy_files,
+        options,
+        board,
+        SyncExecution::Applied {
+            readback_unchecked,
+            differs,
+            checks_incomplete,
+        },
+    )
 }
 
 /// The note for a readback after the commit that failed: the commit stands.
@@ -1450,4 +2050,18 @@ fn readback_unchecked(what: &str, error: &anyhow::Error) -> SyncDiagnostic {
         ),
         None,
     )
+}
+
+/// The note for the footprints the commit sent with a polygon KiCad holds
+/// open until the board is saved and reopened (#949). `reference` keeps its
+/// single-part meaning, as in `footprint_conflict`.
+fn reopen_for_drc(references: Vec<String>) -> SyncDiagnostic {
+    let single = (references.len() == 1).then(|| references[0].clone());
+    let mut note = conflict(
+        crate::tools::pcb_footprint_update::REOPEN_FOR_DRC,
+        crate::tools::pcb_footprint_update::reopen_for_drc_message(references.len()),
+        single.as_deref(),
+    );
+    note.references = references;
+    note
 }

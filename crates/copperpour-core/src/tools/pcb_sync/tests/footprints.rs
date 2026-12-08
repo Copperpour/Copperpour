@@ -285,6 +285,35 @@ fn the_post_apply_check_sees_drawings_turned_into_pads() {
     assert_ne!(actual["U4"], expected["U4"]);
 }
 
+/// #1244: a zone on the board that will not decode leaves the footprint's
+/// rule areas unread, not read as none, so a footprint sent without any is
+/// unverified rather than matching.
+#[test]
+fn an_undecodable_zone_leaves_the_readback_uncertain() {
+    use copperpour_ipc::gen::kiapi;
+    use prost::Message;
+
+    let sent = footprint_with_artwork("U4");
+    let expected = footprint_shapes(std::iter::once(&sent));
+    let mut board = kiapi::board::types::FootprintInstance::decode(sent.value.as_slice()).unwrap();
+    let items = &mut board.definition.as_mut().unwrap().items;
+    items.push(prost_types::Any {
+        type_url: "type.googleapis.com/kiapi.board.types.Zone".to_string(),
+        // Wire type 7 does not exist; nothing can decode this.
+        value: vec![0xff, 0xff, 0xff],
+    });
+    let board = copperpour_ipc::builders::pack_any(&board, "kiapi.board.types.FootprintInstance");
+
+    let readback = verify_board_matches_what_was_sent(&[board], &expected, None);
+
+    assert!(readback.verified.is_empty());
+    assert_eq!(readback.differences, Vec::<String>::new());
+    assert_eq!(
+        readback.uncertain,
+        ["the live footprint 'U4' has rule areas that cannot be read"]
+    );
+}
+
 /// A child that declares itself a pad and will not decode is a real
 /// failure, and has to be reported as *that*.
 ///
@@ -1006,6 +1035,8 @@ async fn a_part_missing_a_pad_is_skipped_and_the_rest_applied_through_the_served
         "{applied:#}"
     );
     assert_eq!(applied["coverage"]["footprints_added"]["applied"], 1);
+    assert_eq!(applied["outcome"]["status"], "partial");
+    assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
     let sent = served.sent_footprints();
     assert_eq!(sent.len(), 1);
     assert_eq!(field_text(&sent[0].reference_field), "C2");
@@ -1381,22 +1412,21 @@ async fn the_readback_names_a_sheet_the_board_did_not_keep() {
 /// footprint, as one that did not keep its sheet is (#682).
 #[tokio::test]
 async fn the_readback_names_units_the_board_did_not_keep() {
-    let served = ServedSync::reading_back(Readback::WithoutSymbolUnits).await;
-    let applied = served
-        .apply(&exported_netlist(&[("C1", STOCK_0603, &["1", "2"])]))
-        .await;
+    let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::ReplacementWithoutSymbolUnits);
+    let applied = served.apply(&r1_on(STOCK_0603)).await;
 
     assert_eq!(applied["status"], "applied", "{applied:#}");
+    assert_eq!(applied["outcome"]["status"], "partial", "{applied:#}");
+    assert_eq!(applied["coverage"]["footprints_updated"]["planned"], 1);
+    assert_eq!(applied["coverage"]["footprints_updated"]["applied"], 0);
     let diagnostics = applied["diagnostics"].as_array().unwrap();
     assert_eq!(diagnostics.len(), 1, "{applied:#}");
     assert_eq!(diagnostics[0]["code"], "board_readback_differs");
     let message = diagnostics[0]["message"].as_str().unwrap();
     assert!(
         message.contains("symbol units [\"A\" [\"1\", \"2\"]], board now has")
-            && message.ends_with(
-                "symbol units []. No pad was invented, so this is reported rather than \
-                     refused; check the footprint before relying on it."
-            ),
+            && message.ends_with("symbol units []. Check the footprint before relying on it."),
         "{message}"
     );
 }
@@ -1463,6 +1493,7 @@ async fn a_footprint_the_schematic_names_differently_is_replaced_in_place() {
     let applied = served.apply(&netlist).await;
     assert_eq!(applied["status"], "applied", "{applied:#}");
     assert_eq!(applied["diagnostics"], serde_json::json!([]), "{applied:#}");
+    assert_eq!(applied["outcome"]["status"], "complete");
     assert_eq!(served.sent("BeginCommit"), 1);
     let held = FootprintInstance::decode(served.held.lock().unwrap()[0].value.as_slice()).unwrap();
     let id = held.definition.as_ref().unwrap().id.clone().unwrap();
@@ -1517,6 +1548,88 @@ async fn a_footprint_the_schematic_names_differently_is_replaced_in_place() {
         "the symbol's field, set again: {properties:?}"
     );
     assert_eq!(served.dry_run(&netlist).await["status"], "noop");
+}
+
+#[tokio::test]
+async fn a_replacement_needs_the_requested_library_and_preserved_board_instance() {
+    let netlist = r1_on(STOCK_0603);
+    for (fault, outcome, detail) in [
+        (
+            SyncReplyFault::ReplacementWrongKiid,
+            "uncertain",
+            "updated KIID",
+        ),
+        (
+            SyncReplyFault::ReplacementOldLibraryId,
+            "partial",
+            "sent library ID",
+        ),
+        (
+            SyncReplyFault::ReplacementMoved,
+            "partial",
+            "position, rotation, side or lock",
+        ),
+        (
+            SyncReplyFault::ReplacementRotated,
+            "partial",
+            "position, rotation, side or lock",
+        ),
+        (
+            SyncReplyFault::ReplacementFlipped,
+            "partial",
+            "position, rotation, side or lock",
+        ),
+        (
+            SyncReplyFault::ReplacementLocked,
+            "partial",
+            "position, rotation, side or lock",
+        ),
+        (
+            SyncReplyFault::ReplacementMissingPinFunction,
+            "partial",
+            "pad pins sent but not on the board",
+        ),
+    ] {
+        let current = if fault == SyncReplyFault::ReplacementMissingPinFunction {
+            copperpour_ipc::builders::pack_any(
+                &r1_with_pins_and_an_old_property(),
+                "kiapi.board.types.FootprintInstance",
+            )
+        } else {
+            schematic_backed_resistor()
+        };
+        let served = ServedSync::holding(HeldBoard {
+            footprints: vec![current],
+            zones: Vec::new(),
+            nets: vec!["VCC", "GND"],
+        })
+        .await;
+        let plan = served.dry_run(&netlist).await;
+        assert_eq!(plan["status"], "ready", "{plan:#}");
+        assert_eq!(plan["changes"][0]["replace_footprint"]["to"], STOCK_0603);
+        *served.reply_fault.lock().unwrap() = Some(fault);
+        let (is_error, applied) = served
+            .sync(
+                &netlist,
+                json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+            )
+            .await;
+        assert_eq!(is_error, outcome == "uncertain", "{applied:#}");
+        assert_eq!(applied["status"], "applied");
+        assert_eq!(applied["outcome"]["status"], outcome);
+        assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
+        assert_eq!(applied["coverage"]["footprints_updated"]["applied"], 0);
+        assert!(
+            applied["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|note| { note["message"].as_str().unwrap().contains(detail) }),
+            "{applied:#}"
+        );
+        assert_eq!(served.sent("UpdateItems"), 1);
+        assert_eq!(served.sent("EndCommit"), 1);
+    }
 }
 
 /// Found live: the library reader reads Reference and Value only in the
@@ -1850,11 +1963,25 @@ async fn a_locked_footprint_keeps_its_footprint_and_takes_the_rest() {
     );
     assert_eq!(plan["coverage"]["conflicts"]["planned"], 0, "{plan:#}");
 
-    served.apply(&netlist).await;
+    let applied = served.apply(&netlist).await;
+    assert_eq!(applied["status"], "applied");
+    assert_eq!(applied["outcome"]["status"], "partial");
     let held = FootprintInstance::decode(served.held.lock().unwrap()[0].value.as_slice()).unwrap();
     let id = held.definition.as_ref().unwrap().id.clone().unwrap();
     assert_eq!(id.entry_name, "R_0402");
     assert_eq!(field_text(&held.value_field), "10k");
+    let plan = served.dry_run(&netlist).await;
+    assert_eq!(plan["status"], "noop", "{plan:#}");
+    let (is_error, noop) = served
+        .sync(
+            &netlist,
+            json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+    assert!(!is_error, "{noop:#}");
+    assert_eq!(noop["status"], "noop", "{noop:#}");
+    assert_eq!(noop["outcome"]["status"], "failed");
+    assert_eq!(served.sent("BeginCommit"), 1);
 }
 
 /// The preflight checks a replacement's pads against the new footprint:
@@ -2222,9 +2349,8 @@ async fn a_footprint_whose_properties_cannot_be_read_is_placed_and_reported() {
     std::fs::write(library.join("C_0603_TwoReferences.kicad_mod"), twice).unwrap();
     let footprint_id = "Capacitor_SMD:C_0603_TwoReferences";
 
-    let plan = served
-        .dry_run(&exported_netlist(&[("C1", footprint_id, &["1", "2"])]))
-        .await;
+    let netlist = exported_netlist(&[("C1", footprint_id, &["1", "2"])]);
+    let plan = served.dry_run(&netlist).await;
 
     assert_eq!(plan["status"], "ready", "{plan:#}");
     assert_eq!(plan["changes"].as_array().unwrap().len(), 1, "{plan:#}");
@@ -2235,6 +2361,24 @@ async fn a_footprint_whose_properties_cannot_be_read_is_placed_and_reported() {
     assert_eq!(diagnostics[0]["references"], serde_json::json!(["C1"]));
     let message = diagnostics[0]["message"].as_str().unwrap();
     assert!(message.contains("more than once"), "{message}");
+
+    let applied = served.apply(&netlist).await;
+    assert_eq!(applied["status"], "applied");
+    assert_eq!(applied["outcome"]["status"], "partial");
+    assert_eq!(applied["diagnostics"], plan["diagnostics"]);
+    assert_eq!(served.sent_footprints().len(), 1);
+}
+
+/// The note an applied sync carries for the footprints it sent with a
+/// polygon whose last point repeats its first (#949).
+fn reopen_note(references: &[&str]) -> serde_json::Value {
+    serde_json::json!({
+        "code": "lib_footprint_mismatch_until_reopen",
+        "message": crate::tools::pcb_footprint_update::reopen_for_drc_message(references.len()),
+        "reference": (references.len() == 1).then(|| references[0]),
+        "references": references,
+        "footprint_id": null,
+    })
 }
 
 /// On KiCad 10.0.7+, an added footprint's pads go out with the library's
@@ -2251,7 +2395,12 @@ async fn an_added_footprint_carries_its_pad_fabrication_properties() {
     let applied = served.apply(&netlist).await;
 
     assert_eq!(applied["status"], "applied", "{applied:#}");
-    assert_eq!(applied["diagnostics"], serde_json::json!([]), "{applied:#}");
+    // Its exposed-pad outline repeats its first point (#949).
+    assert_eq!(
+        applied["diagnostics"],
+        serde_json::json!([reopen_note(&["U1"])]),
+        "{applied:#}"
+    );
     let kicad = FootprintInstance::decode(
         include_bytes!("../../../../tests/fixtures/issue_283_u1.ipc.bin").as_slice(),
     )
@@ -2283,9 +2432,15 @@ async fn pad_fabrication_properties_an_older_kicad_cannot_take_are_reported() {
     assert_eq!(plan["status"], "ready", "{plan:#}");
     let applied = served.apply(&netlist).await;
 
-    for response in [&plan, &applied] {
+    // Only the apply sent the footprint, so only it carries the note (#949).
+    assert_eq!(
+        applied["diagnostics"][2],
+        reopen_note(&["U1"]),
+        "{applied:#}"
+    );
+    for (response, count) in [(&plan, 2), (&applied, 3)] {
         let diagnostics = response["diagnostics"].as_array().unwrap();
-        assert_eq!(diagnostics.len(), 2, "{response:#}");
+        assert_eq!(diagnostics.len(), count, "{response:#}");
         assert_eq!(diagnostics[0]["code"], "not_carried");
         assert_eq!(diagnostics[0]["footprint_id"], THERMAL_DFN);
         assert_eq!(diagnostics[0]["references"], serde_json::json!(["U1"]));
@@ -2307,16 +2462,22 @@ async fn pad_fabrication_properties_an_older_kicad_cannot_take_are_reported() {
 /// which is no difference: with and without pad properties.
 #[tokio::test]
 async fn a_pad_reported_without_a_property_is_no_readback_difference() {
-    for (reference, footprint_id, pads) in [
-        ("C1", STOCK_0603, ["1", "2"]),
-        ("U1", THERMAL_DFN, ["1", "15"]),
+    for (reference, footprint_id, pads, notes) in [
+        ("C1", STOCK_0603, ["1", "2"], serde_json::json!([])),
+        // Its exposed-pad outline repeats its first point (#949).
+        (
+            "U1",
+            THERMAL_DFN,
+            ["1", "15"],
+            serde_json::json!([reopen_note(&["U1"])]),
+        ),
     ] {
         let served = ServedSync::reading_back(Readback::UnknownPadPropertiesAsNone).await;
         let applied = served
             .apply(&exported_netlist(&[(reference, footprint_id, &pads)]))
             .await;
         assert_eq!(applied["status"], "applied", "{applied:#}");
-        assert_eq!(applied["diagnostics"], serde_json::json!([]), "{applied:#}");
+        assert_eq!(applied["diagnostics"], notes, "{applied:#}");
     }
 }
 
@@ -2411,9 +2572,11 @@ async fn pad_fabrication_properties_the_board_lost_are_reported() {
 
     assert_eq!(applied["status"], "applied", "{applied:#}");
     let diagnostics = applied["diagnostics"].as_array().unwrap();
-    assert_eq!(diagnostics.len(), 1, "{applied:#}");
-    assert_eq!(diagnostics[0]["code"], "board_readback_differs");
-    let message = diagnostics[0]["message"].as_str().unwrap();
+    assert_eq!(diagnostics.len(), 2, "{applied:#}");
+    // Noted whatever the readback finds: the commit sent it (#949).
+    assert_eq!(diagnostics[0], reopen_note(&["U1"]));
+    assert_eq!(diagnostics[1]["code"], "board_readback_differs");
+    let message = diagnostics[1]["message"].as_str().unwrap();
     assert!(
         message.contains(
             "U1: pad fabrication properties sent but not on the board \
@@ -2473,6 +2636,7 @@ fn the_schematic_decides_dnp_over_the_library() {
             &addition(dnp),
             part,
             &BTreeMap::new(),
+            2,
             CarriedByKiCad::default(),
         )
         .unwrap();
@@ -2645,8 +2809,137 @@ async fn a_footprint_that_gains_them_after_the_dry_run_is_refused_at_apply() {
         }))
         .await;
 
-    assert_refused(&applied, REFUSED_FOR);
+    // The item read still lists no point, so the update would not send it.
+    assert_refused(
+        &applied,
+        "R1 owns 1 group, 1 point and variant 'NoTimer' (KiCad's item read lists 0 points \
+         where the board KiCad wrote has 1; run the dry run again)",
+    );
     assert_eq!(served.sent("UpdateItems"), 0);
+}
+
+/// From KiCad 10.0.7 an update re-sends the point the item read lists, which
+/// KiCad keeps (#1195), so a footprint that owns one is updated, whether its
+/// value differs or only its sheet. Only that update asks KiCad's version.
+#[tokio::test]
+async fn a_footprint_that_owns_a_point_is_updated_on_kicad_10_0_7() {
+    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+
+    for (value, sheet_name) in [("1k", "/Power/"), ("10k", "")] {
+        let served = served_point_owner(7, true, value, sheet_name).await;
+
+        let (plan, applied) = dry_run_then_apply_netlist(&served, &r1_at_10k_without_units()).await;
+
+        assert_eq!(plan["status"], "ready", "{plan:#}");
+        assert_eq!(plan["diagnostics"], serde_json::json!([]), "{plan:#}");
+        assert_eq!(applied["status"], "applied", "{applied:#}");
+        assert_eq!(applied["diagnostics"], serde_json::json!([]), "{applied:#}");
+        assert_eq!(applied["outcome"]["status"], "complete", "{applied:#}");
+        assert_eq!(served.sent("GetVersion"), 2, "once per planning pass");
+        let held = served.held.lock().unwrap();
+        let sent = FootprintInstance::decode(held[0].value.as_slice()).unwrap();
+        assert!(
+            sent.definition.unwrap().items.contains(&owned_point()),
+            "the update re-sends the point"
+        );
+    }
+
+    // An update of a footprint that owns none asks nothing, though U1, on
+    // the same board, owns a point.
+    let served = served_children(vec![captured_resistor(
+        OWNS_NONE,
+        "R1",
+        "symbol-uuid",
+        "1k",
+        "/Power/",
+    )])
+    .await;
+    let (_, applied) = dry_run_then_apply_netlist(&served, &r1_at_10k_without_units()).await;
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    assert_eq!(served.sent("GetVersion"), 0);
+}
+
+/// Before KiCad 10.0.7 the update would drop the point, so it is refused, or
+/// left out when only the sheet differs, as before, naming the version. A
+/// plan made there is stale on 10.0.7, where the update goes ahead.
+#[tokio::test]
+async fn a_footprint_that_owns_a_point_is_refused_before_kicad_10_0_7() {
+    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+
+    let netlist = r1_at_10k_without_units();
+    let owns = "owns 1 point (KiCad's API carries points from KiCad 10.0.7; this KiCad is \
+                10.0.6), which KiCad drops";
+
+    let served = served_point_owner(6, false, "1k", "/Power/").await;
+    let (plan, applied) = dry_run_then_apply_netlist(&served, &netlist).await;
+    assert_refused(&plan, &format!("R1 {owns}"));
+    assert_refused(&applied, &format!("R1 {owns}"));
+    assert_eq!(served.sent("BeginCommit"), 0, "refused before the commit");
+
+    let served = served_point_owner(6, false, "10k", "").await;
+    let (_, plan) = served.dry_run_result(&netlist).await;
+    assert_eq!(plan["status"], "noop", "{plan:#}");
+    assert_eq!(
+        plan["diagnostics"][0]["code"],
+        "footprint_sheet_not_updated"
+    );
+    let message = plan["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains(&format!("and {owns}")), "{message}");
+    served.report_kicad_version(10, 0, 7);
+    {
+        // KiCad 10.0.7 lists the point.
+        let mut held = served.held.lock().unwrap();
+        let mut r1 = FootprintInstance::decode(held[0].value.as_slice()).unwrap();
+        r1.definition.as_mut().unwrap().items.push(owned_point());
+        held[0] = copperpour_ipc::builders::pack_any(&r1, "kiapi.board.types.FootprintInstance");
+    }
+    let (_, applied) = served
+        .call(serde_json::json!({
+            "schematic": served.schematic.to_string_lossy(),
+            "board": served.board.to_string_lossy(),
+            "dry_run": false,
+            "expected_plan_revision": plan["plan_revision"],
+        }))
+        .await;
+    assert_eq!(applied["status"], "conflict", "{applied:#}");
+    let codes = applied["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic["code"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(codes.contains(&"stale_plan_revision"), "{applied:#}");
+    assert_eq!(served.sent("UpdateItems"), 0);
+}
+
+/// A replacement takes the new footprint's points, not the placed one's,
+/// so replacing a footprint that owns a point is refused as before.
+#[tokio::test]
+async fn replacing_a_footprint_that_owns_a_point_is_still_refused() {
+    let mut r1 = r1_with_pins_and_an_old_property();
+    r1.id = Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+        value: OWNS_A_POINT.to_string(),
+    });
+    r1.definition.as_mut().unwrap().items.push(owned_point());
+    let served = served_children(vec![copperpour_ipc::builders::pack_any(
+        &r1,
+        "kiapi.board.types.FootprintInstance",
+    )])
+    .await;
+    served.hold_board_text(POINT_OWNER_BOARD);
+
+    let plan = served.dry_run(&r1_on(STOCK_0603)).await;
+
+    assert_eq!(plan["status"], "conflict", "{plan:#}");
+    let diagnostics = plan["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{plan:#}");
+    assert_eq!(diagnostics[0]["code"], "footprint_children_not_carried");
+    let message = diagnostics[0]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("R1 owns 1 point, which KiCad drops"),
+        "{message}"
+    );
+    assert_eq!(served.sent("BeginCommit"), 0);
 }
 
 /// The board text is read for updates only: R1 already holds 10k.
@@ -2751,8 +3044,8 @@ async fn a_footprint_that_owns_them_and_lacks_only_its_sheet_is_left_out() {
     assert!(
         message.starts_with(
             "R1 differs from the schematic only in its sheet name, sheet file, \
-                 footprint filters, symbol-unit mapping or pad pins, and owns 1 group, 1 \
-                 point and variant 'NoTimer'"
+                 footprint filters, symbol-unit mapping or pad pins, and owns 1 group and variant \
+                 'NoTimer'"
         ),
         "{message}"
     );
@@ -2762,6 +3055,8 @@ async fn a_footprint_that_owns_them_and_lacks_only_its_sheet_is_left_out() {
     assert_eq!(applied["status"], "applied", "{applied:#}");
     assert_eq!(applied["coverage"]["footprints_updated"]["applied"], 1);
     assert_eq!(applied["diagnostics"], plan["diagnostics"], "{applied:#}");
+    assert_eq!(applied["outcome"]["status"], "partial");
+    assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
     assert_eq!(served.sent("UpdateItems"), 1);
     let held = served.held.lock().unwrap().clone();
     let held_as = |kiid: &str| {
@@ -2798,7 +3093,16 @@ async fn a_plan_whose_only_update_is_left_out_is_a_noop() {
             "footprint_sheet_not_updated"
         );
     }
+    assert_eq!(plan["outcome"]["status"], "complete");
+    assert_eq!(applied["outcome"]["status"], "failed");
+    assert_eq!(applied["outcome"]["completed"], 0);
     assert_eq!(served.sent("BeginCommit"), 0);
+
+    let converged = served_r1(OWNS_ALL_THREE, "10k").await;
+    let (_, applied) = dry_run_then_apply(&converged).await;
+    assert_eq!(applied["status"], "noop", "{applied:#}");
+    assert_eq!(applied["outcome"]["status"], "complete");
+    assert_eq!(converged.sent("BeginCommit"), 0);
 }
 
 /// #682: a footprint an earlier sync placed has its sheet but not its
@@ -3045,6 +3349,8 @@ async fn symbol_units_an_older_kicad_cannot_take_are_noted() {
         assert_eq!(plan["changes"][0]["symbol_units"], serde_json::json!([]));
         let applied = served.apply(&netlist).await;
         assert_eq!(applied["status"], "applied", "{applied:#}");
+        assert_eq!(applied["outcome"]["status"], "partial");
+        assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
         for body in [&plan, &applied] {
             let diagnostics = body["diagnostics"].as_array().unwrap();
             assert_eq!(diagnostics.len(), 1, "{body:#}");
@@ -3351,6 +3657,7 @@ fn an_added_net_tie_carries_its_group_when_kicad_takes_it() {
             &planned_add("NT1", NET_TIE_3_THT, &[]),
             &part,
             &BTreeMap::new(),
+            2,
             carried,
         )
         .unwrap();
@@ -3642,5 +3949,374 @@ async fn a_replacement_takes_the_new_footprints_solder_margins() {
         );
         assert!(!held.attributes.unwrap().allow_soldermask_bridges, "{name}");
         assert_eq!(served.dry_run(&netlist).await["status"], "noop", "{name}");
+    }
+}
+
+/// #1200: KiCad's stock solder jumper sets its own thermal zone connection
+/// and none on its pads. An added jumper and one that replaces R1, whose
+/// board set a full connection, both carry the footprint's thermal
+/// connection on its overrides, as KiCad's Update PCB does, and nothing is
+/// listed in `not_carried`; the pads keep inheriting it. The next dry run
+/// has nothing to do. Beside the jumper, a footprint set to no connection
+/// whose pad 9 sets full keeps both: KiCad's pad override takes precedence
+/// (`PAD::GetZoneConnectionOverrides`); inline because KiCad's library
+/// writes this footprint full.
+#[tokio::test]
+async fn an_added_or_replacing_footprint_carries_its_own_zone_connection() {
+    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad, ZoneConnectionStyle};
+    const JUMPER: &str =
+        include_str!("../../../../tests/fixtures/solder_jumper_open_kicad10.kicad_mod");
+    const FULL: &str =
+        include_str!("../../../../tests/fixtures/solder_margins_zone_connect_kicad10.kicad_mod");
+    assert_eq!(FULL.matches("\n\t(zone_connect 2)").count(), 1);
+    let none_with_full_pad = FULL.replace("\n\t(zone_connect 2)", "\n\t(zone_connect 0)");
+    let assert_zones = |footprint: &FootprintInstance,
+                        own: ZoneConnectionStyle,
+                        full_pad: Option<&str>,
+                        case: &str| {
+        assert_eq!(
+            footprint.overrides.unwrap_or_default().zone_connection,
+            own as i32,
+            "{case}"
+        );
+        for item in &footprint.definition.as_ref().unwrap().items {
+            if item.type_url.ends_with("kiapi.board.types.Pad") {
+                let pad = Pad::decode(item.value.as_slice()).unwrap();
+                let zone = pad.pad_stack.unwrap().zone_settings.unwrap();
+                let expected = if full_pad == Some(pad.number.as_str()) {
+                    ZoneConnectionStyle::ZcsFull
+                } else {
+                    ZoneConnectionStyle::ZcsInherited
+                };
+                assert_eq!(
+                    zone.zone_connection, expected as i32,
+                    "{case} pad {}",
+                    pad.number
+                );
+            }
+        }
+    };
+    let by_reference = |footprints: &[FootprintInstance], reference: &str| {
+        footprints
+            .iter()
+            .find(|footprint| field_text(&footprint.reference_field) == reference)
+            .unwrap()
+            .clone()
+    };
+
+    let served = ServedSync::reading_back(Readback::AsSent).await;
+    margins_library(
+        &served,
+        &[("Jumper", JUMPER), ("NoneFullPad", &none_with_full_pad)],
+    );
+    let applied = served
+        .apply(&exported_netlist(&[
+            ("JP1", "Margins:Jumper", &["1", "2"]),
+            ("U1", "Margins:NoneFullPad", &["1", "9"]),
+        ]))
+        .await;
+    assert_eq!(applied["outcome"]["status"], "complete", "{applied:#}");
+    assert_eq!(applied["coverage"]["footprints_added"]["applied"], 2);
+    assert!(
+        !applied["diagnostics"].to_string().contains("zone"),
+        "{applied:#}"
+    );
+    let sent = served.sent_footprints();
+    assert_eq!(sent.len(), 2);
+    let thermal = ZoneConnectionStyle::ZcsThermal;
+    assert_zones(&by_reference(&sent, "JP1"), thermal, None, "added");
+    assert_zones(
+        &by_reference(&sent, "U1"),
+        ZoneConnectionStyle::ZcsNone,
+        Some("9"),
+        "added with a pad override",
+    );
+
+    let mut before =
+        FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
+    before
+        .overrides
+        .get_or_insert_with(Default::default)
+        .zone_connection = ZoneConnectionStyle::ZcsFull as i32;
+    let served = ServedSync::holding(HeldBoard {
+        footprints: vec![copperpour_ipc::builders::pack_any(
+            &before,
+            "kiapi.board.types.FootprintInstance",
+        )],
+        zones: Vec::new(),
+        nets: vec!["VCC", "GND"],
+    })
+    .await;
+    margins_library(&served, &[("Jumper", JUMPER)]);
+    let netlist = r1_on("Margins:Jumper");
+    let applied = served.apply(&netlist).await;
+    assert_eq!(applied["outcome"]["status"], "complete", "{applied:#}");
+    let held = FootprintInstance::decode(served.held.lock().unwrap()[0].value.as_slice()).unwrap();
+    assert_zones(&held, thermal, None, "replaced");
+    assert_eq!(served.dry_run(&netlist).await["status"], "noop");
+}
+
+/// A board that lost an added footprint's own zone connection is named in
+/// `board_readback_differs`, and the addition is not counted as done: the
+/// outcome is `partial`. C1, sent without one, reads back as KiCad reports
+/// it, inherited, and is verified.
+#[tokio::test]
+async fn the_readback_names_a_footprint_zone_connection_the_board_did_not_keep() {
+    let served = ServedSync::reading_back(Readback::WithoutZoneConnection).await;
+    margins_library(
+        &served,
+        &[(
+            "Jumper",
+            include_str!("../../../../tests/fixtures/solder_jumper_open_kicad10.kicad_mod"),
+        )],
+    );
+    let applied = served
+        .apply(&exported_netlist(&[
+            ("JP1", "Margins:Jumper", &["1", "2"]),
+            ("C1", STOCK_0603, &["1", "2"]),
+        ]))
+        .await;
+    assert_eq!(applied["outcome"]["status"], "partial", "{applied:#}");
+    assert_eq!(applied["coverage"]["footprints_added"]["planned"], 2);
+    assert_eq!(applied["coverage"]["footprints_added"]["applied"], 1);
+    let diagnostics = applied["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{applied:#}");
+    assert_eq!(diagnostics[0]["code"], "board_readback_differs");
+    let message = diagnostics[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "JP1: sent footprint zone connection ZCS_THERMAL, board now has ZCS_INHERITED"
+        ),
+        "{applied:#}"
+    );
+}
+
+/// The stock libraries carry no such value: a footprint whose own
+/// `zone_connect` is not a connection KiCad defines is skipped and named,
+/// as a malformed pad `zone_connect` is, and only the other part is
+/// created.
+#[tokio::test]
+async fn a_footprint_with_a_malformed_own_zone_connect_is_skipped_and_named() {
+    let jumper = include_str!("../../../../tests/fixtures/solder_jumper_open_kicad10.kicad_mod");
+    assert_eq!(jumper.matches("\t(zone_connect 1)").count(), 1);
+    let bad = jumper.replace("\t(zone_connect 1)", "\t(zone_connect 7)");
+    let served = ServedSync::reading_back(Readback::AsSent).await;
+    margins_library(&served, &[("good", jumper), ("bad", &bad)]);
+    let netlist = exported_netlist(&[
+        ("JP1", "Margins:bad", &["1", "2"]),
+        ("JP2", "Margins:good", &["1", "2"]),
+    ]);
+
+    let applied = served.apply(&netlist).await;
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    let skipped = &applied["skipped_footprints"];
+    assert_eq!(skipped.as_array().unwrap().len(), 1, "{applied:#}");
+    assert_eq!(skipped[0]["code"], "unsupported_library_footprint");
+    assert_eq!(skipped[0]["references"], serde_json::json!(["JP1"]));
+    assert!(
+        skipped[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("footprint zone_connect '7' is not a zone connection KiCad defines"),
+        "{applied:#}"
+    );
+    assert_eq!(applied["coverage"]["footprints_added"]["applied"], 1);
+    let sent = served.sent_footprints();
+    assert_eq!(sent.len(), 1, "{applied:#}");
+    assert_eq!(
+        sent[0]
+            .definition
+            .as_ref()
+            .unwrap()
+            .id
+            .as_ref()
+            .unwrap()
+            .entry_name,
+        "good"
+    );
+}
+
+/// KiCad 10.0.8's stock footprints and its own report of placing each on the
+/// front, unrotated (`tests/fixtures/rule_areas_ipc.README.md`).
+const LAYER_MARKER: &str =
+    include_str!("../../../../tests/fixtures/rule_areas_layer_marker_kicad10.kicad_mod");
+const LAYER_MARKER_FRONT_0: &[u8] =
+    include_bytes!("../../../../tests/fixtures/rule_areas_layer_marker_front_0_ipc.bin");
+const OSCILLATOR: &str =
+    include_str!("../../../../tests/fixtures/rule_areas_oscillator_kicad10.kicad_mod");
+const OSCILLATOR_FRONT_0: &[u8] =
+    include_bytes!("../../../../tests/fixtures/rule_areas_oscillator_front_0_ipc.bin");
+const HIROSE: &str = include_str!("../../../../tests/fixtures/rule_areas_hirose_kicad10.kicad_mod");
+/// KiCad 10.0.8's stock `RF_Module:ESP-07` (`rule_areas_esp07.README.md`).
+const ESP07: &str = include_str!("../../../../tests/fixtures/rule_areas_esp07_kicad10.kicad_mod");
+
+/// A footprint's rule areas as the sync compares them.
+fn rule_areas_of(
+    footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+) -> Vec<Vec<u8>> {
+    crate::tools::pcb_footprint_update::normalized_rule_areas(
+        footprint.definition.as_ref().unwrap(),
+    )
+    .unwrap()
+}
+
+/// #1244: a footprint the sync adds carries its library's rule areas, as
+/// KiCad 10.0.8 places them on the front, unrotated: the layer marker's on
+/// `*.Cu` and the oscillator's on `F.Cu` and `F.SilkS`
+/// (`rule_areas_ipc.README.md`). KiCad's own placement, moved to where the
+/// sync staged the part, is what the sync sends, on the copper layers the
+/// served two-layer board has: KiCad keeps a rule area's enabled layers when
+/// it saves the board, and the captured board had four.
+#[tokio::test]
+async fn an_added_footprint_carries_its_library_rule_areas_as_kicad_places_them() {
+    use copperpour_ipc::gen::kiapi::board::types::{BoardLayer, FootprintInstance, Zone};
+    use copperpour_ipc::gen::kiapi::common::types::poly_line_node::Geometry;
+    for (name, source, capture, pins) in [
+        ("Marker", LAYER_MARKER, LAYER_MARKER_FRONT_0, &[][..]),
+        (
+            "Oscillator",
+            OSCILLATOR,
+            OSCILLATOR_FRONT_0,
+            &["1", "2", "3", "4"][..],
+        ),
+    ] {
+        let served = ServedSync::reading_back(Readback::AsSent).await;
+        margins_library(&served, &[(name, source)]);
+        let applied = served
+            .apply(&exported_netlist(&[(
+                "U1",
+                &format!("Margins:{name}"),
+                pins,
+            )]))
+            .await;
+        assert_eq!(
+            applied["outcome"]["status"], "complete",
+            "{name}: {applied:#}"
+        );
+        assert_eq!(applied["coverage"]["footprints_added"]["applied"], 1);
+        assert_eq!(
+            applied["diagnostics"],
+            serde_json::json!([]),
+            "{name}: {applied:#}"
+        );
+
+        let sent = served.sent_footprints();
+        assert_eq!(sent.len(), 1);
+        // KiCad's capture on the served board: its inner layers dropped and
+        // every point moved by the same offset, to the staged position.
+        let mut kicad = FootprintInstance::decode(capture).unwrap();
+        let (from, to) = (kicad.position.unwrap(), sent[0].position.unwrap());
+        for item in &mut kicad.definition.as_mut().unwrap().items {
+            if item.type_url.ends_with("kiapi.board.types.Zone") {
+                let mut zone = Zone::decode(item.value.as_slice()).unwrap();
+                zone.layers.retain(|layer| {
+                    ![BoardLayer::BlIn1Cu as i32, BoardLayer::BlIn2Cu as i32].contains(layer)
+                });
+                for polygon in &mut zone.outline.as_mut().unwrap().polygons {
+                    let chains = polygon.outline.iter_mut().chain(polygon.holes.iter_mut());
+                    for node in chains.flat_map(|chain| chain.nodes.iter_mut()) {
+                        let Some(Geometry::Point(point)) = node.geometry.as_mut() else {
+                            panic!("{name}: the captured rule area is a polygon of points");
+                        };
+                        point.x_nm += to.x_nm - from.x_nm;
+                        point.y_nm += to.y_nm - from.y_nm;
+                    }
+                }
+                *item = copperpour_ipc::builders::pack_any(&zone, "kiapi.board.types.Zone");
+            }
+        }
+        assert_eq!(rule_areas_of(&kicad).len(), 1, "{name}");
+        assert_eq!(rule_areas_of(&sent[0]), rule_areas_of(&kicad), "{name}");
+    }
+}
+
+/// #1244: a board that did not keep an added footprint's rule area is named
+/// in `board_readback_differs`, and the addition is not counted as done:
+/// the outcome is `partial`. C1, which has none, is verified.
+#[tokio::test]
+async fn the_readback_names_a_rule_area_the_board_did_not_keep() {
+    assert_eq!(HIROSE.matches("\n\t(zone").count(), 1);
+    let served = ServedSync::reading_back(Readback::WithoutRuleAreas).await;
+    margins_library(&served, &[("Hirose", HIROSE)]);
+    let applied = served
+        .apply(&exported_netlist(&[
+            ("J1", "Margins:Hirose", &["1", "2"]),
+            ("C1", STOCK_0603, &["1", "2"]),
+        ]))
+        .await;
+    assert_eq!(applied["outcome"]["status"], "partial", "{applied:#}");
+    assert_eq!(applied["coverage"]["footprints_added"]["planned"], 2);
+    assert_eq!(applied["coverage"]["footprints_added"]["applied"], 1);
+    let diagnostics = applied["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{applied:#}");
+    assert_eq!(diagnostics[0]["code"], "board_readback_differs");
+    let message = diagnostics[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("J1: the board does not hold the 1 rule area(s) sent (it has 0)"),
+        "{applied:#}"
+    );
+}
+
+/// #1244: a replacement whose rule area the board did not keep is named the
+/// same way, and is not counted as updated.
+#[tokio::test]
+async fn the_readback_names_a_rule_area_a_replacement_did_not_keep() {
+    let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
+    margins_library(&served, &[("Hirose", HIROSE)]);
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::ReplacementWithoutRuleAreas);
+    let applied = served.apply(&r1_on("Margins:Hirose")).await;
+
+    assert_eq!(applied["outcome"]["status"], "partial", "{applied:#}");
+    assert_eq!(applied["coverage"]["footprints_updated"]["planned"], 1);
+    assert_eq!(applied["coverage"]["footprints_updated"]["applied"], 0);
+    let diagnostics = applied["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{applied:#}");
+    assert_eq!(diagnostics[0]["code"], "board_readback_differs");
+    let message = diagnostics[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("R1: the board does not hold the 1 rule area(s) sent (it has 0)"),
+        "{applied:#}"
+    );
+}
+
+/// #1244: an added footprint is staged clear of the board with its rule
+/// areas. KiCad 10.0.8's stock `RF_Module:ESP-07` has an antenna keepout
+/// across x -23..23 mm, y -25.6..-6 mm, past its ±9.1 × ±10.85 mm courtyard;
+/// staged by the courtyard alone, it lay over the board's right and top edges.
+#[tokio::test]
+async fn an_added_footprint_is_staged_clear_of_the_board_with_its_rule_areas() {
+    use copperpour_ipc::gen::kiapi::board::types::Zone;
+    use copperpour_ipc::gen::kiapi::common::types::poly_line_node::Geometry;
+    // The board spans x 100..150 mm, y 80..120 mm.
+    let served = ServedSync::holding_outline(Some((100.0, 80.0, 50.0, 40.0))).await;
+    margins_library(&served, &[("ESP07", ESP07)]);
+    let pins = (1..=16).map(|pin| pin.to_string()).collect::<Vec<_>>();
+    let pins = pins.iter().map(String::as_str).collect::<Vec<_>>();
+    let applied = served
+        .apply(&exported_netlist(&[("U1", "Margins:ESP07", &pins)]))
+        .await;
+    assert_eq!(applied["outcome"]["status"], "complete", "{applied:#}");
+
+    let sent = served.sent_footprints();
+    let zones = sent[0]
+        .definition
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter(|item| item.type_url.ends_with("kiapi.board.types.Zone"))
+        .map(|item| Zone::decode(item.value.as_slice()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(zones.len(), 1);
+    for polygon in &zones[0].outline.as_ref().unwrap().polygons {
+        for node in &polygon.outline.as_ref().unwrap().nodes {
+            let Some(Geometry::Point(point)) = &node.geometry else {
+                panic!("the keepout is a polygon of points");
+            };
+            let (x, y) = (point.x_nm as f64 / 1e6, point.y_nm as f64 / 1e6);
+            // The staging column starts 5 mm past the board's right edge,
+            // stacked down from its top edge.
+            assert!(x >= 155.0 - 1e-6 && y >= 80.0 - 1e-6, "({x}, {y})");
+        }
     }
 }

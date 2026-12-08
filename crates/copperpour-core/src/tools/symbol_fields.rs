@@ -210,7 +210,7 @@ impl SymbolFields {
         out
     }
 
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         *self == Self::default()
     }
 
@@ -310,6 +310,20 @@ fn parse_symbol_edits(
     args: &serde_json::Value,
     fields: &mut SymbolFields,
 ) -> Result<(), CallToolResult> {
+    parse_mandatory_fields(args, fields)?;
+    fields.renames = parse_rename_fields(args, fields)?;
+    fields.removals = parse_remove_fields(args, fields)?;
+    fields.field_order = parse_field_order(args, fields)?;
+    fields.placements = parse_field_placements(args, fields)?;
+    Ok(())
+}
+
+/// `reference_prefix`, `value` and `datasheet`, which `set_symbol_properties`
+/// and `derive_symbol` take beside [`parse_symbol_fields`]'s.
+pub(super) fn parse_mandatory_fields(
+    args: &serde_json::Value,
+    fields: &mut SymbolFields,
+) -> Result<(), CallToolResult> {
     fields.reference = opt_string(args, "reference_prefix")?;
     // KiCad's Symbol Properties dialog refuses a Reference with no prefix
     // left once trailing digits and '?' are taken off
@@ -342,10 +356,6 @@ fn parse_symbol_edits(
             datasheet
         }
     });
-    fields.renames = parse_rename_fields(args, fields)?;
-    fields.removals = parse_remove_fields(args, fields)?;
-    fields.field_order = parse_field_order(args, fields)?;
-    fields.placements = parse_field_placements(args, fields)?;
     Ok(())
 }
 
@@ -846,25 +856,104 @@ pub(super) fn write_checked(
     operation: &str,
     check: impl Fn(&str) -> Option<String>,
 ) -> anyhow::Result<Option<CallToolResult>> {
+    Ok(write_or_create_readback(path, Some(source), replacement, operation, check)?.err())
+}
+
+/// [`write_checked`], returning the text it read back and checked, so that a
+/// caller answering from the written file needs no second read, which another
+/// program could change in between.
+pub(super) fn write_checked_readback(
+    path: &Path,
+    source: &str,
+    replacement: String,
+    operation: &str,
+    check: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<Result<String, CallToolResult>> {
+    write_or_create_readback(path, Some(source), replacement, operation, check)
+}
+
+/// [`write_checked_readback`] for a library that does not exist yet: written
+/// only while there is still no file at `path`, then read back.
+pub(super) fn create_checked_readback(
+    path: &Path,
+    replacement: String,
+    operation: &str,
+    check: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<Result<String, CallToolResult>> {
+    write_or_create_readback(path, None, replacement, operation, check)
+}
+
+fn write_or_create_readback(
+    path: &Path,
+    source: Option<&str>,
+    replacement: String,
+    operation: &str,
+    check: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<Result<String, CallToolResult>> {
     // A planning mistake is refused here, with nothing written.
     if let Some(reason) = check(&replacement) {
-        return Ok(Some(handler_error(format!(
+        return Ok(Err(handler_error(format!(
             "{operation} wrote nothing: its planned edit failed its own check ({reason})"
         ))));
     }
     if let Some(refusal) =
-        crate::tools::replace_if_unchanged(path, "symbol library", operation, source, replacement)?
+        crate::tools::write_if_unchanged(path, "symbol library", operation, source, replacement)?
     {
-        return Ok(Some(refusal));
+        return Ok(Err(refusal));
     }
-    let reason = match read_consistent(path) {
-        Ok(written) => check(&written),
-        Err(error) => Some(format!("it could not be read back: {error}")),
+    #[cfg(test)]
+    reread_hook::run(path);
+    let written = match read_consistent(path) {
+        Ok(written) => written,
+        Err(error) => {
+            let reason = format!("it could not be read back: {error}");
+            return Ok(Err(uncertain(path, operation, reason)));
+        }
     };
-    Ok(reason.map(|reason| uncertain(path, operation, reason)))
+    match check(&written) {
+        Some(reason) => Ok(Err(uncertain(path, operation, reason))),
+        None => Ok(Ok(written)),
+    }
 }
 
-fn uncertain(path: &Path, operation: &str, reason: impl Into<String>) -> CallToolResult {
+/// Test seam for another program saving a library after the writer has
+/// replaced it and verified its bytes, before the tool reads it back for its
+/// own check, which no test can time from outside. Keyed by path, not by
+/// thread, so it also reaches a call served through `tools/call`.
+#[cfg(test)]
+pub(crate) mod reread_hook {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, MutexGuard};
+
+    static SAVES: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+    fn saves() -> MutexGuard<'static, Vec<(PathBuf, String)>> {
+        SAVES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Save `content` to `path` after the next write there, before the
+    /// tool's own re-read.
+    pub(crate) fn save_before_reread(path: &Path, content: String) {
+        saves().push((path.to_path_buf(), content));
+    }
+
+    /// Whether a save for `path` is still waiting for a write.
+    pub(crate) fn armed(path: &Path) -> bool {
+        saves().iter().any(|(armed, _)| armed == path)
+    }
+
+    pub(super) fn run(path: &Path) {
+        let mut saves = saves();
+        if let Some(index) = saves.iter().position(|(armed, _)| armed == path) {
+            let (_, content) = saves.remove(index);
+            std::fs::write(path, content).unwrap();
+        }
+    }
+}
+
+pub(super) fn uncertain(path: &Path, operation: &str, reason: impl Into<String>) -> CallToolResult {
     let path = path.display().to_string();
     let reason = reason.into();
     CallToolResult::error_kind(
@@ -896,12 +985,12 @@ struct PreparedEdit {
     flags: serde_json::Map<String, serde_json::Value>,
 }
 
-pub(super) struct Property {
+pub(crate) struct Property {
     pub(super) name: String,
     pub(super) private: bool,
-    value: String,
+    pub(super) value: String,
     pub(super) block: (usize, usize),
-    name_span: (usize, usize),
+    pub(super) name_span: (usize, usize),
     pub(super) value_span: (usize, usize),
 }
 
@@ -1649,7 +1738,7 @@ fn name_and_value_spans(
 }
 
 /// A hidden field in KiCad's own layout, so a resave leaves it as written.
-fn hidden_property(name: &str, value: &str, indent: &str, unit: &str) -> String {
+pub(super) fn hidden_property(name: &str, value: &str, indent: &str, unit: &str) -> String {
     let [i1, i2, i3] = [1, 2, 3].map(|depth| format!("{indent}{}", unit.repeat(depth)));
     format!(
         "(property {} {}\n{i1}(at 0 0 0)\n{i1}(show_name no)\n{i1}(do_not_autoplace no)\n\
@@ -1657,6 +1746,27 @@ fn hidden_property(name: &str, value: &str, indent: &str, unit: &str) -> String 
         quote_string(name),
         quote_string(value)
     )
+}
+
+/// [`prepare_edit`] for a caller outside this module: the edited library and
+/// its per-field changes (#834).
+pub(super) fn prepare_symbol_fields(
+    path: &Path,
+    source: &str,
+    symbol: &str,
+    fields: &SymbolFields,
+) -> Result<(String, serde_json::Map<String, serde_json::Value>), CallToolResult> {
+    prepare_edit(path, source, symbol, fields).map(|edit| (edit.replacement, edit.changes))
+}
+
+/// [`readback_mismatch`] for a caller outside this module.
+pub(super) fn symbol_fields_mismatch(
+    written: &str,
+    before: &str,
+    symbol: &str,
+    fields: &SymbolFields,
+) -> Option<String> {
+    readback_mismatch(written, before, symbol, fields)
 }
 
 /// Why `written` does not hold every requested field of `symbol`, or `None`

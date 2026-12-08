@@ -502,6 +502,41 @@ async fn file_pad_reads_refuse_to_silently_drop_an_unreadable_pad() {
     assert!(result_text(&result).contains("Pad '1' on footprint 'R1' has no readable position"));
 }
 
+/// A mirroring `(transform ...)` root is refused as `malformed_file`, like an unreadable pad (#74).
+#[tokio::test]
+async fn file_pad_reads_refuse_a_non_rigid_transform_as_malformed_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let board = tmp.path().join("b.kicad_pcb");
+    std::fs::write(
+        &board,
+        "(kicad_pcb\n\
+         \t(footprint \"Mirrored\"\n\
+         \t\t(layer \"F.Cu\")\n\
+         \t\t(transform (translate 5 5) (rotate 0) (scale -1 1))\n\
+         \t\t(property \"Reference\" \"R1\")\n\
+         \t\t(pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\"))\n\
+         \t)\n\
+         )\n",
+    )
+    .unwrap();
+
+    let result = handle_get_component_pads(
+        &json!({ "board": board.to_string_lossy(), "reference": "R1" }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+
+    assert!(result.is_error);
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&result).as_deref(),
+        Some("malformed_file"),
+        "{}",
+        result_text(&result)
+    );
+    assert!(result_text(&result).contains("Footprint 'R1' placement cannot be read"));
+}
+
 #[tokio::test]
 async fn pad_reads_do_not_fall_back_when_reachable_kicad_rejects() {
     let tmp = tempfile::tempdir().unwrap();
