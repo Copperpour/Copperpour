@@ -111,4 +111,4 @@ uncertain outcome evidence in the mutation/recovery rows.
 - [ ] A maintainer approved this exact head SHA, or a maintainer authored the PR.
 - [ ] All required checks and review conversations satisfy the `main` ruleset.
 - [ ] The PR has the other maintainer's review when CODEOWNERS gives them the decision.
-- [ ] It will be merged with `gh pr merge N --merge`, and the issues it closes are identified.
+- [ ] It will be merged with `gh pr merge N --squash` (or `--merge`), and the issues it closes are identified.
