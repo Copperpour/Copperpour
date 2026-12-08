@@ -184,34 +184,39 @@ impl KiCadSymbolSource {
 impl copperpour_schematic_editor::library::SymbolLibrarySource for KiCadSymbolSource {
     fn unavailable(&self, nickname: &str) -> Option<String> {
         match self.row(nickname) {
+            // `register_symbol_library` leaves an existing row as it is, and
+            // with `replace_existing` changes only its uri: it cannot enable
+            // the row, so only KiCad's dialog is offered.
             Some(row) if row["disabled"] == true => Some(format!(
-                "disabled in {}",
+                "disabled in {}, so KiCad does not use it. Enable it in KiCad's \
+                 Preferences > Manage Symbol Libraries",
                 row["table"].as_str().unwrap_or("its library table")
             )),
             None if self.has_global_table() => Some(
-                "not listed in the project's or KiCad's global symbol library table".to_string(),
+                "not listed in the project's or KiCad's global symbol library table, so KiCad \
+                 does not use it. Register it with register_symbol_library, or use a library \
+                 the project's configuration lists"
+                    .to_string(),
             ),
             _ => None,
         }
     }
 
-    fn candidates(&self, nickname: &str) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        if self
-            .row(nickname)
+    fn disabled(&self, nickname: &str) -> bool {
+        self.row(nickname)
             .is_some_and(|row| row["disabled"] == true)
-        {
-            return out;
-        }
+    }
 
-        for lib in self
-            .tables()
-            .iter()
-            .filter(|l| l["nickname"].as_str() == Some(nickname) && l["disabled"] != true)
-        {
-            if let Some(path) = lib["path"].as_str() {
-                out.push(PathBuf::from(path));
-            }
+    fn candidates(&self, nickname: &str) -> Vec<PathBuf> {
+        // Only the row KiCad uses: `LIBRARY_MANAGER::Rows`
+        // (`common/libraries/library_manager.cpp`) keeps one row per nickname,
+        // the project's over the global one, so a symbol the project's library
+        // lacks is not looked up in the library the global row names.
+        let mut out = Vec::new();
+        match self.row(nickname) {
+            Some(row) if row["disabled"] == true => return out,
+            Some(row) => out.extend(row["path"].as_str().map(PathBuf::from)),
+            None => {}
         }
 
         if self.has_global_table() {

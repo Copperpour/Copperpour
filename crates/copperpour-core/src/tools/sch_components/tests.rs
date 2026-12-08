@@ -1145,7 +1145,51 @@ async fn add_component_from_a_disabled_library_is_refused() {
     let msg = format!("{:?}", result.content);
     assert!(msg.contains("Library 'Device' is disabled in "), "{msg}");
     assert!(msg.contains("sym-lib-table"), "{msg}");
+    assert!(msg.contains("Enable it in KiCad's Preferences"), "{msg}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+/// #918: a schematic that already embeds `Device:R` does not make another
+/// placement from the disabled `Device` library acceptable: KiCad's ERC would
+/// report the new instance as well.
+#[tokio::test]
+async fn an_embedded_symbol_from_a_disabled_library_is_not_placed_again() {
+    let (dir, _env) = stub_symbol_dir();
+    let path = dir.path().join("embedded.kicad_sch");
+    let ctx = test_ctx();
+    handle_create_schematic(&json!({ "path": path.display().to_string() }), &ctx)
+        .await
+        .unwrap();
+    let place = |x: f64| {
+        json!({
+            "schematic": path.display().to_string(),
+            "lib_id": "Device:R",
+            "x": x, "y": 80.0
+        })
+    };
+    let first = handle_add_schematic_component(&place(100.0), &ctx)
+        .await
+        .unwrap();
+    assert!(!first.is_error, "{:?}", first.content);
+    let embedded = std::fs::read(&path).unwrap();
+    assert!(String::from_utf8_lossy(&embedded).contains("(symbol \"Device:R\""));
+
+    let table = dir.path().join("sym-lib-table");
+    let enabled = std::fs::read_to_string(&table).unwrap();
+    std::fs::write(
+        &table,
+        enabled.replace("(descr \"\"))", "(descr \"\") (disabled))"),
+    )
+    .unwrap();
+    assert_ne!(std::fs::read_to_string(&table).unwrap(), enabled);
+
+    let result = handle_add_schematic_component(&place(120.0), &ctx)
+        .await
+        .unwrap();
+    assert!(result.is_error, "{:?}", result.content);
+    let msg = format!("{:?}", result.content);
+    assert!(msg.contains("Library 'Device' is disabled in "), "{msg}");
+    assert_eq!(std::fs::read(&path).unwrap(), embedded);
 }
 
 #[tokio::test]

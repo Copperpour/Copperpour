@@ -4093,11 +4093,7 @@ pub fn lib_symbol_not_found_error(
     if let Some(reason) = src.unavailable(library).filter(|_| !exists) {
         // KiCad would not use it either: placing it anyway leaves a symbol
         // that ERC reports as lib_symbol_issues (#918).
-        message.push_str(&format!(
-            " Library '{library}' is {reason}, so KiCad does not use it. Enable it in \
-             KiCad's Preferences > Manage Symbol Libraries, register it with \
-             register_symbol_library, or use a library the project's configuration lists."
-        ));
+        message.push_str(&format!(" Library '{library}' is {reason}."));
     } else if !exists {
         message.push_str(&format!(
             " Check the project or global sym-lib-table and the installed \
@@ -4125,12 +4121,7 @@ pub(crate) fn lib_symbol_not_found_message(
     let mut msg = if let Some(reason) = src.unavailable(library).filter(|_| !exists) {
         // KiCad would not use it either: placing it anyway leaves a symbol
         // that ERC reports as lib_symbol_issues (#918).
-        format!(
-            "Library '{}' is {} (lib_id '{}'), so KiCad does not use it. Enable it in \
-             KiCad's Preferences > Manage Symbol Libraries, register it with \
-             register_symbol_library, or use a library the project's configuration lists.",
-            library, reason, lib_id
-        )
+        format!("Library '{library}' (lib_id '{lib_id}') is {reason}.")
     } else if !exists {
         // Naming only KICAD10_SYMBOL_DIR misleads when the library *is*
         // registered — the tables are the primary source.

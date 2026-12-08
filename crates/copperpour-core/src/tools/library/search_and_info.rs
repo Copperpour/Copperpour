@@ -398,15 +398,25 @@ pub(super) async fn handle_search_symbols(
     if let Some(pd) = &project_dir {
         tables.push(pd.join("sym-lib-table"));
     }
+    // One row per nickname, a later table's over an earlier one's, so the
+    // project's row replaces the global one (`LIBRARY_MANAGER::Rows`,
+    // `common/libraries/library_manager.cpp`). Then a disabled winner leaves
+    // its library out: KiCad does not place from it (#918).
+    let mut rows: Vec<serde_json::Value> = Vec::new();
     for table in &tables {
-        // A disabled library is not one KiCad places from (#918).
-        for lib in read_flat_lib_table(table)
-            .into_iter()
-            .filter(|lib| lib["disabled"] != true)
-        {
-            if let (Some(nick), Some(path)) = (lib["nickname"].as_str(), lib["path"].as_str()) {
-                entries.push((nick.to_string(), path.to_string()));
+        for lib in read_flat_lib_table(table) {
+            match rows
+                .iter_mut()
+                .find(|row| row["nickname"] == lib["nickname"])
+            {
+                Some(row) => *row = lib,
+                None => rows.push(lib),
             }
+        }
+    }
+    for lib in rows.iter().filter(|lib| lib["disabled"] != true) {
+        if let (Some(nick), Some(path)) = (lib["nickname"].as_str(), lib["path"].as_str()) {
+            entries.push((nick.to_string(), path.to_string()));
         }
     }
 

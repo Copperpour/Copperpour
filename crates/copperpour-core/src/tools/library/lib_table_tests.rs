@@ -1767,10 +1767,14 @@ mod symbol_source_tests {
 
         let src = KiCadSymbolSource::with_global_table(None, Some(global.clone()));
         assert_eq!(src.candidates("power"), Vec::<PathBuf>::new());
-        assert_eq!(
-            src.unavailable("power"),
-            Some(format!("disabled in {}", global.display()))
+        let reason = src.unavailable("power").unwrap();
+        assert!(
+            reason.starts_with(&format!("disabled in {},", global.display())),
+            "{reason}"
         );
+        // Registering cannot enable an existing row, so it is not offered.
+        assert!(reason.contains("Enable it in KiCad's"), "{reason}");
+        assert!(!reason.contains("register_symbol_library"), "{reason}");
         assert!(!copperpour_schematic_editor::library::library_exists(
             "power", &src
         ));
@@ -1835,9 +1839,57 @@ mod symbol_source_tests {
 
         let src = KiCadSymbolSource::with_global_table(None, Some(global));
         assert_eq!(src.candidates("power"), Vec::<PathBuf>::new());
+        let reason = src.unavailable("power").unwrap();
+        assert!(
+            reason
+                .starts_with("not listed in the project's or KiCad's global symbol library table,"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("Register it with register_symbol_library"),
+            "{reason}"
+        );
+    }
+
+    /// A project row replaces the global row of its name entirely: a symbol
+    /// the project's library lacks is not taken from the global row's library
+    /// (`LIBRARY_MANAGER::Rows` keeps one row per nickname).
+    #[test]
+    fn a_project_row_shadows_the_global_library_entirely() {
+        let proj = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let library = |dir: &Path, symbol: &str| {
+            let file = dir.join("parts.kicad_sym");
+            std::fs::write(
+                &file,
+                format!(
+                    "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n\t(symbol \"{symbol}\"\n\t\t(property \"Reference\" \"U\" (at 0 0 0))\n\t\t(property \"Value\" \"{symbol}\" (at 0 0 0))\n\t)\n)\n"
+                ),
+            )
+            .unwrap();
+            file
+        };
+        let project_parts = library(proj.path(), "ONLY_PROJECT");
+        let global_parts = library(config.path(), "ONLY_GLOBAL");
+        let global = config.path().join("sym-lib-table");
+        std::fs::write(&global, sym_lib_table(&[("Parts", &global_parts, false)])).unwrap();
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("Parts", &project_parts, false)]),
+        )
+        .unwrap();
+
+        let src =
+            KiCadSymbolSource::with_global_table(Some(proj.path().to_path_buf()), Some(global));
+        assert_eq!(src.candidates("Parts"), vec![project_parts]);
+        assert!(copperpour_schematic_editor::library::resolve_lib_symbol(
+            "Parts:ONLY_PROJECT",
+            &src
+        )
+        .is_some());
         assert_eq!(
-            src.unavailable("power").as_deref(),
-            Some("not listed in the project's or KiCad's global symbol library table")
+            copperpour_schematic_editor::library::resolve_lib_symbol("Parts:ONLY_GLOBAL", &src),
+            None
         );
     }
 
@@ -1872,6 +1924,80 @@ mod symbol_source_tests {
         let text = format!("{:?}", result.content);
         assert!(text.contains("PROBE_On"), "{text}");
         assert!(!text.contains("PROBE_Off"), "{text}");
+    }
+
+    /// `search_symbols` takes the project's row over the global one of the
+    /// same name: a disabled project row hides the global library, and an
+    /// enabled one replaces it.
+    ///
+    /// The env lock is held across the awaits on purpose: the awaited search
+    /// reads `KICAD_CONFIG_HOME`, and the test's runtime drives no other task
+    /// that could wait for the lock.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn search_follows_the_project_row_over_the_global_one() {
+        struct ConfigHome(Option<std::ffi::OsString>);
+        impl Drop for ConfigHome {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => std::env::set_var("KICAD_CONFIG_HOME", value),
+                    None => std::env::remove_var("KICAD_CONFIG_HOME"),
+                }
+            }
+        }
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
+        let proj = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(config.path().join("10.0")).unwrap();
+        std::env::set_var("KICAD_CONFIG_HOME", config.path());
+        let library = |dir: &Path, symbol: &str| {
+            let file = dir.join(format!("{symbol}.kicad_sym"));
+            std::fs::write(
+                &file,
+                format!(
+                    "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n\t(symbol \"{symbol}\"\n\t\t(property \"Reference\" \"U\" (at 0 0 0))\n\t\t(property \"Value\" \"{symbol}\" (at 0 0 0))\n\t)\n)\n"
+                ),
+            )
+            .unwrap();
+            file
+        };
+        let global_parts = library(config.path(), "PROBE_GLOBAL");
+        let project_parts = library(proj.path(), "PROBE_PROJECT");
+        std::fs::write(
+            config.path().join("10.0").join("sym-lib-table"),
+            sym_lib_table(&[("Parts", &global_parts, false)]),
+        )
+        .unwrap();
+        async fn search(project: &Path) -> String {
+            let result = super::super::search_and_info::handle_search_symbols(
+                &json!({"query": "probe_", "project_dir": project}),
+                &super::test_ctx(),
+            )
+            .await
+            .unwrap();
+            format!("{:?}", result.content)
+        }
+
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("Parts", &project_parts, true)]),
+        )
+        .unwrap();
+        let text = search(proj.path()).await;
+        assert!(!text.contains("PROBE_GLOBAL"), "{text}");
+        assert!(!text.contains("PROBE_PROJECT"), "{text}");
+
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("Parts", &project_parts, false)]),
+        )
+        .unwrap();
+        let text = search(proj.path()).await;
+        assert!(text.contains("PROBE_PROJECT"), "{text}");
+        assert!(!text.contains("PROBE_GLOBAL"), "{text}");
     }
 
     /// Reading a symbol from a disabled library by lib_id still works: only
