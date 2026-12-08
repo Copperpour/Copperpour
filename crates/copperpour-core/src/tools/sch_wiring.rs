@@ -67,6 +67,7 @@ pub fn tools() -> Vec<ToolDef> {
         tool!(
             "add_wire",
             "Add a wire segment between two points. The wire must be horizontal or vertical. \
+             Refuses if both endpoints snap to the same point on the 1.27 mm grid. \
              Junction dots are added where this wire forms a T or meets three or more \
              wire ends and pins; a dot-less T elsewhere on the sheet is left alone.",
             json!({
@@ -82,7 +83,8 @@ pub fn tools() -> Vec<ToolDef> {
         ),
         tool!(
             "batch_add_wire",
-            "Add multiple wire segments in a single file read/write cycle.",
+            "Add multiple wire segments in a single file read/write cycle. \
+             Writes nothing if any segment's endpoints snap to the same point on the 1.27 mm grid.",
             json!({
                 "type": "object",
                 "properties": {
