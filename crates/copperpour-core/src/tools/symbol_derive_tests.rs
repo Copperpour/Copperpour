@@ -243,6 +243,39 @@ async fn the_answer_is_the_new_symbol_as_get_symbol_info_reports_it() {
     assert_eq!(body["properties"]["Value"], "D_Schottky", "{body}");
 }
 
+/// A parent's private fields, transferred with their content, are reported
+/// in the answer under their own names (#1295): the stock `Crystal_GND24`'s
+/// `KLC_S3.3` and `KLC_S4.1`, and no field named `private`.
+#[tokio::test]
+async fn transferred_private_fields_are_reported_under_their_own_names() {
+    const CRYSTAL: &str =
+        include_str!("../../tests/fixtures/symbol_info_private_kicad10.kicad_sym");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Crystals.kicad_sym");
+    std::fs::write(&path, CRYSTAL).unwrap();
+    let (refused, body) = derive(
+        &path,
+        json!({
+            "parent": "Crystal_GND24",
+            "name": "XTAL_16M",
+            "transfer_user_fields": true,
+            "keep_user_field_content": true,
+        }),
+    )
+    .await;
+    assert!(!refused, "{body}");
+    let properties = body["properties"].as_object().expect("properties");
+    assert!(properties.get("private").is_none(), "{body}");
+    assert_eq!(
+        properties["KLC_S3.3"], "The rectangle is not a symbol body but a graphical element",
+        "{body}"
+    );
+    assert_eq!(
+        properties["KLC_S4.1"], "Some pins are on 50mil grid to make the symbol small",
+        "{body}"
+    );
+}
+
 /// The name is escaped as KiCad's New Symbol dialog escapes it, a space
 /// inside becoming '_' (`DIALOG_LIB_NEW_SYMBOL::GetName`), and a power
 /// symbol's Value is that name (`CreateSymbol`: `aProps.name`).

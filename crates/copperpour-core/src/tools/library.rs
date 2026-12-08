@@ -19,6 +19,9 @@ mod footprint_tests;
 #[cfg(test)]
 mod lib_table_tests;
 #[cfg(test)]
+#[path = "symbol_info_fields_tests.rs"]
+mod symbol_info_fields_tests;
+#[cfg(test)]
 #[path = "symbol_info_pins_tests.rs"]
 mod symbol_info_pins_tests;
 #[cfg(test)]

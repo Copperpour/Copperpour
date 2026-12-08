@@ -1092,12 +1092,18 @@ pub(crate) fn symbol_info(
         .collect();
     let mut warnings = duplicate_pin_warnings(&symbol_pins);
 
-    // Properties are direct children of the top-level symbol.
+    // Properties are direct children of the top-level symbol. A private
+    // field is written `(property private "NAME" "VALUE" …)`, and KiCad
+    // reads the name after that keyword (`SCH_IO_KICAD_SEXPR_PARSER::parseProperty`,
+    // `eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.cpp`), as
+    // `symbol_fields::symbol_properties` does (#1295).
     let mut properties = serde_json::Map::new();
     for prop in sym_node.find_all("property") {
+        let private = matches!(prop.get(1), Some(SexpNode::Atom(atom)) if atom == "private");
+        let name = 1 + usize::from(private);
         if let (Some(key), Some(val)) = (
-            prop.get(1).and_then(|n| n.as_str()),
-            prop.get(2).and_then(|n| n.as_str()),
+            prop.get(name).and_then(|n| n.as_str()),
+            prop.get(name + 1).and_then(|n| n.as_str()),
         ) {
             properties.insert(key.to_string(), json!(val));
         }
