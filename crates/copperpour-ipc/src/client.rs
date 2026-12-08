@@ -48,6 +48,15 @@ const LAYER_NAME_BUDGET: std::time::Duration = std::time::Duration::from_secs(10
 /// of its own. Long enough for slow board operations like a zone refill.
 const COMMAND_RECV_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long `SaveDocument` waits for KiCad's reply. KiCad answers a save
+/// only once the file is written: on a local disk a board of 1,125 footprints
+/// (85 MB) took 3.9 s on KiCad 10.0.8, but a save of an 855-footprint board to
+/// a shared workspace outlasted [`COMMAND_RECV_TIMEOUT`] while the file was
+/// written. Past this bound the reply counts as lost, and the save's outcome
+/// is unknown.
+const SAVE_DOCUMENT_RECV_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const _: () = assert!(SAVE_DOCUMENT_RECV_TIMEOUT.as_secs() > COMMAND_RECV_TIMEOUT.as_secs());
+
 /// How long a command waits to hand its request to the transport. The socket
 /// is already dialed by then, so this only bounds a send queue that will not
 /// drain.
@@ -1921,7 +1930,8 @@ impl KiCadIpcClient {
                 status.error_message.clone()
             };
             if deadline.is_some() {
-                debug!("[BETA] IPC health probe ← {}", code.as_str_name());
+                // A deadline is a health probe's or a save's; name which.
+                debug!("[BETA] IPC {} ← {}", type_name, code.as_str_name());
             } else {
                 debug!("[BETA] IPC ← error: {} ({})", msg, code.as_str_name());
             }
@@ -3632,13 +3642,21 @@ impl KiCadIpcClient {
         }
     }
 
-    /// Save the open board document.
+    /// Save the open board document, waiting up to
+    /// [`SAVE_DOCUMENT_RECV_TIMEOUT`] for KiCad to finish writing it.
     pub fn save_board(&self) -> Result<()> {
         let doc = self.get_board_document()?;
         let cmd = kiapi::common::commands::SaveDocument {
             document: Some(doc),
         };
-        self.send_command(&cmd, "kiapi.common.commands.SaveDocument")?;
+        // As a deadline, so NNG's request timer, which resends after 60 s by
+        // default, cannot send the save a second time while KiCad writes.
+        self.send_command_with_deadline(
+            &cmd,
+            "kiapi.common.commands.SaveDocument",
+            SAVE_DOCUMENT_RECV_TIMEOUT,
+            Some(std::time::Instant::now() + SAVE_DOCUMENT_RECV_TIMEOUT),
+        )?;
         Ok(())
     }
 
