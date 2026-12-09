@@ -1,5 +1,5 @@
 //! Per-call observability: ring buffer of recent calls, per-tool counters,
-//! and optional JSONL log file at `<konnect config dir>/logs/calls.jsonl`.
+//! and optional JSONL log file at `<copperpour config dir>/logs/calls.jsonl`.
 //!
 //! Wired into `McpHandler::execute_tool` — every tool invocation (meta-tool or
 //! domain tool) lands a `CallRecord` via `CallObserver::record`. The LLM can

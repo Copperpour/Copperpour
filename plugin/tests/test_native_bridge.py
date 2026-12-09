@@ -130,8 +130,6 @@ class BridgeRootTests(unittest.TestCase):
             ({"LOCALAPPDATA": "C:Users"}, "win32", "nt"),
             ({"COPPERPOUR_BRIDGE_DIR": "/b"}, "win32", "nt"),
             ({"COPPERPOUR_BRIDGE_DIR": "rel", "HOME": "/h"}, "linux", "posix"),
-            ({"KONNECT_BRIDGE_DIR": "rel", "HOME": "/h"}, "linux", "posix"),
-            ({"COPPERPOUR_BRIDGE_DIR": "rel", "KONNECT_BRIDGE_DIR": "/k"}, "linux", "posix"),
             ({"COPPERPOUR_BRIDGE_DIR": "~/b", "HOME": "/h"}, "linux", "posix"),
         ]
         for env, platform, os_name in cases:
@@ -154,9 +152,6 @@ class BridgeRootTests(unittest.TestCase):
 
     def test_override_is_used_as_is(self):
         self.assertEqual(_bridge_root({"COPPERPOUR_BRIDGE_DIR": "/b", "HOME": "home"}), "/b")
-        self.assertEqual(
-            _bridge_root({"COPPERPOUR_BRIDGE_DIR": "", "KONNECT_BRIDGE_DIR": "/k"}), "/k"
-        )
 
     def test_without_a_directory_the_bridge_is_unavailable_and_writes_nothing(self):
         with tempfile.TemporaryDirectory() as cwd:

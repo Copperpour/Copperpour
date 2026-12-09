@@ -1,7 +1,7 @@
 //! Embedded MCP guidance and read-only installed-guidance drift reporting.
 
 mod bundle;
-pub use bundle::{SkillManifest, LEGACY_OPERATING_RULES_SKILL, OPERATING_RULES_SKILL, SKILLS};
+pub use bundle::{SkillManifest, OPERATING_RULES_SKILL, SKILLS};
 
 use serde_json::Value;
 

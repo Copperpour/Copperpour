@@ -138,7 +138,7 @@ fn validate_reload_version(
     running: &str,
     allow_same_version: bool,
 ) -> Result<(), ReloadVersionRefusal> {
-    match crate::runtime_info::compare_konnect_versions(candidate, running) {
+    match crate::runtime_info::compare_copperpour_versions(candidate, running) {
         Some(std::cmp::Ordering::Less) => Err(ReloadVersionRefusal::Downgrade),
         Some(std::cmp::Ordering::Equal) if !allow_same_version => {
             Err(ReloadVersionRefusal::SameVersionNeedsOptIn)
@@ -577,21 +577,21 @@ async fn handle_reload_server(args: &Value, reload: &ReloadControl) -> CallToolR
     let candidate_probe_path = executable_handle_path(&candidate);
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let candidate_probe_path = executable.clone();
-    let disk_version = match crate::runtime_info::probe_konnect_version(&candidate_probe_path).await
-    {
-        Ok(version) => version,
-        Err(status) => {
-            return CallToolResult::error_kind(
-                ToolErrorKind::HandlerError {
-                    reason: format!("candidate probe failed: {status}"),
-                },
-                format!(
+    let disk_version =
+        match crate::runtime_info::probe_copperpour_version(&candidate_probe_path).await {
+            Ok(version) => version,
+            Err(status) => {
+                return CallToolResult::error_kind(
+                    ToolErrorKind::HandlerError {
+                        reason: format!("candidate probe failed: {status}"),
+                    },
+                    format!(
                 "reload_server refused the binary at {} because its version probe was {status}.",
                 executable.display()
             ),
-            )
-        }
-    };
+                )
+            }
+        };
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let identity = match ExecutableIdentity::capture(&candidate, &executable) {
         Ok(identity) => identity,
@@ -1502,7 +1502,7 @@ mod reload_tests {
         // make exec fail with ETXTBSY.
         let test_binary = std::env::current_exe().unwrap();
         let directory = tempfile::tempdir_in(test_binary.parent().unwrap()).unwrap();
-        let installed_path = directory.path().join("konnect");
+        let installed_path = directory.path().join("copperpour");
         std::fs::hard_link(&test_binary, &installed_path).unwrap();
         let mut child = std::process::Command::new(&installed_path)
             .args([
@@ -1522,8 +1522,8 @@ mod reload_tests {
         assert!(lines.by_ref().any(|line| line.ends_with("ready")));
 
         // Replace the file the way install(1) or a package manager does.
-        let staged_path = directory.path().join("konnect.new");
-        write_executable_script(&staged_path, "#!/bin/sh\necho 'konnect 99.0.0'\n");
+        let staged_path = directory.path().join("copperpour.new");
+        write_executable_script(&staged_path, "#!/bin/sh\necho 'copperpour 99.0.0'\n");
         std::fs::rename(&staged_path, &installed_path).unwrap();
         child.stdin.take().unwrap().write_all(b"\n").unwrap();
 

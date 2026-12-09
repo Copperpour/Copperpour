@@ -34,8 +34,7 @@ def bridge_root():
     folder; this reads `LOCALAPPDATA`, which names the same folder unless the
     variable was changed.
     """
-    # KONNECT_BRIDGE_DIR is the name before the rename to Copperpour.
-    override = os.environ.get("COPPERPOUR_BRIDGE_DIR") or os.environ.get("KONNECT_BRIDGE_DIR")
+    override = os.environ.get("COPPERPOUR_BRIDGE_DIR")
     if override:
         return _absolute(override)
     if os.name == "nt":

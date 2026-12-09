@@ -1191,58 +1191,56 @@ mod tests {
 
     #[tokio::test]
     async fn create_project_stuck_older_journal_names_journal_and_recovery_command() {
-        for prefix in [".copperpour-transaction-", ".konnect-transaction-"] {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let notes = dir.path().join("notes.txt");
-            std::fs::write(&notes, "C").unwrap();
-            let journal = dir.path().join(format!("{prefix}stuck.json"));
-            std::fs::write(
-                &journal,
-                r#"{"version":1,"id":"stuck","entries":[{"path":"notes.txt","expected":"A","replacement":"B"}]}"#,
-            )
-            .unwrap();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, "C").unwrap();
+        let journal = dir.path().join(".copperpour-transaction-stuck.json");
+        std::fs::write(
+            &journal,
+            r#"{"version":1,"id":"stuck","entries":[{"path":"notes.txt","expected":"A","replacement":"B"}]}"#,
+        )
+        .unwrap();
 
-            let ctx = test_ctx();
-            let args = json!({
-                "path": dir.path().to_str().unwrap(),
-                "name": "demo"
-            });
+        let ctx = test_ctx();
+        let args = json!({
+            "path": dir.path().to_str().unwrap(),
+            "name": "demo"
+        });
 
-            let result = handle_create_project(&args, &ctx)
-                .await
-                .expect("handler should return a structured conflict");
-            assert!(result.is_error);
-            assert_eq!(extract_error_kind(&result).as_deref(), Some("conflict"));
-            let body = response_json(&result);
-            let message = body["message"].as_str().unwrap();
-            assert!(
-                !message.contains("would replace existing path"),
-                "must not claim project creation would replace unrelated path: {body}"
-            );
-            assert!(
-                message.contains(&format!("{prefix}stuck.json")),
-                "must name the stuck journal: {body}"
-            );
-            assert!(
-                message.contains("copperpour transaction status")
-                    && message.contains("copperpour transaction recover"),
-                "must include recovery command: {body}"
-            );
-            let paths = body["error"]["paths"].as_array().unwrap();
-            assert_eq!(paths.len(), 1, "{body}");
-            assert!(
-                paths[0]
-                    .as_str()
-                    .unwrap()
-                    .ends_with(&format!("{prefix}stuck.json")),
-                "conflict path should name the stuck journal, not notes.txt: {body}"
-            );
-            assert!(!dir.path().join("demo.kicad_pro").exists());
-            assert!(!dir.path().join("demo.kicad_sch").exists());
-            assert!(!dir.path().join("demo.kicad_pcb").exists());
-            assert_eq!(std::fs::read_to_string(&notes).unwrap(), "C");
-            assert!(journal.exists());
-        }
+        let result = handle_create_project(&args, &ctx)
+            .await
+            .expect("handler should return a structured conflict");
+        assert!(result.is_error);
+        assert_eq!(extract_error_kind(&result).as_deref(), Some("conflict"));
+        let body = response_json(&result);
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            !message.contains("would replace existing path"),
+            "must not claim project creation would replace unrelated path: {body}"
+        );
+        assert!(
+            message.contains(".copperpour-transaction-stuck.json"),
+            "must name the stuck journal: {body}"
+        );
+        assert!(
+            message.contains("copperpour transaction status")
+                && message.contains("copperpour transaction recover"),
+            "must include recovery command: {body}"
+        );
+        let paths = body["error"]["paths"].as_array().unwrap();
+        assert_eq!(paths.len(), 1, "{body}");
+        assert!(
+            paths[0]
+                .as_str()
+                .unwrap()
+                .ends_with(".copperpour-transaction-stuck.json"),
+            "conflict path should name the stuck journal, not notes.txt: {body}"
+        );
+        assert!(!dir.path().join("demo.kicad_pro").exists());
+        assert!(!dir.path().join("demo.kicad_sch").exists());
+        assert!(!dir.path().join("demo.kicad_pcb").exists());
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "C");
+        assert!(journal.exists());
     }
 
     #[test]

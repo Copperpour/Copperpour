@@ -175,19 +175,16 @@ binary's bundle:
 | `unreadable` | Present but could not be read, or `settings.json` is not valid JSON or not the shape Claude expects |
 
 A `different` hook carries a reason: `legacy_handler` is the pre-hook-JSON
-`… skill <name>` form, which Claude ignores; `alias_handler` is a hook for the
-`konnect` alias that v0.15 and v0.16 shipped beside this binary, or, in
-the Unix PCM packages, for the server behind the `bin/copperpour`
-launcher; both are this install's own, and
-`init` replaces them; `duplicate_handler` is the current hook with another handler of
-ours beside it, or a second entry for it, which `init` removes;
-`stale_matcher` is our entry under a tool matcher from an older release,
+`… skill <name>` form, which Claude ignores; `alias_handler` is a hook, in the
+Unix PCM packages, for the server behind the `bin/copperpour` launcher — this
+install's own, which `init` replaces; `duplicate_handler` is the current hook
+with another handler of ours beside it, or a second entry for it, which `init`
+removes; `stale_matcher` is our entry under a tool matcher from an older release,
 which `init` rewrites; `shared_entry` is the current hook only inside an entry
 that also holds your handlers under your matcher, which `init` moves into an
-entry of its own; and `other_executable` is a hook that runs another
-Copperpour binary, written exactly as `copperpour init` writes it. A hook is
-`current` exactly when `copperpour init` would leave our handler for it
-unchanged.
+entry of its own; and `other_executable` is a hook that runs another Copperpour
+binary, written exactly as `copperpour init` writes it. A hook is `current`
+exactly when `copperpour init` would leave our handler for it unchanged.
 
 The serving process makes the same comparison for both clients once per
 `(install marker, embedded guidance bundle)` pair. The first start for a
@@ -638,9 +635,7 @@ the lock. Remove a confirmed stale lock manually only as a last resort.
 ## Transaction recovery is blocked by divergent content
 
 Multi-file schematic changes persist a `.copperpour-transaction-<id>.json`
-write-ahead journal in the project before changing any target. Releases before
-the rename to Copperpour named it `.konnect-transaction-<id>.json`; those
-journals are still found, recovered and abandoned the same way. Recovery leaves
+write-ahead journal in the project before changing any target. Recovery leaves
 files that already match the intended replacement alone. Apply and recovery both
 recheck each replacement target against its recorded before image just before the
 rename. If a save is detected, Copperpour leaves that file untouched, stops and
@@ -669,17 +664,15 @@ schematic file, explicitly abandon the journal:
 copperpour transaction abandon <project-dir> <transaction-id> --force
 ```
 
-Abandonment renames the journal to
-`.copperpour-transaction-<id>.abandoned.json` (an old journal keeps its
-`.konnect-` prefix); it does not restore, replace, or
-delete a target. The abandoned file is retained as recovery evidence and is
-ignored by future transactions. Delete it only after you have made any backup
-you need.
+Abandonment renames the journal to `.copperpour-transaction-<id>.abandoned.json`;
+it does not restore, replace, or delete a target. The abandoned file is retained
+as recovery evidence and is ignored by future transactions. Delete it only after
+you have made any backup you need.
 
 Active and abandoned journals contain complete before/after images of every
 affected schematic. Treat them as sensitive, do not attach them to bug reports
-without reviewing their contents, and do not commit them. Both forms are
-ignored by the repository `.gitignore`.
+without reviewing their contents, and do not commit them. They are ignored by
+the repository `.gitignore`.
 
 Cooperative document locks are stored outside the project under the platform
 local-data directory. Set `COPPERPOUR_STATE_DIR` to an absolute directory to

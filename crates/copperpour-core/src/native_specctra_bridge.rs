@@ -96,7 +96,7 @@ pub(crate) async fn try_export(board: &Path) -> NativeExportAttempt {
     let Some(root) = registration_root() else {
         attempt.diagnostics.push(
             if crate::app_dirs::env_var("BRIDGE_DIR").is_some() {
-                "COPPERPOUR_BRIDGE_DIR (or KONNECT_BRIDGE_DIR) is not an absolute path"
+                "COPPERPOUR_BRIDGE_DIR is not an absolute path"
             } else {
                 "no absolute local-data directory for the native bridge registration"
             }
@@ -378,12 +378,9 @@ mod tests {
         let Some(expected) = std::env::var_os(CHILD) else {
             let absolute = std::env::temp_dir().join("bridge");
             let (rel, empty) = (std::ffi::OsStr::new("rel"), std::ffi::OsStr::new(""));
-            for (copperpour, konnect, expected) in [
-                (rel, empty, empty),
-                (empty, rel, empty),
-                (rel, absolute.as_os_str(), empty),
-                (absolute.as_os_str(), empty, absolute.as_os_str()),
-            ] {
+            for (copperpour, expected) in
+                [(rel, empty), (absolute.as_os_str(), absolute.as_os_str())]
+            {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
@@ -392,13 +389,12 @@ mod tests {
                     ])
                     .env(CHILD, expected)
                     .env("COPPERPOUR_BRIDGE_DIR", copperpour)
-                    .env("KONNECT_BRIDGE_DIR", konnect)
                     .output()
                     .unwrap();
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 assert!(
                     output.status.success() && stdout.contains("1 passed"),
-                    "{copperpour:?} {konnect:?}: {stdout}\n{}",
+                    "{copperpour:?}: {stdout}\n{}",
                     String::from_utf8_lossy(&output.stderr)
                 );
             }

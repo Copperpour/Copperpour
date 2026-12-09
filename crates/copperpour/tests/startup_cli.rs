@@ -228,8 +228,8 @@ fn install_through_the_pcm_launcher_registers_the_launcher() {
 }
 
 /// #699: `copperpour init` replaces `PreToolUse` hooks registered by another
-/// `copperpour` or `konnect` executable path instead of accumulating a second
-/// set, while keeping user-authored neighboring handlers intact.
+/// `copperpour` executable path instead of accumulating a second set, while
+/// keeping user-authored neighboring handlers intact.
 #[test]
 fn init_replaces_hooks_from_another_executable_path() {
     let temp = tempfile::tempdir().unwrap();
@@ -238,15 +238,9 @@ fn init_replaces_hooks_from_another_executable_path() {
     fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
 
     #[cfg(windows)]
-    let (old_cp, old_konnect) = (
-        "\"C:\\old\\copperpour.exe\" hook \"pre-pcb-ipc\"",
-        "\"C:\\legacy\\konnect.exe\" hook \"pre-pcb-fallback\"",
-    );
+    let old_cp = "\"C:\\old\\copperpour.exe\" hook \"pre-pcb-ipc\"";
     #[cfg(not(windows))]
-    let (old_cp, old_konnect) = (
-        "'/opt/old/copperpour' hook 'pre-pcb-ipc'",
-        "'/opt/legacy/konnect' hook 'pre-pcb-fallback'",
-    );
+    let old_cp = "'/opt/old/copperpour' hook 'pre-pcb-ipc'";
 
     fs::write(
         &settings_path,
@@ -254,16 +248,10 @@ fn init_replaces_hooks_from_another_executable_path() {
             "hooks": {
                 "PreToolUse": [
                     {
-                        "matcher": "mcp__konnect__.*",
+                        "matcher": "mcp__copperpour__.*",
                         "hooks": [
                             {"type": "command", "command": old_cp},
                             {"type": "command", "command": "user-board-check"}
-                        ]
-                    },
-                    {
-                        "matcher": "mcp__konnect__.*",
-                        "hooks": [
-                            {"type": "command", "command": old_konnect}
                         ]
                     }
                 ]
@@ -291,7 +279,6 @@ fn init_replaces_hooks_from_another_executable_path() {
         .collect();
 
     assert!(!commands.contains(&old_cp), "{commands:#?}");
-    assert!(!commands.contains(&old_konnect), "{commands:#?}");
     assert!(commands.contains(&"user-board-check"), "{commands:#?}");
     assert_eq!(
         commands.len(),

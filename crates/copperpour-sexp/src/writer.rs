@@ -678,14 +678,11 @@ fn reject_non_file_lock_path(path: &Path) -> Result<(), SexpError> {
     }
 }
 
-fn document_lock_path(path: &Path) -> Result<PathBuf, crate::DocumentReadError> {
+fn lock_state_root() -> Result<PathBuf, crate::DocumentReadError> {
     use crate::DocumentReadError::Lock;
 
-    // KONNECT_STATE_DIR is the name before the rename to Copperpour.
-    let configured = ["COPPERPOUR_STATE_DIR", "KONNECT_STATE_DIR"]
-        .into_iter()
-        .find_map(|key| std::env::var_os(key).filter(|value| !value.is_empty()));
-    let state_root = match configured {
+    let configured = std::env::var_os("COPPERPOUR_STATE_DIR").filter(|value| !value.is_empty());
+    match configured {
         Some(value) => {
             let root = PathBuf::from(value);
             if !root.is_absolute() {
@@ -693,21 +690,24 @@ fn document_lock_path(path: &Path) -> Result<PathBuf, crate::DocumentReadError> 
                     "COPPERPOUR_STATE_DIR must be an absolute path".to_owned(),
                 )));
             }
-            root
+            Ok(root)
         }
-        // Still named `konnect`, so a Konnect build editing the same file
-        // takes the same lock as this one. Never relative to the working
-        // directory (#179), as `copperpour_core::app_dirs::local_data_dir`.
+        // Never relative to the working directory (#179), as
+        // `copperpour_core::app_dirs::local_data_dir`.
         None => dirs::data_local_dir()
             .filter(|root| root.is_absolute())
-            .map(|root| root.join("konnect"))
+            .map(|root| root.join("copperpour"))
             .ok_or_else(|| {
                 Lock(SexpError::InvalidValue(
                     "no platform local-data directory is available (on Unix: HOME is relative, or unset with no account entry); set COPPERPOUR_STATE_DIR to an absolute path"
                         .to_owned(),
                 ))
-            })?,
-    };
+            }),
+    }
+}
+
+fn document_lock_path(path: &Path) -> Result<PathBuf, crate::DocumentReadError> {
+    let state_root = lock_state_root()?;
     document_lock_path_in(&state_root, path)
 }
 
@@ -760,7 +760,7 @@ fn prepare_lock_directory(state_root: &Path) -> Result<PathBuf, SexpError> {
 
 fn document_lock_name(canonical_parent: &OsStr, file_name: &OsStr) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"konnect-document-lock-v1\0");
+    hasher.update(b"copperpour-document-lock-v1\0");
     hash_native_os_str(&mut hasher, canonical_parent);
     hash_native_os_str(&mut hasher, file_name);
     format!("{}.lock", encode_hex(&hasher.finalize()))
@@ -1561,8 +1561,9 @@ mod atomic_write_tests {
         assert_eq!(first_lock.parent().unwrap(), state.path().join("locks"));
     }
 
-    // Lock names already on disk. Instances on either side of an upgrade must
-    // agree on them, so these are a promise, computed with Python's hashlib.
+    // Lock names are stable from this release onward (`copperpour-document-lock-v1`),
+    // computed with Python's hashlib. Older writers using `konnect-document-lock-v1`
+    // must be stopped before upgrading so mixed-version writers do not overlap.
     #[cfg(unix)]
     #[test]
     fn lock_name_is_stable_across_releases() {
@@ -1571,7 +1572,7 @@ mod atomic_write_tests {
                 OsStr::new("/home/user/project"),
                 OsStr::new("board.kicad_pcb")
             ),
-            "a0e987ac0a17cb9a841bdf8736fa301bdf54bcfdd4cec3efce78a060cdd4059e.lock"
+            "1029cceb29c3c77313dc75e80ffc02c24290d67dc368b40ae38b34f4f3283d4d.lock"
         );
     }
 
@@ -1583,7 +1584,41 @@ mod atomic_write_tests {
                 OsStr::new(r"C:\Users\user\project"),
                 OsStr::new("board.kicad_pcb")
             ),
-            "71d11cf010f4034c74f5ca072bc12426bda30303a62bab7b7495bfac30e72584.lock"
+            "5763cc13c2216c6e9200eca8a2ddc3c4b90267d49db5f02066320037b58776ef.lock"
+        );
+    }
+
+    #[test]
+    fn document_lock_state_root_defaults_to_copperpour() {
+        const CHILD: &str = "COPPERPOUR_TEST_LOCK_STATE_DIR_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let temp = tempfile::tempdir().unwrap();
+            let xdg = temp.path().join("xdg-data");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "writer::atomic_write_tests::document_lock_state_root_defaults_to_copperpour",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env_remove("COPPERPOUR_STATE_DIR")
+                .env("XDG_DATA_HOME", &xdg)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let state_root = lock_state_root().unwrap();
+        assert_eq!(
+            state_root.file_name(),
+            Some(OsStr::new("copperpour")),
+            "default lock state root must end in copperpour: {}",
+            state_root.display()
         );
     }
 

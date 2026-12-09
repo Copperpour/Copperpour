@@ -1532,8 +1532,8 @@ mod tests {
     use std::sync::Arc;
 
     /// A context whose catalog path names a missing file in the test thread's
-    /// own directory, so a catalog lookup never resolves the default path,
-    /// which can rename the user's legacy `.konnect` directory.
+    /// own directory, so a catalog lookup never touches the user's default
+    /// `~/.copperpour` catalog.
     pub(super) fn test_ctx() -> ToolContext {
         ToolContext::new(
             ServerConfig {

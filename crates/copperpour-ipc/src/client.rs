@@ -8356,15 +8356,10 @@ mod recovery_tests {
     #[ignore = "requires COPPERPOUR_LIVE_RECOVERY_BOARD (disposable open PCB) and enabled KiCad API"]
     fn bounded_recovery_live_delayed_create_restores_snapshot() {
         let board = PathBuf::from(
-            // KONNECT_LIVE_RECOVERY_BOARD is the name before the rename; an empty
-            // value counts as unset, as in `copperpour_core::app_dirs::env_var`.
-            [
-                "COPPERPOUR_LIVE_RECOVERY_BOARD",
-                "KONNECT_LIVE_RECOVERY_BOARD",
-            ]
-            .iter()
-            .find_map(|key| std::env::var_os(key).filter(|v| !v.is_empty()))
-            .expect("disposable board path required"),
+            // An empty value counts as unset, as in `copperpour_core::app_dirs::env_var`.
+            std::env::var_os("COPPERPOUR_LIVE_RECOVERY_BOARD")
+                .filter(|v| !v.is_empty())
+                .expect("disposable board path required"),
         );
         let real_address = std::env::var("KICAD_API_SOCKET")
             .ok()

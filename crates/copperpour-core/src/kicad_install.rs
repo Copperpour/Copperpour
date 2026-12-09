@@ -486,7 +486,6 @@ mod tests {
                 .env_remove(crate::app_dirs::HOME_OVERRIDE)
                 .env("XDG_DATA_HOME", "")
                 .env("COPPERPOUR_BRIDGE_DIR", "")
-                .env("KONNECT_BRIDGE_DIR", "")
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);

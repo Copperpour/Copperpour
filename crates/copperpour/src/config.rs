@@ -482,8 +482,6 @@ impl Default for Config {
 fn default_config_paths() -> Vec<PathBuf> {
     let mut config_paths = vec![
         PathBuf::from("copperpour.toml"),
-        // The name before the rename to Copperpour.
-        PathBuf::from("konnect.toml"),
         PathBuf::from("settings.json"),
     ];
     config_paths.extend(exe_relative_settings_paths());

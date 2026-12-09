@@ -13,7 +13,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
-/// `COPPERPOUR_<name>`, or else `KONNECT_<name>`, its name before the rename.
+/// `COPPERPOUR_<name>`.
 fn test_env(name: &str) -> Option<String> {
     copperpour_core::app_dirs::env_var(name).and_then(|value| value.into_string().ok())
 }

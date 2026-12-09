@@ -33,7 +33,7 @@ impl McpProcess {
     }
 
     /// Spawn with the process working directory set to `dir`, so
-    /// the config search's first path (`konnect.toml` in cwd) picks up
+    /// the config search's first path (`copperpour.toml` in cwd) picks up
     /// a test config file placed there.
     fn spawn_in_dir(dir: Option<&std::path::Path>) -> Self {
         Self::spawn_configured(dir, false)
@@ -211,7 +211,7 @@ fn layout_comparison_does_not_create_a_document_lock() {
     let source = copperpour_sexp::schematic::format_blank_schematic();
     std::fs::write(&schematic, &source).unwrap();
     std::fs::write(
-        tmp.path().join("konnect.toml"),
+        tmp.path().join("copperpour.toml"),
         "auto_load_toolsets = true\n",
     )
     .unwrap();
@@ -283,7 +283,7 @@ fn prerequisite_health_is_cached_until_explicit_refresh() {
     write_executable_script(&cli, "#!/bin/sh\nprintf '10.0.5\\n'\n");
     let missing_ipc = format!("ipc://{}", tmp.path().join("missing.sock").display());
     std::fs::write(
-        tmp.path().join("konnect.toml"),
+        tmp.path().join("copperpour.toml"),
         format!(
             "kicad_cli = {}\nipc_address = {}\n",
             json!(cli),
@@ -329,7 +329,7 @@ fn prerequisite_health_is_cached_until_explicit_refresh() {
 fn prerequisite_health_respects_disabled_cli_and_requires_a_boolean_refresh() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
-        tmp.path().join("konnect.toml"),
+        tmp.path().join("copperpour.toml"),
         "kicad_cli = '  '\nipc_address = 'ipc://prerequisite-health-disabled.sock'\n",
     )
     .unwrap();
@@ -361,7 +361,7 @@ fn prerequisite_health_cli_timeout_leaves_initialization_and_other_tools_availab
     let cli = tmp.path().join("kicad-cli");
     write_executable_script(&cli, "#!/bin/sh\nexec sleep 30\n");
     std::fs::write(
-        tmp.path().join("konnect.toml"),
+        tmp.path().join("copperpour.toml"),
         format!(
             "kicad_cli = {}\nipc_address = {}\n",
             json!(cli),
@@ -398,7 +398,7 @@ fn prerequisite_health_distinguishes_old_and_unexecutable_cli() {
     let cli = tmp.path().join("kicad-cli");
     write_executable_script(&cli, "#!/bin/sh\nprintf '9.0.8\\n'\n");
     std::fs::write(
-        tmp.path().join("konnect.toml"),
+        tmp.path().join("copperpour.toml"),
         format!(
             "kicad_cli = {}\nipc_address = 'ipc://missing.sock'\n",
             json!(cli)
@@ -434,7 +434,7 @@ fn installation_info_cli_keeps_missing_explicit_paths() {
         tmp.path().to_string_lossy().into_owned(),
     ] {
         std::fs::write(
-            tmp.path().join("konnect.toml"),
+            tmp.path().join("copperpour.toml"),
             format!("kicad_cli = {}\n", json!(configured)),
         )
         .unwrap();
@@ -454,7 +454,7 @@ fn installation_info_cli_probes_the_explicit_executable() {
     // The server binary has a real --version command on every CI platform.
     let executable = env!("CARGO_BIN_EXE_copperpour");
     std::fs::write(
-        tmp.path().join("konnect.toml"),
+        tmp.path().join("copperpour.toml"),
         format!("kicad_cli = {}\n", json!(executable)),
     )
     .unwrap();
@@ -533,7 +533,7 @@ fn cli_failure_reports_signal_termination() {
 fn installation_info_reports_the_serving_process_without_leaking_endpoint_secrets() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
-        tmp.path().join("konnect.toml"),
+        tmp.path().join("copperpour.toml"),
         "ipc_address = \"ipc://diagnostic-test.sock?token=secret#fragment\"\n",
     )
     .unwrap();
@@ -591,7 +591,7 @@ fn prerequisite_health_leaves_multiple_unverified_sockets_for_live_operations() 
     let tmp = tempfile::tempdir().unwrap();
     let socket_dir = tmp.path().join("kicad");
     std::fs::create_dir_all(&socket_dir).unwrap();
-    std::fs::write(tmp.path().join("konnect.toml"), "kicad_cli = ''\n").unwrap();
+    std::fs::write(tmp.path().join("copperpour.toml"), "kicad_cli = ''\n").unwrap();
     let primary = socket_dir.join("api.sock");
     let alternate = socket_dir.join(format!("api-{}.sock", std::process::id()));
     let _primary = UnixListener::bind(&primary).unwrap();
@@ -938,7 +938,7 @@ fn load_toolset_batch_total_failure_is_typed_error() {
     );
 }
 
-/// With `auto_load_toolsets = true` in `konnect.toml` (picked up from the
+/// With `auto_load_toolsets = true` in `copperpour.toml` (picked up from the
 /// server process's cwd), calling a tool from an unloaded toolset auto-loads
 /// it and executes in the same call instead of returning `toolset_not_loaded`.
 /// Default-off behavior (no config file) is covered by
@@ -947,7 +947,7 @@ fn load_toolset_batch_total_failure_is_typed_error() {
 fn auto_load_toolsets_config_loads_and_executes_on_miss() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
-        tmp.path().join("konnect.toml"),
+        tmp.path().join("copperpour.toml"),
         "auto_load_toolsets = true\n",
     )
     .unwrap();
@@ -1008,10 +1008,7 @@ fn configuration_block(p: &mut McpProcess) -> Value {
 fn startup_logs_selected_and_skipped_config_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let selected = tmp.path().join("copperpour.toml");
-    let skipped = [
-        tmp.path().join("konnect.toml"),
-        tmp.path().join("settings.json"),
-    ];
+    let skipped = [tmp.path().join("settings.json")];
     std::fs::write(&selected, "log_level = \"info\"\n").unwrap();
     for path in &skipped {
         std::fs::write(path, "invalid configuration").unwrap();
@@ -1046,7 +1043,7 @@ fn startup_logs_selected_and_skipped_config_paths() {
 #[test]
 fn installation_info_names_the_config_file_that_configured_startup() {
     let tmp = tempfile::tempdir().unwrap();
-    let selected = tmp.path().join("konnect.toml");
+    let selected = tmp.path().join("copperpour.toml");
     std::fs::write(&selected, "log_level = \"debug\"\n").unwrap();
 
     let mut p = McpProcess::spawn_configured(Some(tmp.path()), true);
@@ -1060,11 +1057,11 @@ fn installation_info_names_the_config_file_that_configured_startup() {
 
 #[test]
 fn installation_info_reports_a_shadowed_later_candidate() {
-    // konnect.toml precedes settings.json, so the second exists but is not read.
+    // copperpour.toml precedes settings.json, so the second exists but is not read.
     // Naming it is the whole point: "my settings.json is ignored" was
     // indistinguishable from "my settings.json is malformed" (#419).
     let tmp = tempfile::tempdir().unwrap();
-    let selected = tmp.path().join("konnect.toml");
+    let selected = tmp.path().join("copperpour.toml");
     let shadowed = tmp.path().join("settings.json");
     std::fs::write(&selected, "log_level = \"debug\"\n").unwrap();
     std::fs::write(&shadowed, "{\"log_level\": \"trace\"}").unwrap();
@@ -1084,7 +1081,7 @@ fn installation_info_reports_a_shadowed_later_candidate() {
 #[test]
 fn installation_info_reports_startup_state_not_a_fresh_search() {
     // Start with only settings.json, then create the higher-priority
-    // konnect.toml while the server runs. The answer must not change: the
+    // copperpour.toml while the server runs. The answer must not change: the
     // question is what configured this process, not what would configure a new
     // one.
     let tmp = tempfile::tempdir().unwrap();
@@ -1097,7 +1094,11 @@ fn installation_info_reports_startup_state_not_a_fresh_search() {
         canonical(&selected)
     );
 
-    std::fs::write(tmp.path().join("konnect.toml"), "log_level = \"trace\"\n").unwrap();
+    std::fs::write(
+        tmp.path().join("copperpour.toml"),
+        "log_level = \"trace\"\n",
+    )
+    .unwrap();
 
     let after = configuration_block(&mut p);
     assert_eq!(
@@ -1331,7 +1332,7 @@ fn env_fallback_applies_without_disturbing_reported_provenance() {
     // applied after file resolution (#39), and provenance must still name the
     // file that was selected -- the env var configures a value, not a source.
     let tmp = tempfile::tempdir().unwrap();
-    let selected = tmp.path().join("konnect.toml");
+    let selected = tmp.path().join("copperpour.toml");
     std::fs::write(&selected, "ipc_address = \"\"\n").unwrap();
 
     let mut p = McpProcess::spawn_with_env(
@@ -1376,12 +1377,12 @@ fn run_expecting_startup_failure(dir: &std::path::Path, args: &[&str]) -> (bool,
 
 #[test]
 fn a_malformed_selected_file_stops_startup_instead_of_falling_through() {
-    // konnect.toml is selected and is broken; settings.json is valid and later.
+    // copperpour.toml is selected and is broken; settings.json is valid and later.
     // Falling through would silently run on a configuration the user never
     // pointed at, while their real file went unreported — the failure #419 is
     // about, in its worst form.
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join("konnect.toml"), "not = valid toml [[[").unwrap();
+    std::fs::write(tmp.path().join("copperpour.toml"), "not = valid toml [[[").unwrap();
     std::fs::write(
         tmp.path().join("settings.json"),
         "{\"log_level\":\"trace\"}",
@@ -1748,16 +1749,14 @@ fn an_absent_user_configuration_reports_defaults_over_stdio() {
 /// The served binary compares installed guidance with its own bundle once per
 /// installed version and tells both the model and `get_installation_info`
 /// (#728). It writes only its record under `.copperpour`, and a second start
-/// with the same install neither rescans nor repeats the notice. The marker is
-/// written where a build before the rename put it, `.konnect`, which the first
-/// start moves.
+/// with the same install neither rescans nor repeats the notice.
 /// On Windows too: `COPPERPOUR_HOME` redirects the home the child reads, which
 /// `HOME` cannot do there (#1217).
 #[test]
 fn a_legacy_guidance_marker_is_reported_on_the_first_start_only() {
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(tmp.path().join(".konnect")).unwrap();
-    std::fs::write(tmp.path().join(".konnect/.installed"), "0.2.2").unwrap();
+    std::fs::create_dir_all(tmp.path().join(".copperpour")).unwrap();
+    std::fs::write(tmp.path().join(".copperpour/.installed"), "0.2.2").unwrap();
     let mut p = McpProcess::spawn_configured(Some(tmp.path()), true);
     let instructions = p.initialized["result"]["instructions"].as_str().unwrap();
     assert!(
@@ -1807,10 +1806,6 @@ fn a_legacy_guidance_marker_is_reported_on_the_first_start_only() {
     for dir in [".claude", ".agents"] {
         assert!(!tmp.path().join(dir).exists(), "detection wrote {dir}");
     }
-    assert!(
-        !tmp.path().join(".konnect").exists(),
-        "moved to .copperpour"
-    );
     let mut data = std::fs::read_dir(tmp.path().join(".copperpour"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -2242,8 +2237,8 @@ fn auto_updates_legacy_lowercase_hook_matcher_and_agent_tools_over_stdio() {
     for entry in entries {
         let matcher = entry["matcher"].as_str().unwrap();
         assert!(
-            matcher.starts_with("mcp__(copperpour|Copperpour|konnect|Konnect)__("),
-            "installed hook matcher must include Copperpour/Konnect: {matcher}"
+            matcher.starts_with("mcp__(copperpour|Copperpour)__("),
+            "installed hook matcher must include Copperpour: {matcher}"
         );
     }
     for agent_name in [
@@ -2255,10 +2250,6 @@ fn auto_updates_legacy_lowercase_hook_matcher_and_agent_tools_over_stdio() {
         assert!(
             agent.contains("mcp__Copperpour__*"),
             "{agent_name} must allow mcp__Copperpour__*"
-        );
-        assert!(
-            agent.contains("mcp__Konnect__*"),
-            "{agent_name} must allow mcp__Konnect__*"
         );
     }
 
@@ -2277,9 +2268,7 @@ fn auto_updates_legacy_lowercase_hook_matcher_and_agent_tools_over_stdio() {
         .path()
         .join(".claude/agents/kicad-design-review-agent.md");
     let current_agent = std::fs::read_to_string(&review_agent_path).unwrap();
-    let legacy_agent = current_agent
-        .replace("  - mcp__Copperpour__*\n", "")
-        .replace("  - mcp__Konnect__*\n", "");
+    let legacy_agent = current_agent.replace("  - mcp__Copperpour__*\n", "");
     assert_ne!(legacy_agent, current_agent);
     std::fs::write(&review_agent_path, &legacy_agent).unwrap();
     manifest["files"]["agent:kicad-design-review-agent.md"] =
@@ -2291,7 +2280,7 @@ fn auto_updates_legacy_lowercase_hook_matcher_and_agent_tools_over_stdio() {
     {
         let current = entry["matcher"].as_str().unwrap();
         let legacy = current.replacen(
-            "mcp__(copperpour|Copperpour|konnect|Konnect)__(",
+            "mcp__(copperpour|Copperpour)__(",
             "mcp__(copperpour|konnect)__(",
             1,
         );
@@ -2301,7 +2290,7 @@ fn auto_updates_legacy_lowercase_hook_matcher_and_agent_tools_over_stdio() {
     for (_, record) in manifest["hooks"].as_object_mut().unwrap() {
         let current = record["matcher"].as_str().unwrap();
         let legacy = current.replacen(
-            "mcp__(copperpour|Copperpour|konnect|Konnect)__(",
+            "mcp__(copperpour|Copperpour)__(",
             "mcp__(copperpour|konnect)__(",
             1,
         );
@@ -2344,8 +2333,8 @@ fn auto_updates_legacy_lowercase_hook_matcher_and_agent_tools_over_stdio() {
     for entry in upgraded["hooks"]["PreToolUse"].as_array().unwrap() {
         let matcher = entry["matcher"].as_str().unwrap();
         assert!(
-            matcher.starts_with("mcp__(copperpour|Copperpour|konnect|Konnect)__("),
-            "upgraded hook matcher must include Copperpour/Konnect: {matcher}"
+            matcher.starts_with("mcp__(copperpour|Copperpour)__("),
+            "upgraded hook matcher must include Copperpour: {matcher}"
         );
     }
     assert_eq!(
@@ -2537,7 +2526,6 @@ fn a_relative_home_never_reaches_the_working_directory() {
             ("XDG_CONFIG_HOME", ""),
             ("XDG_DATA_HOME", ""),
             ("COPPERPOUR_STATE_DIR", ""),
-            ("KONNECT_STATE_DIR", ""),
             ("PATH", empty),
             ("KICAD10_3RD_PARTY", empty),
             ("KICAD9_3RD_PARTY", empty),

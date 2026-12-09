@@ -263,15 +263,15 @@ fn a_sheet_changed_after_it_was_read_is_a_conflict() {
     assert!(super::sch_hierarchy::stale_sheet_refusal(&stuck).is_none());
 }
 
-/// A journal an earlier, Konnect-named release left in the project is
-/// completed before the edit when it can be, and blocks it when it cannot.
+/// A pending journal left in the project is completed before the edit when it
+/// can be, and blocks it when it cannot.
 #[tokio::test]
-async fn a_legacy_konnect_journal_is_settled_before_a_hierarchy_edit() {
+async fn a_pending_journal_is_settled_before_a_hierarchy_edit() {
     let dir = tempfile::tempdir().unwrap();
     let root = project(dir.path());
-    let journal = dir.path().join(".konnect-transaction-legacy-left.json");
+    let journal = dir.path().join(".copperpour-transaction-pending-left.json");
     let left = json!({
-        "version": 1, "id": "legacy-left",
+        "version": 1, "id": "pending-left",
         "entries": [{ "path": "old.kicad_sch", "expected": "before", "replacement": "after" }]
     });
     let mut arguments = edit();
@@ -284,7 +284,7 @@ async fn a_legacy_konnect_journal_is_settled_before_a_hierarchy_edit() {
     let stuck_body = body(&result);
     assert_eq!(stuck_body["error"]["kind"], "conflict", "{stuck_body}");
     assert!(
-        stuck_body.to_string().contains("legacy-left"),
+        stuck_body.to_string().contains("pending-left"),
         "{stuck_body}"
     );
     assert!(

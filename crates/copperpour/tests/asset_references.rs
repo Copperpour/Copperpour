@@ -124,15 +124,10 @@ fn agents_preload_existing_skills() {
 
 /// Every bundled Claude agent must allow the lowercase and capitalized MCP
 /// server prefixes (`copperpour`, `Copperpour` for Claude Desktop's `.mcpb`
-/// extension display_name, plus legacy `konnect` / `Konnect`) (#737).
+/// extension display_name) (#737).
 #[test]
 fn agents_allow_every_mcp_server_prefix() {
-    let required = [
-        "mcp__copperpour__*",
-        "mcp__Copperpour__*",
-        "mcp__konnect__*",
-        "mcp__Konnect__*",
-    ];
+    let required = ["mcp__copperpour__*", "mcp__Copperpour__*"];
     let mut missing = Vec::new();
     let mut checked = 0usize;
 
