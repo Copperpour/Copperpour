@@ -5,7 +5,9 @@
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::footprint_metadata::quote_string;
-use crate::tools::symbol_fields::{header, symbol_block, unusable, write_checked};
+use crate::tools::symbol_fields::{
+    header, name_and_value_spans, symbol_block, unusable, write_checked,
+};
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_sexp::writer::find_direct_child_blocks;
 use copperpour_sexp::{apply_edits, parse_sexp, SexpEdit, SexpNode};
@@ -310,15 +312,17 @@ pub(super) fn renamed_block(
                 ));
             }
             "property" => {
+                // KiCad writes a private field as `(property private "NAME" "VALUE" …)`.
+                let private =
+                    matches!(node.get(1), Some(SexpNode::Atom(atom)) if atom == "private");
+                let first = 1 + usize::from(private);
                 let is_value = node
-                    .get(1)
+                    .get(first)
                     .and_then(SexpNode::as_str)
                     .is_some_and(|name| name.eq_ignore_ascii_case("Value"));
-                let text = node.get(2).and_then(SexpNode::as_str);
+                let text = node.get(first + 1).and_then(SexpNode::as_str);
                 if is_value && text == Some(old) {
-                    let (_, name_end) =
-                        name_span(block, start).ok_or("its Value cannot be read")?;
-                    let (value_start, value_end) = super::library::skip_sexp_token(block, name_end)
+                    let (_, (value_start, value_end)) = name_and_value_spans(block, start, private)
                         .ok_or("its Value cannot be read")?;
                     edits.push(SexpEdit::replace(value_start, value_end, quote_string(new)));
                     value = Some((old.to_string(), new.to_string()));
