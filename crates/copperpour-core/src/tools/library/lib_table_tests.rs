@@ -3759,3 +3759,241 @@ mod unregister_tests {
         assert_eq!(body["state"], "unchanged", "{body}");
     }
 }
+
+/// #1311: `search_symbols` and `search_footprints` read the project's libraries
+/// before the global ones, so a `limit` reached in the global libraries does
+/// not cut off the project's own.
+mod project_library_search_tests {
+    use super::*;
+    use std::path::Path;
+
+    /// A library table of `kind` (`sym` or `fp`) naming `rows`, as
+    /// (nickname, uri, disabled).
+    fn lib_table(kind: &str, rows: &[(&str, &Path, bool)]) -> String {
+        let mut table = format!("({kind}_lib_table\n\t(version 7)\n");
+        for (name, uri, disabled) in rows {
+            table.push_str(&format!(
+                "\t(lib (name \"{name}\") (type \"KiCad\") (uri \"{}\") (options \"\") (descr \"\"){})\n",
+                uri.display().to_string().replace('\\', "/"),
+                if *disabled { " (disabled)" } else { "" }
+            ));
+        }
+        table.push_str(")\n");
+        table
+    }
+
+    /// `<dir>/<name>.kicad_sym` holding one symbol, `symbol`.
+    fn symbol_library(dir: &Path, name: &str, symbol: &str) -> PathBuf {
+        let file = dir.join(format!("{name}.kicad_sym"));
+        std::fs::write(
+            &file,
+            format!(
+                "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n\t(symbol \"{symbol}\"\n\t\t(property \"Reference\" \"U\" (at 0 0 0))\n\t\t(property \"Value\" \"{symbol}\" (at 0 0 0))\n\t)\n)\n"
+            ),
+        )
+        .unwrap();
+        file
+    }
+
+    /// `<dir>/<name>.pretty` holding one footprint, `footprint`.
+    fn footprint_library(dir: &Path, name: &str, footprint: &str) -> PathBuf {
+        let library = dir.join(format!("{name}.pretty"));
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::write(
+            library.join(format!("{footprint}.kicad_mod")),
+            format!("(footprint \"{footprint}\"\n\t(version 20241229)\n\t(generator \"test\")\n\t(layer \"F.Cu\")\n)\n"),
+        )
+        .unwrap();
+        library
+    }
+
+    /// Puts `KICAD_CONFIG_HOME` back when the test ends.
+    struct ConfigHome(Option<std::ffi::OsString>);
+    impl Drop for ConfigHome {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(value) => std::env::set_var("KICAD_CONFIG_HOME", value),
+                None => std::env::remove_var("KICAD_CONFIG_HOME"),
+            }
+        }
+    }
+
+    /// The `id` of each result, in order, and `truncated`.
+    fn ids(result: &CallToolResult) -> (Vec<String>, bool) {
+        let output: serde_json::Value = serde_json::from_str(&result_text(result)).unwrap();
+        let ids = output["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["id"].as_str().unwrap().to_string())
+            .collect();
+        (ids, output["truncated"] == true)
+    }
+
+    /// The global table holds `Stock` and `Parts`, the project's `Mine` and
+    /// its own `Parts`: the project's two come first, in its table's order,
+    /// and a `limit` of 1 keeps the project's match.
+    ///
+    /// The env lock is held across the awaits on purpose: the awaited search
+    /// reads `KICAD_CONFIG_HOME`, and the test's runtime drives no other task
+    /// that could wait for the lock.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn search_symbols_reads_the_project_libraries_first() {
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
+        let (config, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir_all(config.path().join("10.0")).unwrap();
+        std::env::set_var("KICAD_CONFIG_HOME", config.path());
+        let (global, own) = (config.path(), project.path());
+        std::fs::write(
+            global.join("10.0").join("sym-lib-table"),
+            lib_table(
+                "sym",
+                &[
+                    ("Stock", &symbol_library(global, "Stock", "R_STOCK"), false),
+                    (
+                        "Parts",
+                        &symbol_library(global, "Parts", "R_GLOBAL_PARTS"),
+                        false,
+                    ),
+                ],
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            own.join("sym-lib-table"),
+            lib_table(
+                "sym",
+                &[
+                    ("Mine", &symbol_library(own, "Mine", "R_MINE"), false),
+                    (
+                        "Parts",
+                        &symbol_library(own, "Parts", "R_PROJECT_PARTS"),
+                        false,
+                    ),
+                ],
+            ),
+        )
+        .unwrap();
+        async fn search(project: &Path, limit: u64) -> CallToolResult {
+            super::super::search_and_info::handle_search_symbols(
+                &json!({"query": "R_", "project_dir": project, "limit": limit}),
+                &test_ctx(),
+            )
+            .await
+            .unwrap()
+        }
+
+        assert_eq!(
+            ids(&search(own, 10).await),
+            (
+                vec![
+                    "Mine:R_MINE".to_string(),
+                    "Parts:R_PROJECT_PARTS".to_string(),
+                    "Stock:R_STOCK".to_string()
+                ],
+                false
+            )
+        );
+        assert_eq!(
+            ids(&search(own, 1).await),
+            (vec!["Mine:R_MINE".to_string()], true)
+        );
+    }
+
+    /// As for symbols: the project's `fp-lib-table` is read, before the global
+    /// one, its `Parts` over the global `Parts`, and a disabled global library
+    /// is left out, as `search_symbols` leaves one out. Without `project_dir`,
+    /// the configured project is read.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn search_footprints_reads_the_project_libraries_first() {
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
+        let (config, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir_all(config.path().join("10.0")).unwrap();
+        std::env::set_var("KICAD_CONFIG_HOME", config.path());
+        let (global, own) = (config.path(), project.path());
+        std::fs::write(
+            global.join("10.0").join("fp-lib-table"),
+            lib_table(
+                "fp",
+                &[
+                    (
+                        "Stock",
+                        &footprint_library(global, "Stock", "PAD_STOCK"),
+                        false,
+                    ),
+                    ("Off", &footprint_library(global, "Off", "PAD_OFF"), true),
+                    (
+                        "Parts",
+                        &footprint_library(global, "Parts", "PAD_GLOBAL_PARTS"),
+                        false,
+                    ),
+                ],
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            own.join("fp-lib-table"),
+            lib_table(
+                "fp",
+                &[
+                    ("Mine", &footprint_library(own, "Mine", "PAD_MINE"), false),
+                    (
+                        "Parts",
+                        &footprint_library(own, "Parts", "PAD_PROJECT_PARTS"),
+                        false,
+                    ),
+                ],
+            ),
+        )
+        .unwrap();
+        async fn search_in(args: serde_json::Value, ctx: &ToolContext) -> CallToolResult {
+            super::super::search_and_info::handle_search_footprints(&args, ctx)
+                .await
+                .unwrap()
+        }
+        async fn search(args: serde_json::Value) -> CallToolResult {
+            search_in(args, &test_ctx()).await
+        }
+
+        assert_eq!(
+            ids(&search(json!({"query": "pad_", "project_dir": own})).await),
+            (
+                vec![
+                    "Mine:PAD_MINE".to_string(),
+                    "Parts:PAD_PROJECT_PARTS".to_string(),
+                    "Stock:PAD_STOCK".to_string()
+                ],
+                false
+            )
+        );
+        assert_eq!(
+            ids(&search(json!({"query": "pad_", "project_dir": own, "limit": 1})).await),
+            (vec!["Mine:PAD_MINE".to_string()], true)
+        );
+        let mut configured = test_ctx();
+        configured.config.project_dir = Some(own.to_path_buf());
+        assert_eq!(
+            ids(&search_in(json!({"query": "pad_", "limit": 1}), &configured).await),
+            (vec!["Mine:PAD_MINE".to_string()], true)
+        );
+        // Without a project, only the global libraries are read.
+        assert_eq!(
+            ids(&search(json!({"query": "pad_"})).await),
+            (
+                vec![
+                    "Stock:PAD_STOCK".to_string(),
+                    "Parts:PAD_GLOBAL_PARTS".to_string()
+                ],
+                false
+            )
+        );
+    }
+}

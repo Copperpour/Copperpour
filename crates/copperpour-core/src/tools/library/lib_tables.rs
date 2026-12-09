@@ -34,6 +34,59 @@ pub(super) fn read_global_lib_table(table: Option<PathBuf>) -> Vec<serde_json::V
         .unwrap_or_default()
 }
 
+/// The libraries `search_symbols` and `search_footprints` read, from the global
+/// table and, given one, the project's table: one row per nickname, the
+/// project's over the global one and a later row over an earlier one, as
+/// `LIBRARY_MANAGER::Rows` keeps them (`common/libraries/library_manager.cpp`).
+/// A disabled winner leaves its library out: KiCad does not place from it
+/// (#918).
+///
+/// `Rows` lists the global rows first, a project row in the place of the global
+/// row it replaces. A search reads the project's rows first instead, in the
+/// project table's order, so that a `limit` reached in the stock libraries does
+/// not cut off the project's own (#1311).
+pub(super) fn searched_libraries(
+    global_table: Option<PathBuf>,
+    project_table: Option<PathBuf>,
+) -> Vec<serde_json::Value> {
+    // (from the project table, row), in KiCad's order.
+    let mut rows: Vec<(bool, serde_json::Value)> = Vec::new();
+    // The project table's nicknames, in its own order.
+    let mut project_order: Vec<serde_json::Value> = Vec::new();
+    let tables = global_table
+        .map(|table| (false, table))
+        .into_iter()
+        .chain(project_table.map(|table| (true, table)));
+    for (from_project, table) in tables {
+        for lib in read_flat_lib_table(&table) {
+            if from_project && !project_order.contains(&lib["nickname"]) {
+                project_order.push(lib["nickname"].clone());
+            }
+            match rows
+                .iter_mut()
+                .find(|(_, row)| row["nickname"] == lib["nickname"])
+            {
+                Some(row) => *row = (from_project, lib),
+                None => rows.push((from_project, lib)),
+            }
+        }
+    }
+    let (mut project, global): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .filter(|(_, lib)| lib["disabled"] != true)
+        .partition(|(from_project, _)| *from_project);
+    project.sort_by_key(|(_, lib)| {
+        project_order
+            .iter()
+            .position(|nickname| *nickname == lib["nickname"])
+    });
+    project
+        .into_iter()
+        .chain(global)
+        .map(|(_, lib)| lib)
+        .collect()
+}
+
 /// Directory of the structurally proven project that owns `file`, falling back
 /// to the file's own directory when it belongs to no project — a loose
 /// schematic keeps resolving against the tables beside it.
