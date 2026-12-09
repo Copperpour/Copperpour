@@ -180,13 +180,15 @@ Board writes use three distinct patterns:
 1. Live IPC handlers call `KiCadIpcClient::ensure_board_is_active` in
    `copperpour-ipc/src/client.rs` before changing the editor document.
 2. Hybrid handlers use `attempt_ipc_write` in
-   `copperpour-core/src/tools/pcb_board.rs`. File fallback is allowed only when the
+   `copperpour-core/src/tools/pcb_board/write_gate.rs`. File fallback is
+   allowed only when the
    transport is unreachable or the requested board is positively absent from a
    complete, trustworthy set of open PCB document identities. Ambiguous document
    identities and reached-and-rejected requests fail closed. A board observed
    live earlier in the server process also remains protected if it disappears.
 3. File-only board handlers call `refuse_if_board_open_in_kicad` in
-   `tools/pcb_board.rs` so KiCad cannot later overwrite an invisible file edit.
+   `tools/pcb_board/write_gate.rs` so KiCad cannot later overwrite an
+   invisible file edit.
 
 Closed-board move, rotate, and flip behavior is implemented in
 `tools/pcb_components/closed_board.rs`. These paths preserve rigid-body
