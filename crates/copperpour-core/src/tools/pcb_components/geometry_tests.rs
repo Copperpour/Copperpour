@@ -143,6 +143,10 @@ mod pad_net_shape_tests {
 #[cfg(test)]
 mod board_footprint_graphics_tests {
     use super::*;
+    use copperpour_ipc::builders::{any_is, pack_any};
+    use copperpour_ipc::gen::kiapi;
+    use kiapi::common::types::{graphic_shape::Geometry, PolyLine};
+    use prost::Message;
     use serde_json::json;
 
     /// A malformed `points` is a caller mistake, so it must come back as a
@@ -228,6 +232,210 @@ mod board_footprint_graphics_tests {
                 );
             }
         }
+    }
+
+    const GRAPHIC: &str = "5c0f5c5e-6f7e-4f3a-9d43-1289aa000001";
+
+    /// A KiCad holding U1, placed at (10, 20) mm with a three-point silkscreen
+    /// polygon. `store` does to each outline an `UpdateItems` sends what KiCad
+    /// does before keeping it, and only `GetItems` shows what it kept. With
+    /// `lose_readback`, U1 is listed without its graphics once the update is
+    /// kept.
+    fn kicad_holding_u1(
+        board: &std::path::Path,
+        store: fn(&mut PolyLine),
+        lose_readback: bool,
+    ) -> crate::test_support::MockIpcServer {
+        let mut shape = copperpour_ipc::builders::board_polygon(
+            "F.SilkS",
+            0.12,
+            true,
+            &[vec![(10.0, 20.0), (11.0, 20.0), (11.0, 21.0)]],
+        );
+        shape.id = Some(kiapi::common::types::Kiid {
+            value: GRAPHIC.to_string(),
+        });
+        let footprint = kiapi::board::types::FootprintInstance {
+            position: Some(copperpour_ipc::builders::vec2(10.0, 20.0)),
+            reference_field: Some(kiapi::board::types::Field {
+                text: Some(kiapi::board::types::BoardText {
+                    text: Some(kiapi::common::types::Text {
+                        text: "U1".to_string(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            definition: Some(kiapi::board::types::Footprint {
+                items: vec![pack_any(&shape, "kiapi.board.types.BoardGraphicShape")],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let held = std::sync::Mutex::new((footprint, false));
+        crate::tools::pcb_board::board_mock::spawn_kicad_holding_board(board, move |command| {
+            let mut held = held.lock().unwrap();
+            if command.type_url.ends_with("GetItems") {
+                let mut listed = held.0.clone();
+                if lose_readback && held.1 {
+                    listed.definition.as_mut().unwrap().items.clear();
+                }
+                return Some(pack_any(
+                    &kiapi::common::commands::GetItemsResponse {
+                        header: None,
+                        status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                        items: vec![pack_any(&listed, "kiapi.board.types.FootprintInstance")],
+                    },
+                    "kiapi.common.commands.GetItemsResponse",
+                ));
+            }
+            if !command.type_url.ends_with("UpdateItems") {
+                return None;
+            }
+            let request =
+                kiapi::common::commands::UpdateItems::decode(command.value.as_slice()).unwrap();
+            let mut footprint =
+                kiapi::board::types::FootprintInstance::decode(request.items[0].value.as_slice())
+                    .unwrap();
+            for item in &mut footprint.definition.as_mut().unwrap().items {
+                if !any_is(item, "kiapi.board.types.BoardGraphicShape") {
+                    continue;
+                }
+                let mut shape =
+                    kiapi::board::types::BoardGraphicShape::decode(item.value.as_slice()).unwrap();
+                if let Some(Geometry::Polygon(set)) =
+                    shape.shape.as_mut().and_then(|s| s.geometry.as_mut())
+                {
+                    set.polygons
+                        .iter_mut()
+                        .for_each(|polygon| store(polygon.outline.as_mut().unwrap()));
+                }
+                *item = pack_any(&shape, "kiapi.board.types.BoardGraphicShape");
+            }
+            *held = (footprint, true);
+            Some(pack_any(
+                &kiapi::common::commands::UpdateItemsResponse {
+                    header: None,
+                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                    updated_items: vec![kiapi::common::commands::ItemUpdateResult {
+                        status: Some(kiapi::common::commands::ItemStatus {
+                            code: kiapi::common::commands::ItemStatusCode::IscOk as i32,
+                            error_message: String::new(),
+                        }),
+                        item: Some(request.items[0].clone()),
+                    }],
+                },
+                "kiapi.common.commands.UpdateItemsResponse",
+            ))
+        })
+    }
+
+    /// KiCad 10.0.8's `UnpackPolyLine` closes a closed outline with
+    /// `SHAPE_LINE_CHAIN::SetClosed`, which drops a last point that repeats the
+    /// first; an open outline keeps it (#949).
+    fn as_kicad_keeps(outline: &mut PolyLine) {
+        if outline.closed && outline.nodes.first() == outline.nodes.last() {
+            outline.nodes.pop();
+        }
+    }
+
+    /// A KiCad that drops a repeated last point however the outline is sent.
+    fn dropping_the_closing_point(outline: &mut PolyLine) {
+        if outline.nodes.first() == outline.nodes.last() {
+            outline.nodes.pop();
+        }
+    }
+
+    /// Send U1's polygon four points, the fourth repeating the first, as the
+    /// #1289 report did, through the served `tools/call` boundary.
+    async fn edit_triangle(
+        store: fn(&mut PolyLine),
+        lose_readback: bool,
+    ) -> (bool, serde_json::Value, usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("graphic.kicad_pcb");
+        std::fs::write(&board, "(kicad_pcb\n  (version 20260206)\n)\n").unwrap();
+        let server = kicad_holding_u1(&board, store, lose_readback);
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            ipc_address: server.address().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, _) = crate::test_support::isolated_issue_reporter(&handler);
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1289, "method": "tools/call",
+                "params": {"name": "edit_board_footprint_graphic", "arguments": {
+                    "board": board, "reference": "U1", "uuid": GRAPHIC,
+                    "points": [
+                        {"x": 0, "y": 0}, {"x": 2, "y": 0}, {"x": 2, "y": 2}, {"x": 0, "y": 0}
+                    ]
+                }}
+            }))
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        #[cfg(feature = "issue-reporting")]
+        let reports = reporter.list_pending().len();
+        #[cfg(not(feature = "issue-reporting"))]
+        let reports = 0;
+        let body = serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        (response["isError"] == json!(true), body, reports)
+    }
+
+    /// #1289: the repeated closing point goes out on an open outline, so
+    /// KiCad keeps all four points, and the reply says DRC sees it after a
+    /// reopen, as placement's does.
+    #[tokio::test]
+    async fn a_repeated_closing_point_is_kept_and_noted() {
+        let (is_error, body, reports) = edit_triangle(as_kicad_keeps, false).await;
+        assert!(!is_error, "{body:#}");
+        assert_eq!(body["points"], 4, "{body:#}");
+        let diagnostics = body["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1, "{body:#}");
+        assert_eq!(
+            diagnostics[0]["code"],
+            "lib_footprint_mismatch_until_reopen"
+        );
+        assert_eq!(diagnostics[0]["reference"], "U1");
+        assert_eq!(reports, 0);
+    }
+
+    /// #1289: the count is the one KiCad stored, not the one sent.
+    #[tokio::test]
+    async fn the_reply_counts_the_points_kicad_stored() {
+        let (is_error, body, reports) = edit_triangle(dropping_the_closing_point, false).await;
+        assert!(!is_error, "{body:#}");
+        assert_eq!(body["points"], 3, "{body:#}");
+        assert!(body.get("diagnostics").is_none(), "{body:#}");
+        assert_eq!(reports, 0);
+    }
+
+    /// KiCad kept the edit, so a readback that fails is an uncertain outcome,
+    /// never a success, and stays reportable.
+    #[tokio::test]
+    async fn a_failed_readback_is_an_uncertain_outcome() {
+        let (is_error, body, _reports) = edit_triangle(as_kicad_keeps, true).await;
+        assert!(is_error, "{body:#}");
+        assert_eq!(
+            body["error"]["kind"], "mutation_outcome_uncertain",
+            "{body:#}"
+        );
+        assert_eq!(body["error"]["operation"], "edit_board_footprint_graphic");
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("KiCad accepted the new outline, but reading graphic")
+                && message.contains("KiCad no longer lists the graphic")
+                && message.contains("Call list_board_footprint_graphics before retrying."),
+            "{body:#}"
+        );
+        #[cfg(feature = "issue-reporting")]
+        assert_eq!(_reports, 1);
     }
 }
 

@@ -473,31 +473,65 @@ pub(super) async fn handle_edit_board_footprint_graphic(
     };
 
     let (ref_ipc, uuid_ipc, pts) = (reference.clone(), uuid.clone(), points.clone());
-    let kind: Result<String, CallToolResult> = ipc!(ctx, args, |c, document| {
-        match crate::tools::pcb_footprint_update::refuse_owned_groups(
+    let edited = ipc!(ctx, args, |c, document| {
+        if let Some(refused) = crate::tools::pcb_footprint_update::refuse_owned_groups(
             c,
             &document,
             "edit_board_footprint_graphic",
             "edit the graphic of",
             Some(&[ref_ipc.as_str()]),
         )? {
-            Some(refused) => Ok(Err(refused)),
-            None => c
-                .set_footprint_graphic_points(&ref_ipc, &uuid_ipc, &pts)
-                .map(Ok),
+            return Ok(Err(refused));
         }
+        let kind = c.set_footprint_graphic_points(&ref_ipc, &uuid_ipc, &pts)?;
+        // KiCad accepted the edit, so a failed readback must not read as
+        // "nothing written": keep it apart from the errors above.
+        let stored = c.list_footprint_graphics(&ref_ipc).and_then(|graphics| {
+            graphics
+                .into_iter()
+                .find(|graphic| graphic.uuid == uuid_ipc)
+                .ok_or_else(|| anyhow::anyhow!("KiCad no longer lists the graphic"))
+        });
+        Ok(Ok((kind, stored)))
     });
-    let kind = match kind {
-        Ok(kind) => kind,
+    let (kind, stored) = match edited {
+        Ok(edited) => edited,
         Err(refused) => return Ok(refused),
     };
+    let stored = match stored {
+        Ok(stored) => stored,
+        Err(error) => {
+            let reason =
+                format!("reading graphic '{uuid}' of '{reference}' back failed: {error:#}");
+            return Ok(CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::MutationOutcomeUncertain {
+                    operation: "edit_board_footprint_graphic".to_string(),
+                    path: get_path(args, "board")?.display().to_string(),
+                    reason: reason.clone(),
+                },
+                format!(
+                    "KiCad accepted the new outline, but {reason}, so what it now holds is \
+                     unproven. Call list_board_footprint_graphics before retrying."
+                ),
+            ));
+        }
+    };
 
-    Ok(CallToolResult::json(&json!({
+    // The count KiCad stored, which can differ from the points sent.
+    let mut response = json!({
         "edited": reference,
         "uuid": uuid,
         "kind": kind,
-        "points": points.len(),
-    })))
+        "points": stored.points.len(),
+    });
+    // Right after this edit, only an outline sent open keeps a last point
+    // equal to its first.
+    if stored.points.first() == stored.points.last() {
+        response["diagnostics"] = json!([crate::tools::pcb_footprint_update::reopen_for_drc_note(
+            &reference
+        )]);
+    }
+    Ok(CallToolResult::json(&response))
 }
 
 pub(super) async fn handle_rotate_component(
