@@ -327,6 +327,26 @@ fn replace_polygon_outline(
     Ok(kind)
 }
 
+/// Apply [`crate::builders::open_repeated_closing_points`] to each footprint
+/// among `items`, re-encoding only the footprints it changes, so every other
+/// item and every footprint without such an outline goes out byte for byte as
+/// the caller packed it.
+fn keep_repeated_closing_points(items: &mut [prost_types::Any]) {
+    for item in items
+        .iter_mut()
+        .filter(|item| crate::builders::any_is(item, "kiapi.board.types.FootprintInstance"))
+    {
+        let Ok(mut footprint) =
+            kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
+        else {
+            continue;
+        };
+        if crate::builders::open_repeated_closing_points(&mut footprint) {
+            item.value = footprint.encode_to_vec();
+        }
+    }
+}
+
 /// The defining vertices of a graphic geometry, in absolute board nanometres.
 fn geometry_points(geometry: &kiapi::common::types::graphic_shape::Geometry) -> Vec<(i64, i64)> {
     use kiapi::common::types::graphic_shape::Geometry;
@@ -3462,14 +3482,20 @@ impl KiCadIpcClient {
     }
 
     /// As [`Self::update_items`], targeting a specific open document.
+    ///
+    /// A footprint among `items` goes out with each outline whose last point
+    /// repeats its first marked open ([`keep_repeated_closing_points`]), so a
+    /// move, rotation or any other update that resends a whole footprint
+    /// keeps the polygons it did not edit (#1326).
     pub fn update_items_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,
-        items: Vec<prost_types::Any>,
+        mut items: Vec<prost_types::Any>,
     ) -> Result<()> {
         if items.is_empty() {
             return Ok(());
         }
+        keep_repeated_closing_points(&mut items);
         let expected_count = items.len();
         let header = header_for(document);
         let cmd = kiapi::common::commands::UpdateItems {
@@ -9627,6 +9653,68 @@ mod footprint_graphic_tests {
             );
         }
     }
+    /// #1326: before `UpdateItems`, a footprint holding a closed outline that
+    /// repeats its first point is re-encoded with that outline open; any other
+    /// item, and a footprint without one, goes out as packed.
+    #[test]
+    fn only_footprints_with_a_repeated_closing_point_are_re_encoded() {
+        let closed_repeat = || {
+            let mut shape = builders::board_polygon(
+                "F.SilkS",
+                0.12,
+                true,
+                &[vec![(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.0, 0.0)]],
+            );
+            if let Some(kiapi::common::types::graphic_shape::Geometry::Polygon(set)) = shape
+                .shape
+                .as_mut()
+                .and_then(|shape| shape.geometry.as_mut())
+            {
+                set.polygons[0].outline.as_mut().unwrap().closed = true;
+            }
+            builders::pack_any(&shape, "kiapi.board.types.BoardGraphicShape")
+        };
+        let footprint = |items: Vec<prost_types::Any>| {
+            builders::pack_any(
+                &kiapi::board::types::FootprintInstance {
+                    definition: Some(kiapi::board::types::Footprint {
+                        items,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                "kiapi.board.types.FootprintInstance",
+            )
+        };
+        let plain = footprint(vec![builders::pack_any(
+            &builders::board_segment("F.SilkS", 0.12, 0.0, 0.0, 1.0, 0.0),
+            "kiapi.board.types.BoardGraphicShape",
+        )]);
+        let mut items = vec![
+            footprint(vec![closed_repeat()]),
+            closed_repeat(),
+            plain.clone(),
+        ];
+        let board_graphic = items[1].clone();
+
+        keep_repeated_closing_points(&mut items);
+
+        let sent =
+            kiapi::board::types::FootprintInstance::decode(items[0].value.as_slice()).unwrap();
+        let mut expected = kiapi::board::types::FootprintInstance::decode(
+            footprint(vec![closed_repeat()]).value.as_slice(),
+        )
+        .unwrap();
+        assert!(builders::open_repeated_closing_points(&mut expected));
+        assert_eq!(sent, expected);
+        assert!(builders::footprint_holds_open_polygon(&sent));
+        assert_eq!(
+            items[1], board_graphic,
+            "a board graphic is not a footprint"
+        );
+        assert_eq!(items[2], plain);
+    }
+
     // ─── replace_polygon_outline: every refusal, and the rebuild ───────────
     //
     // These guards sit between a caller's request and an `UpdateItems` that

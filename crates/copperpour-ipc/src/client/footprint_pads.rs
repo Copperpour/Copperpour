@@ -129,6 +129,9 @@ impl KiCadIpcClient {
                 }
             }
             if changed {
+                // As `update_items_in` sends it, so the read-back compared
+                // with it holds the same pad primitives (#1326).
+                crate::builders::open_repeated_closing_points(&mut expected);
                 sent.push((footprint.clone(), expected));
             }
         }

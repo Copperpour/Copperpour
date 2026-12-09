@@ -70,11 +70,11 @@ pub(crate) fn reopen_for_drc_note(reference: &str) -> serde_json::Value {
 }
 
 /// Whether the footprint `item` sent to KiCad holds such a polygon
-/// ([`copperpour_ipc::builders::footprint_holds_open_polygon`]).
+/// once sent ([`copperpour_ipc::builders::footprint_sends_open_polygon`]).
 pub(crate) fn sends_open_polygon(item: &prost_types::Any) -> bool {
     use prost::Message;
     kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
-        .is_ok_and(|footprint| copperpour_ipc::builders::footprint_holds_open_polygon(&footprint))
+        .is_ok_and(|footprint| copperpour_ipc::builders::footprint_sends_open_polygon(&footprint))
 }
 
 pub(crate) fn tool() -> ToolDef {
