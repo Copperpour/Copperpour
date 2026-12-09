@@ -11,10 +11,10 @@ now read from the library or board with every point and sent open, as footprint 
 are, by the same tools, and their replies carry the same
 `lib_footprint_mismatch_until_reopen` diagnostic. Save the board, reopen it, then run DRC.
 
-`update_footprints_from_library` compares such a pad's outline as one loop: open with every
-point as sent, closed with every point after a reopen, and closed without the repeated
-point when placed before this release. It plans no change for any of them. Use KiCad's
-Update Footprints from Library to restore the point on an older placement.
+`update_footprints_from_library` compares such a pad's outline as one loop, open with
+every point as sent or closed with every point after a reopen, and plans no change for
+either. Closed without the repeated point, as a pad placed before this release has it, it
+is a `pads` change, which the refresh repairs (#1288).
 
 `get_footprint_info` now lists the repeated point in that pad's `custom_shape`. A
 `custom_shape` given to `create_footprint` or `edit_footprint_pad` still drops it, as
