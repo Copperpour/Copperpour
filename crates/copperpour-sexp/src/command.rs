@@ -1962,4 +1962,29 @@ mod tests {
         commit_command(path.path(), &outcome.inverse).expect("the inverse restores it");
         assert_eq!(std::fs::read_to_string(path.path()).unwrap(), source);
     }
+
+    /// Only a rule area falls back to its polyline's UUID: any other item
+    /// whose only UUID is nested inside it stays without an ID, and an
+    /// insert of it is still refused.
+    #[test]
+    fn rule_area_fallback_is_only_for_rule_areas() {
+        let item =
+            "(graphic\n  (polyline\n    (pts (xy 0 0) (xy 5 0))\n    (uuid \"nested\")\n  )\n)";
+        assert_eq!(block_id(item).expect("the item parses"), None);
+        let refused =
+            SchematicCommand::insert_item(SOURCE, item, ItemAnchor::BeforeFooter, "Add item")
+                .expect_err("an item with no UUID of its own is refused");
+        assert!(matches!(refused, SexpError::MissingNode(_)), "{refused:?}");
+    }
+
+    /// A rule area that carries its own `(uuid …)` keeps it; the polyline's
+    /// UUID is only the fallback.
+    #[test]
+    fn rule_area_own_uuid_wins_over_its_polyline_uuid() {
+        let item = "(rule_area\n  (polyline\n    (pts (xy 0 0) (xy 5 0) (xy 5 5))\n    (uuid \"rule-poly\")\n  )\n  (uuid \"rule-own\")\n)";
+        let id = block_id(item)
+            .expect("the item parses")
+            .expect("the rule area has an ID");
+        assert_eq!(id.as_str(), "rule-own");
+    }
 }
