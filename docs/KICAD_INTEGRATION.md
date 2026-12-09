@@ -30,12 +30,13 @@ the candidate path is looked up in the pipe namespace instead. Neither branch
 opens the endpoint — a stream connect that does not complete NNG's handshake
 wedges KiCad's server for every client, and on Windows opening the pipe
 would also consume a server instance. Liveness stays the job of the bounded
-`Ping` in `client.rs`.
+`Ping` in `client/transport.rs`.
 
 The three board-write gates are:
 
-- `KiCadIpcClient::ensure_board_is_active` in `copperpour-ipc/src/client.rs`
-  prevents a request naming one board from changing another open board.
+- `KiCadIpcClient::ensure_board_is_active` in
+  `copperpour-ipc/src/client/documents.rs` prevents a request naming one board
+  from changing another open board.
 - `attempt_ipc_write` in `copperpour-core/src/tools/pcb_board/write_gate.rs`
   permits a file
   fallback only when IPC is unreachable. A response from KiCad, including a
