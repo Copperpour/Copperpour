@@ -826,14 +826,24 @@ pub fn footprint_courtyard(fp: &SexpNode) -> Option<FootprintCourtyard> {
                 let mut acc: Option<(f64, f64, f64, f64)> = None;
                 let mut local_acc: Option<(f64, f64, f64, f64)> = None;
                 for pad in &pads {
-                    let (lx, ly) = point(pad, "at")?;
+                    let at = pad.find("at")?;
+                    let (lx, ly) = coordinate_pair(at)?;
+                    let angle = match at.get(3) {
+                        Some(_) => {
+                            let angle = at.get_f64(3)?;
+                            if !angle.is_finite() {
+                                return None;
+                            }
+                            angle
+                        }
+                        None => 0.0,
+                    };
                     let (cx, cy) = crate::geometry::transform_pad(lx, ly, fx, fy, rot);
                     let size = pad.find("size")?;
                     let (w, h) = (size.get_f64(1)?, size.get_f64(2)?);
                     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
                         return None;
                     }
-                    let angle = pad.find("at").and_then(|a| a.get_f64(3)).unwrap_or(0.0);
                     let extents = |angle: f64| {
                         let (s, c) = angle.to_radians().sin_cos();
                         (

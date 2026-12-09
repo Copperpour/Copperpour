@@ -291,4 +291,35 @@ mod tests {
         );
         assert_eq!(report["courtyards"][0]["layer"], json!("B.Cu"), "{report}");
     }
+
+    #[test]
+    fn a_pad_with_invalid_or_non_finite_rotation_is_unreadable() {
+        let base = std::fs::read_to_string(format!(
+            "{FIXTURE_DIR}/specctra_rotated_footprints.kicad_pcb"
+        ))
+        .unwrap();
+        let needle = "(at -0.5 0 180)";
+        assert_eq!(base.matches(needle).count(), 1);
+
+        for bad_angle in ["NaN", "inf", "bogus"] {
+            let mutated = base.replacen(needle, &format!("(at -0.5 0 {bad_angle})"), 1);
+            let tree = copperpour_sexp::parse_sexp(&mutated).unwrap();
+            let report = courtyard_report(&tree, &["R4".to_string()]).unwrap();
+            assert_eq!(
+                report["count"],
+                json!(0),
+                "bad pad angle {bad_angle}: {report}"
+            );
+            assert_eq!(
+                report["courtyards"],
+                json!([]),
+                "bad pad angle {bad_angle}: {report}"
+            );
+            assert_eq!(
+                report["unreadable_references"],
+                json!(["R4"]),
+                "bad pad angle {bad_angle}: {report}"
+            );
+        }
+    }
 }
