@@ -63,11 +63,11 @@ fn tool() -> ToolDef {
          running KiCad's file format with kicad-cli, and replace the originals only when the \
          upgrade kept their content. The upgrade runs into a temporary copy; each file older than \
          the format kicad-cli writes is compared with its copy as KiCad reads both. Symbols: \
-         extends, power, flags, fields (value and visibility), pin name and number display, unit \
-         names, pins (unit, body style, number, name, type, style, position, length, hidden, \
-         alternates), jumper pin groups, body style names, embedded files and graphic counts. \
-         Footprints: description, tags, fields (value and visibility), attributes, margins, \
-         clearance, zone connection, net-tie and jumper pad groups, private layers, pads \
+         extends, power, flags, fields (value, visibility and private flag), pin name and number \
+         display, unit names, pins (unit, body style, number, name, type, style, position, \
+         length, hidden, alternates), jumper pin groups, body style names, embedded files and \
+         graphic counts. Footprints: description, tags, fields (value and visibility), attributes, \
+         margins, clearance, zone connection, net-tie and jumper pad groups, private layers, pads \
          (number, type, shape, position, size, drill, layers, padstack, margins, clearance, zone, \
          thermal and teardrop settings, corner ratios, custom primitives count and options, \
          fabrication property), graphic counts, hidden texts, zones, groups, embedded files and \
@@ -357,6 +357,8 @@ struct SymbolContent {
     /// Field name to value and visibility. A mandatory field with an empty
     /// value reads as absent, since an upgrade writes an absent one empty.
     fields: BTreeMap<String, Field>,
+    /// The names of the fields KiCad reads as private.
+    private_fields: BTreeSet<String>,
     /// `(offset, hidden)` of the pin names, and whether pin numbers are hidden.
     pin_names: (i64, bool),
     pin_numbers_hidden: bool,
@@ -535,7 +537,11 @@ fn symbol_library_content(text: &str) -> Result<BTreeMap<String, SymbolContent>,
                 .insert(head, flag(symbol, head).unwrap_or(default));
         }
         for property in symbol.find_all("property") {
-            let key = string(property.get(1));
+            // A private field is `(property private "NAME" "VALUE" …)`.
+            let private =
+                matches!(property.get(1), Some(SexpNode::Atom(atom)) if atom == "private");
+            let first = 1 + usize::from(private);
+            let key = string(property.get(first));
             // KiCad 7 and earlier kept the description in ki_description,
             // which KiCad reads as a hidden Description field.
             let legacy_description = key == "ki_description";
@@ -544,7 +550,12 @@ fn symbol_library_content(text: &str) -> Result<BTreeMap<String, SymbolContent>,
             } else {
                 canonical_field_name(key)
             };
-            let mut value = string(property.get(2));
+            // KiCad keeps the flag on an empty mandatory field, which the
+            // comparison otherwise reads as absent.
+            if private {
+                content.private_fields.insert(key.clone());
+            }
+            let mut value = string(property.get(first + 1));
             if tilde_is_empty && value == "~" {
                 value.clear();
             } else if old_overbars && key == "Value" {
@@ -1192,6 +1203,12 @@ fn symbol_differences(before: &SymbolContent, after: &SymbolContent) -> Vec<Stri
     scalar("power", &before.power, &after.power, &mut out);
     map_differences("flag", &before.flags, &after.flags, &mut out);
     map_differences("field", &before.fields, &after.fields, &mut out);
+    scalar(
+        "private fields",
+        &before.private_fields,
+        &after.private_fields,
+        &mut out,
+    );
     scalar(
         "pin names (offset, hidden)",
         &before.pin_names,
@@ -2062,14 +2079,21 @@ mod tests {
         );
     }
 
-    async fn call(kicad_cli: &str, arguments: serde_json::Value) -> serde_json::Value {
-        let handler = McpHandler::new(ServerConfig {
+    async fn handler(kicad_cli: &str) -> McpHandler {
+        McpHandler::new(ServerConfig {
             eager_toolsets: true,
             kicad_cli: kicad_cli.to_string(),
             ..Default::default()
         })
         .await
-        .unwrap();
+        .unwrap()
+    }
+
+    async fn call(kicad_cli: &str, arguments: serde_json::Value) -> serde_json::Value {
+        serve(&handler(kicad_cli).await, arguments).await
+    }
+
+    async fn serve(handler: &McpHandler, arguments: serde_json::Value) -> serde_json::Value {
         let response = handler
             .handle_message(json!({
                 "jsonrpc": "2.0", "id": 628, "method": "tools/call",
@@ -2278,6 +2302,59 @@ mod tests {
         );
         assert_eq!(body["details"]["status"], "blocked", "{body}");
         assert_eq!(std::fs::read_to_string(&library).unwrap(), SYMBOLS_KICAD9);
+    }
+
+    /// A private field is compared by its own name, text and private flag, an
+    /// empty mandatory one included: an upgrade that changes the first one's
+    /// text or drops a flag is refused, and one that keeps them is applied.
+    #[tokio::test]
+    async fn a_changed_or_unflagged_private_field_is_refused() {
+        const PRIVATE: &str =
+            include_str!("../../tests/fixtures/symbol_info_private_kicad10.kicad_sym");
+        // The empty Datasheet made private too, as KiCad's field table allows.
+        let flagged = PRIVATE.replace(
+            "(property \"Datasheet\" \"\"",
+            "(property private \"Datasheet\" \"\"",
+        );
+        let older = flagged.replace("(version 20251024)", "(version 20241209)");
+        let first = "(property private \"KLC_S3.3\" \"The rectangle is not a symbol body but a graphical element\"";
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("D.kicad_sym");
+        std::fs::write(&library, &older).unwrap();
+        let copy = dir.path().join("upgraded.kicad_sym");
+        let handler = handler(&copying_cli(dir.path(), &copy, false)).await;
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, _sent) = crate::test_support::isolated_issue_reporter(&handler);
+        for (upgraded, reason) in [
+            (
+                flagged.replace(first, "(property private \"KLC_S3.3\" \"Changed\""),
+                r#"D.kicad_sym: symbol 'Crystal_GND24': field "KLC_S3.3": Some(("The rectangle is not a symbol body but a graphical element", true)) → Some(("Changed", true))"#,
+            ),
+            (
+                flagged.replace("(property private \"KLC_S3.3\"", "(property \"KLC_S3.3\""),
+                r#"D.kicad_sym: symbol 'Crystal_GND24': private fields {"Datasheet", "KLC_S3.3", "KLC_S4.1"} → {"Datasheet", "KLC_S4.1"}"#,
+            ),
+            (
+                PRIVATE.to_string(),
+                r#"D.kicad_sym: symbol 'Crystal_GND24': private fields {"Datasheet", "KLC_S3.3", "KLC_S4.1"} → {"KLC_S3.3", "KLC_S4.1"}"#,
+            ),
+        ] {
+            std::fs::write(&copy, &upgraded).unwrap();
+
+            let body = serve(&handler, json!({"library_path": library, "dry_run": false})).await;
+
+            assert_eq!(body["is_error"], true, "{body}");
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+            assert_eq!(body["error"]["reasons"], json!([reason]), "{body}");
+            assert_eq!(std::fs::read_to_string(&library).unwrap(), older);
+            #[cfg(feature = "issue-reporting")]
+            assert!(reporter.list_pending().is_empty(), "{body}");
+        }
+
+        std::fs::write(&copy, &flagged).unwrap();
+        let body = serve(&handler, json!({"library_path": library, "dry_run": false})).await;
+        assert_eq!(body["status"], "applied", "{body}");
+        assert_eq!(std::fs::read_to_string(&library).unwrap(), flagged);
     }
 
     /// kicad-cli writes nothing for a library already in its format.
