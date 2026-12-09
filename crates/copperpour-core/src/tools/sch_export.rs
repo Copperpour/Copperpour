@@ -165,10 +165,11 @@ pub fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "schematic": { "type": "string", "description": "Path to .kicad_sch file" },
-                    "output":    { "type": "string", "description": "Optional path to write this tool's response as JSON, violations and coordinate provenance together (not KiCad's own ERC report)" },
+                    "output":    { "type": "string", "description": "Optional path to write this tool's response as JSON, violations and coordinate provenance together (not KiCad's own ERC report). The parent directory must already exist." },
                     "severity":  {
                         "type": "string",
                         "description": "Minimum severity to report: 'error', 'warning', 'info'",
+                        "enum": ["error", "warning", "info"],
                         "default": "warning"
                     }
                 },
@@ -856,6 +857,7 @@ async fn handle_run_erc(
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let min_severity = args["severity"].as_str().unwrap_or("warning");
+    let output = args["output"].as_str().map(Path::new);
 
     if let Some(refusal) = under_another_top_level_sheet(&sch_path) {
         return Ok(refusal);
@@ -888,6 +890,12 @@ async fn handle_run_erc(
         ));
     }
 
+    if let Some(output) = output {
+        if let Some(refusal) = erc_output_refusal(output)? {
+            return Ok(refusal);
+        }
+    }
+
     let report = cli::run_erc(&ctx.config.kicad_cli, &sch_path).await?;
     let response = erc_response(&report, min_severity);
 
@@ -895,11 +903,41 @@ async fn handle_run_erc(
     // the violation array alone: the file is the copy that gets handed to
     // another tool or another person, and a coordinate must not travel
     // without the `coordinates` block saying what it is worth.
-    if let Some(out_path) = args["output"].as_str() {
+    if let Some(out_path) = output {
         std::fs::write(out_path, serde_json::to_string_pretty(&response)?)?;
     }
 
     Ok(CallToolResult::json(&response))
+}
+
+/// Refuses an ERC `output` that cannot be written because its parent is
+/// missing or is not a directory. Other inspection errors propagate with
+/// their OS message.
+fn erc_output_refusal(output: &Path) -> anyhow::Result<Option<CallToolResult>> {
+    let Some(parent) = output.parent() else {
+        return Ok(None);
+    };
+    // A bare filename has an empty parent, meaning the working directory.
+    match std::fs::metadata(Path::new(".").join(parent)) {
+        Ok(metadata) if metadata.is_dir() => Ok(None),
+        Ok(_) => {
+            let reason = format!("ERC output parent is not a directory: {}", parent.display());
+            Ok(Some(CallToolResult::error_kind(
+                ToolErrorKind::InvalidArgument {
+                    field: "output".to_string(),
+                    reason: reason.clone(),
+                },
+                reason,
+            )))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Some(CallToolResult::error_kind(
+                ToolErrorKind::file_not_found(parent),
+                format!("ERC output directory not found: {}", parent.display()),
+            )))
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 async fn handle_fix_connectivity(
@@ -2191,6 +2229,13 @@ mod erc_response_tests {
         let errors_only = erc_response(&erc_report(Some("10.0.6")), "error");
         assert_eq!(errors_only["total"], 3);
         assert_eq!(errors_only["warnings"], 0);
+    }
+
+    /// A bare filename's parent is empty: the file goes in the working
+    /// directory, so the output check must pass it.
+    #[test]
+    fn a_bare_output_filename_passes_the_parent_check() {
+        assert!(erc_output_refusal(Path::new("erc.json")).unwrap().is_none());
     }
 }
 

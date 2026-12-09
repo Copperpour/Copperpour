@@ -4524,29 +4524,32 @@ mod erc_report_shape_dispatch_tests {
         crate::tools::cli::test_support::write_script(
             dir,
             stem,
-            &format!("#!/bin/sh\nprintf '%s' '{report}' > \"$4\"\nexit 0\n"),
-            &format!("@echo off\r\n> \"%~4\" echo {report}\r\nexit /b 0\r\n"),
+            &format!(
+                "#!/bin/sh\n: > \"$0.started\"\nprintf '%s' '{report}' > \"$4\"\nexit 0\n"
+            ),
+            &format!(
+                "@echo off\r\ntype nul > \"%~f0.started\"\r\n> \"%~4\" echo {report}\r\nexit /b 0\r\n"
+            ),
         )
     }
 
-    async fn run_erc_through_dispatch(stem: &str, report: &str) -> (bool, String) {
-        let control = tempfile::tempdir().unwrap();
-        let project = tempfile::tempdir().unwrap();
-        let schematic = project.path().join("clock.kicad_sch");
-        std::fs::write(&schematic, KICAD_AUTHORED_SCHEMATIC).unwrap();
-        let cli = erc_cli_writing(control.path(), stem, report);
-
-        let handler = McpHandler::new(ServerConfig {
+    async fn erc_handler(cli: &std::path::Path) -> McpHandler {
+        McpHandler::new(ServerConfig {
             kicad_cli: cli.display().to_string(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
             eager_toolsets: true,
+            ..Default::default()
         })
         .await
-        .expect("handler builds");
+        .expect("handler builds")
+    }
+
+    fn erc_schematic(dir: &std::path::Path) -> std::path::PathBuf {
+        let schematic = dir.join("clock.kicad_sch");
+        std::fs::write(&schematic, KICAD_AUTHORED_SCHEMATIC).unwrap();
+        schematic
+    }
+
+    async fn call_erc(handler: &McpHandler, arguments: Value) -> (bool, String) {
         let response = handler
             .handle_message(json!({
                 "jsonrpc": "2.0",
@@ -4554,7 +4557,7 @@ mod erc_report_shape_dispatch_tests {
                 "method": "tools/call",
                 "params": {
                     "name": "run_erc",
-                    "arguments": { "schematic": schematic.display().to_string() }
+                    "arguments": arguments
                 }
             }))
             .await
@@ -4565,6 +4568,114 @@ mod erc_report_shape_dispatch_tests {
             .expect("tool returns text")
             .to_string();
         (result["isError"] == json!(true), text)
+    }
+
+    async fn run_erc_through_dispatch(stem: &str, report: &str) -> (bool, String) {
+        let control = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let schematic = erc_schematic(project.path());
+        let cli = erc_cli_writing(control.path(), stem, report);
+        call_erc(&erc_handler(&cli).await, json!({ "schematic": schematic })).await
+    }
+
+    #[cfg(feature = "issue-reporting")]
+    async fn assert_erc_preflight_refusal(
+        dir: &std::path::Path,
+        arguments: Value,
+        kind: &str,
+        diagnostic: &str,
+    ) -> Value {
+        use crate::issue_reporting::{IssueReporter, IssueReportingConfig};
+
+        let cli = erc_cli_writing(
+            dir,
+            "fake-kicad-cli",
+            r#"{"sheets":[{"path":"/","violations":[]}]}"#,
+        );
+        let handler = erc_handler(&cli).await;
+        let reporter = Arc::new(IssueReporter::with_overrides(
+            IssueReportingConfig {
+                enabled: true,
+                capture: true,
+                automatic: false,
+            },
+            None,
+            Some(dir.join("pending-reports")),
+            None,
+            None,
+            "stdio".into(),
+            None,
+        ));
+        let config = reporter.effective_config();
+        assert!(config.enabled && config.capture && !config.automatic);
+        handler.set_issue_reporter(reporter.clone());
+
+        let (is_error, text) = call_erc(&handler, arguments).await;
+        let body: Value = serde_json::from_str(&text).unwrap();
+        let started = std::path::PathBuf::from(format!("{}.started", cli.display()));
+        assert!(
+            !started.exists(),
+            "invalid request started kicad-cli: {body}"
+        );
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], kind, "{body}");
+        assert!(
+            body["message"].as_str().unwrap().contains(diagnostic),
+            "{body}"
+        );
+        assert!(reporter.list_pending().is_empty());
+        body
+    }
+
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn run_erc_refuses_unknown_severity_before_cli() {
+        for severity in ["errors", "Error"] {
+            let dir = tempfile::tempdir().unwrap();
+            let schematic = erc_schematic(dir.path());
+            let output = dir.path().join("erc.json");
+            assert_erc_preflight_refusal(
+                dir.path(),
+                json!({ "schematic": schematic, "severity": severity, "output": output }),
+                "invalid_argument",
+                &format!(
+                    "Argument 'severity' is invalid: \"{severity}\" is not one of \
+                     \"error\", \"warning\" or \"info\""
+                ),
+            )
+            .await;
+            assert!(!output.exists());
+        }
+    }
+
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn run_erc_refuses_output_parent_that_is_missing_or_a_file_before_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let schematic = erc_schematic(dir.path());
+        let missing = dir.path().join("reports");
+        assert_erc_preflight_refusal(
+            dir.path(),
+            json!({ "schematic": schematic, "severity": "info", "output": missing.join("erc.json") }),
+            "file_not_found",
+            &format!("ERC output directory not found: {}", missing.display()),
+        )
+        .await;
+        assert!(!missing.exists());
+
+        let dir = tempfile::tempdir().unwrap();
+        let schematic = erc_schematic(dir.path());
+        let file = dir.path().join("reports");
+        std::fs::write(&file, "keep").unwrap();
+        let body = assert_erc_preflight_refusal(
+            dir.path(),
+            json!({ "schematic": schematic, "severity": "info", "output": file.join("erc.json") }),
+            "invalid_argument",
+            &format!("ERC output parent is not a directory: {}", file.display()),
+        )
+        .await;
+        assert_eq!(body["error"]["field"], "output", "{body}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
     }
 
     /// #581 through the served boundary: a kicad-cli that exits 0 and writes
