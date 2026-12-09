@@ -15,6 +15,43 @@ pub const BUILD_COMMIT: Option<&str> = option_env!("COPPERPOUR_BUILD_COMMIT");
 /// `COPPERPOUR_BUILD_COMMIT`, as the release jobs do (#698).
 pub const BUILD_COMMIT_SOURCE: Option<&str> = option_env!("COPPERPOUR_BUILD_COMMIT_SOURCE");
 
+/// Short build identifier for `--version`, install markers, `status`, drift
+/// notices, and Sentry issue reports. A dev build appends `+<8-char-commit>`
+/// so builds on the same crate version (e.g. `0.19.0`) are told apart from
+/// releases and from one another while staying a valid SemVer build-metadata
+/// token (#698, #1346).
+pub fn format_build_version(pkg_version: &str, dev_commit: Option<&str>) -> String {
+    let short = dev_commit
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|c| &c[..c.len().min(8)]);
+    match short {
+        Some(short) => format!("{pkg_version}+{}", short.to_ascii_lowercase()),
+        None => pkg_version.to_string(),
+    }
+}
+
+/// A dev build is one whose commit `build.rs` read from `.git/HEAD`. Release
+/// builders pass `COPPERPOUR_BUILD_COMMIT` (`release.yml`), and a build
+/// without Git metadata (Nix) has no commit, so both keep the bare
+/// `<version>`.
+pub fn dev_build_commit<'a>(source: Option<&str>, commit: Option<&'a str>) -> Option<&'a str> {
+    if source == Some("git_head") {
+        commit
+    } else {
+        None
+    }
+}
+
+/// Build version label for the running binary: `<version>+<8-char-sha>` for
+/// a Git checkout build, or `<version>` for a release or metadata-free build.
+pub fn build_version_label() -> String {
+    format_build_version(
+        env!("CARGO_PKG_VERSION"),
+        dev_build_commit(BUILD_COMMIT_SOURCE, BUILD_COMMIT),
+    )
+}
+
 pub trait GuidanceProbe: Send + Sync {
     /// The `guidance` block of `get_installation_info`.
     fn detail(&self) -> Value;
@@ -646,5 +683,44 @@ mod tests {
                 Some("invalid_argument")
             );
         }
+    }
+
+    #[test]
+    fn format_build_version_appends_short_hex_commit_and_falls_back_cleanly() {
+        assert_eq!(
+            format_build_version("0.19.0", Some("F5B12F821234567890abcdef")),
+            "0.19.0+f5b12f82"
+        );
+        assert_eq!(
+            format_build_version("0.19.0", Some("abc1234")),
+            "0.19.0+abc1234"
+        );
+        assert_eq!(format_build_version("0.19.0", None), "0.19.0");
+        assert_eq!(format_build_version("0.19.0", Some("   ")), "0.19.0");
+        assert_eq!(format_build_version("0.19.0", Some("not-a-sha!")), "0.19.0");
+    }
+
+    #[test]
+    fn only_git_head_commit_marks_dev_build() {
+        let commit = Some("f5b12f821234");
+        assert_eq!(dev_build_commit(Some("git_head"), commit), commit);
+        assert_eq!(dev_build_commit(Some("build_environment"), commit), None);
+        assert_eq!(dev_build_commit(None, None), None);
+    }
+
+    #[test]
+    fn build_version_label_matches_build_metadata() {
+        let expected = match (
+            option_env!("COPPERPOUR_BUILD_COMMIT_SOURCE"),
+            option_env!("COPPERPOUR_BUILD_COMMIT"),
+        ) {
+            (Some("git_head"), Some(commit)) => format!(
+                "{}+{}",
+                env!("CARGO_PKG_VERSION"),
+                commit[..commit.len().min(8)].to_ascii_lowercase()
+            ),
+            _ => env!("CARGO_PKG_VERSION").to_string(),
+        };
+        assert_eq!(build_version_label(), expected);
     }
 }

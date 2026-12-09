@@ -1062,41 +1062,7 @@ impl ClientGuidance {
     }
 }
 
-/// Short build identifier for `--version`, install markers, `status`, and drift notices.
-/// A dev build appends `+<8-char-commit>` so builds on the same crate version
-/// (e.g. `0.16.1`) are told apart from releases and from one another, while
-/// staying a SemVer build-metadata token [`is_plain_version`] accepts (#698).
-fn format_build_version(pkg_version: &str, dev_commit: Option<&str>) -> String {
-    let short = dev_commit
-        .map(str::trim)
-        .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(|c| &c[..c.len().min(8)]);
-    match short {
-        Some(short) => format!("{pkg_version}+{}", short.to_ascii_lowercase()),
-        None => pkg_version.to_string(),
-    }
-}
-
-/// A dev build is one whose commit `build.rs` read from `.git/HEAD`. Release
-/// builders pass `COPPERPOUR_BUILD_COMMIT` (`release.yml`), and a build without Git metadata (Nix) has no commit, so
-/// both keep the bare `<version>`.
-fn dev_build_commit<'a>(source: Option<&str>, commit: Option<&'a str>) -> Option<&'a str> {
-    if source == Some("git_head") {
-        commit
-    } else {
-        None
-    }
-}
-
-pub(crate) fn build_version_label() -> String {
-    format_build_version(
-        env!("CARGO_PKG_VERSION"),
-        dev_build_commit(
-            copperpour_core::guidance::BUILD_COMMIT_SOURCE,
-            copperpour_core::guidance::BUILD_COMMIT,
-        ),
-    )
-}
+pub(crate) use copperpour_core::guidance::build_version_label;
 
 /// The marker's text reaches the model's instructions, so only a short
 /// version-like token is repeated.
@@ -3936,6 +3902,7 @@ mod tests {
 
     #[test]
     fn format_build_version_appends_short_hex_commit_and_falls_back_cleanly() {
+        use copperpour_core::guidance::format_build_version;
         let with_full = format_build_version("0.16.1", Some("F5B12F821234567890abcdef"));
         assert_eq!(with_full, "0.16.1+f5b12f82");
         assert!(is_plain_version(&with_full));
@@ -3952,6 +3919,7 @@ mod tests {
     /// builder passed in marks a release job, which stays bare (#698).
     #[test]
     fn only_a_commit_read_from_git_head_marks_a_dev_build() {
+        use copperpour_core::guidance::dev_build_commit;
         let commit = Some("f5b12f821234");
         assert_eq!(dev_build_commit(Some("git_head"), commit), commit);
         assert_eq!(dev_build_commit(Some("build_environment"), commit), None);

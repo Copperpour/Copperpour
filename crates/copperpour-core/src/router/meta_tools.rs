@@ -1135,7 +1135,7 @@ async fn handle_report_issue(args: &Value, ctx: &std::sync::Arc<ToolContext>) ->
         error_kind: opt_str("error_kind"),
         workaround: opt_str("workaround"),
         source: "agent".to_string(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: crate::guidance::build_version_label(),
         features: compiled_features(),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
