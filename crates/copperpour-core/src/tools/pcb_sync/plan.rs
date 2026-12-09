@@ -781,24 +781,37 @@ pub(super) fn refresh_revision_with_staging(plan: &mut SyncPlan) {
 /// its old one (`:1703`), else KiCad warns "Via connected to unknown net". A
 /// zone first takes the new net of a pad connected to it before the update
 /// whose net changes (`cacheCopperZoneConnections`, `:1664`), then the map
-/// (`:1796`), else KiCad warns that it "has no pads connected". A zone's net
-/// counts as in the schematic when it starts with a schematic net's name, as
-/// KiCad's `isInNetlist` reads pseudo net names.
+/// (`:1796`), else KiCad warns that it "has no pads connected". A zone whose
+/// net starts with a schematic net's name is not moved, as KiCad's
+/// `isInNetlist` reads pseudo net names.
 ///
 /// The map is built from the pad changes still planned, so a part the
 /// preflight skipped moves nothing. `zone_pads` holds the pads connected to
 /// each zone, as `(footprint kiid, pad number)`, in the order to try them.
 /// An item on no net is left alone without a note: there is nothing to move.
 /// A plan with a conflict moves nothing.
+///
+/// KiCad then removes each net no pad holds after the update
+/// (`RemoveUnusedNets`, `:2438`), which puts the copper still on it on no
+/// net (`BOARD::Remove`, `board.cpp:1495`, #1249). Of a net that also left
+/// the schematic, the vias and zones given no new net above, and the
+/// `tracks` and arcs, go to no net, but for those in `carried`, which the
+/// plan leaves to KiCad's commit
+/// ([`carried_copper`](super::live_board::carried_copper)). With `carried`
+/// unknown, tracks on a net a pad moves off to another stay where they are,
+/// and `true` is returned. A plan that moves copper and nothing else is
+/// ready, not a no-op.
 pub(super) fn plan_copper_nets(
     plan: &mut SyncPlan,
     board: &BoardState,
     copper: &[CopperItem],
+    tracks: &[CopperItem],
     net_names: &BTreeSet<String>,
     zone_pads: &BTreeMap<String, Vec<(String, String)>>,
-) {
+    carried: Option<&BTreeSet<String>>,
+) -> bool {
     if plan.status == PlanStatus::Conflict {
-        return;
+        return false;
     }
     let mut old_to_new = BTreeMap::<&str, &str>::new();
     let mut new_nets = BTreeMap::<(&str, &str), &str>::new();
@@ -837,21 +850,42 @@ pub(super) fn plan_copper_nets(
             .cloned()
             .unwrap_or_default()
     };
-    for item in copper {
-        if item.net.is_empty() {
+    // The nets KiCad keeps (`SetIsCurrent`, `:1171`, `:2414`): an updated or
+    // added footprint's pads take schematic nets, a deleted one's go, and
+    // every other footprint's keep theirs.
+    let changed = plan
+        .changes
+        .iter()
+        .filter_map(|change| match change {
+            PlannedChange::Update { kiid, .. } | PlannedChange::Delete { kiid, .. } => {
+                Some(kiid.as_str())
+            }
+            PlannedChange::Add { .. } => None,
+        })
+        .collect::<BTreeSet<_>>();
+    let kept = board
+        .footprints
+        .iter()
+        .filter(|footprint| !changed.contains(footprint.kiid.as_str()))
+        .flat_map(|footprint| footprint.pad_nets.values().map(String::as_str))
+        .collect::<BTreeSet<_>>();
+    let mut left_unchecked = false;
+    for item in copper.iter().chain(tracks) {
+        if item.net.is_empty() || net_names.contains(&item.net) {
             continue;
         }
-        let in_schematic = match item.kind {
-            CopperKind::Via => net_names.contains(&item.net),
-            CopperKind::Zone => net_names
+        // The net map moves vias and zones only (`:1692`, `:1773`), and not
+        // a zone on a name that starts with a schematic net's, which KiCad
+        // still removes when no pad holds it.
+        let reassigned = match item.kind {
+            CopperKind::Via => true,
+            CopperKind::Zone => !net_names
                 .iter()
                 .any(|name| !name.is_empty() && item.net.starts_with(name.as_str())),
+            CopperKind::Track | CopperKind::Arc => false,
         };
-        if in_schematic {
-            continue;
-        }
         let mut to = String::new();
-        if item.kind == CopperKind::Zone {
+        if reassigned && item.kind == CopperKind::Zone {
             if let Some(net) = zone_pads
                 .get(&item.kiid)
                 .into_iter()
@@ -862,12 +896,21 @@ pub(super) fn plan_copper_nets(
                 to = net;
             }
         }
-        if to.is_empty() {
+        if reassigned && to.is_empty() {
             if let Some(net) = old_to_new.get(item.net.as_str()) {
                 to = net.to_string();
             }
         }
-        if !to.is_empty() {
+        let removed = !kept.contains(item.net.as_str());
+        // Only a track or arc is left to KiCad's connectivity: a via it
+        // would carry has a new net from the map already, and one it would
+        // not goes with the net.
+        let carried_with_a_pad = matches!(item.kind, CopperKind::Track | CopperKind::Arc)
+            && carried.map_or_else(
+                || old_to_new.contains_key(item.net.as_str()),
+                |carried| carried.contains(&item.kiid),
+            );
+        if !to.is_empty() || (removed && !carried_with_a_pad) {
             plan.copper_net_changes.push(CopperNetChange {
                 kind: item.kind,
                 kiid: item.kiid.clone(),
@@ -878,22 +921,30 @@ pub(super) fn plan_copper_nets(
             plan.counts.copper_net_changes.planned += 1;
             continue;
         }
+        // A track on a net KiCad removes, left only because the connected
+        // copper could not be listed.
+        left_unchecked |= removed && carried.is_none();
+        if !reassigned {
+            // KiCad's Update PCB says nothing of these either.
+            continue;
+        }
         let (code, message) = match item.kind {
+            CopperKind::Track | CopperKind::Arc => continue,
             CopperKind::Via => (
                 "via_net_not_in_schematic",
                 format!(
-                    "via {} is on '{}', which is not in the schematic, and no planned pad moves \
-                     off it, so it stays; KiCad's Update PCB warns \"Via connected to unknown \
-                     net\"",
+                    "via {} is on '{}', which is not in the schematic but a pad keeps, and no \
+                     planned pad moves off it, so it stays; KiCad's Update PCB warns \"Via \
+                     connected to unknown net\"",
                     item.kiid, item.net
                 ),
             ),
             CopperKind::Zone => (
                 "zone_net_not_in_schematic",
                 format!(
-                    "copper zone {}({}) is on '{}', which is not in the schematic, and no pad \
-                     connected to it or moving off its net takes another, so it stays; KiCad's \
-                     Update PCB warns that it has no pads connected",
+                    "copper zone {}({}) is on '{}', which is not in the schematic but a pad \
+                     keeps, and no pad connected to it or moving off its net takes another, so \
+                     it stays; KiCad's Update PCB warns that it has no pads connected",
                     if item.name.is_empty() {
                         String::new()
                     } else {
@@ -908,6 +959,12 @@ pub(super) fn plan_copper_nets(
         note.kiid = Some(item.kiid.clone());
         plan.diagnostics.push(note);
     }
+    // KiCad's Update PCB removes an unused net whatever else it changes. A
+    // plan with a conflict returned above.
+    if !plan.copper_net_changes.is_empty() {
+        plan.status = PlanStatus::Ready;
+    }
+    left_unchecked
 }
 
 /// Remove the updates identified by

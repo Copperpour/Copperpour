@@ -34,10 +34,11 @@ use footprints::{
 };
 use live_board::{
     acknowledged_apply_drc, acknowledged_apply_evidence, acknowledged_changes,
-    build_mutation_items, connected_zone_pads, copper_connected_to_acknowledged_pads,
-    copper_left_on_old_nets, copper_net_updates, create_sync_items_in, footprint_shapes,
-    footprints_still_on_board, kicad_version, read_copper_items, references_with_open_polygons,
-    snapshot_board, updates_not_carried, verify_board_matches_what_was_sent,
+    build_mutation_items, carried_copper, connected_zone_pads,
+    copper_connected_to_acknowledged_pads, copper_left_on_old_nets, copper_net_updates,
+    create_sync_items_in, footprint_shapes, footprints_still_on_board, kicad_version,
+    read_copper_items, read_tracks, references_with_open_polygons, snapshot_board, track_nets,
+    updates_not_carried, verify_board_matches_what_was_sent,
 };
 use netlist::{apply_saved_symbol_flags, parse_exported_netlist, saved_hierarchy_files};
 use plan::{
@@ -538,28 +539,32 @@ struct RoutedCopper {
     after_count: usize,
 }
 
-/// A via or a copper zone.
+/// A via, a copper zone, a track or an arc.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum CopperKind {
     Via,
     Zone,
+    Track,
+    Arc,
 }
 
-/// A via or a copper zone on the board, as the sync reads it to move the ones
-/// whose net leaves the schematic (#862). Rule areas are not copper.
+/// A via, copper zone, track or arc on the board, as the sync reads it to
+/// move the ones whose net leaves the schematic (#862, #1249). Rule areas
+/// are not copper.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CopperItem {
     kind: CopperKind,
     kiid: String,
     /// Empty for an item on no net.
     net: String,
-    /// The zone's name; empty for a via or an unnamed zone.
+    /// The zone's name; empty for any other item or an unnamed zone.
     name: String,
 }
 
-/// A via or copper zone the plan moves off a net that left the schematic, as
-/// KiCad's Update PCB moves it (#862).
+/// Copper the plan moves off a net that left the schematic, as KiCad's
+/// Update PCB moves it (#862): onto a new net, or onto no net, `to` empty,
+/// where KiCad removes the net (#1249).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct CopperNetChange {
     kind: CopperKind,
@@ -604,9 +609,9 @@ struct SyncPlan {
     /// with the board-only attribute (#861). Those it deletes are `Delete`
     /// changes instead.
     without_symbols: Vec<FootprintWithoutSymbol>,
-    /// The vias and copper zones the plan moves off nets that leave the
-    /// schematic (#862), set by the handler (`plan_copper_nets`). Part of the
-    /// plan's identity.
+    /// The copper the plan moves off nets that leave the schematic (#862,
+    /// #1249), set by the handler (`plan_copper_nets`). Part of the plan's
+    /// identity.
     copper_net_changes: Vec<CopperNetChange>,
     /// What the live board's measured extent was, set from the snapshot the
     /// plan was made against, so the dry run and the apply report the same.
@@ -691,9 +696,11 @@ struct LiveSnapshot {
     /// Counts observed before commit. An unreadable zone can belong to any
     /// net, so the counts are unavailable even if that zone is readable later.
     routed_copper: Option<BTreeMap<String, usize>>,
-    /// The board's vias and copper zones, in KiCad's order, and each as KiCad
-    /// listed it, by KIID (#862).
+    /// The board's vias and copper zones, in KiCad's order (#862).
     copper: Vec<CopperItem>,
+    /// The board's tracks and arcs (#1249).
+    tracks: Vec<CopperItem>,
+    /// Each of `copper` and `tracks` as KiCad listed it, by KIID.
     copper_items: BTreeMap<String, prost_types::Any>,
     /// Each footprint pad's footprint KIID and pad number, by the pad's KIID.
     pad_owners: BTreeMap<String, (String, String)>,
@@ -1039,12 +1046,48 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                     None,
                 ));
             }
-            plan_copper_nets(
+            // Before the commit, which takes each pad off the net KiCad lists
+            // its connected copper on (#1224); it also shows which tracks the
+            // commit moves with a pad (#1249). A dry run reads it only when a
+            // track is on a net the schematic does not have: otherwise no
+            // track can move, and the apply reads it to name what stays.
+            let plans_tracks = snapshot
+                .tracks
+                .iter()
+                .any(|track| !track.net.is_empty() && !design.net_names.contains(&track.net));
+            let listed = if dry_run && !plans_tracks {
+                Ok(Vec::new())
+            } else {
+                copper_connected_to_acknowledged_pads(client, &snapshot, &plan)
+            };
+            let connected = match listed {
+                Ok(connected) => Some(connected),
+                // Refused like any planning read: nothing was sent.
+                Err(error) if unready_refusal(&error, "").is_some() => {
+                    return Err(planning_read_error(error));
+                }
+                Err(error) => {
+                    plan.diagnostics.push(conflict(
+                        "connected_copper_unchecked",
+                        format!(
+                            "the sync could not list the copper connected to a reassigned pad, \
+                             so it moves no track off a net such a pad leaves for another, and \
+                             the apply cannot name the connected copper that stays on the pad's \
+                             old net: {error:#}"
+                        ),
+                        None,
+                    ));
+                    None
+                }
+            };
+            let tracks_left_unchecked = plan_copper_nets(
                 &mut plan,
                 &snapshot.state,
                 &snapshot.copper,
+                &snapshot.tracks,
                 &design.net_names,
                 &zone_pads.pads,
+                connected.as_deref().map(carried_copper).as_ref(),
             );
             let out_of_range = restage_additions(&mut plan, &prepared, snapshot.state.bounds);
             if !out_of_range.is_empty() {
@@ -1106,7 +1149,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                     .extend(symbol_units_not_carried(&plan, &design, kicad));
             }
             let omissions = updates_omitted || plan.locked_omission || !plan.skipped.is_empty()
-                || plan.diagnostics.len() > before_omissions;
+                || tracks_left_unchecked || plan.diagnostics.len() > before_omissions;
 
             if dry_run || plan.status == PlanStatus::Conflict {
                 let status = match plan.status {
@@ -1158,10 +1201,6 @@ pub(crate) async fn handle_update_pcb_from_schematic(
             // What we are about to send, so the board can be held to it.
             let expected = footprint_shapes(creates.iter().chain(updates.iter()));
             let open_polygons = references_with_open_polygons(creates.iter().chain(updates.iter()));
-            // Before the commit, which takes each pad off the net KiCad lists
-            // its connected copper on (#1224); reported after it, and dropped
-            // if the commit fails.
-            let connected = copper_connected_to_acknowledged_pads(client, &snapshot, &plan);
             let mut update_started = false;
             let commit = client.run_commit_recovering_checked_in(snapshot.document.clone(), "Update PCB from saved schematic", |client| {
                 update_started = true;
@@ -1293,63 +1332,71 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 }
                 Err(_) => {}
             }
-            // Each moved via and zone is read back, and one KiCad left on
-            // another net is counted as not moved (#862).
+            // Each moved item is read back, and one KiCad left on another net
+            // is counted as not moved (#862, #1249).
             let check_acknowledged_copper = plan.diagnostics.iter()
                 .any(|note| note.code == "routed_pad_net_change_acknowledged");
-            let needs_move_readback = !plan.copper_net_changes.is_empty();
-            if !check_acknowledged_copper && !needs_move_readback {
+            if !check_acknowledged_copper && plan.copper_net_changes.is_empty() {
                 return default_capture(applied_response(&plan, hierarchy.len(), &options, &ipc_board, unchecked, differs, false));
             }
             let observed_copper = read_copper_items(client, &snapshot.document);
-            match &observed_copper {
-                Ok(copper) => {
-                    for moved in &plan.copper_net_changes {
-                        let kind = match moved.kind {
-                            CopperKind::Via => "via",
-                            CopperKind::Zone => "copper zone",
-                        };
-                        let mut note = if moved.kind == CopperKind::Zone
-                            && copper.unreadable_zones.contains(&moved.kiid)
-                        {
-                            unchecked = true;
-                            readback_unchecked(
-                                "the vias and zones it moved",
-                                &anyhow::anyhow!("the copper zone {} has no readable net", moved.kiid),
-                            )
-                        } else {
-                            let observed = copper.entries.iter().find(|item| {
-                                item.kind == moved.kind && item.kiid == moved.kiid
-                            });
-                            if observed.is_some_and(|item| item.net == moved.to) {
-                                plan.counts.copper_net_changes.applied += 1;
-                                continue;
-                            }
-                            differs = true;
-                            let detail = observed.map_or_else(
-                                || "is missing from the board readback".to_string(),
-                                |item| format!("reads back on '{}'", item.net),
-                            );
-                            conflict(
-                                "board_readback_differs",
-                                format!(
-                                    "the {kind} {} {detail} after the sync moved it to \
-                                     '{}'; it is counted as not moved.",
-                                    moved.kiid, moved.to
-                                ),
-                                None,
-                            )
-                        };
+            let observed_tracks = read_tracks(client, &snapshot.document).map(|(tracks, _)| tracks);
+            for moved in &plan.copper_net_changes {
+                let (kind, listed) = match (moved.kind, &observed_copper, &observed_tracks) {
+                    (CopperKind::Zone, Ok(copper), _)
+                        if copper.unreadable_zones.contains(&moved.kiid) =>
+                    {
+                        unchecked = true;
+                        let mut note = readback_unchecked(
+                            "the vias and zones it moved",
+                            &anyhow::anyhow!("the copper zone {} has no readable net", moved.kiid),
+                        );
                         note.kiid = Some(moved.kiid.clone());
                         plan.diagnostics.push(note);
+                        continue;
                     }
+                    (CopperKind::Via, Ok(copper), _) => ("via", &copper.entries),
+                    (CopperKind::Zone, Ok(copper), _) => ("copper zone", &copper.entries),
+                    (CopperKind::Track, _, Ok(tracks)) => ("track", tracks),
+                    (CopperKind::Arc, _, Ok(tracks)) => ("arc", tracks),
+                    // A read that failed is reported once, below.
+                    _ => continue,
+                };
+                let observed = listed
+                    .iter()
+                    .find(|item| item.kind == moved.kind && item.kiid == moved.kiid);
+                if observed.is_some_and(|item| item.net == moved.to) {
+                    plan.counts.copper_net_changes.applied += 1;
+                    continue;
                 }
-                Err(error) if needs_move_readback => {
+                differs = true;
+                let detail = observed.map_or_else(
+                    || "is missing from the board readback".to_string(),
+                    |item| format!("reads back on '{}'", item.net),
+                );
+                let mut note = conflict(
+                    "board_readback_differs",
+                    format!(
+                        "the {kind} {} {detail} after the sync asked KiCad to move it to '{}'; \
+                         it is counted as not moved.",
+                        moved.kiid, moved.to
+                    ),
+                    None,
+                );
+                note.kiid = Some(moved.kiid.clone());
+                plan.diagnostics.push(note);
+            }
+            let failed_reads = [
+                (observed_copper.as_ref().err(), [CopperKind::Via, CopperKind::Zone], "the vias and zones it moved"),
+                (observed_tracks.as_ref().err(), [CopperKind::Track, CopperKind::Arc], "the tracks and arcs it moved"),
+            ];
+            for (error, kinds, what) in failed_reads {
+                if let Some(error) = error.filter(|_| {
+                    plan.copper_net_changes.iter().any(|moved| kinds.contains(&moved.kind))
+                }) {
                     unchecked = true;
-                    plan.diagnostics
-                        .push(readback_unchecked("the vias and zones it moved", error));
+                    plan.diagnostics.push(readback_unchecked(what, error));
                 }
-                Err(_) => {}
             }
             // Checked only when an acknowledged change is still planned: one
             // whose part was skipped went with the part, so nothing was made
@@ -1370,19 +1417,17 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 None,
             );
             let (routed_copper, route_issue) = match observed_copper.and_then(|copper| {
-                acknowledged_apply_evidence(client, &snapshot, &plan, &copper)
-                    .map(|(routing, tracks)| (routing, tracks, copper))
+                let tracks = observed_tracks?;
+                acknowledged_apply_evidence(&snapshot, &plan, &copper, &tracks)
+                    .map(|routing| (routing, tracks, copper))
             }) {
                 Ok((routing, tracks, copper)) => {
                     // The tally and DRC stand whatever this finds. Without
-                    // the connected copper, the tracks on departed nets are
-                    // still named.
-                    let connected = connected.unwrap_or_else(|error| {
-                        plan.diagnostics.push(connected_unchecked(&error));
-                        acknowledged_changes(&plan)
-                    });
+                    // the connected copper, noted in the plan, the tracks on
+                    // departed nets are still named.
+                    let connected = connected.unwrap_or_else(|| acknowledged_changes(&plan));
                     plan.diagnostics.extend(copper_left_on_old_nets(
-                        &tracks, &copper.entries, connected, &design.net_names,
+                        &track_nets(&tracks), &copper.entries, connected, &design.net_names,
                     ));
                     (Some(routing), None)
                 }

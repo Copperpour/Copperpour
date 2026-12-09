@@ -233,7 +233,14 @@ pub fn tools() -> Vec<ToolDef> {
              moves as KiCad's `updateCopperZoneNets` moves it, a zone to the new net of a pad \
              connected to it, else to where its net's pads go, listed in `copper_net_changes` \
              and sent in the same commit. A via or zone on such a net that no pad leads off \
-             stays, with a `via_net_not_in_schematic` or `zone_net_not_in_schematic` note. \
+             stays while a pad keeps the net, with a `via_net_not_in_schematic` or \
+             `zone_net_not_in_schematic` note; a zone on a net whose name starts with a \
+             schematic net's name stays without one. Where no pad keeps it, KiCad's Update PCB \
+             removes the net and its copper goes to no net, so the plan lists there, with \
+             `to` empty, each such via and zone and each track and arc on the net (`kind` \
+             `track` or `arc`), even when nothing else changes. It leaves to KiCad's commit \
+             the copper KiCad lists as connected to a reassigned pad, through a zone too, \
+             unless it is routed only to pads that take two nets or none. \
              The apply of that dry run's plan then reports `routed_copper`, each named net's \
              copper before and after as KiCad's commit left it, and `drc` of the result, and \
              names the copper still connected to a reassigned pad on its old net \
@@ -243,9 +250,14 @@ pub fn tools() -> Vec<ToolDef> {
              list still on the old net is counted per pad in `connected_copper_through_zone` \
              for inspection) and the other tracks left on such an old net \
              when it left the schematic (`track_net_not_in_schematic`); it does not list all \
-             copper on an old net, and tracks on other nets that left the schematic are not \
-             checked. When that check cannot run, for example on KiCad before 10.0.1, a \
-             `connected_copper_unchecked` note says so; then inspect the board. \
+             copper on an old net, and tracks left on other nets that left the schematic are \
+             not named. When that check cannot run, for example on KiCad before 10.0.1, a \
+             `connected_copper_unchecked` note says so; then inspect the board. When KiCad \
+             cannot list a reassigned pad's connected copper, the note is in the dry run too \
+             when a track is on a net the schematic does not have, and no track on a net \
+             such a pad leaves for another is moved; the apply is partial when the plan left \
+             such a track on a net KiCad removes, whether or not KiCad's commit moved it. \
+             KiCad busy for that read refuses the plan. \
              A board footprint no symbol matched is kept and counted in \
              `coverage.board_only_preserved`; `footprints_without_symbols` names each one \
              without the board-only attribute (KiCad's \"Not in schematic\"), with its \

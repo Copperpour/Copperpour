@@ -23,13 +23,14 @@ schematic, are not named. The counts and the outcome are unchanged:
   the schematic; inspect them for a direct route to the pad, for example one
   ending off the pad's centre.
 - `track_net_not_in_schematic`: a track or arc not already named as
-  `connected_copper_on_old_net` stays on an old net that left the schematic,
-  where KiCad's Update PCB would leave it on no net. It carries `kiid`.
-  Reroute or delete it.
+  `connected_copper_on_old_net` stays on an old net that left the schematic.
+  It carries `kiid`. Reroute or delete it.
 
 When the check cannot run, for example on KiCad before 10.0.1, or KiCad lists a
 pad or its connected copper without a KIID, a `connected_copper_unchecked` note
-says so; `routed_copper`, `drc` and the outcome are as before. Tracks left on a
+says so, and `routed_copper` and `drc` are still reported. Tracks left on a
 reassigned pad's old net that left the schematic are still named when the routed
-copper could be read before and after the commit. Other nets that left the schematic
-are not checked.
+copper could be read before and after the commit. Tracks left on other nets that
+left the schematic are not named. What the sync now moves to no net, and when
+that note comes in the dry run or makes the apply `partial`, is in
+`update-pcb-from-schematic-unused-net-copper.md`.
