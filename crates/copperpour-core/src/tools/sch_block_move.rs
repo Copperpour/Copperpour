@@ -17,7 +17,7 @@ use copperpour_schematic_editor::types::{fmt_f64, translate_field_ats};
 use copperpour_sexp::geometry::points_coincident;
 use copperpour_sexp::schematic::{extract_wires, parse_at, pin_endpoint};
 use copperpour_sexp::SexpNode;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The selection box, edges included, as `within_rectangle` reads it.
 #[derive(Clone, Copy)]
@@ -503,15 +503,25 @@ fn compare_pin_nets(before: Option<PinNets>, after: Option<PinNets>) -> Vec<Stri
         labels.sort_unstable();
         labels.join(", ")
     };
-    // One line per net, not per pin: every pin on a net that changed says so.
     let mut changes = BTreeSet::new();
-    let mut seen = std::collections::HashSet::new();
+    let (mut seen, mut pairs) = (HashSet::new(), HashSet::new());
     for (key, (root, name, _)) in &before {
+        let (after_root, after_name, _) = &after[key];
+        if !pairs.insert((*root, *after_root)) {
+            continue;
+        }
+        let (was, now) = (&before_peers[root], &after_peers[after_root]);
+        // Gains per part of the baseline net, named by that part's pins: two
+        // split nets can join through pins that are not the first of either.
+        let gained = list(now.difference(was).collect());
+        if !gained.is_empty() {
+            let part = list(was.intersection(now).collect());
+            changes.insert(format!("the net of [{part}] would gain [{gained}]"));
+        }
+        // Losses and names relative to the net's first pin.
         if !seen.insert(*root) {
             continue;
         }
-        let (after_root, after_name, _) = &after[key];
-        let (was, now) = (&before_peers[root], &after_peers[after_root]);
         let net = list(was.iter().collect());
         if name != after_name {
             let before_name = name.as_ref().map_or("(unnamed)", |(name, _)| name.as_str());
@@ -527,10 +537,6 @@ fn compare_pin_nets(before: Option<PinNets>, after: Option<PinNets>) -> Vec<Stri
                     "the net of [{net}] would be renamed from {before_name} to {next_name}",
                 ));
             }
-        }
-        let gained = list(now.difference(was).collect());
-        if !gained.is_empty() {
-            changes.insert(format!("the net of [{net}] would gain [{gained}]"));
         }
         let lost = list(was.difference(now).collect());
         if !lost.is_empty() {
