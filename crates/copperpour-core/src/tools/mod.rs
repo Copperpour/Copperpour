@@ -2541,11 +2541,13 @@ fn changed_after_read(path: &std::path::Path, what: &str, operation: &str) -> Ca
 }
 
 /// Replace `path` with `next` only while it still holds `read`, the text the
-/// change was built from. A file another program saved in between, up to the
-/// rename, is refused as `conflict` and left as that program left it. With
-/// something to write, a symbolic link or another non-regular entry at `path`
-/// is refused as `invalid_write_target`, since the rename would replace the
-/// link, not the file it names (#1238, #1319). A failure after the rename, a directory sync
+/// change was built from. A save by another program that is visible at the
+/// writer's final revision check is refused as `conflict` and left as that
+/// program left it; a writer that ignores the document lock can still save
+/// between that check and the rename (DEV.md). With something to write, a
+/// symbolic link or another non-regular entry at `path` is refused as
+/// `invalid_write_target`, since the rename would replace the link, not the
+/// file it names (#1238, #1319). A failure after the rename, a directory sync
 /// or the readback, is an uncertain outcome. `what` names the file in
 /// messages, such as "board". `None` once the change is written and read back.
 pub(crate) fn replace_if_unchanged(

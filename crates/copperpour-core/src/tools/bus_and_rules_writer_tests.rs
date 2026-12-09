@@ -193,7 +193,10 @@ async fn add_wire_and_the_bus_tools_refuse_a_symlinked_sheet() {
         let mut arguments = arguments;
         arguments["schematic"] = json!(link.to_string_lossy());
 
-        let result = served_call(&handler_talking_to("").await, tool, arguments).await;
+        let handler = handler_talking_to("").await;
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, _sent) = crate::test_support::isolated_issue_reporter(&handler);
+        let result = served_call(&handler, tool, arguments).await;
 
         assert!(result.is_error, "{tool} wrote through the link");
         let body = body_of(&result);
@@ -201,6 +204,14 @@ async fn add_wire_and_the_bus_tools_refuse_a_symlinked_sheet() {
             body["error"]["kind"], "invalid_write_target",
             "{tool}: {body}"
         );
+        let message = text_of(&result);
+        assert!(
+            message.contains("wrote nothing") && message.contains("not a symbolic link"),
+            "{tool}: {message}"
+        );
+        // An expected refusal, not a failure to report.
+        #[cfg(feature = "issue-reporting")]
+        assert!(reporter.list_pending().is_empty(), "{tool} was captured");
         assert!(
             std::fs::symlink_metadata(&link).unwrap().is_symlink(),
             "{tool} replaced the link"
@@ -243,14 +254,12 @@ async fn a_save_while_the_new_sheet_is_staged_wins() {
         &source,
         "(no_connect (at 25.4 25.4) (uuid \"2a6f7d1e-8f0b-4c55-9a4e-3f1c2b7d6e90\"))",
     );
+    let handler = handler_talking_to("").await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, _sent) = crate::test_support::isolated_issue_reporter(&handler);
     copperpour_sexp::writer::test_hooks::save_before_final_check(&sheet, newer.clone());
 
-    let result = served_call(
-        &handler_talking_to("").await,
-        "add_bus",
-        bus_arguments("add_bus", &sheet),
-    )
-    .await;
+    let result = served_call(&handler, "add_bus", bus_arguments("add_bus", &sheet)).await;
 
     assert!(
         !copperpour_sexp::writer::test_hooks::armed(&sheet),
@@ -258,7 +267,15 @@ async fn a_save_while_the_new_sheet_is_staged_wins() {
     );
     let body = body_of(&result);
     assert_eq!(body["error"]["kind"], "conflict", "{body}");
+    let message = text_of(&result);
+    assert!(
+        message.contains("changed after Copperpour read it, so add_bus wrote nothing"),
+        "{message}"
+    );
     assert_eq!(std::fs::read_to_string(&sheet).unwrap(), newer);
+    // An expected refusal, not a failure to report.
+    #[cfg(feature = "issue-reporting")]
+    assert!(reporter.list_pending().is_empty());
 }
 
 /// A directory sync that fails after the rename has published the new sheet
@@ -267,14 +284,12 @@ async fn a_save_while_the_new_sheet_is_staged_wins() {
 #[tokio::test]
 async fn a_failure_after_the_rename_is_an_uncertain_outcome() {
     let (_dir, sheet, source) = sheet_copy();
+    let handler = handler_talking_to("").await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, _sent) = crate::test_support::isolated_issue_reporter(&handler);
     copperpour_sexp::writer::test_hooks::fail_directory_sync_after_replace(&sheet);
 
-    let result = served_call(
-        &handler_talking_to("").await,
-        "add_bus",
-        bus_arguments("add_bus", &sheet),
-    )
-    .await;
+    let result = served_call(&handler, "add_bus", bus_arguments("add_bus", &sheet)).await;
 
     assert!(!copperpour_sexp::writer::test_hooks::armed(&sheet));
     let body = body_of(&result);
@@ -282,8 +297,25 @@ async fn a_failure_after_the_rename_is_an_uncertain_outcome() {
         body["error"]["kind"], "mutation_outcome_uncertain",
         "{body}"
     );
+    let message = text_of(&result);
+    assert!(
+        message.contains("add_bus committed a mutation")
+            && message.contains("reload and inspect it before retrying"),
+        "{message}"
+    );
     let written = std::fs::read_to_string(&sheet).unwrap();
     assert!(written.matches("(bus\n").count() > source.matches("(bus\n").count());
+    // Possibly applied work stays reportable: one pending report.
+    #[cfg(feature = "issue-reporting")]
+    {
+        let pending = reporter.list_pending();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!(pending[0].payload.tool.as_deref(), Some("add_bus"));
+        assert_eq!(
+            pending[0].payload.error_kind.as_deref(),
+            Some("mutation_outcome_uncertain")
+        );
+    }
 }
 
 const LAYER_RULE: &str = "konnect:F.Cu:clearance";
