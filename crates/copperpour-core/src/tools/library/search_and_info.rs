@@ -388,7 +388,11 @@ pub(super) async fn handle_search_symbols(
     // followed and `${KICAD*_DIR}` URIs expanded, so the libraries KiCad ships
     // are included.
     let project_table = search_project_dir(args, ctx).map(|dir| dir.join("sym-lib-table"));
-    let entries: Vec<(String, String)> = searched_libraries(global_sym_lib_table(), project_table)
+    let libraries = match searched_libraries(global_sym_lib_table(), project_table) {
+        Ok(libraries) => libraries,
+        Err(refusal) => return Ok(refusal),
+    };
+    let entries: Vec<(String, String)> = libraries
         .iter()
         .filter_map(
             |lib| match (lib["nickname"].as_str(), lib["path"].as_str()) {
@@ -705,7 +709,10 @@ pub(super) async fn handle_search_footprints(
     // As `search_symbols`: the global fp-lib-table and the project's, the
     // project's libraries first (#1311).
     let project_table = search_project_dir(args, ctx).map(|dir| dir.join("fp-lib-table"));
-    let libraries = searched_libraries(global_fp_lib_table(), project_table);
+    let libraries = match searched_libraries(global_fp_lib_table(), project_table) {
+        Ok(libraries) => libraries,
+        Err(refusal) => return Ok(refusal),
+    };
     let results = search_footprint_entries(libraries, &query, limit).await;
     Ok(search_response(
         args["query"].as_str().unwrap(),

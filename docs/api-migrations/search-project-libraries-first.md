@@ -13,3 +13,9 @@ both are new. Callers that relied on the global libraries coming first should re
 `library` of each result instead of its position. KiCad's own library list still keeps
 the global rows first; only the search order changes. Reading or placing a footprint by
 `Library:Footprint` resolves its library as before, a disabled one included.
+
+The project's or the global library table, when it exists but cannot be read, is now
+refused by both searches, as `list_symbol_libraries` and `list_footprint_libraries` refuse
+it. Before, it was searched as a table without libraries, and the answer could be no
+matches. A table that does not exist still holds no libraries. A table nested in one of
+the two that cannot be read is still left out, as before and as KiCad leaves it out.

@@ -45,10 +45,17 @@ pub(super) fn read_global_lib_table(table: Option<PathBuf>) -> Vec<serde_json::V
 /// row it replaces. A search reads the project's rows first instead, in the
 /// project table's order, so that a `limit` reached in the stock libraries does
 /// not cut off the project's own (#1311).
+///
+/// A table that does not exist holds no libraries. One of the two that exists
+/// but cannot be read is refused, as `list_footprint_libraries` and
+/// `list_symbol_libraries` refuse it: read as no libraries, it would turn into
+/// an answer of no matches. A table nested in one of them that cannot be read
+/// is left out, as KiCad leaves it out, with the row marked not ok
+/// (`LIBRARY_MANAGER::loadNestedTables`, `common/libraries/library_manager.cpp`).
 pub(super) fn searched_libraries(
     global_table: Option<PathBuf>,
     project_table: Option<PathBuf>,
-) -> Vec<serde_json::Value> {
+) -> Result<Vec<serde_json::Value>, CallToolResult> {
     // (from the project table, row), in KiCad's order.
     let mut rows: Vec<(bool, serde_json::Value)> = Vec::new();
     // The project table's nicknames, in its own order.
@@ -58,7 +65,7 @@ pub(super) fn searched_libraries(
         .into_iter()
         .chain(project_table.map(|table| (true, table)));
     for (from_project, table) in tables {
-        for lib in read_flat_lib_table(&table) {
+        for lib in read_lib_table_or_error(&table)? {
             if from_project && !project_order.contains(&lib["nickname"]) {
                 project_order.push(lib["nickname"].clone());
             }
@@ -80,11 +87,11 @@ pub(super) fn searched_libraries(
             .iter()
             .position(|nickname| *nickname == lib["nickname"])
     });
-    project
+    Ok(project
         .into_iter()
         .chain(global)
         .map(|(_, lib)| lib)
-        .collect()
+        .collect())
 }
 
 /// Directory of the structurally proven project that owns `file`, falling back

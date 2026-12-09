@@ -3996,4 +3996,100 @@ mod project_library_search_tests {
             )
         );
     }
+
+    /// A library table that exists but cannot be read (here a directory) is
+    /// refused, whether it is the project's or the global one, by both
+    /// searches: read as no libraries, it would give an answer of no matches
+    /// that looks complete. A project without a table of its own still
+    /// searches the global libraries.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn searches_refuse_a_library_table_they_cannot_read() {
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
+        let (config, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let tables = config.path().join("10.0");
+        std::fs::create_dir_all(&tables).unwrap();
+        std::env::set_var("KICAD_CONFIG_HOME", config.path());
+        let (global, own) = (config.path(), project.path());
+        std::fs::write(
+            tables.join("sym-lib-table"),
+            lib_table(
+                "sym",
+                &[("Stock", &symbol_library(global, "Stock", "R_STOCK"), false)],
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            tables.join("fp-lib-table"),
+            lib_table(
+                "fp",
+                &[(
+                    "Stock",
+                    &footprint_library(global, "Stock", "PAD_STOCK"),
+                    false,
+                )],
+            ),
+        )
+        .unwrap();
+        async fn search(tool: &str, query: &str, project: &Path) -> CallToolResult {
+            let args = json!({"query": query, "project_dir": project});
+            match tool {
+                "sym" => super::super::search_and_info::handle_search_symbols(&args, &test_ctx())
+                    .await
+                    .unwrap(),
+                _ => super::super::search_and_info::handle_search_footprints(&args, &test_ctx())
+                    .await
+                    .unwrap(),
+            }
+        }
+        /// Asserts `result` is the read refusal for `table`.
+        fn refused(result: &CallToolResult, table: &str) {
+            let text = result_text(result);
+            assert!(
+                result.is_error,
+                "an unreadable {table} must not be searched as empty: {text}"
+            );
+            let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+            let message = body["message"].as_str().unwrap_or("");
+            assert!(
+                message.contains("Cannot read lib-table") && message.contains(table),
+                "the refusal names the table: {body}"
+            );
+        }
+
+        // No project table: the global libraries are searched.
+        assert_eq!(
+            ids(&search("sym", "R_", own).await),
+            (vec!["Stock:R_STOCK".to_string()], false)
+        );
+        assert_eq!(
+            ids(&search("fp", "pad_", own).await),
+            (vec!["Stock:PAD_STOCK".to_string()], false)
+        );
+
+        // The project's table cannot be read.
+        std::fs::create_dir(own.join("sym-lib-table")).unwrap();
+        std::fs::create_dir(own.join("fp-lib-table")).unwrap();
+        refused(&search("sym", "R_", own).await, "sym-lib-table");
+        refused(&search("fp", "pad_", own).await, "fp-lib-table");
+
+        // The global table cannot be read; the project has no table.
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::remove_file(tables.join("sym-lib-table")).unwrap();
+        std::fs::remove_file(tables.join("fp-lib-table")).unwrap();
+        std::fs::create_dir(tables.join("sym-lib-table")).unwrap();
+        std::fs::create_dir(tables.join("fp-lib-table")).unwrap();
+        refused(
+            &search("sym", "R_", elsewhere.path()).await,
+            "sym-lib-table",
+        );
+        refused(
+            &search("fp", "pad_", elsewhere.path()).await,
+            "fp-lib-table",
+        );
+    }
 }
