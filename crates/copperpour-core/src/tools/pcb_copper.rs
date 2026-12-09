@@ -6,6 +6,8 @@
 //! `transform_pcb_items` moves or turns board items as one rigid block (#652);
 //! `query_pcb_items` lists the footprints, vias and tracks in a rectangle (#653).
 //! `set_routing_lock` locks or unlocks tracks, arcs and vias by UUID, net or all (#1017).
+//! `plan_zone_stitching` finds cut-off pieces of a net's pours and proposes
+//! stitching in `apply_copper`'s shape, without writing.
 
 use crate::tools::ToolDef;
 
@@ -16,6 +18,7 @@ pub fn tools() -> Vec<ToolDef> {
         super::pcb_routing_lock::tool(),
         super::pcb_item_transform::tool(),
         super::pcb_item_query::tool(),
+        super::pcb_zone_stitching::tool(),
     ];
     tools.extend(super::pcb_teardrops::tools());
     tools
