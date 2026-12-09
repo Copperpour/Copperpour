@@ -291,6 +291,65 @@ async fn kicads_slash_escape_names_the_same_symbol() {
     assert!(written.contains("(extends \"Z_Feedthrough\")"), "{written}");
 }
 
+/// KiCad's rename sets the Value to the new name when it equals the old name
+/// as KiCad read it, `{slash}` as '/' (`SYMBOL_EDITOR_CONTROL::RenameSymbol`,
+/// #1359): of `R{slash}1`, the Value `R/1` follows the rename and the Value
+/// `R{slash}1` is kept.
+#[tokio::test]
+async fn the_value_follows_the_name_as_kicad_reads_it() {
+    let lf = spelled(&SOURCE.replace("\r\n", "\n"), "R", "R{slash}1");
+    for (value, follows) in [("R/1", true), ("R{slash}1", false)] {
+        let source = lf.replace(
+            "(property \"Value\" \"R\"",
+            &format!("(property \"Value\" \"{value}\""),
+        );
+        let (_dir, path) = library(&source);
+        let (is_error, body) = rename(&path, "R{slash}1", "X1").await;
+        assert!(!is_error, "{body}");
+        let written = std::fs::read_to_string(&path).unwrap();
+        if follows {
+            assert_eq!(body["value"], json!({ "previous": value, "current": "X1" }));
+            assert!(written.contains("(property \"Value\" \"X1\""), "{written}");
+        } else {
+            assert_eq!(body.get("value"), None, "{body}");
+            assert!(written.contains(&format!("(property \"Value\" \"{value}\"")));
+        }
+    }
+}
+
+/// KiCad saves by inheritance depth, then by the name as it reads it
+/// (`SCH_IO_KICAD_SEXPR_LIB_CACHE::Save`, #1359): with `BAT54C` and `BAT54J`
+/// stored as `BAT54{slash}C` and `BAT54{slash}J`, `GND_ISO` named `BAT54A`,
+/// and `AAA` extending `BAT54/J`, at depth 2, the library is in KiCad's
+/// order only as KiCad reads the names, so the renamed `BAT54S` moves after
+/// `BAT54A`.
+#[tokio::test]
+async fn the_save_order_reads_names_as_kicad_does() {
+    let derived = include_str!("../../tests/fixtures/derive_symbol_kicad10.derived.kicad_sym");
+    let source = spelled(derived, "BAT54C", "BAT54{slash}C");
+    let source = spelled(&source, "BAT54J", "BAT54{slash}J")
+        .replace("(extends \"BAT54J\")", "(extends \"BAT54/J\")");
+    let source = spelled(&source, "GND_ISO", "BAT54A");
+    let (_dir, path) = library(&source);
+    let (is_error, body) = rename(&path, "BAT54{slash}C", "BAT54S").await;
+    assert!(!is_error, "{body}");
+    assert!(body.get("moved").is_some(), "{body}");
+    let written = std::fs::read_to_string(&path).unwrap();
+    let names: Vec<String> = symbols(&written).into_iter().map(|s| s.name).collect();
+    assert_eq!(
+        names,
+        [
+            "D_Schottky",
+            "GND",
+            "BAT54{slash}J",
+            "BAT54A",
+            "BAT54S",
+            "AAA"
+        ],
+        "{written}"
+    );
+}
+
 /// A library KiCad did not save in its order keeps the order it has.
 #[tokio::test]
 async fn a_library_in_another_order_keeps_it() {
