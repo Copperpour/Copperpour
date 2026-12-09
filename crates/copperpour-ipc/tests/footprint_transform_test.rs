@@ -414,6 +414,73 @@ fn a_move_sends_a_repeated_closing_point_open_and_keeps_it() {
     );
 }
 
+/// KiCad 10.0.8's own `GetItems` answer for the footprints of the #1326 board
+/// (`copperpour-core/tests/fixtures/polygon_closing_kicad10/README.md`): the
+/// stock LEM_LA25-NP as D1 at (100, 100) mm on the front and, flipped, as D2 at
+/// (150, 100) mm on the back.
+fn captured_polygon_closing_footprints() -> Vec<kiapi::board::types::FootprintInstance> {
+    let bytes = include_bytes!(
+        "../../copperpour-core/tests/fixtures/polygon_closing_kicad10/footprints.ipc.bin"
+    );
+    kiapi::common::commands::GetItemsResponse::decode(bytes.as_slice())
+        .unwrap()
+        .items
+        .iter()
+        .map(|item| kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).unwrap())
+        .collect()
+}
+
+/// #1326 on KiCad's own footprints: KiCad sent each silkscreen triangle closed with
+/// its first point repeated, and a move sends it open with all four points.
+#[test]
+fn a_move_of_kicads_own_footprint_sends_its_repeated_closing_point_open() {
+    for (reference, (x, y), (dx_nm, dy_nm)) in [
+        ("D1", (90.0, 95.0), (-10_000_000, -5_000_000)),
+        ("D2", (160.0, 110.0), (10_000_000, 10_000_000)),
+    ] {
+        let footprints = captured_polygon_closing_footprints();
+        let held = footprints
+            .iter()
+            .find(|fp| {
+                fp.reference_field
+                    .as_ref()
+                    .and_then(|field| field.text.as_ref())
+                    .and_then(|text| text.text.as_ref())
+                    .is_some_and(|text| text.text == reference)
+            })
+            .unwrap();
+        let before = polygon_outlines(held);
+        let [(closed, points)] = before.as_slice() else {
+            panic!("{reference}: one polygon expected, got {before:?}")
+        };
+        assert!(closed, "{reference}: KiCad sent the triangle closed");
+        assert_eq!(points.len(), 4, "{reference}: {points:?}");
+        assert_eq!(points.first(), points.last(), "{reference}: {points:?}");
+        let nm = |mm: f64| (mm * 1e6).round() as i64;
+        let expected = vec![(
+            false,
+            points
+                .iter()
+                .map(|&(px, py)| {
+                    (
+                        builders::nm_to_mm(nm(px) + dx_nm),
+                        builders::nm_to_mm(nm(py) + dy_nm),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )];
+        let (mock, captured) = spawn_footprints_mock(footprints.clone());
+        let client = KiCadIpcClient::new(&mock.url);
+
+        client.move_footprint(reference, x, y).unwrap();
+
+        let update = captured.lock().unwrap().take().expect("UpdateItems sent");
+        let sent = kiapi::board::types::FootprintInstance::decode(update.items[0].value.as_slice())
+            .unwrap();
+        assert_eq!(polygon_outlines(&sent), expected, "{reference}");
+    }
+}
+
 #[test]
 fn rotate_footprint_rotates_children_around_anchor() {
     let (mock, captured) = spawn_footprint_mock(mk_footprint_r1());

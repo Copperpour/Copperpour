@@ -1,6 +1,7 @@
 //! Served checks of `transform_pcb_items` against a KiCad double seeded from
 //! KiCad 10's own captured answers (`issue_96_ipc.README.md`,
-//! `issue_240_ipc.README.md`, `pcb_item_transform_kicad10/README.md`).
+//! `issue_240_ipc.README.md`, `pcb_item_transform_kicad10/README.md`,
+//! `polygon_closing_kicad10/README.md`).
 use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::test_support::MockIpcServer;
@@ -128,6 +129,48 @@ static KINDS: Capture = Capture {
         "../../tests/fixtures/pcb_item_transform_kicad10/footprint_boxes.ipc.bin"
     )),
 };
+
+/// KiCad's stock `Sensor_Current:LEM_LA25-NP` as D1 on the front and, flipped,
+/// as D2 on the back, each with its filled silkscreen triangle whose last point
+/// repeats its first (`polygon_closing_kicad10/README.md`).
+static POLYGON_CLOSING: Capture = Capture {
+    board_name: "polygon_closing_kicad10.kicad_pcb",
+    board: include_str!(
+        "../../tests/fixtures/polygon_closing_kicad10/polygon_closing_kicad10.kicad_pcb"
+    ),
+    items: &[
+        include_bytes!("../../tests/fixtures/polygon_closing_kicad10/footprints.ipc.bin"),
+        include_bytes!("../../tests/fixtures/polygon_closing_kicad10/tracks.ipc.bin"),
+        include_bytes!("../../tests/fixtures/polygon_closing_kicad10/vias.ipc.bin"),
+        include_bytes!("../../tests/fixtures/polygon_closing_kicad10/arcs.ipc.bin"),
+    ],
+    groups: None,
+    enabled_layers: include_bytes!(
+        "../../tests/fixtures/polygon_closing_kicad10/enabled_layers.ipc.bin"
+    ),
+    presence: include_bytes!("../../tests/fixtures/polygon_closing_kicad10/presence.ipc.bin"),
+    outlines: [
+        (
+            BoardLayer::BlFCu,
+            include_bytes!(
+                "../../tests/fixtures/polygon_closing_kicad10/pad_polygons_F_Cu.ipc.bin"
+            ),
+        ),
+        (
+            BoardLayer::BlBCu,
+            include_bytes!(
+                "../../tests/fixtures/polygon_closing_kicad10/pad_polygons_B_Cu.ipc.bin"
+            ),
+        ),
+    ],
+    boxes: Some(include_bytes!(
+        "../../tests/fixtures/polygon_closing_kicad10/footprint_boxes.ipc.bin"
+    )),
+};
+
+// The polygon-closing board's footprints, as its README names them.
+const PC_D1: &str = "00119a19-4627-4d61-a0fd-a512a2ba9c71";
+const PC_D2: &str = "74d90033-96df-44f0-8fd7-149325d5be94";
 
 /// pcbnew's own moves of every item of [`KINDS`].
 const ORACLE: &str = include_str!("../../tests/fixtures/pcb_item_transform_kicad10/oracle.json");
@@ -1283,6 +1326,44 @@ async fn a_repeated_closing_point_goes_out_open_and_the_move_is_complete() {
         polygon_outlines(held),
         [triangle_outline((1_250_000, -2_500_000), false)]
     );
+}
+
+/// #1326 on KiCad's own answers: KiCad 10.0.8 sends the silkscreen triangle of
+/// each LEM_LA25-NP, front and flipped, closed with its first point repeated;
+/// the move sends each open with all four points, and is complete.
+#[tokio::test]
+async fn kicads_own_repeated_closing_points_go_out_open_and_the_move_is_complete() {
+    let state = State::of(&POLYGON_CLOSING);
+    let before = [PC_D1, PC_D2].map(|id| polygon_outlines(state.footprint(id)));
+    for outlines in &before {
+        let [outline] = outlines.as_slice() else {
+            panic!("one polygon per footprint: {outlines:?}")
+        };
+        assert!(outline.closed, "{outline:?}");
+        assert_eq!(outline.nodes.len(), 4, "{outline:?}");
+        assert_eq!(outline.nodes.first(), outline.nodes.last());
+    }
+    let scene = Scene::new(state).await;
+    let (error, result) = scene
+        .apply(json!({"references": ["D1", "D2"], "offset": {"x": 1.25, "y": -2.5}}))
+        .await;
+    assert!(!error, "{result}");
+    assert_eq!(result["footprint_count"], 2, "{result}");
+    assert_eq!(result["outcome"]["status"], "complete", "{result}");
+    let state = scene.state.lock().unwrap();
+    for (id, mut expected) in [PC_D1, PC_D2].into_iter().zip(before) {
+        for outline in &mut expected {
+            outline.closed = false;
+            for node in &mut outline.nodes {
+                let Some(Node::Point(point)) = node.geometry.as_mut() else {
+                    panic!("a captured outline node that is not a point")
+                };
+                point.x_nm += 1_250_000;
+                point.y_nm -= 2_500_000;
+            }
+        }
+        assert_eq!(polygon_outlines(state.footprint(id)), expected, "{id}");
+    }
 }
 
 /// #1326: restoring R1 after KiCad renets a via sends its triangle open too,
