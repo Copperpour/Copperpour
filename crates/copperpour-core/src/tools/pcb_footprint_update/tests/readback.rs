@@ -549,6 +549,11 @@ async fn refresh_distinguishes_an_unknown_begin_from_an_unconfirmed_drop() {
         (FaultyReply::MissingBeginPayload, false),
         (FaultyReply::WrongBeginPayload, false),
         (FaultyReply::WrongDropPayload, true),
+        // Not `plan_blocked`: KiCad may still hold the commit open (#1251).
+        (
+            FaultyReply::RefusedUpdateAndDrop(kiapi::common::ApiStatusCode::AsBusy),
+            true,
+        ),
     ] {
         let (_temp, board, _) = plan_fixture();
         let mock = spawn_planner_mock(
