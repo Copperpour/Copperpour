@@ -24,6 +24,8 @@ global one, and lists no symbol from a disabled library; the libraries of a disa
 nested `(type "Table")` row are left out everywhere. `list_footprint_libraries` reports
 each library's `disabled` flag. In both library listings (`list_symbol_libraries`,
 `list_footprint_libraries`), a row `kicad.json` disables also carries `disabled_by`, the
-path of that `kicad.json`. Reading a symbol by `lib_id` (`get_symbol_info`) still finds it
-in a disabled library, and in the installed libraries, as before: only placing from such a
-library is refused.
+path of that `kicad.json`. Reading a symbol by `lib_id` (`get_symbol_info`, `copy_symbol`)
+still finds it in a library whose row is disabled, and in the installed libraries, as
+before: only placing from such a library is refused. When one table lists a nickname more
+than once, such a read now tries the last row's file first, the row that decides as above;
+before, it tried the first row's. The project's rows still come before the global ones.

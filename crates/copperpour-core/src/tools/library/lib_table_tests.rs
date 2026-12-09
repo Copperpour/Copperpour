@@ -1765,7 +1765,9 @@ mod symbol_source_tests {
     }
 
     /// KiCad keeps the last row of a nickname: within one table, after a
-    /// nested table's rows, and before them (`LIBRARY_MANAGER::Rows`).
+    /// nested table's rows, and before them (`LIBRARY_MANAGER::Rows`). Reads
+    /// such as `get_symbol_info` try that row's file first, even when the row is
+    /// disabled.
     #[test]
     fn the_last_row_of_a_nickname_wins() {
         let dir = tempfile::tempdir().unwrap();
@@ -1774,8 +1776,11 @@ mod symbol_source_tests {
         for file in [&first, &last] {
             std::fs::write(file, "(kicad_symbol_lib)\n").unwrap();
         }
+        // One nested table per file and state: the cases are built before any
+        // runs, so a shared name would leave only the last case's table.
         let nested = |file: &Path, disabled: bool| {
-            let path = dir.path().join(format!("nested-{disabled}"));
+            let stem = file.file_stem().unwrap().to_string_lossy();
+            let path = dir.path().join(format!("nested-{stem}-{disabled}"));
             std::fs::write(&path, sym_lib_table(&[("Parts", file, disabled)])).unwrap();
             nested_table_row(&path)
         };
@@ -1840,6 +1845,13 @@ mod symbol_source_tests {
             }
             let src =
                 KiCadSymbolSource::with_global_table(Some(proj.path().to_path_buf()), Some(global));
+            // In every case the last row read names `last` and the one read
+            // just before it names `first`, so a read tries `last`, then `first`.
+            assert_eq!(
+                src.readable_paths("Parts")[..2],
+                [last.clone(), first.clone()],
+                "{case}"
+            );
             match used {
                 Some(file) => {
                     assert_eq!(src.candidates("Parts"), vec![file.to_path_buf()], "{case}");
