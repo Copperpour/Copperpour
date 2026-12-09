@@ -3,7 +3,8 @@
 //! KiCad commit; deleting and re-netting by UUID list are to follow here.
 //! `get_teardrop_settings` and `set_teardrop_settings` read and change native
 //! pad and via teardrops (#555). `set_via_positions` batch-moves existing vias (#651).
-//! `transform_pcb_items` moves or turns board items as one rigid block (#652).
+//! `transform_pcb_items` moves or turns board items as one rigid block (#652);
+//! `query_pcb_items` lists the footprints, vias and tracks in a rectangle (#653).
 //! `set_routing_lock` locks or unlocks tracks, arcs and vias by UUID, net or all (#1017).
 
 use crate::tools::ToolDef;
@@ -14,6 +15,7 @@ pub fn tools() -> Vec<ToolDef> {
         super::pcb_via_positions::tool(),
         super::pcb_routing_lock::tool(),
         super::pcb_item_transform::tool(),
+        super::pcb_item_query::tool(),
     ];
     tools.extend(super::pcb_teardrops::tools());
     tools
