@@ -144,6 +144,16 @@ mod imp {
         }
     }
 
+    /// Whether a process-wide reporter has been registered.
+    pub fn has_global_reporter() -> bool {
+        current_global_reporter().is_some()
+    }
+
+    /// Whether the process-wide panic hook has been installed.
+    pub fn is_panic_hook_installed() -> bool {
+        PANIC_HOOK_INSTALLED.get().is_some()
+    }
+
     /// Best-effort bounded flush of any already-initialized Sentry client on
     /// clean process shutdown (does nothing if no event was ever sent).
     pub fn flush_global_reporter(timeout: std::time::Duration) {
@@ -154,7 +164,11 @@ mod imp {
 
     /// Install the panic hook once per process. Chains to the existing hook
     /// after capturing a scrubbed crash report.
+    ///
+    /// No-op in this crate's unit tests; dependents must guard their own call
+    /// (see `Config::install_process_issue_reporting`).
     pub fn install_panic_hook() {
+        #[cfg(not(test))]
         PANIC_HOOK_INSTALLED.get_or_init(|| {
             let previous = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
@@ -2623,6 +2637,15 @@ mod imp {
             assert_eq!(persisted[0].payload.version, "0.19.0+bbbb2222");
             let event = build_sentry_event(&persisted[0].payload, Some(&persisted[0].signature));
             assert_eq!(event.release.as_deref(), Some("copperpour@0.19.0+bbbb2222"));
+        }
+
+        #[test]
+        fn install_panic_hook_is_noop_in_unit_tests() {
+            install_panic_hook();
+            assert!(
+                !is_panic_hook_installed(),
+                "unit tests must not install the process-global Sentry panic hook"
+            );
         }
     }
 }

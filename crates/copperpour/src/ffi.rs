@@ -231,18 +231,7 @@ unsafe fn kicad_plugin_init_inner(config_path: *const c_char) -> c_int {
         };
 
     #[cfg(feature = "issue-reporting")]
-    {
-        let reporter = std::sync::Arc::new(copperpour_core::issue_reporting::IssueReporter::new(
-            config.issue_reporting.clone(),
-            config_resolution
-                .selected_path()
-                .map(std::path::Path::to_path_buf),
-            config.transport.as_str().to_string(),
-            config.project_dir.clone(),
-        ));
-        copperpour_core::issue_reporting::register_global_reporter(reporter);
-        copperpour_core::issue_reporting::install_panic_hook();
-    }
+    let _ = config.install_process_issue_reporting(config_resolution.selected_path());
 
     let rt = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
