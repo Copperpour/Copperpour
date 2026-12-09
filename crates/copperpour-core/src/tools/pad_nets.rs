@@ -255,6 +255,80 @@ mod tests {
         assert_eq!(fp.definition.unwrap().items.len(), 4);
     }
 
+    /// #1326: a custom pad's primitive whose last point repeats its first,
+    /// closed as KiCad 10.0.8 sends one it loaded from a file, goes out open
+    /// with the footprint, and the read-back compared with what was sent
+    /// matches, so the edit is applied rather than uncertain.
+    #[tokio::test]
+    async fn a_pad_primitives_repeated_closing_point_goes_out_open_and_the_edit_applies() {
+        use kiapi::common::types::{
+            graphic_shape::Geometry, poly_line_node::Geometry as Node, PolyLine, PolyLineNode,
+            PolySet, PolygonWithHoles,
+        };
+        let outline = |closed: bool| PolyLine {
+            nodes: [(0, 0), (1_000_000, 0), (0, 1_000_000), (0, 0)]
+                .iter()
+                .map(|&(x_nm, y_nm)| PolyLineNode {
+                    geometry: Some(Node::Point(kiapi::common::types::Vector2 { x_nm, y_nm })),
+                })
+                .collect(),
+            closed,
+        };
+        let primitive_outline = |footprint: &kiapi::board::types::FootprintInstance| {
+            let item = &footprint.definition.as_ref().unwrap().items[0];
+            let pad = kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap();
+            let shape = &pad.pad_stack.unwrap().copper_layers[0].custom_shapes[0];
+            match shape
+                .shape
+                .as_ref()
+                .and_then(|shape| shape.geometry.clone())
+            {
+                Some(Geometry::Polygon(set)) => set.polygons[0].outline.clone(),
+                other => panic!("expected a polygon, got {other:?}"),
+            }
+        };
+        let mut held =
+            kiapi::board::types::FootprintInstance::decode(footprint().value.as_slice()).unwrap();
+        let first = &mut held.definition.as_mut().unwrap().items[0];
+        let mut custom = kiapi::board::types::Pad::decode(first.value.as_slice()).unwrap();
+        let mut primitive = copperpour_ipc::builders::board_polygon("F.Cu", 0.0, true, &[]);
+        primitive.shape.as_mut().unwrap().geometry = Some(Geometry::Polygon(PolySet {
+            polygons: vec![PolygonWithHoles {
+                outline: Some(outline(true)),
+                holes: vec![],
+            }],
+        }));
+        custom.pad_stack = Some(kiapi::board::types::PadStack {
+            copper_layers: vec![kiapi::board::types::PadStackLayer {
+                custom_shapes: vec![primitive],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        *first = pack_any(&custom, "kiapi.board.types.Pad");
+        let dir = tempfile::tempdir().unwrap();
+        let board = board_file(&dir);
+        let store = Arc::new(Mutex::new(ItemStore {
+            items: vec![pack_any(&held, "kiapi.board.types.FootprintInstance")],
+            ..Default::default()
+        }));
+        let server = spawn_kicad_holding_items(&board, vec![], store.clone(), |_| {}, |_, _| None);
+
+        let result = handle_set_pad_net(
+            &json!({ "board": board.to_string_lossy(), "reference": "U4", "pad_number": "2", "net_name": "CH_GND" }),
+            &ctx_talking_to(server.address().to_string()),
+        )
+        .await
+        .unwrap();
+
+        assert!(!result.is_error, "{:?}", result.content);
+        let held = store.lock().unwrap();
+        assert_eq!(held.updates, 1);
+        let sent =
+            kiapi::board::types::FootprintInstance::decode(held.items[0].value.as_slice()).unwrap();
+        assert_eq!(primitive_outline(&sent), Some(outline(false)));
+    }
+
     #[tokio::test]
     async fn an_unknown_pad_is_refused_without_an_update() {
         let dir = tempfile::tempdir().unwrap();

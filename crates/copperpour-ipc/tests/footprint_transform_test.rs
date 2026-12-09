@@ -333,6 +333,87 @@ fn move_footprint_translates_pads_graphics_and_fields() {
     assert_eq!(builders::nm_to_mm(ref_pos.y_nm), 48.0);
 }
 
+/// A filled polygon as KiCad 10.0.8 sends one it loaded from a file
+/// (`PackPolyLine`): every point, `closed` set.
+fn closed_polygon(points: &[(f64, f64)]) -> kiapi::board::types::BoardGraphicShape {
+    let mut shape = builders::board_polygon("F.SilkS", 0.12, true, &[points.to_vec()]);
+    if let Some(kiapi::common::types::graphic_shape::Geometry::Polygon(set)) = shape
+        .shape
+        .as_mut()
+        .and_then(|shape| shape.geometry.as_mut())
+    {
+        set.polygons[0].outline.as_mut().unwrap().closed = true;
+    }
+    shape
+}
+
+/// The `closed` flag and points (mm) of each polygon graphic in `fp`, in order.
+fn polygon_outlines(fp: &kiapi::board::types::FootprintInstance) -> Vec<(bool, Vec<(f64, f64)>)> {
+    fp.definition
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter(|item| builders::any_is(item, "kiapi.board.types.BoardGraphicShape"))
+        .filter_map(|item| {
+            let shape =
+                kiapi::board::types::BoardGraphicShape::decode(item.value.as_slice()).ok()?;
+            match shape.shape?.geometry? {
+                kiapi::common::types::graphic_shape::Geometry::Polygon(set) => {
+                    let outline = set.polygons[0].outline.clone().unwrap();
+                    let points = outline
+                        .nodes
+                        .iter()
+                        .map(|node| match node.geometry {
+                            Some(kiapi::common::types::poly_line_node::Geometry::Point(p)) => {
+                                (builders::nm_to_mm(p.x_nm), builders::nm_to_mm(p.y_nm))
+                            }
+                            ref other => panic!("expected a point node, got {other:?}"),
+                        })
+                        .collect();
+                    Some((outline.closed, points))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// #1326: a live move resends the whole footprint. A polygon whose last point
+/// repeats its first goes out open, so KiCad's `UnpackPolyLine` keeps that
+/// point; a closed polygon without one stays closed.
+#[test]
+fn a_move_sends_a_repeated_closing_point_open_and_keeps_it() {
+    let mut fp = mk_footprint_r1();
+    let items = &mut fp.definition.as_mut().unwrap().items;
+    items.push(builders::pack_any(
+        &closed_polygon(&[(99.0, 99.0), (100.0, 99.0), (99.5, 98.0), (99.0, 99.0)]),
+        "kiapi.board.types.BoardGraphicShape",
+    ));
+    items.push(builders::pack_any(
+        &closed_polygon(&[(101.0, 101.0), (102.0, 101.0), (101.5, 102.0)]),
+        "kiapi.board.types.BoardGraphicShape",
+    ));
+    let (mock, captured) = spawn_footprint_mock(fp);
+    let client = KiCadIpcClient::new(&mock.url);
+
+    client.move_footprint("R1", 50.0, 50.0).unwrap();
+
+    let update = captured.lock().unwrap().take().expect("UpdateItems sent");
+    let sent =
+        kiapi::board::types::FootprintInstance::decode(update.items[0].value.as_slice()).unwrap();
+    assert_eq!(
+        polygon_outlines(&sent),
+        vec![
+            (
+                false,
+                vec![(49.0, 49.0), (50.0, 49.0), (49.5, 48.0), (49.0, 49.0)]
+            ),
+            (true, vec![(51.0, 51.0), (52.0, 51.0), (51.5, 52.0)]),
+        ]
+    );
+}
+
 #[test]
 fn rotate_footprint_rotates_children_around_anchor() {
     let (mock, captured) = spawn_footprint_mock(mk_footprint_r1());

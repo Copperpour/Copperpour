@@ -2381,6 +2381,39 @@ fn reopen_note(references: &[&str]) -> serde_json::Value {
     })
 }
 
+/// #1326: a footprint resent as KiCad sent it, with a polygon closed whose
+/// last point repeats its first, goes out with that outline open, so it is
+/// noted as one KiCad holds open until a reopen; one without such an outline
+/// is not.
+#[test]
+fn a_resent_footprint_with_a_repeated_closing_point_is_noted() {
+    use copperpour_ipc::builders::{board_polygon, pack_any};
+    use copperpour_ipc::gen::kiapi;
+    use prost::Message;
+    let with_outline = |reference: &str, points: Vec<(f64, f64)>| {
+        let mut footprint = kiapi::board::types::FootprintInstance::decode(
+            footprint_with_artwork(reference).value.as_slice(),
+        )
+        .unwrap();
+        let mut shape = board_polygon("F.SilkS", 0.12, true, &[points]);
+        if let Some(kiapi::common::types::graphic_shape::Geometry::Polygon(set)) = shape
+            .shape
+            .as_mut()
+            .and_then(|shape| shape.geometry.as_mut())
+        {
+            set.polygons[0].outline.as_mut().unwrap().closed = true;
+        }
+        let items = &mut footprint.definition.as_mut().unwrap().items;
+        items.push(pack_any(&shape, "kiapi.board.types.BoardGraphicShape"));
+        pack_any(&footprint, "kiapi.board.types.FootprintInstance")
+    };
+    let items = [
+        with_outline("U1", vec![(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.0, 0.0)]),
+        with_outline("U2", vec![(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]),
+    ];
+    assert_eq!(references_with_open_polygons(items.iter()), ["U1"]);
+}
+
 /// On KiCad 10.0.7+, an added footprint's pads go out with the library's
 /// fabrication properties, as KiCad 10.0.8 itself reports the same stock
 /// footprint placed from its library: eight `PFP_HEATSINK` pads numbered

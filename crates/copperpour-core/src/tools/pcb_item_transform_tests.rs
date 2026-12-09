@@ -1201,6 +1201,131 @@ async fn the_issues_block_moves_by_one_offset_in_one_commit() {
     }
 }
 
+/// #1326: a triangle whose last point repeats its first, `by` nm from
+/// (100, 100) mm, with `closed` as given; KiCad 10.0.8 sends such an outline
+/// it loaded from a file closed.
+fn triangle_outline(
+    (dx, dy): (i64, i64),
+    closed: bool,
+) -> copperpour_ipc::gen::kiapi::common::types::PolyLine {
+    use copperpour_ipc::gen::kiapi::common::types::{PolyLine, PolyLineNode};
+    let points = [(0, 0), (1_000_000, 0), (500_000, -1_000_000), (0, 0)];
+    PolyLine {
+        nodes: points
+            .iter()
+            .map(|&(x, y)| PolyLineNode {
+                geometry: Some(Node::Point(Vector2 {
+                    x_nm: 100_000_000 + x + dx,
+                    y_nm: 100_000_000 + y + dy,
+                })),
+            })
+            .collect(),
+        closed,
+    }
+}
+
+/// `state` with R1 holding the closed triangle of [`triangle_outline`].
+fn r1_with_a_closed_triangle(state: &mut State) {
+    use copperpour_ipc::gen::kiapi::common::types::{PolySet, PolygonWithHoles};
+    let mut triangle = copperpour_ipc::builders::board_polygon("F.SilkS", 0.12, true, &[]);
+    if let Some(shape) = triangle.shape.as_mut() {
+        shape.geometry = Some(Shape::Polygon(PolySet {
+            polygons: vec![PolygonWithHoles {
+                outline: Some(triangle_outline((0, 0), true)),
+                holes: vec![],
+            }],
+        }));
+    }
+    state.change(R1, |item| {
+        let Item::Footprint(footprint) = item else {
+            panic!("R1 is not a footprint")
+        };
+        let items = &mut footprint.definition.as_mut().unwrap().items;
+        items.push(pack_any(&triangle, "kiapi.board.types.BoardGraphicShape"));
+    });
+}
+
+/// The outline of each polygon graphic of `footprint`, in order.
+fn polygon_outlines(
+    footprint: FootprintInstance,
+) -> Vec<copperpour_ipc::gen::kiapi::common::types::PolyLine> {
+    footprint
+        .definition
+        .unwrap()
+        .items
+        .iter()
+        .filter(|item| any_is(item, "kiapi.board.types.BoardGraphicShape"))
+        .filter_map(|item| {
+            let shape = BoardGraphicShape::decode(item.value.as_slice()).unwrap();
+            match shape.shape?.geometry? {
+                Shape::Polygon(set) => set.polygons[0].outline.clone(),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// #1326: R1's triangle goes out with its outline open and all its points,
+/// and the readback of what was sent matches the plan, so the move is
+/// complete rather than uncertain.
+#[tokio::test]
+async fn a_repeated_closing_point_goes_out_open_and_the_move_is_complete() {
+    let mut state = State::of(&ISSUE_96);
+    r1_with_a_closed_triangle(&mut state);
+    let scene = Scene::new(state).await;
+    let args = json!({"references": ["R1", "R2"], "uuids": COPPER_IDS,
+        "offset": {"x": 1.25, "y": -2.5}});
+    let (error, result) = scene.apply(args).await;
+    assert!(!error, "{result}");
+    assert_eq!(result["outcome"]["status"], "complete", "{result}");
+    let held = scene.state.lock().unwrap().footprint(R1);
+    assert_eq!(
+        polygon_outlines(held),
+        [triangle_outline((1_250_000, -2_500_000), false)]
+    );
+}
+
+/// #1326: restoring R1 after KiCad renets a via sends its triangle open too,
+/// and the restored footprint, read back with that outline open, counts as
+/// the footprint before the move, so the batch is undone, not uncertain.
+#[tokio::test]
+async fn a_restored_footprint_with_a_repeated_closing_point_is_proven_undone() {
+    let mut state = State::of(&ISSUE_96);
+    r1_with_a_closed_triangle(&mut state);
+    state.faults.renet = Some(TIED_VIA);
+    let scene = Scene::new(state).await;
+    let (error, result) = scene
+        .apply(json!({"references": ["R1", "R2"], "uuids": [TIED_VIA], "offset": {"x": 1, "y": 0}}))
+        .await;
+    assert!(error, "{result}");
+    assert_eq!(result["error"]["kind"], "plan_blocked", "{result}");
+    assert_eq!(
+        result["error"]["reasons"],
+        json!([
+            format!("via '{TIED_VIA}' changed net from 'NET_C' to 'NET_A'"),
+            UNDONE
+        ])
+    );
+    let held = scene.state.lock().unwrap().footprint(R1);
+    assert_eq!(polygon_outlines(held), [triangle_outline((0, 0), false)]);
+}
+
+/// #1326: a transform that moves nothing is unchanged and writes nothing,
+/// though R1's plan holds its triangle opened.
+#[tokio::test]
+async fn a_zero_offset_on_a_repeated_closing_point_is_unchanged_without_a_commit() {
+    let mut state = State::of(&ISSUE_96);
+    r1_with_a_closed_triangle(&mut state);
+    let scene = Scene::new(state).await;
+    let (error, result) = scene
+        .apply(json!({"references": ["R1", "R2"], "uuids": COPPER_IDS,
+            "offset": {"x": 0, "y": 0}}))
+        .await;
+    assert!(!error, "{result}");
+    assert_eq!(result["unchanged"], true, "{result}");
+    scene.assert_no_writes();
+}
+
 /// KiCad's `RotatePoint` by 90° about `(cx, cy)`, exact in integers:
 /// `(x, y)` from the centre goes to `(y, -x)`.
 fn quarter_turn((x, y): (i64, i64), (cx, cy): (i64, i64)) -> (i64, i64) {

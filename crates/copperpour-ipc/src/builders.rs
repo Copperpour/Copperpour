@@ -892,6 +892,99 @@ pub fn footprint_holds_open_polygon(footprint: &kiapi::board::types::FootprintIn
     })
 }
 
+/// Mark open each closed outline and hole of `footprint` whose last point
+/// repeats its first, among its graphics and its custom pads' primitives, so
+/// that KiCad keeps that point when the footprint is sent back (#1326).
+/// Returns whether it changed one.
+///
+/// KiCad 10.0.8 sends a polygon loaded from a file with its repeated point
+/// and `closed` set (`PackPolyLine`, `common/api/api_utils.cpp`). Sent back
+/// that way, as a move or any other whole-footprint update does,
+/// `UnpackPolyLine` calls `SHAPE_LINE_CHAIN::SetClosed( true )`, whose
+/// `mergeFirstLastPointIfNeeded` (`libs/kimath/src/geometry/shape_line_chain.cpp`)
+/// drops the point, and `shapeNeedsUpdate` then counts fewer vertices than the
+/// library has. Sent open, the point stays, as [`board_polygon`] sends one
+/// (#949). Nodes are compared whole, as there, so an outline that starts or
+/// ends with an arc is left as it is, although KiCad compares only the points
+/// (`m_points`) and would also drop a last point equal to a first arc's start.
+/// A shape or pad that does not decode is left alone.
+pub fn open_repeated_closing_points(
+    footprint: &mut kiapi::board::types::FootprintInstance,
+) -> bool {
+    use prost::Message;
+
+    fn open_line(line: &mut kiapi::common::types::PolyLine) -> bool {
+        let repeats =
+            line.closed && line.nodes.len() > 1 && line.nodes.first() == line.nodes.last();
+        if repeats {
+            line.closed = false;
+        }
+        repeats
+    }
+    fn open_shape(shape: &mut kiapi::board::types::BoardGraphicShape) -> bool {
+        let Some(kiapi::common::types::graphic_shape::Geometry::Polygon(set)) = shape
+            .shape
+            .as_mut()
+            .and_then(|shape| shape.geometry.as_mut())
+        else {
+            return false;
+        };
+        let mut opened = false;
+        for polygon in &mut set.polygons {
+            for line in polygon.outline.iter_mut().chain(polygon.holes.iter_mut()) {
+                opened |= open_line(line);
+            }
+        }
+        opened
+    }
+    let Some(definition) = footprint.definition.as_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for item in &mut definition.items {
+        if any_is(item, "kiapi.board.types.BoardGraphicShape") {
+            let Ok(mut shape) =
+                kiapi::board::types::BoardGraphicShape::decode(item.value.as_slice())
+            else {
+                continue;
+            };
+            if open_shape(&mut shape) {
+                item.value = shape.encode_to_vec();
+                changed = true;
+            }
+        } else if any_is(item, "kiapi.board.types.Pad") {
+            let Ok(mut pad) = kiapi::board::types::Pad::decode(item.value.as_slice()) else {
+                continue;
+            };
+            let mut opened = false;
+            for layer in pad
+                .pad_stack
+                .iter_mut()
+                .flat_map(|stack| &mut stack.copper_layers)
+            {
+                for shape in &mut layer.custom_shapes {
+                    opened |= open_shape(shape);
+                }
+            }
+            if opened {
+                item.value = pad.encode_to_vec();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Whether `footprint`, once [`open_repeated_closing_points`] has run on it as
+/// `update_items_in` runs it before sending, holds an open polygon outline
+/// ([`footprint_holds_open_polygon`]): whether KiCad holds one open after it
+/// is sent, until the board is saved and reopened.
+pub fn footprint_sends_open_polygon(footprint: &kiapi::board::types::FootprintInstance) -> bool {
+    let mut sent = footprint.clone();
+    open_repeated_closing_points(&mut sent);
+    footprint_holds_open_polygon(&sent)
+}
+
 /// Styling flags and stroke width for a [`kiapi::board::types::BoardText`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoardTextStyle {
@@ -1679,6 +1772,201 @@ pub(crate) mod tests {
         assert!(!footprint_holds_open_polygon(
             &kiapi::board::types::FootprintInstance::default()
         ));
+    }
+
+    /// #1326: each closed outline or hole whose last point repeats its first
+    /// is marked open, with every point kept, in graphics and in custom pads'
+    /// primitives; everything else is left byte for byte.
+    #[test]
+    fn repeated_closing_points_are_opened_and_nothing_else_changes() {
+        use kiapi::common::types::{PolyLine, PolygonWithHoles};
+        use prost::Message;
+        let repeated = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.0, 0.0)];
+        let plain = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)];
+        let line = |points: &[(f64, f64)], closed: bool| PolyLine {
+            nodes: points
+                .iter()
+                .map(|&(x, y)| kiapi::common::types::PolyLineNode {
+                    geometry: Some(kiapi::common::types::poly_line_node::Geometry::Point(vec2(
+                        x, y,
+                    ))),
+                })
+                .collect(),
+            closed,
+        };
+        // As KiCad 10.0.8 sends a polygon it loaded from a file: closed.
+        let shape = |outline: &[(f64, f64)], hole: &[(f64, f64)]| {
+            board_shape(
+                "F.SilkS",
+                attrs(0.12, true),
+                Geometry::Polygon(kiapi::common::types::PolySet {
+                    polygons: vec![PolygonWithHoles {
+                        outline: Some(line(outline, true)),
+                        holes: vec![line(hole, true)],
+                    }],
+                }),
+            )
+        };
+        let graphic = |shape: kiapi::board::types::BoardGraphicShape| {
+            pack_any(&shape, "kiapi.board.types.BoardGraphicShape")
+        };
+        let pad = |shape: kiapi::board::types::BoardGraphicShape| {
+            pack_any(
+                &kiapi::board::types::Pad {
+                    pad_stack: Some(kiapi::board::types::PadStack {
+                        copper_layers: vec![kiapi::board::types::PadStackLayer {
+                            custom_shapes: vec![shape],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                "kiapi.board.types.Pad",
+            )
+        };
+        let footprint = |items: Vec<prost_types::Any>| kiapi::board::types::FootprintInstance {
+            definition: Some(kiapi::board::types::Footprint {
+                items,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        // An outline that ends in an arc back at its first point, and one of a
+        // single point: nodes are compared whole and a single point is no
+        // repeat, so both stay closed.
+        let mut arc_ending = line(&plain, true);
+        arc_ending.nodes.push(kiapi::common::types::PolyLineNode {
+            geometry: Some(kiapi::common::types::poly_line_node::Geometry::Arc(
+                kiapi::common::types::ArcStartMidEnd {
+                    start: Some(vec2(0.0, 1.0)),
+                    mid: Some(vec2(-0.3, 0.5)),
+                    end: Some(vec2(0.0, 0.0)),
+                },
+            )),
+        });
+        let one_point = line(&plain[..1], true);
+        let with_lines = |outline: PolyLine| {
+            board_shape(
+                "F.SilkS",
+                attrs(0.12, true),
+                Geometry::Polygon(kiapi::common::types::PolySet {
+                    polygons: vec![PolygonWithHoles {
+                        outline: Some(outline),
+                        holes: vec![],
+                    }],
+                }),
+            )
+        };
+        let undecodable = prost_types::Any {
+            type_url: "type.googleapis.com/kiapi.board.types.BoardGraphicShape".to_string(),
+            value: vec![0xff],
+        };
+        let untouched = vec![
+            graphic(shape(&plain, &plain)),
+            pad(shape(&plain, &plain)),
+            graphic(board_segment("F.SilkS", 0.12, 0.0, 0.0, 1.0, 0.0)),
+            graphic(with_lines(arc_ending)),
+            graphic(with_lines(one_point)),
+            undecodable,
+        ];
+        let mut fp = footprint(
+            [
+                graphic(shape(&repeated, &plain)),
+                graphic(shape(&plain, &repeated)),
+                pad(shape(&repeated, &repeated)),
+            ]
+            .into_iter()
+            .chain(untouched.clone())
+            .collect(),
+        );
+
+        assert!(open_repeated_closing_points(&mut fp));
+
+        let items = &fp.definition.as_ref().unwrap().items;
+        let polygon = |shape: &kiapi::board::types::BoardGraphicShape| match shape
+            .shape
+            .as_ref()
+            .and_then(|shape| shape.geometry.clone())
+        {
+            Some(Geometry::Polygon(set)) => set.polygons[0].clone(),
+            other => panic!("expected a polygon, got {other:?}"),
+        };
+        let graphic_at = |index: usize| {
+            polygon(
+                &kiapi::board::types::BoardGraphicShape::decode(items[index].value.as_slice())
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            graphic_at(0),
+            PolygonWithHoles {
+                outline: Some(line(&repeated, false)),
+                holes: vec![line(&plain, true)],
+            }
+        );
+        assert_eq!(
+            graphic_at(1),
+            PolygonWithHoles {
+                outline: Some(line(&plain, true)),
+                holes: vec![line(&repeated, false)],
+            }
+        );
+        let held_pad = kiapi::board::types::Pad::decode(items[2].value.as_slice()).unwrap();
+        assert_eq!(
+            polygon(&held_pad.pad_stack.unwrap().copper_layers[0].custom_shapes[0]),
+            PolygonWithHoles {
+                outline: Some(line(&repeated, false)),
+                holes: vec![line(&repeated, false)],
+            }
+        );
+        assert_eq!(items[3..], untouched[..]);
+
+        // Already open: a second pass changes nothing.
+        let opened = fp.clone();
+        assert!(!open_repeated_closing_points(&mut fp));
+        assert_eq!(fp, opened);
+        let mut plain_only = footprint(untouched.clone());
+        assert!(!open_repeated_closing_points(&mut plain_only));
+        assert_eq!(plain_only, footprint(untouched));
+        assert!(!open_repeated_closing_points(
+            &mut kiapi::board::types::FootprintInstance::default()
+        ));
+    }
+
+    /// #1326: a footprint KiCad sent with a closed outline that repeats its
+    /// first point is not held open, but it is sent open.
+    #[test]
+    fn a_closed_repeated_closing_point_is_sent_open() {
+        let mut shape = board_polygon(
+            "F.SilkS",
+            0.12,
+            true,
+            &[vec![(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.0, 0.0)]],
+        );
+        let footprint = |shape: &kiapi::board::types::BoardGraphicShape| {
+            kiapi::board::types::FootprintInstance {
+                definition: Some(kiapi::board::types::Footprint {
+                    items: vec![pack_any(shape, "kiapi.board.types.BoardGraphicShape")],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+        };
+        assert!(footprint_sends_open_polygon(&footprint(&shape)));
+        if let Some(Geometry::Polygon(set)) = shape.shape.as_mut().and_then(|s| s.geometry.as_mut())
+        {
+            set.polygons[0].outline.as_mut().unwrap().closed = true;
+        }
+        assert!(!footprint_holds_open_polygon(&footprint(&shape)));
+        assert!(footprint_sends_open_polygon(&footprint(&shape)));
+        let plain = board_polygon(
+            "F.SilkS",
+            0.12,
+            true,
+            &[vec![(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]],
+        );
+        assert!(!footprint_sends_open_polygon(&footprint(&plain)));
     }
 
     #[test]

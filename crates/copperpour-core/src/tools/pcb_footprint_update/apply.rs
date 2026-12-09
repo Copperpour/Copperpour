@@ -581,7 +581,7 @@ pub(super) fn build_updated_instance(
         preserved,
         text_effects,
         old_nets,
-        sends_open_polygon: copperpour_ipc::builders::footprint_holds_open_polygon(&updated),
+        sends_open_polygon: copperpour_ipc::builders::footprint_sends_open_polygon(&updated),
     })
 }
 

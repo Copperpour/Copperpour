@@ -411,6 +411,16 @@ impl Item {
         item
     }
 
+    /// What KiCad holds of it once sent: a footprint's outlines whose last
+    /// point repeats their first go out open (`update_items_in`, #1326).
+    fn as_sent(&self) -> Self {
+        let mut item = self.clone();
+        if let Self::Footprint(footprint) = &mut item {
+            copperpour_ipc::builders::open_repeated_closing_points(footprint);
+        }
+        item
+    }
+
     /// What KiCad must hold of a target after the push: all but the net of
     /// copper and of a graphic, which [`copper_changes`] compares, and a
     /// zone's fill.
@@ -1431,6 +1441,9 @@ fn place(
         )));
     }
     footprint.position = Some(position);
+    // As `update_items_in` sends it, so the readback compared with this plan
+    // holds the same outlines (#1326).
+    copperpour_ipc::builders::open_repeated_closing_points(footprint);
     Ok(None)
 }
 
@@ -2021,7 +2034,13 @@ fn apply(
             check.report(),
         ));
     }
-    if before == after {
+    // `after` holds its footprints as sent ([`Item::as_sent`]); a transform
+    // that moves nothing is unchanged though it would open an outline.
+    if before.len() == after.len()
+        && before
+            .iter()
+            .all(|(id, was)| after.get(id) == Some(&was.as_sent()))
+    {
         return Ok(report(
             &before,
             None,
@@ -2221,9 +2240,10 @@ fn apply(
 /// Send `items` back in a second commit, once the targets still read as
 /// `observed`, the board's copper as `held` (the same items on the same
 /// nets) and the touched groups as they were; and whether a fresh read then
-/// holds every target as `before` (a zone but for its fill, which KiCad may
-/// rebuild), the board's copper as `copper` and every touched group as it
-/// was.
+/// holds every target as `before` was sent (a zone but for its fill, which
+/// KiCad may rebuild; a footprint with its repeated closing points kept open,
+/// [`Item::as_sent`]), the board's copper as `copper` and every touched group
+/// as it was.
 fn restore(
     client: &KiCadIpcClient,
     document: &DocumentSpecifier,
@@ -2254,9 +2274,9 @@ fn restore(
     )?;
     let as_before = |held: Items| {
         held.len() == before.len()
-            && before
-                .iter()
-                .all(|(id, was)| held.get(id).map(Item::without_fill) == Some(was.without_fill()))
+            && before.iter().all(|(id, was)| {
+                held.get(id).map(Item::without_fill) == Some(was.as_sent().without_fill())
+            })
     };
     Ok(read_targets(client, document, &ids).is_ok_and(as_before)
         && read_board(client, document, &COPPER).is_ok_and(|held| unchanged(copper, &held, before))
