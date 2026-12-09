@@ -71,18 +71,16 @@ pub(super) fn tool() -> ToolDef {
 
 /// A name as eeschema's label dialog stores it (`EscapeString` with
 /// `CTX_NETNAME`, `common/string_utils.cpp:196-203`): `/` as `{slash}`, line
-/// breaks dropped. Names are compared in this form, so a label written with a
-/// raw `/` is the same name as one KiCad wrote.
+/// breaks dropped.
 pub(super) fn stored_name(name: &str) -> String {
-    let mut stored = String::with_capacity(name.len());
-    for c in name.chars() {
-        match c {
-            '/' => stored.push_str("{slash}"),
-            '\n' | '\r' => {}
-            other => stored.push(other),
-        }
-    }
+    let mut stored = escape_name_slashes(name);
+    stored.retain(|c| !matches!(c, '\n' | '\r'));
     stored
+}
+
+/// Put displayed and stored slashes in the same form, preserving line breaks.
+pub(super) fn escape_name_slashes(name: &str) -> String {
+    name.replace('/', "{slash}")
 }
 
 /// The deepest brace nesting a name may have. `UnescapeString` recurses once a

@@ -215,7 +215,7 @@ pub fn tools() -> Vec<ToolDef> {
         ),
         tool!(
             "move_labels_by_offset",
-            "Move all labels matching a net name by a given X/Y offset.",
+            "Move all labels matching a net name by a given X/Y offset. Accepts both displayed '/' and stored '{slash}' in net names.",
             json!({
                 "type": "object",
                 "properties": {

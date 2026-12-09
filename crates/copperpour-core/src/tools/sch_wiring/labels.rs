@@ -3,6 +3,7 @@
 use super::common::stale_item;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
+use crate::tools::sch_label_rename::escape_name_slashes;
 use crate::tools::{
     get_path, opt_f64, opt_str, require_array, require_f64, require_str, ToolContext,
 };
@@ -941,7 +942,11 @@ pub(super) async fn handle_move_labels_by_offset(
     let content = read_consistent(&sch_path)?;
     let expected = content.clone();
     let labels = find_label_blocks(&content);
-    let matching: Vec<&LabelBlock> = labels.iter().filter(|l| l.net == net).collect();
+    let escaped_net = escape_name_slashes(&net);
+    let matching: Vec<&LabelBlock> = labels
+        .iter()
+        .filter(|label| escape_name_slashes(&label.net) == escaped_net)
+        .collect();
     if matching.is_empty() {
         return Ok(stale_item(
             format!("label '{net}'"),
@@ -982,8 +987,12 @@ pub(super) async fn handle_move_labels_by_offset(
 /// Whether `content` holds exactly one `net` label at each of `targets`, and
 /// no other label of that name.
 pub(super) fn labels_landed(content: &str, net: &str, targets: &[(f64, f64)]) -> bool {
+    let escaped_net = escape_name_slashes(net);
     let mut missing = targets.to_vec();
-    for label in find_label_blocks(content).iter().filter(|l| l.net == net) {
+    for label in find_label_blocks(content)
+        .iter()
+        .filter(|label| escape_name_slashes(&label.net) == escaped_net)
+    {
         let Some(i) = missing
             .iter()
             .position(|&(x, y)| same_point(label.x, x) && same_point(label.y, y))

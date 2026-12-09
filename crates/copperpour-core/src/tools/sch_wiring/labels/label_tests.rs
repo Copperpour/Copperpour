@@ -1325,6 +1325,93 @@ async fn move_labels_by_offset_through_the_served_dispatch() {
     );
 }
 
+#[tokio::test]
+async fn move_labels_by_offset_accepts_both_spellings_of_an_escaped_name() {
+    let (_dir, path) = label_move_sheet();
+    let handler = handler().await;
+    let renamed = served_call(
+        &handler,
+        "rename_schematic_net_label",
+        json!({ "schematic": path, "net": "(at 1 2)", "new_name": "I2C/BUS", "scope": "sheet" }),
+    )
+    .await;
+    assert!(!renamed.is_error, "{}", text_of(&renamed));
+    let renamed = std::fs::read_to_string(&path).unwrap();
+
+    // Move lookup keeps the line breaks that the rename strips.
+    #[cfg(feature = "issue-reporting")]
+    let reporter =
+        crate::tools::pcb_routing_items::tests::isolated_reporter(&handler, path.parent().unwrap());
+    let refused = served_call(
+        &handler,
+        "move_labels_by_offset",
+        json!({ "schematic": path, "net": "I2C/\nBUS", "dx": 2.54, "dy": 0 }),
+    )
+    .await;
+    assert!(refused.is_error);
+    let body: serde_json::Value = serde_json::from_str(text_of(&refused)).unwrap();
+    assert_eq!(body["error"]["kind"], "stale_target", "{body}");
+    assert_eq!(
+        body["error"]["reason"],
+        "No label named 'I2C/\nBUS' in this schematic"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), renamed);
+    #[cfg(feature = "issue-reporting")]
+    assert!(reporter.list_pending().is_empty());
+
+    let moved = served_call(
+        &handler,
+        "move_labels_by_offset",
+        json!({ "schematic": path, "net": "I2C/BUS", "dx": 2.54, "dy": 0 }),
+    )
+    .await;
+    assert!(!moved.is_error, "{}", text_of(&moved));
+    let body: serde_json::Value = serde_json::from_str(text_of(&moved)).unwrap();
+    assert_eq!(body["moved_labels"], 1);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        LABEL_MOVE.replace(
+            "(label \"(at 1 2)\"\n\t\t(at 114.3 97.79 0)",
+            "(label \"I2C{slash}BUS\"\n\t\t(at 116.84 97.79 0)",
+        ),
+    );
+
+    // add_schematic_net_label saves a raw slash.
+    let added = served_call(
+        &handler,
+        "add_schematic_net_label",
+        json!({ "schematic": path, "net": "I2C/BUS", "x": 127.0, "y": 97.79 }),
+    )
+    .await;
+    assert!(!added.is_error, "{}", text_of(&added));
+    let added = std::fs::read_to_string(&path).unwrap();
+
+    for (net, escaped_x, raw_x) in [
+        ("I2C{slash}BUS", "119.38", "129.54"),
+        ("I2C/BUS", "121.92", "132.08"),
+    ] {
+        let moved = served_call(
+            &handler,
+            "move_labels_by_offset",
+            json!({ "schematic": path, "net": net, "dx": 2.54, "dy": 0 }),
+        )
+        .await;
+        assert!(!moved.is_error, "{net}: {}", text_of(&moved));
+        let body: serde_json::Value = serde_json::from_str(text_of(&moved)).unwrap();
+        assert_eq!(body["moved_labels"], 2);
+        let expected = added
+            .replace(
+                "(label \"I2C{slash}BUS\"\n\t\t(at 116.84 97.79 0)",
+                &format!("(label \"I2C{{slash}}BUS\"\n\t\t(at {escaped_x} 97.79 0)"),
+            )
+            .replace(
+                "(label \"I2C/BUS\"\n\t\t(at 127 97.79 0)",
+                &format!("(label \"I2C/BUS\"\n\t\t(at {raw_x} 97.79 0)"),
+            );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    }
+}
+
 /// Readback refuses the file the text search used to write: the label
 /// renamed `(at 116.84 97.79 0)` and left at (114.3, 97.79) (#803).
 #[test]
