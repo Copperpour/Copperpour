@@ -245,6 +245,29 @@ fn replace_if_unchanged_refuses_a_link_with_a_result() {
     assert_eq!(std::fs::read_to_string(&sheet).unwrap(), source);
 }
 
+/// With nothing to write, `replace_if_unchanged` only rereads the file: the
+/// sheet keeps its bytes and its modification time, which a rewrite of the
+/// same bytes would not keep. No bus tool calls it with nothing to add, so
+/// this is checked on the function itself.
+#[test]
+fn replace_if_unchanged_with_nothing_to_write_leaves_the_file_alone() {
+    let (_dir, sheet, source) = sheet_copy();
+    let old = crate::tools::design_rules_tests::backdate(&sheet);
+
+    let answer =
+        crate::tools::replace_if_unchanged(&sheet, "schematic", "add_bus", &source, source.clone())
+            .unwrap();
+
+    assert!(
+        answer.is_none(),
+        "{}",
+        answer.as_ref().map(text_of).unwrap_or_default()
+    );
+    assert_eq!(std::fs::read_to_string(&sheet).unwrap(), source);
+    let modified = std::fs::metadata(&sheet).unwrap().modified().unwrap();
+    assert_eq!(modified, old, "the sheet was rewritten");
+}
+
 /// Another program saving the sheet while the new file is being staged, after
 /// the first comparison, wins: `conflict`, and its save is kept (#1238).
 #[tokio::test]
