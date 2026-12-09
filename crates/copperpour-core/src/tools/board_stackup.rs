@@ -15,6 +15,7 @@ use crate::tools::{
     get_path, invalid_arg, ipc_target_error_result, with_bound_board_ipc_classified, BoardAccess,
     BoardBinding, ToolContext, ToolDef,
 };
+use copperpour_ipc::builders::nm_to_mm;
 use copperpour_ipc::{IpcBoardStackup, IpcStackupLayer};
 use serde_json::{json, Value};
 
@@ -160,10 +161,6 @@ async fn handle_get_board_stackup(
 
 // ─── The answer ───────────────────────────────────────────────────────────────
 
-pub(super) fn mm(nm: i64) -> f64 {
-    nm as f64 / 1_000_000.0
-}
-
 /// Whether KiCad left a text parameter unset.
 pub(super) fn unspecified(value: &str) -> bool {
     let value = value.trim();
@@ -242,12 +239,12 @@ fn layer_json(id: &str, layer: &IpcStackupLayer) -> Value {
     match layer.kind.as_str() {
         "dielectric" => {
             out["dielectric_type"] = json!(layer.dielectric_type);
-            out["thickness_mm"] = json!(mm(slot_thickness_nm(layer)));
+            out["thickness_mm"] = json!(nm_to_mm(slot_thickness_nm(layer)));
             out["sublayers"] = json!(layer
                 .dielectric
                 .iter()
                 .map(|sub| json!({
-                    "thickness_mm": mm(sub.thickness_nm),
+                    "thickness_mm": nm_to_mm(sub.thickness_nm),
                     "material": text(&sub.material),
                     "epsilon_r": sub.epsilon_r,
                     "loss_tangent": sub.loss_tangent,
@@ -256,11 +253,11 @@ fn layer_json(id: &str, layer: &IpcStackupLayer) -> Value {
                 .collect::<Vec<_>>());
         }
         "copper" => {
-            out["thickness_mm"] = json!(mm(layer.thickness_nm));
+            out["thickness_mm"] = json!(nm_to_mm(layer.thickness_nm));
             out["material"] = text(&layer.material);
         }
         "soldermask" => {
-            out["thickness_mm"] = json!(mm(layer.thickness_nm));
+            out["thickness_mm"] = json!(nm_to_mm(layer.thickness_nm));
             out["material"] = text(&layer.material);
             out["epsilon_r"] = json!(layer.epsilon_r);
             out["loss_tangent"] = json!(layer.loss_tangent);
@@ -286,7 +283,7 @@ fn stackup_body(board: &str, stackup: &IpcBoardStackup, expected: &Expected) -> 
     let mut body = json!({
         "board": board,
         "copper_layer_count": copper_layer_count(stackup),
-        "board_thickness_mm": mm(board_thickness_nm(stackup)),
+        "board_thickness_mm": nm_to_mm(board_thickness_nm(stackup)),
         "finish": stackup.finish,
         "impedance_controlled": stackup.impedance_controlled,
         "edge_connector": stackup.edge_connector,
@@ -506,7 +503,7 @@ impl Expected {
         let same_text = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
 
         if let Some(want) = self.board_thickness_mm {
-            let have = mm(board_thickness_nm(stackup));
+            let have = nm_to_mm(board_thickness_nm(stackup));
             if (have - want).abs() > THICKNESS_TOLERANCE_MM {
                 out.push(differs(
                     "board",
@@ -567,8 +564,8 @@ impl Expected {
 
             if let Some(thickness) = want.thickness_mm {
                 let have = match layer.kind.as_str() {
-                    "dielectric" => Some(mm(slot_thickness_nm(layer))),
-                    "copper" | "soldermask" => Some(mm(layer.thickness_nm)),
+                    "dielectric" => Some(nm_to_mm(slot_thickness_nm(layer))),
+                    "copper" | "soldermask" => Some(nm_to_mm(layer.thickness_nm)),
                     _ => None,
                 };
                 match have {

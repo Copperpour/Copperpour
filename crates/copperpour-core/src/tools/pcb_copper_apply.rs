@@ -27,7 +27,7 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::footprint_graphics::point_schema;
-use crate::tools::pcb_board_outline::{mm_text, COORDINATE_LIMIT_NM};
+use crate::tools::pcb_board_outline::{beyond_board_limit, board_coordinate_nm, mm_text};
 use crate::tools::{
     get_path, invalid_arg, ipc_failure_result, with_bound_board_ipc_classified, BoardAccess,
     BoardBinding, ToolContext, ToolDef,
@@ -481,22 +481,6 @@ fn via_type_name(via_type: ViaType) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
-/// Millimetres rounded to the nanometre, as KiCad's board reader rounds
-/// (`parseBoardUnits`), within the range a board holds. It rounds and checks
-/// the range itself rather than calling `mm_to_nm`, whose cast would turn NaN
-/// into 0 before any check saw it (as `parse_point` in `pcb_board_outline.rs`).
-fn to_nm(mm: f64) -> Option<i64> {
-    let nm = (mm * 1e6).round();
-    (nm.is_finite() && nm.abs() <= COORDINATE_LIMIT_NM as f64).then_some(nm as i64)
-}
-
-fn beyond_limit(mm: f64) -> String {
-    format!(
-        "{mm} mm is beyond the ±{} mm KiCad keeps on a board",
-        mm_text(COORDINATE_LIMIT_NM)
-    )
-}
-
 fn point(value: &Value, field: &str, faults: &mut Vec<Fault>) -> Option<Point> {
     if !value.is_object() {
         faults.push(Fault::new(field, "must be a point {x, y} in mm"));
@@ -512,9 +496,9 @@ fn coordinate(value: &Value, field: &str, faults: &mut Vec<Fault>) -> Option<i64
         faults.push(Fault::new(field, "must be a number of millimetres"));
         return None;
     };
-    let nm = to_nm(mm);
+    let nm = board_coordinate_nm(mm);
     if nm.is_none() {
-        faults.push(Fault::new(field, beyond_limit(mm)));
+        faults.push(Fault::new(field, beyond_board_limit(mm)));
     }
     nm
 }

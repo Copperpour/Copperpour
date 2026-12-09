@@ -11,8 +11,9 @@
 //! Turning bold on or off changes a stroke font's thickness as
 //! `EDA_TEXT::SetBold` does, unless the call sets the thickness too.
 
-use super::footprint_kicad10::{g10, mm, nanometres};
+use super::footprint_kicad10::{g10, mm};
 use super::footprint_metadata::{indent_before, quote_string};
+use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
 use copperpour_sexp::writer::{
     apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, SexpEdit,
 };
@@ -75,16 +76,15 @@ impl FieldState {
     /// The field in `field_placements`' keys: `size` one number for square
     /// glyphs, else `{width, height}`.
     fn json(&self) -> serde_json::Value {
-        let mm = |nm: i64| nm as f64 / 1_000_000.0;
         let size = if self.size_x == self.size_y {
-            json!(mm(self.size_y))
+            json!(nm_to_mm(self.size_y))
         } else {
-            json!({ "width": mm(self.size_x), "height": mm(self.size_y) })
+            json!({ "width": nm_to_mm(self.size_x), "height": nm_to_mm(self.size_y) })
         };
         json!({
-            "x": mm(self.x), "y": mm(self.y), "rotation": self.rotation,
+            "x": nm_to_mm(self.x), "y": nm_to_mm(self.y), "rotation": self.rotation,
             "layer": self.layer, "hide": !self.visible, "size": size,
-            "thickness": self.thickness.map(mm), "bold": self.bold, "italic": self.italic,
+            "thickness": self.thickness.map(nm_to_mm), "bold": self.bold, "italic": self.italic,
             "knockout": self.knockout, "mirrored": self.mirrored,
             "horizontal_alignment": self.horizontal_alignment,
             "vertical_alignment": self.vertical_alignment
@@ -97,10 +97,10 @@ impl FieldState {
     fn placed(&self, placement: &FieldPlacement) -> Self {
         let mut next = self.clone();
         if let Some(x) = placement.x {
-            next.x = nanometres(x);
+            next.x = mm_to_nm(x);
         }
         if let Some(y) = placement.y {
-            next.y = nanometres(y);
+            next.y = mm_to_nm(y);
         }
         if let Some(rotation) = placement.rotation {
             // As KiCad reads the written angle back: `{:.10g}`, then normalised.
@@ -116,8 +116,8 @@ impl FieldState {
             next.visible = !hide;
         }
         if let Some((width, height)) = placement.size {
-            next.size_x = nanometres(width);
-            next.size_y = nanometres(height);
+            next.size_x = mm_to_nm(width);
+            next.size_y = mm_to_nm(height);
         }
         if let Some(bold) = placement.bold {
             if bold != next.bold && !next.outline_font {
@@ -128,7 +128,7 @@ impl FieldState {
             next.bold = bold;
         }
         if let Some(thickness) = placement.thickness {
-            next.thickness = Some(nanometres(thickness));
+            next.thickness = Some(mm_to_nm(thickness));
         }
         if let Some(italic) = placement.italic {
             next.italic = italic;
@@ -470,8 +470,8 @@ fn read_state(block: &str) -> Result<FieldState, String> {
             .is_some_and(|flag| flag.get(1).and_then(SexpNode::as_str) != Some("no"))
     };
     Ok(FieldState {
-        x: nanometres(number(at.get(1)).ok_or("its (at …) has no x")?),
-        y: nanometres(number(at.get(2)).ok_or("its (at …) has no y")?),
+        x: mm_to_nm(number(at.get(1)).ok_or("its (at …) has no x")?),
+        y: mm_to_nm(number(at.get(2)).ok_or("its (at …) has no y")?),
         rotation: number(at.get(3)).unwrap_or(0.0),
         layer: layer
             .get(1)
@@ -481,12 +481,12 @@ fn read_state(block: &str) -> Result<FieldState, String> {
         knockout: layer.get(2).and_then(SexpNode::as_str) == Some("knockout"),
         visible: !yes("hide", &node),
         // `(size height width)`.
-        size_y: nanometres(number(size.get(1)).ok_or("its font size has no height")?),
-        size_x: nanometres(number(size.get(2)).ok_or("its font size has no width")?),
+        size_y: mm_to_nm(number(size.get(1)).ok_or("its font size has no height")?),
+        size_x: mm_to_nm(number(size.get(2)).ok_or("its font size has no width")?),
         thickness: font
             .find("thickness")
             .and_then(|thickness| number(thickness.get(1)))
-            .map(nanometres),
+            .map(mm_to_nm),
         bold: yes("bold", font),
         italic: yes("italic", font),
         mirrored: has("mirror"),
@@ -559,7 +559,7 @@ fn font_block(text: &str, span: (usize, usize), state: &FieldState) -> String {
 }
 
 fn mm_nm(nm: i64) -> String {
-    mm(nm as f64 / 1_000_000.0)
+    mm(nm_to_mm(nm))
 }
 
 /// The edits that turn the field block at `span` from `before` into `after`.

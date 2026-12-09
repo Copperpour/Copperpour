@@ -4,6 +4,8 @@
 //! KiCad's layout pass, so `kicad-cli fp upgrade --force` gives the file back
 //! unchanged, UUIDs and the generator aside.
 
+use super::pcb_board_outline::mm_text;
+use copperpour_ipc::builders::mm_to_nm;
 use std::cmp::Ordering;
 
 /// The footprint format KiCad 10.0.8 writes (`SEXPR_BOARD_FILE_VERSION`).
@@ -14,20 +16,7 @@ pub(super) const FOOTPRINT_VERSION: u32 = 20260206;
 /// rounded to one, then written without trailing zeros. Its `{:.10g}` and its
 /// fixed format for values up to 0.0001 mm both give that exact decimal.
 pub(super) fn mm(value: f64) -> String {
-    let nm = nanometres(value);
-    let sign = if nm < 0 { "-" } else { "" };
-    let nm = nm.unsigned_abs();
-    let (whole, fraction) = (nm / 1_000_000, nm % 1_000_000);
-    if fraction == 0 {
-        return format!("{sign}{whole}");
-    }
-    let fraction = format!("{fraction:06}");
-    format!("{sign}{whole}.{}", fraction.trim_end_matches('0'))
-}
-
-/// A length in KiCad's nanometres, as its parser rounds one (`KiROUND`).
-pub(super) fn nanometres(value: f64) -> i64 {
-    (value * 1_000_000.0).round() as i64
+    mm_text(mm_to_nm(value))
 }
 
 /// A double as KiCad writes an angle or a model transform: `{:.10g}`
@@ -136,7 +125,7 @@ impl Graphic {
     /// shape's start and end points, or a polygon's size and points, then the
     /// stroke width; points compare by x, then y, in nanometres.
     pub fn kicad_order(&self, other: &Self) -> Ordering {
-        let point = |p: (f64, f64)| (nanometres(p.0), nanometres(p.1));
+        let point = |p: (f64, f64)| (mm_to_nm(p.0), mm_to_nm(p.1));
         let ends = |graphic: &Self| match &graphic.shape {
             Shape::Line { start, end } | Shape::Rect { start, end } => {
                 vec![point(*start), point(*end)]
@@ -156,7 +145,7 @@ impl Graphic {
                 let (a, b): (Vec<_>, Vec<_>) = (vertices(self), vertices(other));
                 a.len().cmp(&b.len()).then_with(|| a.cmp(&b))
             })
-            .then(nanometres(self.width).cmp(&nanometres(other.width)))
+            .then(mm_to_nm(self.width).cmp(&mm_to_nm(other.width)))
     }
 
     /// The graphic as KiCad's writer prints it, before the layout pass.

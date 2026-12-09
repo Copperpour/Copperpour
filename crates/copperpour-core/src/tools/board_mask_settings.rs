@@ -23,6 +23,7 @@ use crate::tools::{
     BoardAccess, ToolContext, ToolDef,
 };
 use anyhow::Context;
+use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
 use copperpour_sexp::writer::{
     direct_children_with_tag, find_block_starts, find_block_with_leading_whitespace,
@@ -117,15 +118,11 @@ struct MaskSettings {
 impl MaskSettings {
     fn json(&self) -> Value {
         json!({
-            "expansion_mm": self.expansion_nm as f64 / 1e6,
-            "min_web_width_mm": self.min_width_nm as f64 / 1e6,
+            "expansion_mm": nm_to_mm(self.expansion_nm),
+            "min_web_width_mm": nm_to_mm(self.min_width_nm),
             "allow_bridges_in_footprints": self.bridges,
         })
     }
-}
-
-fn nm(mm: f64) -> i64 {
-    (mm * 1e6).round() as i64
 }
 
 fn length(setup: &SexpNode, tag: &str) -> Result<i64, String> {
@@ -136,7 +133,7 @@ fn length(setup: &SexpNode, tag: &str) -> Result<i64, String> {
             .and_then(SexpNode::as_str)
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|v| v.is_finite())
-            .map(nm)
+            .map(mm_to_nm)
             .ok_or_else(|| format!("({tag} …) does not hold a length")),
     }
 }
@@ -269,7 +266,7 @@ impl Request {
                             &format!("must be between {min} and {max} mm, got {mm}"),
                         ));
                     }
-                    Ok(Some(nm(mm)))
+                    Ok(Some(mm_to_nm(mm)))
                 }
             }
         };
