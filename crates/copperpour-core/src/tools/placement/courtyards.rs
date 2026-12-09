@@ -246,6 +246,14 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_footprint_is_reported_as_locked() {
+        let report = report("models-3d/royalblue.kicad_pcb", &["H4"]);
+        let row = &report["courtyards"][0];
+        assert_eq!(row["reference"], json!("H4"), "{report}");
+        assert_eq!(row["locked"], json!(true), "{report}");
+    }
+
+    #[test]
     fn a_reference_two_footprints_share_lists_both_in_board_order() {
         let report = report("field_style_duplicate_reference_kicad10.kicad_pcb", &["R1"]);
         let rows = report["courtyards"].as_array().unwrap();
