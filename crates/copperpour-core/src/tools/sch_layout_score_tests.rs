@@ -940,9 +940,6 @@ async fn disconnecting_ch1_out_reports_the_lost_sheet_pin() {
     .await;
     let result = compare(&handler, &before, &after, &[]).await;
     assert_verdict(&result, "blocked");
-    // Only the lost pin is compared: the baseline net list also names IC1
-    // pin 3 from the op-amp's unselected body style, which KiCad keeps on
-    // vbias.
     let [reason] = result["reasons"].as_array().unwrap().as_slice() else {
         panic!("expected exactly one reason: {result}");
     };
@@ -954,6 +951,23 @@ async fn disconnecting_ch1_out_reports_the_lost_sheet_pin() {
         Some("[sheet 8b945230-5f99-4834-98ec-44a11b86c8e7 pin OUT]"),
         "{result}"
     );
+}
+
+#[tokio::test]
+async fn disconnecting_ic1_pin_2_names_no_pin_of_the_unselected_body_style() {
+    let handler = handler().await;
+    let before = Sheet::input("multichannel_mixer.kicad_sch");
+    let after = before.fork();
+    // The wire from (140.97, 71.12) to IC1 pin 2 at (144.78, 71.12).
+    let wire = json!({"uuids": ["22a8e13e-f595-4367-9b3f-55f28e13fc7a"]});
+    ok(&handler, &after, "batch_delete", wire).await;
+    let result = compare(&handler, &before, &after, &[]).await;
+    assert_verdict(&result, "blocked");
+    // KiCad 10.0.8 moves IC1.2 off /CH1/OUT and keeps IC1.3 on vbias: the
+    // op-amp's unselected De Morgan style draws pin 3 where pin 2 is.
+    let reasons = reasons(&result);
+    assert!(reasons.contains("would lose [IC1 pin 2]"), "{result}");
+    assert!(!reasons.contains("IC1 pin 3"), "{result}");
 }
 
 #[tokio::test]
