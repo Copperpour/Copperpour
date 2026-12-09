@@ -476,6 +476,50 @@ async fn a_lost_first_read_is_refused_with_nothing_sent() {
     assert_eq!((state.commits, state.updates), (0, 0));
 }
 
+/// A lost reply to the selection read, before any commit, sent nothing: it
+/// is refused (plan_blocked), not reported as an uncertain write. `nets`
+/// reads with `GetItems`, `uuids` with `GetItemsById`.
+#[tokio::test]
+async fn a_lost_selection_read_is_refused_with_nothing_sent() {
+    for args in [
+        json!({"locked": true, "nets": ["GND"]}),
+        json!({"locked": true, "uuids": [GND_TRACK_1]}),
+    ] {
+        let mut state = fixture();
+        state.lost_selection_read = true;
+        let scene = Scene::new(state).await;
+        let (error, body) = scene.call(TOOL, args.clone()).await;
+        assert!(error, "{args}: {body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{args}: {body}");
+        assert!(
+            body.to_string().contains("nothing was sent"),
+            "{args}: {body}"
+        );
+        assert_eq!(body["outcome"]["retry"]["safe"], true, "{args}: {body}");
+        let state = scene.state.lock().unwrap();
+        assert_eq!((state.commits, state.updates), (0, 0), "{args}");
+    }
+}
+
+/// A board text read inside the commit whose reply names another board sends
+/// no update: the commit is dropped and the request refused.
+#[tokio::test]
+async fn a_board_text_naming_another_board_inside_the_commit_sends_no_update() {
+    let mut state = fixture();
+    state.other_board_text_inside = true;
+    let scene = Scene::new(state).await;
+    let (_, error, body) = scene
+        .plan_and_apply(TOOL, json!({"locked": true, "nets": ["GND"]}))
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert!(body.to_string().contains("no update was sent"), "{body}");
+    let state = scene.state.lock().unwrap();
+    assert_eq!((state.commits, state.drops, state.updates), (1, 1, 0));
+    drop(state);
+    assert!(!scene.locked(GND_TRACK_1));
+}
+
 /// A lost `BeginCommit` reply leaves no commit id to drop. No update was
 /// sent, but KiCad may hold the commit open, so the outcome is uncertain and
 /// the reason names both replies it could have been.

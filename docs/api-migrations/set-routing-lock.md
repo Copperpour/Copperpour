@@ -20,6 +20,7 @@ It refuses before any write:
 | Condition | Error kind |
 | --- | --- |
 | A requested UUID is not a track, arc or via, or not of `item_types` | `plan_blocked` with `reasons` |
+| KiCad's reply to a `uuids` selection holds an item that wasn't requested | `plan_blocked` naming it |
 | A read before any commit gets no usable reply | `plan_blocked`; nothing was sent |
 | The board, the request (`uuids`, `nets` or `all`, and `item_types`), the items it resolves to, or `locked` changed since the dry run | `stale_target` |
 | `dry_run: false` without `expected_plan_revision` | `invalid_argument` |
@@ -40,7 +41,17 @@ that gets no reply drops the commit, and is uncertain only if KiCad doesn't
 confirm the drop. A lost `BeginCommit` reply leaves no commit to drop, so it is
 uncertain too: no update was sent, but the commit may still be open. A missing
 `GetItems` reply, or one naming another board, is refused, not read as a board
-without routing.
+without routing. A `GetItemsById` reply naming another board is refused too,
+and the board text must name the requested board. These refusals come before
+anything is planned, as `handler_error`: KiCad shouldn't send such a reply.
+
+A reply that arrives late inside the commit is recovered as
+`set_via_positions` recovers one:
+Copperpour drops the commit, KiCad confirms the drop, and the board text
+reads back as it was before the commit. That is `ipc_batch_recovered`, with
+the board unchanged and `retry_safe: false`. Run a fresh dry run rather than
+repeating the apply. `plan_blocked` is kept for a refused commit whose original
+lock states read back through the ordinary drop.
 
 `export_specctra_dsn` keeps locked straight tracks and through vias as fixed
 routing and refuses any unlocked one, so lock the copper to keep and remove the
