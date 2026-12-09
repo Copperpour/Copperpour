@@ -1,8 +1,8 @@
 //! Library symbol, footprint, and 3D model listing, search, and inspection tools.
 
 use super::lib_tables::{
-    expand_lib_uri, global_fp_lib_table, global_sym_lib_table, is_lib_id, read_flat_lib_table,
-    read_global_lib_table, resolve_footprint_path, KiCadSymbolSource,
+    expand_lib_uri, global_fp_lib_table, global_sym_lib_table, is_lib_id, resolve_footprint_path,
+    searched_libraries, KiCadSymbolSource,
 };
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
@@ -383,45 +383,36 @@ pub(super) async fn handle_search_symbols(
         Err(error) => return Ok(error),
     };
 
-    let project_dir = args["project_dir"]
-        .as_str()
-        .map(PathBuf::from)
-        .or_else(|| ctx.config.project_dir.clone());
-
-    // Gather (nickname, path) entries from the global sym-lib-table and, when a
-    // project dir is supplied, the project's own sym-lib-table too — this is
-    // what makes project-attached libraries searchable. Nested `(type "Table")`
-    // references are followed and `${KICAD*_DIR}` URIs expanded, so the
-    // libraries KiCad ships are included.
-    let mut entries: Vec<(String, String)> = Vec::new();
-    let mut tables: Vec<PathBuf> = global_sym_lib_table().into_iter().collect();
-    if let Some(pd) = &project_dir {
-        tables.push(pd.join("sym-lib-table"));
-    }
-    // One row per nickname, a later table's over an earlier one's, so the
-    // project's row replaces the global one (`LIBRARY_MANAGER::Rows`,
-    // `common/libraries/library_manager.cpp`). Then a disabled winner leaves
-    // its library out: KiCad does not place from it (#918).
-    let mut rows: Vec<serde_json::Value> = Vec::new();
-    for table in &tables {
-        for lib in read_flat_lib_table(table) {
-            match rows
-                .iter_mut()
-                .find(|row| row["nickname"] == lib["nickname"])
-            {
-                Some(row) => *row = lib,
-                None => rows.push(lib),
-            }
-        }
-    }
-    for lib in rows.iter().filter(|lib| lib["disabled"] != true) {
-        if let (Some(nick), Some(path)) = (lib["nickname"].as_str(), lib["path"].as_str()) {
-            entries.push((nick.to_string(), path.to_string()));
-        }
-    }
+    // The global sym-lib-table and, given a project, the project's own, the
+    // project's libraries first. Nested `(type "Table")` references are
+    // followed and `${KICAD*_DIR}` URIs expanded, so the libraries KiCad ships
+    // are included.
+    let project_table = search_project_dir(args, ctx).map(|dir| dir.join("sym-lib-table"));
+    let libraries = match searched_libraries(global_sym_lib_table(), project_table) {
+        Ok(libraries) => libraries,
+        Err(refusal) => return Ok(refusal),
+    };
+    let entries: Vec<(String, String)> = libraries
+        .iter()
+        .filter_map(
+            |lib| match (lib["nickname"].as_str(), lib["path"].as_str()) {
+                (Some(nick), Some(path)) => Some((nick.to_string(), path.to_string())),
+                _ => None,
+            },
+        )
+        .collect();
 
     let results = search_symbol_entries(entries, &query, limit).await;
     Ok(search_response(&query, &results, limit))
+}
+
+/// The project whose library table a search reads besides the global one:
+/// `project_dir`, or the configured project.
+fn search_project_dir(args: &serde_json::Value, ctx: &ToolContext) -> Option<PathBuf> {
+    args["project_dir"]
+        .as_str()
+        .map(PathBuf::from)
+        .or_else(|| ctx.config.project_dir.clone())
 }
 
 /// Stop after one extra match: enough to prove truncation without scanning the
@@ -704,7 +695,7 @@ pub(super) async fn handle_get_footprint_info(
 
 pub(super) async fn handle_search_footprints(
     args: &serde_json::Value,
-    _ctx: &ToolContext,
+    ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let query = match require_str(args, "query") {
         Ok(v) => v.to_lowercase(),
@@ -715,8 +706,14 @@ pub(super) async fn handle_search_footprints(
         Err(error) => return Ok(error),
     };
 
-    let results =
-        search_footprint_entries(read_global_lib_table(global_fp_lib_table()), &query, limit).await;
+    // As `search_symbols`: the global fp-lib-table and the project's, the
+    // project's libraries first (#1311).
+    let project_table = search_project_dir(args, ctx).map(|dir| dir.join("fp-lib-table"));
+    let libraries = match searched_libraries(global_fp_lib_table(), project_table) {
+        Ok(libraries) => libraries,
+        Err(refusal) => return Ok(refusal),
+    };
+    let results = search_footprint_entries(libraries, &query, limit).await;
     Ok(search_response(
         args["query"].as_str().unwrap(),
         &results,
@@ -729,7 +726,6 @@ pub(super) async fn search_footprint_entries(
     query: &str,
     limit: usize,
 ) -> Vec<serde_json::Value> {
-    // Walk global fp-lib-table
     let mut results = Vec::new();
 
     'outer: for lib in libraries {
