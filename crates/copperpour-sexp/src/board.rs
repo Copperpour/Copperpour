@@ -745,6 +745,11 @@ pub struct FootprintCourtyard {
     /// hull of the rotated local bbox — a superset of the artwork, never a
     /// subset.
     pub bbox: (f64, f64, f64, f64),
+    /// The same extent in the footprint's own frame: about its anchor, at
+    /// rotation 0, as the board file stores its children (a back-side
+    /// footprint's already flipped). `(0, 0, 0, 0)` for
+    /// [`CourtyardSource::AnchorOnly`].
+    pub local_bbox: (f64, f64, f64, f64),
     /// What the bbox actually bounds.
     pub bbox_source: CourtyardSource,
     /// KiCad's own lock state for this footprint, from a direct `(locked yes)`
@@ -776,7 +781,9 @@ pub fn footprint_courtyards(tree: &SexpNode) -> Scan<FootprintCourtyard> {
 /// Tags a footprint graphic child can carry.
 const FP_SHAPE_TAGS: [&str; 5] = ["fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly"];
 
-fn footprint_courtyard(fp: &SexpNode) -> Option<FootprintCourtyard> {
+/// One footprint's entry in [`footprint_courtyards`], or `None` where that
+/// scan skips it.
+pub fn footprint_courtyard(fp: &SexpNode) -> Option<FootprintCourtyard> {
     let (fx, fy, rot) = footprint_root_at(fp)?;
     let layer_side = footprint_side(fp)?;
 
@@ -796,9 +803,10 @@ fn footprint_courtyard(fp: &SexpNode) -> Option<FootprintCourtyard> {
         local = Some(merge_bbox(local, bb));
     }
 
-    let (bbox, bbox_source) = match local {
+    let (bbox, local_bbox, bbox_source) = match local {
         Some(lb) => (
             transform_local_bbox(lb, fx, fy, rot),
+            lb,
             CourtyardSource::Courtyard,
         ),
         None => {
@@ -809,27 +817,54 @@ fn footprint_courtyard(fp: &SexpNode) -> Option<FootprintCourtyard> {
             // exact at any angle. All-or-nothing over the pads.
             let pads = fp.find_all("pad");
             if pads.is_empty() {
-                ((fx, fy, fx, fy), CourtyardSource::AnchorOnly)
+                (
+                    (fx, fy, fx, fy),
+                    (0.0, 0.0, 0.0, 0.0),
+                    CourtyardSource::AnchorOnly,
+                )
             } else {
                 let mut acc: Option<(f64, f64, f64, f64)> = None;
+                let mut local_acc: Option<(f64, f64, f64, f64)> = None;
                 for pad in &pads {
-                    let (lx, ly) = point(pad, "at")?;
+                    let at = pad.find("at")?;
+                    let (lx, ly) = coordinate_pair(at)?;
+                    let angle = match at.get(3) {
+                        Some(_) => {
+                            let angle = at.get_f64(3)?;
+                            if !angle.is_finite() {
+                                return None;
+                            }
+                            angle
+                        }
+                        None => 0.0,
+                    };
                     let (cx, cy) = crate::geometry::transform_pad(lx, ly, fx, fy, rot);
                     let size = pad.find("size")?;
                     let (w, h) = (size.get_f64(1)?, size.get_f64(2)?);
                     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
                         return None;
                     }
-                    let angle = pad.find("at").and_then(|a| a.get_f64(3)).unwrap_or(0.0);
-                    let (s, c) = angle.to_radians().sin_cos();
-                    let ext_x = (w / 2.0 * c).abs() + (h / 2.0 * s).abs();
-                    let ext_y = (w / 2.0 * s).abs() + (h / 2.0 * c).abs();
+                    let extents = |angle: f64| {
+                        let (s, c) = angle.to_radians().sin_cos();
+                        (
+                            (w / 2.0 * c).abs() + (h / 2.0 * s).abs(),
+                            (w / 2.0 * s).abs() + (h / 2.0 * c).abs(),
+                        )
+                    };
+                    let (ext_x, ext_y) = extents(angle);
                     acc = Some(merge_bbox(
                         acc,
                         (cx - ext_x, cy - ext_y, cx + ext_x, cy + ext_y),
                     ));
+                    // In the footprint's frame the pad turns by its angle less
+                    // the footprint's.
+                    let (ext_x, ext_y) = extents(angle - rot);
+                    local_acc = Some(merge_bbox(
+                        local_acc,
+                        (lx - ext_x, ly - ext_y, lx + ext_x, ly + ext_y),
+                    ));
                 }
-                (acc?, CourtyardSource::PadsFallback)
+                (acc?, local_acc?, CourtyardSource::PadsFallback)
             }
         }
     };
@@ -840,6 +875,7 @@ fn footprint_courtyard(fp: &SexpNode) -> Option<FootprintCourtyard> {
         rotation_deg: rot,
         layer_side,
         bbox,
+        local_bbox,
         bbox_source,
         locked: footprint_locked(fp),
     })
@@ -2898,13 +2934,15 @@ mod tests {
         assert_eq!(c.bbox_source, CourtyardSource::Courtyard);
         let e = 3.0 * std::f64::consts::SQRT_2 / 2.0; // 2.1213203435596424
         assert_bbox_close(c.bbox, (100.0 - e, 100.0 - e, 100.0 + e, 100.0 + e), "45°");
+        assert_bbox_close(c.local_bbox, (-1.0, -2.0, 1.0, 2.0), "45° local");
     }
 
     /// Pads fallback, hand-computed with a rotated pad: footprint at
     /// (10, 10, 90°), pad local (2, 0), size 2×1, stored pad angle 90° (the
     /// file writes pad angles *including* the footprint's). Center lands at
     /// (10 + 0·2, 10 − 2) = (10, 8); at 90° the 2×1 rect turns into 1×2, so
-    /// extents are (0.5, 1).
+    /// extents are (0.5, 1). In the footprint's frame the pad turns by
+    /// 90° − 90° = 0°: extents (1, 0.5) about (2, 0).
     #[test]
     fn pads_fallback_bbox_hand_computed() {
         let tree = parse_sexp(
@@ -2918,6 +2956,7 @@ mod tests {
         let c = &scan.items[0];
         assert_eq!(c.bbox_source, CourtyardSource::PadsFallback);
         assert_bbox_close(c.bbox, (9.5, 7.0, 10.5, 9.0), "pad fallback");
+        assert_bbox_close(c.local_bbox, (1.0, -0.5, 3.0, 0.5), "pad fallback local");
     }
 
     /// A footprint with neither courtyard nor pads (a logo) keeps its anchor
@@ -2934,6 +2973,7 @@ mod tests {
         let c = &scan.items[0];
         assert_eq!(c.bbox_source, CourtyardSource::AnchorOnly);
         assert_eq!(c.bbox, (5.0, 6.0, 5.0, 6.0));
+        assert_eq!(c.local_bbox, (0.0, 0.0, 0.0, 0.0));
         assert_eq!(c.reference, None);
     }
 

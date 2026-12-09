@@ -1328,6 +1328,7 @@ async fn an_unknown_board_source_is_refused_by_name() {
         ("get_netclasses", json!({})),
         ("score_placement", json!({})),
         ("get_placement_overview", json!({})),
+        ("list_footprint_courtyards", json!({ "references": ["R1"] })),
         ("check_clearance", json!({ "ref1": "R1", "ref2": "R2" })),
         ("get_component_pads", json!({ "reference": "R1" })),
         (
@@ -1895,6 +1896,75 @@ async fn placement_overview_without_project_file_reports_net_groups_unavailable(
         "{body}"
     );
     assert_eq!(body["groups"], json!([]), "{body}");
+}
+
+/// `list_footprint_courtyards` reads R1 where the board in KiCad holds it,
+/// at (85, 45) with an F.CrtYd rect ±1 × ±0.6, and where the file holds it, at
+/// (100, 50) with no courtyard: measured by its two 0.6 × 0.5 pads at
+/// x = ±0.5. R3, on the live board only, is asked first and listed first.
+#[tokio::test]
+async fn footprint_courtyards_read_the_live_board_or_the_file() {
+    let scene = Scene::live().await;
+    let call = |references: Value, mode: &'static str| {
+        let scene = &scene;
+        async move {
+            scene
+                .call_with(
+                    "list_footprint_courtyards",
+                    json!({
+                        "board": scene.board.to_string_lossy(),
+                        "references": references,
+                        "board_source": mode,
+                    }),
+                )
+                .await
+        }
+    };
+
+    let live = body_of(&call(json!(["R3", "R1"]), "auto").await);
+    assert_eq!(live["source"], json!("ipc"), "{live}");
+    assert_eq!(live["sources"], json!({ "placement": "ipc" }), "{live}");
+    assert_eq!(live["count"], json!(2), "{live}");
+    assert_eq!(live["unreadable_references"], json!([]), "{live}");
+    assert_eq!(live["courtyards"][0]["reference"], json!("R3"), "{live}");
+    assert_eq!(
+        live["courtyards"][1],
+        json!({
+            "reference": "R1",
+            "layer": "F.Cu",
+            "x": 85.0,
+            "y": 45.0,
+            "rotation": 0.0,
+            "locked": false,
+            "bbox_source": "courtyard",
+            "bbox": { "x_min": 84.0, "y_min": 44.4, "x_max": 86.0, "y_max": 45.6 },
+            "local_bbox": { "x_min": -1.0, "y_min": -0.6, "x_max": 1.0, "y_max": 0.6 },
+        }),
+        "{live}"
+    );
+
+    let saved = body_of(&call(json!(["R1"]), "saved").await);
+    assert_eq!(saved["source"], json!("saved_file"), "{saved}");
+    assert_eq!(
+        saved["courtyards"],
+        json!([{
+            "reference": "R1",
+            "layer": "F.Cu",
+            "x": 100.0,
+            "y": 50.0,
+            "rotation": 0.0,
+            "locked": false,
+            "bbox_source": "pads_fallback",
+            "bbox": { "x_min": 99.2, "y_min": 49.75, "x_max": 100.8, "y_max": 50.25 },
+            "local_bbox": { "x_min": -0.8, "y_min": -0.25, "x_max": 0.8, "y_max": 0.25 },
+        }]),
+        "{saved}"
+    );
+    assert_eq!(
+        saved["sources"],
+        json!({ "placement": "saved_board" }),
+        "{saved}"
+    );
 }
 
 /// Omitting the selector keeps every existing caller working, and means

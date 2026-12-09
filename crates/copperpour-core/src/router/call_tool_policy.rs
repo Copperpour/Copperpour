@@ -130,6 +130,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "query_pcb_items",
     // placement
     "get_placement_overview",
+    "list_footprint_courtyards",
     "score_placement",
     // pcb_export
     "check_3d_models",

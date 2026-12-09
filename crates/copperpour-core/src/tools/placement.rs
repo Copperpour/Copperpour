@@ -51,6 +51,7 @@
 //! Every response field is derived from the parsed board — never echoed from
 //! the request (the recurring defect class this repo pins tests against).
 
+mod courtyards;
 mod overview;
 pub(super) use overview::check_netclass_rename_pattern;
 mod plan_status;
@@ -228,6 +229,7 @@ pub fn tools() -> Vec<ToolDef> {
         )
         .with_board_access(crate::tools::BoardAccess::ApplyModeDependent),
         overview::tool(),
+        courtyards::tool(),
     ]
 }
 
