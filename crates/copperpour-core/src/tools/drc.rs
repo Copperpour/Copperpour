@@ -305,6 +305,27 @@ pub(crate) fn drc_finding_json(v: &cli::DrcViolation) -> Value {
     })
 }
 
+fn ignored_check_keys(report: &cli::DrcReport) -> Option<Vec<&str>> {
+    report
+        .ignored_checks
+        .as_ref()
+        .map(|checks| checks.iter().map(|check| check.key.as_str()).collect())
+}
+
+/// The `drc` summary of `validate_for_manufacturing` and `run_design_review`.
+/// `ignored_checks` reads as in `run_drc`: an ignored check is the board's
+/// configuration, so it does not change their verdicts.
+pub(crate) fn readiness_summary(report: &cli::DrcReport) -> Value {
+    json!({
+        "errors": report.error_count(),
+        "design_rule_violations": report.violations.len(),
+        "unconnected_items": report.unconnected_items.as_ref().map(Vec::len),
+        "schematic_parity": report.schematic_parity.as_ref().map(Vec::len),
+        "ignored_checks": ignored_check_keys(report),
+        "ignored_checks_diagnostic": report.ignored_checks_diagnostic,
+    })
+}
+
 fn failed_drc(result: CallToolResult, board: &Path, requested: usize) -> CallToolResult {
     let (status, retry) = match crate::mcp::error::extract_error_kind(&result).as_deref() {
         Some("mutation_outcome_uncertain" | "ipc_outcome_unknown") => {
@@ -544,9 +565,7 @@ pub(crate) async fn serve(
         "schematic_parity_diagnostic": report.schematic_parity_diagnostic,
         "ownership_diagnostic": report.ownership_diagnostic,
         "ignored_checks_diagnostic": report.ignored_checks_diagnostic,
-        "ignored_checks": report.ignored_checks.as_ref().map(|checks| {
-            checks.iter().map(|check| check.key.as_str()).collect::<Vec<_>>()
-        }),
+        "ignored_checks": ignored_check_keys(&report),
     });
     evidence.provenance(&mut body, ctx, &board, &snapshot, parity_checked);
     let publication_error = if let Some(destination) = destination {
@@ -1209,19 +1228,52 @@ mod tests {
         }
     }
 
+    /// The `drc` summaries of the two readiness tools for the same board and
+    /// stand-in kicad-cli.
+    async fn readiness_drc_summaries(
+        board: &Path,
+        executable: &Path,
+    ) -> [(&'static str, Value); 2] {
+        let schematic = board.with_file_name("review.kicad_sch");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/schematic_page_fit_custom_sheet_kicad10.kicad_sch"),
+            &schematic,
+        )
+        .unwrap();
+        let review = json!({"schematic": schematic.display().to_string()});
+        let validate = call(
+            "validate_for_manufacturing",
+            board,
+            "",
+            executable,
+            json!({}),
+        )
+        .await;
+        let review = call("run_design_review", board, "", executable, review).await;
+        assert_eq!(validate["isError"], false, "{validate}");
+        assert_eq!(review["isError"], false, "{review}");
+        [
+            ("validate_for_manufacturing", validate["drc"].clone()),
+            ("run_design_review", review["design_review"]["drc"].clone()),
+        ]
+    }
+
     /// A check set to ignore is not run, so it never appears among the
     /// findings. The summary names the checks KiCad's report lists as
     /// ignored, and says null, not "none", for a report without that list.
+    /// The readiness tools carry the same list in their `drc` summaries.
     #[tokio::test]
-    async fn both_drc_tools_name_the_checks_the_report_ignored() {
+    async fn drc_and_readiness_tools_name_the_checks_the_report_ignored() {
+        // Not in alphabetical order: the keys keep KiCad's order.
         let ignored = json!([
-            {"key": "silk_edge_clearance", "description": "Silkscreen clipped by board edge"},
-            {"key": "silk_overlap", "description": "Silkscreen overlap"}
+            {"key": "silk_overlap", "description": "Silkscreen overlap"},
+            {"key": "silk_edge_clearance", "description": "Silkscreen clipped by board edge"}
         ]);
         for (listed, expected) in [
             (
                 Some(ignored),
-                json!(["silk_edge_clearance", "silk_overlap"]),
+                json!(["silk_overlap", "silk_edge_clearance"]),
             ),
             (Some(json!([])), json!([])),
             (None, Value::Null),
@@ -1242,6 +1294,14 @@ mod tests {
                 assert_eq!(body["ignored_checks"], expected, "{tool}: {body}");
                 assert_eq!(body["outcome"]["status"], "complete", "{tool}: {body}");
                 assert_eq!(body["outcome"]["completed"], 3, "{tool}: {body}");
+            }
+            for (tool, drc) in readiness_drc_summaries(&board, &executable).await {
+                assert_eq!(drc.get("ignored_checks"), Some(&expected), "{tool}: {drc}");
+                assert_eq!(
+                    drc.get("ignored_checks_diagnostic"),
+                    Some(&Value::Null),
+                    "{tool}: {drc}"
+                );
             }
         }
     }
@@ -2927,24 +2987,24 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_ignored_checks_are_not_an_empty_list_or_complete_coverage() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("clock.kicad_pcb");
+        std::fs::write(&board, OLD).unwrap();
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/schematic_page_fit_custom_sheet_kicad10.kicad_sch"),
+            board.with_extension("kicad_sch"),
+        )
+        .unwrap();
+        let executable = cli_fixture(dir.path(), &board);
+        let raw = json!({
+            "violations":[{"severity":"info","type":"clearance","items":[{"description":"item without UUID"}]}],
+            "unconnected_items":[],
+            "schematic_parity":[],
+            "ignored_checks":[{"key":"silk_overlap"},null],
+        });
+        std::fs::write(dir.path().join("fixture-report.json"), raw.to_string()).unwrap();
         for tool in ["run_drc", "get_drc_violations"] {
-            let dir = tempfile::tempdir().unwrap();
-            let board = dir.path().join("clock.kicad_pcb");
-            std::fs::write(&board, OLD).unwrap();
-            std::fs::copy(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/fixtures/schematic_page_fit_custom_sheet_kicad10.kicad_sch"),
-                board.with_extension("kicad_sch"),
-            )
-            .unwrap();
-            let executable = cli_fixture(dir.path(), &board);
-            let raw = json!({
-                "violations":[{"severity":"info","type":"clearance","items":[{"description":"item without UUID"}]}],
-                "unconnected_items":[],
-                "schematic_parity":[],
-                "ignored_checks":[{"key":"silk_overlap"},null],
-            });
-            std::fs::write(dir.path().join("fixture-report.json"), raw.to_string()).unwrap();
             let body = call(tool, &board, "", &executable, json!({"severity":"info"})).await;
             assert_eq!(body["isError"], false, "{body}");
             assert_eq!(body["ignored_checks"], Value::Null);
@@ -2954,6 +3014,17 @@ mod tests {
             assert_eq!(
                 body["violations"][0]["items"][0]["description"],
                 "item without UUID"
+            );
+        }
+        for (tool, drc) in readiness_drc_summaries(&board, &executable).await {
+            assert_eq!(
+                drc.get("ignored_checks"),
+                Some(&Value::Null),
+                "{tool}: {drc}"
+            );
+            assert!(
+                drc["ignored_checks_diagnostic"].is_string(),
+                "{tool}: {drc}"
             );
         }
     }

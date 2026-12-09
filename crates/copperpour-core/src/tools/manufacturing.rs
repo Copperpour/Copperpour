@@ -90,8 +90,9 @@ pub fn tools() -> Vec<ToolDef> {
              fab's; a warning says when it could not be read. Returns \
              NOT READY — never READY — if \
              DRC reports errors or could not be run, so a READY verdict always rests on \
-             evidence rather than on an absence of findings. The response lists the first \
-             `limit` issues, `issues_count` all of them; `output` writes the whole response \
+             evidence rather than on an absence of findings. The DRC summary names the \
+             checks KiCad's report lists as ignored, as run_drc does. The response lists \
+             the first `limit` issues, `issues_count` all of them; `output` writes the whole response \
              to a file.",
             json!({
                 "type": "object",
@@ -1373,12 +1374,7 @@ async fn handle_validate_for_manufacturing(
                     "fix": fix
                 }));
             }
-            json!({
-                "errors": report.error_count(),
-                "design_rule_violations": report.violations.len(),
-                "unconnected_items": report.unconnected_items.as_ref().map(Vec::len),
-                "schematic_parity": report.schematic_parity.as_ref().map(Vec::len),
-            })
+            super::drc::readiness_summary(report)
         }
         Err(error) => {
             issues.push(json!({
