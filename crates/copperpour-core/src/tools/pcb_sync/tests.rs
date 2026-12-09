@@ -1037,17 +1037,19 @@ struct ServedSync {
     fails_copper_readback: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// A listed via's or zone's KIID, decoded as its own type (#862).
+/// A listed via's, zone's, track's or arc's KIID, decoded as its own type
+/// (#862, #1249).
 fn copper_kiid(item: &prost_types::Any) -> String {
-    use copperpour_ipc::gen::kiapi::board::types::{Via, Zone};
+    use copperpour_ipc::gen::kiapi::board::types::{Arc, Track, Via, Zone};
+    let bytes = item.value.as_slice();
     let id = if copperpour_ipc::builders::any_is(item, "kiapi.board.types.Via") {
-        Via::decode(item.value.as_slice())
-            .ok()
-            .and_then(|via| via.id)
+        Via::decode(bytes).ok().and_then(|via| via.id)
+    } else if copperpour_ipc::builders::any_is(item, "kiapi.board.types.Track") {
+        Track::decode(bytes).ok().and_then(|track| track.id)
+    } else if copperpour_ipc::builders::any_is(item, "kiapi.board.types.Arc") {
+        Arc::decode(bytes).ok().and_then(|arc| arc.id)
     } else {
-        Zone::decode(item.value.as_slice())
-            .ok()
-            .and_then(|zone| zone.id)
+        Zone::decode(bytes).ok().and_then(|zone| zone.id)
     };
     id.map(|id| id.value).unwrap_or_default()
 }
@@ -1081,6 +1083,8 @@ enum SyncReplyFault {
     RecoverySnapshotMissingStatus,
     CommandMissingStatus(&'static str),
     CommandMissingPayload(&'static str),
+    /// The command answers OK with an empty message of another type.
+    CommandWrongReplyType(&'static str),
     BeginRejected,
     /// The command answers `AS_BUSY` or `AS_NOT_READY` with KiCad's own
     /// message: KiCad is held by a dialog, a tool or a zone fill, or is
@@ -1255,6 +1259,7 @@ impl ServedSync {
             std::sync::Arc::new(std::sync::Mutex::new(Vec::<prost_types::Any>::new()));
         let held_tracks = tracks_held.clone();
         let tracks_measured = tracks_held.clone();
+        let tracks_updated = tracks_held.clone();
         let tracks_after_commit =
             std::sync::Arc::new(std::sync::Mutex::new(None::<Vec<prost_types::Any>>));
         let tracks_moved = tracks_after_commit.clone();
@@ -1344,6 +1349,17 @@ impl ServedSync {
                         if command == name =>
                     {
                         reject(kiapi::common::ApiStatusCode::AsOk, "")
+                    }
+                    (Some(SyncReplyFault::CommandWrongReplyType(command)), _)
+                        if command == name =>
+                    {
+                        kiapi::common::ApiResponse {
+                            message: Some(copperpour_ipc::builders::pack_any(
+                                &kiapi::common::commands::UpdateItemsResponse::default(),
+                                "kiapi.common.commands.UpdateItemsResponse",
+                            )),
+                            ..reject(kiapi::common::ApiStatusCode::AsOk, "")
+                        }
                     }
                     (Some(SyncReplyFault::BeginRejected), "BeginCommit") => reject(
                         kiapi::common::ApiStatusCode::AsBadRequest,
@@ -1857,6 +1873,14 @@ impl ServedSync {
                                 "kiapi.board.types.Via",
                             ) {
                                 &vias_updated
+                            } else if copperpour_ipc::builders::any_is(
+                                updated,
+                                "kiapi.board.types.Track",
+                            ) || copperpour_ipc::builders::any_is(
+                                updated,
+                                "kiapi.board.types.Arc",
+                            ) {
+                                &tracks_updated
                             } else {
                                 continue;
                             };

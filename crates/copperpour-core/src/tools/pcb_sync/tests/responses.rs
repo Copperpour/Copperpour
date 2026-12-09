@@ -1951,13 +1951,33 @@ async fn sync_refuses_an_unready_kicad_before_any_edit_without_a_report() {
     use ApiStatusCode::{AsBusy, AsNotReady};
     let netlist = additions(1);
     let moving = netlist_moving_off("GND");
-    for (command, status, apply) in [
-        ("GetItems", AsBusy, false),
-        ("GetConnectedItems", AsBusy, false),
-        ("BeginCommit", AsBusy, true),
-        ("GetOpenDocuments", AsNotReady, false),
+    for (command, status, apply, pad_copper) in [
+        ("GetItems", AsBusy, false, false),
+        ("GetConnectedItems", AsBusy, false, false),
+        // #1249: the copper connected to a reassigned pad, with no zone to
+        // read before it.
+        ("GetConnectedItems", AsBusy, false, true),
+        ("BeginCommit", AsBusy, true, false),
+        ("GetOpenDocuments", AsNotReady, false, false),
     ] {
-        let served = if command == "GetConnectedItems" {
+        let served = if pad_copper {
+            let served = ServedSync::holding(HeldBoard {
+                footprints: vec![schematic_backed_resistor()],
+                zones: Vec::new(),
+                nets: vec!["VCC", "GND"],
+            })
+            .await;
+            let mut track =
+                copperpour_ipc::builders::build_track("GND", 1, "F.Cu", 0.25, 1.0, 1.0, 2.0, 1.0);
+            track.id = Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+                value: "track-gnd".to_string(),
+            });
+            *served.tracks.lock().unwrap() = vec![copperpour_ipc::builders::pack_any(
+                &track,
+                "kiapi.board.types.Track",
+            )];
+            served
+        } else if command == "GetConnectedItems" {
             served_with_gnd_copper().await
         } else {
             ServedSync::new().await

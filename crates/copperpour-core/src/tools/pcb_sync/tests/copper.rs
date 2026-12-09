@@ -19,7 +19,15 @@ fn the_vias_and_zones_of_a_net_that_left_follow_its_pads() {
         copper(CopperKind::Zone, "zone-gnd", "GND"),
     ];
 
-    plan_copper_nets(&mut plan, &board, &copper, &net_names, &BTreeMap::new());
+    plan_copper_nets(
+        &mut plan,
+        &board,
+        &copper,
+        &[],
+        &net_names,
+        &BTreeMap::new(),
+        None,
+    );
 
     assert_eq!(
         plan.copper_net_changes,
@@ -48,7 +56,15 @@ fn a_zone_takes_the_net_of_a_pad_connected_to_it_first() {
         vec![("R1-kiid".to_string(), "2".to_string())],
     )]);
 
-    plan_copper_nets(&mut plan, &board, &copper, &net_names, &zone_pads);
+    plan_copper_nets(
+        &mut plan,
+        &board,
+        &copper,
+        &[],
+        &net_names,
+        &zone_pads,
+        None,
+    );
 
     assert_eq!(
         plan.copper_net_changes,
@@ -81,7 +97,15 @@ fn a_connected_pad_that_stays_on_the_zones_net_is_passed_over() {
         ("zone-h1-only".to_string(), vec![h1]),
     ]);
 
-    plan_copper_nets(&mut plan, &board, &copper, &net_names, &zone_pads);
+    plan_copper_nets(
+        &mut plan,
+        &board,
+        &copper,
+        &[],
+        &net_names,
+        &zone_pads,
+        None,
+    );
 
     assert_eq!(
         plan.copper_net_changes,
@@ -100,7 +124,15 @@ fn a_pad_that_loses_its_net_leaves_the_net_map_alone() {
     let (mut plan, board, net_names) = plan_moving_gnd("A", "");
     let copper = [copper(CopperKind::Via, "via", "GND")];
 
-    plan_copper_nets(&mut plan, &board, &copper, &net_names, &BTreeMap::new());
+    plan_copper_nets(
+        &mut plan,
+        &board,
+        &copper,
+        &[],
+        &net_names,
+        &BTreeMap::new(),
+        None,
+    );
 
     assert_eq!(
         plan.copper_net_changes,
@@ -109,16 +141,26 @@ fn a_pad_that_loses_its_net_leaves_the_net_map_alone() {
 }
 
 /// Copper on a net that left the schematic, with no pad moving off it,
-/// stays, each item with KiCad's warning as a note naming it.
+/// stays while a pad keeps the net, each item with KiCad's warning as a
+/// note naming it: H1, which no symbol matches, keeps OLD on its pad 2.
 #[test]
 fn copper_on_a_net_no_pad_moves_off_stays_with_a_note() {
-    let (mut plan, board, net_names) = plan_moving_gnd("NEW", "NEW");
+    let (mut plan, mut board, net_names) = plan_moving_gnd("NEW", "NEW");
+    board.footprints.push(footprint_keeping("H1", "OLD"));
     let copper = [
         copper(CopperKind::Via, "via-old", "OLD"),
         copper(CopperKind::Zone, "zone-old", "OLD"),
     ];
 
-    plan_copper_nets(&mut plan, &board, &copper, &net_names, &BTreeMap::new());
+    plan_copper_nets(
+        &mut plan,
+        &board,
+        &copper,
+        &[],
+        &net_names,
+        &BTreeMap::new(),
+        None,
+    );
 
     assert_eq!(plan.copper_net_changes, []);
     assert_eq!(
@@ -131,23 +173,173 @@ fn copper_on_a_net_no_pad_moves_off_stays_with_a_note() {
     assert_eq!(plan.status, PlanStatus::Ready);
 }
 
-/// KiCad reads a zone net that starts with a schematic net's name as
-/// that net (`isInNetlist`); a via gets no such reading.
+/// KiCad does not move a zone whose net starts with a schematic net's name
+/// (`isInNetlist`), and gives it no note; a via gets no such reading. H1
+/// keeps NEW_1, so the zone and via on it stay. KiCad still removes NEW_2,
+/// which no pad holds, and leaves the zone on it on no net (#1249).
 #[test]
 fn a_zone_on_a_pseudo_name_of_a_schematic_net_stays() {
-    let (mut plan, board, net_names) = plan_moving_gnd("NEW", "NEW");
+    let (mut plan, mut board, net_names) = plan_moving_gnd("NEW", "NEW");
+    board.footprints.push(footprint_keeping("H1", "NEW_1"));
     let copper = [
         copper(CopperKind::Zone, "zone", "NEW_1"),
         copper(CopperKind::Via, "via", "NEW_1"),
+        copper(CopperKind::Zone, "zone-unheld", "NEW_2"),
     ];
 
-    plan_copper_nets(&mut plan, &board, &copper, &net_names, &BTreeMap::new());
+    // Not even by a pad connected to it whose net changes.
+    let zone_pads = BTreeMap::from([(
+        "zone".to_string(),
+        vec![("R1-kiid".to_string(), "2".to_string())],
+    )]);
 
-    assert_eq!(plan.copper_net_changes, []);
+    plan_copper_nets(
+        &mut plan,
+        &board,
+        &copper,
+        &[],
+        &net_names,
+        &zone_pads,
+        None,
+    );
+
+    assert_eq!(
+        plan.copper_net_changes,
+        vec![moved(CopperKind::Zone, "zone-unheld", "NEW_2", "")]
+    );
     assert_eq!(
         note_codes(&plan),
         [("via_net_not_in_schematic", Some("via"))]
     );
+}
+
+/// A footprint no symbol matches, as the plan keeps it, with `net` on its
+/// pad 2.
+fn footprint_keeping(reference: &str, net: &str) -> BoardFootprint {
+    let mut footprint = board_resistor(reference, None);
+    footprint.pad_nets.insert("2".to_string(), net.to_string());
+    footprint
+}
+
+/// #1249: R1 and R2 move off GND, which leaves the schematic, and the plan
+/// deletes H2, the only pad on GONE, so KiCad's Update PCB removes both
+/// nets and ORPHAN, which no pad holds, and leaves the copper still on them
+/// on no net: the via and zone the net map does not move, and every track
+/// and arc but the one KiCad's connectivity carries with a pad. A track on
+/// VCC, on no net, or on OLD, which H1 keeps, stays without a note.
+#[test]
+fn copper_on_a_net_kicad_removes_goes_to_no_net() {
+    let (mut plan, mut board, net_names) = plan_moving_gnd("NEW", "NEW");
+    board.footprints.push(footprint_keeping("H1", "OLD"));
+    board.footprints.push(footprint_keeping("H2", "GONE"));
+    plan.changes.push(PlannedChange::Delete {
+        kiid: "H2-kiid".to_string(),
+        reference: "H2".to_string(),
+        footprint_id: "Resistor_SMD:R_0603_1608Metric".to_string(),
+        reason: WithoutSymbolReason::SymbolRemoved,
+    });
+    let tracks = [
+        copper(CopperKind::Track, "track-gnd", "GND"),
+        copper(CopperKind::Arc, "arc-gnd", "GND"),
+        copper(CopperKind::Track, "track-carried", "GND"),
+        copper(CopperKind::Track, "track-gone", "GONE"),
+        copper(CopperKind::Track, "track-vcc", "VCC"),
+        copper(CopperKind::Track, "track-none", ""),
+        copper(CopperKind::Track, "track-old", "OLD"),
+    ];
+    let copper = [
+        copper(CopperKind::Via, "via-orphan", "ORPHAN"),
+        copper(CopperKind::Zone, "zone-orphan", "ORPHAN"),
+    ];
+    let carried = BTreeSet::from(["track-carried".to_string()]);
+
+    let unchecked = plan_copper_nets(
+        &mut plan,
+        &board,
+        &copper,
+        &tracks,
+        &net_names,
+        &BTreeMap::new(),
+        Some(&carried),
+    );
+
+    assert_eq!(
+        plan.copper_net_changes,
+        vec![
+            moved(CopperKind::Via, "via-orphan", "ORPHAN", ""),
+            moved(CopperKind::Zone, "zone-orphan", "ORPHAN", ""),
+            moved(CopperKind::Track, "track-gnd", "GND", ""),
+            moved(CopperKind::Arc, "arc-gnd", "GND", ""),
+            moved(CopperKind::Track, "track-gone", "GONE", ""),
+        ]
+    );
+    assert_eq!(plan.counts.copper_net_changes.planned, 5);
+    assert_eq!(note_codes(&plan), []);
+    assert!(!unchecked);
+}
+
+/// #1249: R1's and R2's pads take no new net, so GND, which no pad keeps,
+/// is removed. A stitching via KiCad lists as joined to R1's pad through
+/// the GND pour is no copper KiCad's connectivity carries: with the list or
+/// without it, it goes to no net, as the dry run that does not read the
+/// list plans it.
+#[test]
+fn a_via_kicad_lists_as_connected_still_goes_with_a_removed_net() {
+    let copper = [copper(CopperKind::Via, "via-stitch", "GND")];
+    let listed = BTreeSet::from(["via-stitch".to_string()]);
+    for carried in [None, Some(&listed)] {
+        let (mut plan, board, net_names) = plan_moving_gnd("", "");
+
+        plan_copper_nets(
+            &mut plan,
+            &board,
+            &copper,
+            &[],
+            &net_names,
+            &BTreeMap::new(),
+            carried,
+        );
+
+        assert_eq!(
+            plan.copper_net_changes,
+            vec![moved(CopperKind::Via, "via-stitch", "GND", "")]
+        );
+    }
+}
+
+/// #1249: without KiCad's list of the copper connected to the reassigned
+/// pads, a track on GND, which they leave for NEW, may move with them, so
+/// it stays and the plan says it left one unchecked; one on ORPHAN, which no
+/// pad leaves, goes to no net. With H1 keeping GND, KiCad keeps the net, and
+/// nothing is left unchecked.
+#[test]
+fn without_the_connected_copper_a_track_on_a_net_a_pad_leaves_stays() {
+    let tracks = [
+        copper(CopperKind::Track, "track-gnd", "GND"),
+        copper(CopperKind::Track, "track-orphan", "ORPHAN"),
+    ];
+    for (h1_keeps_gnd, expected) in [(false, true), (true, false)] {
+        let (mut plan, mut board, net_names) = plan_moving_gnd("NEW", "NEW");
+        if h1_keeps_gnd {
+            board.footprints.push(footprint_keeping("H1", "GND"));
+        }
+
+        let unchecked = plan_copper_nets(
+            &mut plan,
+            &board,
+            &[],
+            &tracks,
+            &net_names,
+            &BTreeMap::new(),
+            None,
+        );
+
+        assert_eq!(
+            plan.copper_net_changes,
+            vec![moved(CopperKind::Track, "track-orphan", "ORPHAN", "")]
+        );
+        assert_eq!(unchecked, expected);
+    }
 }
 
 /// The net map comes from the pad changes still planned: with the
@@ -159,7 +351,15 @@ fn copper_follows_only_the_pad_changes_still_planned() {
     plan.changes.clear();
     let copper = [copper(CopperKind::Via, "via", "GND")];
 
-    plan_copper_nets(&mut plan, &board, &copper, &net_names, &BTreeMap::new());
+    plan_copper_nets(
+        &mut plan,
+        &board,
+        &copper,
+        &[],
+        &net_names,
+        &BTreeMap::new(),
+        None,
+    );
 
     assert_eq!(plan.copper_net_changes, []);
     assert_eq!(
@@ -179,14 +379,24 @@ fn a_refused_plan_moves_no_copper() {
         &mut conflicted,
         &board,
         &copper,
+        &[],
         &net_names,
         &BTreeMap::new(),
+        None,
     );
     assert_eq!(conflicted.copper_net_changes, []);
     assert_eq!(note_codes(&conflicted), []);
 
     let (mut plan, board, net_names) = plan_moving_gnd("NEW", "NEW");
-    plan_copper_nets(&mut plan, &board, &copper, &net_names, &BTreeMap::new());
+    plan_copper_nets(
+        &mut plan,
+        &board,
+        &copper,
+        &[],
+        &net_names,
+        &BTreeMap::new(),
+        None,
+    );
     assert_eq!(plan.counts.copper_net_changes.planned, 1);
     refuse_plan(
         &mut plan,
@@ -556,6 +766,8 @@ async fn connected_copper_kicad_moves_with_the_pad_is_not_named() {
     let (applied, named) = copper_named_after(&served, &netlist_moving_off("GND")).await;
 
     assert_eq!(named, Vec::<[serde_json::Value; 4]>::new(), "{applied:#}");
+    // KiCad's commit moves it, not the plan (#1249).
+    assert_eq!(track_moves(&applied), [], "{applied:#}");
     // The check ran: nothing was named because the track moved.
     assert!(
         !applied["diagnostics"]
@@ -596,13 +808,48 @@ fn netlist_r1_and_r2_leaving_gnd() -> String {
     )
 }
 
-/// #1224: R1's pad 2 moves from GND to NEW_NET and R2's to OTHER_NET, and
-/// GND leaves the schematic. One track joins the two pads, so KiCad lists it
-/// as connected to each and, the pads keeping different nets, leaves it on
-/// GND. It is named once, with the first change, and not again as on a net
-/// that left the schematic; a track on GND joined to neither pad is.
+/// Each track and arc the mock's board holds, with its net.
+fn held_track_nets(served: &ServedSync) -> Vec<(String, String)> {
+    use copperpour_ipc::gen::kiapi::board::types::{Arc, Track};
+    served
+        .tracks
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let bytes = item.value.as_slice();
+            let (id, net) = if item.type_url.ends_with(".Arc") {
+                let arc = Arc::decode(bytes).unwrap();
+                (arc.id, arc.net)
+            } else {
+                let track = Track::decode(bytes).unwrap();
+                (track.id, track.net)
+            };
+            (
+                id.unwrap().value,
+                net.map(|net| net.name).unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// The tracks and arcs a served sync response moves.
+fn track_moves(response: &serde_json::Value) -> Vec<(String, String, String, String)> {
+    copper_moves(response)
+        .into_iter()
+        .filter(|(kind, ..)| kind == "track" || kind == "arc")
+        .collect()
+}
+
+/// #1249: R1's pad 2 moves from GND to NEW_NET and R2's to OTHER_NET, so no
+/// pad keeps GND, which leaves the schematic, and KiCad's Update PCB removes
+/// it. One track joins the two pads, so KiCad lists it as connected to each,
+/// and its connectivity leaves it, the pads taking two nets
+/// (`propagateConnections`), as it leaves a track joined to neither. Both end
+/// on no net: the dry run lists them, the apply moves them and reads them
+/// back, and names neither.
 #[tokio::test]
-async fn copper_two_changed_pads_share_is_named_once() {
+async fn copper_kicad_leaves_on_a_net_it_removes_goes_to_no_net() {
     let served = ServedSync::holding(HeldBoard {
         footprints: vec![schematic_backed_resistor(), r2_on_the_power_sheet()],
         zones: vec![zone_item(GND_POUR)],
@@ -620,26 +867,23 @@ async fn copper_two_changed_pads_share_is_named_once() {
             .unwrap()
             .insert(pad, vec![shared.clone()]);
     }
-    let (applied, named) = copper_named_after(&served, &netlist_r1_and_r2_leaving_gnd()).await;
+    let netlist = netlist_r1_and_r2_leaving_gnd();
+    let (plan, _) = acknowledged_dry_run(&served, &netlist).await;
+    let to_no_net = vec![
+        move_of("track", "track-shared", "GND", ""),
+        move_of("track", "track-loose", "GND", ""),
+    ];
+    assert_eq!(track_moves(&plan), to_no_net, "{plan:#}");
 
+    let (applied, named) = copper_named_after(&served, &netlist).await;
+
+    assert_eq!(track_moves(&applied), to_no_net, "{applied:#}");
     assert_eq!(
-        named,
-        vec![
-            [
-                json!("connected_copper_on_old_net"),
-                json!("R1"),
-                json!({ "pad": "2", "from": "GND", "to": "NEW_NET" }),
-                json!("track-shared"),
-            ],
-            [
-                json!("track_net_not_in_schematic"),
-                json!(null),
-                json!(null),
-                json!("track-loose"),
-            ],
-        ],
-        "{applied:#}"
+        held_track_nets(&served),
+        [("track-shared", ""), ("track-loose", "")]
+            .map(|(kiid, net)| (kiid.to_string(), net.to_string()))
     );
+    assert_eq!(named, Vec::<[serde_json::Value; 4]>::new(), "{applied:#}");
 }
 
 /// A GND track, or arc when `mid` is given, on `layer` from `start` to
@@ -825,6 +1069,22 @@ async fn copper_joined_to_a_pad_only_through_a_zone_is_not_named_to_reroute() {
          'GND'; inspect them for a direct route to the pad",
         "{counted:#}"
     );
+    // The kind the note names is the item's own.
+    for (kiid, kind) in [("arc-routed", "arc"), ("track-routed", "track")] {
+        let note = applied["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|note| note["kiid"] == kiid)
+            .unwrap();
+        assert!(
+            note["message"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{kind} {kiid} ")),
+            "{note:#}"
+        );
+    }
 }
 
 /// #1305: R1 has a second pad numbered 2, as a thermal pad often is, and
@@ -891,97 +1151,207 @@ async fn copper_routed_to_one_of_two_same_numbered_pads_is_not_counted_to_inspec
     );
 }
 
-/// #1305: R1's pad 2 leaves GND, which leaves the schematic, and the GND
-/// pour alone joins a track to it. When R2's pad 2 takes another net, KiCad
-/// leaves the track on GND, and it is named as on a net that left the
-/// schematic as well as counted. When R1 is GND's only pad, KiCad moves it
-/// with the pad, and nothing is named or counted.
+/// #1305, #1249: R1's pad 2 leaves GND, which leaves the schematic, and the
+/// GND pour alone joins a track to it. KiCad's commit-time connectivity does
+/// not follow a zone (`SearchClusters( CSM_PROPAGATE )`, KiCad 10.0.8), and
+/// whether the track meets the pad by another route is not known, so the
+/// plan leaves it, and it is named as on a net that left the schematic as
+/// well as counted, whether R2's pad 2 takes another net or R1 is GND's only
+/// pad.
 #[tokio::test]
-async fn zone_joined_copper_on_a_net_that_left_is_named_unless_kicad_moved_it() {
+async fn zone_joined_copper_on_a_net_that_left_is_named() {
     let split = ServedSync::holding(HeldBoard {
         footprints: vec![schematic_backed_resistor(), r2_on_the_power_sheet()],
         zones: vec![zone_item(GND_POUR)],
         nets: vec!["VCC", "GND"],
     })
     .await;
-    let moved = served_r1_under_the_gnd_pour().await;
-    for served in [&split, &moved] {
+    let alone = served_r1_under_the_gnd_pour().await;
+    for (served, netlist) in [
+        (&split, netlist_r1_and_r2_leaving_gnd()),
+        (&alone, netlist_moving_off("GND")),
+    ] {
         served.hold_drc_report(r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#);
         *served.tracks.lock().unwrap() = vec![track_on("track-pour", "GND")];
         served.connected.lock().unwrap().insert(
             pad_kiid(r1_pad("2")),
             vec![zone_item(GND_POUR), track_on("track-pour", "GND")],
         );
+
+        let (applied, named) = copper_named_after(served, &netlist).await;
+
+        assert_eq!(track_moves(&applied), [], "{applied:#}");
+        assert_eq!(
+            named,
+            vec![
+                [
+                    json!("connected_copper_through_zone"),
+                    json!("R1"),
+                    json!({ "pad": "2", "from": "GND", "to": "NEW_NET" }),
+                    json!(null),
+                ],
+                [
+                    json!("track_net_not_in_schematic"),
+                    json!(null),
+                    json!(null),
+                    json!("track-pour"),
+                ],
+            ],
+            "{applied:#}"
+        );
     }
-    *moved.tracks_after_commit.lock().unwrap() = Some(vec![track_on("track-pour", "NEW_NET")]);
+}
 
-    let (applied, named) = copper_named_after(&split, &netlist_r1_and_r2_leaving_gnd()).await;
+/// #1249, the case KiCad 10.0.8 was seen to differ on (#1224): R1's pad 2
+/// leaves GND, its only pad, and GND leaves the schematic. A track on GND
+/// that is not connected to the pad (on a layer the pad lacks) is not moved
+/// by KiCad's connectivity, and KiCad's Update PCB removes GND and leaves the
+/// track on no net, and an arc beside it. The dry run lists them, the apply
+/// moves them there in its commit and reads them back, and names nothing.
+/// The track on VCC, still in the schematic, stays.
+///
+/// A track left on a net no pad holds, as when a footprint was deleted in
+/// the editor, goes to no net on the next sync though nothing else changes.
+#[tokio::test]
+async fn a_track_on_a_net_kicad_removes_goes_to_no_net() {
+    use copperpour_ipc::builders::vec2;
+    let served = served_r1_under_the_gnd_pour().await;
+    // Listed first, so the readback must find each moved item by its KIID.
+    *served.tracks.lock().unwrap() = vec![
+        track_on("track-vcc", "VCC"),
+        track_on("track-gnd", "GND"),
+        gnd_copper(
+            "arc-gnd",
+            "B.Cu",
+            Some(vec2(1.0, 1.0)),
+            Some(vec2(2.0, 2.0)),
+            Some(vec2(3.0, 1.0)),
+        ),
+    ];
+    let netlist = netlist_moving_off("GND");
+    let (plan, acknowledged) = acknowledged_dry_run(&served, &netlist).await;
+    assert_eq!(plan["status"], "ready", "{plan:#}");
+    let moves = vec![
+        move_of("zone", &pour_kiid(), "GND", "NEW_NET"),
+        move_of("track", "track-gnd", "GND", ""),
+        move_of("arc", "arc-gnd", "GND", ""),
+    ];
+    assert_eq!(copper_moves(&plan), moves, "{plan:#}");
 
+    let (is_error, applied) = apply_acknowledged(&served, &netlist, &plan, &acknowledged).await;
+
+    assert!(!is_error, "{applied:#}");
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    assert_eq!(copper_moves(&applied), moves, "{applied:#}");
     assert_eq!(
-        named,
-        vec![
-            [
-                json!("connected_copper_through_zone"),
-                json!("R1"),
-                json!({ "pad": "2", "from": "GND", "to": "NEW_NET" }),
-                json!(null),
-            ],
-            [
-                json!("track_net_not_in_schematic"),
-                json!(null),
-                json!(null),
-                json!("track-pour"),
-            ],
-        ],
+        applied["coverage"]["copper_net_changes"],
+        json!({ "planned": 3, "applied": 3 }),
         "{applied:#}"
     );
-
-    let (applied, named) = copper_named_after(&moved, &netlist_moving_off("GND")).await;
-
-    assert_eq!(named, Vec::<[serde_json::Value; 4]>::new(), "{applied:#}");
-    // The check ran: nothing was named because the track moved.
+    // One commit carries the footprint and the copper.
+    assert_eq!(served.sent("BeginCommit"), 1);
+    assert_eq!(served.sent("EndCommit"), 1);
+    let held = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(kiid, net)| (kiid.to_string(), net.to_string()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        held_track_nets(&served),
+        held(&[("track-vcc", "VCC"), ("track-gnd", ""), ("arc-gnd", "")])
+    );
     assert!(
         !applied["diagnostics"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|note| note["code"] == "connected_copper_unchecked"),
-        "{applied:#}"
-    );
-}
-
-/// #1224: a track on GND that is not connected to R1's pad 2 (on a layer
-/// the pad lacks, as KiCad 10.0.8 does not connect it) stays on GND, which
-/// leaves the schematic with that pad; KiCad's Update PCB would remove GND
-/// and leave it on no net. The apply names it; the track on VCC, still in
-/// the schematic, is not named.
-#[tokio::test]
-async fn a_track_left_on_a_net_that_left_the_schematic_is_named() {
-    let served = served_r1_under_the_gnd_pour().await;
-    *served.tracks.lock().unwrap() =
-        vec![track_on("track-gnd", "GND"), track_on("track-vcc", "VCC")];
-
-    let (applied, named) = copper_named_after(&served, &netlist_moving_off("GND")).await;
-
-    assert_eq!(
-        named,
-        vec![[
-            json!("track_net_not_in_schematic"),
-            json!(null),
-            json!(null),
-            json!("track-gnd"),
-        ]],
+            .any(|note| {
+                note["code"] == "track_net_not_in_schematic"
+                    || note["code"] == "board_readback_differs"
+            }),
         "{applied:#}"
     );
     assert_eq!(
         applied["outcome"]["status"],
         if cfg!(unix) { "complete" } else { "partial" }
     );
+
+    served
+        .tracks
+        .lock()
+        .unwrap()
+        .push(track_on("track-orphan", "ORPHAN"));
+    let plan = served.dry_run(&netlist).await;
+    assert_eq!(plan["status"], "ready", "{plan:#}");
+    assert_eq!(plan["changes"], json!([]), "{plan:#}");
+    let orphan = vec![move_of("track", "track-orphan", "ORPHAN", "")];
+    assert_eq!(copper_moves(&plan), orphan, "{plan:#}");
+    let (is_error, applied) = served
+        .sync(
+            &netlist,
+            json!({ "dry_run": false, "expected_plan_revision": plan["plan_revision"] }),
+        )
+        .await;
+    assert!(!is_error, "{applied:#}");
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    assert_eq!(copper_moves(&applied), orphan, "{applied:#}");
+    // Read back, though no pad net change was acknowledged.
+    assert_eq!(
+        applied["coverage"]["copper_net_changes"],
+        json!({ "planned": 1, "applied": 1 }),
+        "{applied:#}"
+    );
+    assert_eq!(
+        held_track_nets(&served),
+        held(&[
+            ("track-vcc", "VCC"),
+            ("track-gnd", ""),
+            ("arc-gnd", ""),
+            ("track-orphan", "")
+        ])
+    );
 }
 
-/// #1224: KiCad 10.0.0 answers `GetConnectedItems` as unhandled. The apply
-/// says its check could not run, still reports the routed copper, and still
-/// names the track left on GND, which left the schematic.
+/// #1249: R1's pin 2 leaves the symbol, so its pad, GND's only one, takes
+/// no net. A pad on no net is no origin for KiCad's connectivity
+/// (`CN_CLUSTER::Add`), so the track routed to it stays on GND, which
+/// KiCad's Update PCB removes: the plan moves the track to no net.
+#[tokio::test]
+async fn copper_routed_only_to_a_pad_that_loses_its_net_goes_to_no_net() {
+    let served = served_r1_under_the_gnd_pour().await;
+    let track = track_on("track-routed", "GND");
+    *served.tracks.lock().unwrap() = vec![track.clone()];
+    served
+        .connected
+        .lock()
+        .unwrap()
+        .insert(pad_kiid(r1_pad("2")), vec![track]);
+    let netlist = netlist_moving_off("GND")
+        .replace(r#" (pin (num "2"))"#, "")
+        .replace(
+            "\n    (net (code \"2\") (name \"NEW_NET\") (class \"Default\")\n      (node (ref \"R1\") (pin \"2\") (pintype \"passive\")))))",
+            "))",
+        );
+
+    let (plan, acknowledged) = acknowledged_dry_run(&served, &netlist).await;
+
+    assert_eq!(
+        acknowledged,
+        json!([{"reference": "R1", "pad": "2", "from": "GND", "to": ""}])
+    );
+    assert_eq!(
+        track_moves(&plan),
+        [move_of("track", "track-routed", "GND", "")],
+        "{plan:#}"
+    );
+}
+
+/// #1224: KiCad 10.0.0 answers `GetConnectedItems` as unhandled. The dry
+/// run says the check could not run and, not knowing whether KiCad's commit
+/// moves the track on GND with R1's pad, leaves it (#1249). The apply still
+/// reports the routed copper and names the track left on GND, which left
+/// the schematic.
 #[tokio::test]
 async fn on_kicad_10_0_0_the_apply_notes_the_unchecked_copper_and_keeps_its_tally() {
     let served = served_r1_under_the_gnd_pour().await;
@@ -997,6 +1367,15 @@ async fn on_kicad_10_0_0_the_apply_notes_the_unchecked_copper_and_keeps_its_tall
         .push(track_on("track-gnd", "GND"));
     let netlist = netlist_moving_off("GND");
     let (plan, acknowledged) = acknowledged_dry_run(&served, &netlist).await;
+    assert_eq!(track_moves(&plan), [], "{plan:#}");
+    assert!(
+        plan["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["code"] == "connected_copper_unchecked"),
+        "{plan:#}"
+    );
 
     let (_, applied) = apply_acknowledged(&served, &netlist, &plan, &acknowledged).await;
 
@@ -1313,7 +1692,14 @@ async fn a_missing_post_apply_copper_or_drc_result_does_not_count_as_checked() {
 
         assert!(is_error, "{applied:#}");
         assert_eq!(applied["status"], "applied");
-        assert_eq!(applied["outcome"]["status"], "partial");
+        // The fault's track on GND, which KiCad removes, was moved to no
+        // net, and cannot be read back (#1249).
+        let outcome = if fault.is_some() {
+            "uncertain"
+        } else {
+            "partial"
+        };
+        assert_eq!(applied["outcome"]["status"], outcome, "{applied:#}");
         match reason {
             "no schematic parity result" => {
                 assert_eq!(applied["drc"]["violations"], 1);
@@ -1637,6 +2023,9 @@ async fn a_zone_follows_the_pad_kicad_joins_to_it() {
 async fn an_older_kicad_moves_a_zone_by_the_net_map_with_a_note() {
     let served = served_with_gnd_copper().await;
     served.report_kicad_version(10, 0, 0);
+    // Tracks on a schematic net or on no net cannot move, so the dry run
+    // does not read the pad's connected copper either (#1249).
+    *served.tracks.lock().unwrap() = vec![track_on("track-vcc", "VCC"), track_on("track-none", "")];
     served
         .connected
         .lock()
@@ -1692,14 +2081,101 @@ async fn the_plan_revision_covers_the_copper_moves() {
     assert_eq!(held_copper_nets(&served)[&pour_kiid()], "GND");
 }
 
-/// The board is read back after the commit: a via or zone KiCad left on
-/// its old net is reported, naming it.
+/// #1249: which tracks KiCad's commit moves is part of the plan too: a dry
+/// run that moved a track to no net does not apply once KiCad lists it as
+/// connected to R1's pad, though no net's copper count changed.
+#[tokio::test]
+async fn the_plan_revision_covers_the_track_moves() {
+    let served = served_r1_under_the_gnd_pour().await;
+    *served.tracks.lock().unwrap() = vec![track_on("track-gnd", "GND")];
+    let netlist = netlist_moving_off("GND");
+    let (plan, acknowledged) = acknowledged_dry_run(&served, &netlist).await;
+    assert_eq!(
+        track_moves(&plan),
+        [move_of("track", "track-gnd", "GND", "")],
+        "{plan:#}"
+    );
+    served
+        .connected
+        .lock()
+        .unwrap()
+        .insert(pad_kiid(r1_pad("2")), vec![track_on("track-gnd", "GND")]);
+
+    let (_, refused) = apply_acknowledged(&served, &netlist, &plan, &acknowledged).await;
+
+    assert_eq!(refused["status"], "conflict", "{refused:#}");
+    assert!(
+        refused["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note["code"] == "stale_plan_revision"),
+        "{refused:#}"
+    );
+    assert_eq!(served.sent("BeginCommit"), 0);
+    assert_eq!(
+        held_track_nets(&served),
+        [("track-gnd".to_string(), "GND".to_string())]
+    );
+}
+
+/// #1249: KiCad answering the read of R1's connected copper with no payload,
+/// or with a message of another type, has not said the pad joins nothing:
+/// the plan moves no track off GND and says why, and the apply that leaves
+/// the track is partial.
+#[tokio::test]
+async fn a_connected_copper_reply_without_a_payload_moves_no_track() {
+    for fault in [
+        SyncReplyFault::CommandMissingPayload("GetConnectedItems"),
+        SyncReplyFault::CommandWrongReplyType("GetConnectedItems"),
+    ] {
+        let served = ServedSync::holding(HeldBoard {
+            footprints: vec![schematic_backed_resistor()],
+            zones: Vec::new(),
+            nets: vec!["VCC", "GND"],
+        })
+        .await;
+        served.hold_drc_report(r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#);
+        *served.tracks.lock().unwrap() = vec![track_on("track-gnd", "GND")];
+        *served.reply_fault.lock().unwrap() = Some(fault);
+
+        let netlist = netlist_moving_off("GND");
+        let (plan, acknowledged) = acknowledged_dry_run(&served, &netlist).await;
+
+        assert_eq!(plan["status"], "ready", "{plan:#}");
+        assert_eq!(track_moves(&plan), [], "{plan:#}");
+        assert!(
+            plan["diagnostics"].as_array().unwrap().iter().any(|note| {
+                note["code"] == "connected_copper_unchecked"
+                    && note["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("GetConnectedItems")
+            }),
+            "{fault:?}: {plan:#}"
+        );
+
+        let (_, applied) = apply_acknowledged(&served, &netlist, &plan, &acknowledged).await;
+
+        // The track it left is not known to be where KiCad leaves it.
+        assert_eq!(applied["status"], "applied", "{applied:#}");
+        assert_eq!(applied["outcome"]["status"], "partial", "{applied:#}");
+        assert_eq!(
+            held_track_nets(&served),
+            [("track-gnd".to_string(), "GND".to_string())]
+        );
+    }
+}
+
+/// The board is read back after the commit: a via, zone or track (#1249)
+/// KiCad left on its old net is reported, naming it.
 #[tokio::test]
 async fn copper_kicad_did_not_move_is_reported() {
     let served = served_with_gnd_copper().await;
     served
         .keeps_copper
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    *served.tracks.lock().unwrap() = vec![track_on("track-gnd", "GND")];
     let netlist = netlist_moving_off("GND");
     let (plan, acknowledged) = acknowledged_dry_run(&served, &netlist).await;
 
@@ -1714,7 +2190,7 @@ async fn copper_kicad_did_not_move_is_reported() {
         .map(|note| note["kiid"].as_str().unwrap().to_string())
         .collect::<Vec<_>>();
     differs.sort();
-    let mut expected = vec!["via-gnd".to_string(), pour_kiid()];
+    let mut expected = vec!["via-gnd".to_string(), "track-gnd".to_string(), pour_kiid()];
     expected.sort();
     assert_eq!(differs, expected, "{applied:#}");
     // The message reads as one sentence: no run of a source line's
@@ -1728,11 +2204,11 @@ async fn copper_kicad_did_not_move_is_reported() {
         let message = note["message"].as_str().unwrap();
         assert!(!message.contains("  "), "{message:?}");
         assert!(
-            message.contains("reads back on 'GND' after the sync moved it to '"),
+            message.contains("reads back on 'GND' after the sync asked KiCad to move it to '"),
             "{message:?}"
         );
     }
-    assert_eq!(applied["coverage"]["copper_net_changes"]["planned"], 2);
+    assert_eq!(applied["coverage"]["copper_net_changes"]["planned"], 3);
     assert_eq!(applied["coverage"]["copper_net_changes"]["applied"], 0);
 }
 

@@ -566,13 +566,14 @@ pub(super) fn verify_board_matches_what_was_sent<'a>(
     readback
 }
 
-/// Routed copper on the acknowledged nets, before and after the commit (#38).
+/// Routed copper on the acknowledged nets, before and after the commit (#38),
+/// from the copper and the `tracks` read after it.
 pub(super) fn acknowledged_apply_evidence(
-    client: &copperpour_ipc::KiCadIpcClient,
     snapshot: &LiveSnapshot,
     plan: &SyncPlan,
     copper: &CopperInventory,
-) -> Result<(Vec<RoutedCopper>, TrackNets)> {
+    tracks: &[CopperItem],
+) -> Result<Vec<RoutedCopper>> {
     let nets = plan
         .diagnostics
         .iter()
@@ -589,16 +590,15 @@ pub(super) fn acknowledged_apply_evidence(
             "a copper zone's net could not be read after the commit, so the routing tally is unknown"
         );
     }
-    let (after, tracks) = read_routed_copper(client, &snapshot.document, &copper.entries)?;
-    let routing = nets
+    let after = routed_copper(tracks, &copper.entries);
+    Ok(nets
         .into_iter()
         .map(|net| RoutedCopper {
             net: net.to_string(),
             before_count: before.get(net).copied().unwrap_or(0),
             after_count: after.get(net).copied().unwrap_or(0),
         })
-        .collect();
-    Ok((routing, tracks))
+        .collect())
 }
 
 /// The tracks, arcs and vias KiCad connects to one acknowledged pad change
@@ -690,6 +690,38 @@ pub(super) fn copper_connected_to_acknowledged_pads(
         }
     }
     Ok(connected)
+}
+
+/// The tracks, arcs and vias KiCad lists as connected to an acknowledged
+/// pad that the plan leaves to KiCad's commit (#1249). KiCad's connectivity
+/// moves copper routed to pads that all take one new net
+/// (`propagateConnections`, KiCad 10.0.8), and leaves alone copper routed
+/// only to pads that take two nets, or none, which is no origin
+/// (`CN_CLUSTER::Add`). Copper KiCad joins to a pad through a zone, which
+/// its connectivity does not follow (`SearchClusters( CSM_PROPAGATE )`), or
+/// by a route [`split_by_route`] does not follow, is left too: either may
+/// hold. It is counted for inspection after the apply.
+pub(super) fn carried_copper(connected: &[PadCopper]) -> BTreeSet<String> {
+    let mut new_nets = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for entry in connected {
+        for kiid in &entry.routed {
+            let nets = new_nets.entry(kiid).or_default();
+            if !entry.change.to.is_empty() {
+                nets.insert(&entry.change.to);
+            }
+        }
+    }
+    new_nets
+        .into_iter()
+        .filter(|(_, nets)| nets.len() == 1)
+        .map(|(kiid, _)| kiid)
+        .chain(
+            connected
+                .iter()
+                .flat_map(|entry| entry.to_inspect.iter().map(String::as_str)),
+        )
+        .map(str::to_string)
+        .collect()
 }
 
 /// An identity KiCad left out makes the check incomplete, not empty.
@@ -897,8 +929,7 @@ pub(super) fn copper_left_on_old_nets(
         let mut note = super::plan::conflict(
             "track_net_not_in_schematic",
             format!(
-                "{kind} {kiid} stays on '{net}', which left the schematic; KiCad's Update PCB \
-                 would leave it on no net. Reroute or delete it"
+                "{kind} {kiid} stays on '{net}', which left the schematic. Reroute or delete it"
             ),
             None,
         );
@@ -991,7 +1022,8 @@ pub(super) fn snapshot_board(
         .map(|net| (net.name.clone(), net.netcode))
         .collect::<BTreeMap<_, _>>();
     let copper = read_copper_items(client, &document)?;
-    let (routed_copper, _) = read_routed_copper(client, &document, &copper.entries)?;
+    let (tracks, track_items) = read_tracks(client, &document)?;
+    let routed_copper = routed_copper(&tracks, &copper.entries);
     let mut routed_nets = routed_copper.clone();
     if !copper.unreadable_zones.is_empty() {
         // A zone whose net cannot be read could pour any net, so every pad-net
@@ -1026,7 +1058,8 @@ pub(super) fn snapshot_board(
         net_codes,
         routed_copper: copper.unreadable_zones.is_empty().then_some(routed_copper),
         copper: copper.entries,
-        copper_items: copper.items,
+        tracks,
+        copper_items: copper.items.into_iter().chain(track_items).collect(),
         pad_owners,
         document,
     })
@@ -1098,27 +1131,34 @@ pub(super) fn read_copper_items(
 /// Each track's and arc's kind and net, by KIID.
 pub(super) type TrackNets = BTreeMap<String, (&'static str, String)>;
 
-/// Each net's routed copper: count tracks and arcs and reuse the exact via
-/// and zone observations used to plan or verify moves. The tracks and arcs
-/// read come with it.
-fn read_routed_copper(
+/// The board's tracks and arcs, in KiCad's order, and each as KiCad listed
+/// it, by KIID.
+pub(super) fn read_tracks(
     client: &copperpour_ipc::KiCadIpcClient,
     document: &copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
-    copper: &[CopperItem],
-) -> Result<(BTreeMap<String, usize>, TrackNets)> {
+) -> Result<(Vec<CopperItem>, BTreeMap<String, prost_types::Any>)> {
     use copperpour_ipc::gen::kiapi;
     use kiapi::common::types::KiCadObjectType as ObjectType;
 
-    let net_name =
-        |net: Option<kiapi::board::types::Net>| net.map(|net| net.name).unwrap_or_default();
-    let mut tracks = TrackNets::new();
+    let mut tracks = Vec::new();
+    let mut items = BTreeMap::new();
+    let mut listed = |kind, kiid: String, net: Option<kiapi::board::types::Net>, item| {
+        tracks.push(CopperItem {
+            kind,
+            kiid: kiid.clone(),
+            net: net.map(|net| net.name).unwrap_or_default(),
+            name: String::new(),
+        });
+        items.insert(kiid, item);
+    };
     for (kiid, track) in client.read_item_inventory_in_order::<kiapi::board::types::Track>(
         document,
         ObjectType::KotPcbTrace,
         "kiapi.board.types.Track",
         |track| track.id.as_ref(),
     )? {
-        tracks.insert(kiid, ("track", net_name(track.net)));
+        let item = copperpour_ipc::builders::pack_any(&track, "kiapi.board.types.Track");
+        listed(CopperKind::Track, kiid, track.net, item);
     }
     for (kiid, arc) in client.read_item_inventory_in_order::<kiapi::board::types::Arc>(
         document,
@@ -1126,18 +1166,40 @@ fn read_routed_copper(
         "kiapi.board.types.Arc",
         |arc| arc.id.as_ref(),
     )? {
-        tracks.insert(kiid, ("arc", net_name(arc.net)));
+        let item = copperpour_ipc::builders::pack_any(&arc, "kiapi.board.types.Arc");
+        listed(CopperKind::Arc, kiid, arc.net, item);
     }
+    Ok((tracks, items))
+}
+
+/// Each of `tracks` as [`TrackNets`] holds it.
+pub(super) fn track_nets(tracks: &[CopperItem]) -> TrackNets {
+    tracks
+        .iter()
+        .map(|track| {
+            let kind = if track.kind == CopperKind::Arc {
+                "arc"
+            } else {
+                "track"
+            };
+            (track.kiid.clone(), (kind, track.net.clone()))
+        })
+        .collect()
+}
+
+/// Each net's routed copper: its tracks, arcs, vias and zones, from the
+/// exact observations used to plan or verify moves.
+fn routed_copper(tracks: &[CopperItem], copper: &[CopperItem]) -> BTreeMap<String, usize> {
     let mut routed_nets = BTreeMap::new();
     for net in tracks
-        .values()
-        .map(|(_, net)| net)
-        .chain(copper.iter().map(|item| &item.net))
+        .iter()
+        .chain(copper)
+        .map(|item| &item.net)
         .filter(|net| !net.is_empty())
     {
         *routed_nets.entry(net.clone()).or_insert(0) += 1;
     }
-    Ok((routed_nets, tracks))
+    routed_nets
 }
 
 /// Convert one live KiCad footprint into the planner's board-side view.
@@ -1672,15 +1734,18 @@ pub(super) fn connected_zone_pads(
     Ok(found)
 }
 
-/// Each via and copper zone the plan moves, as `UpdateItems` receives it:
-/// the item KiCad listed with only its net changed. KiCad finds the net by
-/// name, so a net the commit's pads bring is found too
-/// (`BOARD_CONNECTED_ITEM::UnpackNet`).
+/// Each item the plan moves, as `UpdateItems` receives it: the item KiCad
+/// listed with only its net changed. KiCad finds the net by name, so a net
+/// the commit's pads bring is found too, and an empty name finds net 0 (no
+/// net), which KiCad registers under the empty name (`BOARD_CONNECTED_ITEM::UnpackNet`,
+/// `NETINFO_LIST::NETINFO_LIST`, KiCad 10.0.8).
 pub(super) fn copper_net_updates(
     plan: &SyncPlan,
     snapshot: &LiveSnapshot,
 ) -> Result<Vec<prost_types::Any>> {
-    use copperpour_ipc::gen::kiapi::board::types::{zone::Settings, Net, NetCode, Via, Zone};
+    use copperpour_ipc::gen::kiapi::board::types::{
+        zone::Settings, Arc, Net, NetCode, Track, Via, Zone,
+    };
 
     plan.copper_net_changes
         .iter()
@@ -1711,6 +1776,18 @@ pub(super) fn copper_net_updates(
                     };
                     copper.net = Some(net);
                     copperpour_ipc::builders::pack_any(&zone, "kiapi.board.types.Zone")
+                }
+                CopperKind::Track => {
+                    let mut track = Track::decode(item.value.as_slice())
+                        .context("KiCad listed an invalid track")?;
+                    track.net = Some(net);
+                    copperpour_ipc::builders::pack_any(&track, "kiapi.board.types.Track")
+                }
+                CopperKind::Arc => {
+                    let mut arc = Arc::decode(item.value.as_slice())
+                        .context("KiCad listed an invalid arc")?;
+                    arc.net = Some(net);
+                    copperpour_ipc::builders::pack_any(&arc, "kiapi.board.types.Arc")
                 }
             })
         })

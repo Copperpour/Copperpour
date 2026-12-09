@@ -448,6 +448,131 @@ fn schematic_sync_apply_then_dry_run_is_noop() {
     assert_eq!(after["status"], "noop", "apply did not converge: {after}");
 }
 
+/// Each track's, arc's and via's net by KIID, and each footprint pad's by
+/// `<reference>.<number>`, as a saved board holds them.
+fn saved_nets(text: &str) -> std::collections::BTreeMap<String, String> {
+    let tree = parse_sexp(text).unwrap();
+    let net = |node: &SexpNode| {
+        node.find("net")
+            .and_then(|net| net.get(1))
+            .and_then(SexpNode::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut nets = std::collections::BTreeMap::new();
+    for item in ["segment", "arc", "via"]
+        .into_iter()
+        .flat_map(|kind| tree.find_all(kind))
+    {
+        let kiid = item.find("uuid").and_then(|uuid| uuid.get(1)).unwrap();
+        nets.insert(kiid.as_str().unwrap().to_string(), net(item));
+    }
+    for footprint in tree.find_all("footprint") {
+        let reference = footprint
+            .find_all("property")
+            .into_iter()
+            .find(|property| property.get(1).and_then(SexpNode::as_str) == Some("Reference"))
+            .and_then(|property| property.get(2))
+            .and_then(SexpNode::as_str)
+            .unwrap();
+        for pad in footprint.find_all("pad") {
+            let number = pad.get(1).and_then(SexpNode::as_str).unwrap();
+            nets.insert(format!("{reference}.{number}"), net(pad));
+        }
+    }
+    nets
+}
+
+/// #1249: on this project (`pcb_sync_unused_net_kicad10/README.md`), KiCad
+/// 10.0.8's Update PCB from Schematic removed `/A5`, R1's old net, and left
+/// the B.Cu track on it, which the pad does not connect, on no net; R2's and
+/// R3's tracks went to `/B6` with their pads. After the sync's acknowledged
+/// apply and a save, every pad and track is on the net KiCad's own saved
+/// board has.
+#[test]
+#[ignore = "requires a running KiCad GUI and the disposable open board"]
+fn schematic_sync_leaves_copper_where_kicad_update_pcb_leaves_it() {
+    let board = std::path::PathBuf::from(
+        test_env("LIVE_KICAD_BOARD")
+            .expect("COPPERPOUR_LIVE_KICAD_BOARD must name the disposable open board"),
+    );
+    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let schematic = board.with_file_name("t1224b.kicad_sch");
+    std::fs::write(
+        &schematic,
+        include_bytes!(
+            "../../copperpour-core/tests/fixtures/pcb_sync_unused_net_kicad10/t1224b.kicad_sch"
+        ),
+    )
+    .unwrap();
+    let ipc = KiCadIpcClient::new(&socket);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match ipc.find_open_board(&board) {
+            Ok(_) => break,
+            Err(error)
+                if error.to_string().contains("AS_NOT_READY")
+                    && std::time::Instant::now() < deadline => {}
+            Err(error) => panic!("KiCad did not open the disposable board: {error:#}"),
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let mut mcp = McpProcess::spawn(&socket);
+    mcp.tool("load_toolset", json!({"name": "sch_export"}));
+    let mut sync = |arguments: Value| {
+        let response = mcp.request(
+            "tools/call",
+            json!({"name": "update_pcb_from_schematic", "arguments": arguments}),
+        );
+        tool_body(&response["result"])
+    };
+    let mut arguments = json!({"schematic": schematic, "board": board, "dry_run": true});
+
+    let refused = sync(arguments.clone());
+    assert_eq!(refused["status"], "conflict", "{refused:#}");
+    let acknowledged = refused["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|note| note["code"] == "routed_pad_net_change")
+        .map(|note| {
+            let mut change = note["net_change"].clone();
+            change["reference"] = note["reference"].clone();
+            change
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(acknowledged.len(), 3, "{refused:#}");
+    arguments["acknowledged_net_changes"] = json!(acknowledged);
+    let plan = sync(arguments.clone());
+    assert_eq!(plan["status"], "ready", "{plan:#}");
+    assert_eq!(
+        plan["copper_net_changes"],
+        json!([{
+            "kind": "track",
+            "kiid": "5570c215-cfab-4402-8c4f-c9532dd342d1",
+            "from": "/A5",
+            "to": ""
+        }]),
+        "{plan:#}"
+    );
+    arguments["dry_run"] = json!(false);
+    arguments["expected_plan_revision"] = plan["plan_revision"].clone();
+    let applied = sync(arguments);
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    assert_eq!(
+        applied["coverage"]["copper_net_changes"],
+        json!({"planned": 1, "applied": 1}),
+        "{applied:#}"
+    );
+    ipc.save_board().unwrap();
+    let saved = saved_nets(&std::fs::read_to_string(&board).unwrap());
+    let updated = saved_nets(include_str!(
+        "../../copperpour-core/tests/fixtures/pcb_sync_unused_net_kicad10/t1224b.updated.kicad_pcb"
+    ));
+    assert_eq!(saved, updated);
+    assert_eq!(updated["5570c215-cfab-4402-8c4f-c9532dd342d1"], "");
+}
+
 /// #1199: a board drawn next to KiCad's coordinate limit leaves no room to
 /// stage an addition, so the sync refuses its plan as `plan_blocked` in the
 /// dry run and the apply, and KiCad's footprints stay as they were. The
