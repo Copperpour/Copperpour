@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::router::ToolRouter;
+use crate::test_support::{served_tool, spelled};
 use crate::tools::ServerConfig;
 use std::sync::Arc;
 
@@ -166,16 +167,28 @@ async fn a_parent_whose_chain_loops_is_refused() {
         .replace(&header("D_Schottky"), &extends("D_Schottky", "GND"))
         .replace(&header("GND"), &extends("GND", "D_Schottky"));
     let to_itself = LIBRARY.replace(&header("D_Schottky"), &extends("D_Schottky", "D_Schottky"));
+    // `G{slash}1` and `G/1` are one symbol (#1304).
+    let through_spelling = spelled(
+        &LIBRARY
+            .replace(&header("D_Schottky"), &extends("D_Schottky", "G/1"))
+            .replace(&header("GND"), &extends("GND", "D_Schottky")),
+        "GND",
+        "G{slash}1",
+    );
     for (source, cycle) in [
         (through_gnd, "D_Schottky -> GND -> D_Schottky"),
         (to_itself, "D_Schottky -> D_Schottky"),
+        (through_spelling, "D_Schottky -> G/1 -> D_Schottky"),
     ] {
         let (_dir, path) = library();
         std::fs::write(&path, &source).unwrap();
-        let (refused, body) = derive(&path, json!({"parent": "D_Schottky", "name": "X1"})).await;
+        let args = json!({"library_path": path, "parent": "D_Schottky", "name": "X1"});
+        let (refused, body, captured) = served_tool("derive_symbol", args).await;
         assert!(refused, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
         assert_eq!(body["error"]["field"], "parent", "{body}");
         assert!(body.to_string().contains(cycle), "{body}");
+        assert_eq!(captured, 0, "{body}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
     }
 }
@@ -187,7 +200,7 @@ async fn bad_requests_are_refused_before_writing() {
     let (_dir, path) = library();
     for (args, field) in [
         (json!({"parent": "D_Schottky", "name": "GND"}), "name"),
-        (json!({"parent": "Missing", "name": "X1"}), "symbol_name"),
+        (json!({"parent": "Missing", "name": "X1"}), "parent"),
         (
             json!({"parent": "D_Schottky", "name": "X1", "keep_footprint": "yes"}),
             "keep_footprint",
@@ -207,6 +220,172 @@ async fn bad_requests_are_refused_before_writing() {
         assert_eq!(body["error"]["field"], field, "{args}: {body}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), LIBRARY, "{args}");
     }
+}
+
+/// KiCad reads `{slash}` as '/' in a symbol's name and in its `(extends …)`
+/// (`SCH_IO_KICAD_SEXPR_PARSER::parseLibSymbol`), so `D{slash}1` and `D/1`
+/// name one symbol (#1304). Through `tools/call`, with no issue report, a
+/// name the library has in the other spelling is refused, naming the stored
+/// spelling, as are a missing
+/// parent and a parent the library holds in both spellings. A parent written
+/// the other way is found, either way round, and extended as the library
+/// writes it.
+#[tokio::test]
+async fn kicads_slash_escape_names_the_same_symbol() {
+    let (start, end) = symbol_block(LIBRARY, "D_Schottky").unwrap();
+    let both = format!(
+        "{}\n\t{}",
+        &LIBRARY[..end],
+        spelled(&LIBRARY[start..], "D_Schottky", "D/1")
+    );
+    let both = spelled(&both, "D_Schottky", "D{slash}1");
+    for (source, args, kind, field, diagnostic) in [
+        (
+            spelled(LIBRARY, "D_Schottky", "D{slash}1"),
+            json!({"parent": "GND", "name": "D/1"}),
+            "invalid_argument",
+            json!("name"),
+            "the library already has a symbol named 'D/1' (stored as 'D{slash}1')",
+        ),
+        (
+            spelled(LIBRARY, "D_Schottky", "D/1"),
+            json!({"parent": "GND", "name": "D{slash}1"}),
+            "invalid_argument",
+            json!("name"),
+            "the library already has a symbol named 'D{slash}1' (stored as 'D/1')",
+        ),
+        (
+            LIBRARY.to_string(),
+            json!({"parent": "D_Schottky", "name": "GND"}),
+            "invalid_argument",
+            json!("name"),
+            "the library already has a symbol named 'GND'",
+        ),
+        (
+            LIBRARY.to_string(),
+            json!({"parent": "Missing", "name": "X1"}),
+            "invalid_argument",
+            json!("parent"),
+            "no symbol named 'Missing' in the library",
+        ),
+        (
+            both,
+            json!({"parent": "D/1", "name": "X1"}),
+            "ambiguous_target",
+            json!(null),
+            "defines 2 symbols named 'D/1'",
+        ),
+    ] {
+        let (_dir, path) = library();
+        std::fs::write(&path, &source).unwrap();
+        let mut args = args;
+        args["library_path"] = json!(path);
+        let (refused, body, captured) = served_tool("derive_symbol", args).await;
+        assert!(refused, "{body}");
+        assert_eq!(body["error"]["kind"], kind, "{body}");
+        assert_eq!(body["error"]["field"], field, "{body}");
+        if kind == "invalid_argument" {
+            assert_eq!(body["error"]["reason"], diagnostic, "{body}");
+        } else {
+            assert!(body.to_string().contains(diagnostic), "{body}");
+        }
+        assert_eq!(captured, 0, "{body}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    }
+
+    for (stored, other) in [("D{slash}1", "D/1"), ("D/1", "D{slash}1")] {
+        let (_dir, path) = library();
+        std::fs::write(&path, spelled(LIBRARY, "D_Schottky", stored)).unwrap();
+        let (refused, body) = derive(&path, json!({"parent": other, "name": "X1"})).await;
+        assert!(!refused, "{other}: {body}");
+        assert_eq!(body["parent"], stored, "{body}");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains(&format!("(extends \"{stored}\")")),
+            "{written}"
+        );
+    }
+}
+
+/// A chain whose `(extends …)` names its parent in the other spelling is
+/// followed as KiCad links it (#1304). `AAA` extends `B/1`, stored as
+/// `B{slash}1`, which extends `D_Schottky`: a symbol derived from `AAA` shows
+/// `D_Schottky`'s two pins and three lines, and, as `AAA` has none of its
+/// own, `B{slash}1`'s keywords. `GND_ISO` extends `G/1`, stored as
+/// `G{slash}1`, the power symbol `GND`, and takes its attributes: a symbol
+/// derived from `GND_ISO` is a power symbol, and as `A0`, of depth 2, goes
+/// before `AAA`, of depth 2 too, in KiCad's save order.
+#[tokio::test]
+async fn a_chain_through_the_other_spelling_is_followed() {
+    let mut source = spelled(DERIVED, "BAT54J", "B{slash}1")
+        .replace("(extends \"BAT54J\")", "(extends \"B/1\")");
+    source = spelled(&source, "GND", "G{slash}1").replace("(extends \"GND\")", "(extends \"G/1\")");
+    // GND's is the last of the two `in_bom`, AAA's the last keywords.
+    let at = source.rfind("(in_bom yes)").unwrap();
+    source.replace_range(at..at + "(in_bom yes)".len(), "(in_bom no)");
+    let keywords = "(property \"ki_keywords\" \"diode Schottky\"";
+    let at = source.rfind(keywords).unwrap();
+    source.replace_range(at..at + keywords.len(), "(property \"ki_keywords\" \"\"");
+    let (_dir, path) = library();
+    std::fs::write(&path, &source).unwrap();
+
+    let (refused, body) = derive(&path, json!({"parent": "AAA", "name": "Y1"})).await;
+    assert!(!refused, "{body}");
+    let pins: Vec<_> = body["pins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pin| pin["number"].as_str().unwrap())
+        .collect();
+    assert_eq!(pins, ["1", "2"], "{body}");
+    assert_eq!(body["graphics"].as_array().map(Vec::len), Some(3), "{body}");
+    assert_eq!(
+        body["properties"]["ki_keywords"], "diode Schottky",
+        "{body}"
+    );
+
+    let (refused, body) = derive(&path, json!({"parent": "GND_ISO", "name": "A0"})).await;
+    assert!(!refused, "{body}");
+    assert_eq!(body["properties"]["Value"], "A0", "{body}");
+    let written = std::fs::read_to_string(&path).unwrap();
+    let at = |name: &str| written.find(&format!("(symbol \"{name}\"")).unwrap();
+    assert!(at("A0") < at("AAA"), "{written}");
+    let root = copperpour_sexp::parse_sexp(&written).unwrap();
+    let iso = root
+        .find_all("symbol")
+        .into_iter()
+        .find(|symbol| symbol.get(1).and_then(|name| name.as_str()) == Some("GND_ISO"))
+        .unwrap();
+    let iso = crate::tools::library::symbol_info(&written, &root, iso, "GND_ISO");
+    assert_eq!(iso["attributes"]["in_bom"], false, "{iso}");
+}
+
+/// A symbol that extends itself in the other spelling ends its chain there,
+/// as KiCad's `GetSafeRootSymbol` stops at a cycle (#1304): `BAT54J` extends
+/// `D/1`, stored as `D{slash}1`, which extends `D/1`, so its info lists
+/// `D{slash}1`'s two pins instead of following the chain forever.
+#[test]
+fn a_chain_ends_at_a_symbol_extending_itself_in_the_other_spelling() {
+    let source = spelled(DERIVED, "D_Schottky", "D{slash}1")
+        .replace("(extends \"D_Schottky\")", "(extends \"D/1\")")
+        .replacen(
+            "(symbol \"D{slash}1\"\n",
+            "(symbol \"D{slash}1\"\n\t\t(extends \"D/1\")\n",
+            1,
+        );
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let root = copperpour_sexp::parse_sexp(&source).unwrap();
+        let symbol = root
+            .find_all("symbol")
+            .into_iter()
+            .find(|symbol| symbol.get(1).and_then(|name| name.as_str()) == Some("BAT54J"))
+            .unwrap();
+        let info = crate::tools::library::symbol_info(&source, &root, symbol, "BAT54J");
+        let _ = sender.send(info["pins"].as_array().map(Vec::len));
+    });
+    let pins = receiver.recv_timeout(std::time::Duration::from_secs(60));
+    assert_eq!(pins, Ok(Some(2)));
 }
 
 /// The answer is the new symbol as get_symbol_info reports it (#834): its

@@ -21,6 +21,7 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::library::{is_on_symbol_grid, skip_sexp_token, validate_graphics, SYMBOL_FILLS};
+use crate::tools::symbol_derive::{entries, named};
 use crate::tools::symbol_fields::{header, symbol_block, unusable, write_checked};
 use crate::tools::symbol_pins::{derived_from, extends};
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
@@ -393,6 +394,7 @@ fn graphics_of(source: &str, symbol: (usize, usize), name: &str) -> Result<Vec<G
 fn graphics_owner(source: &str, name: &str) -> Result<(String, (usize, usize)), String> {
     let mut seen = std::collections::BTreeSet::new();
     let mut current = name.to_owned();
+    let mut library = None;
     loop {
         let block = symbol_block(source, &current)
             .map_err(|_| format!("the library does not define '{current}' exactly once"))?;
@@ -402,7 +404,10 @@ fn graphics_owner(source: &str, name: &str) -> Result<(String, (usize, usize)), 
                 if !seen.insert(current.clone()) {
                     return Err(format!("the extends chain of '{name}' loops"));
                 }
-                current = parent;
+                // The parent as the library writes its name, which may
+                // spell '/' as `{slash}`.
+                let library = library.get_or_insert_with(|| entries(source));
+                current = named(library, &parent).map_or(parent, |entry| entry.name.clone());
             }
         }
     }

@@ -209,6 +209,63 @@ impl Drop for MockIpcServer {
     }
 }
 
+/// A `tools/call` of `tool` through the MCP handler, every toolset loaded and
+/// issue capture on in a store of its own: whether it answered with
+/// `isError`, its answer parsed, and how many issue reports it captured.
+pub(crate) async fn served_tool(
+    tool: &str,
+    arguments: serde_json::Value,
+) -> (bool, serde_json::Value, usize) {
+    let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        ipc_address: "ipc:///nonexistent-copperpour-served-tool.sock".to_string(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, _sent) = isolated_issue_reporter(&handler);
+    let result = handler
+        .handle_message(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments }
+        }))
+        .await
+        .unwrap()
+        .result
+        .expect("tools/call returned a JSON-RPC result");
+    #[cfg(feature = "issue-reporting")]
+    let captured = reporter.list_pending().len();
+    #[cfg(not(feature = "issue-reporting"))]
+    let captured = 0;
+    let text = result["content"][0]["text"].as_str().unwrap();
+    (
+        result["isError"] == true,
+        serde_json::from_str(text).unwrap(),
+        captured,
+    )
+}
+
+/// `source` with the symbol `old` named `new`, and every symbol whose name
+/// starts with `old_` and a digit, as its unit blocks are (`old_<unit>_<body style>`);
+/// fields and the `(extends …)` of other symbols stay as they are.
+pub(crate) fn spelled(source: &str, old: &str, new: &str) -> String {
+    (0..10).fold(
+        source.replace(
+            &format!("(symbol \"{old}\"\n"),
+            &format!("(symbol \"{new}\"\n"),
+        ),
+        |text, unit| {
+            text.replace(
+                &format!("(symbol \"{old}_{unit}"),
+                &format!("(symbol \"{new}_{unit}"),
+            )
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

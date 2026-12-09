@@ -6,6 +6,7 @@ use super::lib_tables::{
 };
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
+use crate::tools::symbol_fields::{kicad_name, same_symbol};
 use crate::tools::{get_path, require_str, ToolContext};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
@@ -115,18 +116,18 @@ fn pin_owner<'a>(root: &'a SexpNode, sym_node: &'a SexpNode) -> &'a SexpNode {
     let mut visited = std::collections::HashSet::new();
     let mut current = sym_node;
     while let Some(name) = current.get(1).and_then(|n| n.as_str()) {
-        visited.insert(name);
+        visited.insert(kicad_name(name));
         let Some(base_name) = current.find_str("extends") else {
             break;
         };
-        let Some(base) = root
-            .find_all("symbol")
-            .into_iter()
-            .find(|s| s.get(1).and_then(|n| n.as_str()) == Some(base_name))
-        else {
+        let Some(base) = root.find_all("symbol").into_iter().find(|s| {
+            s.get(1)
+                .and_then(|n| n.as_str())
+                .is_some_and(|name| same_symbol(name, base_name))
+        }) else {
             break;
         };
-        if visited.contains(base_name) {
+        if visited.contains(&kicad_name(base_name)) {
             break;
         }
         current = base;
@@ -1129,10 +1130,11 @@ pub(crate) fn symbol_info(
     let parent = sym_node.find_str("extends");
     let attribute_source = match parent {
         None => Some(sym_node),
-        Some(parent) => root
-            .find_all("symbol")
-            .into_iter()
-            .find(|s| s.get(1).and_then(|n| n.as_str()) == Some(parent)),
+        Some(parent) => root.find_all("symbol").into_iter().find(|s| {
+            s.get(1)
+                .and_then(|n| n.as_str())
+                .is_some_and(|name| same_symbol(name, parent))
+        }),
     };
     let mut attributes = serde_json::Map::new();
     for (flag, default) in crate::tools::symbol_fields::SYMBOL_FLAGS {
