@@ -309,8 +309,9 @@ fn shift_raw(node: &mut RawNode, dx: f64, dy: f64) {
 }
 
 /// A pin by the identity a move preserves: its owner's UUID, unit, and its
-/// place in the owner's pin list (both trees embed the same definitions). A
-/// sheet pin's place counts only the pins with its name on that sheet.
+/// place in the owner's pins ordered by library position, since another body
+/// style can list the same pins in another order. A sheet pin's place counts
+/// only the pins with its name on that sheet.
 type PinKey = (String, u32, usize, String);
 
 /// Each pin's net root, net name, and how a refusal names the pin.
@@ -346,12 +347,7 @@ fn collect_pin_nets(
         }
     };
     let mut nets = BTreeMap::new();
-    let placed = if matches!(comparison, NetComparison::Cleanup) {
-        crate::tools::drawn_symbol_pins(tree)
-    } else {
-        crate::tools::resolved_placed_pins_by_reference(tree)
-    }?;
-    for (inst, pins) in placed {
+    for (inst, mut pins) in crate::tools::drawn_symbol_pins(tree)? {
         if inst
             .uuid
             .as_deref()
@@ -360,6 +356,11 @@ fn collect_pin_nets(
             continue;
         }
         let symbol = inst.uuid.clone().unwrap_or_else(|| inst.reference.clone());
+        pins.sort_by(|(a, _), (b, _)| {
+            a.local_x
+                .total_cmp(&b.local_x)
+                .then(a.local_y.total_cmp(&b.local_y))
+        });
         for (ordinal, (pin, transform)) in pins.into_iter().enumerate() {
             let label = format!("{} pin {}", inst.reference, pin.number);
             let (x, y) = graph.pin_position(&pin, transform);
