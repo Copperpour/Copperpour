@@ -8,7 +8,6 @@ members = [
     "crates/copperpour-schematic-editor",
     "crates/copperpour-render",
     "crates/copperpour-viewer",
-    "crates/copperpour-vcs",
     "xtask",
 ]
 
@@ -95,12 +94,6 @@ usvg = "0.48"
 resvg = "=0.48.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
-# Pure-Rust git for the vcs toolset (copperpour-vcs). No libgit2, no C.
-# Keep only the minimal plumbing copperpour-vcs uses today (`sha1` selects
-# gix-hash's SHA-1 backend so gix compiles with default-features = false);
-# add features like `status` or `worktree-mutation` back only when used.
-gix = { version = "0.91", default-features = false, features = ["sha1"] }
-
 # Internal crates
 copperpour-sexp = { path = "crates/copperpour-sexp" }
 copperpour-ipc = { path = "crates/copperpour-ipc" }
@@ -109,7 +102,6 @@ copperpour-core = { path = "crates/copperpour-core", default-features = false }
 copperpour-schematic-editor = { path = "crates/copperpour-schematic-editor" }
 copperpour-render = { path = "crates/copperpour-render" }
 copperpour-viewer = { path = "crates/copperpour-viewer" }
-copperpour-vcs = { path = "crates/copperpour-vcs" }
 
 # Full debuginfo doubles the workspace test compile (221 s vs 109 s, #291).
 # Backtraces keep file:line; CARGO_PROFILE_DEV_DEBUG=true restores variables.
