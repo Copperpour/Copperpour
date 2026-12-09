@@ -41,8 +41,9 @@ that gets no reply drops the commit, and is uncertain only if KiCad doesn't
 confirm the drop. A lost `BeginCommit` reply leaves no commit to drop, so it is
 uncertain too: no update was sent, but the commit may still be open. A missing
 `GetItems` reply, or one naming another board, is refused, not read as a board
-without routing. The board text and the `GetItemsById` replies must name the
-requested board too.
+without routing. A `GetItemsById` reply naming another board is refused too,
+and the board text must name the requested board. These refusals come before
+anything is planned, as `handler_error`: KiCad shouldn't send such a reply.
 
 A reply that arrives late inside the commit is recovered as
 `set_via_positions` recovers one:

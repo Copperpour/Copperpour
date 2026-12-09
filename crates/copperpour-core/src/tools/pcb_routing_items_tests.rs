@@ -748,7 +748,8 @@ async fn an_inventory_reply_naming_another_board_is_refused() {
 }
 
 /// A `GetItemsById` reply whose header names another board is refused before
-/// anything is planned.
+/// anything is planned. KiCad shouldn't send one, so it is served as an
+/// unexpected failure (`handler_error`), as for the `GetItems` case.
 #[tokio::test]
 async fn an_item_reply_naming_another_board_is_refused() {
     let mut state = fixture();
@@ -761,6 +762,7 @@ async fn an_item_reply_naming_another_board_is_refused() {
         )
         .await;
     assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
     assert!(body.get("plan_revision").is_none(), "{body}");
     assert!(
         body.to_string()
@@ -793,7 +795,8 @@ async fn an_unrequested_item_in_a_uuid_reply_is_refused() {
 }
 
 /// A board text whose reply names another board is refused before anything
-/// is planned.
+/// is planned. KiCad shouldn't send one, so it is served as an unexpected
+/// failure (`handler_error`), as for the `GetItems` case.
 #[tokio::test]
 async fn a_board_text_naming_another_board_is_refused() {
     let mut state = fixture();
@@ -803,6 +806,7 @@ async fn a_board_text_naming_another_board_is_refused() {
         .call("set_routing_lock", json!({"locked": true, "all": true}))
         .await;
     assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
     assert!(body.get("plan_revision").is_none(), "{body}");
     assert!(
         body.to_string()
