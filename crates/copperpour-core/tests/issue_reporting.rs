@@ -1184,9 +1184,10 @@ async fn scrubbing_strips_project_path_home_and_prior_tool_arguments() {
     );
     assert!(captured[0].server_name.is_none());
     assert!(captured[0].user.is_none());
+    let expected_version = copperpour_core::guidance::build_version_label();
     assert_eq!(
         captured[0].release.as_deref(),
-        Some(format!("copperpour@{}", env!("CARGO_PKG_VERSION")).as_str())
+        Some(format!("copperpour@{expected_version}").as_str())
     );
 }
 

@@ -856,6 +856,7 @@ mod imp {
                 found.count = found.count.saturating_add(1);
                 found.updated_at_ms = now;
                 found.payload.occurrences = found.count;
+                found.payload.version = payload.version;
                 let updated = found.clone();
                 self.write_report_file(&updated)?;
                 return Ok(updated);
@@ -1284,7 +1285,9 @@ mod imp {
                     let dsn = sentry::types::Dsn::from_str(dsn_str).ok()?;
                     let mut opts = sentry::ClientOptions::default();
                     opts.dsn = Some(dsn);
-                    opts.release = Some(format!("copperpour@{}", env!("CARGO_PKG_VERSION")).into());
+                    opts.release = Some(
+                        format!("copperpour@{}", crate::guidance::build_version_label()).into(),
+                    );
                     opts.send_default_pii = false;
                     opts.server_name = None;
                     opts.default_integrations = false;
@@ -1372,7 +1375,7 @@ mod imp {
                 error_kind: Some("panic".to_string()),
                 workaround: None,
                 source: "panic".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
+                version: crate::guidance::build_version_label(),
                 features: compiled_features(),
                 os: std::env::consts::OS.to_string(),
                 arch: std::env::consts::ARCH.to_string(),
@@ -1424,7 +1427,7 @@ mod imp {
                 error_kind: Some(error_kind.to_string()),
                 workaround: None,
                 source: error_kind.to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
+                version: crate::guidance::build_version_label(),
                 features: compiled_features(),
                 os: std::env::consts::OS.to_string(),
                 arch: std::env::consts::ARCH.to_string(),
@@ -2505,6 +2508,121 @@ mod imp {
             old.updated_at_ms = unix_ms();
             std::fs::write(&path, serde_json::to_string(&old).unwrap()).unwrap();
             assert_eq!(store.list().len(), 1);
+        }
+
+        #[test]
+        fn sentry_client_and_captured_reports_record_full_build_version() {
+            let dir = tempfile::tempdir().unwrap();
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let reporter = IssueReporter::with_overrides(
+                IssueReportingConfig::default(),
+                None,
+                Some(dir.path().to_path_buf()),
+                Some(DEFAULT_SENTRY_DSN.to_string()),
+                Some(Arc::new(RecordingFactory { events })),
+                "stdio".to_string(),
+                None,
+            );
+            let expected_version = crate::guidance::build_version_label();
+            let expected_release = format!("copperpour@{expected_version}");
+
+            let client = reporter.sentry_client().expect("valid DSN");
+            assert_eq!(
+                client.options().release.as_deref(),
+                Some(expected_release.as_str())
+            );
+
+            let panic_report = reporter
+                .capture_panic("test panic", Some("src/lib.rs:1:1"))
+                .expect("panic report stored");
+            assert_eq!(panic_report.payload.version, expected_version);
+
+            reporter
+                .capture_tool_error(
+                    "get_pcb_info",
+                    "handler_error",
+                    "simulated failure",
+                    None,
+                    None,
+                    vec![],
+                )
+                .expect("tool error notice");
+            let stored = reporter.list_pending();
+            let tool_report = stored
+                .iter()
+                .find(|r| r.payload.tool.as_deref() == Some("get_pcb_info"))
+                .expect("tool error report stored");
+            assert_eq!(tool_report.payload.version, expected_version);
+
+            let formatted_dev =
+                crate::guidance::format_build_version("0.19.0", Some("A1B2C3D49999"));
+            assert_eq!(formatted_dev, "0.19.0+a1b2c3d4");
+            let dev_event = build_sentry_event(
+                &IssueReportPayload {
+                    version: formatted_dev,
+                    ..panic_report.payload.clone()
+                },
+                None,
+            );
+            assert_eq!(
+                dev_event.release.as_deref(),
+                Some("copperpour@0.19.0+a1b2c3d4")
+            );
+        }
+
+        #[test]
+        fn upsert_deduplication_updates_payload_version_to_latest_build() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = PendingReportStore::new(dir.path().to_path_buf());
+            let base_payload = IssueReportPayload {
+                category: "tool_error".to_string(),
+                report_type: "bug".to_string(),
+                summary: "same failure across dev builds".to_string(),
+                tool: Some("get_pcb_info".to_string()),
+                argument: None,
+                capability: None,
+                expected: None,
+                actual: None,
+                error_kind: Some("handler_error".to_string()),
+                workaround: None,
+                source: "tool_error".to_string(),
+                version: "0.19.0+aaaa1111".to_string(),
+                features: vec![],
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                kicad_version: None,
+                kicad_cli_version: None,
+                transport: "stdio".to_string(),
+                recent_calls: vec![],
+                occurrences: 1,
+            };
+
+            let first = store
+                .upsert("sig:dup-version", "same failure", base_payload.clone())
+                .expect("first upsert");
+            assert_eq!(first.count, 1);
+            assert_eq!(first.payload.version, "0.19.0+aaaa1111");
+
+            let second = store
+                .upsert(
+                    "sig:dup-version",
+                    "same failure",
+                    IssueReportPayload {
+                        version: "0.19.0+bbbb2222".to_string(),
+                        ..base_payload
+                    },
+                )
+                .expect("second upsert");
+            assert_eq!(second.id, first.id);
+            assert_eq!(second.count, 2);
+            assert_eq!(second.payload.occurrences, 2);
+            assert_eq!(second.payload.version, "0.19.0+bbbb2222");
+
+            let persisted = store.list();
+            assert_eq!(persisted.len(), 1);
+            assert_eq!(persisted[0].payload.version, "0.19.0+bbbb2222");
+            let event = build_sentry_event(&persisted[0].payload, Some(&persisted[0].signature));
+            assert_eq!(event.release.as_deref(), Some("copperpour@0.19.0+bbbb2222"));
         }
     }
 }
