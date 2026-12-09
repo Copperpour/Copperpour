@@ -11,8 +11,8 @@
 //! and circular arcs, not cubic Bezier curves, so any curved SVG path must be
 //! flattened into a point sequence before it can become filled artwork.
 
-/// A 2D point in whatever coordinate space the caller is working in (SVG user
-/// units until scaled, millimeters after).
+/// A 2D point in whatever coordinate space the caller is working in (SVG
+/// viewport units until scaled, millimeters after).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point2 {
     pub x: f64,
@@ -128,7 +128,7 @@ pub fn flatten_subpaths(segments: impl IntoIterator<Item = SvgSegment>) -> Vec<V
 /// Scale and translate flattened SVG-unit polygons into board millimeters.
 /// Scale is uniform (aspect-ratio preserving), derived from `target_width_mm`
 /// against the SVG's native width; `offset_x`/`offset_y` place the top-left
-/// of the scaled artwork on the board.
+/// of the SVG's viewport on the board.
 pub fn scale_and_place(
     polygons: &[Vec<Point2>],
     svg_width: f64,
@@ -182,9 +182,14 @@ fn collect_path_polygons(group: &usvg::Group, out: &mut Vec<Vec<Point2>>) {
     for node in group.children() {
         match node {
             usvg::Node::Path(path) => {
-                // usvg resolves segments to absolute (root) coordinates already,
-                // so no manual transform composition is needed here.
-                let segments = path.data().segments().map(adapt_segment);
+                // The segments are in the path's own user space. Its absolute
+                // transform adds the group transforms and the viewBox mapping,
+                // giving viewport units, the units of `tree.size()`.
+                let transform = path.abs_transform();
+                let segments = path
+                    .data()
+                    .segments()
+                    .map(|segment| adapt_segment(segment, transform));
                 out.extend(flatten_subpaths(segments));
             }
             usvg::Node::Group(inner) => collect_path_polygons(inner, out),
@@ -194,20 +199,17 @@ fn collect_path_polygons(group: &usvg::Group, out: &mut Vec<Vec<Point2>>) {
     }
 }
 
-fn adapt_segment(seg: usvg::tiny_skia_path::PathSegment) -> SvgSegment {
+fn adapt_segment(seg: usvg::tiny_skia_path::PathSegment, transform: usvg::Transform) -> SvgSegment {
     use usvg::tiny_skia_path::PathSegment;
+    let point = |mut p: usvg::tiny_skia_path::Point| {
+        transform.map_point(&mut p);
+        Point2::new(p.x as f64, p.y as f64)
+    };
     match seg {
-        PathSegment::MoveTo(p) => SvgSegment::MoveTo(Point2::new(p.x as f64, p.y as f64)),
-        PathSegment::LineTo(p) => SvgSegment::LineTo(Point2::new(p.x as f64, p.y as f64)),
-        PathSegment::QuadTo(c, p) => SvgSegment::QuadTo(
-            Point2::new(c.x as f64, c.y as f64),
-            Point2::new(p.x as f64, p.y as f64),
-        ),
-        PathSegment::CubicTo(c1, c2, p) => SvgSegment::CubicTo(
-            Point2::new(c1.x as f64, c1.y as f64),
-            Point2::new(c2.x as f64, c2.y as f64),
-            Point2::new(p.x as f64, p.y as f64),
-        ),
+        PathSegment::MoveTo(p) => SvgSegment::MoveTo(point(p)),
+        PathSegment::LineTo(p) => SvgSegment::LineTo(point(p)),
+        PathSegment::QuadTo(c, p) => SvgSegment::QuadTo(point(c), point(p)),
+        PathSegment::CubicTo(c1, c2, p) => SvgSegment::CubicTo(point(c1), point(c2), point(p)),
         PathSegment::Close => SvgSegment::Close,
     }
 }
@@ -336,6 +338,35 @@ mod tests {
         assert_eq!(logo.polygons.len(), 1);
         // More than 2 points proves the curve was flattened, not dropped.
         assert!(logo.polygons[0].len() > 2);
+    }
+
+    #[test]
+    fn extract_polygons_applies_every_transform_once() {
+        // viewBox origin (10, 20) at 2 px per unit, two nested groups and the
+        // path's own transform: a user-space point (x, y) lands at (4x + 20, 4y).
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="10 20 40 40">
+            <g transform="translate(10 20)"><g transform="scale(2)">
+                <path transform="translate(5 0)" d="M0 0 C0 10 10 10 10 0 Q5 -10 0 0 Z"/>
+            </g></g>
+        </svg>"##;
+        let logo = extract_polygons(svg).expect("should parse");
+        assert_eq!(logo.width, 80.0);
+        let outline = &logo.polygons[0];
+        // Start, the cubic's midpoint (5, 7.5), its end and the quadratic's
+        // midpoint (5, -5).
+        let expected = [
+            (0, (20.0, 0.0)),
+            (8, (40.0, 30.0)),
+            (16, (60.0, 0.0)),
+            (24, (40.0, -20.0)),
+        ];
+        for (index, (x, y)) in expected {
+            let point = outline[index];
+            assert!(
+                (point.x - x).abs() < 1e-4 && (point.y - y).abs() < 1e-4,
+                "point {index}: {point:?}, expected ({x}, {y})"
+            );
+        }
     }
 
     #[test]

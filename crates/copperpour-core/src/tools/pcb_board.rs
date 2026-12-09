@@ -1984,9 +1984,9 @@ pub fn tools() -> Vec<ToolDef> {
                 "properties": {
                     "board":     { "type": "string", "description": "Path to .kicad_pcb file" },
                     "svg":       { "type": "string", "description": "Path to the .svg file to import" },
-                    "width_mm":  { "type": "number", "description": "Target width in mm (aspect ratio preserved)" },
-                    "x":         { "type": "number", "description": "X position of the artwork's top-left corner in mm", "default": 0 },
-                    "y":         { "type": "number", "description": "Y position of the artwork's top-left corner in mm", "default": 0 },
+                    "width_mm":  { "type": "number", "description": "Target width in mm of the SVG's viewport (aspect ratio preserved)" },
+                    "x":         { "type": "number", "description": "X position of the SVG viewport's top-left corner in mm", "default": 0 },
+                    "y":         { "type": "number", "description": "Y position of the SVG viewport's top-left corner in mm", "default": 0 },
                     "layer":     { "type": "string", "description": "Target layer", "default": "F.SilkS" }
                 },
                 "required": ["board", "svg", "width_mm"]
