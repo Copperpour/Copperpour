@@ -1177,6 +1177,20 @@ fn xy(node: &SexpNode) -> Option<P> {
     (x.is_finite() && y.is_finite()).then_some((x, y))
 }
 
+/// A saved pad's optional `(offset x y)` or `(rect_delta x y)`: (0, 0) when
+/// it is absent, `None` when it is there but not two finite numbers, so the
+/// pad is skipped rather than drawn at the wrong place.
+fn saved_vector(node: Option<&SexpNode>) -> Option<P> {
+    node.map_or(Some((0.0, 0.0)), xy)
+}
+
+/// Whether a pad's size, as written, is a drawable one: both sides finite and
+/// above zero. Checked before a circle's size becomes its width twice, so a
+/// bad height is not hidden.
+fn drawable_size((w, h): P) -> bool {
+    w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0
+}
+
 fn str_children(node: &SexpNode) -> Vec<&str> {
     node.children()
         .map(|c| c.iter().skip(1).filter_map(SexpNode::as_str).collect())
@@ -1532,10 +1546,7 @@ fn read_saved_footprint(
                     .into_iter()
                     .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))
             });
-            let offset = drill
-                .and_then(|d| d.find("offset"))
-                .and_then(xy)
-                .unwrap_or((0.0, 0.0));
+            let offset = saved_vector(drill.and_then(|d| d.find("offset")))?;
             let layer_node = pad.find("layers")?;
             let layers = if kind == "np_thru_hole" {
                 Vec::new()
@@ -1575,11 +1586,13 @@ fn read_saved_footprint(
             let land = (|| {
                 let name = entry.get(1)?.as_str()?;
                 let shape = entry.find_str("shape")?;
-                let size = entry
-                    .find("size")
-                    .and_then(|s| Some((s.get_f64(1)?, s.get_f64(2)?)))
-                    .unwrap_or(size);
-                let offset = entry.find("offset").and_then(xy).unwrap_or((0.0, 0.0));
+                // Its own size and offset where it writes them, read or
+                // refused, never replaced by the pad's.
+                let size = match entry.find("size") {
+                    Some(s) => (s.get_f64(1)?, s.get_f64(2)?),
+                    None => size,
+                };
+                let offset = saved_vector(entry.find("offset"))?;
                 Some((name, saved_land(entry, shape, size, offset, &mut reasons)?))
             })();
             match land {
@@ -1648,6 +1661,9 @@ fn saved_land(
     offset: P,
     reasons: &mut BTreeSet<&'static str>,
 ) -> Option<Land> {
+    if !drawable_size((w, h)) {
+        return None;
+    }
     let (shape, size) = match shape_name {
         "circle" => (PadShape::Circle, (w, w)),
         "rect" => (PadShape::Rect, (w, h)),
@@ -1658,7 +1674,7 @@ fn saved_land(
         ),
         "trapezoid" => {
             reasons.insert("trapezoid pads drawn as their enclosing rectangle");
-            let delta = node.find("rect_delta").and_then(xy).unwrap_or((0.0, 0.0));
+            let delta = saved_vector(node.find("rect_delta"))?;
             (PadShape::Rect, (w + delta.1.abs(), h + delta.0.abs()))
         }
         "chamfered_rect" => {
@@ -1855,7 +1871,7 @@ fn live_land(
     reasons: &mut BTreeSet<&'static str>,
 ) -> Option<(Land, bool)> {
     use kiapi::board::types::PadStackShape;
-    let size = v2(copper.size.as_ref())?;
+    let size = v2(copper.size.as_ref()).filter(|&s| drawable_size(s))?;
     let offset = v2(copper.offset.as_ref()).unwrap_or((0.0, 0.0));
     let mut custom = false;
     let (shape, size) = match PadStackShape::try_from(copper.shape).ok()? {

@@ -1181,6 +1181,7 @@ async fn kicad_drc_agrees_before_and_after_the_plan() {
         ("defaults", FIXTURE, false),
         ("power class", FIXTURE, true),
         ("footprint rule area", with_footprint, false),
+        ("copper graphics", COPPER_GRAPHICS, false),
     ] {
         let (_dir, board) = board_in_temp_dir();
         std::fs::write(&board, text).unwrap();
@@ -3072,6 +3073,125 @@ fn a_live_pad_of_no_size_is_skipped_not_a_panic() {
 }
 
 #[test]
+fn a_live_circle_pad_is_checked_by_its_size_as_sent() {
+    // KiCad sends a circle's diameter twice; one of 1 by -1 is not a circle
+    // of 1, and one of 1 by 1 is.
+    use kiapi::board::types as board;
+    use kiapi::common::types as common;
+    let nm = |v: f64| (v * 1e6).round() as i64;
+    for (h, drawn) in [(-1.0, false), (0.0, false), (1.0, true)] {
+        let pad = board::Pad {
+            number: "1".into(),
+            position: Some(common::Vector2 {
+                x_nm: nm(10.0),
+                y_nm: nm(10.0),
+            }),
+            r#type: board::PadType::PtSmd as i32,
+            pad_stack: Some(board::PadStack {
+                layers: vec![board::BoardLayer::BlFCu as i32],
+                copper_layers: vec![board::PadStackLayer {
+                    layer: board::BoardLayer::BlFCu as i32,
+                    shape: board::PadStackShape::PssCircle as i32,
+                    size: Some(common::Vector2 {
+                        x_nm: nm(1.0),
+                        y_nm: nm(h),
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut model = four_layer_model();
+        assert_eq!(live_pad(&mut model, "U1", &pad).is_some(), drawn, "1 x {h}");
+        assert_eq!(model.pads.len(), usize::from(drawn), "1 x {h}");
+    }
+}
+
+#[test]
+fn a_saved_circle_pad_is_checked_by_its_size_as_written() {
+    // The fixture's first pad as a circle of 1 by -1, 1 by NaN and 1 by 0:
+    // skipped, though its width alone would draw.
+    for size in ["(size 1 -1)", "(size 1 NaN)", "(size 1 0)"] {
+        let text = FIXTURE.replacen(
+            "(pad \"1\" smd rect\n\t\t\t(at 0 0)\n\t\t\t(size 1 1)",
+            &format!("(pad \"1\" smd circle\n\t\t\t(at 0 0)\n\t\t\t{size}"),
+            1,
+        );
+        assert_ne!(text, FIXTURE);
+        let model = saved_model(&text, "GND").unwrap();
+        assert_eq!(model.skipped.get("pad"), Some(&1), "{size}");
+    }
+}
+
+#[test]
+fn a_saved_pad_offset_that_does_not_read_skips_the_pad() {
+    // The fixture's first pad as a through-hole pad whose drill offset is
+    // written but not two finite numbers: skipped, not drawn at its centre.
+    let pad = "(pad \"1\" smd rect\n\t\t\t(at 0 0)\n\t\t\t(size 1 1)";
+    let with = |drill: &str| {
+        let text = FIXTURE.replacen(
+            pad,
+            &format!("(pad \"1\" thru_hole rect\n\t\t\t(at 0 0)\n\t\t\t(size 1 1)\n\t\t\t{drill}"),
+            1,
+        );
+        assert_ne!(text, FIXTURE);
+        saved_model(&text, "GND").unwrap()
+    };
+    let base = with("(drill 0.4)");
+    assert_eq!(base.skipped.get("pad"), None);
+    for drill in [
+        "(drill 0.4 (offset NaN 0))",
+        "(drill 0.4 (offset 0 inf))",
+        "(drill 0.4 (offset 0.1))",
+    ] {
+        let model = with(drill);
+        assert_eq!(model.skipped.get("pad"), Some(&1), "{drill}");
+        assert_eq!(model.pads.len() + 1, base.pads.len(), "{drill}");
+    }
+    // One that reads moves the land off the pad's centre.
+    let moved = with("(drill 0.4 (offset 0.1 0))");
+    assert_eq!(moved.skipped.get("pad"), None);
+    let offset = |m: &Model| {
+        m.pads
+            .iter()
+            .map(|p| dist(p.land_center, p.center))
+            .fold(0.0, f64::max)
+    };
+    assert!((offset(&moved) - 0.1).abs() < 1e-9, "{}", offset(&moved));
+    // So does a trapezoid's delta that does not read; one that does widens it.
+    let trapezoid = |delta: &str| {
+        let text = FIXTURE.replacen(
+            pad,
+            &format!("(pad \"1\" smd trapezoid\n\t\t\t(at 0 0)\n\t\t\t(size 1 1)\n\t\t\t{delta}"),
+            1,
+        );
+        assert_ne!(text, FIXTURE);
+        saved_model(&text, "GND").unwrap()
+    };
+    assert_eq!(trapezoid("(rect_delta NaN 0)").skipped.get("pad"), Some(&1));
+    assert_eq!(trapezoid("(rect_delta 0 0.2)").skipped.get("pad"), None);
+    // A pad stack entry's offset or size that does not read skips the pad
+    // too; it is not replaced by the pad's own.
+    let content = include_str!("../../tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb");
+    for (from, to) in [
+        (
+            "(shape circle)\n\t\t\t\t\t(size 2 2)",
+            "(shape circle)\n\t\t\t\t\t(size 2 2)\n\t\t\t\t\t(offset NaN 0)",
+        ),
+        (
+            "(shape circle)\n\t\t\t\t\t(size 2 2)",
+            "(shape circle)\n\t\t\t\t\t(size two 2)",
+        ),
+    ] {
+        let text = content.replacen(from, to, 1);
+        assert_ne!(text, content);
+        let model = saved_model(&text, "GND").unwrap();
+        assert_eq!(model.skipped.get("pad"), Some(&1), "{to}");
+    }
+}
+
+#[test]
 fn a_via_site_keeps_the_copper_to_edge_clearance() {
     // A board edge at x = 10, and a 0.5 mm copper-to-edge minimum: a 0.6 mm
     // via's centre keeps 0.3 + 0.5 = 0.8 mm from it.
@@ -3256,50 +3376,69 @@ fn copper_of_no_net_keeps_the_default_class_clearance() {
     assert!(site_clear(&planner, (10.9 + 0.001, 5.0)));
 }
 
-/// The fixture with copper graphics added on the board.
-fn fixture_with(graphics: &str) -> String {
-    let end = FIXTURE.rfind(')').unwrap();
-    format!("{}{graphics}{}", &FIXTURE[..end], &FIXTURE[end..])
-}
+/// The fixture with copper graphics and text that pcbnew added to the
+/// stitching board (its README).
+const COPPER_GRAPHICS: &str =
+    include_str!("../../tests/fixtures/zone_stitching_copper_graphics_kicad10.kicad_pcb");
 
 #[test]
 fn copper_shapes_and_text_are_read_from_the_saved_board() {
-    let text = fixture_with(
-        "\t(gr_poly (pts (xy 1 1) (xy 3 1) (xy 3 3)) (stroke (width 0.2) (type solid)) \
-         (fill yes) (layer \"B.Cu\") (uuid \"s1\"))\n\
-         \t(gr_rect (start 5 5) (end 6 6) (stroke (width 0.1) (type solid)) (fill no) \
-         (layer \"F.Cu\") (net \"GND\") (uuid \"s2\"))\n\
-         \t(gr_curve (pts (xy 0 0) (xy 1 1) (xy 2 1) (xy 3 0)) (stroke (width 0.1) (type solid)) \
-         (layer \"F.Cu\") (uuid \"s3\"))\n\
-         \t(gr_line (start 0 0) (end 1 0) (stroke (width 0.1) (type solid)) (layer \"F.SilkS\") \
-         (uuid \"s4\"))\n\
-         \t(gr_text \"LOGO\" (at 10 10 0) (layer \"F.Cu\") (uuid \"t1\") \
-         (effects (font (size 1 1) (thickness 0.15))))\n\
-         \t(gr_text \"silk\" (at 10 10 0) (layer \"F.SilkS\") (uuid \"t2\") \
-         (effects (font (size 1 1) (thickness 0.15))))\n",
-    );
     let base = saved_model(FIXTURE, "GND").unwrap();
-    let model = saved_model(&text, "GND").unwrap();
-    // The filled triangle is an area of no net on B.Cu; its outline and the
-    // GND rectangle's are tracks; the silk line is nothing.
-    assert_eq!(model.areas.len(), 1);
-    assert_eq!(model.areas[0].layer, "B.Cu");
-    assert_eq!(model.areas[0].net, None);
+    let model = saved_model(COPPER_GRAPHICS, "GND").unwrap();
+    // The filled SIG polygon on B.Cu and LG1's filled triangle of no net on
+    // F.Cu are areas.
+    let mut areas: Vec<(&str, Option<&str>, usize)> = model
+        .areas
+        .iter()
+        .map(|a| (a.layer.as_str(), a.net.as_deref(), a.ring.len()))
+        .collect();
+    areas.sort();
     assert_eq!(
-        model.areas[0].ring,
-        vec![(1.0, 1.0), (3.0, 1.0), (3.0, 3.0)]
+        areas,
+        [("B.Cu", Some("SIG"), 8), ("F.Cu", None, 3)],
+        "{areas:?}"
     );
-    let added: Vec<&Track> = model.tracks[base.tracks.len()..].iter().collect();
-    assert_eq!(added.len(), 3 + 4, "{added:#?}");
-    assert!(added[..3]
+    // Their outlines and the GND rectangle's are tracks of their stroke
+    // width; the silk line is nothing.
+    // (The board's own tracks are 0.25 mm wide.)
+    let added: Vec<(&str, Option<&str>, f64)> = model
+        .tracks
         .iter()
-        .all(|t| t.layer == "B.Cu" && t.net.is_none() && t.half_width == 0.1));
-    assert!(added[3..]
-        .iter()
-        .all(|t| t.layer == "F.Cu" && t.net.as_deref() == Some("GND")));
-    // The Bézier curve does not read; the F.Cu text is counted.
+        .filter(|t| (t.half_width - 0.125).abs() > 1e-9)
+        .map(|t| (t.layer.as_str(), t.net.as_deref(), t.half_width))
+        .collect();
+    let count = |layer: &str, net: Option<&str>, hw: f64| {
+        added
+            .iter()
+            .filter(|t| t.0 == layer && t.1 == net && (t.2 - hw).abs() < 1e-9)
+            .count()
+    };
+    assert_eq!(added.len(), 8 + 4 + 3, "{added:?}");
+    assert_eq!(model.tracks.len(), base.tracks.len() + added.len());
+    assert_eq!(count("B.Cu", Some("SIG"), 0.0), 8, "{added:?}");
+    assert_eq!(count("F.Cu", Some("GND"), 0.05), 4, "{added:?}");
+    assert_eq!(count("F.Cu", None, 0.05), 3, "{added:?}");
+    // The Bézier curve does not read. The copper text is "LOGO" on F.Cu,
+    // LG1's "G" on B.Cu and its shown B.Cu reference; not its hidden F.Cu
+    // value or the silk text.
     assert_eq!(model.skipped.get("copper shape"), Some(&1));
-    assert_eq!(model.copper_text, 1);
+    assert_eq!(base.copper_text, 0);
+    assert_eq!(model.copper_text, 3);
+}
+
+#[test]
+fn a_footprints_copper_shape_is_placed_on_the_board() {
+    // LG1 is at (110, 75), turned 90 degrees; pcbnew puts its triangle,
+    // (0, 0), (1, 0) and (1, 1) in its own frame, at these board points.
+    let model = saved_model(COPPER_GRAPHICS, "GND").unwrap();
+    let ring = &model.areas.iter().find(|a| a.layer == "F.Cu").unwrap().ring;
+    assert_eq!(ring.len(), 3, "{ring:?}");
+    for (got, want) in ring
+        .iter()
+        .zip([(110.0, 75.0), (110.0, 74.0), (111.0, 74.0)])
+    {
+        assert!(dist(*got, want) < 1e-9, "{ring:?}");
+    }
 }
 
 #[test]
@@ -3338,30 +3477,6 @@ fn a_footprints_copper_text_and_fields_are_counted_unless_hidden() {
 }
 
 #[test]
-fn a_footprints_copper_shape_is_placed_on_the_board() {
-    // A filled triangle in MK1 (at 123.73, 60.6, unrotated) on F.Cu.
-    let fixture =
-        include_str!("../../tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb");
-    let text = fixture.replacen(
-        "\t\t(fp_text user \"1\"",
-        "\t\t(fp_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (stroke (width 0.1) (type solid)) \
-         (fill yes) (layer \"F.Cu\") (uuid \"p1\"))\n\t\t(fp_text user \"1\"",
-        1,
-    );
-    assert_ne!(text, fixture);
-    let model = saved_model(&text, "GND").unwrap();
-    assert_eq!(model.areas.len(), 1);
-    let ring = &model.areas[0].ring;
-    assert_eq!(ring.len(), 3, "{ring:?}");
-    for (got, want) in ring
-        .iter()
-        .zip([(123.73, 60.6), (124.73, 60.6), (124.73, 61.6)])
-    {
-        assert!(dist(*got, want) < 1e-9, "{ring:?}");
-    }
-}
-
-#[test]
 fn copper_text_makes_a_plan_partial_and_is_named_unchecked() {
     // The keep-out fixture's answer adds copper next to MK1's copper text.
     let fixture =
@@ -3395,33 +3510,37 @@ fn copper_text_makes_a_plan_partial_and_is_named_unchecked() {
 
 #[test]
 fn a_fallback_track_avoids_a_saved_copper_shape() {
-    // The fixture's U2 island gets a B.Cu track from (144, 65) to a via at
-    // (144, 64.2). A netless filled square on B.Cu across that track's path
-    // turns the plan away from it.
-    let square = (143.8, 64.4, 144.2, 64.8);
+    // On the stitching board, the U2 island gets a B.Cu track from (144, 65)
+    // to a via at (144, 64.2). The fixture's filled SIG polygon on B.Cu, tied
+    // to U2's SIG pad, crosses that path, and KiCad refilled around it: the
+    // plan turns away from it.
+    let polygon = [
+        (144.15, 64.35),
+        (142.8, 64.35),
+        (142.8, 68.05),
+        (143.8, 68.05),
+        (143.8, 67.95),
+        (142.9, 67.95),
+        (142.9, 64.45),
+        (144.15, 64.45),
+    ];
     let crossing = |body: &Value| {
         body["plan"]["tracks"].as_array().unwrap().iter().any(|t| {
             let (a, b) = (point(&t["start"]), point(&t["end"]));
-            let ring = rect(square.0, square.1, square.2, square.3);
-            ring_seg_dist(&ring, a, b) < 0.1 + 0.2 - 1e-9
+            ring_seg_dist(&polygon, a, b) < 0.1 + 0.2 - 1e-9
         })
     };
     let before = plan_gnd(&saved_model(FIXTURE, "GND").unwrap(), &default_rules());
     assert!(crossing(&before), "{before:#}");
-    let text = fixture_with(&format!(
-        "\t(gr_poly (pts (xy {0} {1}) (xy {2} {1}) (xy {2} {3}) (xy {0} {3})) \
-         (stroke (width 0) (type solid)) (fill yes) (layer \"B.Cu\") (uuid \"s1\"))\n",
-        square.0, square.1, square.2, square.3
-    ));
-    let after = plan_gnd(&saved_model(&text, "GND").unwrap(), &default_rules());
+    let after = plan_gnd(
+        &saved_model(COPPER_GRAPHICS, "GND").unwrap(),
+        &default_rules(),
+    );
     assert!(!crossing(&after), "{after:#}");
-    // The via that replaced it keeps clear of the square on every layer.
+    // Every via it proposes keeps clear of the polygon on every layer.
     for via in after["plan"]["vias"].as_array().unwrap() {
         let p = point(&via["position"]);
-        assert!(
-            rect_dist(p, square.0, square.1, square.2, square.3) >= 0.3 + 0.2 - 1e-9,
-            "{p:?}"
-        );
+        assert!(ring_point_dist(&polygon, p) >= 0.3 + 0.2 - 1e-6, "{p:?}");
     }
 }
 
@@ -3613,4 +3732,54 @@ fn a_live_copper_polygons_holes_are_not_filled() {
         .tracks
         .iter()
         .all(|t| t.half_width == 0.0 && t.net.is_none()));
+}
+
+#[test]
+fn a_kicad_saved_via_has_copper_where_kicad_flashes_it() {
+    // The fixture's six vias, one per way KiCad 10 keeps or removes a via's
+    // unconnected layers, and pcbnew 10.0.8's `FlashLayer` for each layer
+    // (the fixture's README).
+    use Flash::{IfJoined, No, Yes};
+    let fixture = include_str!("../../tests/fixtures/zone_stitching_via_layers_kicad10.kicad_pcb");
+    let model = saved_model(fixture, "GND").unwrap();
+    assert_eq!(model.copper, ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]);
+    let kicad: [(f64, [bool; 4], [Flash; 4]); 6] = [
+        (5.0, [true, true, true, true], [Yes, Yes, Yes, Yes]),
+        (
+            10.0,
+            [false, true, false, false],
+            [IfJoined, Yes, IfJoined, IfJoined],
+        ),
+        (15.0, [true, true, false, true], [Yes, Yes, IfJoined, Yes]),
+        (20.0, [true, false, false, true], [Yes, No, No, Yes]),
+        (
+            25.0,
+            [false, true, true, false],
+            [IfJoined, Yes, IfJoined, IfJoined],
+        ),
+        (
+            40.0,
+            [false, false, false, false],
+            [IfJoined, IfJoined, IfJoined, IfJoined],
+        ),
+    ];
+    let mut vias: Vec<&Via> = model.vias.iter().collect();
+    vias.sort_by(|a, b| a.at.0.total_cmp(&b.at.0));
+    assert_eq!(vias.len(), kicad.len());
+    for (via, (x, flashes, read)) in vias.into_iter().zip(kicad) {
+        assert_eq!(via.at, (x, 10.0));
+        for (i, layer) in model.copper.iter().enumerate() {
+            let flash = via.flash_on(layer);
+            assert_eq!(flash, read[i], "via at x = {x} on {layer}");
+            // A layer read as bare until joined has copper where a GND track
+            // joins the via there, as KiCad's does.
+            let joined = model.tracks.iter().any(|t| {
+                t.layer == *layer
+                    && t.net.as_deref() == Some("GND")
+                    && seg_point_dist(via.at, t.a, t.b) <= t.half_width + 1e-9
+            });
+            let copper = flash == Yes || flash == IfJoined && joined;
+            assert_eq!(copper, flashes[i], "via at x = {x} on {layer}");
+        }
+    }
 }
