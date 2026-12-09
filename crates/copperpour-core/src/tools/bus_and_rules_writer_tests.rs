@@ -114,18 +114,44 @@ async fn each_bus_tool_still_writes_an_unchanged_sheet() {
 
 /// A sheet removed or renamed after the read changed too: `conflict`, and no
 /// file is written in its place.
+/// Also when its whole folder went, and with nothing to write.
 #[tokio::test]
 async fn a_sheet_removed_after_its_read_is_a_conflict() {
-    let (_dir, sheet, source) = sheet_copy();
-    std::fs::remove_file(&sheet).unwrap();
+    for (case, remove_folder, changed) in [
+        ("file removed, an edit to write", false, true),
+        ("file removed, nothing to write", false, false),
+        ("folder removed, an edit to write", true, true),
+    ] {
+        let (dir, sheet, source) = sheet_copy();
+        let folder = dir.path().join("project");
+        std::fs::create_dir(&folder).unwrap();
+        let sheet = {
+            let moved = folder.join(sheet.file_name().unwrap());
+            std::fs::rename(&sheet, &moved).unwrap();
+            moved
+        };
+        if remove_folder {
+            std::fs::remove_dir_all(&folder).unwrap();
+        } else {
+            std::fs::remove_file(&sheet).unwrap();
+        }
+        let next = if changed {
+            crate::tools::sch_wiring::insert_before_close(
+                &source,
+                "(no_connect (at 25.4 25.4) (uuid \"2a6f7d1e-8f0b-4c55-9a4e-3f1c2b7d6e90\"))",
+            )
+        } else {
+            source.clone()
+        };
 
-    let refusal =
-        crate::tools::replace_if_unchanged(&sheet, "schematic", "add_bus", &source, source.clone())
-            .unwrap()
-            .expect("a refusal");
+        let refusal =
+            crate::tools::replace_if_unchanged(&sheet, "schematic", "add_bus", &source, next)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{case}: no refusal"));
 
-    assert_eq!(body_of(&refusal)["error"]["kind"], "conflict");
-    assert!(!sheet.exists());
+        assert_eq!(body_of(&refusal)["error"]["kind"], "conflict", "{case}");
+        assert!(!sheet.exists(), "{case}");
+    }
 }
 
 /// A call with nothing to add leaves the sheet's bytes alone.
@@ -146,6 +172,118 @@ async fn bus_tools_with_nothing_to_add_do_not_write() {
         assert!(!result.is_error, "{tool}: {}", text_of(&result));
         assert_eq!(std::fs::read_to_string(&sheet).unwrap(), source, "{tool}");
     }
+}
+
+/// #1319's steps: a symbolic link to a closed sheet, in another directory,
+/// passed to `add_wire` and to each bus tool. Every tool refuses it as
+/// `invalid_write_target`; the link stays a link to the sheet and the sheet
+/// keeps its bytes. The bus tools used to rename their file over the link
+/// (#1238).
+#[cfg(unix)]
+#[tokio::test]
+async fn add_wire_and_the_bus_tools_refuse_a_symlinked_sheet() {
+    let wire = json!({ "x1": 50.8, "y1": 20.32, "x2": 101.6, "y2": 20.32 });
+    for (tool, arguments) in std::iter::once(("add_wire", wire))
+        .chain(BUS_TOOLS.map(|tool| (tool, bus_arguments(tool, Path::new("")))))
+    {
+        let (_dir, sheet, source) = sheet_copy();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let link = elsewhere.path().join("linked.kicad_sch");
+        std::os::unix::fs::symlink(&sheet, &link).unwrap();
+        let mut arguments = arguments;
+        arguments["schematic"] = json!(link.to_string_lossy());
+
+        let result = served_call(&handler_talking_to("").await, tool, arguments).await;
+
+        assert!(result.is_error, "{tool} wrote through the link");
+        let body = body_of(&result);
+        assert_eq!(
+            body["error"]["kind"], "invalid_write_target",
+            "{tool}: {body}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&link).unwrap().is_symlink(),
+            "{tool} replaced the link"
+        );
+        assert_eq!(std::fs::read_link(&link).unwrap(), sheet, "{tool}");
+        assert_eq!(std::fs::read_to_string(&sheet).unwrap(), source, "{tool}");
+    }
+}
+
+/// `replace_if_unchanged` answers a link with the refusal itself, as it
+/// answers a conflict, so a caller that maps the writer's errors its own way
+/// still reports that nothing was written.
+#[cfg(unix)]
+#[test]
+fn replace_if_unchanged_refuses_a_link_with_a_result() {
+    let (_dir, sheet, source) = sheet_copy();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let link = elsewhere.path().join("linked.kicad_sch");
+    std::os::unix::fs::symlink(&sheet, &link).unwrap();
+    let next = crate::tools::sch_wiring::insert_before_close(
+        &source,
+        "(no_connect (at 25.4 25.4) (uuid \"2a6f7d1e-8f0b-4c55-9a4e-3f1c2b7d6e90\"))",
+    );
+
+    let refusal = crate::tools::replace_if_unchanged(&link, "schematic", "add_bus", &source, next)
+        .expect("a refusal, not an error")
+        .expect("a refusal");
+
+    assert_eq!(body_of(&refusal)["error"]["kind"], "invalid_write_target");
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(std::fs::read_to_string(&sheet).unwrap(), source);
+}
+
+/// Another program saving the sheet while the new file is being staged, after
+/// the first comparison, wins: `conflict`, and its save is kept (#1238).
+#[tokio::test]
+async fn a_save_while_the_new_sheet_is_staged_wins() {
+    let (_dir, sheet, source) = sheet_copy();
+    let newer = crate::tools::sch_wiring::insert_before_close(
+        &source,
+        "(no_connect (at 25.4 25.4) (uuid \"2a6f7d1e-8f0b-4c55-9a4e-3f1c2b7d6e90\"))",
+    );
+    copperpour_sexp::writer::test_hooks::save_before_final_check(&sheet, newer.clone());
+
+    let result = served_call(
+        &handler_talking_to("").await,
+        "add_bus",
+        bus_arguments("add_bus", &sheet),
+    )
+    .await;
+
+    assert!(
+        !copperpour_sexp::writer::test_hooks::armed(&sheet),
+        "the save before the final check did not run"
+    );
+    let body = body_of(&result);
+    assert_eq!(body["error"]["kind"], "conflict", "{body}");
+    assert_eq!(std::fs::read_to_string(&sheet).unwrap(), newer);
+}
+
+/// A directory sync that fails after the rename has published the new sheet
+/// is `mutation_outcome_uncertain`, not a handler error: the bus is already
+/// in the file (#1238).
+#[tokio::test]
+async fn a_failure_after_the_rename_is_an_uncertain_outcome() {
+    let (_dir, sheet, source) = sheet_copy();
+    copperpour_sexp::writer::test_hooks::fail_directory_sync_after_replace(&sheet);
+
+    let result = served_call(
+        &handler_talking_to("").await,
+        "add_bus",
+        bus_arguments("add_bus", &sheet),
+    )
+    .await;
+
+    assert!(!copperpour_sexp::writer::test_hooks::armed(&sheet));
+    let body = body_of(&result);
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body}"
+    );
+    let written = std::fs::read_to_string(&sheet).unwrap();
+    assert!(written.matches("(bus\n").count() > source.matches("(bus\n").count());
 }
 
 const LAYER_RULE: &str = "konnect:F.Cu:clearance";
