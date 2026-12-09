@@ -495,7 +495,7 @@ fn mm(nm: f64) -> f64 {
 fn points_json(points: &[(i64, i64)]) -> Vec<Value> {
     points
         .iter()
-        .map(|&(x, y)| json!({ "x": x as f64 / 1e6, "y": y as f64 / 1e6 }))
+        .map(|&(x, y)| json!({ "x": builders::nm_to_mm(x), "y": builders::nm_to_mm(y) }))
         .collect()
 }
 
@@ -737,7 +737,7 @@ fn plan_body(
         "count": plan.keepouts.len(),
         "keepouts": plan.keepouts.iter().map(|k| json!({
             "name": k.name,
-            "center": { "x": k.center.0 as f64 / 1e6, "y": k.center.1 as f64 / 1e6 },
+            "center": { "x": builders::nm_to_mm(k.center.0), "y": builders::nm_to_mm(k.center.1) },
             "vertex_count": k.polygon.points_nm.len(),
             "max_error_mm": mm(k.polygon.max_error_nm),
             "inscribed_radius_mm": mm(k.polygon.inscribed_radius_nm),
@@ -1085,7 +1085,7 @@ struct SavedRuleArea {
 fn parse_mm_nm(node: Option<&SexpNode>) -> Option<i64> {
     let text = node?.as_str()?;
     let mm: f64 = text.parse().ok()?;
-    Some((mm * 1e6).round() as i64)
+    Some(builders::mm_to_nm(mm))
 }
 
 fn saved_rule_area(tree: &SexpNode, uuid: &str) -> Option<SavedRuleArea> {

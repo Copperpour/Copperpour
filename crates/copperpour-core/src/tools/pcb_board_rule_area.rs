@@ -11,7 +11,7 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::outcome::{self, OutcomeStatus};
 use crate::tool;
-use crate::tools::pcb_board_outline::{mm_text, COORDINATE_LIMIT_NM};
+use crate::tools::pcb_board_outline::{beyond_board_limit, board_coordinate_nm};
 use crate::tools::{
     get_path, invalid_arg, ipc_failure_result, opt_bool_flag, with_bound_board_ipc_classified,
     BoardAccess, BoardBinding, ToolContext, ToolDef,
@@ -574,17 +574,7 @@ fn parse_mm_coord(value: &Value, field: &str) -> Result<i64, CallToolResult> {
     let Some(mm) = value.as_f64() else {
         return Err(invalid_arg(field, "must be a number of millimetres"));
     };
-    let nm = (mm * 1e6).round();
-    if nm.abs() > COORDINATE_LIMIT_NM as f64 {
-        return Err(invalid_arg(
-            field,
-            &format!(
-                "{mm} mm is beyond the ±{} mm KiCad keeps on a board",
-                mm_text(COORDINATE_LIMIT_NM)
-            ),
-        ));
-    }
-    Ok(nm as i64)
+    board_coordinate_nm(mm).ok_or_else(|| invalid_arg(field, &beyond_board_limit(mm)))
 }
 
 fn twice_signed_area(points: &[(i64, i64)]) -> i128 {

@@ -16,7 +16,7 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::board_stackup::{mm, unspecified, THICKNESS_TOLERANCE_MM};
+use crate::tools::board_stackup::{unspecified, THICKNESS_TOLERANCE_MM};
 use crate::tools::pcb_board::{refuse_if_board_open_in_kicad, FILE_ONLY_EDIT_WARNING};
 use crate::tools::pcb_board_outline::mm_text;
 use crate::tools::{
@@ -24,6 +24,7 @@ use crate::tools::{
     replace_if_unchanged, require_array, BoardAccess, ToolContext, ToolDef,
 };
 use anyhow::Context;
+use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
 use copperpour_sexp::layers::{self, CopperStack};
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
 use copperpour_sexp::title_block::quote;
@@ -279,7 +280,7 @@ async fn handle_set_board_stackup(
         "board": board.display().to_string(),
         "changed": changed,
         "copper_layer_count": stack.entries.iter().filter(|e| e.kind() == Kind::Copper).count(),
-        "board_thickness_mm": mm(thickness),
+        "board_thickness_mm": nm_to_mm(thickness),
         "finish": stack.finish,
         "impedance_controlled": stack.dielectric_constraints,
         // Named as `get_board_stackup` names them; the file says yes or bevelled.
@@ -569,17 +570,15 @@ impl Entry {
     fn json(&self) -> Value {
         let sub = &self.sublayers[0];
         let text = |value: &Option<String>| value.as_ref().map_or(Value::Null, |v| json!(v));
-        let thickness = |sub: &Sublayer| sub.thickness_nm.map(mm);
+        let thickness = |sub: &Sublayer| sub.thickness_nm.map(nm_to_mm);
         let mut out = json!({ "name": self.name });
         match self.kind() {
             Kind::Dielectric => {
                 out["type"] = json!("dielectric");
                 out["dielectric_type"] = json!(self.type_name);
-                out["thickness_mm"] = json!(mm(self
-                    .sublayers
-                    .iter()
-                    .filter_map(|s| s.thickness_nm)
-                    .sum()));
+                out["thickness_mm"] = json!(nm_to_mm(
+                    self.sublayers.iter().filter_map(|s| s.thickness_nm).sum()
+                ));
                 out["sublayers"] = json!(self
                     .sublayers
                     .iter()
@@ -646,10 +645,6 @@ fn specified(value: Option<String>) -> Option<String> {
     value.filter(|value| !unspecified(value))
 }
 
-fn parse_nm(node: &SexpNode) -> Option<i64> {
-    node.get_f64(1).map(|mm| (mm * 1e6).round() as i64)
-}
-
 /// A `(stackup …)` block as KiCad's parser reads it: each `(layer …)` entry
 /// split into sub-layers at `addsublayer`, and the board-wide settings.
 fn read_stack(stackup: &SexpNode) -> Stack {
@@ -686,7 +681,7 @@ fn read_entry(node: &SexpNode) -> Entry {
             Some("type") => entry.type_name = text(item, 1).unwrap_or_default(),
             Some("color") => sub.color = specified(text(item, 1)),
             Some("thickness") => {
-                sub.thickness_nm = parse_nm(item);
+                sub.thickness_nm = item.get_f64(1).map(mm_to_nm);
                 sub.locked = text(item, 2).as_deref() == Some("locked");
             }
             Some("material") => sub.material = specified(text(item, 1)),
@@ -709,7 +704,8 @@ fn saved_stack(board: &str) -> anyhow::Result<(Stack, Option<i64>)> {
     let thickness = tree
         .find("general")
         .and_then(|general| general.find("thickness"))
-        .and_then(parse_nm);
+        .and_then(|thickness| thickness.get_f64(1))
+        .map(mm_to_nm);
     Ok((stack, thickness))
 }
 

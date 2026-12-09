@@ -27,6 +27,7 @@ use crate::tools::{
     get_path, invalid_arg, ipc_recovered_result, ipc_target_error_result, ipc_uncertain_result,
     require_str, with_bound_board_ipc_classified, BoardAccess, BoardBinding, ToolContext, ToolDef,
 };
+use copperpour_ipc::builders::nm_to_mm;
 use copperpour_ipc::client::{FootprintTargetError, KiCadIpcClient, TextTargetError};
 use copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier;
 use copperpour_ipc::{
@@ -447,17 +448,13 @@ fn non_empty_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, CallToolResu
 
 // ─── Output ───────────────────────────────────────────────────────────────────
 
-fn mm(nm: i64) -> f64 {
-    nm as f64 / 1_000_000.0
-}
-
 fn box_json(bounds: Option<IpcBox2>) -> Value {
     match bounds {
         Some(bounds) => json!({
-            "min_x_mm": mm(bounds.min_x_nm),
-            "min_y_mm": mm(bounds.min_y_nm),
-            "max_x_mm": mm(bounds.max_x_nm),
-            "max_y_mm": mm(bounds.max_y_nm),
+            "min_x_mm": nm_to_mm(bounds.min_x_nm),
+            "min_y_mm": nm_to_mm(bounds.min_y_nm),
+            "max_x_mm": nm_to_mm(bounds.max_x_nm),
+            "max_y_mm": nm_to_mm(bounds.max_y_nm),
         }),
         None => Value::Null,
     }
@@ -466,12 +463,12 @@ fn box_json(bounds: Option<IpcBox2>) -> Value {
 fn state_fields(state: &IpcTextState, out: &mut Map<String, Value>) {
     let entries = [
         ("text", json!(state.text)),
-        ("x_mm", json!(mm(state.x_nm))),
-        ("y_mm", json!(mm(state.y_nm))),
+        ("x_mm", json!(nm_to_mm(state.x_nm))),
+        ("y_mm", json!(nm_to_mm(state.y_nm))),
         ("angle_degrees", json!(state.angle_degrees)),
-        ("size_x_mm", json!(mm(state.size_x_nm))),
-        ("size_y_mm", json!(mm(state.size_y_nm))),
-        ("thickness_mm", json!(mm(state.stroke_width_nm))),
+        ("size_x_mm", json!(nm_to_mm(state.size_x_nm))),
+        ("size_y_mm", json!(nm_to_mm(state.size_y_nm))),
+        ("thickness_mm", json!(nm_to_mm(state.stroke_width_nm))),
         ("layer", json!(state.layer)),
         ("font_name", json!(state.font_name)),
         ("horizontal_alignment", json!(state.horizontal_alignment)),

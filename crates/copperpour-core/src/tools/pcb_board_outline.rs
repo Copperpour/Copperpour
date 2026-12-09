@@ -13,7 +13,7 @@ use crate::tools::pcb_board::{
     graphic_kind, BoardWrite, NoLiveBoard,
 };
 use crate::tools::{get_path, ToolContext, ToolDef};
-use copperpour_ipc::builders;
+use copperpour_ipc::builders::{self, mm_to_nm, nm_to_mm};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::gen::kiapi;
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
@@ -238,19 +238,26 @@ fn parse_point(value: &Value, field: &str) -> Result<Point, Fault> {
         let mm = value[axis]
             .as_f64()
             .ok_or_else(|| Fault::new(&field, "must be a number of millimetres"))?;
-        let nm = (mm * 1e6).round();
-        if nm.abs() > COORDINATE_LIMIT_NM as f64 {
-            return Err(Fault::new(
-                &field,
-                format!(
-                    "{mm} mm is beyond the ±{} mm KiCad keeps on a board",
-                    mm_text(COORDINATE_LIMIT_NM)
-                ),
-            ));
-        }
-        Ok(nm as i64)
+        board_coordinate_nm(mm).ok_or_else(|| Fault::new(&field, beyond_board_limit(mm)))
     };
     Ok((coordinate("x")?, coordinate("y")?))
+}
+
+/// Millimetres rounded to the nanometre, as KiCad's board reader rounds
+/// (`parseBoardUnits`), within the range a board holds. It rounds and checks
+/// the range itself rather than calling `mm_to_nm`, whose cast would turn NaN
+/// into 0 before any check saw it.
+pub(super) fn board_coordinate_nm(mm: f64) -> Option<i64> {
+    let nm = (mm * 1e6).round();
+    (nm.is_finite() && nm.abs() <= COORDINATE_LIMIT_NM as f64).then_some(nm as i64)
+}
+
+/// The diagnostic for a coordinate `board_coordinate_nm` rejects.
+pub(super) fn beyond_board_limit(mm: f64) -> String {
+    format!(
+        "{mm} mm is beyond the ±{} mm KiCad keeps on a board",
+        mm_text(COORDINATE_LIMIT_NM)
+    )
 }
 
 /// Millimetres as exact text, as KiCad writes a board unit.
@@ -268,10 +275,6 @@ pub(super) fn mm_text(nm: i64) -> String {
 
 fn point_text((x, y): Point) -> String {
     format!("({}, {})", mm_text(x), mm_text(y))
-}
-
-fn mm(nm: i64) -> f64 {
-    nm as f64 / 1e6
 }
 
 /// A vector's length as KiCad measures it, rounded to the nanometre
@@ -738,8 +741,7 @@ struct EdgeCuts {
 
 fn node_point(node: &SexpNode, tag: &str) -> Option<Point> {
     let point = node.find(tag)?;
-    let nm = |n| point.get_f64(n).map(|mm| (mm * 1e6).round() as i64);
-    Some((nm(1)?, nm(2)?))
+    Some((mm_to_nm(point.get_f64(1)?), mm_to_nm(point.get_f64(2)?)))
 }
 
 fn shape_geometry(node: &SexpNode) -> Option<Primitive> {
@@ -988,17 +990,17 @@ fn format_primitives(contours: &[Vec<Primitive>]) -> String {
         .flatten()
         .map(|primitive| match *primitive {
             Primitive::Line { start, end } => format_gr_line(
-                mm(start.0),
-                mm(start.1),
-                mm(end.0),
-                mm(end.1),
+                nm_to_mm(start.0),
+                nm_to_mm(start.1),
+                nm_to_mm(end.0),
+                nm_to_mm(end.1),
                 EDGE_CUTS,
                 STROKE_WIDTH_MM,
             ),
             Primitive::Arc { start, mid, end } => format_gr_arc(
-                (mm(start.0), mm(start.1)),
-                (mm(mid.0), mm(mid.1)),
-                (mm(end.0), mm(end.1)),
+                (nm_to_mm(start.0), nm_to_mm(start.1)),
+                (nm_to_mm(mid.0), nm_to_mm(mid.1)),
+                (nm_to_mm(end.0), nm_to_mm(end.1)),
                 EDGE_CUTS,
                 STROKE_WIDTH_MM,
             ),

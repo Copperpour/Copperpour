@@ -23,13 +23,14 @@
 //! Fab layer.
 
 use super::{
-    live_error_result, mm, on_live_board, opt_bool, opt_string, positive_length_nm,
-    MAX_TEXT_SIZE_MM,
+    live_error_result, on_live_board, opt_bool, opt_string, positive_length_nm, MAX_TEXT_SIZE_MM,
 };
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::pcb_board::{attempt_ipc_write_in, write_board_edits, BoardWrite};
+use crate::tools::pcb_board_outline::mm_text;
 use crate::tools::{get_path, invalid_arg, ToolContext};
+use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
 use copperpour_ipc::client::{FootprintTargetError, KiCadIpcClient, TextTargetError};
 use copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier;
 use copperpour_ipc::{
@@ -212,9 +213,9 @@ struct Style {
 impl Style {
     fn json(&self) -> Value {
         json!({
-            "size_x_mm": mm(self.size_x_nm),
-            "size_y_mm": mm(self.size_y_nm),
-            "thickness_mm": self.thickness_nm.map(mm),
+            "size_x_mm": nm_to_mm(self.size_x_nm),
+            "size_y_mm": nm_to_mm(self.size_y_nm),
+            "thickness_mm": self.thickness_nm.map(nm_to_mm),
             "layer": self.layer,
             "visible": self.visible,
             "mirrored": self.mirrored,
@@ -356,23 +357,6 @@ fn child(block: &str, parent: &str, tag: &str) -> Option<(usize, usize)> {
         .find(|&(start, end)| tagged(&block[start..end], tag))
 }
 
-/// Whole nanometres as the millimetre number KiCad writes: no exponent, no
-/// trailing zeros (`1`, `0.15`, `1.27`).
-fn mm_text(nm: i64) -> String {
-    let (whole, fraction) = (nm.unsigned_abs() / 1_000_000, nm.unsigned_abs() % 1_000_000);
-    let sign = if nm < 0 { "-" } else { "" };
-    if fraction == 0 {
-        format!("{sign}{whole}")
-    } else {
-        let digits = format!("{fraction:06}");
-        format!("{sign}{whole}.{}", digits.trim_end_matches('0'))
-    }
-}
-
-fn to_nm(mm: f64) -> i64 {
-    (mm * 1_000_000.0).round() as i64
-}
-
 /// One field of one footprint in the saved board: what its font holds, what
 /// it should hold, and the edit that gets it there (none when they agree).
 #[derive(Debug)]
@@ -413,7 +397,7 @@ fn plan_property(
             .ok()
             .and_then(|node| node.get_f64(index))
             .filter(|value| value.is_finite())
-            .map(to_nm)
+            .map(mm_to_nm)
     };
     let size = &font[size_start..size_end];
     // Height first: KiCad writes `(size <height> <width>)`

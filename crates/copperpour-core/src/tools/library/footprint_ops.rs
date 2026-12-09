@@ -6,6 +6,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::footprint_kicad10;
 use crate::tools::solder_margins;
 use crate::tools::{get_path, require_array, require_str, ToolContext};
+use copperpour_ipc::builders::mm_to_nm;
 use copperpour_sexp::bounds::{pad_bbox, Bbox};
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
 use copperpour_sexp::writer::{
@@ -877,7 +878,7 @@ pub(in crate::tools) async fn create_footprint_with_source(
         text.push(' ');
         text.push_str(&graphic.sexp(&footprint_kicad10::new_uuid()));
     }
-    let nm = footprint_kicad10::nanometres;
+    let nm = mm_to_nm;
     pads.sort_by(|a, b| {
         let (pa, pb) = (&a.geometry, &b.geometry);
         footprint_kicad10::str_num_cmp(&pa.number, &pb.number)

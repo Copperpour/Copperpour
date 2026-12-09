@@ -1,6 +1,7 @@
 //! JLCPCB's coordinate conversion uses KiCad's own board-space pad boxes.
 //! No pad-shape approximation or local-box rotation lives here.
 use anyhow::{Context, Result};
+use copperpour_ipc::builders::nm_to_mm;
 use copperpour_ipc::{gen::kiapi, KiCadIpcClient};
 use prost::Message;
 use serde::Serialize;
@@ -112,14 +113,14 @@ pub(crate) fn capture(
             _ => !ids.is_empty() && all_pads_smd,
         };
         let (x, y) = if boxes.is_empty() {
-            (anchor.x_nm as f64 / 1e6, anchor.y_nm as f64 / 1e6)
+            (nm_to_mm(anchor.x_nm), nm_to_mm(anchor.y_nm))
         } else {
             union_center(boxes.values())?
         };
         let midpoint = Midpoint {
             designator: reference.clone(),
-            anchor_x_mm: anchor.x_nm as f64 / 1e6,
-            anchor_y_mm: anchor.y_nm as f64 / 1e6,
+            anchor_x_mm: nm_to_mm(anchor.x_nm),
+            anchor_y_mm: nm_to_mm(anchor.y_nm),
             midpoint_x_mm: x,
             midpoint_y_mm: y,
             algorithm: if ids.is_empty() {
