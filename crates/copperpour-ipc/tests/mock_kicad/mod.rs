@@ -7,6 +7,9 @@
 //! wakes the worker, and joins it. `copperpour-core` has the same guard as
 //! `test_support::MockIpcServer`, which these tests cannot reach.
 
+#![allow(dead_code)]
+
+use copperpour_ipc::builders;
 use copperpour_ipc::gen::kiapi;
 use prost::Message;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -68,5 +71,75 @@ impl Drop for MockKicad {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+/// An `AS_OK` reply with no payload.
+pub fn ok_response() -> kiapi::common::ApiResponse {
+    kiapi::common::ApiResponse {
+        status: Some(kiapi::common::ApiResponseStatus {
+            status: kiapi::common::ApiStatusCode::AsOk as i32,
+            error_message: String::new(),
+        }),
+        header: None,
+        message: None,
+    }
+}
+
+/// An `AS_OK` reply carrying `inner`.
+pub fn reply_with(inner: prost_types::Any) -> kiapi::common::ApiResponse {
+    kiapi::common::ApiResponse {
+        message: Some(inner),
+        ..ok_response()
+    }
+}
+
+/// The project directory the mock's open documents report.
+///
+/// KiCad identifies an open PCB by a *bare* `board_filename` plus its
+/// `ProjectSpecifier.path` — the form its own proto documents ("a PCB with a
+/// given filename, e.g. `board.kicad_pcb`"). A mock sending `project: None`
+/// was reproducing a document form KiCad does not emit, and it was the one
+/// form Copperpour cannot place on disk.
+/// Absolute on the platform running the test: `Path::is_absolute` is what
+/// lets a project directory place a bare board filename, and a POSIX-rooted
+/// path is not absolute on Windows.
+pub fn mock_project_dir() -> &'static str {
+    if cfg!(windows) {
+        r"C:\konnect-mock-project"
+    } else {
+        "/konnect-mock-project"
+    }
+}
+
+/// An open PCB named `filename` in the mock's project.
+pub fn doc_for(filename: &str) -> kiapi::common::types::DocumentSpecifier {
+    kiapi::common::types::DocumentSpecifier {
+        r#type: kiapi::common::types::DocumentType::DoctypePcb as i32,
+        project: Some(kiapi::common::types::ProjectSpecifier {
+            name: "konnect-mock".to_string(),
+            path: mock_project_dir().to_string(),
+        }),
+        identifier: Some(
+            kiapi::common::types::document_specifier::Identifier::BoardFilename(
+                filename.to_string(),
+            ),
+        ),
+    }
+}
+
+/// A footprint field named `name` showing `text` at (`x_mm`, `y_mm`).
+pub fn mk_field(name: &str, text: &str, x_mm: f64, y_mm: f64) -> kiapi::board::types::Field {
+    kiapi::board::types::Field {
+        name: name.to_string(),
+        text: Some(kiapi::board::types::BoardText {
+            text: Some(kiapi::common::types::Text {
+                text: text.to_string(),
+                position: Some(builders::vec2(x_mm, y_mm)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
     }
 }

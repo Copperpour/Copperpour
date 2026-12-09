@@ -12,7 +12,8 @@
 //! The fixture is shaped like real eeschema 10 output. Comparisons are scoped to
 //! the symbol block: root-level element ordering is a separate defect.
 
-use copperpour_schematic_editor::Schematic;
+mod common;
+use common::round_trip;
 
 const SHEET: &str = r#"(kicad_sch
 	(version 20250114)
@@ -65,18 +66,6 @@ fn symbol_block(sheet: &str) -> String {
     let start = sheet.find("\t(symbol\n").expect("a symbol instance");
     let end = sheet[start..].find("\n\t)").expect("its closing paren") + start + 3;
     sheet[start..end].to_owned()
-}
-
-fn round_trip(src: &str) -> String {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let input = dir.path().join("in.kicad_sch");
-    let output = dir.path().join("out.kicad_sch");
-    std::fs::write(&input, src).expect("write fixture");
-    Schematic::load(&input)
-        .expect("load")
-        .save(&output)
-        .expect("save");
-    std::fs::read_to_string(&output).expect("read back")
 }
 
 #[test]
