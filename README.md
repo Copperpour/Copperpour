@@ -116,9 +116,27 @@ including the macOS app bundle. Normal installations need no manual path setting
 
 ### Step 2: Register the MCP server
 
-For the stdio setup below, your AI client starts and manages Copperpour automatically.
-Open **Copperpour Settings** in PCB Editor or run `copperpour settings`. The page
-includes the optional KiCad 10 native Specctra bridge.
+For stdio setup, your AI client starts and manages Copperpour automatically.
+Open **Copperpour Settings** in PCB Editor or run `copperpour settings`. Under
+**AI client setup**, select **Install Copperpour MCP** for a detected client with
+no registration. The page uses the current Copperpour executable's absolute path.
+The generated command uses `--stdio` to select standard input/output for that
+launch. Close the client or finish saving its settings before installing.
+A client save can race the final profile replacement. Restart the client to
+load the registration.
+
+| Client | Platforms | User-level MCP profile |
+| --- | --- | --- |
+| [Codex](https://learn.chatgpt.com/docs/extend/mcp) | Linux, macOS, Windows | `~/.codex/config.toml`, or `config.toml` in `CODEX_HOME` |
+| [Claude Code](https://code.claude.com/docs/en/mcp#user-scope) | Linux, macOS, Windows | `~/.claude.json`, or `.claude.json` in `CLAUDE_CONFIG_DIR` |
+| [Antigravity](https://antigravity.google/docs/mcp) | Linux, macOS, Windows | `~/.gemini/config/mcp_config.json` |
+
+Settings detects the profile file, the client CLI on `PATH`, or Antigravity's
+`~/.gemini/config` directory. It checks the
+user-level profile only. Workspace, project and managed registrations are
+configured in the client. If a profile is unavailable or has a conflicting
+Copperpour entry, review it in your client and use the manual instructions below.
+Opening or refreshing Settings only checks status.
 
 The PCM install puts the server binary at:
 
@@ -162,17 +180,52 @@ and restart Claude Desktop:
 }
 ```
 
-**Claude Code**: the same snippet in `.mcp.json` in your project root (see
-[examples/](examples/)).
+**Claude Code (user profile)**
 
-**Codex**:
+To resolve a conflict reported by Settings, inspect the existing user entry in
+`~/.claude.json` or the displayed MCP profile. Review the transport, command, and
+arguments against the setup below. A stdio entry uses the executable path shown
+in Settings and the server arguments after it. To replace an entry you no longer
+need, remove that exact user-scoped entry and add it again.
 
 ```bash
-codex mcp add copperpour -- /path/to/copperpour --client codex
+claude mcp remove copperpour --scope user
+claude mcp add --transport stdio --scope user copperpour -- "/path/to/copperpour" --client claude --stdio
+```
+
+If the existing entry uses another name, use that name when removing or editing
+it. For a first-time registration, use just the add command. Restart Claude
+Code and refresh Settings to confirm the user entry.
+
+For project-level setup, use the JSON snippet in your project root's
+`.mcp.json` (see [examples/](examples/)).
+
+**Codex**
+
+When Settings reports a conflict, inspect the displayed `config.toml` or run
+`codex mcp get copperpour`. Check the command, arguments, and enabled state in
+the existing `mcp_servers` entry. If you intend to replace it, run
+`codex mcp remove copperpour` first. Use the existing entry's name if it
+differs. Then add the stdio entry using the executable shown in Settings.
+
+```bash
+codex mcp add copperpour -- "/path/to/copperpour" --client codex --stdio
 ```
 
 To make toolsets loaded during a Codex session available for direct calls, enable
 [MCP tool-list refresh](docs/TROUBLESHOOTING.md#codex-keeps-the-initial-tool-list).
+
+**Antigravity**
+
+When Settings reports a conflict, inspect `~/.gemini/config/mcp_config.json` or
+run `agy mcp list`. Check the command, arguments, `disabled` state, and transport
+in the existing `mcpServers` entry. If you intend to replace it, run
+`agy mcp remove copperpour` first, then add the stdio entry using the executable
+shown in Settings:
+
+```bash
+agy mcp add copperpour -- "/path/to/copperpour" --stdio
+```
 
 **Other MCP clients**: register a stdio server with the binary as the command and
 no arguments. Most clients take the same shape as Claude Desktop:
@@ -192,6 +245,13 @@ The server also serves its bundled skills and references on demand through
 `get_guidance` and MCP resources, matching the running binary. No local skill
 installation is needed for this guidance. Client support determines whether it
 uses the instructions/resources; `get_guidance` is available before toolset loading.
+
+For an existing native Claude Code, Codex, or Antigravity guidance install,
+Settings compares the default guidance paths against the bundle. **Update
+guidance** uses the installation manifest or portable skills ownership marker to
+refresh unmodified files and hooks. Locally edited or untracked items may still
+need manual review. Start a new client session after updating. Native guidance
+and MCP registration are separate actions.
 
 Run `init` only if you want native skill discovery, locally editable skill files,
 or Claude agents/hooks. Use the binary from Step 2 (PCM does not add it to `PATH`)

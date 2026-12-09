@@ -364,6 +364,10 @@ updates only edited fields. Clear a custom KiCad command-line executable
 path to restore automatic detection. If another process changes the file,
 reload the page and reapply your edits.
 
+Under **AI client setup**, check user-level MCP registration and optionally update
+native guidance. See the supported profiles and manual steps in
+[Register the MCP server](../README.md#step-2-register-the-mcp-server).
+
 The KiCad 10 SWIG plugin starts the optional native Specctra bridge from the
 saved PCM setting at startup. After changing the setting, quit KiCad and reopen
 PCB Editor to apply it. MCP server settings take effect at the next server start,

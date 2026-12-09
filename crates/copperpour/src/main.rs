@@ -1,5 +1,8 @@
 mod config;
 mod install;
+#[cfg(test)]
+#[path = "../../test-support/isolated_state.rs"]
+mod isolated_state;
 mod logging;
 mod manifest;
 mod portable_skills;
@@ -105,22 +108,17 @@ async fn main() -> Result<()> {
         Cli::Subcommand(_) | Cli::Server => {}
     }
 
-    // ─── Double-click detection ─────────────────────────────────────
-    // If stdin is a terminal (user double-clicked the .exe), run friendly install.
-    // If stdin is piped (Claude launched us as MCP server), start server.
-    if std::io::stdin().is_terminal() {
+    let (config_path, stdio_only) = parse_server_options(&args[1..])?;
+    if !stdio_only && std::io::stdin().is_terminal() {
         return install::run_double_click_install();
     }
 
-    // Keep accepting the public `--client` option, but MCP startup is
-    // deliberately non-mutating: guidance installation requires `copperpour init`.
     let _client = install::client_from_server_args(&args[1..])?;
-
-    // --config <path>: load config from specified file. Refuse missing or
-    // repeated flags instead of silently falling back to discovery/defaults.
-    let config_path = parse_config_path(&args[1..])?;
-
-    let (config, ipc_source, config_resolution) = Config::load_resolved(config_path.as_deref())?;
+    let (mut config, ipc_source, config_resolution) =
+        Config::load_resolved(config_path.as_deref())?;
+    if stdio_only {
+        config.transport = TransportMode::Stdio;
+    }
 
     // ─── Initialize tracing (stderr only — stdout is MCP protocol) ──
     logging::init_stderr_tracing(&config.log_level);
@@ -192,9 +190,10 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn parse_config_path(args: &[String]) -> Result<Option<PathBuf>> {
+fn parse_server_options(args: &[String]) -> Result<(Option<PathBuf>, bool)> {
     let mut selected = None;
     let mut index = 0;
+    let mut stdio_only = false;
     while index < args.len() {
         let arg = args[index].as_str();
         if arg == "--config" {
@@ -209,10 +208,16 @@ fn parse_config_path(args: &[String]) -> Result<Option<PathBuf>> {
         } else if arg == "--client" {
             index += 2;
         } else {
+            if arg == "--stdio" {
+                if stdio_only {
+                    bail!("--stdio may only be specified once");
+                }
+                stdio_only = true;
+            }
             index += 1;
         }
     }
-    Ok(selected)
+    Ok((selected, stdio_only))
 }
 
 /// Replace the standalone process through the platform-specific validated
@@ -307,7 +312,7 @@ fn print_help() {
     println!("MCP server for KiCad EDA with embedded guidance.\n");
     println!("USAGE:");
     println!("  copperpour               Start MCP server (pipe) or install (TTY)");
-    println!("  copperpour [--client <client>] [--config <path>]");
+    println!("  copperpour [--client <client>] [--config <path>] [--stdio]");
     println!("  copperpour init [--client <client>] [--skills-dir <path>]");
     println!("  copperpour uninstall [--client <client>] [--skills-dir <path>]");
     println!("  copperpour status [--client <client>] [--skills-dir <path>]");
@@ -425,18 +430,29 @@ mod cli_dispatch_tests {
     }
 
     #[test]
-    fn parse_config_path_accepts_single_value_and_refuses_missing_or_duplicate() {
+    fn server_options_accepts_config_and_stdio_and_rejects_repeated_flags() {
         let args = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(parse_config_path(&args(&[])).unwrap(), None);
+        assert_eq!(parse_server_options(&args(&[])).unwrap(), (None, false));
         assert_eq!(
-            parse_config_path(&args(&["--config", "a.toml"])).unwrap(),
-            Some(PathBuf::from("a.toml"))
+            parse_server_options(&args(&["--config", "a.toml"])).unwrap(),
+            (Some(PathBuf::from("a.toml")), false)
         );
         assert_eq!(
-            parse_config_path(&args(&["--client", "codex", "--config", "a.toml"])).unwrap(),
-            Some(PathBuf::from("a.toml"))
+            parse_server_options(&args(&["--client", "codex", "--config", "a.toml"])).unwrap(),
+            (Some(PathBuf::from("a.toml")), false)
         );
-        assert!(parse_config_path(&args(&["--config"])).is_err());
-        assert!(parse_config_path(&args(&["--config", "a.toml", "--config", "b.toml"])).is_err());
+        assert_eq!(
+            parse_server_options(&args(&["--stdio", "--config", "a.toml"])).unwrap(),
+            (Some(PathBuf::from("a.toml")), true)
+        );
+        assert_eq!(
+            parse_server_options(&args(&["--config", "--stdio"])).unwrap(),
+            (Some(PathBuf::from("--stdio")), false)
+        );
+        assert!(parse_server_options(&args(&["--stdio", "--stdio"])).is_err());
+        assert!(parse_server_options(&args(&["--config"])).is_err());
+        assert!(
+            parse_server_options(&args(&["--config", "a.toml", "--config", "b.toml"])).is_err()
+        );
     }
 }

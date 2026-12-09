@@ -1,12 +1,14 @@
+mod client_setup;
+
 use anyhow::{bail, Context, Result};
 use axum::{
-    extract::State,
+    extract::{Path as RoutePath, State},
     http::{header, HeaderMap, StatusCode},
     response::{
         sse::{Event, Sse},
         Html, IntoResponse, Response,
     },
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use copperpour_sexp::writer::{new_uuid, write_atomic_if_unchanged, write_new_atomic_verified};
@@ -237,6 +239,12 @@ fn router(session: Session) -> Router {
             }),
         )
         .route("/events", get(events))
+        .route("/client-setup", get(client_setup_status))
+        .route("/client-setup/{client}/mcp", post(install_client_mcp))
+        .route(
+            "/client-setup/{client}/guidance",
+            post(update_client_guidance),
+        )
         .route("/settings", get(load).put(save).delete(close))
         .layer(axum::middleware::from_fn_with_state(
             session.clone(),
@@ -258,7 +266,7 @@ async fn protect(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if matches!(request.uri().path(), "/settings" | "/events")
+    if !matches!(request.uri().path(), "/" | "/settings.js" | "/icon.png")
         && headers
             .get("x-settings-token")
             .and_then(|token| token.to_str().ok())
@@ -462,6 +470,31 @@ fn save_changes(path: &Path, changes: Changes) -> SettingsResult<Snapshot> {
         )),
         Err(error) => Err(file_error(error)),
     }
+}
+
+async fn client_setup_status() -> SettingsResult<Json<client_setup::SetupStatus>> {
+    tokio::task::spawn_blocking(client_setup::status)
+        .await
+        .map_err(file_error)?
+        .map(Json)
+}
+
+async fn install_client_mcp(
+    RoutePath(client): RoutePath<client_setup::SetupClient>,
+) -> SettingsResult<Json<&'static str>> {
+    tokio::task::spawn_blocking(move || client_setup::register(client))
+        .await
+        .map_err(file_error)?
+        .map(Json)
+}
+
+async fn update_client_guidance(
+    RoutePath(client): RoutePath<client_setup::SetupClient>,
+) -> SettingsResult<Json<&'static str>> {
+    tokio::task::spawn_blocking(move || client_setup::update_guidance(client))
+        .await
+        .map_err(file_error)?
+        .map(Json)
 }
 
 async fn events(

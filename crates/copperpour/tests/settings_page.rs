@@ -16,10 +16,15 @@ struct Page {
 
 impl Page {
     fn launch(path: &Path) -> Self {
+        Self::launch_with(path, &[])
+    }
+
+    fn launch_with(path: &Path, env: &[(&str, &Path)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_copperpour"))
             .args(["settings", "--no-browser", "--config"])
             .arg(path)
             .env("COPPERPOUR_STATE_DIR", path.parent().unwrap().join("state"))
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
@@ -602,4 +607,743 @@ fn settings_page_refuses_stale_edits_and_malformed_files() {
 fn page_revision(source: &str) -> Value {
     use sha2::{Digest, Sha256};
     json!(format!("{:02x?}", Sha256::digest(source).as_slice()))
+}
+
+fn setup_client(page: &Page, name: &str) -> Value {
+    let (status, body) = page.request("GET", "/client-setup", "");
+    assert_eq!(status, 200, "{body}");
+    let setup: Value = serde_json::from_str(&body).unwrap();
+    setup["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|client| client["id"] == name)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn client_setup_preserves_profiles_and_verifies_registration() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let codex = home.join("Codex profile");
+    let claude = home.join("Claude profile");
+    let empty_path = home.join("empty-path");
+    fs::create_dir(&codex).unwrap();
+    fs::create_dir(&claude).unwrap();
+    let codex_config = codex.join("config.toml");
+    let original = "# Keep this comment\n[mcp_servers.other]\ncommand = 'other-mcp'\n";
+    fs::write(&codex_config, original).unwrap();
+    let claude_config = claude.join(".claude.json");
+    let page = Page::launch_with(
+        &home.join("settings.json"),
+        &[
+            ("CODEX_HOME", &codex),
+            ("CLAUDE_CONFIG_DIR", &claude),
+            ("PATH", &empty_path),
+        ],
+    );
+    assert_eq!(setup_client(&page, "codex")["mcp"], "unconfigured");
+    assert_eq!(setup_client(&page, "claude")["mcp"], "undetected");
+    assert_eq!(fs::read_to_string(&codex_config).unwrap(), original);
+    assert_eq!(page.request("POST", "/client-setup/claude/mcp", "").0, 409);
+    assert!(!claude_config.exists());
+
+    let action = "/client-setup/codex/mcp";
+    assert_eq!(
+        page.request_with("POST", action, "", &page.endpoint.to_string(), "wrong")
+            .0,
+        403
+    );
+    assert_eq!(fs::read_to_string(&codex_config).unwrap(), original);
+    assert_eq!(page.request("POST", action, "").0, 200);
+    let installed = fs::read_to_string(&codex_config).unwrap();
+    assert!(installed.contains(original));
+    let parsed: toml::Value = toml::from_str(&installed).unwrap();
+    let entry = &parsed["mcp_servers"]["copperpour"];
+    assert_eq!(
+        Path::new(entry["command"].as_str().unwrap()),
+        Path::new(env!("CARGO_BIN_EXE_copperpour"))
+    );
+    assert_eq!(
+        entry["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["--client", "codex", "--stdio"]
+    );
+    assert_eq!(setup_client(&page, "codex")["mcp"], "configured");
+    assert_eq!(page.request("POST", action, "").0, 200);
+    assert_eq!(fs::read_to_string(&codex_config).unwrap(), installed);
+
+    let conflicting =
+        r#"{"mcpServers":{"copperpour":{"type":"http","url":"https://example.test/mcp"}}}"#;
+    fs::write(&claude_config, conflicting).unwrap();
+    assert_eq!(setup_client(&page, "claude")["mcp"], "conflict");
+    assert_eq!(page.request("POST", "/client-setup/claude/mcp", "").0, 409);
+    assert_eq!(fs::read_to_string(&claude_config).unwrap(), conflicting);
+
+    let other = json!({"theme":"dark","mcpServers":{"other":{"command":"other-mcp"}}});
+    fs::write(&claude_config, other.to_string()).unwrap();
+    assert_eq!(setup_client(&page, "claude")["mcp"], "unconfigured");
+    assert_eq!(page.request("POST", "/client-setup/claude/mcp", "").0, 200);
+    let mut installed: Value = serde_json::from_slice(&fs::read(&claude_config).unwrap()).unwrap();
+    let entry = installed["mcpServers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("copperpour")
+        .unwrap();
+    assert_eq!(entry["type"], "stdio");
+    assert_eq!(entry["args"], json!(["--client", "claude", "--stdio"]));
+    assert_eq!(
+        Path::new(entry["command"].as_str().unwrap()),
+        Path::new(env!("CARGO_BIN_EXE_copperpour"))
+    );
+    assert_eq!(installed, other);
+    assert_eq!(setup_client(&page, "claude")["mcp"], "configured");
+
+    let mut non_server = entry;
+    non_server["args"] = json!(["--version"]);
+    installed["mcpServers"]["copperpour"] = non_server;
+    let non_server = installed.to_string();
+    fs::write(&claude_config, &non_server).unwrap();
+    assert_eq!(setup_client(&page, "claude")["mcp"], "conflict");
+    assert_eq!(page.request("POST", "/client-setup/claude/mcp", "").0, 409);
+    assert_eq!(fs::read_to_string(&claude_config).unwrap(), non_server);
+    let custom_config = home.join("custom.toml");
+    let mut existing = installed;
+    let entry = &mut existing["mcpServers"]["copperpour"];
+    entry["args"] = json!(["--config", custom_config]);
+    let manual = existing.to_string();
+    fs::write(&claude_config, &manual).unwrap();
+    fs::write(&custom_config, "transport = \"http\"\n").unwrap();
+    assert_eq!(setup_client(&page, "claude")["mcp"], "conflict");
+    let (status, body) = page.request("POST", "/client-setup/claude/mcp", "");
+    assert_eq!(status, 409);
+    assert!(body.contains("stdio transport"), "{body}");
+    assert_eq!(fs::read_to_string(&claude_config).unwrap(), manual);
+
+    fs::write(&custom_config, "transport = \"stdio\"\n").unwrap();
+    assert_eq!(setup_client(&page, "claude")["mcp"], "configured");
+    assert_eq!(fs::read_to_string(&claude_config).unwrap(), manual);
+    fs::write(&custom_config, "transport = \"both\"\n").unwrap();
+    assert_eq!(setup_client(&page, "claude")["mcp"], "configured");
+    assert_eq!(page.request("POST", "/client-setup/claude/mcp", "").0, 200);
+    assert_eq!(fs::read_to_string(&claude_config).unwrap(), manual);
+
+    existing["mcpServers"]["copperpour"]["args"] = json!(["--stdio", "--config", custom_config]);
+    fs::write(&claude_config, existing.to_string()).unwrap();
+    fs::write(&custom_config, "transport = \"http\"\n").unwrap();
+    assert_eq!(setup_client(&page, "claude")["mcp"], "configured");
+    #[cfg(unix)]
+    {
+        // Startup selects the parser using the link name, so the extension of
+        // the underlying file deliberately disagrees with its TOML contents.
+        let target = home.join("underlying.json");
+        fs::rename(&custom_config, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &custom_config).unwrap();
+        assert_eq!(setup_client(&page, "claude")["mcp"], "configured");
+        assert_eq!(page.request("POST", "/client-setup/claude/mcp", "").0, 200);
+        assert!(fs::symlink_metadata(&custom_config)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "transport = \"http\"\n"
+        );
+        fs::remove_file(&target).unwrap();
+        assert_eq!(setup_client(&page, "claude")["mcp"], "conflict");
+        fs::create_dir(&target).unwrap();
+        assert_eq!(setup_client(&page, "claude")["mcp"], "conflict");
+    }
+
+    assert!(!home.join("settings.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn client_setup_checks_guidance_without_writing_and_preserves_local_edits() {
+    use sha2::{Digest, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let output = Command::new(env!("CARGO_BIN_EXE_copperpour"))
+        .args(["init", "--client", "codex"])
+        .env("HOME", home)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let state = home.join(".copperpour");
+    let manifest = state.join(".installed-manifest-codex.json");
+    let mut recorded: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let stale = home.join(".agents/skills/copperpour/SKILL.md");
+    let current = fs::read(&stale).unwrap();
+    let old = "older Copperpour bundle";
+    fs::write(&stale, old).unwrap();
+    let digest = Sha256::digest(old)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    recorded["files"]["skill:copperpour/SKILL.md"] = json!(digest);
+    let recorded = recorded.to_string();
+    fs::write(&manifest, &recorded).unwrap();
+    let edited = home.join(".agents/skills/kicad-pcb/SKILL.md");
+    fs::write(&edited, "my design guidance").unwrap();
+    let codex = home.join(".codex");
+    fs::create_dir(&codex).unwrap();
+    let page = Page::launch_with(
+        &home.join("settings.json"),
+        &[("HOME", home), ("CODEX_HOME", &codex), ("PATH", home)],
+    );
+    for _ in 0..2 {
+        let status = setup_client(&page, "codex");
+        assert_eq!(status["guidance"]["state"], "out_of_sync");
+        assert_eq!(status["guidance"]["can_update"], true);
+        assert_eq!(fs::read_to_string(&stale).unwrap(), old);
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), recorded);
+        assert!(!state.join(".guidance-checked-codex").exists());
+    }
+
+    // Hold the same lock as another Copperpour process would. The action
+    // must return promptly and leave both guidance and ownership records intact.
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(home.join(".copperpour-guidance.lock"))
+        .unwrap();
+    <fs::File as fs4::FileExt>::try_lock(&lock).unwrap();
+    let (status, body) = page.request("POST", "/client-setup/codex/guidance", "");
+    assert_eq!(status, 500, "{body}");
+    assert!(body.contains("lock native guidance"), "{body}");
+    assert_eq!(fs::read_to_string(&stale).unwrap(), old);
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), recorded);
+    drop(lock);
+
+    let invalid_state = Page::launch_with(
+        &home.join("settings.json"),
+        &[
+            ("HOME", home),
+            ("CODEX_HOME", &codex),
+            ("PATH", home),
+            ("COPPERPOUR_STATE_DIR", Path::new("relative")),
+        ],
+    );
+    let (status, body) = invalid_state.request("POST", "/client-setup/codex/guidance", "");
+    assert_eq!(status, 500, "{body}");
+    assert!(body.contains("could not be updated"), "{body}");
+    assert_eq!(fs::read_to_string(&stale).unwrap(), old);
+    assert_eq!(fs::read_to_string(&edited).unwrap(), "my design guidance");
+
+    let (status, body) = page.request("POST", "/client-setup/codex/guidance", "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("manual"), "{body}");
+    let active: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let digest = Sha256::digest(&current)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    assert_eq!(active["files"]["skill:copperpour/SKILL.md"], digest);
+    assert_eq!(fs::read(&stale).unwrap(), current);
+    assert_eq!(fs::read_to_string(&edited).unwrap(), "my design guidance");
+    assert_eq!(
+        setup_client(&page, "codex")["guidance"]["state"],
+        "out_of_sync"
+    );
+    assert!(!codex.join("config.toml").exists());
+    assert!(!home.join("settings.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn client_setup_repairs_a_stale_ownership_record_when_guidance_is_current() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let output = Command::new(env!("CARGO_BIN_EXE_copperpour"))
+        .args(["init", "--client", "codex"])
+        .env("HOME", home)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let manifest = home.join(".copperpour/.installed-manifest-codex.json");
+    let untouched = fs::read(&manifest).unwrap();
+    let mut stale: Value = serde_json::from_slice(&untouched).unwrap();
+    stale["files"]["skill:copperpour/SKILL.md"] = json!("previous digest");
+    let stale = stale.to_string();
+    fs::write(&manifest, &stale).unwrap();
+
+    let page = Page::launch_with(
+        &home.join("settings.json"),
+        &[
+            ("HOME", home),
+            ("CODEX_HOME", home),
+            ("CLAUDE_CONFIG_DIR", home),
+            ("PATH", home),
+        ],
+    );
+    let before = setup_client(&page, "codex");
+    assert_eq!(before["guidance"]["state"], "ownership_out_of_sync");
+    assert_eq!(before["guidance"]["can_update"], true);
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), stale);
+    let (status, body) = page.request("POST", "/client-setup/codex/guidance", "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("ownership records updated"), "{body}");
+    assert_eq!(fs::read(&manifest).unwrap(), untouched);
+    let after = setup_client(&page, "codex");
+    assert_eq!(after["guidance"]["state"], "current");
+    assert_eq!(after["guidance"]["can_update"], false);
+
+    let marker = home.join(".copperpour/.installed-codex");
+    let version = fs::read_to_string(&marker).unwrap();
+    let previous = "0.15.0";
+    let mut interrupted: Value = serde_json::from_slice(&untouched).unwrap();
+    interrupted["previous_version"] = json!(previous);
+    // A manifest staged by a different build cannot advance this install.
+    interrupted["version"] = json!("99.0.0");
+    fs::write(&manifest, interrupted.to_string()).unwrap();
+    fs::write(&marker, previous).unwrap();
+    assert_eq!(
+        setup_client(&page, "codex")["guidance"]["can_update"],
+        false
+    );
+    assert_eq!(
+        page.request("POST", "/client-setup/codex/guidance", "").0,
+        200
+    );
+    assert_eq!(fs::read_to_string(&marker).unwrap(), previous);
+
+    interrupted["version"] = json!(version);
+    fs::write(&manifest, interrupted.to_string()).unwrap();
+    let skill = home.join(".agents/skills/copperpour/SKILL.md");
+    let bundled = fs::read(&skill).unwrap();
+    fs::write(&skill, "my local guidance").unwrap();
+    let (status, body) = page.request("POST", "/client-setup/codex/guidance", "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("manual review"), "{body}");
+    assert_eq!(fs::read_to_string(&skill).unwrap(), "my local guidance");
+    assert_eq!(fs::read_to_string(&marker).unwrap(), previous);
+
+    fs::write(&skill, bundled).unwrap();
+    let before = setup_client(&page, "codex");
+    assert_eq!(before["guidance"]["state"], "ownership_out_of_sync");
+    assert_eq!(before["guidance"]["can_update"], true);
+    assert_eq!(fs::read_to_string(&marker).unwrap(), previous);
+    let (status, body) = page.request("POST", "/client-setup/codex/guidance", "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("ownership records updated"), "{body}");
+    assert_eq!(fs::read_to_string(marker).unwrap(), version);
+    assert_eq!(
+        setup_client(&page, "codex")["guidance"]["can_update"],
+        false
+    );
+}
+
+#[test]
+fn client_setup_uses_create_only_registration_and_rejects_bad_profiles() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let config_dir = dir.join("profile");
+    let config = config_dir.join("config.toml");
+    let program = dir.join(if cfg!(windows) { "codex.exe" } else { "codex" });
+    fs::write(&program, "").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let page = Page::launch_with(
+        &dir.join("settings.json"),
+        &[
+            ("CODEX_HOME", &config_dir),
+            ("CLAUDE_CONFIG_DIR", dir),
+            ("PATH", dir),
+        ],
+    );
+    assert_eq!(setup_client(&page, "codex")["mcp"], "unconfigured");
+    assert!(!config_dir.exists());
+
+    let action = "/client-setup/codex/mcp";
+    let (status, body) = page.request("POST", action, "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("Restart"));
+    assert_eq!(setup_client(&page, "codex")["mcp"], "configured");
+    let registration = fs::read_to_string(&config).unwrap();
+
+    // A user-disabled entry is still owned by the user.
+    let disabled = format!("{registration}enabled = false\n");
+    fs::write(&config, &disabled).unwrap();
+    assert_eq!(setup_client(&page, "codex")["mcp"], "conflict");
+    assert_eq!(page.request("POST", action, "").0, 409);
+    assert_eq!(fs::read_to_string(&config).unwrap(), disabled);
+
+    // Registration under an alternate name already launches this installation.
+    let renamed = registration.replace("[mcp_servers.copperpour]", "[mcp_servers.eda]");
+    fs::write(&config, &renamed).unwrap();
+    assert_eq!(setup_client(&page, "codex")["mcp"], "configured");
+    assert_eq!(page.request("POST", action, "").0, 200);
+    assert_eq!(fs::read_to_string(&config).unwrap(), renamed);
+
+    #[cfg(unix)]
+    {
+        let alias = dir.join("eda-binary");
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_copperpour"), &alias).unwrap();
+        let command = toml::Value::String(alias.to_str().unwrap().into());
+        let aliased = format!("[mcp_servers.eda]\ncommand = {command}\n");
+        fs::write(&config, &aliased).unwrap();
+        assert_eq!(setup_client(&page, "codex")["mcp"], "configured");
+        assert_eq!(page.request("POST", action, "").0, 200);
+        assert_eq!(fs::read_to_string(&config).unwrap(), aliased);
+    }
+
+    let path_command = "[mcp_servers.eda]\ncommand = \"copperpour\"\n";
+    fs::write(&config, path_command).unwrap();
+    assert_eq!(setup_client(&page, "codex")["mcp"], "conflict");
+    assert_eq!(page.request("POST", action, "").0, 409);
+    assert_eq!(fs::read_to_string(&config).unwrap(), path_command);
+
+    for bad in ["[mcp_servers\n", "mcp_servers = 12\n"] {
+        fs::write(&config, bad).unwrap();
+        assert_eq!(setup_client(&page, "codex")["mcp"], "unavailable");
+        assert_eq!(page.request("POST", action, "").0, 409);
+        assert_eq!(fs::read_to_string(&config).unwrap(), bad);
+    }
+}
+
+#[test]
+fn client_setup_supports_antigravity_mcp_registration() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let empty_path = home.join("empty-path");
+    let config_dir = home.join(".gemini/config");
+    let config = config_dir.join("mcp_config.json");
+
+    let page = Page::launch_with(
+        &home.join("settings.json"),
+        &[("COPPERPOUR_HOME", home), ("PATH", &empty_path)],
+    );
+    assert_eq!(setup_client(&page, "antigravity")["mcp"], "undetected");
+    assert_eq!(
+        page.request("POST", "/client-setup/antigravity/mcp", "").0,
+        409
+    );
+    assert!(!config.exists());
+
+    // A client directory alone is enough before a profile has been written.
+    fs::create_dir_all(&config_dir).unwrap();
+    assert_eq!(setup_client(&page, "antigravity")["mcp"], "unconfigured");
+    assert!(!config.exists());
+    let action = "/client-setup/antigravity/mcp";
+    let (status, body) = page.request("POST", action, "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("Restart"));
+    let written = fs::read(&config).unwrap();
+    let profile: Value = serde_json::from_slice(&written).unwrap();
+    let entry = &profile["mcpServers"]["copperpour"];
+    assert!(entry.get("type").is_none());
+    assert_eq!(
+        Path::new(entry["command"].as_str().unwrap()),
+        Path::new(env!("CARGO_BIN_EXE_copperpour"))
+    );
+    assert_eq!(entry["args"], json!(["--stdio"]));
+    assert_eq!(setup_client(&page, "antigravity")["mcp"], "configured");
+    assert_eq!(page.request("POST", action, "").0, 200);
+    assert_eq!(fs::read(&config).unwrap(), written);
+
+    let other = json!({
+        "otherKey": true,
+        "mcpServers": {
+            "other": {"command": "other-mcp"}
+        }
+    });
+    fs::write(&config, other.to_string()).unwrap();
+    assert_eq!(setup_client(&page, "antigravity")["mcp"], "unconfigured");
+    assert_eq!(
+        page.request("POST", "/client-setup/antigravity/mcp", "").0,
+        200
+    );
+    let mut installed: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    let installed_entry = installed["mcpServers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("copperpour")
+        .unwrap();
+    assert_eq!(installed_entry["args"], json!(["--stdio"]));
+    assert_eq!(installed, other);
+    assert_eq!(setup_client(&page, "antigravity")["mcp"], "configured");
+
+    // Disabled and remote `serverUrl` entries are conflicts and stay untouched.
+    let disabled = json!({
+        "mcpServers": {
+            "copperpour": {
+                "command": env!("CARGO_BIN_EXE_copperpour"),
+                "args": ["--stdio"],
+                "disabled": true
+            }
+        }
+    })
+    .to_string();
+    fs::write(&config, &disabled).unwrap();
+    assert_eq!(setup_client(&page, "antigravity")["mcp"], "conflict");
+    assert_eq!(
+        page.request("POST", "/client-setup/antigravity/mcp", "").0,
+        409
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), disabled);
+
+    let remote = json!({
+        "mcpServers": {
+            "copperpour": {
+                "command": env!("CARGO_BIN_EXE_copperpour"),
+                "args": ["--stdio"],
+                "serverUrl": "https://example.test/mcp"
+            }
+        }
+    })
+    .to_string();
+    fs::write(&config, &remote).unwrap();
+    assert_eq!(setup_client(&page, "antigravity")["mcp"], "conflict");
+    assert_eq!(
+        page.request("POST", "/client-setup/antigravity/mcp", "").0,
+        409
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), remote);
+}
+
+#[test]
+fn client_setup_detects_antigravity_cli_before_the_profile_directory_exists() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let bin = home.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let page = Page::launch_with(
+        &home.join("settings.json"),
+        &[("COPPERPOUR_HOME", home), ("PATH", &bin)],
+    );
+    assert_eq!(setup_client(&page, "antigravity")["mcp"], "undetected");
+    #[cfg(windows)]
+    let programs = ["agy.exe", "agy.cmd"];
+    #[cfg(not(windows))]
+    let programs = ["agy"];
+    for program in programs {
+        let agy = bin.join(program);
+        fs::write(&agy, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&agy, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(setup_client(&page, "antigravity")["mcp"], "unconfigured");
+        assert!(!home.join(".gemini/config").exists());
+        fs::remove_file(agy).unwrap();
+    }
+    fs::create_dir(bin.join(programs[0])).unwrap();
+    assert_eq!(setup_client(&page, "antigravity")["mcp"], "undetected");
+}
+
+#[test]
+fn client_setup_updates_antigravity_guidance_and_preserves_local_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let skills = home.join(".gemini/config/skills");
+    let marker = skills.join(".copperpour-skills.json");
+
+    let page = Page::launch_with(
+        &home.join("settings.json"),
+        &[("COPPERPOUR_HOME", home), ("PATH", home)],
+    );
+    let initial = setup_client(&page, "antigravity");
+    assert_eq!(initial["guidance"]["state"], "not_installed");
+    assert_eq!(initial["guidance"]["can_update"], false);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_copperpour"))
+        .args(["init", "--client", "antigravity"])
+        .env("COPPERPOUR_HOME", home)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let current_status = setup_client(&page, "antigravity");
+    assert_eq!(current_status["guidance"]["state"], "current");
+    assert_eq!(current_status["guidance"]["can_update"], false);
+
+    let stale = skills.join("copperpour/SKILL.md");
+    let current = fs::read_to_string(&stale).unwrap();
+    let old = "older Antigravity skill";
+    fs::write(&stale, old).unwrap();
+    let edited = skills.join("kicad-pcb/SKILL.md");
+    fs::write(&edited, "my antigravity guidance").unwrap();
+    let retired = skills.join("retired-skill/SKILL.md");
+    fs::create_dir_all(retired.parent().unwrap()).unwrap();
+    fs::write(&retired, "retired content").unwrap();
+
+    let mut ownership: Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+    ownership["files"]["copperpour/SKILL.md"] = json!(old);
+    ownership["files"]["retired-skill/SKILL.md"] = json!("retired content");
+    let ownership_text = serde_json::to_string_pretty(&ownership).unwrap();
+    fs::write(&marker, &ownership_text).unwrap();
+
+    // Viewing Settings must be strictly read-only.
+    let before = setup_client(&page, "antigravity");
+    assert_eq!(before["guidance"]["state"], "out_of_sync");
+    assert_eq!(before["guidance"]["can_update"], true);
+    assert_eq!(fs::read_to_string(&stale).unwrap(), old);
+    assert_eq!(fs::read_to_string(&marker).unwrap(), ownership_text);
+    assert!(retired.exists());
+
+    let (status, body) = page.request("POST", "/client-setup/antigravity/guidance", "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("manual review"), "{body}");
+    assert_eq!(fs::read_to_string(&stale).unwrap(), current);
+    assert_eq!(
+        fs::read_to_string(&edited).unwrap(),
+        "my antigravity guidance"
+    );
+    assert!(!retired.exists());
+    let updated_marker: Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+    assert_eq!(updated_marker["files"]["copperpour/SKILL.md"], current);
+    assert!(updated_marker["files"]
+        .get("retired-skill/SKILL.md")
+        .is_none());
+
+    // Restore the locally edited file, then verify stale ownership marker repair.
+    let output = Command::new(env!("CARGO_BIN_EXE_copperpour"))
+        .args(["init", "--client", "antigravity"])
+        .env("COPPERPOUR_HOME", home)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let pcb_current = updated_marker["files"]["kicad-pcb/SKILL.md"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fs::write(&edited, &pcb_current).unwrap();
+    let mut stale_marker = updated_marker;
+    stale_marker["files"]["copperpour/SKILL.md"] = json!("stale record");
+    fs::write(
+        &marker,
+        serde_json::to_string_pretty(&stale_marker).unwrap(),
+    )
+    .unwrap();
+
+    let repair_before = setup_client(&page, "antigravity");
+    assert_eq!(repair_before["guidance"]["state"], "ownership_out_of_sync");
+    assert_eq!(repair_before["guidance"]["can_update"], true);
+    let (status, body) = page.request("POST", "/client-setup/antigravity/guidance", "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("ownership records updated"), "{body}");
+    let repair_after = setup_client(&page, "antigravity");
+    assert_eq!(repair_after["guidance"]["state"], "current");
+    assert_eq!(repair_after["guidance"]["can_update"], false);
+}
+
+#[test]
+fn client_setup_preserves_edited_retired_antigravity_guidance() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let skills = home.join(".gemini/config/skills");
+    let retired = skills.join("retired-skill/SKILL.md");
+    let marker = skills.join(".copperpour-skills.json");
+    fs::create_dir_all(retired.parent().unwrap()).unwrap();
+    fs::write(&retired, "my retired skill").unwrap();
+    fs::write(
+        &marker,
+        r#"{"files":{"retired-skill/SKILL.md":"retired bundle"}}"#,
+    )
+    .unwrap();
+
+    let page = Page::launch_with(
+        &home.join("settings.json"),
+        &[("COPPERPOUR_HOME", home), ("PATH", home)],
+    );
+    let (status, body) = page.request("POST", "/client-setup/antigravity/guidance", "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("manual review"), "{body}");
+    assert_eq!(fs::read_to_string(retired).unwrap(), "my retired skill");
+    let ownership: Value = serde_json::from_slice(&fs::read(marker).unwrap()).unwrap();
+    assert_eq!(
+        ownership["files"]["retired-skill/SKILL.md"],
+        "retired bundle"
+    );
+}
+
+#[test]
+fn client_setup_and_portable_cli_share_the_antigravity_guidance_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let run = |action| {
+        Command::new(env!("CARGO_BIN_EXE_copperpour"))
+            .args([action, "--client", "antigravity"])
+            .env("COPPERPOUR_HOME", home)
+            .output()
+            .unwrap()
+    };
+    let output = run("init");
+    assert!(output.status.success(), "{output:?}");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(home.join(".copperpour-guidance.lock"))
+        .unwrap();
+    <fs::File as fs4::FileExt>::try_lock(&lock).unwrap();
+    let root = home.join(".gemini/config/skills");
+    let skill = root.join("copperpour/SKILL.md");
+    let marker = root.join(".copperpour-skills.json");
+    let bundled = fs::read(&skill).unwrap();
+    let mut ownership: Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+    ownership["files"]["copperpour/SKILL.md"] = json!("old bundle");
+    let original_marker = ownership.to_string();
+    fs::write(&marker, &original_marker).unwrap();
+    fs::write(&skill, "old bundle").unwrap();
+
+    let page = Page::launch_with(
+        &home.join("settings.json"),
+        &[("COPPERPOUR_HOME", home), ("PATH", home)],
+    );
+    let (status, body) = page.request("POST", "/client-setup/antigravity/guidance", "");
+    assert_eq!(status, 500, "{body}");
+    assert!(body.contains("lock native guidance"), "{body}");
+    for action in ["init", "uninstall"] {
+        let output = run(action);
+        assert!(!output.status.success(), "{action}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("lock native guidance"));
+        assert_eq!(fs::read_to_string(&marker).unwrap(), original_marker);
+        assert_eq!(fs::read_to_string(&skill).unwrap(), "old bundle");
+    }
+    assert!(run("status").status.success());
+
+    drop(lock);
+    assert_eq!(
+        page.request("POST", "/client-setup/antigravity/guidance", "")
+            .0,
+        200
+    );
+    assert_eq!(fs::read(skill).unwrap(), bundled);
+    assert!(run("uninstall").status.success());
+}
+
+#[test]
+fn client_setup_refuses_antigravity_marker_path_traversal() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let skills = home.join(".gemini/config/skills");
+    let outside = home.join(".gemini/config/outside");
+    let marker = skills.join(".copperpour-skills.json");
+    fs::create_dir_all(&skills).unwrap();
+    fs::write(&outside, "mine").unwrap();
+    let marker_text = r#"{"files":{"../outside":"mine"}}"#;
+    fs::write(&marker, marker_text).unwrap();
+
+    let page = Page::launch_with(
+        &home.join("settings.json"),
+        &[("COPPERPOUR_HOME", home), ("PATH", home)],
+    );
+    let (status, body) = page.request("POST", "/client-setup/antigravity/guidance", "");
+    assert_eq!(status, 500, "{body}");
+    assert!(body.contains("not a skill file path"), "{body}");
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "mine");
+    assert_eq!(fs::read_to_string(&marker).unwrap(), marker_text);
 }

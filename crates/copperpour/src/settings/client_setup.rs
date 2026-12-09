@@ -1,0 +1,526 @@
+use super::{file_error, read, SettingsError, SettingsResult};
+use crate::{
+    config::{Config as ServerConfig, TransportMode},
+    install::{self, InstallClient, SettingsGuidance},
+    portable_skills,
+};
+use axum::http::StatusCode;
+use copperpour_sexp::{
+    writer::{write_atomic_if_unchanged, write_new_atomic_verified},
+    SexpError,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, value::RawValue};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    env, fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
+
+const SERVER_NAME: &str = "copperpour";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum SetupClient {
+    Codex,
+    Claude,
+    Antigravity,
+}
+
+impl SetupClient {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Antigravity => "antigravity",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+            Self::Antigravity => "Antigravity",
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct SetupStatus {
+    executable: String,
+    clients: [ClientStatus; 3],
+}
+
+#[derive(Serialize)]
+struct ClientStatus {
+    id: &'static str,
+    name: &'static str,
+    mcp: Registration,
+    config_path: Option<String>,
+    guidance: SettingsGuidance,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Registration {
+    Undetected,
+    Unconfigured,
+    Configured,
+    Conflict,
+    Unavailable,
+}
+
+fn home() -> SettingsResult<PathBuf> {
+    copperpour_core::app_dirs::home_dir()
+        .ok_or_else(|| file_error("Could not locate the user profile. See manual setup."))
+}
+
+fn executable() -> SettingsResult<String> {
+    install::registered_executable()
+        .map_err(file_error)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| {
+            file_error("The Copperpour executable path is not valid Unicode. See manual setup.")
+        })
+}
+
+pub(super) fn status() -> SettingsResult<SetupStatus> {
+    let home = home()?;
+    let executable = executable()?;
+    let clients = [
+        SetupClient::Codex,
+        SetupClient::Claude,
+        SetupClient::Antigravity,
+    ]
+    .map(|client| {
+        let config_path = config_path(client, &home);
+        let mcp = config_path
+            .as_deref()
+            .map_or(Registration::Unavailable, |path| {
+                inspect(client, path, &executable)
+                    .map_or(Registration::Unavailable, |profile| profile.registration)
+            });
+        let guidance = match client {
+            SetupClient::Codex => {
+                install::settings_guidance(InstallClient::Codex, &home, &executable)
+            }
+            SetupClient::Claude => {
+                install::settings_guidance(InstallClient::Claude, &home, &executable)
+            }
+            SetupClient::Antigravity => {
+                portable_skills::settings_guidance(&portable_skills::antigravity_skills_dir(&home))
+            }
+        };
+        ClientStatus {
+            id: client.id(),
+            name: client.name(),
+            mcp,
+            config_path: config_path.map(|path| path.display().to_string()),
+            guidance,
+        }
+    });
+    Ok(SetupStatus {
+        executable,
+        clients,
+    })
+}
+
+fn config_path(client: SetupClient, home: &Path) -> Option<PathBuf> {
+    let (variable, fallback, filename) = match client {
+        SetupClient::Claude => (
+            Some("CLAUDE_CONFIG_DIR"),
+            home.to_path_buf(),
+            ".claude.json",
+        ),
+        SetupClient::Codex => (Some("CODEX_HOME"), home.join(".codex"), "config.toml"),
+        SetupClient::Antigravity => (None, home.join(".gemini").join("config"), "mcp_config.json"),
+    };
+    let dir = variable
+        .and_then(env::var_os)
+        .filter(|value| !value.is_empty())
+        .map_or(fallback, PathBuf::from);
+    dir.is_absolute().then(|| dir.join(filename))
+}
+
+fn client_on_path(client: SetupClient) -> bool {
+    let names: &[&str] = match client {
+        SetupClient::Codex => &["codex"],
+        SetupClient::Claude => &["claude"],
+        SetupClient::Antigravity => &["agy", "antigravity"],
+    };
+    #[cfg(windows)]
+    let programs: Vec<String> = names
+        .iter()
+        .flat_map(|name| [format!("{name}.exe"), format!("{name}.cmd")])
+        .collect();
+    #[cfg(not(windows))]
+    let programs = names;
+    env::var_os("PATH").is_some_and(|path| {
+        env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .any(|dir| {
+                programs
+                    .iter()
+                    .any(|program| install::is_executable_file(&dir.join(program)))
+            })
+    })
+}
+
+struct Profile {
+    source: Option<String>,
+    config: Config,
+    registration: Registration,
+}
+
+fn inspect(client: SetupClient, path: &Path, exe: &str) -> SettingsResult<Profile> {
+    let source = read(path)?;
+    let config = Config::parse(client, source.as_deref())?;
+    let mut registration = config.registration(exe);
+    let detected = source.is_some()
+        || client_on_path(client)
+        || (client == SetupClient::Antigravity && path.parent().is_some_and(Path::is_dir));
+    if !detected {
+        registration = Registration::Undetected;
+    }
+    Ok(Profile {
+        source,
+        config,
+        registration,
+    })
+}
+
+pub(super) fn register(client: SetupClient) -> SettingsResult<&'static str> {
+    let path = config_path(client, &home()?).ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            "Use an absolute client profile path or follow manual setup.".into(),
+        )
+    })?;
+    let exe = executable()?;
+    let profile = inspect(client, &path, &exe)?;
+    match profile.registration {
+        Registration::Configured => return Ok("Copperpour MCP is already configured."),
+        Registration::Conflict => return Err((
+            StatusCode::CONFLICT,
+            "Review the existing Copperpour entry. Check its executable, enabled state, and stdio transport using manual setup.".into(),
+        )),
+        Registration::Undetected => return Err((
+            StatusCode::CONFLICT,
+            "Client profile not detected. Open the client once or use manual setup.".into(),
+        )),
+        Registration::Unconfigured => {}
+        Registration::Unavailable => unreachable!("inspect returns an error for an unreadable profile"),
+    }
+    let content = profile.config.with_registration(client, &exe)?;
+    save_registration(&path, profile.source.as_deref(), &content)
+}
+
+fn save_registration(
+    path: &Path,
+    source: Option<&str>,
+    content: &str,
+) -> SettingsResult<&'static str> {
+    let saved = match source {
+        Some(source) => write_atomic_if_unchanged(path, source, content),
+        None => {
+            fs::create_dir_all(path.parent().expect("profile path has a parent"))
+                .map_err(file_error)?;
+            write_new_atomic_verified(path, content)
+        }
+    };
+    match saved {
+        Ok(()) => Ok("Copperpour MCP installed. Restart the client to load it."),
+        Err(SexpError::Conflict { .. }) => Err(profile_changed()),
+        Err(SexpError::Io(error)) if error.kind() == ErrorKind::AlreadyExists => {
+            Err(profile_changed())
+        }
+        Err(SexpError::ReadbackMismatch { .. }) => Err(file_error(
+            "The profile may have changed. Check its Copperpour entry before trying again.",
+        )),
+        Err(error) => Err(file_error(error)),
+    }
+}
+
+fn profile_changed() -> SettingsError {
+    (
+        StatusCode::CONFLICT,
+        "The client profile changed. Review the refreshed registration status before retrying."
+            .into(),
+    )
+}
+
+pub(super) fn update_guidance(client: SetupClient) -> SettingsResult<&'static str> {
+    let home = home()?;
+    match client {
+        SetupClient::Codex => {
+            install::update_settings_guidance(InstallClient::Codex, &home, &executable()?)
+                .map_err(file_error)
+        }
+        SetupClient::Claude => {
+            install::update_settings_guidance(InstallClient::Claude, &home, &executable()?)
+                .map_err(file_error)
+        }
+        SetupClient::Antigravity => portable_skills::update_settings_guidance(
+            &home,
+            &portable_skills::antigravity_skills_dir(&home),
+        )
+        .map_err(file_error),
+    }
+}
+
+type JsonObject = BTreeMap<String, Box<RawValue>>;
+
+enum JsonFormat {
+    Claude,
+    Antigravity,
+}
+
+enum Config {
+    Json {
+        format: JsonFormat,
+        root: JsonObject,
+        servers: JsonObject,
+    },
+    Codex(DocumentMut),
+}
+
+impl Config {
+    fn parse(client: SetupClient, source: Option<&str>) -> SettingsResult<Self> {
+        let invalid = || {
+            (StatusCode::CONFLICT, "The client profile could not be read as MCP configuration. Repair it or use manual setup.".into())
+        };
+        match client {
+            SetupClient::Claude | SetupClient::Antigravity => {
+                let root: JsonObject =
+                    serde_json::from_str(source.unwrap_or("{}")).map_err(|_| invalid())?;
+                let servers = root
+                    .get("mcpServers")
+                    .map(|raw| serde_json::from_str(raw.get()))
+                    .transpose()
+                    .map_err(|_| invalid())?
+                    .unwrap_or_default();
+                let format = match client {
+                    SetupClient::Claude => JsonFormat::Claude,
+                    SetupClient::Antigravity => JsonFormat::Antigravity,
+                    SetupClient::Codex => unreachable!(),
+                };
+                Ok(Self::Json {
+                    format,
+                    root,
+                    servers,
+                })
+            }
+            SetupClient::Codex => {
+                let doc: DocumentMut = source.unwrap_or("").parse().map_err(|_| invalid())?;
+                if doc
+                    .get("mcp_servers")
+                    .is_some_and(|item| item.as_table_like().is_none())
+                {
+                    return Err(invalid());
+                }
+                Ok(Self::Codex(doc))
+            }
+        }
+    }
+
+    fn registration(&self, exe: &str) -> Registration {
+        match self {
+            Self::Json {
+                format, servers, ..
+            } => registration_for(
+                servers.iter().map(|(name, raw)| {
+                    let entry = serde_json::from_str::<JsonObject>(raw.get()).unwrap_or_default();
+                    let command = entry
+                        .get("command")
+                        .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
+                        .map(Cow::Owned);
+                    let args = entry.get("args").map_or(Some(Vec::new()), |raw| {
+                        serde_json::from_str::<Vec<String>>(raw.get()).ok()
+                    });
+                    let enabled = match format {
+                        JsonFormat::Claude => true,
+                        JsonFormat::Antigravity => {
+                            !entry.contains_key("serverUrl")
+                                && entry.get("disabled").is_none_or(|raw| {
+                                    serde_json::from_str::<bool>(raw.get())
+                                        .is_ok_and(|disabled| !disabled)
+                                })
+                        }
+                    };
+                    let stdio = enabled
+                        && !entry.contains_key("url")
+                        && entry.get("type").is_none_or(|raw| {
+                            serde_json::from_str::<String>(raw.get())
+                                .is_ok_and(|value| value == "stdio")
+                        });
+                    (name.as_str(), command, stdio.then_some(args).flatten())
+                }),
+                exe,
+            ),
+            Self::Codex(doc) => {
+                let servers = doc.get("mcp_servers").and_then(Item::as_table_like);
+                registration_for(
+                    servers
+                        .into_iter()
+                        .flat_map(TableLike::iter)
+                        .map(|(name, item)| {
+                            let entry = item.as_table_like();
+                            let command = entry
+                                .and_then(|table| table.get("command"))
+                                .and_then(Item::as_str);
+                            let args = entry
+                                .filter(|table| {
+                                    table.get("url").is_none()
+                                        && table
+                                            .get("enabled")
+                                            .is_none_or(|value| value.as_bool() == Some(true))
+                                })
+                                .and_then(|table| {
+                                    table.get("args").map_or(Some(Vec::new()), |args| {
+                                        args.as_array()?
+                                            .iter()
+                                            .map(|arg| arg.as_str().map(str::to_owned))
+                                            .collect()
+                                    })
+                                });
+                            (name, command.map(Cow::Borrowed), args)
+                        }),
+                    exe,
+                )
+            }
+        }
+    }
+
+    fn with_registration(self, client: SetupClient, exe: &str) -> SettingsResult<String> {
+        match self {
+            Self::Json {
+                format,
+                mut root,
+                mut servers,
+            } => {
+                let entry = match format {
+                    JsonFormat::Claude => {
+                        json!({"type": "stdio", "command": exe, "args": ["--client", client.id(), "--stdio"]})
+                    }
+                    JsonFormat::Antigravity => {
+                        json!({"command": exe, "args": ["--stdio"]})
+                    }
+                };
+                servers.insert(
+                    SERVER_NAME.into(),
+                    serde_json::value::to_raw_value(&entry).map_err(file_error)?,
+                );
+                root.insert(
+                    "mcpServers".into(),
+                    serde_json::value::to_raw_value(&servers).map_err(file_error)?,
+                );
+                serde_json::to_string_pretty(&root)
+                    .map(|json| format!("{json}\n"))
+                    .map_err(file_error)
+            }
+            Self::Codex(mut doc) => {
+                let args = ["--client", client.id(), "--stdio"];
+                let servers = doc.entry("mcp_servers").or_insert_with(|| {
+                    let mut table = Table::new();
+                    table.set_implicit(true);
+                    Item::Table(table)
+                });
+                let entry = Table::from_iter([
+                    ("command", Item::Value(Value::from(exe))),
+                    ("args", Item::Value(Value::Array(Array::from_iter(args)))),
+                ]);
+                servers
+                    .as_table_like_mut()
+                    .expect("validated mcp_servers table")
+                    .insert(SERVER_NAME, Item::Table(entry));
+                Ok(doc.to_string())
+            }
+        }
+    }
+}
+
+fn registration_for<'a>(
+    entries: impl Iterator<Item = (&'a str, Option<Cow<'a, str>>, Option<Vec<String>>)>,
+    exe: &str,
+) -> Registration {
+    let canonical_exe = fs::canonicalize(exe).ok();
+    let mut registration = Registration::Unconfigured;
+    for (name, command, args) in entries {
+        let command = command.as_deref().map(Path::new);
+        let same_install = command.is_some_and(|command| {
+            command == Path::new(exe)
+                || (command.is_absolute()
+                    && canonical_exe.as_ref().is_some_and(|exe| {
+                        fs::canonicalize(command).is_ok_and(|command| &command == exe)
+                    }))
+        });
+        let copperpour_command = command
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                ["copperpour", "copperpour.exe", "konnect", "konnect.exe"]
+                    .iter()
+                    .any(|known| name.eq_ignore_ascii_case(known))
+            });
+        if name.eq_ignore_ascii_case(SERVER_NAME)
+            || name.eq_ignore_ascii_case("konnect")
+            || same_install
+            || copperpour_command
+        {
+            if !same_install || !args.is_some_and(server_invocation) {
+                return Registration::Conflict;
+            }
+            registration = Registration::Configured;
+        }
+    }
+    registration
+}
+
+fn server_invocation(args: Vec<String>) -> bool {
+    if install::client_from_server_args(&args).is_err() {
+        return false;
+    }
+    let argv: Vec<_> = std::iter::once(SERVER_NAME.into()).chain(args).collect();
+    if crate::classify(&argv) != crate::Cli::Server {
+        return false;
+    }
+    let Ok((config, stdio_only)) = crate::parse_server_options(&argv[1..]) else {
+        return false;
+    };
+    config.is_none_or(|path| {
+        // The MCP client's working directory is unknown. A relative config
+        // path cannot prove stdio support without opening the client.
+        path.is_absolute()
+            && fs::metadata(&path).is_ok_and(|metadata| metadata.is_file())
+            && ServerConfig::load_from(&path)
+                .is_ok_and(|config| stdio_only || !matches!(config.transport, TransportMode::Http))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registration_preserves_a_profile_created_after_inspection() {
+        if crate::isolated_state::ran_in_child(
+            module_path!(),
+            "registration_preserves_a_profile_created_after_inspection",
+        ) {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        let source = read(&path).unwrap();
+        assert!(source.is_none());
+        let other_profile = "[mcp_servers.other]\ncommand = \"other-server\"\n";
+        fs::write(&path, other_profile).unwrap();
+        let result = save_registration(&path, source.as_deref(), "[mcp_servers.copperpour]\n");
+        assert_eq!(result.unwrap_err().0, StatusCode::CONFLICT);
+        assert_eq!(fs::read_to_string(path).unwrap(), other_profile);
+    }
+}

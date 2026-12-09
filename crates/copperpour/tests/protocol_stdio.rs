@@ -71,7 +71,18 @@ impl McpProcess {
         env: &[(&str, &str)],
         removed_env: &[&str],
     ) -> Self {
+        Self::spawn_with_args(dir, isolate_home, env, removed_env, &[])
+    }
+
+    fn spawn_with_args(
+        dir: Option<&std::path::Path>,
+        isolate_home: bool,
+        env: &[(&str, &str)],
+        removed_env: &[&str],
+        args: &[&str],
+    ) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_copperpour"));
+        command.args(args);
         for (key, value) in env {
             command.env(key, value);
         }
@@ -201,6 +212,103 @@ impl Drop for McpProcess {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[test]
+fn stdio_flag_overrides_a_both_transport_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("transport.toml");
+    let contents = "transport = \"both\"\nhttp_address = \"127.0.0.1:0\"\n";
+    std::fs::write(&config, contents).unwrap();
+
+    let server = McpProcess::spawn_with_args(
+        Some(dir.path()),
+        true,
+        &[],
+        &[],
+        &[
+            "--config",
+            config.to_str().unwrap(),
+            "--client",
+            "codex",
+            "--stdio",
+        ],
+    );
+    let state = if cfg!(windows) {
+        dir.path().join("copperpour")
+    } else if cfg!(target_os = "macos") {
+        dir.path().join("Library/Application Support/copperpour")
+    } else {
+        dir.path().join(".copperpour")
+    };
+    let record = state
+        .join("run")
+        .join(format!("{}.json", server.child.id()));
+    let record: Value = serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+    assert_eq!(record["transport"], "stdio");
+    assert_eq!(std::fs::read_to_string(config).unwrap(), contents);
+}
+
+#[cfg(unix)]
+#[test]
+fn stdio_flag_serves_a_terminal_without_installing_guidance() {
+    use std::fs::File;
+    use std::os::fd::FromRawFd;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut master = -1;
+    let mut slave = -1;
+    // SAFETY: openpty writes two owned descriptors into valid output pointers.
+    // The optional name, terminal attributes, and window size are unused.
+    let result = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(result, 0, "could not allocate a terminal");
+    // SAFETY: openpty succeeded and returned distinct, owned descriptors.
+    let (mut master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_copperpour"))
+        .arg("--stdio")
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("COPPERPOUR_STATE_DIR", dir.path().join("state"))
+        .stdin(Stdio::from(slave))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let reply = BufReader::new(stdout).read_line(&mut line).map(|_| line);
+        let _ = sender.send(reply);
+    });
+    let sent = writeln!(
+        master,
+        "{}",
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "terminal-test", "version": "0"}}
+        })
+    );
+    let reply = receiver.recv_timeout(Duration::from_secs(10));
+    let _ = child.kill();
+    child.wait().unwrap();
+    sent.unwrap();
+    let reply = reply.unwrap().unwrap();
+    let reply: Value = serde_json::from_str(&reply)
+        .unwrap_or_else(|_| panic!("expected MCP reply, got {reply:?}"));
+    assert_eq!(reply["result"]["serverInfo"]["name"], "copperpour");
+    assert!(!dir.path().join(".claude").exists());
+    assert!(!dir.path().join(".agents").exists());
 }
 
 #[test]
@@ -2133,6 +2241,103 @@ fn auto_updates_unmodified_guidance_on_upgrade_over_stdio() {
         "0.15.0",
         "install marker should advance after clean auto-update"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_retries_guidance_after_a_failed_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let init = Command::new(env!("CARGO_BIN_EXE_copperpour"))
+        .args(["init", "--client", "codex"])
+        .env("HOME", home)
+        .env("COPPERPOUR_STATE_DIR", home.join("state"))
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
+    let skill = home.join(".agents/skills/copperpour/SKILL.md");
+    let manifest = home.join(".copperpour/.installed-manifest-codex.json");
+    let record = home.join(".copperpour/.guidance-checked-codex");
+    let installed = std::fs::read(&skill).unwrap();
+    let old = b"stale bundle contents";
+    let key = "skill:copperpour/SKILL.md";
+    let mut ownership: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    ownership["files"][key] = json!(sha256_hex(old));
+    std::fs::write(&manifest, ownership.to_string()).unwrap();
+    std::fs::write(&skill, old).unwrap();
+
+    let mut first =
+        McpProcess::spawn_with_env(Some(home), true, &[("COPPERPOUR_STATE_DIR", "relative")]);
+    let loaded =
+        McpProcess::tool_body(&first.call_tool("load_toolset", json!({"name": "sch_components"})));
+    assert!(loaded["guidance_notice"].is_string(), "{loaded}");
+    assert_eq!(std::fs::read(&skill).unwrap(), old);
+    assert!(
+        !record.exists(),
+        "a failed write must be retried on the next start"
+    );
+    drop(first);
+
+    let mut second = McpProcess::spawn_configured(Some(home), true);
+    let status = McpProcess::tool_body(&second.call_tool("get_installation_info", json!({})));
+    assert_eq!(status["guidance"]["codex"]["state"], "current", "{status}");
+    assert_eq!(std::fs::read(&skill).unwrap(), installed);
+    let ownership: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(ownership["files"][key], sha256_hex(&installed));
+
+    // Model a successful file write followed by a failed manifest commit.
+    // The next server must repair ownership even though no file needs a write.
+    let mut stale = ownership;
+    stale["files"][key] = json!(sha256_hex(old));
+    std::fs::write(&manifest, stale.to_string()).unwrap();
+    drop(second);
+
+    let mut third = McpProcess::spawn_configured(Some(home), true);
+    let status = McpProcess::tool_body(&third.call_tool("get_installation_info", json!({})));
+    assert_eq!(status["guidance"]["codex"]["state"], "current", "{status}");
+    assert_eq!(std::fs::read(&skill).unwrap(), installed);
+    let repaired: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(repaired["files"][key], sha256_hex(&installed));
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_resumes_an_interrupted_guidance_marker_advance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let init = Command::new(env!("CARGO_BIN_EXE_copperpour"))
+        .args(["init", "--client", "codex"])
+        .env("HOME", home)
+        .env("COPPERPOUR_STATE_DIR", home.join("state"))
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
+    let state = home.join(".copperpour");
+    let marker = state.join(".installed-codex");
+    let manifest = state.join(".installed-manifest-codex.json");
+    let checked = state.join(".guidance-checked-codex");
+    let current = std::fs::read_to_string(&marker).unwrap();
+    let previous = "0.15.0";
+    let mut ownership: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    ownership["previous_version"] = json!(previous);
+    let interrupted = serde_json::to_vec_pretty(&ownership).unwrap();
+
+    // Simulate an interrupted advance and a startup that cached it as current.
+    drop(McpProcess::spawn_configured(Some(home), true));
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&checked).unwrap()).unwrap();
+    record["key"]["marker"]["version"] = json!(previous);
+    record["key"]["ownership_digest"] = json!(sha256_hex(&interrupted));
+    std::fs::write(&checked, record.to_string()).unwrap();
+    std::fs::write(&manifest, interrupted).unwrap();
+    std::fs::write(&marker, previous).unwrap();
+
+    let mut process = McpProcess::spawn_configured(Some(home), true);
+    let status = McpProcess::tool_body(&process.call_tool("get_installation_info", json!({})));
+    assert_eq!(status["guidance"]["codex"]["state"], "current", "{status}");
+    assert_eq!(status["guidance"]["codex"]["marker"]["version"], current);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), current);
+    let stored: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(stored, ownership);
 }
 
 /// Regression for #731 over real stdio: during an upgrade with both an

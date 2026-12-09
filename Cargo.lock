@@ -402,7 +402,9 @@ dependencies = [
  "copperpour-sexp",
  "dirs",
  "fs4",
+ "libc",
  "prost",
+ "same-file",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -412,6 +414,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "toml",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
 ]
@@ -3432,6 +3435,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
