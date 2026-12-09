@@ -502,6 +502,39 @@ async fn clearer_elbows_improve_and_new_connections_are_not_layout_only() {
     );
 }
 
+#[tokio::test]
+async fn joining_pins_from_two_split_nets_reports_the_new_join() {
+    let handler = handler().await;
+    let input = Sheet::input("route_elbows_kicad10.kicad_sch");
+    let baseline = input.fork();
+    let joined = input.fork();
+    for args in [pins("R1", "2", "R2", "1"), pins("R4", "2", "R5", "1")] {
+        ok(&handler, &baseline, "connect_pins", args).await;
+    }
+    wire(&handler, &joined, &[[76.2, 63.5, 127.0, 63.5]]).await;
+    let result = compare(&handler, &baseline, &joined, &[]).await;
+    assert_verdict(&result, "blocked");
+    // KiCad 10.0.8 nets: R1.2 R2.1 and R4.2 R5.1 on the baseline; R2.1 R5.1
+    // on the candidate, with R1.2 and R4.2 unconnected.
+    let membership: Vec<_> = result["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|reason| reason.as_str().unwrap())
+        .filter(|reason| !reason.contains(" would be renamed "))
+        .collect();
+    assert_eq!(
+        membership,
+        [
+            "the net of [R1 pin 2, R2 pin 1] would lose [R2 pin 1]",
+            "the net of [R2 pin 1] would gain [R5 pin 1]",
+            "the net of [R4 pin 2, R5 pin 1] would lose [R5 pin 1]",
+            "the net of [R5 pin 1] would gain [R2 pin 1]",
+        ],
+        "{result}"
+    );
+}
+
 fn assert_changed_pins(result: &Value, expected: &[&str]) {
     use std::collections::BTreeSet;
     let found: BTreeSet<_> = result["reasons"]
