@@ -10,24 +10,13 @@ use prost::Message;
 use std::path::Path;
 
 mod mock_kicad;
-use mock_kicad::spawn_mock;
+use mock_kicad::{reply_with, spawn_mock};
 
 mod teardrop_common;
 use teardrop_common::{file_items, settings_in_file};
 
 const CAPTURE: &[u8] = include_bytes!("fixtures/teardrops_kicad10.ipc.bin");
 const BOARD: &str = include_str!("fixtures/teardrops_kicad10.kicad_pcb");
-
-fn reply(inner: prost_types::Any) -> kiapi::common::ApiResponse {
-    kiapi::common::ApiResponse {
-        status: Some(kiapi::common::ApiResponseStatus {
-            status: kiapi::common::ApiStatusCode::AsOk as i32,
-            error_message: String::new(),
-        }),
-        header: None,
-        message: Some(inner),
-    }
-}
 
 fn document() -> kiapi::common::types::DocumentSpecifier {
     kiapi::common::types::DocumentSpecifier {
@@ -55,12 +44,12 @@ fn kicads_captured_teardrop_settings_are_what_its_board_file_declares() {
         let get = kiapi::common::commands::GetItems::decode(command.value.as_slice()).unwrap();
         let pads = kiapi::common::types::KiCadObjectType::KotPcbPad as i32;
         if get.types.contains(&pads) {
-            return Some(reply(prost_types::Any {
+            return Some(reply_with(prost_types::Any {
                 type_url: "type.googleapis.com/kiapi.common.commands.GetItemsResponse".into(),
                 value: CAPTURE.to_vec(),
             }));
         }
-        Some(reply(builders::pack_any(
+        Some(reply_with(builders::pack_any(
             &kiapi::common::commands::GetItemsResponse {
                 header: None,
                 status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,

@@ -17,25 +17,9 @@ use prost::Message;
 use std::sync::{Arc, Mutex};
 
 mod mock_kicad;
-use mock_kicad::{spawn_mock, MockKicad};
-
-fn ok_response() -> kiapi::common::ApiResponse {
-    kiapi::common::ApiResponse {
-        status: Some(kiapi::common::ApiResponseStatus {
-            status: kiapi::common::ApiStatusCode::AsOk as i32,
-            error_message: String::new(),
-        }),
-        header: None,
-        message: None,
-    }
-}
-
-fn reply_with(inner: prost_types::Any) -> kiapi::common::ApiResponse {
-    kiapi::common::ApiResponse {
-        message: Some(inner),
-        ..ok_response()
-    }
-}
+use mock_kicad::{
+    doc_for, mk_field, mock_project_dir, ok_response, reply_with, spawn_mock, MockKicad,
+};
 
 fn error_response(message: &str) -> kiapi::common::ApiResponse {
     kiapi::common::ApiResponse {
@@ -45,21 +29,6 @@ fn error_response(message: &str) -> kiapi::common::ApiResponse {
         }),
         header: None,
         message: None,
-    }
-}
-
-fn mk_field(name: &str, text: &str, x_mm: f64, y_mm: f64) -> kiapi::board::types::Field {
-    kiapi::board::types::Field {
-        name: name.to_string(),
-        text: Some(kiapi::board::types::BoardText {
-            text: Some(kiapi::common::types::Text {
-                text: text.to_string(),
-                position: Some(builders::vec2(x_mm, y_mm)),
-                ..Default::default()
-            }),
-            ..Default::default()
-        }),
-        ..Default::default()
     }
 }
 
@@ -155,18 +124,7 @@ fn spawn_footprints_mock_with_behavior(
         let msg = req.message.expect("request must pack a command");
         if msg.type_url.ends_with("GetOpenDocuments") {
             let resp = kiapi::common::commands::GetOpenDocumentsResponse {
-                documents: vec![kiapi::common::types::DocumentSpecifier {
-                    r#type: kiapi::common::types::DocumentType::DoctypePcb as i32,
-                    project: Some(kiapi::common::types::ProjectSpecifier {
-                        name: "konnect-mock".to_string(),
-                        path: mock_project_dir().to_string(),
-                    }),
-                    identifier: Some(
-                        kiapi::common::types::document_specifier::Identifier::BoardFilename(
-                            "test.kicad_pcb".to_string(),
-                        ),
-                    ),
-                }],
+                documents: vec![doc_for("test.kicad_pcb")],
             };
             Some(reply_with(builders::pack_any(
                 &resp,
@@ -734,15 +692,4 @@ fn out_of_range_model_index_is_refused_before_update() {
         .unwrap_err();
     assert!(format!("{error:#}").contains("out of range"));
     assert!(captured.lock().unwrap().is_none());
-}
-
-/// Absolute on the platform running the test — a POSIX-rooted path is not
-/// absolute on Windows, and only an absolute project directory can place the
-/// bare board filename KiCad sends.
-fn mock_project_dir() -> &'static str {
-    if cfg!(windows) {
-        r"C:\konnect-mock-project"
-    } else {
-        "/konnect-mock-project"
-    }
 }

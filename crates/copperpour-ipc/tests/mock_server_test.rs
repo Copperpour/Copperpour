@@ -19,18 +19,7 @@ use std::time::Duration;
 mod common;
 
 mod mock_kicad;
-use mock_kicad::{spawn_mock, MockKicad};
-
-fn ok_response() -> kiapi::common::ApiResponse {
-    kiapi::common::ApiResponse {
-        status: Some(kiapi::common::ApiResponseStatus {
-            status: kiapi::common::ApiStatusCode::AsOk as i32,
-            error_message: String::new(),
-        }),
-        header: None,
-        message: None,
-    }
-}
+use mock_kicad::{doc_for, mock_project_dir, ok_response, reply_with, spawn_mock, MockKicad};
 
 #[test]
 fn get_nets_distinguishes_a_typed_empty_list_from_an_unrelated_empty_reply() {
@@ -58,13 +47,6 @@ fn get_nets_distinguishes_a_typed_empty_list_from_an_unrelated_empty_reply() {
                 .to_string()
                 .contains("unexpected GetNets response type"));
         }
-    }
-}
-
-fn reply_with(inner: prost_types::Any) -> kiapi::common::ApiResponse {
-    kiapi::common::ApiResponse {
-        message: Some(inner),
-        ..ok_response()
     }
 }
 
@@ -1758,40 +1740,9 @@ fn placement_targets_the_named_board_among_several_open() {
     );
 }
 
-/// The project directory the mock's open documents report.
-///
-/// KiCad identifies an open PCB by a *bare* `board_filename` plus its
-/// `ProjectSpecifier.path` — the form its own proto documents ("a PCB with a
-/// given filename, e.g. `board.kicad_pcb`"). A mock sending `project: None`
-/// was reproducing a document form KiCad does not emit, and it was the one
-/// form Copperpour cannot place on disk.
-/// Absolute on the platform running the test: `Path::is_absolute` is what
-/// lets a project directory place a bare board filename, and a POSIX-rooted
-/// path is not absolute on Windows.
-const MOCK_PROJECT_DIR: &str = if cfg!(windows) {
-    r"C:\konnect-mock-project"
-} else {
-    "/konnect-mock-project"
-};
-
 /// The absolute path a caller asks about, for a board the mock reports open.
 fn mock_board(filename: &str) -> std::path::PathBuf {
-    std::path::PathBuf::from(MOCK_PROJECT_DIR).join(filename)
-}
-
-fn doc_for(filename: &str) -> kiapi::common::types::DocumentSpecifier {
-    kiapi::common::types::DocumentSpecifier {
-        r#type: kiapi::common::types::DocumentType::DoctypePcb as i32,
-        project: Some(kiapi::common::types::ProjectSpecifier {
-            name: "konnect-mock".to_string(),
-            path: MOCK_PROJECT_DIR.to_string(),
-        }),
-        identifier: Some(
-            kiapi::common::types::document_specifier::Identifier::BoardFilename(
-                filename.to_string(),
-            ),
-        ),
-    }
+    std::path::PathBuf::from(mock_project_dir()).join(filename)
 }
 
 #[test]
