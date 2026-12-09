@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::router::ToolRouter;
+use crate::test_support::spelled;
 use crate::tools::symbol_fields::symbol_block;
 use crate::tools::ServerConfig;
 use std::sync::Arc;
@@ -1540,17 +1541,6 @@ async fn served_refusals_leave_the_target_unchanged() {
     assert!(symbol_block(&written, "X1").is_ok(), "{written}");
     assert!(symbol_block(&written, "R").is_ok(), "{written}");
     drop(dir);
-}
-
-/// `source` with the symbol `old` and its unit blocks named `new`; its fields
-/// and the `(extends …)` of other symbols stay as they are.
-fn spelled(source: &str, old: &str, new: &str) -> String {
-    source
-        .replace(
-            &format!("(symbol \"{old}\"\n"),
-            &format!("(symbol \"{new}\"\n"),
-        )
-        .replace(&format!("(symbol \"{old}_"), &format!("(symbol \"{new}_"))
 }
 
 /// KiCad reads `{slash}` as '/' in a symbol's name and in its `(extends …)`

@@ -21,8 +21,9 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::footprint_metadata::quote_string;
 use crate::tools::symbol_fields::{
-    header, parse_mandatory_fields, parse_symbol_fields, prepare_symbol_fields, symbol_block,
-    symbol_fields_mismatch, symbol_properties, uncertain, unusable, write_checked_readback,
+    header, parse_mandatory_fields, parse_symbol_fields, prepare_symbol_fields, quoted_as_stored,
+    same_symbol, symbol_block, symbol_fields_mismatch, symbol_properties, uncertain, unusable,
+    write_checked_readback,
 };
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_sexp::writer::find_direct_child_blocks;
@@ -51,9 +52,10 @@ pub(crate) fn tool() -> ToolDef {
          unless keep_footprint / keep_datasheet, and the parent's user fields come only \
          with transfer_user_fields (empty unless keep_user_field_content). The field \
          arguments set_symbol_properties takes are then applied. Written where KiCad would \
-         save it; refuses a name the library already has and a parent whose chain of \
-         extends loops. Answers with the new symbol as get_symbol_info reports it, the \
-         root's pins and drawing included.",
+         save it; refuses a name the library already has, reading '{slash}' as '/' as KiCad \
+         does, a parent it holds in both spellings, and a parent whose chain of extends \
+         loops. Answers with the new symbol as get_symbol_info reports it, the root's pins \
+         and drawing included.",
         json!({
             "type": "object",
             "properties": {
@@ -114,16 +116,54 @@ pub(super) fn entries(source: &str) -> Vec<Entry> {
         .collect()
 }
 
+/// The symbol of `entries` that KiCad reads as `name` ([`same_symbol`]), as
+/// it links a parent by name; the first one when the library has two.
+pub(super) fn named<'a>(entries: &'a [Entry], name: &str) -> Option<&'a Entry> {
+    entries.iter().find(|entry| same_symbol(&entry.name, name))
+}
+
+/// The one top-level symbol of `library` named `name` as KiCad reads names
+/// ([`same_symbol`]), or `None`; a name defined more than once, also in two
+/// spellings, is refused, as `symbol_block` refuses it, since Copperpour
+/// cannot tell which one to `verb`.
+pub(super) fn the_entry<'a>(
+    library: &'a [Entry],
+    name: &str,
+    path: &std::path::Path,
+    verb: &str,
+) -> Result<Option<&'a Entry>, CallToolResult> {
+    let mut found = library
+        .iter()
+        .filter(|entry| same_symbol(&entry.name, name));
+    let first = found.next();
+    let more = found.count();
+    if more == 0 {
+        return Ok(first);
+    }
+    Err(CallToolResult::error_kind(
+        crate::mcp::error::ToolErrorKind::AmbiguousTarget {
+            target: name.to_string(),
+            candidates: library
+                .iter()
+                .filter(|entry| same_symbol(&entry.name, name))
+                .map(|entry| format!("byte offset {}", entry.block.0))
+                .collect(),
+        },
+        format!(
+            "The library '{}' defines {} symbols named '{name}'; Copperpour cannot tell which \
+             one to {verb}. Remove the duplicates first.",
+            path.display(),
+            more + 1
+        ),
+    ))
+}
+
 /// How many parents `name` has before its root, as KiCad counts it
 /// (`LIB_SYMBOL::GetInheritanceDepth`); a cycle stops the count.
 pub(super) fn depth(entries: &[Entry], name: &str) -> usize {
     let mut depth = 0;
     let mut current = name.to_string();
-    while let Some(parent) = entries
-        .iter()
-        .find(|entry| entry.name == current)
-        .and_then(|entry| entry.parent.clone())
-    {
+    while let Some(parent) = named(entries, &current).and_then(|entry| entry.parent.clone()) {
         depth += 1;
         if depth > entries.len() {
             break;
@@ -142,11 +182,7 @@ pub(super) fn depth(entries: &[Entry], name: &str) -> usize {
 fn extends_loop(entries: &[Entry], name: &str) -> Option<String> {
     let mut chain = vec![name];
     let mut current = name;
-    while let Some(parent) = entries
-        .iter()
-        .find(|entry| entry.name == current)
-        .and_then(|entry| entry.parent.as_deref())
-    {
+    while let Some(parent) = named(entries, current).and_then(|entry| entry.parent.as_deref()) {
         if let Some(at) = chain.iter().position(|&seen| seen == parent) {
             let mut cycle = chain[at..].to_vec();
             cycle.push(parent);
@@ -160,12 +196,12 @@ fn extends_loop(entries: &[Entry], name: &str) -> Option<String> {
 
 /// The root of `name`'s chain, as `LIB_SYMBOL::GetRootSymbol` follows it.
 fn root<'a>(entries: &'a [Entry], name: &str) -> Option<&'a Entry> {
-    let mut current = entries.iter().find(|entry| entry.name == name)?;
+    let mut current = named(entries, name)?;
     for _ in 0..=entries.len() {
         match current
             .parent
             .as_deref()
-            .and_then(|parent| entries.iter().find(|entry| entry.name == parent))
+            .and_then(|parent| named(entries, parent))
         {
             Some(parent) => current = parent,
             None => return Some(current),
@@ -177,7 +213,7 @@ fn root<'a>(entries: &'a [Entry], name: &str) -> Option<&'a Entry> {
 /// The value of the `dcm` property (`ki_keywords` or `ki_fp_filters`) of
 /// `name` or, failing that, of the nearest symbol up its chain that has one.
 fn inherited(source: &str, entries: &[Entry], name: &str, dcm: &str) -> Option<String> {
-    let mut current = entries.iter().find(|entry| entry.name == name)?;
+    let mut current = named(entries, name)?;
     for _ in 0..=entries.len() {
         let (start, end) = current.block;
         if let Some(value) = symbol_properties(source, start, end)
@@ -197,7 +233,7 @@ fn inherited(source: &str, entries: &[Entry], name: &str, dcm: &str) -> Option<S
             return Some(value);
         }
         let parent = current.parent.as_deref()?;
-        current = entries.iter().find(|entry| entry.name == parent)?;
+        current = named(entries, parent)?;
     }
     None
 }
@@ -328,12 +364,26 @@ async fn handle_derive_symbol(
         return Ok(unusable(&path, "it is not a (kicad_symbol_lib ...) file"));
     }
     let library = entries(&source);
-    if library.iter().any(|entry| entry.name == name) {
+    if let Some(taken) = named(&library, &name) {
         return Ok(invalid_arg(
             "name",
-            &format!("the library already has a symbol named '{name}'"),
+            &format!(
+                "the library already has a symbol named {}",
+                quoted_as_stored(&name, &taken.name)
+            ),
         ));
     }
+    // The parent as the library writes it, which may spell '/' as `{slash}`.
+    let parent = match the_entry(&library, &parent, &path, "derive from") {
+        Ok(Some(entry)) => entry.name.clone(),
+        Ok(None) => {
+            return Ok(invalid_arg(
+                "parent",
+                &format!("no symbol named '{parent}' in the library"),
+            ))
+        }
+        Err(refusal) => return Ok(refusal),
+    };
     let (parent_start, parent_end) = match symbol_block(&source, &parent) {
         Ok(block) => block,
         Err(error) => return Ok(error),

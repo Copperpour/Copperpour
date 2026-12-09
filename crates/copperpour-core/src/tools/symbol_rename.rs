@@ -6,7 +6,8 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::footprint_metadata::quote_string;
 use crate::tools::symbol_fields::{
-    header, name_and_value_spans, symbol_block, unusable, write_checked,
+    header, name_and_value_spans, quoted_as_stored, same_symbol, symbol_block, unusable,
+    write_checked,
 };
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_sexp::writer::find_direct_child_blocks;
@@ -23,8 +24,9 @@ pub(crate) fn tool() -> ToolDef {
          and its unit blocks take the new name, symbols derived from it extend the new name, \
          and its Value changes too when it equals the old name. The new name is stored as \
          KiCad stores it, with \\ < > : \" escaped ({colon} for ':'); 'name' in the answer is \
-         the stored name. Refuses a name already in the library. Only this library changes: \
-         symbols placed in schematics keep the old library id, as in KiCad.",
+         the stored name. Refuses a name already in the library, reading '{slash}' as '/' as \
+         KiCad does, and a symbol the library holds in both spellings. Only this library \
+         changes: symbols placed in schematics keep the old library id, as in KiCad.",
         json!({
             "type": "object",
             "properties": {
@@ -68,7 +70,7 @@ async fn handle_rename_symbol(
     if path.extension().and_then(|extension| extension.to_str()) != Some("kicad_sym") {
         return Ok(unusable(&path, "it does not end in .kicad_sym"));
     }
-    if new_name == old_name {
+    if same_symbol(&new_name, old_name) {
         return Ok(invalid_arg(
             "new_name",
             "it is already the symbol's name, so there is nothing to rename",
@@ -82,15 +84,18 @@ async fn handle_rename_symbol(
     if let Err(error) = symbol_block(&source, old_name) {
         return Ok(error);
     }
-    if symbols(&source)
-        .iter()
-        .any(|symbol| symbol.name == new_name)
-    {
+    // A library that holds the name in both spellings, of which KiCad loads
+    // only the later.
+    let library = super::symbol_derive::entries(&source);
+    if let Err(refusal) = super::symbol_derive::the_entry(&library, old_name, &path, "rename") {
+        return Ok(refusal);
+    }
+    if let Some(taken) = super::symbol_derive::named(&library, &new_name) {
         return Ok(invalid_arg(
             "new_name",
             &format!(
-                "a symbol '{new_name}' is already in the library; rename_symbol does not \
-                 overwrite one"
+                "a symbol {} is already in the library; rename_symbol does not overwrite one",
+                quoted_as_stored(&new_name, &taken.name)
             ),
         ));
     }
@@ -219,7 +224,11 @@ fn renamed_library(source: &str, old: &str, new: &str) -> Result<Renamed, String
             let (text, changed_value) = renamed_block(block, old, new)?;
             value = changed_value;
             blocks.push(text);
-        } else if symbol.extends.as_deref() == Some(old) {
+        } else if symbol
+            .extends
+            .as_deref()
+            .is_some_and(|parent| same_symbol(parent, old))
+        {
             blocks.push(retargeted(block, new)?);
             derived.push(symbol.name.clone());
         } else {

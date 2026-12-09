@@ -28,10 +28,12 @@
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::footprint_metadata::quote_string;
-use crate::tools::symbol_derive::{depth, entries, flag, indent_at, insert_in_save_order, Entry};
+use crate::tools::symbol_derive::{
+    depth, entries, flag, indent_at, insert_in_save_order, the_entry, Entry,
+};
 use crate::tools::symbol_fields::{
-    create_checked_readback, header, parse_mandatory_fields, parse_symbol_fields,
-    prepare_symbol_fields, symbol_fields_mismatch, symbol_properties, uncertain,
+    create_checked_readback, header, kicad_name, parse_mandatory_fields, parse_symbol_fields,
+    prepare_symbol_fields, same_symbol, symbol_fields_mismatch, symbol_properties, uncertain,
     write_checked_readback,
 };
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
@@ -207,23 +209,6 @@ fn is_kicad_sym(path: &Path) -> bool {
     path.extension().and_then(|extension| extension.to_str()) == Some("kicad_sym")
 }
 
-/// A symbol name as KiCad reads it: `{slash}` is '/' in a symbol's name and in
-/// its `(extends …)` (`SCH_IO_KICAD_SEXPR_PARSER::parseLibSymbol`,
-/// `eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.cpp`), so both
-/// spellings name one symbol.
-fn kicad_name(name: &str) -> Cow<'_, str> {
-    if name.contains("{slash}") {
-        Cow::Owned(name.replace("{slash}", "/"))
-    } else {
-        Cow::Borrowed(name)
-    }
-}
-
-/// Whether KiCad reads the names `a` and `b` as one symbol.
-fn same_symbol(a: &str, b: &str) -> bool {
-    kicad_name(a) == kicad_name(b)
-}
-
 /// Whether `text` is one `(kicad_symbol_lib …)` expression and nothing else:
 /// the parser wraps any further top-level input with it in a list, and
 /// `entries` would see only the first root's symbols. That list starts with
@@ -334,41 +319,6 @@ fn read_target(path: &Path) -> Result<Result<Option<String>, CallToolResult>, Se
         _ => {}
     }
     read_library(path, "target_library_path").map(|read| read.map(Some))
-}
-
-/// The one top-level symbol of `library` named `name` as KiCad reads names
-/// ([`same_symbol`]), or `None`; a name defined more than once, also in two
-/// spellings, is refused, as `symbol_block` refuses it, since Copperpour
-/// cannot tell which one is meant.
-fn the_entry<'a>(
-    library: &'a [Entry],
-    name: &str,
-    path: &Path,
-) -> Result<Option<&'a Entry>, CallToolResult> {
-    let mut found = library
-        .iter()
-        .filter(|entry| same_symbol(&entry.name, name));
-    let first = found.next();
-    let more = found.count();
-    if more == 0 {
-        return Ok(first);
-    }
-    Err(CallToolResult::error_kind(
-        crate::mcp::error::ToolErrorKind::AmbiguousTarget {
-            target: name.to_string(),
-            candidates: library
-                .iter()
-                .filter(|entry| same_symbol(&entry.name, name))
-                .map(|entry| format!("byte offset {}", entry.block.0))
-                .collect(),
-        },
-        format!(
-            "The library '{}' defines {} symbols named '{name}'; Copperpour cannot tell which \
-             one to copy. Remove the duplicates first.",
-            path.display(),
-            more + 1
-        ),
-    ))
 }
 
 /// A new library's text before the copy: the header `create_symbol` writes,
@@ -882,7 +832,7 @@ async fn handle_copy_symbol(
     };
     let target = existing.clone().unwrap_or_else(|| new_library(&source));
     let library = entries(&source);
-    let leaf = match the_entry(&library, &source_at.symbol, &source_at.path) {
+    let leaf = match the_entry(&library, &source_at.symbol, &source_at.path, "copy") {
         Ok(leaf) => leaf,
         Err(refusal) => return Ok(refusal),
     };
@@ -931,7 +881,7 @@ async fn handle_copy_symbol(
     let flatten = flatten && leaf.parent.is_some();
     let mut chain: Vec<&Entry> = vec![leaf];
     while let Some(parent) = chain.last().and_then(|entry| entry.parent.as_deref()) {
-        let found = match the_entry(&library, parent, &source_at.path) {
+        let found = match the_entry(&library, parent, &source_at.path, "copy") {
             Ok(found) => found,
             Err(refusal) => return Ok(refusal),
         };

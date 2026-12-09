@@ -1,5 +1,6 @@
 use super::*;
 use crate::router::ToolRouter;
+use crate::test_support::{served_tool, spelled};
 use crate::tools::{ServerConfig, ToolContext};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -220,6 +221,74 @@ async fn names_in_use_or_unusable_are_refused() {
     assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
     let (_, body) = rename(&dir.path().join("Parts.lib"), "R", "R2").await;
     assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+}
+
+/// KiCad reads `{slash}` as '/' in a symbol's name and in its `(extends …)`
+/// (`SCH_IO_KICAD_SEXPR_PARSER::parseLibSymbol`), so `R{slash}1` and `R/1`
+/// name one symbol (#1304): a name the library has in the other spelling is
+/// refused through `tools/call`, with no issue report and naming the stored
+/// spelling, and so are a
+/// respelling of the symbol's own name and a symbol the library holds in both
+/// spellings; a symbol that extends the old name in the other spelling
+/// follows the rename.
+#[tokio::test]
+async fn kicads_slash_escape_names_the_same_symbol() {
+    let lf = SOURCE.replace("\r\n", "\n");
+    for (stored, other) in [("R{slash}1", "R/1"), ("R/1", "R{slash}1")] {
+        let source = spelled(&lf, "R", stored);
+        let (_dir, path) = library(&source);
+        // A name taken in the other spelling is named as the library stores
+        // it, which `symbol_name` takes; one taken as written needs no more.
+        let taken = "is already in the library; rename_symbol does not overwrite one";
+        for (old, new, reason) in [
+            (
+                "74LS00",
+                other,
+                format!("a symbol '{other}' (stored as '{stored}') {taken}"),
+            ),
+            ("74LS00", stored, format!("a symbol '{stored}' {taken}")),
+            (
+                stored,
+                other,
+                "it is already the symbol's name, so there is nothing to rename".to_string(),
+            ),
+        ] {
+            let args = json!({ "library_path": path, "symbol_name": old, "new_name": new });
+            let (is_error, body, captured) = served_tool("rename_symbol", args).await;
+            assert!(is_error, "{old} -> {new}: {body}");
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+            assert_eq!(body["error"]["field"], "new_name", "{body}");
+            assert_eq!(body["error"]["reason"], reason, "{old} -> {new}: {body}");
+            assert_eq!(captured, 0, "{body}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        }
+    }
+
+    // A library that holds the name in both spellings.
+    let (start, end) = symbol_block(&lf, "R").unwrap();
+    let both = format!("{}\n\t{}", &lf[..end], spelled(&lf[start..], "R", "R/1"));
+    let both = spelled(&both, "R", "R{slash}1");
+    let (_dir, path) = library(&both);
+    let args = json!({ "library_path": path, "symbol_name": "R{slash}1", "new_name": "X" });
+    let (is_error, body, captured) = served_tool("rename_symbol", args).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "ambiguous_target", "{body}");
+    assert!(
+        body.to_string()
+            .contains("defines 2 symbols named 'R{slash}1'"),
+        "{body}"
+    );
+    assert_eq!(captured, 0, "{body}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), both);
+
+    let source = spelled(&lf, "C_Feedthrough", "C/F")
+        .replace("(extends \"C_Feedthrough\")", "(extends \"C{slash}F\")");
+    let (_dir, path) = library(&source);
+    let (is_error, body) = rename(&path, "C/F", "Z_Feedthrough").await;
+    assert!(!is_error, "{body}");
+    assert_eq!(body["derived_symbols"], json!(["Filter_EMI_C"]), "{body}");
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.contains("(extends \"Z_Feedthrough\")"), "{written}");
 }
 
 /// A library KiCad did not save in its order keeps the order it has.

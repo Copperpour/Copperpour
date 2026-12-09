@@ -15,6 +15,7 @@ use copperpour_sexp::writer::{
 };
 use copperpour_sexp::SexpNode;
 use serde_json::json;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -1639,6 +1640,33 @@ fn reorder_fields(
         })
         .collect();
     Ok((apply_edits(text.to_string(), edits), previous, current))
+}
+
+/// A symbol name as KiCad reads it: `{slash}` is '/' in a symbol's name and in
+/// its `(extends …)` (`SCH_IO_KICAD_SEXPR_PARSER::parseLibSymbol`,
+/// `eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.cpp`), so both
+/// spellings name one symbol.
+pub(super) fn kicad_name(name: &str) -> Cow<'_, str> {
+    if name.contains("{slash}") {
+        Cow::Owned(name.replace("{slash}", "/"))
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
+/// Whether KiCad reads the names `a` and `b` as one symbol.
+pub(super) fn same_symbol(a: &str, b: &str) -> bool {
+    kicad_name(a) == kicad_name(b)
+}
+
+/// `name` quoted for a refusal, with the spelling the library stores the
+/// symbol under when that differs, as selectors such as `symbol_name` take it.
+pub(super) fn quoted_as_stored(name: &str, stored: &str) -> String {
+    if name == stored {
+        format!("'{name}'")
+    } else {
+        format!("'{name}' (stored as '{stored}')")
+    }
 }
 
 /// The top-level `(symbol "NAME" …)` block of the library.
