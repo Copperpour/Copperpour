@@ -12,7 +12,16 @@ schematic, are not named. The counts and the outcome are unchanged:
 - `connected_copper_on_old_net`: a track, arc or via connected to the pad
   stays on the pad's old net. It carries `reference`, `net_change` and `kiid`.
   The item can still connect a pad that keeps that net, so reroute it rather
-  than delete it.
+  than delete it. When KiCad's list for the pad, read before the commit,
+  holds a filled copper zone, only copper reached from the pad's centre
+  through track and arc ends and via centres that meet exactly, layer by
+  layer, is named this way; a via joins the layers its drill spans.
+- `connected_copper_through_zone`: the other tracks, arcs and vias in that
+  list that are still on the pad's old net after the commit, counted in one
+  note per pad when there are any. It carries `reference` and `net_change`.
+  Copper joined to the pad only through the zone can stay on a net still in
+  the schematic; inspect them for a direct route to the pad, for example one
+  ending off the pad's centre.
 - `track_net_not_in_schematic`: a track or arc not already named as
   `connected_copper_on_old_net` stays on an old net that left the schematic,
   where KiCad's Update PCB would leave it on no net. It carries `kiid`.

@@ -1023,8 +1023,9 @@ struct ServedSync {
     zones: std::sync::Arc<std::sync::Mutex<Vec<prost_types::Any>>>,
     /// What `GetConnectedItems` answers, by the KIID asked about.
     connected: std::sync::Arc<std::sync::Mutex<BTreeMap<String, Vec<prost_types::Any>>>>,
-    /// The tracks the mock's board holds; unless `tracks_after_commit` is
-    /// set, its commit leaves their nets as they were (#1224).
+    /// The tracks and arcs the mock's board holds; unless
+    /// `tracks_after_commit` is set, its commit leaves their nets as they
+    /// were (#1224).
     tracks: std::sync::Arc<std::sync::Mutex<Vec<prost_types::Any>>>,
     /// The tracks the mock lists once a commit has ended, when set: those
     /// KiCad's commit moved with a pad (#1224).
@@ -1416,6 +1417,7 @@ impl ServedSync {
                     let vias = kiapi::common::types::KiCadObjectType::KotPcbVia as i32;
                     let tables = kiapi::common::types::KiCadObjectType::KotPcbTable as i32;
                     let traces = kiapi::common::types::KiCadObjectType::KotPcbTrace as i32;
+                    let arcs = kiapi::common::types::KiCadObjectType::KotPcbArc as i32;
                     let after_publish = committed.load(std::sync::atomic::Ordering::SeqCst);
                     let single_via_read = (request.types == [vias] && after_publish).then(|| {
                         via_reads_after_commit.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
@@ -1532,12 +1534,22 @@ impl ServedSync {
                                 "kiapi.board.types.Track",
                             )]
                         }
-                        _ if request.types == [traces] => match &*tracks_moved.lock().unwrap() {
-                            Some(tracks) if committed.load(std::sync::atomic::Ordering::SeqCst) => {
-                                tracks.clone()
-                            }
-                            _ => held_tracks.lock().unwrap().clone(),
-                        },
+                        // The tracks and arcs held, by the type asked for.
+                        _ if request.types == [traces] || request.types == [arcs] => {
+                            let listed = match &*tracks_moved.lock().unwrap() {
+                                Some(tracks)
+                                    if committed.load(std::sync::atomic::Ordering::SeqCst) =>
+                                {
+                                    tracks.clone()
+                                }
+                                _ => held_tracks.lock().unwrap().clone(),
+                            };
+                            let arc = request.types == [arcs];
+                            listed
+                                .into_iter()
+                                .filter(|item| item.type_url.ends_with(".Arc") == arc)
+                                .collect()
+                        }
                         _ if request.types.contains(&tables) => held_tables
                             .iter()
                             .map(|(kiid, _)| {
@@ -1643,9 +1655,18 @@ impl ServedSync {
                                         )) == kiid
                                     },
                                 );
-                            let held_track = tracks_measured.lock().unwrap().iter().any(|track| {
-                                kiapi::board::types::Track::decode(track.value.as_slice())
-                                    .is_ok_and(|track| track.id.is_some_and(|id| id.value == kiid))
+                            let held_track = tracks_measured.lock().unwrap().iter().any(|item| {
+                                let bytes = item.value.as_slice();
+                                let id = if item.type_url.ends_with(".Arc") {
+                                    kiapi::board::types::Arc::decode(bytes)
+                                        .ok()
+                                        .and_then(|arc| arc.id)
+                                } else {
+                                    kiapi::board::types::Track::decode(bytes)
+                                        .ok()
+                                        .and_then(|track| track.id)
+                                };
+                                id.is_some_and(|id| id.value == kiid)
                             });
                             assert!(
                                 held_via
@@ -1761,10 +1782,29 @@ impl ServedSync {
                         kiapi::board::commands::GetConnectedItems::decode(command.value.as_slice())
                             .expect("GetConnectedItems request");
                     let connected = connected_items.lock().unwrap();
+                    // Only the requested types, as KiCad filters them.
+                    let requested = request
+                        .types
+                        .iter()
+                        .map(|kind| {
+                            use kiapi::common::types::KiCadObjectType as Kind;
+                            match Kind::try_from(*kind) {
+                                Ok(Kind::KotPcbTrace) => "Track",
+                                Ok(Kind::KotPcbArc) => "Arc",
+                                Ok(Kind::KotPcbVia) => "Via",
+                                Ok(Kind::KotPcbZone) => "Zone",
+                                Ok(Kind::KotPcbPad) => "Pad",
+                                other => panic!("unexpected GetConnectedItems type {other:?}"),
+                            }
+                        })
+                        .collect::<Vec<_>>();
                     let items = request
                         .items
                         .iter()
                         .flat_map(|id| connected.get(&id.value).cloned().unwrap_or_default())
+                        .filter(|item| {
+                            requested.contains(&item.type_url.rsplit('.').next().unwrap())
+                        })
                         .collect();
                     return Some(copperpour_ipc::builders::pack_any(
                         &kiapi::common::commands::GetItemsResponse {
