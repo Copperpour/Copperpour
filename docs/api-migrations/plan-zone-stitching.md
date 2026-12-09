@@ -18,13 +18,22 @@ bounding box, pieces, pads, vias, `isolation` and a `proposal` of kind `via`,
 `islands_found`, `no_zones`, `zones_unfilled` or `no_fill`.
 
 `coverage.status` is `complete`, or `partial` with `coverage.gaps` naming
-`unfilled_zones`, `skipped_items` or `approximated_pads`. Read `connected`
-beside it: an unfilled zone was not checked.
+`unfilled_zones`, `skipped_items`, `approximated_pads` or `copper_text`. Read
+`connected` beside it: an unfilled zone was not checked. `copper_text` is
+there when the plan adds copper on a board with text, text boxes, dimensions
+or visible footprint fields on a copper layer: their extent is KiCad's font
+layout, which the plan does not reproduce, so `not_checked` counts them and
+`run_drc` checks them.
 
 Proposed vias keep the project's clearances, hole clearance (from the new
 drill to other nets' copper, and from the new copper to their drills) and
 hole to hole, keep `min_copper_edge_clearance` from the board edge, and stay
-out of rule areas that keep vias out, board-level or a footprint's. Clearance
+out of rule areas that keep vias out, board-level or a footprint's. Copper
+graphic shapes of another net or none (lines, arcs, circles, rectangles and
+polygons on a copper layer, board-level or a footprint's, saved and live) are
+other copper to vias and fallback tracks: the outline at its stroke width, and
+a filled shape's inside. Netless copper keeps the Default class's clearance.
+A shape that does not read (a Bézier curve) is a skipped item. Clearance
 to an existing via uses its diameter on each layer, and to an arc track is
 measured to the arc. A pad whose pad stack differs by layer is read per layer.
 A fallback track is at least the board's `min_track_width`, starts on the

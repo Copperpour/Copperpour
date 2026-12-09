@@ -611,11 +611,17 @@ async fn a_custom_pad_kicad_does_not_outline_leaves_the_answer_partial() {
                 use prost::Message;
                 let request =
                     kiapi::common::commands::GetItems::decode(command.value.as_slice()).unwrap();
-                // Board graphics are asked for: the board's edge is among them.
+                // Board graphics are asked for (the board's edge and copper
+                // shapes are among them), and copper text.
                 shapes_in.store(
-                    request
-                        .types
-                        .contains(&(common::KiCadObjectType::KotPcbShape as i32)),
+                    [
+                        common::KiCadObjectType::KotPcbShape,
+                        common::KiCadObjectType::KotPcbText,
+                        common::KiCadObjectType::KotPcbTextbox,
+                        common::KiCadObjectType::KotPcbDimension,
+                    ]
+                    .iter()
+                    .all(|k| request.types.contains(&(*k as i32))),
                     std::sync::atomic::Ordering::SeqCst,
                 );
                 return Some(pack_any(
@@ -662,7 +668,7 @@ async fn a_custom_pad_kicad_does_not_outline_leaves_the_answer_partial() {
     );
     assert!(
         shapes.load(std::sync::atomic::Ordering::SeqCst),
-        "board shapes not read"
+        "board shapes or text not read"
     );
     assert_eq!(body["sources"]["board"], "ipc", "{body:#}");
     assert_eq!(body["fill_piece_count"], 1, "{body:#}");
@@ -3085,4 +3091,526 @@ fn a_via_site_keeps_the_copper_to_edge_clearance() {
     let planner = planner_for(&model, &rules, (0.6, 0.3));
     assert!(!site_clear(&planner, (10.804 - 0.001, 5.0)));
     assert!(site_clear(&planner, (10.804 + 0.001, 5.0)));
+}
+
+// ─── Maintainer review ───────────────────────────────────────────────────────
+
+/// Main F.Cu fill, and an island piece elsewhere linked to it only through
+/// GND copper `link` adds.
+fn linked_island(island_layer: &str, link: impl FnOnce(&mut Model)) -> Value {
+    let mut model = board(
+        &["F.Cu", "B.Cu"],
+        vec![rect(0.0, 0.0, 20.0, 10.0)],
+        &["GND"],
+    );
+    model.fills.push(fill(
+        island_layer,
+        "island",
+        vec![rect(30.0, 0.0, 40.0, 10.0)],
+    ));
+    link(&mut model);
+    plan_gnd(&model, &default_rules())
+}
+
+fn gnd_track(a: P, b: P, layer: &str) -> Track {
+    Track {
+        a,
+        b,
+        half_width: 0.1,
+        sag: 0.0,
+        layer: layer.to_string(),
+        net: Some("GND".into()),
+    }
+}
+
+#[test]
+fn island_joined_only_through_a_via_and_track_is_connected() {
+    // A GND via in main F.Cu fill, and a B.Cu GND track from it into the
+    // B.Cu island: only the via–track join links them.
+    let body = linked_island("B.Cu", |model| {
+        model.vias.push(Via::uniform(
+            (5.0, 5.0),
+            0.3,
+            0.15,
+            model.copper.clone(),
+            Some("GND".into()),
+        ));
+        model
+            .tracks
+            .push(gnd_track((5.0, 5.0), (35.0, 5.0), "B.Cu"));
+    });
+    assert_eq!(body["status"], "connected", "{body:#}");
+    assert_eq!(body["island_count"], 0, "{body:#}");
+}
+
+#[test]
+fn island_joined_only_through_two_tracks_is_connected() {
+    // Two F.Cu GND tracks joined end to end, one in main fill, the other in
+    // the F.Cu island: only the track–track join links them.
+    let body = linked_island("F.Cu", |model| {
+        model
+            .tracks
+            .push(gnd_track((10.0, 5.0), (25.0, 5.0), "F.Cu"));
+        model
+            .tracks
+            .push(gnd_track((25.0, 5.0), (35.0, 5.0), "F.Cu"));
+    });
+    assert_eq!(body["status"], "connected", "{body:#}");
+    assert_eq!(body["island_count"], 0, "{body:#}");
+}
+
+fn sig_area(layer: &str, ring: Vec<P>) -> Area {
+    Area {
+        layer: layer.to_string(),
+        bbox: BBox::of(ring.iter().copied()).unwrap(),
+        ring,
+        net: Some("SIG".into()),
+    }
+}
+
+#[test]
+fn a_fallback_track_keeps_clear_of_another_nets_copper_shape() {
+    // A SIG copper area across every path from J1 east to main fill, on the
+    // island's layer: no track can cross it.
+    let mut model = track_only_board();
+    model.nets.insert("SIG".into());
+    model.areas = vec![sig_area("B.Cu", rect(10.8, 0.0, 11.2, 20.0))];
+    let body = plan_gnd(&model, &default_rules());
+    assert_eq!(
+        body["islands"][0]["proposal"]["kind"], "unresolved",
+        "{body:#}"
+    );
+    // On F.Cu the track runs under it on B.Cu, and the via lands clear of it.
+    model.areas = vec![sig_area("F.Cu", rect(10.8, 0.0, 11.2, 20.0))];
+    let body = plan_gnd(&model, &default_rules());
+    assert_eq!(
+        body["islands"][0]["proposal"]["kind"], "track_and_via",
+        "{body:#}"
+    );
+    let via = point(&body["plan"]["vias"][0]["position"]);
+    assert!(
+        rect_dist(via, 10.8, 0.0, 11.2, 20.0) >= 0.3 + 0.2 - 1e-9,
+        "{via:?}"
+    );
+    // A GND shape is the net's own copper.
+    model.areas = vec![Area {
+        net: Some("GND".into()),
+        ..sig_area("B.Cu", rect(10.8, 0.0, 11.2, 20.0))
+    }];
+    let body = plan_gnd(&model, &default_rules());
+    assert_eq!(
+        body["islands"][0]["proposal"]["kind"], "track_and_via",
+        "{body:#}"
+    );
+}
+
+#[test]
+fn a_via_site_keeps_clear_of_the_inside_of_a_copper_shape() {
+    // A filled SIG square 4 mm across: its middle is 2 mm from its outline,
+    // so only the area, not the outline, keeps a via out of it.
+    let mut model = board(
+        &["F.Cu", "B.Cu"],
+        vec![rect(0.0, 0.0, 20.0, 20.0)],
+        &["GND", "SIG"],
+    );
+    model.areas = vec![sig_area("B.Cu", rect(8.0, 8.0, 12.0, 12.0))];
+    let rules = default_rules();
+    let planner = planner_for(&model, &rules, (0.6, 0.3));
+    assert!(!site_clear(&planner, (10.0, 10.0)));
+    // 0.3 + 0.2 from its edge.
+    assert!(!site_clear(&planner, (12.5 - 0.001, 10.0)));
+    assert!(site_clear(&planner, (12.5 + 0.001, 10.0)));
+    // A GND one is the net's own copper.
+    model.areas[0].net = Some("GND".into());
+    let planner = planner_for(&model, &rules, (0.6, 0.3));
+    assert!(site_clear(&planner, (10.0, 10.0)));
+}
+
+#[test]
+fn copper_of_no_net_keeps_the_default_class_clearance() {
+    // GND in a 0.2 mm class, Default 0.5 mm: a netless shape keeps 0.5 mm,
+    // as KiCad's net 0 is in the Default class.
+    let mut model = board(
+        &["F.Cu", "B.Cu"],
+        vec![rect(0.0, 0.0, 20.0, 20.0)],
+        &["GND"],
+    );
+    model.tracks.push(Track {
+        net: None,
+        ..gnd_track((10.0, 0.0), (10.0, 20.0), "B.Cu")
+    });
+    let mut rules = default_rules();
+    class_clearance(&mut rules, 0.5);
+    rules.classes.push(NetClass {
+        name: "Power".into(),
+        priority: 0,
+        clearance: Some(0.2),
+        track_width: None,
+        via_diameter: None,
+        via_drill: None,
+    });
+    rules.assignments.insert("GND".into(), vec!["Power".into()]);
+    let planner = planner_for(&model, &rules, (0.6, 0.3));
+    // 0.3 + 0.5 + 0.1 from its centre line.
+    assert!(!site_clear(&planner, (10.9 - 0.001, 5.0)));
+    assert!(site_clear(&planner, (10.9 + 0.001, 5.0)));
+}
+
+/// The fixture with copper graphics added on the board.
+fn fixture_with(graphics: &str) -> String {
+    let end = FIXTURE.rfind(')').unwrap();
+    format!("{}{graphics}{}", &FIXTURE[..end], &FIXTURE[end..])
+}
+
+#[test]
+fn copper_shapes_and_text_are_read_from_the_saved_board() {
+    let text = fixture_with(
+        "\t(gr_poly (pts (xy 1 1) (xy 3 1) (xy 3 3)) (stroke (width 0.2) (type solid)) \
+         (fill yes) (layer \"B.Cu\") (uuid \"s1\"))\n\
+         \t(gr_rect (start 5 5) (end 6 6) (stroke (width 0.1) (type solid)) (fill no) \
+         (layer \"F.Cu\") (net \"GND\") (uuid \"s2\"))\n\
+         \t(gr_curve (pts (xy 0 0) (xy 1 1) (xy 2 1) (xy 3 0)) (stroke (width 0.1) (type solid)) \
+         (layer \"F.Cu\") (uuid \"s3\"))\n\
+         \t(gr_line (start 0 0) (end 1 0) (stroke (width 0.1) (type solid)) (layer \"F.SilkS\") \
+         (uuid \"s4\"))\n\
+         \t(gr_text \"LOGO\" (at 10 10 0) (layer \"F.Cu\") (uuid \"t1\") \
+         (effects (font (size 1 1) (thickness 0.15))))\n\
+         \t(gr_text \"silk\" (at 10 10 0) (layer \"F.SilkS\") (uuid \"t2\") \
+         (effects (font (size 1 1) (thickness 0.15))))\n",
+    );
+    let base = saved_model(FIXTURE, "GND").unwrap();
+    let model = saved_model(&text, "GND").unwrap();
+    // The filled triangle is an area of no net on B.Cu; its outline and the
+    // GND rectangle's are tracks; the silk line is nothing.
+    assert_eq!(model.areas.len(), 1);
+    assert_eq!(model.areas[0].layer, "B.Cu");
+    assert_eq!(model.areas[0].net, None);
+    assert_eq!(
+        model.areas[0].ring,
+        vec![(1.0, 1.0), (3.0, 1.0), (3.0, 3.0)]
+    );
+    let added: Vec<&Track> = model.tracks[base.tracks.len()..].iter().collect();
+    assert_eq!(added.len(), 3 + 4, "{added:#?}");
+    assert!(added[..3]
+        .iter()
+        .all(|t| t.layer == "B.Cu" && t.net.is_none() && t.half_width == 0.1));
+    assert!(added[3..]
+        .iter()
+        .all(|t| t.layer == "F.Cu" && t.net.as_deref() == Some("GND")));
+    // The Bézier curve does not read; the F.Cu text is counted.
+    assert_eq!(model.skipped.get("copper shape"), Some(&1));
+    assert_eq!(model.copper_text, 1);
+}
+
+#[test]
+fn a_footprints_copper_text_and_fields_are_counted_unless_hidden() {
+    // MK1 in the keep-out fixture: "1" on F.Cu and "2" on B.Cu.
+    let fixture =
+        include_str!("../../tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb");
+    assert_eq!(saved_model(fixture, "GND").unwrap().copper_text, 2);
+    // Its hidden reference moved to F.Cu is still not copper.
+    let moved = fixture.replacen(
+        "\"MK1\"\n\t\t\t(at 0 1.27 0)\n\t\t\t(layer \"F.SilkS\")",
+        "\"MK1\"\n\t\t\t(at 0 1.27 0)\n\t\t\t(layer \"F.Cu\")",
+        1,
+    );
+    assert_ne!(moved, fixture);
+    assert_eq!(saved_model(&moved, "GND").unwrap().copper_text, 2);
+    // Shown (`hide no`), it is; with its "2" hidden by the older bare `hide`
+    // flag, two; and its "1" hidden in its effects as KiCad 7 wrote it, one.
+    let shown = moved.replacen(
+        "(layer \"F.Cu\")\n\t\t\t(hide yes)",
+        "(layer \"F.Cu\")\n\t\t\t(hide no)",
+        1,
+    );
+    assert_ne!(shown, moved);
+    assert_eq!(saved_model(&shown, "GND").unwrap().copper_text, 3);
+    let text = shown.replacen("(fp_text user \"2\"", "(fp_text user \"2\" hide", 1);
+    assert_eq!(saved_model(&text, "GND").unwrap().copper_text, 2);
+    let effects = "(thickness 0.2)\n\t\t\t\t)\n\t\t\t)";
+    let hidden = text.replacen(
+        effects,
+        "(thickness 0.2)\n\t\t\t\t)\n\t\t\t\thide\n\t\t\t)",
+        1,
+    );
+    assert_ne!(hidden, text);
+    assert_eq!(saved_model(&hidden, "GND").unwrap().copper_text, 1);
+}
+
+#[test]
+fn a_footprints_copper_shape_is_placed_on_the_board() {
+    // A filled triangle in MK1 (at 123.73, 60.6, unrotated) on F.Cu.
+    let fixture =
+        include_str!("../../tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb");
+    let text = fixture.replacen(
+        "\t\t(fp_text user \"1\"",
+        "\t\t(fp_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (stroke (width 0.1) (type solid)) \
+         (fill yes) (layer \"F.Cu\") (uuid \"p1\"))\n\t\t(fp_text user \"1\"",
+        1,
+    );
+    assert_ne!(text, fixture);
+    let model = saved_model(&text, "GND").unwrap();
+    assert_eq!(model.areas.len(), 1);
+    let ring = &model.areas[0].ring;
+    assert_eq!(ring.len(), 3, "{ring:?}");
+    for (got, want) in ring
+        .iter()
+        .zip([(123.73, 60.6), (124.73, 60.6), (124.73, 61.6)])
+    {
+        assert!(dist(*got, want) < 1e-9, "{ring:?}");
+    }
+}
+
+#[test]
+fn copper_text_makes_a_plan_partial_and_is_named_unchecked() {
+    // The keep-out fixture's answer adds copper next to MK1's copper text.
+    let fixture =
+        include_str!("../../tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb");
+    let body = plan_gnd(&saved_model(fixture, "GND").unwrap(), &default_rules());
+    assert!(
+        !body["plan"]["vias"].as_array().unwrap().is_empty(),
+        "{body:#}"
+    );
+    assert_eq!(body["coverage"]["status"], "partial", "{body:#}");
+    assert!(
+        body["coverage"]["gaps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("copper_text")),
+        "{body:#}"
+    );
+    let named = body["not_checked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n.as_str().unwrap().starts_with("2 copper text item(s)"));
+    assert!(named, "{body:#}");
+    // A plan that adds nothing is not limited by it.
+    let mut model = board(&["F.Cu", "B.Cu"], vec![rect(0.0, 0.0, 9.0, 9.0)], &["GND"]);
+    model.copper_text = 1;
+    let body = plan_gnd(&model, &default_rules());
+    assert_eq!(body["status"], "connected", "{body:#}");
+    assert_eq!(body["coverage"]["status"], "complete", "{body:#}");
+}
+
+#[test]
+fn a_fallback_track_avoids_a_saved_copper_shape() {
+    // The fixture's U2 island gets a B.Cu track from (144, 65) to a via at
+    // (144, 64.2). A netless filled square on B.Cu across that track's path
+    // turns the plan away from it.
+    let square = (143.8, 64.4, 144.2, 64.8);
+    let crossing = |body: &Value| {
+        body["plan"]["tracks"].as_array().unwrap().iter().any(|t| {
+            let (a, b) = (point(&t["start"]), point(&t["end"]));
+            let ring = rect(square.0, square.1, square.2, square.3);
+            ring_seg_dist(&ring, a, b) < 0.1 + 0.2 - 1e-9
+        })
+    };
+    let before = plan_gnd(&saved_model(FIXTURE, "GND").unwrap(), &default_rules());
+    assert!(crossing(&before), "{before:#}");
+    let text = fixture_with(&format!(
+        "\t(gr_poly (pts (xy {0} {1}) (xy {2} {1}) (xy {2} {3}) (xy {0} {3})) \
+         (stroke (width 0) (type solid)) (fill yes) (layer \"B.Cu\") (uuid \"s1\"))\n",
+        square.0, square.1, square.2, square.3
+    ));
+    let after = plan_gnd(&saved_model(&text, "GND").unwrap(), &default_rules());
+    assert!(!crossing(&after), "{after:#}");
+    // The via that replaced it keeps clear of the square on every layer.
+    for via in after["plan"]["vias"].as_array().unwrap() {
+        let p = point(&via["position"]);
+        assert!(
+            rect_dist(p, square.0, square.1, square.2, square.3) >= 0.3 + 0.2 - 1e-9,
+            "{p:?}"
+        );
+    }
+}
+
+#[test]
+fn copper_shapes_and_text_are_read_from_kicads_live_board() {
+    use copperpour_ipc::builders::pack_any;
+    use kiapi::board::types as board;
+    use kiapi::common::types as common;
+    let nm = |v: f64| (v * 1e6).round() as i64;
+    let vec2 = |x: f64, y: f64| common::Vector2 {
+        x_nm: nm(x),
+        y_nm: nm(y),
+    };
+    let shape = |layer: board::BoardLayer, fill: common::GraphicFillType, net: &str| {
+        board::BoardGraphicShape {
+            layer: layer as i32,
+            net: Some(board::Net {
+                name: net.into(),
+                ..Default::default()
+            }),
+            shape: Some(common::GraphicShape {
+                attributes: Some(common::GraphicAttributes {
+                    stroke: Some(common::StrokeAttributes {
+                        width: Some(common::Distance { value_nm: nm(0.2) }),
+                        ..Default::default()
+                    }),
+                    fill: Some(common::GraphicFillAttributes {
+                        fill_type: fill as i32,
+                        ..Default::default()
+                    }),
+                }),
+                geometry: Some(common::graphic_shape::Geometry::Rectangle(
+                    common::GraphicRectangleAttributes {
+                        top_left: Some(vec2(1.0, 1.0)),
+                        bottom_right: Some(vec2(3.0, 3.0)),
+                        ..Default::default()
+                    },
+                )),
+            }),
+            ..Default::default()
+        }
+    };
+    let text = |layer: board::BoardLayer| board::BoardText {
+        layer: layer as i32,
+        ..Default::default()
+    };
+    let field = |layer: board::BoardLayer, visible: bool| board::Field {
+        text: Some(text(layer)),
+        visible,
+        ..Default::default()
+    };
+    let footprint = board::FootprintInstance {
+        reference_field: Some(field(board::BoardLayer::BlFCu, true)),
+        value_field: Some(field(board::BoardLayer::BlFCu, false)),
+        definition: Some(board::Footprint {
+            items: vec![
+                pack_any(
+                    &text(board::BoardLayer::BlBCu),
+                    "kiapi.board.types.BoardText",
+                ),
+                pack_any(
+                    &shape(
+                        board::BoardLayer::BlBCu,
+                        common::GraphicFillType::GftUnfilled,
+                        "",
+                    ),
+                    "kiapi.board.types.BoardGraphicShape",
+                ),
+                pack_any(
+                    &field(board::BoardLayer::BlBCu, true),
+                    "kiapi.board.types.Field",
+                ),
+                pack_any(
+                    &field(board::BoardLayer::BlBCu, false),
+                    "kiapi.board.types.Field",
+                ),
+            ],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let items = [
+        pack_any(
+            &shape(
+                board::BoardLayer::BlFCu,
+                common::GraphicFillType::GftFilled,
+                "SIG",
+            ),
+            "kiapi.board.types.BoardGraphicShape",
+        ),
+        pack_any(
+            &text(board::BoardLayer::BlFCu),
+            "kiapi.board.types.BoardText",
+        ),
+        pack_any(
+            &text(board::BoardLayer::BlFSilkS),
+            "kiapi.board.types.BoardText",
+        ),
+        pack_any(
+            &shape(
+                board::BoardLayer::BlFSilkS,
+                common::GraphicFillType::GftFilled,
+                "",
+            ),
+            "kiapi.board.types.BoardGraphicShape",
+        ),
+        pack_any(&footprint, "kiapi.board.types.FootprintInstance"),
+    ];
+    let mut model = Model {
+        copper: vec!["F.Cu".into(), "B.Cu".into()],
+        ..Default::default()
+    };
+    let mut custom = Vec::new();
+    for item in &items {
+        live_item(&mut model, item, "GND", &mut custom);
+    }
+    // The filled SIG rectangle is an area and four tracks; the footprint's
+    // unfilled one of no net four tracks.
+    assert_eq!(model.areas.len(), 1, "{:#?}", model.areas);
+    assert_eq!(model.areas[0].net.as_deref(), Some("SIG"));
+    assert_eq!(model.areas[0].layer, "F.Cu");
+    let on = |layer: &str| model.tracks.iter().filter(|t| t.layer == layer).count();
+    assert_eq!((on("F.Cu"), on("B.Cu")), (4, 4), "{:#?}", model.tracks);
+    assert!(model
+        .tracks
+        .iter()
+        .all(|t| (t.half_width - 0.1).abs() < 1e-9));
+    // F.Cu board text, the footprint's B.Cu text, its visible user field and
+    // its visible reference; not the silk text, the silk shape, the hidden
+    // field or the hidden value.
+    assert_eq!(model.copper_text, 4);
+    assert!(model.skipped.is_empty(), "{:?}", model.skipped);
+}
+
+#[test]
+fn a_live_copper_polygons_holes_are_not_filled() {
+    use kiapi::board::types as board;
+    use kiapi::common::types as common;
+    let nm = |v: f64| (v * 1e6).round() as i64;
+    let line = |x0: f64, y0: f64, x1: f64, y1: f64| common::PolyLine {
+        nodes: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            .into_iter()
+            .map(|(x, y)| common::PolyLineNode {
+                geometry: Some(common::poly_line_node::Geometry::Point(common::Vector2 {
+                    x_nm: nm(x),
+                    y_nm: nm(y),
+                })),
+            })
+            .collect(),
+        closed: true,
+    };
+    // Two filled polygons, the first with a hole.
+    let shape = board::BoardGraphicShape {
+        layer: board::BoardLayer::BlBCu as i32,
+        shape: Some(common::GraphicShape {
+            attributes: Some(common::GraphicAttributes {
+                stroke: None,
+                fill: Some(common::GraphicFillAttributes {
+                    fill_type: common::GraphicFillType::GftFilled as i32,
+                    ..Default::default()
+                }),
+            }),
+            geometry: Some(common::graphic_shape::Geometry::Polygon(common::PolySet {
+                polygons: vec![
+                    common::PolygonWithHoles {
+                        outline: Some(line(0.0, 0.0, 10.0, 10.0)),
+                        holes: vec![line(4.0, 4.0, 6.0, 6.0)],
+                    },
+                    common::PolygonWithHoles {
+                        outline: Some(line(20.0, 0.0, 30.0, 10.0)),
+                        holes: Vec::new(),
+                    },
+                ],
+            })),
+        }),
+        ..Default::default()
+    };
+    let mut model = Model {
+        copper: vec!["F.Cu".into(), "B.Cu".into()],
+        ..Default::default()
+    };
+    live_graphic(&mut model, &shape);
+    // Each outline is an area; the hole is only edge, four more tracks.
+    let areas: Vec<f64> = model.areas.iter().map(|a| a.bbox.min_x).collect();
+
+    assert_eq!(areas, [0.0, 20.0]);
+    assert_eq!(model.tracks.len(), 12);
+    assert!(model
+        .tracks
+        .iter()
+        .all(|t| t.half_width == 0.0 && t.net.is_none()));
 }

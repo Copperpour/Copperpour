@@ -24,7 +24,8 @@
 //! the via's whole disc inside the piece and inside main-group fill on another
 //! layer, and clear of other nets' tracks, vias and pads, of every pad, of
 //! existing and already proposed vias, of holes (hole clearance and hole to
-//! hole) and of rule areas that keep vias out. The valid site nearest the
+//! hole), of other nets' copper shapes and of rule areas that keep vias out.
+//! The valid site nearest the
 //! piece's centre wins. When no site fits, a via is searched within
 //! [`TRACK_REACH_MM`] of each of the island's pads, inside main fill on another
 //! layer, with one straight track from the pad centre to it that clears other
@@ -35,7 +36,14 @@
 //!
 //! An unfilled zone has no pieces to join, an unreadable item joins nothing,
 //! and an approximated pad outline is larger than the pad. Each is a `gap` in
-//! the answer's `coverage`, which is `partial` while any remains.
+//! the answer's `coverage`, which is `partial` while any remains. Copper text
+//! (text, text boxes, dimensions, visible fields) is a gap too when the plan
+//! adds copper: its extent is KiCad's font layout, which is not reproduced, so
+//! it is left to DRC.
+//!
+//! Copper shapes (`gr_*` and `fp_*` lines, arcs, circles, rectangles and
+//! polygons on copper layers, read live too) are other copper: their outline
+//! is a track of their stroke width, and a filled one's inside is copper too.
 //!
 //! Other nets' zone fills are not obstacles: `refill_zones` pours them again
 //! around new copper. Clearances come from the project's net classes (the
@@ -96,15 +104,18 @@ pub(crate) fn tool() -> ToolDef {
          group is the one with the largest total fill area; every other group with fill is an \
          island, reported with its layers, area, bounding box, pieces, the pads and vias it \
          holds and why it is cut off. For each island it proposes a via inside the island and \
-         inside main fill on another layer, clear of other nets, pads, holes, existing vias and \
-         via keep-outs (footprints' rule areas included) by the project's clearances and hole \
+         inside main fill on another layer, clear of other nets (their copper graphic shapes \
+         included), pads, holes, existing vias and via keep-outs (footprints' rule areas included) by the project's clearances and hole \
          clearance; when the island is too small, a via within 3 mm of one of its pads plus one \
          straight track from the pad's land, at least the board's minimum track width and clear \
          of the board edge; otherwise it reports the island unresolved with the reason. Via size defaults to the net's net class (the project's \
          Default, or KiCad's defaults without a .kicad_pro). Other nets' zone fills are not \
          obstacles (a refill pours them around new copper) and .kicad_dru custom rules are not \
          evaluated. 'coverage' is 'partial', naming each gap, when an unfilled zone, an \
-         unreadable item or an approximated pad outline limits the answer. A board path that \
+         unreadable item or an approximated pad outline limits the answer, or when the plan adds \
+         copper on a board with copper text (text, text boxes, dimensions or visible fields on a \
+         copper layer), whose extent is not checked: 'not_checked' names it and run_drc checks \
+         it. A board path that \
          does not resolve is file_not_found, one that is not a file is invalid_argument, a board \
          or .kicad_pro that does not read is malformed_file, a via size the caller gives that is \
          not above 0 and at most 25 mm, whose drill is not smaller than it, or that is below the \
@@ -925,6 +936,17 @@ fn rect_edges(a: P, b: P, radius: f64) -> Vec<Edge> {
     chain_edges(&ring, true, sag)
 }
 
+/// The inside of a filled copper shape (`gr_poly`, a filled rectangle or
+/// circle, a footprint's alike), of any net or none. Its outline is read as
+/// tracks of its stroke width.
+#[derive(Debug, Clone)]
+struct Area {
+    layer: String,
+    ring: Vec<P>,
+    bbox: BBox,
+    net: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 struct Keepout {
     layers: Vec<String>,
@@ -955,11 +977,60 @@ struct Model {
     skipped: BTreeMap<&'static str, usize>,
     /// Pads whose outline is an approximation, by reason.
     approximated: BTreeMap<&'static str, usize>,
+    /// Filled copper shapes, as areas.
+    areas: Vec<Area>,
+    /// Visible text, text boxes and dimensions on copper layers. Their extent
+    /// is KiCad's font layout, which is not reproduced here, so they are
+    /// counted and left to DRC.
+    copper_text: usize,
 }
 
 impl Model {
     fn skip(&mut self, what: &'static str) {
         *self.skipped.entry(what).or_default() += 1;
+    }
+
+    fn on_copper(&self, layer: &str) -> bool {
+        self.copper.iter().any(|c| c == layer)
+    }
+
+    /// A copper shape on `layer`: its outline `edges` as tracks of
+    /// `stroke_width`, and its inside as an area when `filled` (a closed
+    /// outline only). `None` edges, a shape that does not read, is a skipped
+    /// `copper shape`.
+    fn push_copper_shape(
+        &mut self,
+        layer: &str,
+        edges: Option<Vec<Edge>>,
+        stroke_width: Option<f64>,
+        filled: bool,
+        closed: bool,
+        net: Option<String>,
+    ) {
+        let (Some(edges), Some(width)) =
+            (edges, stroke_width.filter(|w| w.is_finite() && *w >= 0.0))
+        else {
+            self.skip("copper shape");
+            return;
+        };
+        if filled && closed && edges.len() >= 3 {
+            let ring: Vec<P> = edges.iter().map(|e| e.a).collect();
+            let bbox = BBox::of(ring.iter().copied()).expect("ring has points");
+            self.areas.push(Area {
+                layer: layer.to_string(),
+                ring,
+                bbox,
+                net: net.clone(),
+            });
+        }
+        self.tracks.extend(edges.into_iter().map(|e| Track {
+            a: e.a,
+            b: e.b,
+            half_width: width / 2.0,
+            sag: e.sag,
+            layer: layer.to_string(),
+            net: net.clone(),
+        }));
     }
 
     fn approximate(&mut self, what: &'static str) {
@@ -1202,42 +1273,105 @@ fn saved_model(content: &str, net: &str) -> anyhow::Result<Model> {
         read_saved_zone(&mut model, zone, &table, net);
     }
     for node in tree.children().unwrap_or(&[]) {
-        read_saved_edge(&mut model, node, "gr_", &|p| p);
+        read_saved_graphic(&mut model, node, "gr_", &|p| p, &table);
     }
     Ok(model)
 }
 
-/// One board graphic, `gr_…` on the board or `fp_…` in a footprint, added
-/// to the board's edge when it is on Edge.Cuts. `place` turns its points into
-/// board coordinates (a footprint writes its graphics in its own frame). A
-/// shape it cannot read (a Bézier curve) is a skipped `board edge`.
-fn read_saved_edge(model: &mut Model, node: &SexpNode, prefix: &str, place: &dyn Fn(P) -> P) {
-    let Some(kind) = node.head().and_then(|h| h.strip_prefix(prefix)) else {
+/// One board graphic, `gr_…` on the board or `fp_…` in a footprint. On
+/// Edge.Cuts it is added to the board's edge; on a copper layer it is copper
+/// other nets keep clear of (a shape) or that is counted and left to DRC (text,
+/// a text box, a dimension, a footprint's visible field). `place` turns its
+/// points into board coordinates (a footprint writes its graphics in its own
+/// frame). A shape it cannot read (a Bézier curve) is a skipped `board edge`
+/// or `copper shape`.
+fn read_saved_graphic(
+    model: &mut Model,
+    node: &SexpNode,
+    prefix: &str,
+    place: &dyn Fn(P) -> P,
+    table: &HashMap<String, String>,
+) {
+    let Some(head) = node.head() else {
         return;
     };
-    if node.find_str("layer") != Some("Edge.Cuts") {
+    let layer = node.find_str("layer");
+    let copper = layer.is_some_and(|l| model.on_copper(l));
+    let kind = head.strip_prefix(prefix);
+    let text = matches!(kind, Some("text" | "text_box"))
+        || head == "dimension"
+        || prefix == "fp_" && head == "property";
+    if text {
+        if copper && !saved_hidden(node) {
+            model.copper_text += 1;
+        }
         return;
     }
+    let Some(kind) = kind else {
+        return;
+    };
+    if layer == Some("Edge.Cuts") {
+        match saved_outline(node, kind, place) {
+            Some((edges, _)) => model.edges.extend(edges),
+            None => model.skip("board edge"),
+        }
+    } else if copper {
+        let outline = saved_outline(node, kind, place);
+        let closed = outline.as_ref().is_some_and(|(_, closed)| *closed);
+        let width = node
+            .find("stroke")
+            .and_then(|s| s.find_f64("width"))
+            .or_else(|| node.find_f64("width"))
+            .or(Some(0.0));
+        // `yes` (KiCad 9 on), `solid` before it, and hatched fills, which are
+        // copper too: anything but none.
+        let filled = node
+            .find_str("fill")
+            .is_some_and(|f| !matches!(f, "no" | "none" | "false"));
+        model.push_copper_shape(
+            layer.expect("copper layer"),
+            outline.map(|(edges, _)| edges),
+            width,
+            filled,
+            closed,
+            item_net(node, table),
+        );
+    }
+}
+
+/// Whether a saved text or field is hidden: `(hide yes)` or a bare `hide`,
+/// on it or in its `(effects …)`, as KiCad has written it over the years.
+fn saved_hidden(node: &SexpNode) -> bool {
+    let flagged = |n: &SexpNode| {
+        n.children().unwrap_or_default().iter().any(|c| {
+            c.as_str() == Some("hide")
+                || c.head() == Some("hide")
+                    && !matches!(c.get(1).and_then(|v| v.as_str()), Some("no" | "false"))
+        })
+    };
+    flagged(node) || node.find("effects").is_some_and(flagged)
+}
+
+/// A saved graphic's outline as straight pieces in board coordinates, and
+/// whether it is closed; `None` for a shape it cannot read (a Bézier curve).
+fn saved_outline(node: &SexpNode, kind: &str, place: &dyn Fn(P) -> P) -> Option<(Vec<Edge>, bool)> {
     let at = |key: &str| node.find(key).and_then(xy);
-    let edges = match kind {
-        "line" => (|| {
-            Some(chain_edges(
-                &[place(at("start")?), place(at("end")?)],
-                false,
-                0.0,
-            ))
-        })(),
-        "arc" => (|| {
+    match kind {
+        "line" => Some((
+            chain_edges(&[place(at("start")?), place(at("end")?)], false, 0.0),
+            false,
+        )),
+        "arc" => {
             let (points, sag) =
                 arc_chords(place(at("start")?), place(at("mid")?), place(at("end")?));
-            Some(chain_edges(&points, false, sag))
-        })(),
-        "circle" => (|| {
+            Some((chain_edges(&points, false, sag), false))
+        }
+        "circle" => {
             let center = at("center")?;
             let r = dist(center, at("end")?);
-            Some(circle_edges(place(center), r))
-        })(),
-        "rect" => (|| {
+            Some((circle_edges(place(center), r), true))
+        }
+        "rect" => {
             let (a, b) = (at("start")?, at("end")?);
             let radius = node.find_f64("radius").unwrap_or(0.0).max(0.0);
             let edges = rect_edges(a, b, radius)
@@ -1248,21 +1382,17 @@ fn read_saved_edge(model: &mut Model, node: &SexpNode, prefix: &str, place: &dyn
                     sag: e.sag,
                 })
                 .collect();
-            Some(edges)
-        })(),
-        "poly" => (|| {
+            Some((edges, true))
+        }
+        "poly" => {
             let ring: Vec<P> = pts_ring(node.find("pts")?)?
                 .into_iter()
                 .map(place)
                 .collect();
             // Its arcs, if any, are chords within the arc tolerance.
-            Some(chain_edges(&ring, true, ARC_TOLERANCE_MM))
-        })(),
+            Some((chain_edges(&ring, true, ARC_TOLERANCE_MM), true))
+        }
         _ => None,
-    };
-    match edges {
-        Some(edges) => model.edges.extend(edges),
-        None => model.skip("board edge"),
     }
 }
 
@@ -1498,11 +1628,12 @@ fn read_saved_footprint(
     for zone in fp.find_all("zone") {
         read_saved_zone(model, zone, table, net);
     }
-    // Its Edge.Cuts graphics (a slot, a cut-out), in its own frame.
+    // Its Edge.Cuts graphics (a slot, a cut-out), copper shapes and copper
+    // text, in its own frame.
     if let Some((fx, fy, frot)) = root {
         let place = |(x, y): P| copperpour_sexp::geometry::transform_pad(x, y, fx, fy, frot);
         for node in fp.children().unwrap_or(&[]) {
-            read_saved_edge(model, node, "fp_", &place);
+            read_saved_graphic(model, node, "fp_", &place, table);
         }
     }
 }
@@ -1885,6 +2016,9 @@ fn live_model(
             Kind::KotPcbVia,
             Kind::KotPcbZone,
             Kind::KotPcbShape,
+            Kind::KotPcbText,
+            Kind::KotPcbTextbox,
+            Kind::KotPcbDimension,
         ],
     )?;
     let mut custom: Vec<CustomLand> = Vec::new();
@@ -2046,9 +2180,10 @@ fn live_item(model: &mut Model, item: &prost_types::Any, net: &str, custom: &mut
             live_zone(model, &z, net);
         }
     } else if any_is(item, "kiapi.board.types.BoardGraphicShape") {
-        if let Some(shape) = decoded::<board::BoardGraphicShape>(model, item, "board edge") {
-            live_edge(model, &shape);
+        if let Some(shape) = decoded::<board::BoardGraphicShape>(model, item, "graphic shape") {
+            live_graphic(model, &shape);
         }
+    } else if live_text(model, item) {
     } else if any_is(item, "kiapi.board.types.FootprintInstance") {
         let Some(fp) = decoded::<board::FootprintInstance>(model, item, "footprint") else {
             return;
@@ -2060,6 +2195,19 @@ fn live_item(model: &mut Model, item: &prost_types::Any, net: &str, custom: &mut
             .and_then(|text| text.text.as_ref())
             .map(|text| text.text.clone())
             .unwrap_or_default();
+        // Its fixed fields, as KiCad draws them: a hidden one is not copper.
+        for field in [
+            &fp.reference_field,
+            &fp.value_field,
+            &fp.datasheet_field,
+            &fp.description_field,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|f| f.visible)
+        {
+            live_copper_text(model, field.text.as_ref().map(|t| t.layer));
+        }
         for child in fp.definition.iter().flat_map(|d| d.items.iter()) {
             if any_is(child, "kiapi.board.types.Pad") {
                 let Some(pad) = decoded::<board::Pad>(model, child, "pad") else {
@@ -2076,12 +2224,16 @@ fn live_item(model: &mut Model, item: &prost_types::Any, net: &str, custom: &mut
                     live_zone(model, &z, net);
                 }
             } else if any_is(child, "kiapi.board.types.BoardGraphicShape") {
-                // A footprint's Edge.Cuts graphics (a slot), in board
-                // coordinates too.
-                if let Some(shape) = decoded::<board::BoardGraphicShape>(model, child, "board edge")
+                // A footprint's Edge.Cuts graphics (a slot) and copper
+                // shapes, in board coordinates too.
+                if let Some(shape) =
+                    decoded::<board::BoardGraphicShape>(model, child, "graphic shape")
                 {
-                    live_edge(model, &shape);
+                    live_graphic(model, &shape);
                 }
+            } else {
+                // Its text, text boxes, dimensions and user fields.
+                live_text(model, child);
             }
         }
     }
@@ -2140,56 +2292,137 @@ fn live_via(copper: &[String], v: &kiapi::board::types::Via) -> Option<Via> {
     })
 }
 
-/// A live graphic shape on Edge.Cuts, added to the board's edge. A shape it
-/// cannot read (a Bézier curve, a missing point) is a skipped `board edge`.
-fn live_edge(model: &mut Model, shape: &kiapi::board::types::BoardGraphicShape) {
+/// A live graphic shape: on Edge.Cuts added to the board's edge, on a copper
+/// layer copper other nets keep clear of, as for a saved one. A shape it
+/// cannot read (a Bézier curve, a missing point) is a skipped `board edge` or
+/// `copper shape`.
+fn live_graphic(model: &mut Model, shape: &kiapi::board::types::BoardGraphicShape) {
     use kiapi::board::types::BoardLayer;
     use kiapi::common::types::graphic_shape::Geometry;
-    if shape.layer != BoardLayer::BlEdgeCuts as i32 {
+    use kiapi::common::types::GraphicFillType;
+    let edge = shape.layer == BoardLayer::BlEdgeCuts as i32;
+    let copper = layer_label(shape.layer).filter(|l| model.on_copper(l));
+    if !edge && copper.is_none() {
         return;
     }
-    let edges = (|| match shape.shape.as_ref()?.geometry.as_ref()? {
-        Geometry::Segment(g) => Some(chain_edges(
-            &[v2(g.start.as_ref())?, v2(g.end.as_ref())?],
-            false,
-            0.0,
-        )),
-        Geometry::Arc(g) => {
-            let (points, sag) = arc_chords(
-                v2(g.start.as_ref())?,
-                v2(g.mid.as_ref())?,
-                v2(g.end.as_ref())?,
-            );
-            Some(chain_edges(&points, false, sag))
-        }
-        Geometry::Circle(g) => {
-            let center = v2(g.center.as_ref())?;
-            Some(circle_edges(
-                center,
-                dist(center, v2(g.radius_point.as_ref())?),
-            ))
-        }
-        Geometry::Rectangle(g) => Some(rect_edges(
-            v2(g.top_left.as_ref())?,
-            v2(g.bottom_right.as_ref())?,
-            g.corner_radius
-                .as_ref()
-                .map_or(0.0, |r| nm_to_mm(r.value_nm)),
-        )),
-        Geometry::Polygon(set) => {
-            let mut edges = Vec::new();
-            for polygon in &set.polygons {
-                for ring in polygon_rings(polygon)? {
-                    edges.extend(chain_edges(&ring, true, ARC_TOLERANCE_MM));
-                }
+    // Each ring apart: its pieces, whether it is closed, and whether it is an
+    // outline (a polygon's later rings are its holes).
+    let outlines: Option<Vec<(Vec<Edge>, bool, bool)>> =
+        (|| match shape.shape.as_ref()?.geometry.as_ref()? {
+            Geometry::Segment(g) => Some(vec![(
+                chain_edges(&[v2(g.start.as_ref())?, v2(g.end.as_ref())?], false, 0.0),
+                false,
+                true,
+            )]),
+            Geometry::Arc(g) => {
+                let (points, sag) = arc_chords(
+                    v2(g.start.as_ref())?,
+                    v2(g.mid.as_ref())?,
+                    v2(g.end.as_ref())?,
+                );
+                Some(vec![(chain_edges(&points, false, sag), false, true)])
             }
-            Some(edges)
+            Geometry::Circle(g) => {
+                let center = v2(g.center.as_ref())?;
+                Some(vec![(
+                    circle_edges(center, dist(center, v2(g.radius_point.as_ref())?)),
+                    true,
+                    true,
+                )])
+            }
+            Geometry::Rectangle(g) => Some(vec![(
+                rect_edges(
+                    v2(g.top_left.as_ref())?,
+                    v2(g.bottom_right.as_ref())?,
+                    g.corner_radius
+                        .as_ref()
+                        .map_or(0.0, |r| nm_to_mm(r.value_nm)),
+                ),
+                true,
+                true,
+            )]),
+            Geometry::Polygon(set) => {
+                let mut rings = Vec::new();
+                for polygon in &set.polygons {
+                    for (k, ring) in polygon_rings(polygon)?.into_iter().enumerate() {
+                        rings.push((chain_edges(&ring, true, ARC_TOLERANCE_MM), true, k == 0));
+                    }
+                }
+                Some(rings)
+            }
+            Geometry::Bezier(_) => None,
+        })();
+    let Some(layer) = copper else {
+        match outlines {
+            Some(rings) => model.edges.extend(rings.into_iter().flat_map(|(e, ..)| e)),
+            None => model.skip("board edge"),
         }
-        Geometry::Bezier(_) => None,
-    })();
-    match edges {
-        Some(edges) => model.edges.extend(edges),
-        None => model.skip("board edge"),
+        return;
+    };
+    let attributes = shape.shape.as_ref().and_then(|s| s.attributes.as_ref());
+    let width = attributes
+        .and_then(|a| a.stroke.as_ref())
+        .map_or(Some(0.0), |stroke| {
+            stroke
+                .width
+                .as_ref()
+                .map(|w| nm_to_mm(w.value_nm))
+                .or(Some(0.0))
+        });
+    let filled = attributes
+        .and_then(|a| a.fill.as_ref())
+        .is_some_and(|f| f.fill_type == GraphicFillType::GftFilled as i32);
+    let net = shape
+        .net
+        .as_ref()
+        .map(|n| n.name.clone())
+        .filter(|n| !n.is_empty());
+    let Some(rings) = outlines else {
+        model.push_copper_shape(layer, None, width, filled, false, net);
+        return;
+    };
+    // A filled polygon's area is its outline's: copper read into its holes is
+    // stricter, never short.
+    for (edges, closed, outline) in rings {
+        model.push_copper_shape(
+            layer,
+            Some(edges),
+            width,
+            filled && outline,
+            closed,
+            net.clone(),
+        );
+    }
+}
+
+/// A live text, text box, dimension or field on a copper layer, counted as
+/// copper text when KiCad draws it. Returns whether `item` was one of them.
+fn live_text(model: &mut Model, item: &prost_types::Any) -> bool {
+    use kiapi::board::types as board;
+    let layer = if any_is(item, "kiapi.board.types.BoardText") {
+        decoded::<board::BoardText>(model, item, "text").map(|t| t.layer)
+    } else if any_is(item, "kiapi.board.types.BoardTextBox") {
+        decoded::<board::BoardTextBox>(model, item, "text").map(|t| t.layer)
+    } else if any_is(item, "kiapi.board.types.Dimension") {
+        decoded::<board::Dimension>(model, item, "dimension").map(|d| d.layer)
+    } else if any_is(item, "kiapi.board.types.Field") {
+        decoded::<board::Field>(model, item, "text")
+            .filter(|f| f.visible)
+            .and_then(|f| f.text.map(|t| t.layer))
+    } else {
+        return false;
+    };
+    live_copper_text(model, layer);
+    true
+}
+
+/// Count text on `layer` as copper text, if `layer` is a copper layer.
+fn live_copper_text(model: &mut Model, layer: Option<i32>) {
+    if layer
+        .and_then(layer_label)
+        .is_some_and(|l| model.on_copper(l))
+    {
+        model.copper_text += 1;
     }
 }
 
@@ -2765,7 +2998,13 @@ impl<'a> Planner<'a> {
     ) -> Self {
         let mut clearance_by_net: HashMap<Option<String>, f64> = HashMap::new();
         let own = resolved.clearance;
-        clearance_by_net.insert(None, own.max(rules.min_clearance));
+        // Copper of no net (a logo, a footprint's copper shape) is in KiCad's
+        // Default class.
+        clearance_by_net.insert(
+            None,
+            own.max(rules.resolve(None).clearance)
+                .max(rules.min_clearance),
+        );
         for other in &model.nets {
             let c = rules.resolve(Some(other)).clearance;
             clearance_by_net.insert(Some(other.clone()), own.max(c).max(rules.min_clearance));
@@ -2862,6 +3101,18 @@ impl<'a> Planner<'a> {
                 return false;
             }
         }
+        // The inside of another net's filled copper shape (its outline is a
+        // track, checked above), on any layer.
+        for &i in &near.areas {
+            let area = &self.model.areas[i];
+            if area.net == net {
+                continue;
+            }
+            let d = ring_point_dist(&area.ring, p);
+            if d < rv + self.clearance(&area.net) || d < rd + self.rules.hole_clearance {
+                return false;
+            }
+        }
         true
     }
 
@@ -2941,6 +3192,16 @@ impl<'a> Planner<'a> {
                 return false;
             }
         }
+        // The inside of another net's filled copper shape on this layer.
+        for &i in &near.areas {
+            let area = &self.model.areas[i];
+            if area.net != net
+                && area.layer == layer
+                && ring_seg_dist(&area.ring, a, b) < hw + self.clearance(&area.net)
+            {
+                return false;
+            }
+        }
         true
     }
 
@@ -2993,6 +3254,9 @@ impl<'a> Planner<'a> {
                         .inflate(e.sag)
                         .overlaps(&q)
                 })
+                .collect(),
+            areas: (0..m.areas.len())
+                .filter(|&i| m.areas[i].bbox.overlaps(&q))
                 .collect(),
         }
     }
@@ -3208,6 +3472,7 @@ struct Near {
     tracks: Vec<usize>,
     keepouts: Vec<usize>,
     edges: Vec<usize>,
+    areas: Vec<usize>,
 }
 
 /// The pads `entries` name, each pad once though its stack is several
@@ -3525,6 +3790,13 @@ fn plan(
     for (what, count) in &model.approximated {
         not_checked.push(format!("{count} {what}"));
     }
+    if model.copper_text > 0 {
+        not_checked.push(format!(
+            "{} copper text item(s) (text, text boxes, dimensions and visible fields on \
+             copper layers): their extent is KiCad's font layout, so run_drc checks them",
+            model.copper_text
+        ));
+    }
     let skipped: BTreeMap<&str, usize> = model.skipped.clone();
 
     // With no fill there is nothing to group, and no pad, via or track pairs
@@ -3737,6 +4009,10 @@ fn plan(
     }
     if !model.approximated.is_empty() {
         gaps.push("approximated_pads");
+    }
+    // Copper text limits only a plan that adds copper.
+    if model.copper_text > 0 && !(plan_tracks.is_empty() && plan_vias.is_empty()) {
+        gaps.push("copper_text");
     }
     let coverage = json!({
         "status": if gaps.is_empty() { "complete" } else { "partial" },
