@@ -1703,19 +1703,21 @@ mod symbol_source_tests {
         );
     }
 
-    /// A stock install keeps working with no table entry at all. Points
+    /// A stock install with no global table keeps working. Points
     /// KICAD10_SYMBOL_DIR at a tempdir rather than asserting against whatever
     /// KiCad is installed — CI has none, so the fallback would have no
     /// directory to derive from and the assertion would be vacuous at best.
     #[test]
-    fn unregistered_nickname_falls_back_to_the_conventional_layout() {
+    fn without_a_global_table_a_nickname_falls_back_to_the_conventional_layout() {
         let _env = crate::tools::KICAD_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let install = tempfile::tempdir().unwrap();
         std::env::set_var("KICAD10_SYMBOL_DIR", install.path());
 
-        let src = KiCadSymbolSource::new(None);
+        let config = tempfile::tempdir().unwrap();
+        let src =
+            KiCadSymbolSource::with_global_table(None, Some(config.path().join("sym-lib-table")));
         let candidates = src.candidates("Device");
         assert!(
             candidates.contains(&install.path().join("Device.kicad_symdir")),
@@ -1725,6 +1727,634 @@ mod symbol_source_tests {
             candidates.contains(&install.path().join("Device.kicad_sym")),
             "expected the single-file fallback, got {candidates:?}"
         );
+        assert_eq!(src.unavailable("Device"), None);
+    }
+
+    /// A library table as KiCad 10 writes one, one row per `(name, uri,
+    /// disabled)`.
+    fn sym_lib_table(rows: &[(&str, &Path, bool)]) -> String {
+        let mut table = String::from("(sym_lib_table\n\t(version 7)\n");
+        for (name, uri, disabled) in rows {
+            table.push_str(&format!(
+                "\t(lib (name \"{name}\") (type \"KiCad\") (uri \"{}\") (options \"\") (descr \"\"){})\n",
+                uri.display().to_string().replace('\\', "/"),
+                if *disabled { " (disabled)" } else { "" }
+            ));
+        }
+        table.push_str(")\n");
+        table
+    }
+
+    /// Puts `KICAD_CONFIG_HOME` back when a test that set it ends.
+    struct ConfigHome(Option<std::ffi::OsString>);
+    impl Drop for ConfigHome {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(value) => std::env::set_var("KICAD_CONFIG_HOME", value),
+                None => std::env::remove_var("KICAD_CONFIG_HOME"),
+            }
+        }
+    }
+
+    /// A `(type "Table")` row naming the nested table at `uri`.
+    fn nested_table_row(uri: &Path) -> String {
+        format!(
+            "\t(lib (name \"KiCad\") (type \"Table\") (uri \"{}\") (options \"\") (descr \"\"))\n",
+            uri.display().to_string().replace('\\', "/")
+        )
+    }
+
+    /// KiCad keeps the last row of a nickname: within one table, after a
+    /// nested table's rows, and before them (`LIBRARY_MANAGER::Rows`). Reads
+    /// such as `get_symbol_info` try that row's file first, even when the row is
+    /// disabled.
+    #[test]
+    fn the_last_row_of_a_nickname_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.kicad_sym");
+        let last = dir.path().join("last.kicad_sym");
+        for file in [&first, &last] {
+            std::fs::write(file, "(kicad_symbol_lib)\n").unwrap();
+        }
+        // One nested table per file and state: the cases are built before any
+        // runs, so a shared name would leave only the last case's table.
+        let nested = |file: &Path, disabled: bool| {
+            let stem = file.file_stem().unwrap().to_string_lossy();
+            let path = dir.path().join(format!("nested-{stem}-{disabled}"));
+            std::fs::write(&path, sym_lib_table(&[("Parts", file, disabled)])).unwrap();
+            nested_table_row(&path)
+        };
+        let direct = |file: &Path, disabled: bool| {
+            let table = sym_lib_table(&[("Parts", file, disabled)]);
+            table.lines().nth(2).unwrap().to_string() + "\n"
+        };
+        let table =
+            |rows: &[String]| format!("(sym_lib_table\n\t(version 7)\n{})\n", rows.concat());
+        // (case, global table, project table, the file KiCad uses or None if disabled)
+        let cases: Vec<(&str, String, Option<String>, Option<&Path>)> = vec![
+            (
+                "global: enabled, then disabled",
+                table(&[direct(&first, false), direct(&last, true)]),
+                None,
+                None,
+            ),
+            (
+                "global: disabled, then enabled",
+                table(&[direct(&first, true), direct(&last, false)]),
+                None,
+                Some(&last),
+            ),
+            (
+                "global: nested enabled, then disabled",
+                table(&[nested(&first, false), direct(&last, true)]),
+                None,
+                None,
+            ),
+            (
+                "global: disabled, then nested enabled",
+                table(&[direct(&first, true), nested(&last, false)]),
+                None,
+                Some(&last),
+            ),
+            (
+                "project: enabled, then disabled",
+                table(&[]),
+                Some(table(&[direct(&first, false), direct(&last, true)])),
+                None,
+            ),
+            (
+                "project: disabled, then enabled",
+                table(&[]),
+                Some(table(&[direct(&first, true), direct(&last, false)])),
+                Some(&last),
+            ),
+            (
+                "project's last over global's last",
+                table(&[direct(&last, false), direct(&first, false)]),
+                Some(table(&[direct(&first, true), direct(&last, false)])),
+                Some(&last),
+            ),
+        ];
+        for (case, global_rows, project_rows, used) in cases {
+            let config = tempfile::tempdir().unwrap();
+            let global = config.path().join("sym-lib-table");
+            std::fs::write(&global, global_rows).unwrap();
+            let proj = tempfile::tempdir().unwrap();
+            if let Some(rows) = project_rows {
+                std::fs::write(proj.path().join("sym-lib-table"), rows).unwrap();
+            }
+            let src =
+                KiCadSymbolSource::with_global_table(Some(proj.path().to_path_buf()), Some(global));
+            // In every case the last row read names `last` and the one read
+            // just before it names `first`, so a read tries `last`, then `first`.
+            assert_eq!(
+                src.readable_paths("Parts")[..2],
+                [last.clone(), first.clone()],
+                "{case}"
+            );
+            match used {
+                Some(file) => {
+                    assert_eq!(src.candidates("Parts"), vec![file.to_path_buf()], "{case}");
+                    assert!(!src.disabled("Parts"), "{case}");
+                    assert_eq!(src.unavailable("Parts"), None, "{case}");
+                }
+                None => {
+                    assert_eq!(src.candidates("Parts"), Vec::<PathBuf>::new(), "{case}");
+                    assert!(src.disabled("Parts"), "{case}");
+                    assert!(
+                        src.unavailable("Parts")
+                            .unwrap()
+                            .starts_with("disabled in "),
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Unticking a row of a nested table KiCad cannot write, such as the stock
+    /// table under the install, is stored in `kicad.json`, not in the table
+    /// (`LIBRARY_MANAGER::ApplyLibOverrides`). Such an entry decides the row's
+    /// state for a read-only table only, and only for the table it names.
+    #[test]
+    fn kicad_json_overrides_decide_a_read_only_nested_table() {
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
+        let set_read_only = |path: &Path, read_only: bool| {
+            let mut permissions = std::fs::metadata(path).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(read_only);
+            std::fs::set_permissions(path, permissions).unwrap();
+        };
+        // (case, the stock row's own (disabled), read-only, the override's table, its entry, disabled)
+        let cases = [
+            (
+                "read-only, disabled by kicad.json",
+                false,
+                true,
+                "stock",
+                r#"{"disabled": true}"#,
+                true,
+            ),
+            (
+                "writable: kicad.json is not read",
+                false,
+                false,
+                "stock",
+                r#"{"disabled": true}"#,
+                false,
+            ),
+            (
+                "read-only, entry for another table",
+                false,
+                true,
+                "other",
+                r#"{"disabled": true}"#,
+                false,
+            ),
+            (
+                "read-only, an entry without disabled enables",
+                true,
+                true,
+                "stock",
+                r#"{"hidden": true}"#,
+                false,
+            ),
+            (
+                "read-only, no entry: the table decides",
+                true,
+                true,
+                "other",
+                r#"{"disabled": true}"#,
+                true,
+            ),
+        ];
+        for (case, row_disabled, read_only, key, entry, disabled) in cases {
+            let config = tempfile::tempdir().unwrap();
+            let settings_dir = config.path().join("10.0");
+            std::fs::create_dir_all(&settings_dir).unwrap();
+            std::env::set_var("KICAD_CONFIG_HOME", config.path());
+            let install = tempfile::tempdir().unwrap();
+            let device = install.path().join("Device.kicad_sym");
+            std::fs::write(&device, "(kicad_symbol_lib)\n").unwrap();
+            let stock = install.path().join("sym-lib-table");
+            std::fs::write(&stock, sym_lib_table(&[("Device", &device, row_disabled)])).unwrap();
+            let other = install.path().join("other-sym-lib-table");
+            std::fs::write(&other, sym_lib_table(&[])).unwrap();
+            let keyed = if key == "stock" { &stock } else { &other };
+            let settings = settings_dir.join("kicad.json");
+            std::fs::write(
+                &settings,
+                format!(
+                    r#"{{"libraries": {{"overrides": {{{}: {{"Device": {entry}}}}}}}}}"#,
+                    json!(keyed.display().to_string())
+                ),
+            )
+            .unwrap();
+            let global = settings_dir.join("sym-lib-table");
+            std::fs::write(
+                &global,
+                format!(
+                    "(sym_lib_table\n\t(version 7)\n{})\n",
+                    nested_table_row(&stock)
+                ),
+            )
+            .unwrap();
+            set_read_only(&stock, read_only);
+            if read_only && std::fs::OpenOptions::new().write(true).open(&stock).is_ok() {
+                // A superuser writes a read-only file anyway; nothing to test.
+                set_read_only(&stock, false);
+                eprintln!("skipped: {case}: the read-only table is still writable");
+                continue;
+            }
+
+            let src = KiCadSymbolSource::with_global_table(None, Some(global));
+            let candidates = src.candidates("Device");
+            let reason = src.unavailable("Device");
+            set_read_only(&stock, false);
+            assert_eq!(src.disabled("Device"), disabled, "{case}");
+            if disabled {
+                assert_eq!(candidates, Vec::<PathBuf>::new(), "{case}");
+                let reason = reason.unwrap();
+                assert!(reason.starts_with("disabled in "), "{case}: {reason}");
+                if !row_disabled {
+                    assert!(
+                        reason.starts_with(&format!("disabled in {},", settings.display())),
+                        "{case}: {reason}"
+                    );
+                }
+            } else {
+                assert_eq!(candidates, vec![device.clone()], "{case}");
+                assert_eq!(reason, None, "{case}");
+            }
+        }
+    }
+
+    /// #918: KiCad does not use a library whose row is disabled, and ERC
+    /// reports every symbol placed from one. Neither the row nor the install's
+    /// copy of the library is offered, and the reason names the table.
+    #[test]
+    fn a_disabled_global_row_resolves_to_nothing() {
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let install = tempfile::tempdir().unwrap();
+        std::fs::write(
+            install.path().join("power.kicad_sym"),
+            "(kicad_symbol_lib)\n",
+        )
+        .unwrap();
+        std::env::set_var("KICAD10_SYMBOL_DIR", install.path());
+        let config = tempfile::tempdir().unwrap();
+        let global = config.path().join("sym-lib-table");
+        let power = install.path().join("power.kicad_sym");
+        std::fs::write(&global, sym_lib_table(&[("power", &power, true)])).unwrap();
+
+        let src = KiCadSymbolSource::with_global_table(None, Some(global.clone()));
+        assert_eq!(src.candidates("power"), Vec::<PathBuf>::new());
+        let reason = src.unavailable("power").unwrap();
+        assert!(
+            reason.starts_with(&format!("disabled in {},", global.display())),
+            "{reason}"
+        );
+        // Registering cannot enable an existing row, so it is not offered.
+        assert!(reason.contains("Enable it in KiCad's"), "{reason}");
+        assert!(!reason.contains("register_symbol_library"), "{reason}");
+        assert!(!copperpour_schematic_editor::library::library_exists(
+            "power", &src
+        ));
+    }
+
+    /// KiCad's project row shadows the global row of the same nickname, so a
+    /// disabled project row hides an enabled global one, and an enabled
+    /// project row wins over a disabled global one.
+    #[test]
+    fn the_project_row_decides_whether_a_nickname_is_enabled() {
+        let proj = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let file = proj.path().join("parts.kicad_sym");
+        std::fs::write(&file, "(kicad_symbol_lib)\n").unwrap();
+        let global = config.path().join("sym-lib-table");
+        std::fs::write(&global, sym_lib_table(&[("Parts", &file, false)])).unwrap();
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("Parts", &file, true)]),
+        )
+        .unwrap();
+        let src = KiCadSymbolSource::with_global_table(
+            Some(proj.path().to_path_buf()),
+            Some(global.clone()),
+        );
+        assert_eq!(src.candidates("Parts"), Vec::<PathBuf>::new());
+        assert!(src
+            .unavailable("Parts")
+            .unwrap()
+            .starts_with("disabled in "));
+
+        std::fs::write(&global, sym_lib_table(&[("Parts", &file, true)])).unwrap();
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("Parts", &file, false)]),
+        )
+        .unwrap();
+        let src =
+            KiCadSymbolSource::with_global_table(Some(proj.path().to_path_buf()), Some(global));
+        assert_eq!(src.candidates("Parts"), vec![file]);
+        assert_eq!(src.unavailable("Parts"), None);
+    }
+
+    /// #918 on a table KiCad 10.0.8 saved from Manage Symbol Libraries after
+    /// unticking `Device`'s Enable box (tests/fixtures/
+    /// disabled_symbol_library_kicad10/README.md): `Device` is not used and
+    /// the reason says to enable it in KiCad; `Connector`, still enabled, is.
+    #[test]
+    fn a_kicad_saved_disabled_row_is_not_used() {
+        const TABLE: &str =
+            include_str!("../../../tests/fixtures/disabled_symbol_library_kicad10/sym-lib-table");
+        let rows = parse_lib_table(TABLE);
+        let disabled: Vec<(&str, bool)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["nickname"].as_str().unwrap(),
+                    row["disabled"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(disabled, [("Device", true), ("Connector", false)]);
+
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let install = tempfile::tempdir().unwrap();
+        for lib in ["Device", "Connector"] {
+            std::fs::write(
+                install.path().join(format!("{lib}.kicad_sym")),
+                "(kicad_symbol_lib)\n",
+            )
+            .unwrap();
+        }
+        std::env::set_var("KICAD10_SYMBOL_DIR", install.path());
+        let proj = tempfile::tempdir().unwrap();
+        let table = proj.path().join("sym-lib-table");
+        std::fs::write(&table, TABLE).unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let global = config.path().join("sym-lib-table");
+        std::fs::write(&global, sym_lib_table(&[])).unwrap();
+
+        let src =
+            KiCadSymbolSource::with_global_table(Some(proj.path().to_path_buf()), Some(global));
+        assert!(src.disabled("Device"));
+        assert_eq!(src.candidates("Device"), Vec::<PathBuf>::new());
+        let reason = src.unavailable("Device").unwrap();
+        assert!(
+            reason.starts_with(&format!("disabled in {},", table.display())),
+            "{reason}"
+        );
+        assert!(reason.contains("Enable it in KiCad's"), "{reason}");
+
+        assert!(!src.disabled("Connector"));
+        assert_eq!(
+            src.candidates("Connector"),
+            vec![install.path().join("Connector.kicad_sym")]
+        );
+        assert_eq!(src.unavailable("Connector"), None);
+    }
+
+    /// With a global table present, a nickname neither table lists is not
+    /// found in the install either: KiCad would not find it.
+    #[test]
+    fn with_a_global_table_an_unlisted_nickname_resolves_to_nothing() {
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let install = tempfile::tempdir().unwrap();
+        std::fs::write(
+            install.path().join("power.kicad_sym"),
+            "(kicad_symbol_lib)\n",
+        )
+        .unwrap();
+        std::env::set_var("KICAD10_SYMBOL_DIR", install.path());
+        let config = tempfile::tempdir().unwrap();
+        let global = config.path().join("sym-lib-table");
+        let device = install.path().join("Device.kicad_sym");
+        std::fs::write(&global, sym_lib_table(&[("Device", &device, false)])).unwrap();
+
+        let src = KiCadSymbolSource::with_global_table(None, Some(global));
+        assert_eq!(src.candidates("power"), Vec::<PathBuf>::new());
+        let reason = src.unavailable("power").unwrap();
+        assert!(
+            reason
+                .starts_with("not listed in the project's or KiCad's global symbol library table,"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("Register it with register_symbol_library"),
+            "{reason}"
+        );
+    }
+
+    /// A project row replaces the global row of its name entirely: a symbol
+    /// the project's library lacks is not taken from the global row's library
+    /// (`LIBRARY_MANAGER::Rows` keeps one row per nickname).
+    #[test]
+    fn a_project_row_shadows_the_global_library_entirely() {
+        let proj = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let library = |dir: &Path, symbol: &str| {
+            let file = dir.join("parts.kicad_sym");
+            std::fs::write(
+                &file,
+                format!(
+                    "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n\t(symbol \"{symbol}\"\n\t\t(property \"Reference\" \"U\" (at 0 0 0))\n\t\t(property \"Value\" \"{symbol}\" (at 0 0 0))\n\t)\n)\n"
+                ),
+            )
+            .unwrap();
+            file
+        };
+        let project_parts = library(proj.path(), "ONLY_PROJECT");
+        let global_parts = library(config.path(), "ONLY_GLOBAL");
+        let global = config.path().join("sym-lib-table");
+        std::fs::write(&global, sym_lib_table(&[("Parts", &global_parts, false)])).unwrap();
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("Parts", &project_parts, false)]),
+        )
+        .unwrap();
+
+        let src =
+            KiCadSymbolSource::with_global_table(Some(proj.path().to_path_buf()), Some(global));
+        assert_eq!(src.candidates("Parts"), vec![project_parts]);
+        assert!(copperpour_schematic_editor::library::resolve_lib_symbol(
+            "Parts:ONLY_PROJECT",
+            &src
+        )
+        .is_some());
+        assert_eq!(
+            copperpour_schematic_editor::library::resolve_lib_symbol("Parts:ONLY_GLOBAL", &src),
+            None
+        );
+    }
+
+    /// `search_symbols` offers no symbol from a disabled library: placing it
+    /// would be refused.
+    #[tokio::test]
+    async fn search_skips_a_disabled_library() {
+        let proj = tempfile::tempdir().unwrap();
+        let library = |name: &str| {
+            let file = proj.path().join(format!("{name}.kicad_sym"));
+            std::fs::write(
+                &file,
+                format!(
+                    "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n\t(symbol \"PROBE_{name}\"\n\t\t(property \"Reference\" \"U\" (at 0 0 0))\n\t\t(property \"Value\" \"PROBE_{name}\" (at 0 0 0))\n\t)\n)\n"
+                ),
+            )
+            .unwrap();
+            file
+        };
+        let (on, off) = (library("On"), library("Off"));
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("On", &on, false), ("Off", &off, true)]),
+        )
+        .unwrap();
+        let result = super::super::search_and_info::handle_search_symbols(
+            &json!({"query": "probe_", "project_dir": proj.path()}),
+            &super::test_ctx(),
+        )
+        .await
+        .unwrap();
+        let text = format!("{:?}", result.content);
+        assert!(text.contains("PROBE_On"), "{text}");
+        assert!(!text.contains("PROBE_Off"), "{text}");
+    }
+
+    /// `search_symbols` takes the project's row over the global one of the
+    /// same name: a disabled project row hides the global library, and an
+    /// enabled one replaces it.
+    ///
+    /// The env lock is held across the awaits on purpose: the awaited search
+    /// reads `KICAD_CONFIG_HOME`, and the test's runtime drives no other task
+    /// that could wait for the lock.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn search_follows_the_project_row_over_the_global_one() {
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
+        let proj = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(config.path().join("10.0")).unwrap();
+        std::env::set_var("KICAD_CONFIG_HOME", config.path());
+        let library = |dir: &Path, symbol: &str| {
+            let file = dir.join(format!("{symbol}.kicad_sym"));
+            std::fs::write(
+                &file,
+                format!(
+                    "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n\t(symbol \"{symbol}\"\n\t\t(property \"Reference\" \"U\" (at 0 0 0))\n\t\t(property \"Value\" \"{symbol}\" (at 0 0 0))\n\t)\n)\n"
+                ),
+            )
+            .unwrap();
+            file
+        };
+        let global_parts = library(config.path(), "PROBE_GLOBAL");
+        let project_parts = library(proj.path(), "PROBE_PROJECT");
+        std::fs::write(
+            config.path().join("10.0").join("sym-lib-table"),
+            sym_lib_table(&[("Parts", &global_parts, false)]),
+        )
+        .unwrap();
+        async fn search(project: &Path) -> String {
+            let result = super::super::search_and_info::handle_search_symbols(
+                &json!({"query": "probe_", "project_dir": project}),
+                &super::test_ctx(),
+            )
+            .await
+            .unwrap();
+            format!("{:?}", result.content)
+        }
+
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("Parts", &project_parts, true)]),
+        )
+        .unwrap();
+        let text = search(proj.path()).await;
+        assert!(!text.contains("PROBE_GLOBAL"), "{text}");
+        assert!(!text.contains("PROBE_PROJECT"), "{text}");
+
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("Parts", &project_parts, false)]),
+        )
+        .unwrap();
+        let text = search(proj.path()).await;
+        assert!(text.contains("PROBE_PROJECT"), "{text}");
+        assert!(!text.contains("PROBE_GLOBAL"), "{text}");
+    }
+
+    /// Reading a symbol from a disabled library by lib_id still works: only
+    /// placing from it is refused, which is what KiCad's ERC reports.
+    #[tokio::test]
+    async fn a_disabled_library_is_still_read_by_lib_id() {
+        let proj = tempfile::tempdir().unwrap();
+        let off = proj.path().join("Off.kicad_sym");
+        std::fs::write(
+            &off,
+            "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"test\")\n\t(symbol \"PROBE\"\n\t\t(property \"Reference\" \"U\" (at 0 0 0))\n\t\t(property \"Value\" \"PROBE\" (at 0 0 0))\n\t)\n)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            proj.path().join("sym-lib-table"),
+            sym_lib_table(&[("Off", &off, true)]),
+        )
+        .unwrap();
+        let result = super::super::search_and_info::handle_get_symbol_info(
+            &json!({"lib_id": "Off:PROBE", "project_dir": proj.path()}),
+            &super::test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(!result.is_error, "{:?}", result.content);
+        assert_eq!(
+            super::super::search_and_info::resolve_symbol_lib_path(
+                "Off",
+                "PROBE",
+                Some(proj.path())
+            ),
+            Some(off.clone())
+        );
+
+        let src = KiCadSymbolSource::new(Some(proj.path().to_path_buf()));
+        assert_eq!(src.candidates("Off"), Vec::<PathBuf>::new());
+    }
+
+    /// The libraries of a disabled nested `(type "Table")` row are left out,
+    /// as KiCad leaves them out.
+    #[test]
+    fn a_disabled_nested_table_contributes_no_libraries() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("parts.kicad_sym");
+        std::fs::write(&file, "(kicad_symbol_lib)\n").unwrap();
+        let nested = dir.path().join("nested-sym-lib-table");
+        std::fs::write(&nested, sym_lib_table(&[("Parts", &file, false)])).unwrap();
+        let outer = |disabled: &str| {
+            format!(
+                "(sym_lib_table\n\t(version 7)\n\t(lib (name \"KiCad\") (type \"Table\") (uri \"{}\") (options \"\") (descr \"\"){disabled})\n)\n",
+                nested.display().to_string().replace('\\', "/")
+            )
+        };
+        let names = |table: &str| {
+            flatten_lib_table(table, 0, None)
+                .into_iter()
+                .map(|lib| lib["nickname"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&outer("")), ["Parts"]);
+        assert_eq!(names(&outer(" (disabled)")), Vec::<String>::new());
     }
 
     /// Reported on #136: a sheet under `<proj>/sheets/` saw no project library,

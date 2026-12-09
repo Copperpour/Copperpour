@@ -1075,19 +1075,102 @@ async fn add_component_with_nonexistent_lib_id_errors_with_suggestion() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
 
+/// The refusal for a library nobody lists, with and without KiCad's global
+/// table. With one, the tables decide and the library is "not listed" (#918);
+/// without one, the install is searched too and the hint names
+/// `KICAD10_SYMBOL_DIR`. `KICAD_CONFIG_HOME` points at a tempdir for both runs,
+/// so the developer's own KiCad configuration does not choose the branch.
 #[tokio::test]
 async fn add_component_with_unresolved_library_keeps_registration_hints() {
+    struct ConfigHome(Option<std::ffi::OsString>);
+    impl Drop for ConfigHome {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(value) => std::env::set_var("KICAD_CONFIG_HOME", value),
+                None => std::env::remove_var("KICAD_CONFIG_HOME"),
+            }
+        }
+    }
+    // Holds KICAD_ENV_LOCK (as SYMBOL_DIR_ENV) for the whole test.
     let (dir, _env) = stub_symbol_dir();
-    let path = dir.path().join("nolib.kicad_sch");
+    let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
     let ctx = test_ctx();
 
+    for with_global_table in [true, false] {
+        let config = tempfile::tempdir().unwrap();
+        let settings = config.path().join("10.0");
+        std::fs::create_dir_all(&settings).unwrap();
+        if with_global_table {
+            std::fs::write(
+                settings.join("sym-lib-table"),
+                "(sym_lib_table\n\t(version 7)\n)\n",
+            )
+            .unwrap();
+        }
+        std::env::set_var("KICAD_CONFIG_HOME", config.path());
+
+        let path = dir
+            .path()
+            .join(format!("nolib-{with_global_table}.kicad_sch"));
+        handle_create_schematic(&json!({ "path": path.display().to_string() }), &ctx)
+            .await
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let result = handle_add_schematic_component(
+            &json!({
+                "schematic": path.display().to_string(),
+                "lib_id": "Transistor_FET_xyzzy:IRF830",
+                "x": 100.0, "y": 80.0
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert!(result.is_error, "{with_global_table}");
+        let msg = format!("{:?}", result.content);
+        assert!(
+            msg.contains(
+                "Could not resolve or prepare library symbol 'Transistor_FET_xyzzy:IRF830'"
+            ),
+            "{msg}"
+        );
+        assert!(msg.contains("register_symbol_library"), "{msg}");
+        let not_listed = msg.contains("Library 'Transistor_FET_xyzzy' is not listed");
+        let install_hint = msg.contains("KICAD10_SYMBOL_DIR");
+        if with_global_table {
+            assert!(not_listed && !install_hint, "with a global table: {msg}");
+        } else {
+            assert!(install_hint && !not_listed, "without a global table: {msg}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+
+/// #918: a library the project's table disables is not used, though its file
+/// is there: KiCad would not use it, and ERC would report the placed symbol.
+/// The call is refused with the reason and writes nothing.
+#[tokio::test]
+async fn add_component_from_a_disabled_library_is_refused() {
+    let (dir, _env) = stub_symbol_dir();
+    let table = dir.path().join("sym-lib-table");
+    let enabled = std::fs::read_to_string(&table).unwrap();
+    std::fs::write(
+        &table,
+        enabled.replace("(descr \"\"))", "(descr \"\") (disabled))"),
+    )
+    .unwrap();
+    assert_ne!(std::fs::read_to_string(&table).unwrap(), enabled);
+    let path = dir.path().join("disabled.kicad_sch");
+    let ctx = test_ctx();
     handle_create_schematic(&json!({ "path": path.display().to_string() }), &ctx)
         .await
         .unwrap();
+    let before = std::fs::read(&path).unwrap();
+
     let result = handle_add_schematic_component(
         &json!({
             "schematic": path.display().to_string(),
-            "lib_id": "Transistor_FET_xyzzy:IRF830",
+            "lib_id": "Device:R",
             "x": 100.0, "y": 80.0
         }),
         &ctx,
@@ -1096,14 +1179,53 @@ async fn add_component_with_unresolved_library_keeps_registration_hints() {
     .unwrap();
     assert!(result.is_error);
     let msg = format!("{:?}", result.content);
-    assert!(
-        msg.contains("Could not resolve or prepare library symbol 'Transistor_FET_xyzzy:IRF830'"),
-        "{msg}"
-    );
-    assert!(
-        msg.contains("register_symbol_library") && msg.contains("KICAD10_SYMBOL_DIR"),
-        "{msg}"
-    );
+    assert!(msg.contains("Library 'Device' is disabled in "), "{msg}");
+    assert!(msg.contains("sym-lib-table"), "{msg}");
+    assert!(msg.contains("Enable it in KiCad's Preferences"), "{msg}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+/// #918: a schematic that already embeds `Device:R` does not make another
+/// placement from the disabled `Device` library acceptable: KiCad's ERC would
+/// report the new instance as well.
+#[tokio::test]
+async fn an_embedded_symbol_from_a_disabled_library_is_not_placed_again() {
+    let (dir, _env) = stub_symbol_dir();
+    let path = dir.path().join("embedded.kicad_sch");
+    let ctx = test_ctx();
+    handle_create_schematic(&json!({ "path": path.display().to_string() }), &ctx)
+        .await
+        .unwrap();
+    let place = |x: f64| {
+        json!({
+            "schematic": path.display().to_string(),
+            "lib_id": "Device:R",
+            "x": x, "y": 80.0
+        })
+    };
+    let first = handle_add_schematic_component(&place(100.0), &ctx)
+        .await
+        .unwrap();
+    assert!(!first.is_error, "{:?}", first.content);
+    let embedded = std::fs::read(&path).unwrap();
+    assert!(String::from_utf8_lossy(&embedded).contains("(symbol \"Device:R\""));
+
+    let table = dir.path().join("sym-lib-table");
+    let enabled = std::fs::read_to_string(&table).unwrap();
+    std::fs::write(
+        &table,
+        enabled.replace("(descr \"\"))", "(descr \"\") (disabled))"),
+    )
+    .unwrap();
+    assert_ne!(std::fs::read_to_string(&table).unwrap(), enabled);
+
+    let result = handle_add_schematic_component(&place(120.0), &ctx)
+        .await
+        .unwrap();
+    assert!(result.is_error, "{:?}", result.content);
+    let msg = format!("{:?}", result.content);
+    assert!(msg.contains("Library 'Device' is disabled in "), "{msg}");
+    assert_eq!(std::fs::read(&path).unwrap(), embedded);
 }
 
 #[tokio::test]

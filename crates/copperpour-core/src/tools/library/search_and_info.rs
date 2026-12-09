@@ -37,17 +37,17 @@ pub(super) fn top_level_symbol_names(content: &str) -> anyhow::Result<Vec<String
     Ok(names)
 }
 
-/// The `.kicad_sym` file defining `nick:sym_name`, found exactly the way symbol
-/// placement finds it — via [`KiCadSymbolSource`], so a lookup here and a
-/// placement of the same lib_id can never disagree.
+/// The `.kicad_sym` file defining `nick:sym_name`, for tools that only read it:
+/// the library tables' rows of that name, a disabled one included, then the
+/// install's libraries ([`KiCadSymbolSource::readable_paths`]). Placement is
+/// stricter and refuses a disabled library (#918).
 pub(crate) fn resolve_symbol_lib_path(
     nick: &str,
     sym_name: &str,
     project_dir: Option<&Path>,
 ) -> Option<PathBuf> {
-    use copperpour_schematic_editor::library::SymbolLibrarySource;
     KiCadSymbolSource::new(project_dir.map(Path::to_path_buf))
-        .candidates(nick)
+        .readable_paths(nick)
         .iter()
         .find_map(|candidate| {
             copperpour_schematic_editor::library::symbol_file_in(candidate, sym_name)
@@ -398,11 +398,25 @@ pub(super) async fn handle_search_symbols(
     if let Some(pd) = &project_dir {
         tables.push(pd.join("sym-lib-table"));
     }
+    // One row per nickname, a later table's over an earlier one's, so the
+    // project's row replaces the global one (`LIBRARY_MANAGER::Rows`,
+    // `common/libraries/library_manager.cpp`). Then a disabled winner leaves
+    // its library out: KiCad does not place from it (#918).
+    let mut rows: Vec<serde_json::Value> = Vec::new();
     for table in &tables {
         for lib in read_flat_lib_table(table) {
-            if let (Some(nick), Some(path)) = (lib["nickname"].as_str(), lib["path"].as_str()) {
-                entries.push((nick.to_string(), path.to_string()));
+            match rows
+                .iter_mut()
+                .find(|row| row["nickname"] == lib["nickname"])
+            {
+                Some(row) => *row = lib,
+                None => rows.push(lib),
             }
+        }
+    }
+    for lib in rows.iter().filter(|lib| lib["disabled"] != true) {
+        if let (Some(nick), Some(path)) = (lib["nickname"].as_str(), lib["path"].as_str()) {
+            entries.push((nick.to_string(), path.to_string()));
         }
     }
 

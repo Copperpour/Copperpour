@@ -20,6 +20,20 @@ pub trait SymbolLibrarySource {
     /// table may map a nickname to any filename. Missing entries are skipped
     /// by callers.
     fn candidates(&self, nickname: &str) -> Vec<PathBuf>;
+
+    /// Why KiCad's configuration would not use `nickname`, when it would not,
+    /// and what would make it usable, worded to follow "Library 'X' is": for
+    /// example a disabled table row. `None` when nothing is known.
+    fn unavailable(&self, _nickname: &str) -> Option<String> {
+        None
+    }
+
+    /// Whether the row KiCad uses for `nickname` is disabled. KiCad does not
+    /// place from such a library, also not a symbol the schematic already
+    /// embeds.
+    fn disabled(&self, _nickname: &str) -> bool {
+        false
+    }
 }
 
 impl<F> SymbolLibrarySource for F
@@ -305,6 +319,16 @@ pub fn ensure_lib_symbol(
     // rendering of the whole node, which matched on any nested occurrence of
     // the name — a property value, a unit sub-symbol, or an unrelated entry
     // that merely contains it (#143).
+    // A disabled library is refused even when the schematic already embeds
+    // the symbol: another instance would be one more symbol ERC reports as
+    // lib_symbol_issues (#918). A library no table lists still lends its
+    // embedded definition, as before, so a schematic from another machine
+    // stays editable.
+    if let Some((library, _)) = lib_id.split_once(':') {
+        if src.disabled(library) {
+            return false;
+        }
+    }
     let already_present = schematic.raw_other.iter().any(|node| {
         node.tag() == Some("lib_symbols")
             && node
