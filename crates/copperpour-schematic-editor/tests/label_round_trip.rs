@@ -16,22 +16,13 @@ use copperpour_schematic_editor::sexp::SexpNode;
 use copperpour_schematic_editor::Schematic;
 use std::path::{Path, PathBuf};
 
+mod common;
+use common::round_trip;
+
 const KICAD7: &str = include_str!("fixtures/labels_kicad7.kicad_sch");
 const KICAD9: &str = include_str!("fixtures/labels_kicad9.kicad_sch");
 
 const LABEL_KINDS: [&str; 3] = ["label", "global_label", "hierarchical_label"];
-
-fn round_trip(src: &str) -> String {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let input = dir.path().join("in.kicad_sch");
-    let output = dir.path().join("out.kicad_sch");
-    std::fs::write(&input, src).expect("write fixture");
-    Schematic::load(&input)
-        .expect("load")
-        .save(&output)
-        .expect("save");
-    std::fs::read_to_string(&output).expect("read back")
-}
 
 /// The source text of the parenthesised block starting at byte `start`.
 fn balanced(text: &str, start: usize) -> &str {

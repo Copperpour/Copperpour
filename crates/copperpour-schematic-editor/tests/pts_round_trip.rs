@@ -11,19 +11,10 @@
 
 use copperpour_schematic_editor::Schematic;
 
-const SHEET: &str = include_str!("fixtures/pts_wrap_kicad10.kicad_sch");
+mod common;
+use common::round_trip;
 
-fn round_trip(src: &str) -> String {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let input = dir.path().join("in.kicad_sch");
-    let output = dir.path().join("out.kicad_sch");
-    std::fs::write(&input, src).expect("write fixture");
-    Schematic::load(&input)
-        .expect("load")
-        .save(&output)
-        .expect("save");
-    std::fs::read_to_string(&output).expect("read back")
-}
+const SHEET: &str = include_str!("fixtures/pts_wrap_kicad10.kicad_sch");
 
 #[test]
 fn a_sheet_eeschema_wrote_round_trips_byte_for_byte() {
