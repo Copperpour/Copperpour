@@ -3,8 +3,8 @@
 use super::outline::closed_outline;
 use super::writer::{oval_spine, roundrect_outline};
 use super::{
-    class_name, DsnPinNames, ExportBundle, Manifest, ManifestPadstack, PadShape, RoutingSnapshot,
-    RuleAreaKind, I64_UPPER_EXCLUSIVE, PIN_POSITION_TOLERANCE_UM,
+    class_name, dsn_resolution_nm, DsnPinNames, ExportBundle, Manifest, ManifestPadstack, PadShape,
+    RoutingSnapshot, RuleAreaKind, I64_UPPER_EXCLUSIVE, PIN_POSITION_TOLERANCE_UM,
 };
 use anyhow::{bail, Context, Result};
 use copperpour_sexp::{parse_sexp, SexpNode};
@@ -168,8 +168,8 @@ impl RoutingSnapshot {
                         DsnClassIdentity {
                             nets: nets.iter().cloned().collect(),
                             via_name: self.via_names[rule].clone(),
-                            width: rule.track_width_um,
-                            clearance: rule.clearance_um,
+                            width_nm: rule.track_width_nm,
+                            clearance_nm: rule.clearance_nm,
                         },
                     )
                 })
@@ -278,6 +278,8 @@ fn adopt_native_with_identity(
     manifest
         .padstacks
         .sort_by(|left, right| left.name.cmp(&right.name));
+    // KiCad names a via by its size, so classes that share one share its name.
+    manifest.padstacks.dedup();
     if !pin_renames.is_empty() {
         manifest.dsn_pin_names = DsnPinNames::Kicad;
     }
@@ -325,8 +327,8 @@ impl OrderedF64 {
 struct DsnClassIdentity {
     nets: BTreeSet<String>,
     via_name: String,
-    width: i64,
-    clearance: i64,
+    width_nm: i64,
+    clearance_nm: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -761,8 +763,8 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
         let clearance = rule
             .find("clearance")
             .context("DSN class has no clearance")?;
-        let width = dsn_integer(width, 1, "class width")?;
-        let clearance = dsn_integer(clearance, 1, "class clearance")?;
+        let width_nm = dsn_resolution_nm(dsn_number(width, 1, "class width")?);
+        let clearance_nm = dsn_resolution_nm(dsn_number(clearance, 1, "class clearance")?);
         if nets.is_empty()
             || !nets.iter().all(|net| {
                 network
@@ -776,8 +778,8 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
                     DsnClassIdentity {
                         nets,
                         via_name,
-                        width,
-                        clearance,
+                        width_nm,
+                        clearance_nm,
                     },
                 )
                 .is_some()
@@ -1098,8 +1100,8 @@ fn correlate_classes(
             bail!("native DSN has no unique class for '{baseline_name}'");
         }
         let (native_name, native_class) = matches[0];
-        if baseline_class.width != native_class.width
-            || baseline_class.clearance != native_class.clearance
+        if baseline_class.width_nm != native_class.width_nm
+            || baseline_class.clearance_nm != native_class.clearance_nm
         {
             bail!("native DSN changed width or clearance for class '{baseline_name}'");
         }
