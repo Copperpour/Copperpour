@@ -306,33 +306,10 @@ pub(crate) async fn handle_set_footprint_graphics(
             Ok(source) => source,
             Err(refusal) => return Ok(refusal),
         };
-    let prepared = match prepare_mutation(&source, selector, mode, &graphics) {
+    let prepared = match apply_graphics_change(&path, &source, selector, mode, &graphics)? {
         Ok(prepared) => prepared,
-        Err(FootprintGraphicsError::InvalidArgument { field, reason }) => {
-            return Ok(invalid_result(&field, reason));
-        }
-        Err(FootprintGraphicsError::Conflict(reason)) => {
-            return Ok(conflict_result(&path, reason));
-        }
-        Err(FootprintGraphicsError::StaleTarget { target, reason }) => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::StaleTarget {
-                    target,
-                    reason: reason.clone(),
-                },
-                reason,
-            ));
-        }
+        Err(refusal) => return Ok(refusal),
     };
-    if let Err(error) = persist_replacement(&path, &source, &prepared.replacement) {
-        return match error {
-            copperpour_sexp::SexpError::Conflict { .. } => Ok(conflict_result(
-                &path,
-                "footprint changed after it was read",
-            )),
-            other => Err(other.into()),
-        };
-    }
 
     let mut response = json!({
         "success": true,
@@ -346,6 +323,63 @@ pub(crate) async fn handle_set_footprint_graphics(
         response["item_id"] = json!(item_id);
     }
     Ok(CallToolResult::json(&response))
+}
+
+/// Write a validated layer batch to the exact footprint revision produced by the
+/// importer. Advance the expected revision only after the writer's readback.
+#[cfg(feature = "jlcpcb")]
+pub(super) fn write_graphics_to_revision(
+    path: &std::path::Path,
+    source: &mut String,
+    layer: &str,
+    mode: GraphicsMode,
+    graphics: &[FootprintGraphic],
+) -> anyhow::Result<Option<CallToolResult>> {
+    match apply_graphics_change(path, source, GraphicsSelector::Layer(layer), mode, graphics)? {
+        Ok(prepared) => {
+            *source = prepared.replacement;
+            Ok(None)
+        }
+        Err(refusal) => Ok(Some(refusal)),
+    }
+}
+
+fn apply_graphics_change(
+    path: &std::path::Path,
+    source: &str,
+    selector: GraphicsSelector<'_>,
+    mode: GraphicsMode,
+    graphics: &[FootprintGraphic],
+) -> anyhow::Result<Result<PreparedMutation, CallToolResult>> {
+    let prepared = match prepare_mutation(source, selector, mode, graphics) {
+        Ok(prepared) => prepared,
+        Err(FootprintGraphicsError::InvalidArgument { field, reason }) => {
+            return Ok(Err(invalid_result(&field, reason)));
+        }
+        Err(FootprintGraphicsError::Conflict(reason)) => {
+            return Ok(Err(conflict_result(path, reason)));
+        }
+        Err(FootprintGraphicsError::StaleTarget { target, reason }) => {
+            return Ok(Err(CallToolResult::error_kind(
+                ToolErrorKind::StaleTarget {
+                    target,
+                    reason: reason.clone(),
+                },
+                reason,
+            )));
+        }
+    };
+    if let Err(error) = persist_replacement(path, source, &prepared.replacement) {
+        return match error {
+            copperpour_sexp::SexpError::Conflict { .. } => Ok(Err(conflict_result(
+                path,
+                "footprint changed after it was read",
+            ))),
+            other => Err(other.into()),
+        };
+    }
+
+    Ok(Ok(prepared))
 }
 
 fn invalid_result(field: &str, reason: impl Into<String>) -> CallToolResult {
@@ -647,7 +681,7 @@ impl IdTag {
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-enum GraphicsMode {
+pub(super) enum GraphicsMode {
     Append,
     Replace,
     Delete,
@@ -708,7 +742,7 @@ fn parse_graphics(value: &serde_json::Value) -> Result<Vec<FootprintGraphic>, St
 }
 
 impl Point {
-    fn validate(self, field: &str) -> Result<(), String> {
+    pub(super) fn validate(self, field: &str) -> Result<(), String> {
         if self.x.is_finite() && self.y.is_finite() {
             Ok(())
         } else {
@@ -717,7 +751,7 @@ impl Point {
     }
 }
 
-fn validate_stroke(width_mm: f64, fill: Option<&Fill>) -> Result<(), String> {
+pub(super) fn validate_stroke(width_mm: f64, fill: Option<&Fill>) -> Result<(), String> {
     if !width_mm.is_finite() || width_mm < 0.0 {
         return Err("stroke_width_mm must be finite and non-negative".to_string());
     }

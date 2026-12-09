@@ -12,6 +12,7 @@ use crate::mcp::error::ToolErrorKind;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use super::footprint_graphics::{validate_stroke, Fill, FootprintGraphic, GraphicsMode, Point};
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::tools::{invalid_arg, opt_bool_flag, opt_f64, opt_str, require_str, ToolContext};
 
@@ -344,94 +345,107 @@ fn parse_easyeda_footprint_hole(
     }))
 }
 
-/// Parse silkscreen and fab graphic lines from EasyEDA tracks and circles.
-pub(crate) fn parse_easyeda_graphics(
+fn footprint_graphics_layer(layer: &str) -> Option<&'static str> {
+    match layer {
+        "3" => Some("F.SilkS"),
+        "4" => Some("B.SilkS"),
+        "12" | "50" | "99" => Some("F.Fab"),
+        _ => None,
+    }
+}
+
+/// Build and validate batches before replacing either library file.
+fn parse_easyeda_graphics(
     shapes: &[serde_json::Value],
     pkg_head_x: f64,
     pkg_head_y: f64,
-) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
-    let mut silk_graphics = Vec::new();
-    let mut fab_graphics = Vec::new();
+) -> Result<BTreeMap<&'static str, Vec<FootprintGraphic>>, String> {
+    let mm = |units: f64| (units * 254.0).round() / 1000.0;
+    let point = |x: f64, y: f64| Point {
+        x: mm(x - pkg_head_x),
+        y: mm(y - pkg_head_y),
+    };
+    let mut by_layer = BTreeMap::<_, Vec<_>>::new();
+    let mut add = |layer, mut graphic: FootprintGraphic| -> Result<(), String> {
+        graphic
+            .validate_and_normalize()
+            .map_err(|reason| format!("Invalid footprint graphics on {layer}: {reason}"))?;
+        by_layer.entry(layer).or_default().push(graphic);
+        Ok(())
+    };
 
-    for shape_val in shapes {
-        let Some(s) = shape_val.as_str() else {
-            continue;
-        };
-        let parts: Vec<&str> = s.split('~').collect();
-        if parts.is_empty() {
-            continue;
-        }
-
-        match parts[0] {
-            "TRACK" if parts.len() >= 5 => {
-                let layer_id = parts[2];
-                let layer_name = match layer_id {
-                    "3" => "F.SilkS",
-                    "4" => "B.SilkS",
-                    "12" | "50" | "99" => "F.Fab",
-                    _ => continue,
+    for record in shapes.iter().filter_map(serde_json::Value::as_str) {
+        let parts: Vec<_> = record.split('~').collect();
+        match parts.as_slice() {
+            ["TRACK", width, layer, _, path, ..] => {
+                let Some(layer) = footprint_graphics_layer(layer) else {
+                    continue;
                 };
-
-                let coords: Vec<f64> = parts[4]
+                let invalid = || format!("Invalid TRACK geometry on {layer}");
+                let width = width.parse().map(mm).map_err(|_| invalid())?;
+                validate_stroke(width, None)
+                    .map_err(|reason| format!("{}: {reason}", invalid()))?;
+                let coords = path
                     .split_whitespace()
-                    .filter_map(|w| w.parse().ok())
-                    .collect();
-                if coords.len() >= 4 {
-                    for chunk in coords.chunks_exact(2).collect::<Vec<_>>().windows(2) {
-                        let p1_x = ((chunk[0][0] - pkg_head_x) * 0.254 * 1000.0).round() / 1000.0;
-                        let p1_y = ((chunk[0][1] - pkg_head_y) * 0.254 * 1000.0).round() / 1000.0;
-                        let p2_x = ((chunk[1][0] - pkg_head_x) * 0.254 * 1000.0).round() / 1000.0;
-                        let p2_y = ((chunk[1][1] - pkg_head_y) * 0.254 * 1000.0).round() / 1000.0;
-
-                        let prim = json!({
-                            "type": "line",
-                            "layer": layer_name,
-                            "width": 0.12,
-                            "start": { "x": p1_x, "y": p1_y },
-                            "end": { "x": p2_x, "y": p2_y }
-                        });
-                        if layer_name == "F.SilkS" || layer_name == "B.SilkS" {
-                            silk_graphics.push(prim);
-                        } else {
-                            fab_graphics.push(prim);
-                        }
+                    .map(str::parse::<f64>)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| invalid())?;
+                let (points, []) = coords.as_chunks::<2>() else {
+                    return Err(invalid());
+                };
+                if points.len() < 2 {
+                    return Err(invalid());
+                }
+                let points = points.iter().map(|&[x, y]| point(x, y)).collect::<Vec<_>>();
+                for &point in &points {
+                    point
+                        .validate("TRACK point")
+                        .map_err(|reason| format!("{}: {reason}", invalid()))?;
+                }
+                for &[start, end] in points.array_windows() {
+                    if start != end {
+                        add(
+                            layer,
+                            FootprintGraphic::Line {
+                                start,
+                                end,
+                                stroke_width_mm: width,
+                            },
+                        )?;
                     }
                 }
             }
-            "CIRCLE" if parts.len() >= 6 => {
-                let raw_cx: f64 = parts[1].parse().unwrap_or(0.0);
-                let raw_cy: f64 = parts[2].parse().unwrap_or(0.0);
-                let raw_r: f64 = parts[3].parse().unwrap_or(0.0);
-                let layer_id = parts[5];
-                let layer_name = match layer_id {
-                    "3" => "F.SilkS",
-                    "4" => "B.SilkS",
-                    "12" | "50" | "99" => "F.Fab",
-                    _ => continue,
-                };
-
-                let cx = ((raw_cx - pkg_head_x) * 0.254 * 1000.0).round() / 1000.0;
-                let cy = ((raw_cy - pkg_head_y) * 0.254 * 1000.0).round() / 1000.0;
-                let r = (raw_r * 0.254 * 1000.0).round() / 1000.0;
-
-                let prim = json!({
-                    "type": "circle",
-                    "layer": layer_name,
-                    "width": 0.12,
-                    "center": { "x": cx, "y": cy },
-                    "radius": r
-                });
-                if layer_name == "F.SilkS" || layer_name == "B.SilkS" {
-                    silk_graphics.push(prim);
-                } else {
-                    fab_graphics.push(prim);
+            // A truncated TRACK on a mapped layer would otherwise drop out of
+            // the batch that replaces that layer's generated graphics.
+            ["TRACK", _, layer, ..] => {
+                if let Some(layer) = footprint_graphics_layer(layer) {
+                    return Err(format!("Invalid TRACK geometry on {layer}"));
                 }
+            }
+            ["CIRCLE", x, y, radius, width, layer, ..] => {
+                let Some(layer) = footprint_graphics_layer(layer) else {
+                    continue;
+                };
+                let (Ok(x), Ok(y), Ok(radius), Ok(width)) =
+                    (x.parse(), y.parse(), radius.parse(), width.parse())
+                else {
+                    return Err(format!("Invalid CIRCLE geometry on {layer}"));
+                };
+                add(
+                    layer,
+                    FootprintGraphic::Circle {
+                        stroke_width_mm: mm(width),
+                        center: point(x, y),
+                        radius_mm: mm(radius),
+                        fill: Fill::None,
+                    },
+                )?;
             }
             _ => {}
         }
     }
 
-    (silk_graphics, fab_graphics)
+    Ok(by_layer)
 }
 
 fn import_plan_blocked(reason: String) -> CallToolResult {
@@ -589,7 +603,10 @@ where
         )));
     }
 
-    let (silk_graphics, fab_graphics) = parse_easyeda_graphics(&pkg_shapes, pkg_head_x, pkg_head_y);
+    let footprint_graphics = match parse_easyeda_graphics(&pkg_shapes, pkg_head_x, pkg_head_y) {
+        Ok(graphics) => graphics,
+        Err(reason) => return Ok(import_plan_blocked(reason)),
+    };
 
     // 1. Create Symbol Library and Symbol
     let sym_lib_path = project_dir.join(format!("{library_name}.kicad_sym"));
@@ -653,42 +670,53 @@ where
 
     // Standalone holes are mechanical, so they leave the courtyard on the
     // copper pad sides.
-    let fp_res = crate::tools::library::create_footprint(
+    let mut verified_footprint = String::new();
+    let fp_res = crate::tools::library::create_footprint_with_source(
         &fp_args,
-        ctx,
         crate::tools::library::CourtyardSides::CopperPads,
+        (!footprint_graphics.is_empty()).then_some(&mut verified_footprint),
     )
     .await?;
     if fp_res.is_error {
         return Ok(fp_res);
     }
 
-    // Append silkscreen graphics if any were converted
-    if !silk_graphics.is_empty() {
-        let _ = crate::tools::footprint_graphics::handle_set_footprint_graphics(
-            &json!({
-                "footprint_path": fp_path.display().to_string(),
-                "selector": { "layer": "F.SilkS" },
-                "mode": "append",
-                "graphics": silk_graphics
-            }),
-            ctx,
-        )
-        .await;
-    }
-
-    // Append fab graphics if any were converted
-    if !fab_graphics.is_empty() {
-        let _ = crate::tools::footprint_graphics::handle_set_footprint_graphics(
-            &json!({
-                "footprint_path": fp_path.display().to_string(),
-                "selector": { "layer": "F.Fab" },
-                "mode": "append",
-                "graphics": fab_graphics
-            }),
-            ctx,
-        )
-        .await;
+    let mut applied_layers = Vec::new();
+    let mut batches = footprint_graphics.into_iter();
+    while let Some((layer, graphics)) = batches.next() {
+        #[cfg(test)]
+        tests::apply_graphics_write_fault(layer, &fp_path);
+        // Keep generated silk visible until the same write installs its
+        // source replacement. Append fabrication art alongside the outline.
+        let mode = if matches!(layer, "F.SilkS" | "B.SilkS") {
+            GraphicsMode::Replace
+        } else {
+            GraphicsMode::Append
+        };
+        let failure = match super::footprint_graphics::write_graphics_to_revision(
+            &fp_path,
+            &mut verified_footprint,
+            layer,
+            mode,
+            &graphics,
+        ) {
+            Ok(failure) => failure,
+            Err(error) => Some(graphics_write_error(error)),
+        };
+        if let Some(result) = failure {
+            let mut body = body_of(&result);
+            let uncertain = body["error"]["kind"] == "mutation_outcome_uncertain";
+            body["footprint_graphics"] = json!({
+                "stage": "write_footprint_graphics",
+                "status": if uncertain { "uncertain" } else { "partial" },
+                "layer": layer,
+                "applied_layers": applied_layers,
+                "unattempted_layers": batches.map(|(layer, _)| layer).collect::<Vec<_>>(),
+                "recovery": "Inspect the reported library files and verify their graphics before retrying."
+            });
+            return Ok(import_partial_failure(body, &sym_lib_path, &fp_path));
+        }
+        applied_layers.push(layer);
     }
 
     // 3. Register symbol and footprint libraries in project tables
@@ -733,7 +761,13 @@ where
         .await
         {
             Ok(report) => Some(report),
-            Err(result) => return Ok(import_3d_failure(result, &sym_lib_path, &fp_path)),
+            Err(result) => {
+                return Ok(import_partial_failure(
+                    body_of(&result),
+                    &sym_lib_path,
+                    &fp_path,
+                ))
+            }
         }
     } else {
         None
@@ -1227,7 +1261,7 @@ fn body_of(result: &CallToolResult) -> serde_json::Value {
             ToolContent::Text { text } => serde_json::from_str(text).ok(),
             _ => None,
         })
-        .unwrap_or_else(|| json!({"message": "3D model import failed"}))
+        .unwrap_or_else(|| json!({"message": "Import step failed"}))
 }
 
 fn with_model_failure(
@@ -1272,12 +1306,31 @@ fn model_error(
     )
 }
 
-fn import_3d_failure(
-    result: CallToolResult,
+fn graphics_write_error(error: anyhow::Error) -> CallToolResult {
+    const OPERATION: &str = "import_jlcpcb_part";
+    if let Some(path) = super::readback_mismatch_path(&error) {
+        return super::readback_mismatch_result(path, OPERATION);
+    }
+    if let Some(refusal) = error
+        .chain()
+        .find_map(|cause| super::non_regular_write_refusal(cause, OPERATION))
+    {
+        return refusal;
+    }
+    let reason = error.to_string();
+    CallToolResult::error_kind(
+        ToolErrorKind::HandlerError {
+            reason: reason.clone(),
+        },
+        reason,
+    )
+}
+
+fn import_partial_failure(
+    mut body: serde_json::Value,
     symbol_path: &std::path::Path,
     footprint_path: &std::path::Path,
 ) -> CallToolResult {
-    let mut body = body_of(&result);
     body["success"] = json!(false);
     body["imported"] = json!({
         "symbol_path": symbol_path.display().to_string(),
@@ -1584,25 +1637,6 @@ mod tests {
         assert!(pads[1]["drill"].as_f64().unwrap() > 0.0);
     }
 
-    #[test]
-    fn parse_easyeda_graphics_converts_silk_and_fab() {
-        let shapes = vec![
-            // Silkscreen track
-            json!("TRACK~1~3~~100 100 200 100~gge1~0"),
-            // Fab track
-            json!("TRACK~1~12~~100 100 100 200~gge2~0"),
-            // Silkscreen circle
-            json!("CIRCLE~150~150~20~1~3~gge3~0~~"),
-        ];
-
-        let (silk, fab) = parse_easyeda_graphics(&shapes, 100.0, 100.0);
-        assert_eq!(silk.len(), 2); // 1 track + 1 circle
-        assert_eq!(fab.len(), 1); // 1 track
-        assert_eq!(silk[0]["layer"], "F.SilkS");
-        assert_eq!(silk[1]["layer"], "F.SilkS");
-        assert_eq!(fab[0]["layer"], "F.Fab");
-    }
-
     /// An EasyEDA bundle for a two-pin mock part, with `link` as its
     /// datasheet.
     fn mock_bundle(link: &str) -> serde_json::Value {
@@ -1646,6 +1680,297 @@ mod tests {
                 }
             }
         })
+    }
+
+    async fn served_import_shapes(
+        project: &std::path::Path,
+        lcsc_id: &str,
+        shapes: &[&str],
+        expected_pending_kind: Option<&str>,
+    ) -> CallToolResult {
+        let mut bundle = mock_bundle("https://example.com/mock.pdf");
+        bundle["packageDetail"]["dataStr"]["shape"]
+            .as_array_mut()
+            .unwrap()
+            .extend(shapes.iter().map(|shape| json!(shape)));
+        let cache_dir = easyeda_cache_dir().unwrap();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let cache_file = cache_dir.join(format!("{lcsc_id}.json"));
+        std::fs::write(&cache_file, bundle.to_string()).unwrap();
+
+        let mut config = test_ctx().config;
+        config.auto_load_toolsets = true;
+        let handler = crate::mcp::handler::McpHandler::new(config).await.unwrap();
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 1155,
+                "method": "tools/call",
+                "params": {
+                    "name": "import_jlcpcb_part",
+                    "arguments": {
+                        "project_dir": project,
+                        "lcsc_id": lcsc_id,
+                        "library_name": "test_jlc"
+                    }
+                }
+            }))
+            .await;
+        let _ = std::fs::remove_file(&cache_file);
+
+        #[cfg(feature = "issue-reporting")]
+        {
+            let pending = reporter.list_pending();
+            if let Some(kind) = expected_pending_kind {
+                assert_eq!(pending.len(), 1);
+                assert_eq!(pending[0].count, 1);
+                assert_eq!(pending[0].payload.error_kind.as_deref(), Some(kind));
+            } else {
+                assert!(pending.is_empty());
+            }
+            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+        }
+        #[cfg(not(feature = "issue-reporting"))]
+        let _ = expected_pending_kind;
+
+        serde_json::from_value(response.unwrap().result.expect("a tool result")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn served_import_writes_source_footprint_graphics_on_each_layer() {
+        let project = tempfile::tempdir().unwrap();
+        let result = served_import_shapes(
+            project.path(),
+            "C9999993",
+            &[
+                "TRACK~1~3~~110 120 110 120 130 140~gge30~0",
+                "TRACK~2~4~~110 90 130 80~gge31~0",
+                "CIRCLE~140~150~5~1~12~gge32~0",
+                "TRACK~1~1",
+            ],
+            None,
+        )
+        .await;
+        assert!(!result.is_error, "{:?}", result.content);
+
+        let body = body_of(&result);
+        let path = body["footprint_path"].as_str().unwrap();
+        let saved = copperpour_sexp::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
+        // KiCad 10.0.8's resave of this import (see the fixture's README).
+        let kicad = copperpour_sexp::parse_sexp(include_str!(
+            "../../tests/fixtures/easyeda_mapped_graphics_kicad10.kicad_mod"
+        ))
+        .unwrap();
+        assert_eq!(footprint_geometry(&saved), footprint_geometry(&kicad));
+        for tag in ["fp_rect", "fp_circle"] {
+            assert!(
+                saved
+                    .find_all(tag)
+                    .iter()
+                    .all(|graphic| { graphic.find_str("layer") != Some("F.SilkS") }),
+                "generated {tag} must be suppressed when source silk is present"
+            );
+        }
+        let kicad_geometry = footprint_geometry(&kicad);
+        for item in [
+            r#"(fp_line (start 2.54 5.08) (end 7.62 10.16) (stroke (width 0.254) (type solid)) (layer F.SilkS))"#,
+            r#"(fp_line (start 2.54 -2.54) (end 7.62 -5.08) (stroke (width 0.508) (type solid)) (layer B.SilkS))"#,
+            r#"(fp_circle (center 10.16 12.7) (end 11.43 12.7) (stroke (width 0.254) (type solid)) (fill none) (layer F.Fab))"#,
+        ] {
+            assert!(kicad_geometry.iter().any(|seen| seen == item), "{item}");
+        }
+        assert_eq!(
+            kicad_geometry
+                .iter()
+                .filter(|item| item.starts_with("(pad "))
+                .count(),
+            2
+        );
+        assert!(kicad_geometry
+            .iter()
+            .any(|item| item.starts_with("(fp_rect ") && item.ends_with("(layer F.CrtYd))")));
+    }
+
+    /// The footprint's graphics and pads, without UUIDs, in a fixed order,
+    /// with KiCad's `(fill no)` spelled as Copperpour writes it.
+    fn footprint_geometry(footprint: &copperpour_sexp::SexpNode) -> Vec<String> {
+        fn render(node: &copperpour_sexp::SexpNode) -> Option<String> {
+            if let Some(text) = node.as_str() {
+                return Some(text.to_string());
+            }
+            if node.head() == Some("uuid") {
+                return None;
+            }
+            if node.head() == Some("fill") && node.get(1).and_then(|v| v.as_str()) == Some("no") {
+                return Some("(fill none)".to_string());
+            }
+            let parts: Vec<_> = node.children()?.iter().filter_map(render).collect();
+            Some(format!("({})", parts.join(" ")))
+        }
+        let mut items: Vec<_> = footprint
+            .children()
+            .unwrap()
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.head(),
+                    Some("fp_line" | "fp_circle" | "fp_rect" | "fp_poly" | "fp_arc" | "pad")
+                )
+            })
+            .filter_map(render)
+            .collect();
+        items.sort();
+        items
+    }
+
+    type GraphicsWriteFault = (&'static str, fn(&std::path::Path));
+
+    thread_local! {
+        static GRAPHICS_WRITE_FAULT: std::cell::Cell<Option<GraphicsWriteFault>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn apply_graphics_write_fault(layer: &str, path: &std::path::Path) {
+        GRAPHICS_WRITE_FAULT.with(|pending| {
+            if let Some((_, fault)) = pending.get().filter(|(target, _)| *target == layer) {
+                pending.set(None);
+                fault(path);
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn served_import_reports_the_partial_graphics_write() {
+        let project = tempfile::tempdir().unwrap();
+        let initial_import = served_import_shapes(project.path(), "C9999995", &[], None).await;
+        assert!(!initial_import.is_error, "{:?}", initial_import.content);
+        let table_path = project.path().join("fp-lib-table");
+        let table_before = std::fs::read(&table_path).unwrap();
+
+        GRAPHICS_WRITE_FAULT.with(|pending| {
+            pending.set(Some(("F.Fab", |path| {
+                use std::io::Write;
+                let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+                file.write_all(b"\n   \n").unwrap();
+            })));
+        });
+        let result = served_import_shapes(
+            project.path(),
+            "C9999995",
+            &[
+                "TRACK~2~4~~110 90 130 80~gge31~0",
+                "CIRCLE~140~150~5~1~12~gge32~0",
+                "TRACK~1~3~~110 120 130 140~gge30~0",
+            ],
+            None,
+        )
+        .await;
+        assert!(result.is_error, "{:?}", result.content);
+        let body = body_of(&result);
+        assert_eq!(body["success"], false);
+        assert_eq!(body["error"]["kind"], "conflict");
+        assert!(body["message"].as_str().unwrap().contains("changed"));
+        let graphics = &body["footprint_graphics"];
+        assert_eq!(graphics["stage"], "write_footprint_graphics");
+        assert_eq!(graphics["status"], "partial");
+        assert_eq!(graphics["layer"], "F.Fab");
+        assert_eq!(graphics["applied_layers"], json!(["B.SilkS"]));
+        assert_eq!(graphics["unattempted_layers"], json!(["F.SilkS"]));
+        assert_eq!(body["imported"]["placement"], "not_attempted");
+        assert!(std::path::Path::new(body["imported"]["symbol_path"].as_str().unwrap()).is_file());
+        let path = body["imported"]["footprint_path"].as_str().unwrap();
+        let content = std::fs::read_to_string(path).unwrap();
+        assert!(content.ends_with("\n   \n"));
+        let saved = copperpour_sexp::parse_sexp(&content).unwrap();
+        let lines = saved.find_all("fp_line");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].find_str("layer"), Some("B.SilkS"));
+        assert!(saved
+            .find_all("fp_circle")
+            .iter()
+            .all(|circle| circle.find_str("layer") != Some("F.Fab")));
+        assert_eq!(saved.find_all("pad").len(), 2);
+        for tag in ["fp_rect", "fp_circle"] {
+            assert!(saved
+                .find_all(tag)
+                .iter()
+                .any(|graphic| graphic.find_str("layer") == Some("F.SilkS")));
+        }
+        assert_eq!(std::fs::read(table_path).unwrap(), table_before);
+    }
+
+    #[tokio::test]
+    async fn served_import_refuses_invalid_mapped_graphics_before_writing() {
+        let project = tempfile::tempdir().unwrap();
+        let symbol = project.path().join("test_jlc.kicad_sym");
+        std::fs::write(&symbol, "existing symbol library").unwrap();
+        for (shape, diagnostic) in [
+            ("CIRCLE~140~150~0~1~12~gge32~0", "F.Fab"),
+            ("TRACK~-1~3~~100 100 100 100~gge1~0", "stroke_width_mm"),
+            ("TRACK~1~3", "Invalid TRACK geometry on F.SilkS"),
+        ] {
+            let result = served_import_shapes(project.path(), "C9999996", &[shape], None).await;
+            assert!(result.is_error, "{:?}", result.content);
+            let body = body_of(&result);
+            assert_eq!(body["error"]["kind"], "plan_blocked");
+            assert!(body["message"].as_str().unwrap().contains(diagnostic));
+            assert_eq!(
+                std::fs::read_to_string(&symbol).unwrap(),
+                "existing symbol library"
+            );
+            assert!(!project.path().join("test_jlc.pretty").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn served_import_reports_uncertain_graphics_after_replace() {
+        use copperpour_sexp::writer::test_hooks::fail_directory_sync_after_replace;
+
+        let project = tempfile::tempdir().unwrap();
+        GRAPHICS_WRITE_FAULT.with(|pending| {
+            pending.set(Some(("F.Fab", fail_directory_sync_after_replace)));
+        });
+        let result = served_import_shapes(
+            project.path(),
+            "C9999994",
+            &[
+                "TRACK~2~4~~110 90 130 80~gge31~0",
+                "CIRCLE~140~150~5~1~12~gge32~0",
+            ],
+            Some("mutation_outcome_uncertain"),
+        )
+        .await;
+        assert!(result.is_error, "{:?}", result.content);
+        let body = body_of(&result);
+        assert_eq!(body["success"], false);
+        assert_eq!(body["error"]["kind"], "mutation_outcome_uncertain");
+        let graphics = &body["footprint_graphics"];
+        assert_eq!(graphics["stage"], "write_footprint_graphics");
+        assert_eq!(graphics["status"], "uncertain");
+        assert_eq!(graphics["layer"], "F.Fab");
+        assert_eq!(graphics["applied_layers"], json!(["B.SilkS"]));
+        assert_eq!(graphics["unattempted_layers"], json!(["F.SilkS"]));
+        assert!(graphics["recovery"]
+            .as_str()
+            .unwrap()
+            .contains("before retrying"));
+
+        let imported = &body["imported"];
+        assert_eq!(imported["placement"], "not_attempted");
+        assert!(std::path::Path::new(imported["symbol_path"].as_str().unwrap()).is_file());
+        assert_eq!(body["error"]["path"], imported["footprint_path"]);
+        let content =
+            std::fs::read_to_string(imported["footprint_path"].as_str().unwrap()).unwrap();
+        let saved = copperpour_sexp::parse_sexp(&content).unwrap();
+        let lines = saved.find_all("fp_line");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].find_str("layer"), Some("B.SilkS"));
+        assert!(saved
+            .find_all("fp_circle")
+            .iter()
+            .any(|circle| circle.find_str("layer") == Some("F.Fab")));
+        assert!(!project.path().join("fp-lib-table").exists());
     }
 
     /// Without a datasheet from EasyEDA, the import takes the catalog's, and
@@ -1836,6 +2161,10 @@ mod tests {
         // The locating holes are mechanical: the SMD connector keeps a front
         // courtyard only, as KiCad's own SMD connectors with NPTHs do.
         assert_eq!(courtyard_layers(&footprint), ["F.CrtYd"]);
+        assert!(footprint
+            .find_all("fp_rect")
+            .iter()
+            .any(|rect| rect.find_str("layer") == Some("F.SilkS")));
         let pads = footprint.find_all("pad");
         assert_eq!(pads.len(), 22);
         let (holes, contacts): (Vec<_>, Vec<_>) = pads
@@ -1870,18 +2199,16 @@ mod tests {
         }
         centers.sort_by(f64::total_cmp);
         assert_eq!(centers, [-10.0, 10.0]);
-        // Circle records still go to the graphics parser. Persisting the
-        // resulting graphics is covered separately by #1155.
-        let package = holes_fixture();
-        let (_, fab_graphics) = parse_easyeda_graphics(
-            package["shape"].as_array().unwrap(),
-            package["head"]["x"].as_f64().unwrap(),
-            package["head"]["y"].as_f64().unwrap(),
-        );
-        assert_eq!(fab_graphics.len(), 2);
-        for (circle, x) in fab_graphics.iter().zip([-10.0, 10.0]) {
-            assert_eq!(circle["type"], "circle");
-            assert_eq!(circle["center"], json!({ "x": x, "y": 0.0 }));
+        let fab_circles: Vec<_> = footprint
+            .find_all("fp_circle")
+            .into_iter()
+            .filter(|circle| circle.find_str("layer") == Some("F.Fab"))
+            .collect();
+        assert_eq!(fab_circles.len(), 2);
+        for (circle, x) in fab_circles.iter().zip([-10.0, 10.0]) {
+            let center = circle.find("center").unwrap();
+            assert_eq!(center.get_f64(1), Some(x));
+            assert_eq!(center.get_f64(2), Some(0.0));
         }
     }
 
