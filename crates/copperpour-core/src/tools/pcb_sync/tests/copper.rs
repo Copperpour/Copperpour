@@ -1,5 +1,11 @@
 use super::*;
 
+/// Without symbolic links (Windows) the DRC after an acknowledged apply checks
+/// the synced board alone in a temporary directory, where KiCad finds no root
+/// schematic to compare: parity is not checked, so the apply reports its check
+/// as incomplete.
+const PARITY_UNCHECKED: bool = !cfg!(unix);
+
 /// The via and the zone on GND, which leaves the schematic, follow the
 /// pads off it; copper on VCC, still in the schematic, and on no net
 /// stays without a note.
@@ -347,7 +353,7 @@ async fn an_acknowledged_routed_pad_net_change_is_applied_and_checked() {
         )
         .await;
 
-    assert!(!is_error, "{applied:#}");
+    assert_eq!(is_error, PARITY_UNCHECKED, "{applied:#}");
     assert_eq!(applied["status"], "applied", "{applied:#}");
     assert_eq!(
         applied["outcome"]["status"],
@@ -368,7 +374,7 @@ async fn an_acknowledged_routed_pad_net_change_is_applied_and_checked() {
             "clean": false,
             "violations": 1,
             "unconnected_items": 0,
-            "schematic_parity_violations": 0,
+            "schematic_parity_violations": (!PARITY_UNCHECKED).then_some(0),
             "project_rules_applied": cfg!(unix),
             "creepage_skipped": false,
         }),
@@ -418,7 +424,7 @@ async fn copper_named_after(
     let (plan, acknowledged) = acknowledged_dry_run(served, netlist).await;
     assert_eq!(plan["status"], "ready", "{plan:#}");
     let (is_error, applied) = apply_acknowledged(served, netlist, &plan, &acknowledged).await;
-    assert!(!is_error, "{applied:#}");
+    assert_eq!(is_error, PARITY_UNCHECKED, "{applied:#}");
     assert_eq!(applied["status"], "applied", "{applied:#}");
     let named = applied["diagnostics"]
         .as_array()
@@ -1317,7 +1323,10 @@ async fn a_missing_post_apply_copper_or_drc_result_does_not_count_as_checked() {
             }
             "no unconnected-items result" => {
                 assert!(applied["drc"]["unconnected_items"].is_null());
-                assert_eq!(applied["drc"]["schematic_parity_violations"], 0);
+                assert_eq!(
+                    applied["drc"]["schematic_parity_violations"],
+                    json!((!PARITY_UNCHECKED).then_some(0))
+                );
                 assert_eq!(applied["drc"]["clean"], false);
                 assert_eq!(applied["routed_copper"].as_array().unwrap().len(), 2);
             }
@@ -1525,7 +1534,7 @@ async fn the_vias_and_pour_of_a_renamed_net_move_in_the_same_commit() {
     // contradict the confirmed move. Verify and count the same observation.
     *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::PostCommitSecondViaInventoryDiffers);
     let (is_error, applied) = apply_acknowledged(&served, &netlist, &plan, &acknowledged).await;
-    assert!(!is_error, "{applied:#}");
+    assert_eq!(is_error, PARITY_UNCHECKED, "{applied:#}");
     assert_eq!(applied["status"], "applied", "{applied:#}");
     assert_eq!(applied["coverage"]["copper_net_changes"]["applied"], 2);
     assert_eq!(

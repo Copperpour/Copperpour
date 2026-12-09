@@ -1587,8 +1587,9 @@ fn drc_args<'a>(out_path: &'a str, refill_zones: bool, pcb: &'a str) -> Vec<&'a 
 }
 
 /// KiCad's own statement that the parity test compared nothing. Written to
-/// stderr, with exit 0 and an empty `schematic_parity` array, whenever the
-/// board's project has no root schematic to read.
+/// stderr, with exit 0 and an empty `schematic_parity` array, when the board's
+/// project has no root schematic to read or its netlist fails to parse. KiCad
+/// translates it, so only an English KiCad prints this text.
 const PARITY_NOT_RUN: &str = "Failed to fetch schematic netlist for parity tests";
 
 /// The schematic kicad-cli's parity test reads: the root of the board's own
@@ -1615,8 +1616,10 @@ pub(super) fn parity_root_schematic(pcb: &Path) -> std::path::PathBuf {
 /// With `--schematic-parity` and no root schematic for the board's project,
 /// kicad-cli exits 0, prints [`PARITY_NOT_RUN`] to stderr, and writes
 /// `"schematic_parity": []` — the same silent zero #245 removed from Konnect's
-/// side, now produced by KiCad. KiCad's own statement is the signal, not a
-/// filesystem guess; the expected root path only names what was missing.
+/// side, now produced by KiCad. KiCad looks for that root by the same rule as
+/// [`parity_root_schematic`], so its absence is the signal in every language
+/// (#1355). An existing root whose netlist KiCad could not parse is known only
+/// from KiCad's English statement.
 ///
 /// A **non-empty** array is KiCad's evidence and is kept whatever stderr or
 /// the filesystem say: findings cannot be un-found by a lookup failing.
@@ -1624,18 +1627,20 @@ fn apply_parity_evidence(report: &mut DrcReport, stderr: &str, pcb: &Path) {
     let Some(parity) = report.schematic_parity.as_ref() else {
         return;
     };
-    if !parity.is_empty() || !stderr.contains(PARITY_NOT_RUN) {
+    if !parity.is_empty() {
         return;
     }
     let expected = parity_root_schematic(pcb);
-    let root_state = if expected.is_file() {
+    let root_state = if !expected.is_file() {
+        "which does not exist"
+    } else if stderr.contains(PARITY_NOT_RUN) {
         "which exists but could not be read for parity"
     } else {
-        "which does not exist"
+        return;
     };
     report.schematic_parity = None;
     report.schematic_parity_diagnostic = Some(format!(
-        "kicad-cli reported \"{PARITY_NOT_RUN}\" for {}: the parity test reads the project's root \
+        "kicad-cli did not run the schematic parity test for {}: it reads the project's root \
          schematic {} ({root_state}), so the empty parity result it wrote is not a checked zero",
         pcb.display(),
         expected.display()
@@ -2996,26 +3001,38 @@ mod drc_parse_tests {
     const NOT_RUN_STDERR: &str = "Failed to fetch schematic netlist for parity tests.\n\
                                    Schematic parity tests require a fully annotated schematic.\n";
 
+    /// KiCad 10.0.8's German catalog (`translation/pofiles/de.po`) for the two
+    /// lines of [`NOT_RUN_STDERR`]: what a German KiCad prints instead.
+    const NOT_RUN_STDERR_DE: &str = "Konnte Schaltplannetzliste für Paritätstests nicht abrufen.\n\
+         Schaltplan-Paritätstest benötigt einen vollständig annotierten Schaltplan.\n";
+
     /// Measured on KiCad 10: no root schematic for the board's project → exit
-    /// 0, this stderr, `"schematic_parity": []`. It must come back as "not
-    /// checked", with KiCad's statement and the root it would have read.
+    /// 0, KiCad's statement on stderr, `"schematic_parity": []`. It must come
+    /// back as "not checked", with the root it would have read, in whatever
+    /// language KiCad wrote the statement (#1355).
     #[test]
-    fn kicads_parity_not_run_statement_makes_an_empty_array_unchecked() {
-        let mut report = parse_drc_report(&real_report()).unwrap();
-        assert_eq!(report.schematic_parity.as_ref().map(Vec::len), Some(0));
-        let pcb = Path::new("/nowhere/lone.kicad_pcb");
+    fn an_empty_parity_array_without_the_root_schematic_is_unchecked_in_any_language() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pcb = tmp.path().join("lone.kicad_pcb");
+        for stderr in [NOT_RUN_STDERR_DE, NOT_RUN_STDERR] {
+            let mut report = parse_drc_report(&real_report()).unwrap();
+            assert_eq!(report.schematic_parity.as_ref().map(Vec::len), Some(0));
 
-        apply_parity_evidence(&mut report, NOT_RUN_STDERR, pcb);
+            apply_parity_evidence(&mut report, stderr, &pcb);
 
-        assert!(report.schematic_parity.is_none());
-        assert!(report.missing_categories().contains(&"schematic_parity"));
-        let reason = report.schematic_parity_diagnostic.as_deref().unwrap();
-        assert!(reason.contains(PARITY_NOT_RUN), "{reason}");
-        assert!(reason.contains("lone.kicad_sch"), "{reason}");
-        assert!(reason.contains("does not exist"), "{reason}");
-        // The other categories are untouched.
-        assert_eq!(report.violations.len(), 2);
-        assert_eq!(report.unconnected_items.as_ref().map(Vec::len), Some(2));
+            assert!(report.schematic_parity.is_none(), "{stderr}");
+            assert!(report.missing_categories().contains(&"schematic_parity"));
+            let reason = report.schematic_parity_diagnostic.as_deref().unwrap();
+            assert!(
+                reason.contains("did not run the schematic parity test"),
+                "{reason}"
+            );
+            assert!(reason.contains("lone.kicad_sch"), "{reason}");
+            assert!(reason.contains("does not exist"), "{reason}");
+            // The other categories are untouched.
+            assert_eq!(report.violations.len(), 2);
+            assert_eq!(report.unconnected_items.as_ref().map(Vec::len), Some(2));
+        }
     }
 
     /// A non-empty array is KiCad's evidence and survives whatever the lookup
@@ -3038,15 +3055,30 @@ mod drc_parse_tests {
         assert!(!report.missing_categories().contains(&"schematic_parity"));
     }
 
-    /// No statement from KiCad and an empty array is a real checked zero.
+    /// With the root schematic present, an empty array is a real checked zero
+    /// unless KiCad states the parity test did not run (its netlist did not
+    /// parse).
     #[test]
-    fn a_silent_empty_parity_array_is_a_checked_zero() {
+    fn with_the_root_present_only_kicads_statement_makes_an_empty_array_unchecked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pcb = tmp.path().join("board.kicad_pcb");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/schematic_page_fit_custom_sheet_kicad10.kicad_sch"),
+            pcb.with_extension("kicad_sch"),
+        )
+        .unwrap();
+
         let mut report = parse_drc_report(&real_report()).unwrap();
-
-        apply_parity_evidence(&mut report, "", Path::new("/somewhere/board.kicad_pcb"));
-
+        apply_parity_evidence(&mut report, "", &pcb);
         assert_eq!(report.schematic_parity.as_ref().map(Vec::len), Some(0));
         assert!(report.schematic_parity_diagnostic.is_none());
+
+        let mut report = parse_drc_report(&real_report()).unwrap();
+        apply_parity_evidence(&mut report, NOT_RUN_STDERR, &pcb);
+        assert!(report.schematic_parity.is_none());
+        let reason = report.schematic_parity_diagnostic.as_deref().unwrap();
+        assert!(reason.contains("exists but could not be read"), "{reason}");
     }
 
     /// A kicad-cli that never reported the category stays "not reported" and
@@ -3144,7 +3176,7 @@ mod drc_parse_tests {
         assert!(report
             .schematic_parity_diagnostic
             .as_deref()
-            .is_some_and(|reason| reason.contains(PARITY_NOT_RUN)));
+            .is_some_and(|reason| reason.contains("does not exist")));
 
         // A project of another name beside the board is not consulted.
         let renamed = tmp.path().join("renamed");

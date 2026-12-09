@@ -2386,7 +2386,8 @@ mod tests {
                 .unwrap();
                 std::fs::write(
                     dir.path().join("fixture-stderr.txt"),
-                    "Failed to fetch schematic netlist for parity tests.\n",
+                    // KiCad 10.0.8's German message (#1355).
+                    "Konnte Schaltplannetzliste für Paritätstests nicht abrufen.\n",
                 )
                 .unwrap();
                 if preexisting {
@@ -2856,6 +2857,12 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let board = dir.path().join("clock.kicad_pcb");
             std::fs::write(&board, [0xff]).unwrap();
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/schematic_page_fit_custom_sheet_kicad10.kicad_sch"),
+                board.with_extension("kicad_sch"),
+            )
+            .unwrap();
             let executable = cli_fixture(dir.path(), &board);
             std::fs::write(
                 dir.path().join("fixture-report.json"),
@@ -2924,6 +2931,12 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let board = dir.path().join("clock.kicad_pcb");
             std::fs::write(&board, OLD).unwrap();
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/schematic_page_fit_custom_sheet_kicad10.kicad_sch"),
+                board.with_extension("kicad_sch"),
+            )
+            .unwrap();
             let executable = cli_fixture(dir.path(), &board);
             let raw = json!({
                 "violations":[{"severity":"info","type":"clearance","items":[{"description":"item without UUID"}]}],
