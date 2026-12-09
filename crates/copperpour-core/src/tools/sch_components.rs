@@ -167,7 +167,7 @@ pub fn tools() -> Vec<ToolDef> {
             "Add a symbol from a KiCAD library to the schematic. The symbol is snapped \
              to the 1.27mm schematic grid. Preserves every saved hierarchy instance, reports \
              committed-file readback, copies the library Value and Footprint unless explicitly \
-             overridden, and refuses stale instance metadata before writing. \
+             overridden, and refuses stale instance metadata or invalid custom fields before writing. \
              Specify position in schematic mm coordinates.",
             super::placement_schema(json!({
                 "type": "object",
@@ -185,7 +185,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "footprint": { "type": "string", "description": "Optional override for the library symbol's Footprint" },
                     "unit": { "type": "integer", "minimum": 1, "description": "Unit number for multi-unit symbols (gate/part selection). Default 1.", "default": 1 },
                     "lcsc_id": { "type": "string", "description": "Optional LCSC part number (e.g. 'C2856837'). Fills MPN, Manufacturer, Datasheet and Description from the local JLCPCB catalog (the jlcpcb_db_path setting, else its default path) at placement time; the response's lcsc_catalog says what the catalog gave." },
-                    "fields": { "type": "object", "additionalProperties": true, "description": "Additional custom properties to set on the placed component instance (e.g. {\"LCSC\": \"C123\", \"MPN\": \"...\"})" }
+                    "fields": { "type": "object", "additionalProperties": true, "description": "String-valued properties (e.g. {\"LCSC\": \"C123\", \"MPN\": \"...\"}). Reference, Value, Footprint and DNP are reserved and refused in any case. Datasheet or Description in any case overrides that field." }
                 },
                 "required": ["schematic", "lib_id", "x", "y"]
             })),

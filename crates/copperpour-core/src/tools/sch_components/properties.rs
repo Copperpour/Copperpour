@@ -201,8 +201,8 @@ fn symbol_blocks_by_uuid(content: &str, uuids: &[String]) -> Vec<(usize, usize)>
 
 /// KiCad's mandatory symbol fields. Every placed symbol carries them, and
 /// eeschema reads a property as one of them whatever its case, so a lowercase
-/// `value` is still the Value field.
-fn is_mandatory_field(name: &str) -> bool {
+/// `value` is still the Value field. Returns the field's canonical name.
+pub(crate) fn mandatory_field_name(name: &str) -> Option<&'static str> {
     [
         "Reference",
         "Value",
@@ -210,8 +210,8 @@ fn is_mandatory_field(name: &str) -> bool {
         "Datasheet",
         "Description",
     ]
-    .iter()
-    .any(|mandatory| mandatory.eq_ignore_ascii_case(name))
+    .into_iter()
+    .find(|mandatory| mandatory.eq_ignore_ascii_case(name))
 }
 
 /// The `remove_fields` names, checked in full before anything is edited so a
@@ -239,7 +239,7 @@ fn remove_field_names(args: &serde_json::Value) -> Result<Vec<String>, CallToolR
                 "every entry must be a non-empty field name",
             ));
         };
-        if is_mandatory_field(name) {
+        if mandatory_field_name(name).is_some() {
             return Err(crate::tools::invalid_arg(
                 "remove_fields",
                 &format!(
