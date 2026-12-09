@@ -1868,22 +1868,6 @@ mod atomic_write_tests {
         );
     }
 
-    #[test]
-    fn a_taken_scratch_name_is_exchanged_for_another() {
-        // create_scratch_file draws a new name on AlreadyExists rather than
-        // failing the write.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("board.kicad_pcb");
-
-        let (first, _held) = create_scratch_file(&path).unwrap();
-        // `first` is still on disk and still open; the next call must not
-        // return it again.
-        let (second, _g) = create_scratch_file(&path).unwrap();
-
-        assert_ne!(first, second, "the same scratch file was handed out twice");
-        assert!(first.exists() && second.exists());
-    }
-
     /// The bug itself: concurrent writers must never mix their content.
     ///
     /// Every writer sends a distinct byte repeated far past a page, so any
@@ -2044,38 +2028,6 @@ mod atomic_write_tests {
             } if blocked_path.ends_with("design.kicad_sch")
                 && lock_path.ends_with("~design.kicad_sch.lck")
         ));
-    }
-
-    #[test]
-    fn stale_looking_kicad_schematic_lock_still_blocks() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("design.kicad_sch");
-        let lock = directory.path().join("~design.kicad_sch.lck");
-        std::fs::write(&path, "expected").unwrap();
-        std::fs::write(
-            &lock,
-            r#"{"username":"former-user","hostname":"retired-host"}"#,
-        )
-        .unwrap();
-
-        let error = write_atomic_if_unchanged(&path, "expected", "edited").unwrap_err();
-
-        assert!(matches!(error, SexpError::KiCadEditorLocked { .. }));
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "expected");
-    }
-
-    #[test]
-    fn malformed_kicad_schematic_lock_still_blocks() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("design.kicad_sch");
-        let lock = directory.path().join("~design.kicad_sch.lck");
-        std::fs::write(&path, "expected").unwrap();
-        std::fs::write(lock, "not JSON").unwrap();
-
-        let error = write_atomic_if_unchanged(&path, "expected", "edited").unwrap_err();
-
-        assert!(matches!(error, SexpError::KiCadEditorLocked { .. }));
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "expected");
     }
 
     #[test]

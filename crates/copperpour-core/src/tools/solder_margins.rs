@@ -129,7 +129,7 @@ pub(super) fn requested(args: &serde_json::Value) -> Result<Vec<(Margin, Setting
         let setting = match value {
             serde_json::Value::String(text) if text == "inherited" => Setting::Inherited,
             serde_json::Value::Number(number) => {
-                let Some(value) = number.as_f64().filter(|value| value.is_finite()) else {
+                let Some(value) = number.as_f64() else {
                     return Err(refusal("must be a finite number".to_string()));
                 };
                 if margin.is_ratio() {

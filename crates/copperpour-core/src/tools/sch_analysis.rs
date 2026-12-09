@@ -1344,7 +1344,7 @@ pub(super) async fn handle_check_overlaps(
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let tol = opt_f64(args, "tolerance").unwrap_or(OVERLAP_TOLERANCE);
-    if !tol.is_finite() || tol < 0.0 {
+    if tol < 0.0 {
         return Ok(CallToolResult::error_kind(
             crate::mcp::error::ToolErrorKind::InvalidArgument {
                 field: "tolerance".to_string(),

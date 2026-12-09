@@ -876,16 +876,8 @@ impl McpHandler {
         args: &Value,
     ) -> (CallToolResult, CallStatus, Option<String>) {
         {
-            // Nothing validated `required` before this: the schema is
-            // advertised to the client and was never enforced server-side, so
-            // a handler reading an absent argument with `unwrap_or` ran with a
-            // substituted value and reported success. 25 sites across 18 tools
-            // did exactly that (#218); each is now fixed in its own handler,
-            // and this stops the next one being written.
-            //
-            // Presence only. A wrong *type* still reaches the handler, which
-            // is where the `require_*` helpers name the field — this is a net
-            // beneath them, not a replacement for them.
+            // Treat a required null as missing. The schema validator below
+            // checks types and other declared constraints before dispatch.
             if let Some(missing) = first_missing_required(&tool_def.input_schema, args) {
                 let reason = "missing".to_string();
                 return (
@@ -1671,10 +1663,8 @@ mod required_argument_dispatch_tests {
 /// network. Removing the check would make this both fail and unsafe, which is
 /// the right relationship between a guard and its test.
 ///
-/// The per-handler `require_*` calls remain the primary defence — they name
-/// the field for a wrong *type*, which presence-checking cannot see. This
-/// asserts the floor beneath them: a tool added tomorrow that reads a required
-/// argument with `unwrap_or` still cannot run with a substituted value (#218).
+/// Check the missing-argument diagnostic for every registered tool. The
+/// schema validator separately rejects explicitly supplied wrong types.
 #[cfg(test)]
 mod every_tool_enforces_its_required_arguments {
     use super::*;
@@ -4008,10 +3998,9 @@ mod first_missing_required_tests {
         );
     }
 
-    /// A value of the wrong type is still *present*. This check is about
-    /// presence; naming the field for a bad type is the handler's job.
+    /// The presence check leaves type errors to schema validation.
     #[test]
-    fn a_wrong_type_is_present_and_passes_through_to_the_handler() {
+    fn a_wrong_type_passes_the_presence_check() {
         assert_eq!(
             first_missing_required(&schema(json!(["query"])), &json!({ "query": 123 })),
             None

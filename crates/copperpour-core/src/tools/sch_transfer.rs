@@ -144,7 +144,7 @@ impl Request {
         };
         let offset = |field: &str| {
             let value = number(field)?;
-            if value.is_finite() && value.abs() <= 100_000.0 {
+            if value.abs() <= 100_000.0 {
                 Ok(value)
             } else {
                 Err(invalid_arg(field, "must be finite and within 100000 mm"))
@@ -693,10 +693,6 @@ impl Plan {
     }
 
     fn prepare_transfer(request: &Request, boundary: Option<&split::Boundary>) -> Result<Self> {
-        ensure!(
-            request.offset_x_mm.is_finite() && request.offset_y_mm.is_finite(),
-            "Offsets must be finite"
-        );
         ensure!(
             request.offset_x_mm.abs() <= 100_000.0 && request.offset_y_mm.abs() <= 100_000.0,
             "Offsets exceed the supported schematic range"

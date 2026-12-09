@@ -389,8 +389,8 @@ fn fill(shape: &Value, at: &str) -> Result<Fill, CallToolResult> {
     }
 }
 
-/// Shape `index` of the call, checked: the dispatch does not hold a `oneOf`
-/// inside an array item to its branch, so every key is checked here.
+/// Dispatch validates the item schema. This parser also checks the keys
+/// for direct handler callers and validates the shape's geometry.
 fn parse_shape(shape: &Value, index: usize) -> Result<Shape, CallToolResult> {
     let at = format!("shapes[{index}]");
     let Some(object) = shape.as_object() else {

@@ -1141,12 +1141,8 @@ pub(super) fn graphics_primitive_keys(kind: &str) -> Option<&'static [&'static s
 
 /// Refuse geometry the emitter would otherwise draw wrongly or drop.
 ///
-/// The MCP dispatch checks that required *arguments* are present; it does not
-/// validate a `oneOf` inside an array item, so nothing else stops a misspelled
-/// primitive type, a missing end point, or a fill outside the vocabulary. Each
-/// of those has a silent wrong answer as its alternative — a typo'd `type`
-/// emits nothing at all and still reports success — which is the failure this
-/// validation exists to end (#501).
+/// MCP dispatch validates the item schema. Direct callers, including the
+/// EasyEDA import, also need these checks before emitting graphics.
 pub(crate) fn validate_graphics(graphics: &[serde_json::Value]) -> Result<(), String> {
     fn point(g: &serde_json::Value, key: &str, at: usize, kind: &str) -> Result<(), String> {
         let p = &g[key];
@@ -1181,10 +1177,8 @@ pub(crate) fn validate_graphics(graphics: &[serde_json::Value]) -> Result<(), St
                 "graphics[{at}] ({kind}): '{kind}' takes no 'fill' — use 'poly' for a filled shape"
             ));
         }
-        // The dispatch does not enforce a `oneOf` inside an array item, so any
-        // other extra key reaches the emitter, which has no use for it and
-        // drops it without a word — the caller asked for something the symbol
-        // does not have. Refuse instead, the way the schema already says to.
+        // The emitter ignores extra keys. Refuse them for direct callers,
+        // as the item schema does for served calls.
         for key in entry.keys() {
             if !allowed.contains(&key.as_str()) {
                 return Err(format!(

@@ -80,7 +80,7 @@ struct Request {
 
 fn coordinate(args: &Value, field: &str) -> Refusal<i64> {
     let mm = require_f64(args, field)?;
-    if !mm.is_finite() || (mm * 1e6).round().abs() > LIMIT as f64 {
+    if (mm * 1e6).round().abs() > LIMIT as f64 {
         return Err(invalid_arg(
             field,
             &format!(

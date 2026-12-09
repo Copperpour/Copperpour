@@ -2845,14 +2845,14 @@ impl KiCadIpcClient {
                     .iter()
                     .filter_map(|layer| layer.size.as_ref())
                     .map(|size| nm_to_mm(size.x_nm.max(size.y_nm)))
-                    .filter(|diameter| diameter.is_finite() && *diameter > 0.0)
+                    .filter(|diameter| *diameter > 0.0)
                     .reduce(f64::max)
             });
             let via_drill_mm = via_stack
                 .and_then(|stack| stack.drill.as_ref())
                 .and_then(|drill| drill.diameter.as_ref())
                 .map(|diameter| nm_to_mm(diameter.x_nm.max(diameter.y_nm)))
-                .filter(|diameter| diameter.is_finite() && *diameter > 0.0);
+                .filter(|diameter| *diameter > 0.0);
             let class_name = if class.name.is_empty() {
                 class.constituents.join("+")
             } else {
@@ -2866,11 +2866,11 @@ impl KiCadIpcClient {
                     track_width_mm: board
                         .and_then(|settings| settings.track_width.as_ref())
                         .map(|distance| nm_to_mm(distance.value_nm))
-                        .filter(|value| value.is_finite() && *value > 0.0),
+                        .filter(|value| *value > 0.0),
                     clearance_mm: board
                         .and_then(|settings| settings.clearance.as_ref())
                         .map(|distance| nm_to_mm(distance.value_nm))
-                        .filter(|value| value.is_finite() && *value >= 0.0),
+                        .filter(|value| *value >= 0.0),
                     via_diameter_mm,
                     via_drill_mm,
                 },
