@@ -102,7 +102,9 @@ pub fn tools() -> Vec<ToolDef> {
             "audit_manufacturing",
             "DFM checks for the configured fab house: component spacing, silkscreen overlap, \
              via-in-pad, acid traps, board outline issues. Reads the saved .kicad_pcb file on \
-             disk (unsaved KiCad editor changes are excluded) and reports provenance.",
+             disk (unsaved KiCad editor changes are excluded) and reports provenance. The \
+             minimum track width set in the .kicad_pro beside the board is compared with the \
+             fab's; `diagnostics` says when it could not be read.",
             json!({
                 "type": "object",
                 "properties": {
@@ -704,39 +706,54 @@ async fn handle_audit_manufacturing(
     let silkscreen_issues = check_silkscreen_overlap(&content, &tree);
     findings.extend(silkscreen_issues);
 
-    // Check design rules in setup section
-    let _setup = tree.find("setup");
-    if let Some(_setup) = _setup {
-        // Check trace width
-        if let Some(trace_min) = find_design_rule_value(&content, "min_trace_width") {
+    // The minimum track width rule, which KiCad keeps in the project file
+    let mut diagnostics = Vec::new();
+    let project_settings = match super::verification::project_min_track_width(&board_path) {
+        Ok(trace_min) => {
             if trace_min < min_trace {
                 findings.push(AuditFinding {
                     severity: "error",
                     category: "dfm",
                     component: None,
                     issue: format!(
-                        "Minimum trace width ({:.3}mm) is below {} capability ({:.3}mm)",
-                        trace_min, fab_house, min_trace
+                        "Configured minimum track width ({trace_min}mm) is below \
+                         {fab_house} capability ({min_trace:.3}mm)"
                     ),
                     recommendation: format!(
-                        "Increase minimum trace width to at least {:.3}mm",
-                        min_trace
+                        "Increase the minimum track width to at least {min_trace:.3}mm"
                     ),
                 });
             }
+            super::board_source::FROM_PROJECT_FILE
         }
-    }
+        Err(reason) => {
+            diagnostics.push(json!({
+                "code": "min_track_width_not_compared",
+                "source": board_path.with_extension("kicad_pro").display().to_string(),
+                "message": format!(
+                    "the configured minimum track width was not compared with {fab_house} \
+                     capability ({min_trace:.3}mm): {reason}. Save the project with a minimum \
+                     track width (Board Setup > Design Rules > Constraints) beside the board"
+                )
+            }));
+            super::board_source::FROM_UNAVAILABLE
+        }
+    };
 
     let mut body = json!({
         "audit": "manufacturing",
         "fab_house": fab_house,
         "components": { "front": front_count, "back": back_count },
         "findings": findings,
+        "diagnostics": diagnostics,
         "summary": format!("{} DFM issues found for {}.", findings.len(), fab_house)
     });
     super::board_source::provenance(
         &mut body,
-        json!({ "board": super::board_source::FROM_SAVED_BOARD }),
+        json!({
+            "board": super::board_source::FROM_SAVED_BOARD,
+            "project_settings": project_settings,
+        }),
         super::board_source::saved_snapshot_evidence(ctx, &board_path),
     );
     Ok(CallToolResult::text(serde_json::to_string(&body).unwrap()))
@@ -1280,6 +1297,7 @@ async fn handle_run_design_review(
 
     let mut board_coverage = None;
     let mut drc_summary = None;
+    let mut project_settings = json!(super::board_source::FROM_UNAVAILABLE);
     if let Some(board) = args["board"].as_str() {
         let board_path = PathBuf::from(board);
         match inspect_board_coverage(&board_path) {
@@ -1318,6 +1336,17 @@ async fn handle_run_design_review(
 
         let mut manufacturing = AuditAggregate::new("manufacturing");
         let result = handle_audit_manufacturing(args, ctx).await;
+        if let Some(body) = result.as_ref().ok().and_then(result_body) {
+            // A check the audit could not run, such as the minimum track width.
+            diagnostics.extend(
+                body["diagnostics"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+            );
+            project_settings = body["sources"]["project_settings"].clone();
+        }
         manufacturing.record(&board_path, result, &mut diagnostics);
         audits.push(manufacturing);
 
@@ -1490,6 +1519,7 @@ async fn handle_run_design_review(
                 } else {
                     super::board_source::FROM_UNAVAILABLE
                 },
+                "project_settings": project_settings,
             }),
             evidence,
         )
@@ -1963,14 +1993,6 @@ fn check_silkscreen_overlap(
         }
     }
     findings
-}
-
-fn find_design_rule_value(content: &str, rule_name: &str) -> Option<f64> {
-    let pat = format!("({} ", rule_name);
-    let pos = content.find(&pat)?;
-    let after = &content[pos + pat.len()..];
-    let end = after.find(')')?;
-    after[..end].trim().parse().ok()
 }
 
 /// The JSON body of a successful audit result, or `None` for an error or a
@@ -2593,6 +2615,101 @@ mod review_completion_tests {
                 .iter()
                 .any(|item| item["code"] == "zero_pads"),
             "a board with pads must not be flagged as unread: {report}"
+        );
+    }
+
+    /// #1354: KiCad 10 keeps the minimum track width in the project file and
+    /// writes none into the board, so the manufacturing audit reads it there,
+    /// and the review says when it could not.
+    #[tokio::test]
+    async fn the_manufacturing_audit_compares_the_project_minimum_track_width() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("clean.kicad_sch");
+        let board = tmp.path().join("board.kicad_pcb");
+        let project_path = board.with_extension("kicad_pro");
+        std::fs::write(
+            &root,
+            single_unit_schematic("Resistor_SMD:R_0603_1608Metric"),
+        )
+        .unwrap();
+        std::fs::write(
+            &board,
+            include_str!("../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"),
+        )
+        .unwrap();
+        let track_findings = |result: &Value| -> Vec<Value> {
+            result["design_review"]["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|finding| {
+                    finding["audit"] == "manufacturing"
+                        && finding["issue"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("minimum track width"))
+                })
+                .cloned()
+                .collect()
+        };
+        let not_compared = |result: &Value| -> Vec<Value> {
+            result["design_review"]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["code"] == "min_track_width_not_compared")
+                .cloned()
+                .collect()
+        };
+
+        let missing = review(&root, Some(&board)).await;
+        assert_eq!(missing["sources"]["project_settings"], "unavailable");
+        assert!(track_findings(&missing).is_empty(), "{missing}");
+        let diagnostics = not_compared(&missing);
+        assert_eq!(diagnostics.len(), 1, "{missing}");
+        assert_eq!(diagnostics[0]["source"], project_path.display().to_string());
+        let message = diagnostics[0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("was not compared with jlcpcb capability (0.127mm)")
+                && message.contains("could not be read"),
+            "{message}"
+        );
+
+        let mut project: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
+        ))
+        .unwrap();
+        std::fs::write(&project_path, project.to_string()).unwrap();
+        let within = review(&root, Some(&board)).await;
+        assert_eq!(within["sources"]["project_settings"], "project_file");
+        assert!(not_compared(&within).is_empty(), "{within}");
+        assert!(
+            track_findings(&within).is_empty(),
+            "KiCad's 0.2mm is within 0.127mm: {within}"
+        );
+
+        project["board"]["design_settings"]["rules"]["min_track_width"] = json!(0.05);
+        std::fs::write(&project_path, project.to_string()).unwrap();
+        let below = track_findings(&review(&root, Some(&board)).await);
+        assert_eq!(below.len(), 1, "{below:?}");
+        assert_eq!(below[0]["severity"], "error");
+        assert_eq!(
+            below[0]["issue"],
+            "Configured minimum track width (0.05mm) is below jlcpcb capability (0.127mm)"
+        );
+
+        let rules = project["board"]["design_settings"]["rules"]
+            .as_object_mut()
+            .unwrap();
+        rules.remove("min_track_width");
+        std::fs::write(&project_path, project.to_string()).unwrap();
+        let unset = not_compared(&review(&root, Some(&board)).await);
+        assert_eq!(unset.len(), 1, "{unset:?}");
+        assert!(
+            unset[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("has no numeric board.design_settings.rules.min_track_width"),
+            "{unset:?}"
         );
     }
 
