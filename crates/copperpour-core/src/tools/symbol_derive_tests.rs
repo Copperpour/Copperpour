@@ -307,6 +307,33 @@ async fn kicads_slash_escape_names_the_same_symbol() {
     }
 }
 
+/// KiCad saves by inheritance depth, then by the name as it reads it
+/// (`SCH_IO_KICAD_SEXPR_LIB_CACHE::Save`, #1359): `BAT54C` stored as
+/// `BAT54{slash}C` reads `BAT54/C`, which sorts before `BAT54A`, so the new
+/// `BAT54A` goes after it, and a new `BAT54{slash}D`, read `BAT54/D`, goes
+/// between it and `BAT54J`.
+#[tokio::test]
+async fn the_save_order_reads_names_as_kicad_does() {
+    for name in ["BAT54A", "BAT54{slash}D"] {
+        let (_dir, path) = library();
+        std::fs::write(&path, spelled(DERIVED, "BAT54C", "BAT54{slash}C")).unwrap();
+        let (refused, body) = derive(&path, json!({"parent": "D_Schottky", "name": name})).await;
+        assert!(!refused, "{body}");
+        let written = std::fs::read_to_string(&path).unwrap();
+        let names: Vec<String> = entries(&written).into_iter().map(|e| e.name).collect();
+        let expected = [
+            "D_Schottky",
+            "GND",
+            "BAT54{slash}C",
+            name,
+            "BAT54J",
+            "GND_ISO",
+            "AAA",
+        ];
+        assert_eq!(names, expected, "{written}");
+    }
+}
+
 /// A chain whose `(extends …)` names its parent in the other spelling is
 /// followed as KiCad links it (#1304). `AAA` extends `B/1`, stored as
 /// `B{slash}1`, which extends `D_Schottky`: a symbol derived from `AAA` shows

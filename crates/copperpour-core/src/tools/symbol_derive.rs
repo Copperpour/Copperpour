@@ -21,9 +21,9 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::footprint_metadata::quote_string;
 use crate::tools::symbol_fields::{
-    header, parse_mandatory_fields, parse_symbol_fields, prepare_symbol_fields, quoted_as_stored,
-    same_symbol, symbol_block, symbol_fields_mismatch, symbol_properties, uncertain, unusable,
-    write_checked_readback,
+    header, kicad_name, parse_mandatory_fields, parse_symbol_fields, prepare_symbol_fields,
+    quoted_as_stored, same_symbol, symbol_block, symbol_fields_mismatch, symbol_properties,
+    uncertain, unusable, write_checked_readback,
 };
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_sexp::writer::find_direct_child_blocks;
@@ -246,8 +246,9 @@ pub(super) fn indent_at(source: &str, offset: usize) -> &str {
 }
 
 /// `source` with `block` (a top-level symbol, its first line unindented)
-/// where KiCad's save order puts a symbol of `key` (inheritance depth, name):
-/// after every symbol before it, before the first one after it.
+/// where KiCad's save order puts a symbol of `key` (inheritance depth, name),
+/// names compared as KiCad reads them ([`kicad_name`]): after every symbol
+/// before it, before the first one after it.
 pub(super) fn insert_in_save_order(
     source: &str,
     library: &[Entry],
@@ -256,9 +257,10 @@ pub(super) fn insert_in_save_order(
     indent: &str,
     newline: &str,
 ) -> String {
+    let key = (key.0, kicad_name(&key.1));
     let next = library
         .iter()
-        .filter(|entry| (depth(library, &entry.name), entry.name.clone()) > key)
+        .filter(|entry| (depth(library, &entry.name), kicad_name(&entry.name)) > key)
         .min_by_key(|entry| entry.block.0);
     match next {
         Some(next) => {

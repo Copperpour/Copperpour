@@ -5,6 +5,7 @@ use super::search_and_info::top_level_symbol_names;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::footprint_metadata::quote_string;
+use crate::tools::symbol_fields::{quoted_as_stored, same_symbol};
 use crate::tools::{get_path, require_str, ToolContext};
 use copperpour_schematic_editor::types::fmt_f64;
 pub(crate) use copperpour_sexp::geometry::is_on_schematic_pin_grid as is_on_symbol_grid;
@@ -2038,14 +2039,18 @@ pub(crate) async fn handle_create_symbol(
     let content = match &read {
         Some(source) => {
             // KiCad keeps one of two same-named symbols on its next save,
-            // without saying which (#123).
-            if top_level_symbol_names(source)?.iter().any(|n| n == name) {
+            // without saying which (#123); it reads `{slash}` as '/'.
+            if let Some(existing) = top_level_symbol_names(source)?
+                .into_iter()
+                .find(|n| same_symbol(n, name))
+            {
                 return Ok(crate::tools::invalid_arg(
                     "name",
                     &format!(
-                        "'{}' already defines symbol '{name}'; pick another name or \
-                         delete_symbol it first",
-                        lib_path.display()
+                        "'{}' already defines symbol {}; pick another name or delete_symbol \
+                         it first",
+                        lib_path.display(),
+                        quoted_as_stored(name, &existing)
                     ),
                 ));
             }

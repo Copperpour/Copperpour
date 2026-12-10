@@ -22,6 +22,5 @@ when KiCad loads the library.
   and the library holds that parent once, `get_symbol_info` and `derive_symbol` now
   follow it: the answer has the root's pins and `graphics`, and the `attributes` of an
   immediate parent written that way. `derive_symbol` counts the inheritance depth
-  through it to choose where a new symbol goes in KiCad's save order (symbols of one
-  depth still sort by their name as written), and finds a loop, a power root, keywords
-  and footprint filters through it.
+  through it to choose where a new symbol goes in KiCad's save order, and finds a loop,
+  a power root, keywords and footprint filters through it.

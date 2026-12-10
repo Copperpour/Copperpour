@@ -6,13 +6,14 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::footprint_metadata::quote_string;
 use crate::tools::symbol_fields::{
-    header, name_and_value_spans, quoted_as_stored, same_symbol, symbol_block, unusable,
-    write_checked,
+    header, kicad_name, name_and_value_spans, quoted_as_stored, same_symbol, symbol_block,
+    unusable, write_checked,
 };
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_sexp::writer::find_direct_child_blocks;
 use copperpour_sexp::{apply_edits, parse_sexp, SexpEdit, SexpNode};
 use serde_json::json;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 const OPERATION: &str = "rename_symbol";
@@ -22,11 +23,12 @@ pub(crate) fn tool() -> ToolDef {
         "rename_symbol",
         "Rename a symbol in its .kicad_sym library, as KiCad's symbol editor does: the symbol \
          and its unit blocks take the new name, symbols derived from it extend the new name, \
-         and its Value changes too when it equals the old name. The new name is stored as \
-         KiCad stores it, with \\ < > : \" escaped ({colon} for ':'); 'name' in the answer is \
-         the stored name. Refuses a name already in the library, reading '{slash}' as '/' as \
-         KiCad does, and a symbol the library holds in both spellings. Only this library \
-         changes: symbols placed in schematics keep the old library id, as in KiCad.",
+         and its Value changes too when it equals the old name as KiCad reads it. The new \
+         name is stored as KiCad stores it, with \\ < > : \" escaped ({colon} for ':'); 'name' \
+         in the answer is the stored name. Refuses a name already in the library, reading \
+         '{slash}' as '/' as KiCad does, and a symbol the library holds in both spellings. \
+         Only this library changes: symbols placed in schematics keep the old library id, as \
+         in KiCad.",
         json!({
             "type": "object",
             "properties": {
@@ -249,7 +251,7 @@ fn renamed_library(source: &str, old: &str, new: &str) -> Result<Renamed, String
         })
         .collect();
     let depths = depths(&symbols);
-    let key = |index: usize, names: &[&str]| (depths[index], names[index].to_string());
+    let key = |index: usize, names: &[&str]| (depths[index], kicad_name(names[index]).into_owned());
     let names_before: Vec<&str> = symbols.iter().map(|symbol| symbol.name.as_str()).collect();
     let in_kicad_order =
         (1..symbols.len()).all(|index| key(index - 1, &names_before) < key(index, &names_before));
@@ -282,7 +284,8 @@ fn renamed_library(source: &str, old: &str, new: &str) -> Result<Renamed, String
 }
 
 /// The renamed symbol's own block: its name, its unit blocks' names, and its
-/// Value when that equals the old name.
+/// Value when that equals the old name as KiCad reads it; with the Value's
+/// text before and after when it changed.
 pub(super) fn renamed_block(
     block: &str,
     old: &str,
@@ -329,12 +332,14 @@ pub(super) fn renamed_block(
                     .get(first)
                     .and_then(SexpNode::as_str)
                     .is_some_and(|name| name.eq_ignore_ascii_case("Value"));
+                // KiCad compares the Value with the name as it read it
+                // (`SYMBOL_EDITOR_CONTROL::RenameSymbol`).
                 let text = node.get(first + 1).and_then(SexpNode::as_str);
-                if is_value && text == Some(old) {
+                if let Some(text) = text.filter(|text| is_value && *text == kicad_name(old)) {
                     let (_, (value_start, value_end)) = name_and_value_spans(block, start, private)
                         .ok_or("its Value cannot be read")?;
                     edits.push(SexpEdit::replace(value_start, value_end, quote_string(new)));
-                    value = Some((old.to_string(), new.to_string()));
+                    value = Some((text.to_string(), new.to_string()));
                 }
             }
             _ => {}
@@ -363,11 +368,12 @@ fn name_span(source: &str, start: usize) -> Option<(usize, usize)> {
 }
 
 /// Each symbol's inheritance depth: 0 for a root, its parent's plus one for a
-/// derived symbol (`LIB_SYMBOL::GetInheritanceDepth`).
+/// derived symbol (`LIB_SYMBOL::GetInheritanceDepth`), parents found by the
+/// name as KiCad reads it.
 fn depths(symbols: &[Symbol]) -> Vec<usize> {
-    let parents: BTreeMap<&str, Option<&str>> = symbols
+    let parents: BTreeMap<Cow<'_, str>, Option<&str>> = symbols
         .iter()
-        .map(|symbol| (symbol.name.as_str(), symbol.extends.as_deref()))
+        .map(|symbol| (kicad_name(&symbol.name), symbol.extends.as_deref()))
         .collect();
     symbols
         .iter()
@@ -379,7 +385,7 @@ fn depths(symbols: &[Symbol]) -> Vec<usize> {
                 if depth > symbols.len() {
                     break;
                 }
-                current = parents.get(parent).copied().flatten();
+                current = parents.get(&kicad_name(parent)).copied().flatten();
             }
             depth
         })

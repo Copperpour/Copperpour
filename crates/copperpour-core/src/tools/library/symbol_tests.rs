@@ -193,6 +193,36 @@ async fn widening_the_body_slides_pins_out_to_meet_it() {
     }
 }
 
+/// KiCad reads `{slash}` as '/' in a symbol's name, so a library holding
+/// `D{slash}1` already defines `D/1` (#1359): `create_symbol` refuses it
+/// through `tools/call`, with no issue report, and writes nothing.
+#[tokio::test]
+async fn create_symbol_refuses_a_name_the_library_has_in_the_other_spelling() {
+    let source = crate::test_support::spelled(
+        include_str!("../../../tests/fixtures/derive_symbol_kicad10.kicad_sym"),
+        "D_Schottky",
+        "D{slash}1",
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("Parts.kicad_sym");
+    std::fs::write(&lib, &source).unwrap();
+    let args = json!({
+        "library_path": lib, "name": "D/1", "reference_prefix": "D",
+        "pins": [{"number": "1", "name": "A", "type": "passive", "x": 0, "y": 0}]
+    });
+    let (is_error, body, captured) = crate::test_support::served_tool("create_symbol", args).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "name", "{body}");
+    assert!(
+        body.to_string()
+            .contains("already defines symbol 'D/1' (stored as 'D{slash}1')"),
+        "{body}"
+    );
+    assert_eq!(captured, 0, "{body}");
+    assert_eq!(std::fs::read_to_string(&lib).unwrap(), source);
+}
+
 #[tokio::test]
 async fn create_symbol_emits_body_and_shows_pins() {
     let tmp = tempfile::tempdir().unwrap();
