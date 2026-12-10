@@ -48,6 +48,17 @@ Socket path from `KICAD_API_SOCKET` (set by KiCad for plugins). Full CRUD on boa
 layers and design rules. Schematic-editor IPC is export-only (SVG, PDF, BOM, netlist) —
 no item CRUD.
 
+Because KiCad tracks at most one open commit per IPC client name and every client in a
+Copperpour server process shares `copperpour-<pid>`, `client/gate.rs` serializes commit
+windows (`run_commit*`) per normalized endpoint URL. While a commit window is active
+(from pre-commit snapshot or `BeginCommit` through publish, drop, or late-reply
+recovery), other requests and commits on that same endpoint wait. This prevents
+concurrent HTTP or mixed stdio+HTTP calls from staging writes into another call's open
+commit, colliding on KiCad's single-open-commit limit, or reading half-staged state.
+Requests on distinct endpoints do not block each other. This gate coordinates requests
+within one Copperpour server process only; separate processes and manual KiCad edits
+remain external and are caught by per-tool revision checks where supported.
+
 ### S-expression file editing (schematic, offline)
 
 - Direct `.kicad_sch` read/write; symbols embedded from KiCad 10's `.kicad_symdir`,

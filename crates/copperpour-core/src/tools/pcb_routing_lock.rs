@@ -205,6 +205,8 @@ fn apply(
     };
     let mut stale_inside = false;
     let mut update_attempted = false;
+    #[cfg(test)]
+    tests::wait_before_commit(path);
     let committed = client.run_commit_recovering_checked_in(document.clone(), undo, |scoped| {
         if read_inside(board_snapshot(scoped, document))? != contents
             || read_inside(read_back(scoped, document, &ids))? != before

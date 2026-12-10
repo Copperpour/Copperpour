@@ -107,6 +107,7 @@ impl KiCadIpcClient {
         budget: std::time::Duration,
         checked: bool,
     ) -> Result<T> {
+        let _commit_guard = self.acquire_commit_gate();
         let snapshot = || {
             anyhow::ensure!(
                 self.get_board_document()? == document,
@@ -301,6 +302,11 @@ impl KiCadIpcClient {
     }
 
     /// Begin a commit (undo group).
+    ///
+    /// Prefer [`Self::run_commit`] and its checked/recovering variants, which
+    /// hold the per-endpoint commit gate across the whole commit window so
+    /// concurrent tool calls cannot mix commits or collide on KiCad's
+    /// single-open-commit-per-client-name limit.
     pub fn begin_commit(&self) -> Result<String> {
         self.begin_commit_with_reply_policy(false)
     }
@@ -448,6 +454,7 @@ impl KiCadIpcClient {
         operation: impl FnOnce(&Self) -> Result<T>,
         checked: bool,
     ) -> Result<T> {
+        let _commit_guard = self.acquire_commit_gate();
         let commit_id = self.begin_commit_with_reply_policy(checked)?;
         use kiapi::common::commands::CommitAction::{CmaCommit, CmaDrop};
         let finish = |action, message| {
@@ -963,5 +970,957 @@ mod recovery_tests {
         control.close();
         worker.join().unwrap();
         outcome.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod concurrency_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PublishedCommit {
+        description: String,
+        item_uuids: Vec<String>,
+    }
+
+    struct CommitMockState {
+        next_commit: usize,
+        /// Open commit per `client_name`: `(commit_id, staged_item_uuids)`.
+        open_by_client: HashMap<String, (String, Vec<String>)>,
+        published: Vec<PublishedCommit>,
+        /// Event trace: `"begin:<id>"`, `"update:<uuid>"`, `"commit:<id>"`,
+        /// `"drop:<id>"`, `"ping"`, `"get_version"`, `"snapshot"`.
+        events: Vec<String>,
+        /// Optional pause hook invoked when `Ping` arrives (releases via channel).
+        ping_entered: Option<std::sync::mpsc::Sender<()>>,
+        ping_release: Option<std::sync::mpsc::Receiver<()>>,
+        /// Optional delay applied to `UpdateItems` so `run_commit_recovering_with_limits`
+        /// triggers late-reply recovery.
+        update_delay: Duration,
+        /// Optional hook fired once `BeginCommit` completes.
+        begin_entered: Option<std::sync::mpsc::Sender<()>>,
+        /// Optional pause hook invoked when `SaveDocumentToString` arrives.
+        snapshot_entered: Option<std::sync::mpsc::Sender<()>>,
+        snapshot_release: Option<std::sync::mpsc::Receiver<()>>,
+        /// Optional pause hook invoked when `GetBoardEnabledLayers` arrives.
+        enabled_layers_entered: Option<std::sync::mpsc::Sender<()>>,
+        enabled_layers_release: Option<std::sync::mpsc::Receiver<()>>,
+    }
+
+    struct CommitMock {
+        address: String,
+        state: Arc<Mutex<CommitMockState>>,
+        control: nng::Socket,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl CommitMock {
+        fn start() -> Self {
+            Self::start_with(|_| {})
+        }
+
+        fn start_tcp() -> Self {
+            Self::start_on(None, |_| {})
+        }
+
+        fn start_with(configure: impl FnOnce(&mut CommitMockState)) -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let address = format!(
+                "inproc://commit-concurrency-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
+            Self::start_on(Some(address), configure)
+        }
+
+        fn start_on(
+            inproc_address: Option<String>,
+            configure: impl FnOnce(&mut CommitMockState),
+        ) -> Self {
+            let server = nng::Socket::new(nng::Protocol::Rep0).unwrap();
+            let address = match inproc_address {
+                Some(addr) => {
+                    server.listen(&addr).unwrap();
+                    addr
+                }
+                None => {
+                    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                    let port = probe.local_addr().unwrap().port();
+                    drop(probe);
+                    let addr = format!("tcp://127.0.0.1:{port}");
+                    server.listen(&addr).unwrap();
+                    addr
+                }
+            };
+            let control = server.clone();
+            let mut initial = CommitMockState {
+                next_commit: 0,
+                open_by_client: HashMap::new(),
+                published: Vec::new(),
+                events: Vec::new(),
+                ping_entered: None,
+                ping_release: None,
+                update_delay: Duration::ZERO,
+                begin_entered: None,
+                snapshot_entered: None,
+                snapshot_release: None,
+                enabled_layers_entered: None,
+                enabled_layers_release: None,
+            };
+            configure(&mut initial);
+            let state = Arc::new(Mutex::new(initial));
+            let shared = Arc::clone(&state);
+            let doc = dummy_doc();
+            let worker = std::thread::spawn(move || {
+                while let Ok(raw) = server.recv() {
+                    let req = kiapi::common::ApiRequest::decode(raw.as_slice()).unwrap();
+                    let client_name = req
+                        .header
+                        .as_ref()
+                        .map(|h| h.client_name.clone())
+                        .unwrap_or_default();
+                    let msg = req.message.unwrap();
+                    let name = msg.type_url.rsplit('.').next().unwrap();
+                    let mut resp = kiapi::common::ApiResponse {
+                        status: Some(kiapi::common::ApiResponseStatus {
+                            status: kiapi::common::ApiStatusCode::AsOk as i32,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    };
+                    let mut post_delay = Duration::ZERO;
+                    let mut ping_wait = None;
+                    let mut begin_signal = None;
+                    let mut snapshot_wait = None;
+                    let mut enabled_layers_wait = None;
+                    {
+                        let mut guard = shared.lock().unwrap();
+                        match name {
+                            "GetOpenDocuments" => {
+                                resp.message = Some(pack_any(
+                                    &kiapi::common::commands::GetOpenDocumentsResponse {
+                                        documents: vec![doc.clone()],
+                                    },
+                                    "kiapi.common.commands.GetOpenDocumentsResponse",
+                                ));
+                            }
+                            "SaveDocumentToString" => {
+                                guard.events.push("snapshot".into());
+                                if let Some(tx) = guard.snapshot_entered.take() {
+                                    let _ = tx.send(());
+                                }
+                                snapshot_wait = guard.snapshot_release.take();
+                                let fixture = include_str!(
+                                    "../../../copperpour-sexp/tests/fixtures/gr_poly_outline.kicad_pcb"
+                                );
+                                resp.message = Some(pack_any(
+                                    &kiapi::common::commands::SavedDocumentResponse {
+                                        document: Some(doc.clone()),
+                                        contents: fixture.into(),
+                                    },
+                                    "kiapi.common.commands.SavedDocumentResponse",
+                                ));
+                            }
+                            "BeginCommit" => {
+                                if guard.open_by_client.contains_key(&client_name) {
+                                    let st = resp.status.as_mut().unwrap();
+                                    st.status = kiapi::common::ApiStatusCode::AsBadRequest as i32;
+                                    st.error_message = "commit already in progress".into();
+                                } else {
+                                    guard.next_commit += 1;
+                                    let id = format!("c{}", guard.next_commit);
+                                    guard.events.push(format!("begin:{id}"));
+                                    guard
+                                        .open_by_client
+                                        .insert(client_name, (id.clone(), Vec::new()));
+                                    begin_signal = guard.begin_entered.take();
+                                    resp.message = Some(pack_any(
+                                        &kiapi::common::commands::BeginCommitResponse {
+                                            id: Some(kiapi::common::types::Kiid { value: id }),
+                                        },
+                                        "kiapi.common.commands.BeginCommitResponse",
+                                    ));
+                                }
+                            }
+                            "UpdateItems" => {
+                                let cmd = kiapi::common::commands::UpdateItems::decode(
+                                    msg.value.as_slice(),
+                                )
+                                .unwrap();
+                                let mut uuids = Vec::new();
+                                let mut results = Vec::new();
+                                for item in &cmd.items {
+                                    let track =
+                                        kiapi::board::types::Track::decode(item.value.as_slice())
+                                            .unwrap();
+                                    let uuid = track.id.unwrap().value;
+                                    uuids.push(uuid.clone());
+                                    guard.events.push(format!("update:{uuid}"));
+                                    results.push(kiapi::common::commands::ItemUpdateResult {
+                                        status: Some(kiapi::common::commands::ItemStatus {
+                                            code: kiapi::common::commands::ItemStatusCode::IscOk
+                                                as i32,
+                                            error_message: String::new(),
+                                        }),
+                                        item: Some(item.clone()),
+                                    });
+                                }
+                                if let Some((_, staged)) =
+                                    guard.open_by_client.get_mut(&client_name)
+                                {
+                                    staged.extend(uuids);
+                                }
+                                post_delay = guard.update_delay;
+                                guard.update_delay = Duration::ZERO;
+                                resp.message = Some(pack_any(
+                                    &kiapi::common::commands::UpdateItemsResponse {
+                                        header: cmd.header,
+                                        status: kiapi::common::types::ItemRequestStatus::IrsOk
+                                            as i32,
+                                        updated_items: results,
+                                    },
+                                    "kiapi.common.commands.UpdateItemsResponse",
+                                ));
+                            }
+                            "EndCommit" => {
+                                let cmd = kiapi::common::commands::EndCommit::decode(
+                                    msg.value.as_slice(),
+                                )
+                                .unwrap();
+                                let id = cmd.id.unwrap().value;
+                                match guard.open_by_client.remove(&client_name) {
+                                    Some((open_id, staged)) if open_id == id => {
+                                        if cmd.action
+                                            == kiapi::common::commands::CommitAction::CmaCommit
+                                                as i32
+                                        {
+                                            guard.events.push(format!("commit:{id}"));
+                                            guard.published.push(PublishedCommit {
+                                                description: cmd.message,
+                                                item_uuids: staged,
+                                            });
+                                        } else {
+                                            guard.events.push(format!("drop:{id}"));
+                                        }
+                                        resp.message = Some(pack_any(
+                                            &kiapi::common::commands::EndCommitResponse {},
+                                            "kiapi.common.commands.EndCommitResponse",
+                                        ));
+                                    }
+                                    _ => {
+                                        let st = resp.status.as_mut().unwrap();
+                                        st.status =
+                                            kiapi::common::ApiStatusCode::AsBadRequest as i32;
+                                        st.error_message = "no matching open commit".into();
+                                    }
+                                }
+                            }
+                            "Ping" => {
+                                guard.events.push("ping".into());
+                                if let Some(tx) = guard.ping_entered.take() {
+                                    let _ = tx.send(());
+                                }
+                                ping_wait = guard.ping_release.take();
+                            }
+                            "GetVersion" => {
+                                guard.events.push("get_version".into());
+                                resp.message = Some(pack_any(
+                                    &kiapi::common::commands::GetVersionResponse {
+                                        version: Some(kiapi::common::types::KiCadVersion {
+                                            major: 10,
+                                            minor: 0,
+                                            patch: 8,
+                                            full_version: "10.0.8".into(),
+                                        }),
+                                    },
+                                    "kiapi.common.commands.GetVersionResponse",
+                                ));
+                            }
+                            "GetBoardEnabledLayers" => {
+                                guard.events.push("get_enabled_layers".into());
+                                if let Some(tx) = guard.enabled_layers_entered.take() {
+                                    let _ = tx.send(());
+                                }
+                                enabled_layers_wait = guard.enabled_layers_release.take();
+                                resp.message = Some(pack_any(
+                                    &kiapi::board::commands::BoardEnabledLayersResponse {
+                                        copper_layer_count: 2,
+                                        layers: vec![
+                                            kiapi::board::types::BoardLayer::BlFCu as i32,
+                                            kiapi::board::types::BoardLayer::BlBCu as i32,
+                                        ],
+                                    },
+                                    "kiapi.board.commands.BoardEnabledLayersResponse",
+                                ));
+                            }
+                            "GetBoardLayerName" => {
+                                guard.events.push("get_board_layer_name".into());
+                                resp.message = Some(pack_any(
+                                    &kiapi::board::commands::BoardLayerNameResponse {
+                                        name: "Custom.Cu".into(),
+                                    },
+                                    "kiapi.board.commands.BoardLayerNameResponse",
+                                ));
+                            }
+                            other => panic!("unexpected command {other}"),
+                        }
+                    }
+                    if let Some(tx) = begin_signal {
+                        let _ = tx.send(());
+                    }
+                    if !post_delay.is_zero() {
+                        std::thread::sleep(post_delay);
+                    }
+                    if let Some(rx) = ping_wait {
+                        let _ = rx.recv_timeout(Duration::from_secs(5));
+                    }
+                    if let Some(rx) = snapshot_wait {
+                        let _ = rx.recv_timeout(Duration::from_secs(5));
+                    }
+                    if let Some(rx) = enabled_layers_wait {
+                        let _ = rx.recv_timeout(Duration::from_secs(5));
+                    }
+                    if server.send(resp.encode_to_vec().as_slice()).is_err() {
+                        break;
+                    }
+                }
+            });
+            Self {
+                address,
+                state,
+                control,
+                worker: Some(worker),
+            }
+        }
+    }
+
+    impl Drop for CommitMock {
+        fn drop(&mut self) {
+            self.control.close();
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+
+    fn dummy_doc() -> kiapi::common::types::DocumentSpecifier {
+        kiapi::common::types::DocumentSpecifier {
+            r#type: kiapi::common::types::DocumentType::DoctypePcb as i32,
+            project: Some(kiapi::common::types::ProjectSpecifier {
+                name: "test".into(),
+                path: std::env::temp_dir().to_string_lossy().into_owned(),
+            }),
+            identifier: Some(
+                kiapi::common::types::document_specifier::Identifier::BoardFilename(
+                    "test.kicad_pcb".into(),
+                ),
+            ),
+        }
+    }
+
+    fn track_any(uuid: &str) -> prost_types::Any {
+        let mut track = crate::builders::build_track("", 0, "F.Cu", 0.25, 0.0, 0.0, 1.0, 0.0);
+        track.id = Some(kiapi::common::types::Kiid {
+            value: uuid.to_string(),
+        });
+        pack_any(&track, "kiapi.board.types.Track")
+    }
+
+    #[test]
+    fn overlapping_commits_on_same_endpoint_do_not_mix_or_collide() {
+        let mock = CommitMock::start();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let addr1 = mock.address.clone();
+        let t1 = std::thread::spawn(move || {
+            let client = KiCadIpcClient::new(addr1);
+            client.run_commit("first commit", |scoped| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                scoped.update_items_in(dummy_doc(), vec![track_any("item-a")])?;
+                Ok(())
+            })
+        });
+
+        // Wait until commit 1 has opened its commit on the KiCad double.
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let addr2 = mock.address.clone();
+        let t2 = std::thread::spawn(move || {
+            let client = KiCadIpcClient::new(addr2);
+            client.run_commit("second commit", |scoped| {
+                scoped.update_items_in(dummy_doc(), vec![track_any("item-b")])?;
+                Ok(())
+            })
+        });
+
+        // Give commit 2 a moment to contend while commit 1 is still open.
+        std::thread::sleep(Duration::from_millis(80));
+        release_tx.send(()).unwrap();
+
+        t1.join().unwrap().expect("commit 1 should succeed");
+        t2.join().unwrap().expect("commit 2 should succeed");
+
+        let state = mock.state.lock().unwrap();
+        assert_eq!(
+            state.published,
+            vec![
+                PublishedCommit {
+                    description: "first commit".into(),
+                    item_uuids: vec!["item-a".into()],
+                },
+                PublishedCommit {
+                    description: "second commit".into(),
+                    item_uuids: vec!["item-b".into()],
+                },
+            ],
+            "events: {:?}",
+            state.events
+        );
+        assert_eq!(
+            state.events,
+            vec![
+                "begin:c1",
+                "update:item-a",
+                "commit:c1",
+                "begin:c2",
+                "update:item-b",
+                "commit:c2",
+            ]
+        );
+    }
+
+    #[test]
+    fn outside_commit_request_waits_for_open_commit_and_cannot_stage_into_it() {
+        let mock = CommitMock::start();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let addr1 = mock.address.clone();
+        let t1 = std::thread::spawn(move || {
+            KiCadIpcClient::new(addr1).run_commit("guarded commit", |scoped| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                scoped.update_items_in(dummy_doc(), vec![track_any("commit-item")])?;
+                Ok(())
+            })
+        });
+
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let addr2 = mock.address.clone();
+        let t2 = std::thread::spawn(move || {
+            KiCadIpcClient::new(addr2).update_items_in(dummy_doc(), vec![track_any("outside-item")])
+        });
+        let addr3 = mock.address.clone();
+        let t3 = std::thread::spawn(move || KiCadIpcClient::new(addr3).ping());
+
+        std::thread::sleep(Duration::from_millis(80));
+        release_tx.send(()).unwrap();
+
+        t1.join().unwrap().unwrap();
+        t2.join().unwrap().unwrap();
+        assert!(t3.join().unwrap().unwrap());
+
+        let state = mock.state.lock().unwrap();
+        assert_eq!(
+            state.published,
+            vec![PublishedCommit {
+                description: "guarded commit".into(),
+                item_uuids: vec!["commit-item".into()],
+            }],
+            "outside-commit write must not stage into open commit; events: {:?}",
+            state.events
+        );
+        let commit_pos = state
+            .events
+            .iter()
+            .position(|e| e == "commit:c1")
+            .expect("commit:c1 recorded");
+        let outside_pos = state
+            .events
+            .iter()
+            .position(|e| e == "update:outside-item")
+            .expect("outside update recorded");
+        let ping_pos = state
+            .events
+            .iter()
+            .position(|e| e == "ping")
+            .expect("ping recorded");
+        assert!(
+            outside_pos > commit_pos && ping_pos > commit_pos,
+            "outside requests must run after commit closes; events: {:?}",
+            state.events
+        );
+    }
+
+    #[test]
+    fn commit_waits_for_in_flight_outside_commit_request() {
+        let (ping_entered_tx, ping_entered_rx) = std::sync::mpsc::channel::<()>();
+        let (ping_release_tx, ping_release_rx) = std::sync::mpsc::channel::<()>();
+        let mock = CommitMock::start_with(|state| {
+            state.ping_entered = Some(ping_entered_tx);
+            state.ping_release = Some(ping_release_rx);
+        });
+
+        let addr1 = mock.address.clone();
+        let ping_thread = std::thread::spawn(move || KiCadIpcClient::new(addr1).ping());
+        ping_entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+
+        let (commit_done_tx, commit_done_rx) = std::sync::mpsc::channel::<()>();
+        let addr2 = mock.address.clone();
+        let commit_thread = std::thread::spawn(move || {
+            let result = KiCadIpcClient::new(addr2).run_commit("after ping", |scoped| {
+                scoped.update_items_in(dummy_doc(), vec![track_any("item-after-ping")])?;
+                Ok(())
+            });
+            let _ = commit_done_tx.send(());
+            result
+        });
+
+        // Commit must still be waiting while the in-flight ping has not finished.
+        assert!(
+            commit_done_rx
+                .recv_timeout(Duration::from_millis(80))
+                .is_err(),
+            "commit must wait for in-flight outside-commit request"
+        );
+        ping_release_tx.send(()).unwrap();
+
+        assert!(ping_thread.join().unwrap().unwrap());
+        commit_thread.join().unwrap().unwrap();
+
+        let state = mock.state.lock().unwrap();
+        assert_eq!(
+            state.events,
+            vec!["ping", "begin:c1", "update:item-after-ping", "commit:c1"]
+        );
+    }
+
+    #[test]
+    fn outside_commit_request_with_deadline_times_out_before_sending_while_commit_is_open() {
+        let mock = CommitMock::start();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let addr1 = mock.address.clone();
+        let t1 = std::thread::spawn(move || {
+            KiCadIpcClient::new(addr1).run_commit("long commit", |_scoped| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            })
+        });
+
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_millis(60);
+        let error = KiCadIpcClient::new(mock.address.clone())
+            .get_kicad_version_before(Some(deadline))
+            .expect_err("deadline must expire while commit holds the endpoint gate");
+        assert!(
+            is_commit_gate_timeout(&error),
+            "pre-send wait timeout must carry CommitGateTimeout: {error:#}"
+        );
+        assert!(
+            error.downcast_ref::<IpcOutcomeUnknown>().is_none(),
+            "pre-send wait timeout must not be classified as uncertain: {error:#}"
+        );
+        assert!(
+            !is_transport_unreachable(&error),
+            "active commit must not be classified as unreachable: {error:#}"
+        );
+
+        release_tx.send(()).unwrap();
+        t1.join().unwrap().unwrap();
+
+        let state = mock.state.lock().unwrap();
+        assert!(
+            !state.events.iter().any(|e| e == "get_version"),
+            "timed-out request must never be sent over NNG; events: {:?}",
+            state.events
+        );
+    }
+
+    #[test]
+    fn late_reply_recovery_keeps_endpoint_gate_held_until_rollback_and_snapshot_complete() {
+        let (begin_tx, begin_rx) = std::sync::mpsc::channel::<()>();
+        let mock = CommitMock::start_with(|state| {
+            state.update_delay = Duration::from_millis(160);
+            state.begin_entered = Some(begin_tx);
+        });
+
+        let addr1 = mock.address.clone();
+        let t1 = std::thread::spawn(move || {
+            KiCadIpcClient::new(addr1).run_commit_recovering_with_limits(
+                dummy_doc(),
+                "late commit",
+                |scoped| {
+                    scoped.update_items_in(dummy_doc(), vec![track_any("late-item")])?;
+                    Ok(())
+                },
+                Duration::from_millis(60),
+                Duration::from_secs(3),
+                true,
+            )
+        });
+
+        // Wait until commit 1 has opened its commit and is about to hit the late reply.
+        begin_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let addr2 = mock.address.clone();
+        let t2 = std::thread::spawn(move || {
+            KiCadIpcClient::new(addr2).run_commit("follow-up commit", |scoped| {
+                scoped.update_items_in(dummy_doc(), vec![track_any("followup-item")])?;
+                Ok(())
+            })
+        });
+
+        let err = t1.join().unwrap().unwrap_err();
+        assert!(
+            err.downcast_ref::<IpcBatchRecovered>().is_some(),
+            "expected recovered late batch, got: {err:#}"
+        );
+        t2.join().unwrap().unwrap();
+
+        let state = mock.state.lock().unwrap();
+        assert_eq!(
+            state.events,
+            vec![
+                "snapshot",
+                "begin:c1",
+                "update:late-item",
+                "drop:c1",
+                "snapshot",
+                "begin:c2",
+                "update:followup-item",
+                "commit:c2",
+            ]
+        );
+        assert_eq!(
+            state.published,
+            vec![PublishedCommit {
+                description: "follow-up commit".into(),
+                item_uuids: vec!["followup-item".into()],
+            }]
+        );
+    }
+
+    #[test]
+    fn distinct_endpoints_do_not_serialize_against_each_other() {
+        let mock_a = CommitMock::start();
+        let mock_b = CommitMock::start();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let addr_a = mock_a.address.clone();
+        let t_a = std::thread::spawn(move || {
+            KiCadIpcClient::new(addr_a).run_commit("endpoint a", |scoped| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                scoped.update_items_in(dummy_doc(), vec![track_any("item-a")])?;
+                Ok(())
+            })
+        });
+
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Endpoint B completes while Endpoint A's commit is still paused open.
+        KiCadIpcClient::new(mock_b.address.clone())
+            .run_commit("endpoint b", |scoped| {
+                scoped.update_items_in(dummy_doc(), vec![track_any("item-b")])?;
+                Ok(())
+            })
+            .expect("distinct endpoint must not block on endpoint A");
+
+        release_tx.send(()).unwrap();
+        t_a.join().unwrap().unwrap();
+
+        assert_eq!(
+            mock_a.state.lock().unwrap().published[0].item_uuids,
+            vec!["item-a"]
+        );
+        assert_eq!(
+            mock_b.state.lock().unwrap().published[0].item_uuids,
+            vec!["item-b"]
+        );
+    }
+
+    #[test]
+    fn equivalent_endpoint_forms_share_one_gate() {
+        let bare = KiCadIpcClient::new("/tmp/copperpour-gate-norm/api.sock").dial_url();
+        let prefixed = KiCadIpcClient::new("ipc:///tmp/copperpour-gate-norm/api.sock").dial_url();
+        assert_eq!(bare, prefixed);
+        let gate_a = gate::EndpointGate::for_endpoint(&bare);
+        let gate_b = gate::EndpointGate::for_endpoint(&prefixed);
+        assert!(Arc::ptr_eq(&gate_a, &gate_b));
+    }
+
+    #[test]
+    fn panicking_commit_drops_and_releases_endpoint_gate_for_next_caller() {
+        let mock = CommitMock::start();
+        let addr1 = mock.address.clone();
+        let panicked = std::thread::spawn(move || {
+            let _: Result<()> =
+                KiCadIpcClient::new(addr1).run_commit("panicking commit", |scoped| {
+                    scoped.update_items_in(dummy_doc(), vec![track_any("panicked-item")])?;
+                    panic!("simulated panic inside commit");
+                });
+        })
+        .join();
+        assert!(panicked.is_err(), "first thread must have panicked");
+
+        // The endpoint gate must be released after unwind so a follow-up commit succeeds.
+        KiCadIpcClient::new(mock.address.clone())
+            .run_commit("after panic", |scoped| {
+                scoped.update_items_in(dummy_doc(), vec![track_any("recovered-item")])?;
+                Ok(())
+            })
+            .expect("follow-up commit must proceed after panicking commit unwinds");
+
+        let state = mock.state.lock().unwrap();
+        assert_eq!(
+            state.events,
+            vec![
+                "begin:c1",
+                "update:panicked-item",
+                "drop:c1",
+                "begin:c2",
+                "update:recovered-item",
+                "commit:c2",
+            ]
+        );
+        assert_eq!(
+            state.published,
+            vec![PublishedCommit {
+                description: "after panic".into(),
+                item_uuids: vec!["recovered-item".into()],
+            }]
+        );
+    }
+
+    #[test]
+    fn recovering_commit_holds_endpoint_gate_across_pre_commit_snapshot() {
+        let (snap_entered_tx, snap_entered_rx) = std::sync::mpsc::channel::<()>();
+        let (snap_release_tx, snap_release_rx) = std::sync::mpsc::channel::<()>();
+        let mock = CommitMock::start_with(|state| {
+            state.snapshot_entered = Some(snap_entered_tx);
+            state.snapshot_release = Some(snap_release_rx);
+        });
+
+        let addr1 = mock.address.clone();
+        let t1 = std::thread::spawn(move || {
+            KiCadIpcClient::new(addr1).run_commit_recovering_checked_in(
+                dummy_doc(),
+                "recovering commit",
+                |scoped| {
+                    scoped.update_items_in(dummy_doc(), vec![track_any("item-1")])?;
+                    Ok(())
+                },
+            )
+        });
+
+        // Wait until commit 1 is inside its pre-commit snapshot (before BeginCommit).
+        snap_entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+
+        // Another caller targeting the same endpoint must block at the outer
+        // commit gate and fail with CommitGateTimeout before dialing NNG.
+        let deadline = std::time::Instant::now() + Duration::from_millis(60);
+        let error = KiCadIpcClient::new(mock.address.clone())
+            .get_kicad_version_before(Some(deadline))
+            .expect_err("outer commit guard must block requests during pre-commit snapshot");
+        assert!(
+            is_commit_gate_timeout(&error),
+            "expected pre-send CommitGateTimeout during snapshot window, got: {error:#}"
+        );
+
+        snap_release_tx.send(()).unwrap();
+        t1.join().unwrap().unwrap();
+
+        let state = mock.state.lock().unwrap();
+        assert_eq!(
+            state.events,
+            vec!["snapshot", "begin:c1", "update:item-1", "commit:c1"],
+            "nothing may reach KiCad between pre-commit snapshot and begin:c1"
+        );
+    }
+
+    #[test]
+    fn bounded_layer_name_lookup_respects_budget_and_falls_back_while_commit_is_open() {
+        let (layers_entered_tx, layers_entered_rx) = std::sync::mpsc::channel::<()>();
+        let (layers_release_tx, layers_release_rx) = std::sync::mpsc::channel::<()>();
+        let mock = CommitMock::start_with(|state| {
+            state.enabled_layers_entered = Some(layers_entered_tx);
+            state.enabled_layers_release = Some(layers_release_rx);
+        });
+
+        let addr_reader = mock.address.clone();
+        let reader_thread = std::thread::spawn(move || {
+            KiCadIpcClient::new(addr_reader)
+                .get_enabled_layers_named_within(dummy_doc(), Duration::from_millis(60))
+        });
+
+        // Wait until GetBoardEnabledLayers is in flight (holding a RequestGuard).
+        layers_entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+
+        // Queue a commit while GetBoardEnabledLayers is active. Because of
+        // writer preference, the commit acquires the gate immediately once
+        // GetBoardEnabledLayers finishes, before GetBoardLayerName can run.
+        let (commit_entered_tx, commit_entered_rx) = std::sync::mpsc::channel::<()>();
+        let (commit_release_tx, commit_release_rx) = std::sync::mpsc::channel::<()>();
+        let addr_commit = mock.address.clone();
+        let commit_thread = std::thread::spawn(move || {
+            KiCadIpcClient::new(addr_commit).run_commit("holding commit", |_scoped| {
+                let _ = commit_entered_tx.send(());
+                let _ = commit_release_rx.recv_timeout(Duration::from_secs(5));
+                Ok(())
+            })
+        });
+
+        // Give the commit thread a moment to queue on the gate, then release
+        // GetBoardEnabledLayers so the commit opens while the layer-name loop runs.
+        std::thread::sleep(Duration::from_millis(30));
+        layers_release_tx.send(()).unwrap();
+        commit_entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+
+        // The reader must finish within its 60 ms naming budget and fall back
+        // to canonical names without waiting for the open commit to release.
+        let started = std::time::Instant::now();
+        let enabled = reader_thread
+            .join()
+            .unwrap()
+            .expect("layer-name gate timeout should fall back to canonical names");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "bounded layer-name lookup overran budget: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(enabled.layers.len(), 2);
+        assert!(
+            enabled.layers.iter().all(|l| l.display_name.is_none()),
+            "layers should fall back to canonical names: {:?}",
+            enabled.layers
+        );
+
+        commit_release_tx.send(()).unwrap();
+        commit_thread.join().unwrap().unwrap();
+
+        let state = mock.state.lock().unwrap();
+        assert!(
+            !state.events.iter().any(|e| e == "get_board_layer_name"),
+            "timed-out layer-name lookups must not be sent while commit is open; events: {:?}",
+            state.events
+        );
+    }
+
+    #[test]
+    fn small_remaining_budget_on_live_endpoint_falls_back_instead_of_unreachable() {
+        let mock = CommitMock::start_tcp();
+        let client = KiCadIpcClient::new(mock.address.clone());
+
+        // A small remaining budget admitted through the gate against a live TCP
+        // listener must never classify a dial timeout as TransportUnreachable:
+        // send_command_within keeps normal dial/send timeouts and bounds only
+        // the gate wait and receive timeout.
+        for attempt in 0..5 {
+            if let Err(error) = client.send_command_within(
+                &kiapi::common::commands::Ping {},
+                "kiapi.common.commands.Ping",
+                Duration::from_micros(100),
+            ) {
+                assert!(
+                    !is_transport_unreachable(&error),
+                    "attempt {attempt}: small budget on live endpoint must not be unreachable: {error:#}"
+                );
+            }
+            let enabled = client
+                .get_enabled_layers_named_within(dummy_doc(), Duration::from_micros(100))
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "attempt {attempt}: small-budget layer lookup must fall back instead of failing: {error:#}"
+                    )
+                });
+            assert_eq!(enabled.layers.len(), 2);
+        }
+    }
+
+    #[test]
+    fn send_command_within_subtracts_gate_wait_from_receive_budget() {
+        let (ping_entered_tx, ping_entered_rx) = std::sync::mpsc::channel::<()>();
+        let (ping_release_tx, ping_release_rx) = std::sync::mpsc::channel::<()>();
+        let mock = CommitMock::start_with(|state| {
+            state.ping_entered = Some(ping_entered_tx);
+            state.ping_release = Some(ping_release_rx);
+        });
+
+        let (commit_entered_tx, commit_entered_rx) = std::sync::mpsc::channel::<()>();
+        let (commit_release_tx, commit_release_rx) = std::sync::mpsc::channel::<()>();
+        let addr_commit = mock.address.clone();
+        let commit_thread = std::thread::spawn(move || {
+            KiCadIpcClient::new(addr_commit).run_commit("holding commit", |_scoped| {
+                let _ = commit_entered_tx.send(());
+                let _ = commit_release_rx.recv_timeout(Duration::from_secs(5));
+                Ok(())
+            })
+        });
+        commit_entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+
+        let budget = Duration::from_millis(800);
+        let hold = Duration::from_millis(500);
+        let (req_started_tx, req_started_rx) = std::sync::mpsc::channel::<()>();
+        let addr_req = mock.address.clone();
+        let req_thread = std::thread::spawn(move || {
+            let _ = req_started_tx.send(());
+            let started = std::time::Instant::now();
+            let result = KiCadIpcClient::new(addr_req).send_command_within(
+                &kiapi::common::commands::Ping {},
+                "kiapi.common.commands.Ping",
+                budget,
+            );
+            (result, started.elapsed())
+        });
+
+        req_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        std::thread::sleep(hold);
+        commit_release_tx.send(()).unwrap();
+        commit_thread.join().unwrap().unwrap();
+
+        // Confirm the request was admitted through the gate and reached the
+        // mock (it must time out waiting for the reply, not at the gate).
+        ping_entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("send_command_within should be admitted once commit releases");
+
+        let (result, elapsed) = req_thread.join().unwrap();
+        let _ = ping_release_tx.send(());
+
+        let err = result.expect_err("silent mock reply must time out");
+        assert!(
+            !is_commit_gate_timeout(&err),
+            "admitted request should time out on receive, not at the gate: {err:#}"
+        );
+        assert!(
+            !is_transport_unreachable(&err),
+            "receive timeout on live endpoint must not be unreachable: {err:#}"
+        );
+        // Without subtracting the gate wait (~500 ms) from recv_timeout (800 ms),
+        // total elapsed time would be >= 1300 ms (~hold + budget).
+        assert!(
+            elapsed < Duration::from_millis(1100),
+            "send_command_within overran total budget ({budget:?}) after {hold:?} gate wait: {elapsed:?}"
+        );
     }
 }

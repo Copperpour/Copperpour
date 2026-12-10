@@ -37,6 +37,7 @@ mod documents;
 mod errors;
 mod footprint_read;
 mod footprints;
+mod gate;
 mod items;
 mod tracks;
 mod transport;
@@ -45,11 +46,12 @@ mod transport;
 // the module split (issue #742): nothing caller-visible moves.
 pub use commit::IpcBatchRecovered;
 pub use errors::{
-    ambiguous_endpoint_message, is_transport_unreachable, unreachable_candidates,
-    unreachable_reason, ApiStatusError, BoardTargetError, CreateItemRejection, DeleteItemRejection,
-    FootprintTargetError, IpcDocumentObservationError, IpcEditorIdentityUnsupported, IpcFailure,
-    IpcOutcomeUnknown, ItemRejection, ItemRejectionRollback, MalformedReply, PreflightCause,
-    PreflightRefusal, TransportUnreachable, UnreachableReason,
+    ambiguous_endpoint_message, is_commit_gate_timeout, is_transport_unreachable,
+    unreachable_candidates, unreachable_reason, ApiStatusError, BoardTargetError,
+    CommitGateTimeout, CreateItemRejection, DeleteItemRejection, FootprintTargetError,
+    IpcDocumentObservationError, IpcEditorIdentityUnsupported, IpcFailure, IpcOutcomeUnknown,
+    ItemRejection, ItemRejectionRollback, MalformedReply, PreflightCause, PreflightRefusal,
+    TransportUnreachable, UnreachableReason,
 };
 pub use footprint_read::MANDATORY_FOOTPRINT_FIELDS;
 pub use items::{IpcItemCreation, GET_ITEMS_BY_ID_NONE_FOUND};

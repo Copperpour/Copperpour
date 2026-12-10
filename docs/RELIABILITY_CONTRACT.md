@@ -9,6 +9,14 @@ for merge requirements.
 1. Bind the requested document and identify the source of each relevant result:
    live editor, saved file, or a stated mixture. Await state-changing prerequisites
    before dependent checks; issuing save and DRC concurrently does not order them.
+   Within one server process (including concurrent HTTP or mixed stdio+HTTP calls),
+   live PCB commit windows are serialized per KiCad IPC endpoint: overlapping calls on
+   the same endpoint wait until the active commit publishes, drops, or finishes
+   late-reply recovery, so they cannot mix items into one undo step, collide on KiCad's
+   single-open-commit limit, or read half-staged state. Serialization does not establish
+   logical ordering between concurrent callers: a second revision-bound apply whose plan
+   predated the first commit still observes the updated board and refuses as
+   `stale_target`.
 2. Inspect the complete response, including errors, warnings, per-item results and
    coverage. A successful transport or `isError: false` alone does not establish
    that every requested item was applied or every required check ran.

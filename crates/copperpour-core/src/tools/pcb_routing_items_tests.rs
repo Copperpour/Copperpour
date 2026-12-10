@@ -88,6 +88,11 @@ pub(crate) struct State {
     /// KiCad answers the drop of a refused commit without an `EndCommitResponse`,
     /// so the client cannot tell whether the batch was dropped.
     pub(crate) unanswered_drop: bool,
+    /// Delay the first `UpdateItems` reply so a concurrent caller can overlap
+    /// the open commit window.
+    pub(crate) delay_first_update_ms: u64,
+    staged_uuids: Vec<String>,
+    pub(crate) published_batches: Vec<Vec<String>>,
 }
 
 fn net(name: &str) -> Option<Net> {
@@ -307,6 +312,7 @@ fn answer(
                 state.generation += 1;
             }
             state.precommit = Some(state.items.clone());
+            state.staged_uuids.clear();
             if let Some(uuid) = state.hidden_race {
                 nudge(state.items.get_mut(uuid).unwrap());
             }
@@ -332,10 +338,10 @@ fn answer(
             let refused = state.refuse || state.refuse_but_apply;
             for item in &request.items {
                 let decoded = Item::decode(item).unwrap().unwrap();
+                let uuid = decoded.id().unwrap().to_string();
                 if (!state.refuse && !state.ignore) || state.refuse_but_apply {
-                    state
-                        .items
-                        .insert(decoded.id().unwrap().to_string(), decoded);
+                    state.staged_uuids.push(uuid.clone());
+                    state.items.insert(uuid, decoded);
                 }
                 updated_items.push(commands::ItemUpdateResult {
                     status: Some(commands::ItemStatus {
@@ -352,6 +358,10 @@ fn answer(
                     }),
                     item: Some(item.clone()),
                 });
+            }
+            let delay_ms = std::mem::take(&mut state.delay_first_update_ms);
+            if delay_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
             }
             Some(pack_any(
                 &commands::UpdateItemsResponse {
@@ -397,6 +407,7 @@ fn answer(
                 state.drops += 1;
             }
             let precommit = state.precommit.take().unwrap();
+            let staged = std::mem::take(&mut state.staged_uuids);
             if is_drop {
                 if !state.refuse_but_apply {
                     state.items = precommit;
@@ -405,6 +416,7 @@ fn answer(
                     return None;
                 }
             } else {
+                state.published_batches.push(staged);
                 if let Some(uuid) = state.unlock_on_publish.take() {
                     let item = state.items[uuid].with_locked(LockedState::LsUnlocked);
                     state.items.insert(uuid.into(), item);
@@ -430,6 +442,14 @@ fn intercept(state: &mut State, any: &prost_types::Any) -> Option<ApiResponse> {
     state.requests += 1;
     let open = state.precommit.is_some();
     match any.type_url.rsplit('.').next().unwrap() {
+        "BeginCommit" if open => Some(ApiResponse {
+            status: Some(ApiResponseStatus {
+                status: ApiStatusCode::AsBadRequest as i32,
+                error_message: "commit already in progress".into(),
+            }),
+            header: None,
+            message: None,
+        }),
         "EndCommit" if !open => {
             let request = commands::EndCommit::decode(any.value.as_slice()).unwrap();
             if request.action == commands::CommitAction::CmaDrop as i32 {

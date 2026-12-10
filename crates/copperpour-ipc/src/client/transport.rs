@@ -176,7 +176,7 @@ impl KiCadIpcClient {
         client
     }
 
-    fn dial_url(&self) -> String {
+    pub(super) fn dial_url(&self) -> String {
         // inproc:// is same-process only and lets mock editors avoid TCP port races.
         if self.socket_path.starts_with("ipc://")
             || self.socket_path.starts_with("tcp://")
@@ -186,6 +186,13 @@ impl KiCadIpcClient {
         } else {
             format!("ipc://{}", self.socket_path)
         }
+    }
+
+    pub(super) fn acquire_commit_gate(&self) -> Option<gate::CommitGuard> {
+        if self.socket_path.is_empty() {
+            return None;
+        }
+        Some(gate::EndpointGate::for_endpoint(&self.dial_url()).acquire_commit())
     }
 
     /// A fresh NNG dial can establish that the old peer is gone while a
@@ -209,21 +216,28 @@ impl KiCadIpcClient {
         command: &impl Message,
         type_name: &str,
     ) -> Result<Option<prost_types::Any>> {
-        self.send_command_within(command, type_name, COMMAND_RECV_TIMEOUT)
+        self.send_command_with_deadline(command, type_name, COMMAND_RECV_TIMEOUT, None)
     }
 
     /// As [`Self::send_command`], for a caller whose own deadline is shorter
     /// than [`COMMAND_RECV_TIMEOUT`]: `recv_timeout` is how long this one call
-    /// may wait for KiCad's reply. Timing out that way is an ordinary reply
-    /// failure, not a [`TransportUnreachable`] one — the caller ran out of
-    /// patience, which is no evidence about the endpoint.
+    /// may wait (both at the per-endpoint commit gate and for KiCad's reply).
+    /// Timing out that way is an ordinary command failure, not a
+    /// [`TransportUnreachable`] one — the caller ran out of patience, which is
+    /// no evidence about the endpoint.
+    ///
+    /// The deadline bounds only the gate wait and remaining receive budget;
+    /// dialing and sending keep the normal transport timeouts so a small
+    /// remaining budget on a live endpoint cannot turn into a dial timeout
+    /// (`HandshakeFailed` / `TransportUnreachable`).
     pub(super) fn send_command_within(
         &self,
         command: &impl Message,
         type_name: &str,
         recv_timeout: std::time::Duration,
     ) -> Result<Option<prost_types::Any>> {
-        self.send_command_with_deadline(command, type_name, recv_timeout, None)
+        let gate_deadline = std::time::Instant::now() + recv_timeout;
+        self.send_command_impl(command, type_name, recv_timeout, Some(gate_deadline), None)
     }
 
     pub(super) fn send_command_with_deadline(
@@ -231,6 +245,17 @@ impl KiCadIpcClient {
         command: &impl Message,
         type_name: &str,
         recv_timeout: std::time::Duration,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Option<prost_types::Any>> {
+        self.send_command_impl(command, type_name, recv_timeout, deadline, deadline)
+    }
+
+    fn send_command_impl(
+        &self,
+        command: &impl Message,
+        type_name: &str,
+        recv_timeout: std::time::Duration,
+        gate_deadline: Option<std::time::Instant>,
         deadline: Option<std::time::Instant>,
     ) -> Result<Option<prost_types::Any>> {
         if self.socket_path.is_empty() {
@@ -256,6 +281,19 @@ impl KiCadIpcClient {
                  Full guide: https://github.com/Copperpour/Copperpour/blob/main/docs/TROUBLESHOOTING.md",
             ));
         }
+
+        let dial_url = self.dial_url();
+        let _request_guard = gate::EndpointGate::for_endpoint(&dial_url)
+            .acquire_request(gate_deadline)
+            .map_err(|()| {
+                anyhow::Error::new(CommitGateTimeout {
+                    command: type_name.to_string(),
+                })
+            })?;
+        // Subtract any time spent waiting at the gate from the receive budget.
+        let recv_timeout = gate_deadline.map_or(recv_timeout, |end| {
+            recv_timeout.min(end.saturating_duration_since(std::time::Instant::now()))
+        });
 
         let request = kiapi::common::ApiRequest {
             header: Some(kiapi::common::ApiRequestHeader {
@@ -319,7 +357,6 @@ impl KiCadIpcClient {
             .set_opt::<nng::options::RecvTimeout>(Some(recv_timeout))
             .context("Failed to set NNG receive timeout")?;
 
-        let dial_url = self.dial_url();
         let diagnostic_dial_url = crate::redact_endpoint(&dial_url);
         let dial_error = |error: nng::Error| {
             let reason = UnreachableReason::from_dial_error(error);
