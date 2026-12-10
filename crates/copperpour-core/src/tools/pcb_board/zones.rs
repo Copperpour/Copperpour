@@ -2,16 +2,16 @@
 //! `pcb_board_zones`, and zone polygon formatting.
 
 use super::common::optional_positive_mm;
+use super::layers::copper_layer_arg;
 use super::write_gate::{
     attempt_ipc_write_in, unready, write_board_edits, BoardWrite, UNREADY_STATUSES,
 };
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
+use crate::tools::pcb_board_outline::{beyond_board_limit, board_coordinate_nm};
 use crate::tools::{get_path, invalid_arg, require_str, ToolContext};
-use copperpour_sexp::writer::{new_uuid, read_consistent, SexpEdit};
+use copperpour_sexp::writer::{new_uuid, SexpEdit};
 use serde_json::json;
-
-use super::layers::board_layer_arg;
 
 // ─── Zone construction, shared by `add_zone` and its `add_copper_pour` alias ──
 
@@ -35,14 +35,25 @@ pub(crate) enum PadConnection {
 
 impl PadConnection {
     /// `thermal` is KiCad's default for a new zone, so it is ours.
-    fn parse(value: Option<&str>) -> Result<Self, String> {
-        match value.unwrap_or("thermal") {
-            "solid" => Ok(Self::Solid),
-            "thermal" => Ok(Self::Thermal),
-            "thermal_pth" => Ok(Self::ThermalPth),
-            "none" => Ok(Self::None),
-            other => Err(format!(
-                "Unknown pad_connection '{other}'. Expected 'solid', 'thermal', 'thermal_pth' or 'none'."
+    fn parse(value: &serde_json::Value) -> Result<Self, CallToolResult> {
+        match value {
+            serde_json::Value::Null => Ok(Self::Thermal),
+            serde_json::Value::String(name) => match name.as_str() {
+                "solid" => Ok(Self::Solid),
+                "thermal" => Ok(Self::Thermal),
+                "thermal_pth" => Ok(Self::ThermalPth),
+                "none" => Ok(Self::None),
+                other => Err(invalid_arg(
+                    "pad_connection",
+                    &format!(
+                        "Unknown pad_connection '{other}'. Expected 'solid', 'thermal', \
+                         'thermal_pth' or 'none'."
+                    ),
+                )),
+            },
+            _ => Err(invalid_arg(
+                "pad_connection",
+                "must be 'solid', 'thermal', 'thermal_pth' or 'none'",
             )),
         }
     }
@@ -296,8 +307,8 @@ pub(crate) fn zone_schema() -> serde_json::Value {
                 "description": "Polygon vertices as [{x, y}], in mm",
                 "items": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["x", "y"] }
             },
-            "clearance":  { "type": "number", "description": "Zone clearance in mm", "default": DEFAULT_ZONE_CLEARANCE_MM },
-            "min_width":  { "type": "number", "description": "Minimum fill width in mm", "default": DEFAULT_ZONE_MIN_WIDTH_MM },
+            "clearance":  { "type": "number", "description": "Zone clearance in mm", "default": DEFAULT_ZONE_CLEARANCE_MM, "minimum": 0 },
+            "min_width":  { "type": "number", "description": "Minimum fill width in mm", "default": DEFAULT_ZONE_MIN_WIDTH_MM, "exclusiveMinimum": 0 },
             "name":       { "type": "string", "description": "Optional zone name, as shown in pcbnew's zone properties" },
             "priority":   { "type": "integer", "description": "Higher priority wins where zones overlap", "default": 0, "minimum": 0 },
             "pad_connection": {
@@ -383,6 +394,75 @@ fn unready_status(error: &anyhow::Error) -> Option<(&'static str, &'static str)>
         .then(|| unready(&status.code_name))
 }
 
+fn optional_non_negative_mm(
+    args: &serde_json::Value,
+    field: &str,
+) -> Result<Option<f64>, CallToolResult> {
+    match &args[field] {
+        serde_json::Value::Null => Ok(None),
+        value => {
+            let Some(v) = value.as_f64().filter(|v| v.is_finite()) else {
+                return Err(invalid_arg(field, "must be a finite number of millimetres"));
+            };
+            if v < 0.0 {
+                return Err(invalid_arg(field, "must be zero or greater"));
+            }
+            if board_coordinate_nm(v).is_none() {
+                return Err(invalid_arg(field, &beyond_board_limit(v)));
+            }
+            Ok(Some(v))
+        }
+    }
+}
+
+fn optional_priority(args: &serde_json::Value) -> Result<u32, CallToolResult> {
+    match &args["priority"] {
+        serde_json::Value::Null => Ok(0),
+        value => {
+            let parsed = if let Some(v) = value.as_u64() {
+                u32::try_from(v).ok()
+            } else if let Some(v) = value.as_f64() {
+                (v.is_finite() && v.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&v))
+                    .then_some(v as u32)
+            } else {
+                None
+            };
+            parsed.ok_or_else(|| {
+                invalid_arg("priority", "must be a non-negative integer fitting in u32")
+            })
+        }
+    }
+}
+
+fn optional_zone_name(args: &serde_json::Value) -> Result<String, CallToolResult> {
+    match &args["name"] {
+        serde_json::Value::Null => Ok(String::new()),
+        serde_json::Value::String(name) => Ok(name.clone()),
+        _ => Err(invalid_arg("name", "must be a string")),
+    }
+}
+
+fn twice_signed_area(points: &[(i64, i64)]) -> i128 {
+    let mut sum: i128 = 0;
+    for index in 0..points.len() {
+        let (x1, y1) = points[index];
+        let (x2, y2) = points[(index + 1) % points.len()];
+        sum += (x1 as i128) * (y2 as i128) - (x2 as i128) * (y1 as i128);
+    }
+    sum
+}
+
+fn bounded_parse_error(error: &copperpour_sexp::SexpError) -> String {
+    const MAX_LEN: usize = 200;
+    let raw = error.to_string();
+    if raw.chars().count() <= MAX_LEN {
+        raw
+    } else {
+        let prefix: String = raw.chars().take(MAX_LEN).collect();
+        format!("{prefix}...")
+    }
+}
+
 /// Shared implementation of `add_zone` and its `add_copper_pour` alias.
 ///
 /// IPC first: with KiCAD live on the board, the zone is created through the
@@ -400,29 +480,29 @@ pub(crate) async fn add_zone_impl(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    let layer = match board_layer_arg(args, None) {
+    let layer = match copper_layer_arg(args, None) {
         Ok(v) => v,
         Err(e) => return Ok(e),
     };
-    let clearance = args["clearance"]
-        .as_f64()
-        .unwrap_or(DEFAULT_ZONE_CLEARANCE_MM);
-    let min_width = args["min_width"]
-        .as_f64()
-        .unwrap_or(DEFAULT_ZONE_MIN_WIDTH_MM);
-    let zone_name = args["name"].as_str().unwrap_or("").to_string();
-    let priority = args["priority"].as_u64().unwrap_or(0) as u32;
-    let connection = match PadConnection::parse(args["pad_connection"].as_str()) {
+    let clearance = match optional_non_negative_mm(args, "clearance") {
+        Ok(v) => v.unwrap_or(DEFAULT_ZONE_CLEARANCE_MM),
+        Err(e) => return Ok(e),
+    };
+    let min_width = match optional_positive_mm(args, "min_width") {
+        Ok(v) => v.unwrap_or(DEFAULT_ZONE_MIN_WIDTH_MM),
+        Err(e) => return Ok(e),
+    };
+    let zone_name = match optional_zone_name(args) {
         Ok(v) => v,
-        Err(message) => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::InvalidArgument {
-                    field: "pad_connection".to_string(),
-                    reason: message.clone(),
-                },
-                message,
-            ))
-        }
+        Err(e) => return Ok(e),
+    };
+    let priority = match optional_priority(args) {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
+    };
+    let connection = match PadConnection::parse(&args["pad_connection"]) {
+        Ok(v) => v,
+        Err(e) => return Ok(e),
     };
     let fill = match ZoneFill::from_args(args, min_width) {
         Ok(v) => v,
@@ -444,14 +524,27 @@ pub(crate) async fn add_zone_impl(
     // A polygon is not a batch: a zone without one of its vertices covers
     // other copper than asked, so a vertex missing `x` or `y` refuses the call.
     let mut points: Vec<(f64, f64)> = Vec::with_capacity(pts_arr.len());
+    let mut points_nm: Vec<(i64, i64)> = Vec::with_capacity(pts_arr.len());
     for (i, p) in pts_arr.iter().enumerate() {
-        let coordinate = |key: &str| p[key].as_f64().ok_or(format!("points[{i}].{key}"));
-        match (coordinate("x"), coordinate("y")) {
-            (Ok(x), Ok(y)) => points.push((x, y)),
-            (Err(field), _) | (_, Err(field)) => {
-                return Ok(crate::tools::invalid_arg(&field, "missing or not a number"));
-            }
-        }
+        let coordinate = |key: &str| {
+            let field = format!("points[{i}].{key}");
+            let mm = p[key]
+                .as_f64()
+                .ok_or_else(|| invalid_arg(&field, "missing or not a number"))?;
+            let nm = board_coordinate_nm(mm)
+                .ok_or_else(|| invalid_arg(&field, &beyond_board_limit(mm)))?;
+            Ok((mm, nm))
+        };
+        let (x, x_nm) = match coordinate("x") {
+            Ok(v) => v,
+            Err(e) => return Ok(e),
+        };
+        let (y, y_nm) = match coordinate("y") {
+            Ok(v) => v,
+            Err(e) => return Ok(e),
+        };
+        points.push((x, y));
+        points_nm.push((x_nm, y_nm));
     }
 
     if points.len() < 3 {
@@ -461,6 +554,13 @@ pub(crate) async fn add_zone_impl(
                 reason: "must contain at least 3 points".to_string(),
             },
             "Zone requires at least 3 points".to_string(),
+        ));
+    }
+
+    if twice_signed_area(&points_nm) == 0 {
+        return Ok(invalid_arg(
+            "points",
+            "zone polygon has zero signed area (collinear, coincident, or self-cancelling vertices)",
         ));
     }
 
@@ -497,15 +597,16 @@ pub(crate) async fn add_zone_impl(
             }
             None => error,
         };
-        let enabled = c
+        let enabled_copper: Vec<String> = c
             .get_enabled_layers_in(document)
             .map_err(refuse_unready)?
-            .layers;
-        if !enabled.iter().any(|enabled| enabled.name == layer_ipc) {
-            return Ok(Err(enabled
-                .into_iter()
-                .map(|layer| layer.name)
-                .collect::<Vec<_>>()));
+            .layers
+            .into_iter()
+            .map(|layer| layer.name)
+            .filter(|name| copperpour_sexp::layers::is_copper_name(name))
+            .collect();
+        if !enabled_copper.iter().any(|enabled| enabled == &layer_ipc) {
+            return Ok(Err(enabled_copper));
         }
         let spec = copperpour_ipc::builders::ZoneSpec {
             layer: &layer_ipc,
@@ -569,8 +670,37 @@ pub(crate) async fn add_zone_impl(
         BoardWrite::File(reason) => reason,
     };
 
-    let content = read_consistent(&board_path)?;
-    let tree = copperpour_sexp::parse_sexp(&content)?;
+    let content =
+        match crate::tools::read_file_or_refusal(&board_path, "Board file", "Cannot read board")? {
+            Ok(content) => content,
+            Err(refusal) => return Ok(refusal),
+        };
+    let has_parenthesized_root = content
+        .trim_start_matches([' ', '\t', '\r', '\n'])
+        .starts_with('(');
+    let tree = match copperpour_sexp::parse_sexp(&content) {
+        Ok(tree) if has_parenthesized_root && tree.head() == Some("kicad_pcb") => tree,
+        Ok(_) => {
+            let reason = "saved file is not a kicad_pcb document".to_string();
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::MalformedFile {
+                    path: board_path.display().to_string(),
+                    reason: reason.clone(),
+                },
+                format!("Cannot parse board '{}': {reason}", board_path.display()),
+            ));
+        }
+        Err(error) => {
+            let reason = bounded_parse_error(&error);
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::MalformedFile {
+                    path: board_path.display().to_string(),
+                    reason: reason.clone(),
+                },
+                format!("Cannot parse board '{}': {reason}", board_path.display()),
+            ));
+        }
+    };
     let Some(net) = copperpour_sexp::net::net_ref_for_write(&tree, &net_name) else {
         return Ok(CallToolResult::error_kind(
             ToolErrorKind::InvalidArgument {

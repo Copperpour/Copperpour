@@ -298,6 +298,16 @@ async fn add_copper_pour_refuses_an_unknown_layer() {
 }
 
 #[tokio::test]
+async fn add_zone_refuses_a_layer_that_is_not_copper() {
+    assert_refuses_non_copper_layers("add_zone").await;
+}
+
+#[tokio::test]
+async fn add_copper_pour_refuses_a_layer_that_is_not_copper() {
+    assert_refuses_non_copper_layers("add_copper_pour").await;
+}
+
+#[tokio::test]
 async fn route_trace_refuses_a_layer_that_is_not_copper() {
     assert_refuses_non_copper_layers("route_trace").await;
 }

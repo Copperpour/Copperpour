@@ -3,6 +3,7 @@
 mod active_layer_refusal_tests;
 #[cfg(feature = "issue-reporting")]
 mod add_zone_live_refusal_tests;
+mod add_zone_refusal_tests;
 mod board_info_paper_tests;
 mod board_info_source_tests;
 mod board_layer_arg_tests;
