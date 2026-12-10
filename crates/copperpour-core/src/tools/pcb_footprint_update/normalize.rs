@@ -651,39 +651,75 @@ pub(super) fn normalize_polyline(
 }
 
 /// Rotate and, if that is less, reverse `polyline`'s nodes to the least
-/// encoding, so a loop compares equal wherever it starts and whichever way
-/// it runs.
-fn canonical_rotation(polyline: &mut kiapi::common::types::PolyLine) {
-    if polyline.nodes.len() < 2 {
+/// sequence of [`node_key`]s, so a loop compares equal wherever it starts and
+/// whichever way it runs.
+///
+/// Linear in the node count (#1260): [`least_rotation`] finds the start in
+/// each direction without building the 2·n candidates.
+pub(super) fn canonical_rotation(polyline: &mut kiapi::common::types::PolyLine) {
+    let n = polyline.nodes.len();
+    if n < 2 {
         return;
     }
-    let candidates = [
-        polyline.nodes.clone(),
-        polyline.nodes.iter().cloned().rev().collect(),
-    ];
-    let mut best: Option<(Vec<u8>, Vec<kiapi::common::types::PolyLineNode>)> = None;
-    for nodes in candidates {
-        for offset in 0..nodes.len() {
-            let rotated = nodes[offset..]
-                .iter()
-                .chain(nodes[..offset].iter())
-                .cloned()
-                .collect::<Vec<_>>();
-            let encoded = rotated
-                .iter()
-                .flat_map(prost::Message::encode_to_vec)
-                .collect::<Vec<_>>();
-            if best
-                .as_ref()
-                .is_none_or(|(best_encoded, _)| encoded < *best_encoded)
-            {
-                best = Some((encoded, rotated));
-            }
+    let forward = polyline.nodes.iter().map(node_key).collect::<Vec<_>>();
+    let backward = forward.iter().rev().copied().collect::<Vec<_>>();
+    let forward_start = least_rotation(&forward);
+    let backward_start = least_rotation(&backward);
+    let rotated = |keys: &[NodeKey], start: usize| {
+        let (head, tail) = keys.split_at(start);
+        tail.iter().chain(head).copied().collect::<Vec<_>>()
+    };
+    if rotated(&backward, backward_start) < rotated(&forward, forward_start) {
+        polyline.nodes.reverse();
+        polyline.nodes.rotate_left(backward_start);
+    } else {
+        polyline.nodes.rotate_left(forward_start);
+    }
+}
+
+/// A node's place in the canonical order: a node without geometry, then a
+/// point, then an arc, each by its coordinates in nm, a missing one first. Every field of the node is in the
+/// key, so two nodes have equal keys only when they are equal, and the least
+/// rotation by key gives one form to every rotation and reversal of a loop
+/// and to nothing else.
+type NodeKey = (u8, [Option<(i64, i64)>; 3]);
+
+fn node_key(node: &kiapi::common::types::PolyLineNode) -> NodeKey {
+    let xy = |point: &Option<Vector2>| point.as_ref().map(|point| (point.x_nm, point.y_nm));
+    match &node.geometry {
+        None => (0, [None; 3]),
+        Some(poly_line_node::Geometry::Point(point)) => {
+            (1, [Some((point.x_nm, point.y_nm)), None, None])
+        }
+        Some(poly_line_node::Geometry::Arc(arc)) => {
+            (2, [xy(&arc.start), xy(&arc.mid), xy(&arc.end)])
         }
     }
-    if let Some((_, nodes)) = best {
-        polyline.nodes = nodes;
+}
+
+/// The start of the lexicographically least rotation of `keys`, in O(n)
+/// comparisons: the two-candidate scan for the minimum cyclic shift. A run
+/// of `k` equal keys from candidates `i` and `j` that ends with `keys` at
+/// `i + k` greater rules out every start from `i` to `i + k`, since each of
+/// them is beaten by the start the same distance after `j`.
+fn least_rotation<T: Ord>(keys: &[T]) -> usize {
+    let n = keys.len();
+    let (mut i, mut j, mut k) = (0, 1, 0);
+    while i < n && j < n && k < n {
+        match keys[(i + k) % n].cmp(&keys[(j + k) % n]) {
+            std::cmp::Ordering::Equal => {
+                k += 1;
+                continue;
+            }
+            std::cmp::Ordering::Greater => i += k + 1,
+            std::cmp::Ordering::Less => j += k + 1,
+        }
+        if i == j {
+            j += 1;
+        }
+        k = 0;
     }
+    i.min(j)
 }
 
 pub(super) fn library_owned_attributes(
