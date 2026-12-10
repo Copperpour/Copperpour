@@ -40,11 +40,7 @@ fn number(obj: &Value, key: &str, default: Option<f64>) -> Result<f64, CallToolR
             return Ok(default);
         }
     }
-    let value = require_f64(obj, key)?;
-    if !value.is_finite() {
-        return Err(invalid_arg(key, "must be finite"));
-    }
-    Ok(value)
+    require_f64(obj, key)
 }
 fn dimension(obj: &Value, key: &str) -> Result<f64, CallToolResult> {
     let value = number(obj, key, None)?;
@@ -67,7 +63,7 @@ fn color(obj: &Value, default: [f64; 3]) -> Result<[f64; 3], CallToolResult> {
     for (i, v) in array.iter().enumerate() {
         rgb[i] = v
             .as_f64()
-            .filter(|v| v.is_finite() && (0.0..=1.).contains(v))
+            .filter(|v| (0.0..=1.).contains(v))
             .ok_or_else(|| invalid_arg("color", "components must be finite numbers from 0 to 1"))?;
     }
     Ok(rgb)
@@ -138,8 +134,7 @@ fn plan(args: &Value) -> Result<Plan, CallToolResult> {
                     // JSON Schema accepts integral floating-point numbers as
                     // integers too. Bound before narrowing; never truncate.
                     let value = require_f64(row, "count")?;
-                    if !value.is_finite() || value.fract() != 0.0 || !(1.0..=128.0).contains(&value)
-                    {
+                    if value.fract() != 0.0 || !(1.0..=128.0).contains(&value) {
                         return Err(error);
                     }
                     value as u64

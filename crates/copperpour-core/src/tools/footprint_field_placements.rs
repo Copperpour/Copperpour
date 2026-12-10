@@ -291,7 +291,6 @@ pub(super) fn parse(
             let number = || {
                 value
                     .as_f64()
-                    .filter(|number| number.is_finite())
                     .ok_or_else(|| refuse(&part, "must be a number"))
             };
             let positive = || {
@@ -316,7 +315,7 @@ pub(super) fn parse(
                             let side = |name: &str| {
                                 size.get(name)
                                     .and_then(serde_json::Value::as_f64)
-                                    .filter(|side| side.is_finite() && *side > 0.0)
+                                    .filter(|side| *side > 0.0)
                                     .ok_or_else(|| {
                                         refuse(
                                             &format!("{part}.{name}"),

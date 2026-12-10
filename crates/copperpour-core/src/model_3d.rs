@@ -33,11 +33,7 @@ impl BoxSolid {
                 );
             }
         }
-        if self
-            .color
-            .iter()
-            .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
-        {
+        if self.color.iter().any(|v| !(0.0..=1.0).contains(v)) {
             return Err("RGB components must be finite numbers from 0 to 1".into());
         }
         step_string(&self.name)?;

@@ -337,7 +337,7 @@ fn validate_models(models: &[FootprintModel]) -> Result<(), ModelError> {
             ));
         }
         if let Some(opacity) = model.opacity {
-            if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+            if !(0.0..=1.0).contains(&opacity) {
                 return Err(invalid(
                     "models",
                     format!("models[{index}].opacity must be a number from 0 to 1"),

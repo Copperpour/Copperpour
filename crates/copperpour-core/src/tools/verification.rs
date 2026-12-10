@@ -722,7 +722,7 @@ fn load_sibling_project(
 }
 
 fn finite_positive(value: f64, field: &str) -> Result<f64, CallToolResult> {
-    if value.is_finite() && value > 0.0 {
+    if value > 0.0 {
         Ok(value)
     } else {
         Err(invalid_arg(

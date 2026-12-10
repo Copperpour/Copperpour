@@ -729,7 +729,7 @@ fn hole_clearance_um(board_path: &Path) -> Result<i64> {
     let Some((clearance_mm, label)) = project_rule_mm(board_path, "min_hole_clearance")? else {
         return Ok(DEFAULT_HOLE_CLEARANCE_UM);
     };
-    if !clearance_mm.is_finite() || clearance_mm < 0.0 {
+    if clearance_mm < 0.0 {
         bail!("{label} must be a non-negative finite number");
     }
     non_negative_um(Some(clearance_mm), &label)

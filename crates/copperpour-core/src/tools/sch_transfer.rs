@@ -693,10 +693,6 @@ impl Plan {
     }
 
     fn prepare_transfer(request: &Request, boundary: Option<&split::Boundary>) -> Result<Self> {
-        ensure!(
-            request.offset_x_mm.abs() <= 100_000.0 && request.offset_y_mm.abs() <= 100_000.0,
-            "Offsets exceed the supported schematic range"
-        );
         let selected = request
             .object_uuids
             .iter()
@@ -1475,7 +1471,7 @@ fn translate(block: &str, dx: f64, dy: f64) -> Result<String> {
                 let x = tree.get_f64(1).context("Missing X coordinate")? + dx;
                 let y = tree.get_f64(2).context("Missing Y coordinate")? + dy;
                 ensure!(
-                    x.is_finite() && y.is_finite() && x.abs() <= 100_000.0 && y.abs() <= 100_000.0,
+                    x.abs() <= 100_000.0 && y.abs() <= 100_000.0,
                     "Invalid translated geometry"
                 );
                 // Preserve angle and any unknown trailing coordinate fields.

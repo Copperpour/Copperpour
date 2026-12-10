@@ -262,7 +262,7 @@ pub(super) fn power_stub_length(
     } else {
         require_f64(args, "stub_length")?
     };
-    if !length.is_finite() || length < 0.0 || (!allow_zero && length == 0.0) {
+    if length < 0.0 || (!allow_zero && length == 0.0) {
         let reason = if allow_zero {
             "must be a finite, nonnegative length in mm"
         } else {
@@ -1508,7 +1508,7 @@ pub(crate) async fn handle_batch_add_power_symbol(
         };
         let rotation_index = match &pin["rotation"] {
             serde_json::Value::Null => None,
-            value if value.as_f64().is_some_and(f64::is_finite) => Some(index),
+            value if value.as_f64().is_some() => Some(index),
             _ => {
                 return Ok(crate::tools::invalid_arg(
                     &format!("pins[{index}].rotation"),

@@ -76,7 +76,7 @@ pub(super) async fn handle_add_board_text(
     };
     let rotation = match &args["rotation"] {
         serde_json::Value::Null => 0.0,
-        value => match value.as_f64().filter(|v| v.is_finite()) {
+        value => match value.as_f64() {
             Some(v) => v,
             None => return Ok(invalid_arg("rotation", "must be a finite number")),
         },

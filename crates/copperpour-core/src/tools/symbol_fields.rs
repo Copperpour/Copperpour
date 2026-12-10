@@ -441,7 +441,6 @@ fn parse_field_placements(
                 "x" | "y" | "rotation" => {
                     let number = value
                         .as_f64()
-                        .filter(|number| number.is_finite())
                         .ok_or_else(|| invalid_arg(&part, "expected a finite number"))?;
                     match key.as_str() {
                         "x" => placement.x = Some(to_schematic_resolution(number)),
