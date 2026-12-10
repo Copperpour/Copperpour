@@ -85,9 +85,10 @@ nothing, so this is expected.
 
 ## `add_schematic_text` coordinates
 
-`sch_batch.rs`'s `the_served_dispatch_writes_the_coordinates_kicad_writes` adds
-text `"hi"` to a copy of this sheet. The oracle is KiCad 10.0.6 resaving the
-text an unfixed build wrote:
+`sch_batch/add_text_placement_tests.rs`'s
+`the_served_dispatch_writes_the_coordinates_kicad_writes` adds text `"hi"` to a
+copy of this sheet. The oracle is KiCad 10.0.6 resaving the text an unfixed build
+wrote:
 
 ```text
 kicad-cli sch upgrade --force <copy>.kicad_sch
