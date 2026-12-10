@@ -2,6 +2,9 @@
 //! `pcb_routing_items_tests` (two GND tracks, a ROW1 track and arc, KiCad's
 //! GND via and a locked ROW1 via).
 use super::super::pcb_routing_items::tests::*;
+use super::super::pcb_routing_items::Item;
+use copperpour_ipc::gen::kiapi::board::types::{BoardLayer, PadStackType, ViaType};
+use copperpour_ipc::gen::kiapi::common::types::{Kiid, LockedState, Vector2};
 use serde_json::{json, Value};
 
 const TOOL: &str = "delete_routing";
@@ -72,6 +75,216 @@ async fn the_restore_plan_is_an_apply_copper_request() {
         .map(|error| error.to_string())
         .collect();
     assert!(errors.is_empty(), "{errors:?}: {restore}");
+}
+
+const MICRO_VIA: &str = "b0000000-0000-4000-8000-000000000001";
+const BLIND_VIA: &str = "b0000000-0000-4000-8000-000000000002";
+const OLD_BURIED_VIA: &str = "b0000000-0000-4000-8000-000000000003";
+const OLD_BLIND_VIA: &str = "b0000000-0000-4000-8000-000000000004";
+const LAYERED_VIA: &str = "b0000000-0000-4000-8000-000000000005";
+const LOOSE_TRACK: &str = "b0000000-0000-4000-8000-000000000006";
+const LOOSE_VIA: &str = "b0000000-0000-4000-8000-000000000007";
+const UNTYPED_VIA: &str = "b0000000-0000-4000-8000-000000000008";
+
+/// KiCad's GND via, moved to x mm on y = 60 and given `uuid`.
+fn gnd_via(uuid: &str, x_mm: i64) -> copperpour_ipc::gen::kiapi::board::types::Via {
+    let mut via = captured_via(uuid, LockedState::LsUnlocked);
+    via.position = Some(Vector2 {
+        x_nm: x_mm * 1_000_000,
+        y_nm: 60_000_000,
+    });
+    via
+}
+
+fn insert(state: &mut State, item: Item) {
+    state.items.insert(item.id().unwrap().to_string(), item);
+}
+
+/// The restore plan's rows as apply_copper would check them before writing.
+fn apply_copper_faults(plan: &Value) -> Vec<String> {
+    let mut restore = plan["restore_plan"].clone();
+    restore["board"] = json!("/board.kicad_pcb");
+    super::super::pcb_copper_apply::request_faults(&restore)
+}
+
+/// A blind, buried or micro via comes back with its type and span, named as
+/// apply_copper checks them. A via saved before KiCad 10 is VT_BLIND_BURIED
+/// either way, so its ends decide: buried when neither is F.Cu or B.Cu,
+/// blind when one is.
+#[tokio::test]
+async fn the_restore_plan_keeps_each_vias_type_and_span() {
+    use BoardLayer::{BlBCu, BlFCu, BlIn1Cu, BlIn2Cu};
+    let mut state = fixture();
+    for (uuid, kind, start, end, x) in [
+        (MICRO_VIA, ViaType::VtMicro, BlFCu, BlIn1Cu, 110),
+        (BLIND_VIA, ViaType::VtBlind, BlFCu, BlIn2Cu, 120),
+        (
+            OLD_BURIED_VIA,
+            ViaType::VtBlindBuried,
+            BlIn1Cu,
+            BlIn2Cu,
+            130,
+        ),
+        (OLD_BLIND_VIA, ViaType::VtBlindBuried, BlIn2Cu, BlBCu, 140),
+    ] {
+        let mut via = gnd_via(uuid, x);
+        via.r#type = kind as i32;
+        let drill = via.pad_stack.as_mut().unwrap().drill.as_mut().unwrap();
+        drill.start_layer = start as i32;
+        drill.end_layer = end as i32;
+        insert(&mut state, Item::Via(Box::new(via)));
+    }
+    let scene = Scene::new(state).await;
+    let (error, plan) = scene.call(TOOL, json!({"nets": ["GND"]})).await;
+    assert!(!error, "{plan}");
+    assert_eq!(plan["not_restorable"], json!([]), "{plan}");
+    let row = |x: f64| {
+        plan["restore_plan"]["vias"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|via| via["position"]["x"] == x)
+            .map(|via| {
+                (
+                    via["via_type"].clone(),
+                    via["start_layer"].clone(),
+                    via["end_layer"].clone(),
+                )
+            })
+            .unwrap()
+    };
+    assert_eq!(row(105.0), (Value::Null, Value::Null, Value::Null));
+    assert_eq!(row(110.0), (json!("micro"), json!("F.Cu"), json!("In1.Cu")));
+    assert_eq!(row(120.0), (json!("blind"), json!("F.Cu"), json!("In2.Cu")));
+    assert_eq!(
+        row(130.0),
+        (json!("buried"), json!("In1.Cu"), json!("In2.Cu"))
+    );
+    assert_eq!(row(140.0), (json!("blind"), json!("In2.Cu"), json!("B.Cu")));
+    assert_eq!(apply_copper_faults(&plan), Vec::<String>::new(), "{plan}");
+}
+
+/// A via whose copper differs by layer can't be recreated by apply_copper,
+/// which makes one size on every layer, and neither can a via of unknown
+/// type, whose span apply_copper can't be told: both are deleted but not
+/// restorable.
+#[tokio::test]
+async fn a_via_apply_copper_cannot_recreate_is_not_restorable() {
+    let mut state = fixture();
+    let mut via = gnd_via(LAYERED_VIA, 110);
+    let stack = via.pad_stack.as_mut().unwrap();
+    stack.r#type = PadStackType::PstFrontInnerBack as i32;
+    let mut inner = stack.copper_layers[0].clone();
+    inner.layer = BoardLayer::BlIn1Cu as i32;
+    inner.size = Some(Vector2 {
+        x_nm: 400_000,
+        y_nm: 400_000,
+    });
+    stack.copper_layers.push(inner);
+    insert(&mut state, Item::Via(Box::new(via)));
+    let mut untyped = gnd_via(UNTYPED_VIA, 120);
+    untyped.r#type = ViaType::VtUnknown as i32;
+    insert(&mut state, Item::Via(Box::new(untyped)));
+    let scene = Scene::new(state).await;
+    let (error, plan) = scene.call(TOOL, json!({"nets": ["GND"]})).await;
+    assert!(!error, "{plan}");
+    assert_eq!(
+        plan["not_restorable"],
+        json!([LAYERED_VIA, UNTYPED_VIA]),
+        "{plan}"
+    );
+    assert_eq!(plan["nets"]["GND"]["via_count"], 3, "{plan}");
+    assert_eq!(
+        plan["restore_plan"]["vias"].as_array().unwrap().len(),
+        1,
+        "{plan}"
+    );
+}
+
+/// Copper on no net is deleted but not restorable, since apply_copper
+/// refuses an empty net and one refused row would refuse the whole restore.
+/// The rest of the plan still applies.
+#[tokio::test]
+async fn unconnected_copper_is_not_restorable() {
+    let mut state = fixture();
+    let mut track = state.items[GND_TRACK_1].clone();
+    if let Item::Track(track) = &mut track {
+        track.id = Some(Kiid {
+            value: LOOSE_TRACK.into(),
+        });
+        track.net = None;
+    }
+    insert(&mut state, track);
+    let mut via = gnd_via(LOOSE_VIA, 110);
+    via.net = None;
+    insert(&mut state, Item::Via(Box::new(via)));
+    let scene = Scene::new(state).await;
+    let (error, plan) = scene
+        .call(
+            TOOL,
+            json!({"uuids": [GND_TRACK_1, GND_VIA, LOOSE_TRACK, LOOSE_VIA]}),
+        )
+        .await;
+    assert!(!error, "{plan}");
+    assert_eq!(
+        plan["not_restorable"],
+        json!([LOOSE_TRACK, LOOSE_VIA]),
+        "{plan}"
+    );
+    assert_eq!(
+        plan["restore_plan"]["tracks"].as_array().unwrap().len(),
+        1,
+        "{plan}"
+    );
+    assert_eq!(
+        plan["restore_plan"]["vias"].as_array().unwrap().len(),
+        1,
+        "{plan}"
+    );
+    assert_eq!(apply_copper_faults(&plan), Vec::<String>::new(), "{plan}");
+}
+
+/// A requested item deleted by someone else once the commit is open no
+/// longer resolves: the commit is dropped and the request refused
+/// (plan_blocked, as before the commit), not reported stale.
+#[tokio::test]
+async fn an_item_gone_inside_the_commit_is_refused_not_stale() {
+    let scene = Scene::new(fixture()).await;
+    let (_, plan) = scene
+        .call(TOOL, json!({"uuids": [GND_TRACK_1, GND_TRACK_2]}))
+        .await;
+    scene.state.lock().unwrap().vanish_on_commit = Some(GND_TRACK_2);
+    let (error, body) = scene
+        .call(
+            TOOL,
+            json!({"uuids": [GND_TRACK_1, GND_TRACK_2], "dry_run": false,
+                "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert!(body.to_string().contains(GND_TRACK_2), "{body}");
+    assert!(body.to_string().contains("nothing was deleted"), "{body}");
+    let state = scene.state.lock().unwrap();
+    assert_eq!((state.commits, state.drops, state.deletes), (1, 1, 0));
+}
+
+/// A readback row without an id can't show that a requested item is gone,
+/// so a deletion KiCad acknowledged but didn't carry out is not reported
+/// complete: the outcome is uncertain.
+#[tokio::test]
+async fn a_readback_row_without_an_id_is_not_read_as_deleted() {
+    let mut state = fixture();
+    state.ignore = true;
+    state.idless_by_id = true;
+    let scene = Scene::new(state).await;
+    let (_, error, body) = scene.plan_and_apply(TOOL, json!({"nets": ["GND"]})).await;
+    assert!(error, "{body}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body}"
+    );
+    assert!(body.to_string().contains("without an id"), "{body}");
 }
 
 /// A locked item refuses the request unless include_locked is set. An arc,

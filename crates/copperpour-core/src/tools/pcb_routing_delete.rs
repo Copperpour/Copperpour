@@ -40,8 +40,9 @@ pub(crate) fn tool() -> ToolDef {
          changed since the dry run is stale_target. The response gives, per net, the deleted \
          copper (track count and length per layer, arc count, via count) and `restore_plan`, \
          the deleted tracks and vias in `apply_copper`'s argument shape, so a rejected re-route \
-         can put them back; arcs, which `apply_copper` cannot create, and vias without a \
-         padstack are listed in `not_restorable`. After the commit every deleted UUID is read \
+         can put them back (without lock state: re-lock with set_routing_lock); what \
+         `apply_copper` cannot recreate (arcs, copper on no net, vias without a padstack or \
+         whose copper differs by layer) is listed in `not_restorable`. After the commit every deleted UUID is read \
          back as absent; an unconfirmed outcome is mutation_outcome_uncertain with the UUIDs to \
          inspect. No save and no zone refill.",
         json!({
@@ -154,6 +155,12 @@ fn summarize(items: &BTreeMap<String, Item>) -> (Value, Value, Vec<String>) {
                 let name = layer(track.layer);
                 net.tracks += 1;
                 *net.length.entry(name.clone()).or_default() += distance(start, end);
+                // apply_copper refuses an empty net, and one refused row
+                // refuses the whole restore.
+                if item.net().is_empty() {
+                    not_restorable.push(id.clone());
+                    continue;
+                }
                 tracks.push(json!({
                     "start": {"x": start.0, "y": start.1},
                     "end": {"x": end.0, "y": end.1},
@@ -181,8 +188,40 @@ fn summarize(items: &BTreeMap<String, Item>) -> (Value, Value, Vec<String>) {
                     .and_then(|layer| layer.size)
                     .map(|size| nm_to_mm(size.x_nm));
                 // apply_copper needs both; without KiCad's padstack there is
-                // nothing to recreate the via from.
+                // nothing to recreate the via from. It makes one size on every
+                // layer, so a padstack whose copper differs by layer can't be
+                // recreated either, nor can a via with no net or of unknown type.
                 let (Some(drill), Some(diameter), Some(size)) = (drill, diameter, size) else {
+                    not_restorable.push(id.clone());
+                    continue;
+                };
+                let uniform = stack.is_some_and(|stack| {
+                    stack
+                        .copper_layers
+                        .iter()
+                        .all(|layer| layer.size == stack.copper_layers[0].size)
+                });
+                let start = BoardLayer::try_from(drill.start_layer).ok();
+                let end = BoardLayer::try_from(drill.end_layer).ok();
+                let outer = |layer: Option<BoardLayer>| {
+                    matches!(layer, Some(BoardLayer::BlFCu | BoardLayer::BlBCu))
+                };
+                // apply_copper's names for the span. Blind and buried are
+                // chosen by the ends, as apply_copper checks them, since a
+                // via saved before KiCad 10 is VT_BLIND_BURIED whichever it is.
+                let kind = match ViaType::try_from(via.r#type).ok() {
+                    Some(ViaType::VtThrough) => Some(None),
+                    Some(ViaType::VtMicro) => Some(Some("micro")),
+                    Some(ViaType::VtBlind | ViaType::VtBuried | ViaType::VtBlindBuried) => {
+                        Some(match (outer(start), outer(end)) {
+                            (true, true) => None,
+                            (false, false) => Some("buried"),
+                            _ => Some("blind"),
+                        })
+                    }
+                    _ => None,
+                };
+                let (Some(kind), true, false) = (kind, uniform, item.net().is_empty()) else {
                     not_restorable.push(id.clone());
                     continue;
                 };
@@ -193,12 +232,6 @@ fn summarize(items: &BTreeMap<String, Item>) -> (Value, Value, Vec<String>) {
                     "drill": diameter,
                     "size": size,
                 });
-                let kind = match ViaType::try_from(via.r#type).ok() {
-                    Some(ViaType::VtBlind) | Some(ViaType::VtBlindBuried) => Some("blind"),
-                    Some(ViaType::VtBuried) => Some("buried"),
-                    Some(ViaType::VtMicro) => Some("micro"),
-                    _ => None,
-                };
                 if let Some(kind) = kind {
                     row["via_type"] = json!(kind);
                     row["start_layer"] = json!(layer(drill.start_layer));
@@ -244,9 +277,12 @@ fn still_present(
     let mut present = Vec::new();
     for any in client.get_items_by_id_in(document.clone(), ids)? {
         if let Some(item) = Item::decode(&any)? {
-            if let Some(id) = item.id() {
-                present.push(id.to_string());
-            }
+            // A row without an id can't be told apart from a requested item
+            // still on the board, so the readback is not confirmed.
+            let Some(id) = item.id() else {
+                anyhow::bail!("KiCad returned a {} without an id", item.kind());
+            };
+            present.push(id.to_string());
         }
     }
     Ok(present)
@@ -325,14 +361,20 @@ fn apply(
         return Ok(CallToolResult::json(&result));
     }
     let mut stale_inside = false;
+    let mut refused_inside = None;
     let mut delete_attempted = false;
     let committed =
         client.run_commit_recovering_checked_in(document.clone(), "Delete routing", |scoped| {
-            let now = read_inside(select(scoped, document, &request.picked))?
-                .map(|selected| selected.items);
-            if read_inside(board_snapshot(scoped, document))? != contents
-                || now.as_ref() != Ok(&items)
-            {
+            let now = match read_inside(select(scoped, document, &request.picked))? {
+                Ok(selected) => selected.items,
+                // The request no longer resolves (a requested UUID is gone):
+                // refused as before the commit, not stale.
+                Err(reasons) => {
+                    refused_inside = Some(reasons);
+                    anyhow::bail!("the selection no longer resolves");
+                }
+            };
+            if read_inside(board_snapshot(scoped, document))? != contents || now != items {
                 stale_inside = true;
                 anyhow::bail!("live board changed before the deletion");
             }
@@ -358,6 +400,10 @@ fn apply(
                     )
                 },
             ));
+        }
+        if let Some(mut reasons) = refused_inside {
+            reasons.push("nothing was deleted".to_string());
+            return Ok(blocked(OPERATION, reasons));
         }
         if stale_inside {
             return Ok(stale(path, "routing deletion"));
