@@ -4,7 +4,7 @@
 //! `get_teardrop_settings` and `set_teardrop_settings` read and change native
 //! pad and via teardrops (#555). `set_via_positions` batch-moves existing vias (#651).
 //! `transform_pcb_items` moves or turns board items as one rigid block (#652);
-//! `query_pcb_items` lists the footprints, vias and tracks in a rectangle (#653).
+//! `query_pcb_items` lists the footprints, vias, tracks and arcs in a rectangle (#653).
 //! `set_routing_lock` locks or unlocks tracks, arcs and vias by UUID, net or all (#1017);
 //! `delete_routing` deletes them and returns a restore plan for `apply_copper` (#95).
 //! `plan_zone_stitching` finds cut-off pieces of a net's pours and proposes

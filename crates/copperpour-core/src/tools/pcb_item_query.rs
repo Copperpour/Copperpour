@@ -1,5 +1,5 @@
-//! `query_pcb_items`: the footprints, vias and straight tracks in a rectangle
-//! of the board open in KiCad, by UUID, for `transform_pcb_items` (#653).
+//! `query_pcb_items`: the footprints, vias, tracks and arcs in a rectangle of
+//! the board open in KiCad, by UUID, for `transform_pcb_items` (#653).
 //!
 //! What an item's extent is, at KiCad 10.0.6:
 //! - a footprint: KiCad's box of it without its text (`BBM_ITEM_ONLY`), which
@@ -15,9 +15,21 @@
 //!   (`PCB_TRACK::GetEffectiveShape`, `pcbnew/pcb_track.cpp:2747-2755`).
 //!   KiCad's window selection tests the centreline alone (2572-2580); a
 //!   block needs the copper.
+//! - an arc: its copper, the arc through start, mid and end with its width
+//!   (`PCB_ARC::GetEffectiveShape`, `pcbnew/pcb_track.cpp:2885-2898`, at
+//!   10.0.8), as `pcb_copper_check` holds it: the chords of `flatten_arc`,
+//!   each widened by half the width plus the 100 nm chord error. For an arc
+//!   whose stored mid lies halfway along its sweep, the chords lie within
+//!   100 nm of it, so it is taken to reach up to about 200 nm past its
+//!   copper. `flatten_arc` keeps an arc whose mid lies within 100 nm of the
+//!   line through its ends as three points, so an arc with another point as
+//!   its mid can bulge further. KiCad's box of an arc reaches about a full
+//!   width past its centreline (1053-1095), and its window selection tests
+//!   the box of the three points widened by half the width (2647-2662), which
+//!   can miss copper between them.
 //!
 //! The region is closed: an item that touches its edge from outside meets
-//! it. Arcs, texts, text boxes, graphics, zones and rule areas, groups and
+//! it. Texts, text boxes, graphics, zones and rule areas, groups and
 //! the other classes KiCad lists are not listed; when `kinds` is left out,
 //! they are counted in `not_covered` by their own KiCad box, so an answer
 //! never reads as a complete block when it is not. Under `contained`, an
@@ -35,7 +47,7 @@
 //! speaks for the block: a filter makes it false. The board text is read
 //! before and after the items, and a change between is a conflict.
 
-use super::pcb_copper_check::footprint_reference;
+use super::pcb_copper_check::{flatten_arc, footprint_reference, ARC_CHORD_ERROR_NM};
 use super::pcb_item_transform::{group_id, read_groups};
 use super::pcb_via_positions::snapshot;
 use crate::mcp::error::ToolErrorKind;
@@ -49,7 +61,7 @@ use copperpour_ipc::builders::{
     any_type_name, layer_name, mm_to_nm, nm_to_mm, try_layer_from_name,
 };
 use copperpour_ipc::client::KiCadIpcClient;
-use copperpour_ipc::gen::kiapi::board::types::{BoardLayer, FootprintInstance, Track, Via};
+use copperpour_ipc::gen::kiapi::board::types::{Arc, BoardLayer, FootprintInstance, Track, Via};
 use copperpour_ipc::gen::kiapi::common::types::{
     Box2, DocumentSpecifier, KiCadObjectType as Kot, LockedState, Vector2,
 };
@@ -63,34 +75,38 @@ use std::path::Path;
 const FOOTPRINT: &str = "kiapi.board.types.FootprintInstance";
 const VIA: &str = "kiapi.board.types.Via";
 const TRACK: &str = "kiapi.board.types.Track";
+const ARC: &str = "kiapi.board.types.Arc";
 /// The kinds this query lists, as `kinds` names them, with their class.
-const KINDS: [(&str, Kot); 3] = [
+const KINDS: [(&str, Kot); 4] = [
     ("footprint", Kot::KotPcbFootprint),
     ("via", Kot::KotPcbVia),
     ("track", Kot::KotPcbTrace),
+    ("arc", Kot::KotPcbArc),
 ];
 /// The classes `list_board_items_in` would list that this query reads by
 /// their own messages.
-const LISTED_HERE: [&str; 3] = ["footprints", "vias", "tracks"];
+const LISTED_HERE: [&str; 4] = ["footprints", "vias", "tracks", "arcs"];
 const LIMIT: i64 = super::pcb_board_outline::COORDINATE_LIMIT_NM;
 
 pub(crate) fn tool() -> ToolDef {
     tool!(
         "query_pcb_items",
-        "List the footprints, vias and straight tracks in a rectangle of the board open in \
+        "List the footprints, vias, tracks and arcs in a rectangle of the board open in \
          KiCad, by UUID, for transform_pcb_items. region {x_min, y_min, x_max, y_max} mm, \
          edges included; match contained (default: wholly inside) or intersecting (extent \
          meets the region, each row with its relation). A footprint is KiCad's box of it \
-         without its text, a via the disc of its largest pad, a track its copper with its \
-         width. Under intersecting, a footprint matches when KiCad's box of it (without \
-         text) meets the region, so it can be listed even though none of its copper or \
-         graphics lies inside; KiCad's own crossing selection tests each child. Filters \
-         intersect: kinds, nets (vias and tracks), layers (the board's copper layers; a via by \
-         its drill span), references (footprints); a footprint's pads and graphics are never \
-         listed apart from it. crossing_count counts the items that cross the edge. Without \
-         kinds, not_covered counts the arcs, texts, graphics, zones, groups and other items by \
-         their KiCad box: inside the region under contained, meeting it under intersecting, \
-         and a group meeting it under either. complete is true only with no filter, nothing \
+         without its text, a via the disc of its largest pad, a track or an arc its copper \
+         with its width; an arc whose stored mid lies halfway along its sweep is taken to \
+         reach up to about 200 nm past its copper. Under \
+         intersecting, a footprint matches when KiCad's box of it (without text) meets the \
+         region, so it can be listed even though none of its copper or graphics lies inside; \
+         KiCad's own crossing selection tests each child. Filters intersect: kinds, nets \
+         (vias, tracks and arcs), layers (the board's copper layers; a via by its drill \
+         span), references (footprints); a footprint's pads and graphics are never listed \
+         apart from it. crossing_count counts the items that cross the edge. Without kinds, \
+         not_covered counts the texts, graphics, zones, groups and other items by their \
+         KiCad box: inside the region under contained, meeting it under intersecting, and a \
+         group meeting it under either. complete is true only with no filter, nothing \
          counted, no class unavailable and no cut by limit. The board text is read before and \
          after the items; a change between is a conflict. geometry adds boxes, diameters, \
          spans and widths. Reads only.",
@@ -110,7 +126,7 @@ pub(crate) fn tool() -> ToolDef {
                     "required": ["x_min", "y_min", "x_max", "y_max"]
                 },
                 "match": { "type": "string", "enum": ["contained", "intersecting"], "default": "contained" },
-                "kinds": { "type": "array", "items": { "type": "string", "enum": ["footprint", "via", "track"] } },
+                "kinds": { "type": "array", "items": { "type": "string", "enum": ["footprint", "via", "track", "arc"] } },
                 "nets": { "type": "array", "items": { "type": "string" } },
                 "layers": { "type": "array", "items": { "type": "string" }, "description": "Copper layers of the board, as F.Cu" },
                 "references": { "type": "array", "items": { "type": "string" } },
@@ -208,6 +224,28 @@ impl Region {
             Some(Relation::Crossing)
         } else {
             None
+        }
+    }
+
+    /// An arc from `start` through `mid` to `end` widened by `r`, as chords
+    /// widened by the chord error too, so they cover all its copper.
+    fn against_arc(
+        &self,
+        start: (f64, f64),
+        mid: (f64, f64),
+        end: (f64, f64),
+        r: f64,
+    ) -> Option<Relation> {
+        let (mut inside, mut meets) = (true, false);
+        for pair in flatten_arc(start, mid, end).windows(2) {
+            let chord = self.against_stroke(pair[0], pair[1], r + ARC_CHORD_ERROR_NM);
+            inside &= chord == Some(Relation::Inside);
+            meets |= chord.is_some();
+        }
+        if inside {
+            Some(Relation::Inside)
+        } else {
+            meets.then_some(Relation::Crossing)
         }
     }
 
@@ -333,7 +371,7 @@ fn parse(args: &Value) -> Refusal<Query> {
         if !KINDS.iter().any(|(name, _)| name == kind) {
             return Err(invalid_arg(
                 &format!("kinds[{index}]"),
-                "must be footprint, via or track",
+                "must be footprint, via, track or arc",
             ));
         }
     }
@@ -397,6 +435,7 @@ enum Item {
     Footprint(Box<FootprintInstance>),
     Via(Box<Via>),
     Track(Track),
+    Arc(Arc),
 }
 
 /// What the reads gave, all from one board text.
@@ -473,6 +512,10 @@ fn read(
             TRACK => {
                 let track = Track::decode(bytes)?;
                 (track.id.clone(), Item::Track(track))
+            }
+            ARC => {
+                let arc = Arc::decode(bytes)?;
+                (arc.id.clone(), Item::Arc(arc))
             }
             other => anyhow::bail!("KiCad listed an unrequested {other}"),
         };
@@ -673,6 +716,27 @@ fn row_of(id: &str, item: &Item, read: &Read, query: &Query) -> anyhow::Result<O
             let relation = query.region.against_stroke(a, b, width as f64 / 2.0);
             (2, (String::new(), id.to_string()), relation)
         }
+        Item::Arc(arc) => {
+            let net = net_of(arc.net.as_ref());
+            // `read` asks KiCad for arcs only when `kinds` is left out or
+            // names them.
+            if !query.references.is_empty() || !on_net(net) || !on_layer(arc.layer) {
+                return Ok(None);
+            }
+            let (a, m, b) = (xy(arc.start), xy(arc.mid), xy(arc.end));
+            let width = arc.width.as_ref().map_or(0, |w| w.value_nm);
+            row.insert("net".into(), json!(net));
+            row.insert("layer".into(), layer_text(arc.layer));
+            row.insert("start".into(), mm_point(a));
+            row.insert("mid".into(), mm_point(m));
+            row.insert("end".into(), mm_point(b));
+            row.insert("locked".into(), locked(arc.locked));
+            if query.geometry {
+                row.insert("width".into(), json!(nm_to_mm(width)));
+            }
+            let relation = query.region.against_arc(a, m, b, width as f64 / 2.0);
+            (3, (String::new(), id.to_string()), relation)
+        }
     };
     Ok(relation.map(|relation| Row {
         kind,
@@ -698,7 +762,7 @@ fn answer(board: &Path, query: &Query, read: Read) -> anyhow::Result<Value> {
         rows.retain(|row| row.relation == Relation::Inside);
     }
     let listed = BoundedList::new(&rows, query.limit);
-    let mut lists: [Vec<Value>; 3] = Default::default();
+    let mut lists: [Vec<Value>; 4] = Default::default();
     for row in listed.items {
         let mut fields = row.row.clone();
         if query.matching == Match::Intersecting {
@@ -769,6 +833,7 @@ fn answer(board: &Path, query: &Query, read: Read) -> anyhow::Result<Value> {
         "footprints": lists[0],
         "vias": lists[1],
         "tracks": lists[2],
+        "arcs": lists[3],
         "duplicate_references": duplicate_references,
         "not_covered": not_covered,
         "unavailable": read.others.as_ref().map(|_| {
