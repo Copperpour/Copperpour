@@ -1,7 +1,7 @@
 //! Served checks of `transform_pcb_items` against a KiCad double seeded from
 //! KiCad 10's own captured answers (`issue_96_ipc.README.md`,
 //! `issue_240_ipc.README.md`, `pcb_item_transform_kicad10/README.md`,
-//! `polygon_closing_kicad10/README.md`).
+//! `polygon_closing_kicad10/README.md`, `board_polygon_closing_kicad10/README.md`).
 use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::test_support::MockIpcServer;
@@ -129,6 +129,45 @@ static KINDS: Capture = Capture {
         "../../tests/fixtures/pcb_item_transform_kicad10/footprint_boxes.ipc.bin"
     )),
 };
+
+/// One board-level filled triangle on F.SilkS whose fourth point repeats its
+/// first, and nothing else (`board_polygon_closing_kicad10/README.md`).
+static BOARD_POLYGON: Capture = Capture {
+    board_name: "board_polygon_closing_kicad10.kicad_pcb",
+    board: include_str!(
+        "../../tests/fixtures/board_polygon_closing_kicad10/board_polygon_closing_kicad10.kicad_pcb"
+    ),
+    items: &[
+        include_bytes!("../../tests/fixtures/board_polygon_closing_kicad10/footprints.ipc.bin"),
+        include_bytes!("../../tests/fixtures/board_polygon_closing_kicad10/tracks.ipc.bin"),
+        include_bytes!("../../tests/fixtures/board_polygon_closing_kicad10/vias.ipc.bin"),
+        include_bytes!("../../tests/fixtures/board_polygon_closing_kicad10/arcs.ipc.bin"),
+        include_bytes!("../../tests/fixtures/board_polygon_closing_kicad10/shapes.ipc.bin"),
+    ],
+    groups: None,
+    enabled_layers: include_bytes!(
+        "../../tests/fixtures/board_polygon_closing_kicad10/enabled_layers.ipc.bin"
+    ),
+    presence: include_bytes!("../../tests/fixtures/board_polygon_closing_kicad10/presence.ipc.bin"),
+    outlines: [
+        (
+            BoardLayer::BlFCu,
+            include_bytes!(
+                "../../tests/fixtures/board_polygon_closing_kicad10/pad_polygons_F_Cu.ipc.bin"
+            ),
+        ),
+        (
+            BoardLayer::BlBCu,
+            include_bytes!(
+                "../../tests/fixtures/board_polygon_closing_kicad10/pad_polygons_B_Cu.ipc.bin"
+            ),
+        ),
+    ],
+    boxes: None,
+};
+
+/// The triangle of [`BOARD_POLYGON`].
+const BP_TRIANGLE: &str = "ac7cd94c-9bf5-4cc8-a6e9-e584330ce48d";
 
 /// KiCad's stock `Sensor_Current:LEM_LA25-NP` as D1 on the front and, flipped,
 /// as D2 on the back, each with its filled silkscreen triangle whose last point
@@ -1401,6 +1440,152 @@ async fn a_zero_offset_on_a_repeated_closing_point_is_unchanged_without_a_commit
     let (error, result) = scene
         .apply(json!({"references": ["R1", "R2"], "uuids": COPPER_IDS,
             "offset": {"x": 0, "y": 0}}))
+        .await;
+    assert!(!error, "{result}");
+    assert_eq!(result["unchanged"], true, "{result}");
+    scene.assert_no_writes();
+}
+
+/// The board-level filled polygon on F.SilkS, five points.
+const K_POLYGON: &str = "69015b8e-ce66-472b-ba64-c91ef1c7aa12";
+
+/// The outline of graphic `id` as `state` holds it.
+fn graphic_outline(state: &State, id: &str) -> copperpour_ipc::gen::kiapi::common::types::PolyLine {
+    let Item::Graphic(graphic) = state.item(id) else {
+        panic!("{id} is not a graphic")
+    };
+    match graphic.shape.and_then(|shape| shape.geometry) {
+        Some(Shape::Polygon(set)) => set.polygons[0].outline.clone().unwrap(),
+        other => panic!("{id} is not a polygon: {other:?}"),
+    }
+}
+
+/// #1362: `K_POLYGON` held closed with its first point repeated as a sixth,
+/// as KiCad 10.0.8 holds a `gr_poly` it loaded from a file that lists the
+/// point (`board_polygon_closing_kicad10/README.md`).
+fn kinds_polygon_repeating_its_first_point(state: &mut State) {
+    state.change(K_POLYGON, |item| {
+        let Item::Graphic(graphic) = item else {
+            panic!("K_POLYGON is not a graphic")
+        };
+        let geometry = graphic
+            .shape
+            .as_mut()
+            .and_then(|shape| shape.geometry.as_mut());
+        let Some(Shape::Polygon(set)) = geometry else {
+            panic!("K_POLYGON is not a polygon")
+        };
+        let outline = set.polygons[0].outline.as_mut().unwrap();
+        outline.nodes.push(outline.nodes[0]);
+        outline.closed = true;
+    });
+}
+
+/// `outline` moved by `(dx, dy)` nm and marked `closed` as given.
+fn outline_moved(
+    mut outline: copperpour_ipc::gen::kiapi::common::types::PolyLine,
+    (dx, dy): (i64, i64),
+    closed: bool,
+) -> copperpour_ipc::gen::kiapi::common::types::PolyLine {
+    for node in &mut outline.nodes {
+        let Some(Node::Point(point)) = node.geometry.as_mut() else {
+            panic!("an outline node that is not a point")
+        };
+        point.x_nm += dx;
+        point.y_nm += dy;
+    }
+    outline.closed = closed;
+    outline
+}
+
+/// #1362: a board polygon whose last point repeats its first goes out open
+/// with all its points, the form KiCad keeps, and the plan holds the same
+/// form, so the readback matches it and the move is complete. (This double
+/// keeps what it is sent; KiCad drops the point of a closed outline,
+/// `board_polygon_closing_kicad10/README.md`.)
+#[tokio::test]
+async fn a_board_polygon_repeating_its_first_point_goes_out_open_and_the_move_is_complete() {
+    let mut state = State::of(&KINDS);
+    kinds_polygon_repeating_its_first_point(&mut state);
+    let was = graphic_outline(&state, K_POLYGON);
+    assert_eq!(was.nodes.len(), 6);
+    let scene = Scene::new(state).await;
+    let (error, result) = scene
+        .apply(json!({"uuids": [K_POLYGON], "offset": {"x": 1.25, "y": -2.5}}))
+        .await;
+    assert!(!error, "{result}");
+    assert_eq!(result["outcome"]["status"], "complete", "{result}");
+    let state = scene.state.lock().unwrap();
+    assert_eq!(
+        graphic_outline(&state, K_POLYGON),
+        outline_moved(was, (1_250_000, -2_500_000), false)
+    );
+}
+
+/// #1362 on KiCad's own answers: KiCad 10.0.8 sends the board's triangle
+/// closed with its first point repeated; the move sends it open with all four
+/// points, the form KiCad keeps, and is complete.
+#[tokio::test]
+async fn kicads_own_board_polygon_repeating_its_first_point_goes_out_open() {
+    let state = State::of(&BOARD_POLYGON);
+    let was = graphic_outline(&state, BP_TRIANGLE);
+    assert!(was.closed, "{was:?}");
+    assert_eq!(was.nodes.len(), 4, "{was:?}");
+    assert_eq!(was.nodes.first(), was.nodes.last());
+    let scene = Scene::new(state).await;
+    let (error, result) = scene
+        .apply(json!({"uuids": [BP_TRIANGLE], "offset": {"x": 1.25, "y": -2.5}}))
+        .await;
+    assert!(!error, "{result}");
+    assert_eq!(result["graphic_count"], 1, "{result}");
+    assert_eq!(result["outcome"]["status"], "complete", "{result}");
+    let state = scene.state.lock().unwrap();
+    assert_eq!(
+        graphic_outline(&state, BP_TRIANGLE),
+        outline_moved(was, (1_250_000, -2_500_000), false)
+    );
+}
+
+/// #1362: restoring the batch after KiCad renets a graphic in it sends the
+/// polygon open too, and the restored polygon, read back open, counts as the
+/// polygon before the move, so the batch is undone, not uncertain.
+#[tokio::test]
+async fn a_restored_board_polygon_repeating_its_first_point_is_proven_undone() {
+    let mut state = State::of(&KINDS);
+    kinds_polygon_repeating_its_first_point(&mut state);
+    state.faults.renet = Some(K_COPPER_SEGMENT);
+    state.faults.renet_to = Some("GND");
+    let was = graphic_outline(&state, K_POLYGON);
+    let scene = Scene::new(state).await;
+    let (error, result) = scene
+        .apply(json!({"uuids": [K_POLYGON, K_COPPER_SEGMENT], "offset": {"x": 1, "y": 0}}))
+        .await;
+    assert!(error, "{result}");
+    assert_eq!(
+        result["error"]["reasons"],
+        json!([
+            format!("graphic '{K_COPPER_SEGMENT}' changed net from 'COPPER_GRAPHIC' to 'GND'"),
+            UNDONE
+        ]),
+        "{result}"
+    );
+    let state = scene.state.lock().unwrap();
+    assert_eq!(state.updates, 2);
+    assert_eq!(
+        graphic_outline(&state, K_POLYGON),
+        outline_moved(was, (0, 0), false)
+    );
+}
+
+/// #1362: a transform that moves nothing is unchanged and writes nothing,
+/// though the plan holds the polygon opened.
+#[tokio::test]
+async fn a_zero_offset_on_a_board_polygon_repeating_its_first_point_is_unchanged() {
+    let mut state = State::of(&KINDS);
+    kinds_polygon_repeating_its_first_point(&mut state);
+    let scene = Scene::new(state).await;
+    let (error, result) = scene
+        .apply(json!({"uuids": [K_POLYGON], "offset": {"x": 0, "y": 0}}))
         .await;
     assert!(!error, "{result}");
     assert_eq!(result["unchanged"], true, "{result}");

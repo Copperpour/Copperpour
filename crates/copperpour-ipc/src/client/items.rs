@@ -695,10 +695,11 @@ impl KiCadIpcClient {
 
     /// As [`Self::update_items`], targeting a specific open document.
     ///
-    /// A footprint among `items` goes out with each outline whose last point
-    /// repeats its first marked open ([`keep_repeated_closing_points`]), so a
-    /// move, rotation or any other update that resends a whole footprint
-    /// keeps the polygons it did not edit (#1326).
+    /// A footprint or a board-level graphic among `items` goes out with each
+    /// outline whose last point repeats its first marked open
+    /// ([`keep_repeated_closing_points`]), so a move, rotation or any other
+    /// update that resends a whole footprint or polygon keeps the points it did
+    /// not edit (#1326, #1362).
     pub fn update_items_in(
         &self,
         document: kiapi::common::types::DocumentSpecifier,

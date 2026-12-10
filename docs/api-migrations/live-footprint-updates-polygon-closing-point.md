@@ -16,7 +16,7 @@ footprint; `kicad-cli pcb drc` on the saved board is not affected.
 `update_pcb_from_schematic`, which already returns the
 `lib_footprint_mismatch_until_reopen` diagnostic for the footprints it adds or replaces,
 now also returns it for a footprint it resends as KiCad held it. Board-level polygons,
-outside any footprint, are not changed.
+outside any footprint, are covered separately (#1362, `board-polygon-closing-point.md`).
 
 `transform_pcb_items` reported moving such a footprint as `mutation_outcome_uncertain`,
 since KiCad then held one point fewer than its plan. Its plan now holds the same open

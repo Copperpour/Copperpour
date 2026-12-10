@@ -892,6 +892,38 @@ pub fn footprint_holds_open_polygon(footprint: &kiapi::board::types::FootprintIn
     })
 }
 
+/// Mark open each closed outline and hole of a polygon `shape` whose last
+/// point repeats its first, so that KiCad keeps that point when the shape is
+/// sent back; returns whether it changed one. A board-level graphic (#1362)
+/// and a footprint's graphics and custom pad primitives
+/// ([`open_repeated_closing_points`]) are `EDA_SHAPE`s alike in KiCad 10.0.8,
+/// read by the same `EDA_SHAPE::Deserialize` (`common/eda_shape.cpp`), so
+/// both lose the point the same way when sent closed. Any other shape is left
+/// as it is.
+pub fn open_graphic_repeated_closing_points(
+    shape: &mut kiapi::board::types::BoardGraphicShape,
+) -> bool {
+    let Some(kiapi::common::types::graphic_shape::Geometry::Polygon(set)) = shape
+        .shape
+        .as_mut()
+        .and_then(|shape| shape.geometry.as_mut())
+    else {
+        return false;
+    };
+    let mut opened = false;
+    for polygon in &mut set.polygons {
+        for line in polygon.outline.iter_mut().chain(polygon.holes.iter_mut()) {
+            let repeats =
+                line.closed && line.nodes.len() > 1 && line.nodes.first() == line.nodes.last();
+            if repeats {
+                line.closed = false;
+                opened = true;
+            }
+        }
+    }
+    opened
+}
+
 /// Mark open each closed outline and hole of `footprint` whose last point
 /// repeats its first, among its graphics and its custom pads' primitives, so
 /// that KiCad keeps that point when the footprint is sent back (#1326).
@@ -913,30 +945,7 @@ pub fn open_repeated_closing_points(
 ) -> bool {
     use prost::Message;
 
-    fn open_line(line: &mut kiapi::common::types::PolyLine) -> bool {
-        let repeats =
-            line.closed && line.nodes.len() > 1 && line.nodes.first() == line.nodes.last();
-        if repeats {
-            line.closed = false;
-        }
-        repeats
-    }
-    fn open_shape(shape: &mut kiapi::board::types::BoardGraphicShape) -> bool {
-        let Some(kiapi::common::types::graphic_shape::Geometry::Polygon(set)) = shape
-            .shape
-            .as_mut()
-            .and_then(|shape| shape.geometry.as_mut())
-        else {
-            return false;
-        };
-        let mut opened = false;
-        for polygon in &mut set.polygons {
-            for line in polygon.outline.iter_mut().chain(polygon.holes.iter_mut()) {
-                opened |= open_line(line);
-            }
-        }
-        opened
-    }
+    let open_shape = open_graphic_repeated_closing_points;
     let Some(definition) = footprint.definition.as_mut() else {
         return false;
     };

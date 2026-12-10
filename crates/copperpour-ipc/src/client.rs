@@ -363,21 +363,30 @@ fn replace_polygon_outline(
 }
 
 /// Apply [`crate::builders::open_repeated_closing_points`] to each footprint
-/// among `items`, re-encoding only the footprints it changes, so every other
-/// item and every footprint without such an outline goes out byte for byte as
-/// the caller packed it.
+/// among `items`, and [`crate::builders::open_graphic_repeated_closing_points`]
+/// to each board-level graphic (#1362), re-encoding only the items it changes,
+/// so every other item, and every footprint or graphic without such an
+/// outline, goes out byte for byte as the caller packed it.
 fn keep_repeated_closing_points(items: &mut [prost_types::Any]) {
-    for item in items
-        .iter_mut()
-        .filter(|item| crate::builders::any_is(item, "kiapi.board.types.FootprintInstance"))
-    {
-        let Ok(mut footprint) =
-            kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
-        else {
-            continue;
-        };
-        if crate::builders::open_repeated_closing_points(&mut footprint) {
-            item.value = footprint.encode_to_vec();
+    for item in items.iter_mut() {
+        if crate::builders::any_is(item, "kiapi.board.types.FootprintInstance") {
+            let Ok(mut footprint) =
+                kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
+            else {
+                continue;
+            };
+            if crate::builders::open_repeated_closing_points(&mut footprint) {
+                item.value = footprint.encode_to_vec();
+            }
+        } else if crate::builders::any_is(item, "kiapi.board.types.BoardGraphicShape") {
+            let Ok(mut shape) =
+                kiapi::board::types::BoardGraphicShape::decode(item.value.as_slice())
+            else {
+                continue;
+            };
+            if crate::builders::open_graphic_repeated_closing_points(&mut shape) {
+                item.value = shape.encode_to_vec();
+            }
         }
     }
 }
