@@ -2840,10 +2840,11 @@ mod structured_error_kind_tests {
     use crate::tools::library::symbol_ops::handle_create_symbol;
 
     /// #1291: a library nested deeper than the parser reads is refused, not a
-    /// stack overflow that ends the server. `get_symbol_info` reports it as
-    /// it reports any other library it cannot parse.
+    /// stack overflow that ends the server, and as `malformed_file`: an
+    /// expected refusal, so no bug report is captured (only `handler_error`
+    /// and `mutation_outcome_uncertain` are, `ToolFailureCapture::allows`).
     #[tokio::test]
-    async fn get_symbol_info_refuses_a_library_nested_too_deep() {
+    async fn get_symbol_info_refuses_a_library_nested_too_deep_as_malformed() {
         let tmp = tempfile::tempdir().unwrap();
         let depth = 100_000;
         let body = format!(
@@ -2858,12 +2859,13 @@ mod structured_error_kind_tests {
         )
         .await;
         assert!(is_err, "{body}");
-        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+        assert!(body.get("pending_reports").is_none(), "{body}");
         assert!(
             body["message"]
                 .as_str()
                 .unwrap_or("")
-                .contains("failed to parse .kicad_sym library 'deep'"),
+                .contains("Cannot parse symbol library 'deep'"),
             "{body}"
         );
         assert!(
