@@ -329,17 +329,37 @@ pub(super) enum Silkscreen {
     None,
 }
 
+const PIN1_DOT_RADIUS: f64 = 0.15;
+const PIN1_DOT_STROKE: f64 = 0.1;
+
+fn pin1_dot_clears_pads(pads: &[PadGeom], x: f64, y: f64, gap: f64) -> bool {
+    pads.iter().all(|pad| {
+        let (x0, y0, x1, y1) = pad.silk_extent();
+        x <= x0 - gap || x >= x1 + gap || y <= y0 - gap || y >= y1 + gap
+    })
+}
+
+fn pin1_dot_graphic(center: (f64, f64), silk_layer: &'static str) -> footprint_kicad10::Graphic {
+    footprint_kicad10::Graphic {
+        shape: footprint_kicad10::Shape::Circle {
+            center,
+            end: (center.0 + PIN1_DOT_RADIUS, center.1),
+        },
+        layer: silk_layer,
+        width: PIN1_DOT_STROKE,
+        filled: true,
+    }
+}
+
 /// Try positions next to pin 1, pointing toward the interior on either axis.
 /// Keep the entire dot inside the outline and clear of pad extents.
-fn pin1_dot(
+fn pin1_dot_inside(
     pin: &PadGeom,
     pads: &[PadGeom],
     bounds: (f64, f64, f64, f64),
     silk_layer: &'static str,
 ) -> Option<footprint_kicad10::Graphic> {
-    const RADIUS: f64 = 0.15;
-    const STROKE: f64 = 0.1;
-    let outer_radius = RADIUS + STROKE / 2.0;
+    let outer_radius = PIN1_DOT_RADIUS + PIN1_DOT_STROKE / 2.0;
     let gap = outer_radius + SILK_PAD_CLEARANCE;
     let (x0, y0, x1, y1) = bounds;
     let (left, top, right, bottom) = (
@@ -369,23 +389,50 @@ fn pin1_dot(
         .into_iter()
         .flatten()
         .filter_map(|(inward, point)| inward.then_some(point));
-    let (x, y) = candidates.find(|&(x, y)| {
+    let center = candidates.find(|&(x, y)| {
         (left..=right).contains(&x)
             && (top..=bottom).contains(&y)
-            && pads.iter().all(|pad| {
-                let (x0, y0, x1, y1) = pad.silk_extent();
-                x <= x0 - gap || x >= x1 + gap || y <= y0 - gap || y >= y1 + gap
-            })
+            && pin1_dot_clears_pads(pads, x, y, gap)
     })?;
-    Some(footprint_kicad10::Graphic {
-        shape: footprint_kicad10::Shape::Circle {
-            center: (x, y),
-            end: (x + RADIUS, y),
-        },
-        layer: silk_layer,
-        width: STROKE,
-        filled: true,
-    })
+    Some(pin1_dot_graphic(center, silk_layer))
+}
+
+/// Try positions next to pin 1 outside the component body and its silk outline,
+/// clear of pad extents (#966).
+fn pin1_dot_outside_body(
+    pin: &PadGeom,
+    pads: &[PadGeom],
+    body: (f64, f64, f64, f64),
+    silk_layer: &'static str,
+) -> Option<footprint_kicad10::Graphic> {
+    let outer_radius = PIN1_DOT_RADIUS + PIN1_DOT_STROKE / 2.0;
+    let gap = outer_radius + SILK_PAD_CLEARANCE;
+    let body_gap = SILK_BODY_OFFSET + gap;
+    let (bx0, by0, bx1, by1) = body;
+    let dx = (bx0 + bx1) / 2.0 - pin.x;
+    let dy = (by0 + by1) / 2.0 - pin.y;
+    let (px0, py0, px1, py1) = pin.silk_extent();
+    // A centered axis has no preferred direction, so try both outward sides.
+    let mut axes = [
+        [
+            (dx >= 0.0, ((bx0 - body_gap).min(px0 - gap), pin.y)),
+            (dx <= 0.0, ((bx1 + body_gap).max(px1 + gap), pin.y)),
+        ],
+        [
+            (dy >= 0.0, (pin.x, (by0 - body_gap).min(py0 - gap))),
+            (dy <= 0.0, (pin.x, (by1 + body_gap).max(py1 + gap))),
+        ],
+    ];
+    if dy.abs() > dx.abs() {
+        axes.swap(0, 1);
+    }
+
+    let mut candidates = axes
+        .into_iter()
+        .flatten()
+        .filter_map(|(outward, point)| outward.then_some(point));
+    let center = candidates.find(|&(x, y)| pin1_dot_clears_pads(pads, x, y, gap))?;
+    Some(pin1_dot_graphic(center, silk_layer))
 }
 
 pub(super) struct FootprintLayers {
@@ -539,12 +586,11 @@ pub(super) fn build_footprint_graphics(
         let chamfer = (0.25 * (fmax_x - fmin_x).min(fmax_y - fmin_y)).clamp(0.3, 1.0);
         let points = chamfered_rect_points(fmin_x, fmin_y, fmax_x, fmax_y, p1.x, p1.y, chamfer);
         if silkscreen != Silkscreen::None {
-            graphics.extend(pin1_dot(
-                p1,
-                pads,
-                (fmin_x, fmin_y, fmax_x, fmax_y),
-                layers.silk,
-            ));
+            let dot = match body_box {
+                Some(body) => pin1_dot_outside_body(p1, pads, body, layers.silk),
+                None => pin1_dot_inside(p1, pads, (pmin_x, pmin_y, pmax_x, pmax_y), layers.silk),
+            };
+            graphics.extend(dot);
         }
         Shape::Poly { points }
     } else {

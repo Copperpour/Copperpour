@@ -405,7 +405,7 @@ pub fn tools() -> Vec<ToolDef> {
                         "type": "string",
                         "enum": ["outline", "pin1_only", "none"],
                         "default": "outline",
-                        "description": "Generated silkscreen graphics: outline and pin-1 dot, pin-1 dot only, or neither. The dot requires space inside the footprint outline. Reference stays on silkscreen in every mode. Back-only copper uses B.SilkS for both the graphics and mirrored Reference."
+                        "description": "Generated silkscreen graphics: outline and pin-1 dot, pin-1 dot only, or neither. With body_width and body_height, the dot is placed outside the body and its silk outline; without them, it requires space inside the pad envelope. In both cases, it is omitted (pin1_marked: false) if no position clears the pads. Reference stays on silkscreen in every mode. Back-only copper uses B.SilkS for both the graphics and mirrored Reference."
                     },
                     "body_width": { "type": "number", "description": "The component body's size along X in mm (optional, with body_height). With a body, the fabrication outline follows the body (B.Fab for back-only copper, F.Fab otherwise), the courtyard goes around the pads and the body, and the silk outline, if enabled, runs 0.11 mm outside the body, broken near pads. Without one, the outlines follow the pad envelope." },
                     "body_height": { "type": "number", "description": "The component body's size along Y in mm (optional, with body_width), as seen from above; not the 3D height." },

@@ -3776,6 +3776,46 @@ mod schema_validation_dispatch_tests {
                 assert_eq!(std::fs::read_to_string(&output).unwrap(), content);
             }
         }
+
+        // With body dimensions, the pin-1 dot is placed outside the body box
+        // rather than under the assembled package (#966).
+        let output = directory.path().join("with_body.kicad_mod");
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1153, "method": "tools/call",
+                "params": {
+                    "name": "create_footprint",
+                    "arguments": {
+                        "output": output,
+                        "name": "SOIC8",
+                        "body_width": 3.9,
+                        "body_height": 4.9,
+                        "pads": [
+                            {"number": "1", "type": "smd", "shape": "rect", "x": -2.55, "y": -1.905, "width": 1.2, "height": 0.6},
+                            {"number": "2", "type": "smd", "shape": "rect", "x": -2.55, "y": -0.635, "width": 1.2, "height": 0.6},
+                            {"number": "3", "type": "smd", "shape": "rect", "x": -2.55, "y": 0.635, "width": 1.2, "height": 0.6},
+                            {"number": "4", "type": "smd", "shape": "rect", "x": -2.55, "y": 1.905, "width": 1.2, "height": 0.6},
+                            {"number": "5", "type": "smd", "shape": "rect", "x": 2.55, "y": 1.905, "width": 1.2, "height": 0.6},
+                            {"number": "6", "type": "smd", "shape": "rect", "x": 2.55, "y": 0.635, "width": 1.2, "height": 0.6},
+                            {"number": "7", "type": "smd", "shape": "rect", "x": 2.55, "y": -0.635, "width": 1.2, "height": 0.6},
+                            {"number": "8", "type": "smd", "shape": "rect", "x": 2.55, "y": -1.905, "width": 1.2, "height": 0.6}
+                        ]
+                    }
+                }
+            }))
+            .await
+            .unwrap();
+        let result: CallToolResult = serde_json::from_value(response.result.unwrap()).unwrap();
+        assert!(!result.is_error, "{result:?}");
+        assert_eq!(error_json(&result)["pin1_marked"], true);
+        let content = std::fs::read_to_string(&output).unwrap();
+        let fp = parse_sexp(&content).unwrap();
+        let dot = fp.find("fp_circle").expect("SOIC8 pin-1 dot");
+        let center = dot.find("center").unwrap();
+        let x = center.get_f64(1).unwrap();
+        let y = center.get_f64(2).unwrap();
+        assert!(x <= -1.95 - 0.2, "dot center x={x} should be outside body");
+        assert_eq!(y, -1.905);
     }
 
     #[tokio::test]
