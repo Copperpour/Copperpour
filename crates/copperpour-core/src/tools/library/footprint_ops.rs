@@ -536,7 +536,7 @@ pub(super) fn build_footprint_graphics(
         let p1 = &pads[i1];
 
         // Fab outline with the pin-1 corner chamfered.
-        let chamfer = (0.25 * (fmax_x - fmin_x).min(fmax_y - fmin_y)).clamp(0.3, 1.0);
+        let chamfer = fab_pin1_chamfer(fmax_x - fmin_x, fmax_y - fmin_y);
         let points = chamfered_rect_points(fmin_x, fmin_y, fmax_x, fmax_y, p1.x, p1.y, chamfer);
         if silkscreen != Silkscreen::None {
             graphics.extend(pin1_dot(
@@ -580,15 +580,57 @@ pub(crate) async fn handle_create_footprint(
     args: &serde_json::Value,
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    create_footprint_with_source(args, CourtyardSides::AllPads, None).await
+    create_footprint_with_source(args, CourtyardSides::AllPads, None, None).await
+}
+
+/// A source component-body rectangle for the generated fabrication outline.
+pub(in crate::tools) struct SourceBody {
+    /// Opposite corners, in millimetres.
+    pub(in crate::tools) corners: [(f64, f64); 2],
+    /// The fabrication layer the rectangle belongs on.
+    pub(in crate::tools) layer: &'static str,
+    /// Set once the rectangle replaces the generated outline on `layer`.
+    pub(in crate::tools) written: bool,
+}
+
+/// The pin-1 chamfer of a generated fabrication outline of this size.
+fn fab_pin1_chamfer(width: f64, height: f64) -> f64 {
+    (0.25 * width.min(height)).clamp(0.3, 1.0)
+}
+
+/// A fabrication outline for a body rectangle, with the corner nearest pin 1
+/// chamfered as in the generated outline.
+fn body_fab_shape(corners: [(f64, f64); 2], pads: &[PadGeom]) -> footprint_kicad10::Shape {
+    let [(x0, y0), (x1, y1)] = corners;
+    let (min_x, min_y, max_x, max_y) = (x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+    match pin1_index(pads) {
+        Some(pin1) => footprint_kicad10::Shape::Poly {
+            points: chamfered_rect_points(
+                min_x,
+                min_y,
+                max_x,
+                max_y,
+                pads[pin1].x,
+                pads[pin1].y,
+                fab_pin1_chamfer(max_x - min_x, max_y - min_y),
+            ),
+        },
+        None => footprint_kicad10::Shape::Rect {
+            start: (min_x, min_y),
+            end: (max_x, max_y),
+        },
+    }
 }
 
 /// Create a footprint with the given courtyard rule. When `verified_source`
-/// is given, it receives the text written once the write is verified.
+/// is given, it receives the text written once the write is verified. A
+/// `source_body` polygon replaces the generated fabrication outline when that
+/// outline is on the body's layer.
 pub(in crate::tools) async fn create_footprint_with_source(
     args: &serde_json::Value,
     courtyard_sides: CourtyardSides,
     verified_source: Option<&mut String>,
+    source_body: Option<&mut SourceBody>,
 ) -> anyhow::Result<CallToolResult> {
     let output = get_path(args, "output")?;
     // Both are schema-required. Defaulting them meant a call with neither
@@ -870,6 +912,19 @@ pub(in crate::tools) async fn create_footprint_with_source(
         " (attr {attr}) (duplicate_pad_numbers_are_jumpers no)"
     ));
     let mut graphics = outlines.map(|o| o.graphics).unwrap_or_default();
+    // Use the source body in place of the generated fabrication outline, the
+    // only graphic on the fab layer. When every copper pad is on the back,
+    // that outline is on B.Fab and a front body is not written. The other
+    // generated graphics still use the original pad geometry.
+    if let Some(body) = source_body {
+        if let Some(outline) = graphics
+            .iter_mut()
+            .find(|graphic| graphic.layer == body.layer)
+        {
+            outline.shape = body_fab_shape(body.corners, &pad_geoms);
+            body.written = true;
+        }
+    }
     let pin1_marked = graphics
         .iter()
         .any(|graphic| matches!(graphic.shape, footprint_kicad10::Shape::Circle { .. }));
