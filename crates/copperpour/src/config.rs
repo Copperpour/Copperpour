@@ -263,6 +263,42 @@ impl Config {
 }
 
 impl Config {
+    /// Build the issue reporter for this process and, in non-test builds,
+    /// register it globally and install the process-wide panic hook.
+    ///
+    /// Under `#[cfg(test)]`, returns an in-memory reporter without touching the
+    /// host pending-reports directory, global reporter slot, or process panic
+    /// hook, so unit-test panics in the same test binary never leak to Sentry
+    /// (#1345).
+    #[cfg(feature = "issue-reporting")]
+    pub fn install_process_issue_reporting(
+        &self,
+        selected_config_path: Option<&Path>,
+    ) -> std::sync::Arc<copperpour_core::issue_reporting::IssueReporter> {
+        #[cfg(not(test))]
+        {
+            let reporter =
+                std::sync::Arc::new(copperpour_core::issue_reporting::IssueReporter::new(
+                    self.issue_reporting.clone(),
+                    selected_config_path.map(Path::to_path_buf),
+                    self.transport.as_str().to_string(),
+                    self.project_dir.clone(),
+                ));
+            copperpour_core::issue_reporting::register_global_reporter(reporter.clone());
+            copperpour_core::issue_reporting::install_panic_hook();
+            reporter
+        }
+        #[cfg(test)]
+        {
+            let _ = selected_config_path;
+            std::sync::Arc::new(copperpour_core::issue_reporting::IssueReporter::in_memory(
+                self.issue_reporting.clone(),
+                self.transport.as_str().to_string(),
+                self.project_dir.clone(),
+            ))
+        }
+    }
+
     /// Apply the settings that live on the handler, not in `ServerConfig`.
     /// Both entry points call this on the handler they built, as they call
     /// `apply_to_process` before building it.
@@ -276,16 +312,8 @@ impl Config {
         }
         #[cfg(feature = "issue-reporting")]
         {
-            let reporter =
-                std::sync::Arc::new(copperpour_core::issue_reporting::IssueReporter::new(
-                    self.issue_reporting.clone(),
-                    handler.selected_config_path().map(Path::to_path_buf),
-                    self.transport.as_str().to_string(),
-                    self.project_dir.clone(),
-                ));
-            handler.set_issue_reporter(reporter.clone());
-            copperpour_core::issue_reporting::register_global_reporter(reporter);
-            copperpour_core::issue_reporting::install_panic_hook();
+            let reporter = self.install_process_issue_reporting(handler.selected_config_path());
+            handler.set_issue_reporter(reporter);
         }
     }
 }
@@ -654,6 +682,57 @@ mod tests {
             config.apply_to_handler(&handler);
             assert_eq!(handler.call_tool_writes_allowed(), expected);
         }
+    }
+
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn apply_to_handler_does_not_install_live_panic_hook_or_disk_reporter_in_tests() {
+        let config = Config {
+            issue_reporting: copperpour_core::issue_reporting::IssueReportingConfig {
+                enabled: true,
+                capture: false,
+                automatic: false,
+            },
+            ..Config::default()
+        };
+        let handler =
+            copperpour_core::mcp::handler::McpHandler::new(copperpour_core::tools::ServerConfig {
+                kicad_cli: config.kicad_cli.clone(),
+                kicad_binary: config.kicad_binary.clone(),
+                ipc_address: String::new(),
+                project_dir: None,
+                jlcpcb_db_path: None,
+                auto_load_toolsets: false,
+                eager_toolsets: false,
+            })
+            .await
+            .unwrap();
+
+        let direct = config.install_process_issue_reporting(None);
+        assert!(
+            direct.store().is_none(),
+            "unit tests must not construct a host-disk pending-reports store"
+        );
+
+        config.apply_to_handler(&handler);
+
+        assert!(
+            handler.issue_reporter().store().is_none(),
+            "unit tests must not attach a host-disk pending-reports store"
+        );
+        assert_eq!(
+            handler.issue_reporter().effective_config(),
+            config.issue_reporting.effective(),
+            "apply_to_handler must still wire effective issue-reporting config onto the handler"
+        );
+        assert!(
+            !copperpour_core::issue_reporting::has_global_reporter(),
+            "unit tests must not register a process-global issue reporter"
+        );
+        assert!(
+            !copperpour_core::issue_reporting::is_panic_hook_installed(),
+            "unit tests must not install the process-global Sentry panic hook"
+        );
     }
 
     /// The only test in this crate that touches the process-wide kicad-cli timeout.
