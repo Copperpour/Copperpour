@@ -20,12 +20,12 @@ compare everything else byte for byte. KiCad on Linux writes LF line endings.
 
 | Fixture | Arguments | SHA-256 (first 16) |
 |---|---|---|
-| `create_footprint_smd_body_kicad10.kicad_mod` | `SMD2`: a rect and a roundrect SMD pad given out of order, a body wider than the pads (`body_width` 4, `body_height` 2), a description with quotes, a model with an offset and a rotation | `cdddf82ab88da77e` |
+| `create_footprint_smd_body_kicad10.kicad_mod` | `SMD2`: a rect and a roundrect SMD pad given out of order, a body wider than the pads (`body_width` 4, `body_height` 2), a description with quotes, a model with an offset and a rotation | `4ae11d426e16c2d6` |
 | `create_footprint_tht_kicad10.kicad_mod` | `THT3`: pads `10` (castellated), `2` (oval drill, rotation 90), an unnumbered NPTH and `3` (rotation -90), no body | `be74b546a4af71d3` |
-| `create_footprint_large_body_kicad10.kicad_mod` | `BOURNS`: two 2.5 x 3 mm SMD pads at x ±5.715 and a custom pad, body 12.62 x 8.48 mm (the size of a Bourns 70AAJ-5-M0) | `245062f4ec850eaa` |
+| `create_footprint_large_body_kicad10.kicad_mod` | `BOURNS`: two 2.5 x 3 mm SMD pads at x ±5.715 and a custom pad, body 12.62 x 8.48 mm (the size of a Bourns 70AAJ-5-M0) | `93c0f29698b1beb7` |
 | `create_footprint_back_kicad10.kicad_mod` | `Back`: two back copper SMD pads and `silkscreen: "none"` | `3f732146734ad91c` |
 | `create_footprint_back_outline_kicad10.kicad_mod` | `BackOutline`: same pads, default silkscreen, no body dimensions | `bf39b624abd25775` |
-| `create_footprint_back_body_kicad10.kicad_mod` | `BackBody`: same pads, default silkscreen with a 6 × 3 mm body | `20f4175ea34f111d` |
+| `create_footprint_back_body_kicad10.kicad_mod` | `BackBody`: same pads, default silkscreen with a 6 × 3 mm body | `fe680433fab8a769` |
 
 The arguments, as JSON:
 
@@ -77,8 +77,8 @@ For `BackOutline`, use the `Back` arguments with `name` changed and omit
   with its front silk and fab graphics and fields.
 - The three back-only cases have one `B.CrtYd` rectangle, a chamfered `B.Fab` outline,
   and mirrored Reference and Value on `B.SilkS` and `B.Fab`. `Back` has no silk graphics.
-  `BackOutline` has a silk rectangle and pin-1 circle on `B.SilkS`. `BackBody` has
-  silk lines and the same pin-1 circle on `B.SilkS`.
+  `BackOutline` has a silk rectangle and interior pin-1 circle on `B.SilkS`. `BackBody`
+  has silk lines and a pin-1 circle on `B.SilkS` outside the body (`(-3.51, 0)`).
 - KiCad 10.0.8 DRC reported zero violations and zero unconnected items on a
   `pcbnew` test board with the round-tripped `BackOutline` at (10, 10) mm and
   `BackBody` at (25, 10) mm inside a 40 × 20 mm `Edge.Cuts` rectangle starting at

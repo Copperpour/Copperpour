@@ -351,6 +351,188 @@ fn pin1_dot_tries_both_directions_on_a_centered_axis() {
     }
 }
 
+/// With a body, the pin-1 dot must stay outside the body box (so the assembled
+/// package does not hide it) and clear of all pads; without a body, it stays
+/// inside the pad envelope (#966).
+#[test]
+fn pin1_dot_stays_outside_body_and_inside_when_body_is_omitted() {
+    let dot_center = |outlines: &FootprintOutlines| -> Option<(f64, f64)> {
+        on(outlines, "F.SilkS").into_iter().find_map(|shape| {
+            if let Shape::Circle { center, .. } = shape {
+                Some((round6(center.0), round6(center.1)))
+            } else {
+                None
+            }
+        })
+    };
+    let outer_radius = 0.2;
+    let gap = outer_radius + SILK_PAD_CLEARANCE;
+    let outside_box = |(x, y): (f64, f64), (x0, y0, x1, y1): (f64, f64, f64, f64)| {
+        x <= x0 - outer_radius + 1e-9
+            || x >= x1 + outer_radius - 1e-9
+            || y <= y0 - outer_radius + 1e-9
+            || y >= y1 + outer_radius - 1e-9
+    };
+    let clears_pads = |(x, y): (f64, f64), pads: &[PadGeom]| {
+        pads.iter().all(|pad| {
+            let (x0, y0, x1, y1) = pad.extent();
+            x <= x0 - gap + 1e-9
+                || x >= x1 + gap - 1e-9
+                || y <= y0 - gap + 1e-9
+                || y >= y1 + gap - 1e-9
+        })
+    };
+
+    // SOIC-8 from #966: 3.9 x 4.9 mm body, pads on left and right.
+    let soic8_pads = [
+        pad("1", -2.55, -1.905, 1.2, 0.6),
+        pad("2", -2.55, -0.635, 1.2, 0.6),
+        pad("3", -2.55, 0.635, 1.2, 0.6),
+        pad("4", -2.55, 1.905, 1.2, 0.6),
+        pad("5", 2.55, 1.905, 1.2, 0.6),
+        pad("6", 2.55, 0.635, 1.2, 0.6),
+        pad("7", 2.55, -0.635, 1.2, 0.6),
+        pad("8", 2.55, -1.905, 1.2, 0.6),
+    ];
+    for mode in [Silkscreen::Outline, Silkscreen::Pin1Only] {
+        let outlines = build_footprint_graphics(
+            &json!({ "body_width": 3.9, "body_height": 4.9 }),
+            &soic8_pads,
+            &FootprintLayers::FRONT,
+            mode,
+        );
+        let center = dot_center(&outlines).expect("SOIC-8 with body should have a pin-1 dot");
+        assert!(
+            outside_box(center, (-1.95, -2.45, 1.95, 2.45)),
+            "dot {center:?} fell inside the SOIC-8 body"
+        );
+        assert!(
+            clears_pads(center, &soic8_pads),
+            "dot {center:?} violates pad clearance on SOIC-8"
+        );
+        assert_eq!(center, (-3.55, -1.905));
+    }
+
+    // Without a body, the same SOIC-8 keeps the interior dot position.
+    let no_body = build_footprint_graphics(
+        &json!({}),
+        &soic8_pads,
+        &FootprintLayers::FRONT,
+        Silkscreen::Outline,
+    );
+    let interior = dot_center(&no_body).expect("SOIC-8 without body should have an interior dot");
+    assert_eq!(interior, (-1.55, -1.905));
+
+    // Pads inside a wider body: dot clears the body and its silk outline.
+    let inside_pads = [pad("1", -1.5, 0.0, 0.8, 1.2), pad("2", 1.5, 0.0, 0.8, 1.2)];
+    let inside_outlines = build_footprint_graphics(
+        &json!({ "body_width": 4.0, "body_height": 2.0 }),
+        &inside_pads,
+        &FootprintLayers::FRONT,
+        Silkscreen::Outline,
+    );
+    let inside_dot = dot_center(&inside_outlines).expect("dot outside body");
+    assert_eq!(inside_dot, (-2.51, 0.0));
+    assert!(outside_box(inside_dot, (-2.0, -1.0, 2.0, 1.0)));
+    assert!(clears_pads(inside_dot, &inside_pads));
+
+    // Pin 1 on the top edge (|dy| > |dx|): dot goes outside the top body edge.
+    let top_pads = [pad("1", 0.0, -1.5, 1.0, 0.8), pad("2", 0.0, 1.5, 1.0, 0.8)];
+    let top_outlines = build_footprint_graphics(
+        &json!({ "body_width": 2.0, "body_height": 4.0 }),
+        &top_pads,
+        &FootprintLayers::FRONT,
+        Silkscreen::Pin1Only,
+    );
+    let top_dot = dot_center(&top_outlines).expect("dot outside top edge");
+    assert_eq!(top_dot, (0.0, -2.51));
+    assert!(outside_box(top_dot, (-1.0, -2.0, 1.0, 2.0)));
+    assert!(clears_pads(top_dot, &top_pads));
+
+    // Pin 1 on the right and bottom edges: dot goes outside the right/bottom body edge.
+    let right_pads = [pad("1", 1.5, 0.0, 0.8, 1.2), pad("2", -1.5, 0.0, 0.8, 1.2)];
+    let right_outlines = build_footprint_graphics(
+        &json!({ "body_width": 4.0, "body_height": 2.0 }),
+        &right_pads,
+        &FootprintLayers::FRONT,
+        Silkscreen::Pin1Only,
+    );
+    assert_eq!(dot_center(&right_outlines), Some((2.51, 0.0)));
+
+    let bottom_pads = [pad("1", 0.0, 1.5, 1.0, 0.8), pad("2", 0.0, -1.5, 1.0, 0.8)];
+    let bottom_outlines = build_footprint_graphics(
+        &json!({ "body_width": 2.0, "body_height": 4.0 }),
+        &bottom_pads,
+        &FootprintLayers::FRONT,
+        Silkscreen::Pin1Only,
+    );
+    assert_eq!(dot_center(&bottom_outlines), Some((0.0, 2.51)));
+
+    // Pin 1 protruding past the right, top, and bottom body edges: dot clears
+    // the pad extent rather than landing on the pad at body_edge ± body_gap.
+    let right_protruding = [pad("1", 2.5, 0.0, 1.2, 0.6), pad("2", -2.5, 0.0, 1.2, 0.6)];
+    let right_protruding_outlines = build_footprint_graphics(
+        &json!({ "body_width": 4.0, "body_height": 2.0 }),
+        &right_protruding,
+        &FootprintLayers::FRONT,
+        Silkscreen::Pin1Only,
+    );
+    assert_eq!(dot_center(&right_protruding_outlines), Some((3.5, 0.0)));
+
+    let top_protruding = [pad("1", 0.0, -2.5, 0.6, 1.2), pad("2", 0.0, 2.5, 0.6, 1.2)];
+    let top_protruding_outlines = build_footprint_graphics(
+        &json!({ "body_width": 2.0, "body_height": 4.0 }),
+        &top_protruding,
+        &FootprintLayers::FRONT,
+        Silkscreen::Pin1Only,
+    );
+    assert_eq!(dot_center(&top_protruding_outlines), Some((0.0, -3.5)));
+
+    let bottom_protruding = [pad("1", 0.0, 2.5, 0.6, 1.2), pad("2", 0.0, -2.5, 0.6, 1.2)];
+    let bottom_protruding_outlines = build_footprint_graphics(
+        &json!({ "body_width": 2.0, "body_height": 4.0 }),
+        &bottom_protruding,
+        &FootprintLayers::FRONT,
+        Silkscreen::Pin1Only,
+    );
+    assert_eq!(dot_center(&bottom_protruding_outlines), Some((0.0, 3.5)));
+
+    // Primary outward side blocked by another pad: falls back to the secondary outward axis.
+    let blocked_left_pads = [
+        pad("1", -1.0, 0.0, 0.8, 0.8),
+        pad("2", 1.0, 0.0, 0.8, 0.8),
+        pad("3", -2.51, 0.0, 0.6, 0.6),
+        pad("4", 2.51, 0.0, 0.6, 0.6),
+    ];
+    let fallback_outlines = build_footprint_graphics(
+        &json!({ "body_width": 4.0, "body_height": 2.0 }),
+        &blocked_left_pads,
+        &FootprintLayers::FRONT,
+        Silkscreen::Pin1Only,
+    );
+    let fallback_dot = dot_center(&fallback_outlines).expect("fallback dot outside body");
+    assert!(outside_box(fallback_dot, (-2.0, -1.0, 2.0, 1.0)));
+    assert!(clears_pads(fallback_dot, &blocked_left_pads));
+    assert_eq!(fallback_dot, (-1.0, -1.51));
+
+    // All outward candidates blocked: omit the dot rather than overlapping copper.
+    let all_blocked_pads = [
+        pad("1", -1.0, -1.0, 0.8, 0.8),
+        pad("2", 1.0, 1.0, 0.8, 0.8),
+        pad("3", -2.51, -1.0, 0.6, 0.6),
+        pad("4", 2.51, 1.0, 0.6, 0.6),
+        pad("5", -1.0, -2.51, 0.6, 0.6),
+        pad("6", 1.0, 2.51, 0.6, 0.6),
+    ];
+    let omitted = build_footprint_graphics(
+        &json!({ "body_width": 4.0, "body_height": 4.0 }),
+        &all_blocked_pads,
+        &FootprintLayers::FRONT,
+        Silkscreen::Pin1Only,
+    );
+    assert_eq!(dot_center(&omitted), None);
+}
+
 #[test]
 fn a_rotated_pad_counts_with_its_rotated_extent() {
     let mut rotated = pad("1", 0.0, 0.0, 0.8, 1.2);
