@@ -683,11 +683,12 @@ mod tests {
         })
         .await
         .unwrap();
+        // The vendor's own spelling selects the JLCPCB profile (#1370).
         let response = handler
             .handle_message(serde_json::json!({
                 "jsonrpc": "2.0", "id": 69, "method": "tools/call",
                 "params": {"name": "export_manufacturing_package", "arguments": {
-                    "board": board, "output_dir": output, "fab_house": "jlcpcb",
+                    "board": board, "output_dir": output, "fab_house": "JLCPCB",
                     "schematic": board.with_extension("kicad_sch"),
                     "jlcpcb_cpl_corrections_path": policy, "limit": 1
                 }}

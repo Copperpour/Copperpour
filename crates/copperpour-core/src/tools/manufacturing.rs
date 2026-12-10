@@ -32,7 +32,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "output_dir": { "type": "string", "description": "Directory to write all output files" },
                     "fab_house": {
                         "type": "string",
-                        "description": "Target manufacturer: 'jlcpcb' (default), 'pcbway', 'oshpark', 'generic'",
+                        "description": "Target manufacturer, in any case: 'jlcpcb' (default), 'pcbway', 'oshpark'. Any other value, 'generic' included, gets the generic profile, with assembly files in KiCad's native format, and a package's `summary` says so",
                         "default": "jlcpcb"
                     },
                     "include_assembly": {
@@ -71,7 +71,7 @@ pub fn tools() -> Vec<ToolDef> {
                     },
                     "jlcpcb_cpl_corrections_path": {
                         "type": "string",
-                        "description": "Optional path to a versioned JLCPCB CPL correction-policy JSON file, kept with the project (format and example: docs/JLCPCB_CPL_CORRECTIONS.md). Exact designator overrides take highest precedence, then project footprint rules, then built-in rules. Used only when fab_house is 'jlcpcb'."
+                        "description": "Optional path to a versioned JLCPCB CPL correction-policy JSON file, kept with the project (format and example: docs/JLCPCB_CPL_CORRECTIONS.md). Exact designator overrides take highest precedence, then project footprint rules, then built-in rules. Used only with fab_house 'jlcpcb', in any case, and include_assembly true."
                     },
                     "limit": { "type": "integer", "minimum": 0, "description": "Maximum applied CPL corrections to list; the evidence file holds them all", "default": 50 }
                 },
@@ -100,7 +100,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "board": { "type": "string", "description": "Path to .kicad_pcb file" },
                     "fab_house": {
                         "type": "string",
-                        "description": "Target manufacturer: 'jlcpcb', 'pcbway', 'oshpark'",
+                        "description": "Target manufacturer, in any case: 'jlcpcb' (default), 'pcbway', 'oshpark'. Any other value, 'generic' included, uses the generic profile's minimum track width, and `summary` says so",
                         "default": "jlcpcb"
                     },
                     "limit": { "type": "integer", "minimum": 0, "description": "Maximum issues to list; the verdict and issues_count cover them all", "default": 50 },
@@ -127,7 +127,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "board": { "type": "string", "description": "Path to .kicad_pcb file" },
                     "fab_house": {
                         "type": "string",
-                        "description": "'jlcpcb' (default), 'pcbway'",
+                        "description": "'jlcpcb' (default), 'pcbway', 'oshpark', in any case. Only 'jlcpcb' and 'pcbway' have price models of their own; 'oshpark' and any other value get generic bare-board prices, and `notes` says so",
                         "default": "jlcpcb"
                     },
                     "quantity": {
@@ -265,7 +265,8 @@ pub(crate) async fn build_package(
     let output_dir = get_path(args, "output_dir")?;
     let fab_house = args["fab_house"].as_str().unwrap_or("jlcpcb");
     let include_assembly = args["include_assembly"].as_bool().unwrap_or(true);
-    let assembly = crate::fab::profile(fab_house).assembly;
+    let profile = crate::fab::profile(fab_house);
+    let assembly = profile.assembly;
     let schematic = args["schematic"].as_str().map(PathBuf::from);
     let requested_gerber_layers = match pcb_export::optional_string_array(args, "gerber_layers") {
         Ok(layers) => layers,
@@ -592,7 +593,7 @@ pub(crate) async fn build_package(
     let placement_warning_count = placement_warnings.len();
     warnings.extend(placement_warnings);
 
-    let summary = format!(
+    let mut summary = format!(
         "{} for {}. {} verified non-empty files. {}",
         if complete {
             "Complete package"
@@ -612,6 +613,9 @@ pub(crate) async fn build_package(
             format!("{} warnings.", warnings.len())
         }
     );
+    if let Some(note) = profile.generic_note(fab_house) {
+        summary.push_str(&format!(" {note}."));
+    }
 
     info!(
         complete = complete,
@@ -1301,7 +1305,14 @@ async fn handle_validate_for_manufacturing(
     );
 
     // Fab-specific checks
-    let min_trace = crate::fab::profile(fab_house).min_trace_mm;
+    let profile = crate::fab::profile(fab_house);
+    let min_trace = profile.min_trace_mm;
+    let generic_note = profile.generic_note(fab_house);
+    let minimum_owner = if generic_note.is_some() {
+        "the generic profile"
+    } else {
+        fab_house
+    };
 
     // The minimum track width rule, which KiCad keeps in the project file
     let project_settings = match super::verification::project_min_track_width(&board) {
@@ -1309,7 +1320,7 @@ async fn handle_validate_for_manufacturing(
             if min_tw < min_trace {
                 issues.push(json!({
                     "severity": "error",
-                    "issue": format!("Configured minimum track width {min_tw}mm is below {fab_house}'s minimum ({min_trace:.3}mm)"),
+                    "issue": format!("Configured minimum track width {min_tw}mm is below {minimum_owner}'s minimum ({min_trace:.3}mm)"),
                     "fix": format!("Increase the minimum track width to {min_trace:.3}mm in Board Setup > Design Rules > Constraints")
                 }));
             }
@@ -1318,7 +1329,7 @@ async fn handle_validate_for_manufacturing(
         Err(reason) => {
             issues.push(json!({
                 "severity": "warning",
-                "issue": format!("The configured minimum track width was not compared with {fab_house}'s minimum ({min_trace:.3}mm): {reason}"),
+                "issue": format!("The configured minimum track width was not compared with {minimum_owner}'s minimum ({min_trace:.3}mm): {reason}"),
                 "fix": "Save the project with a minimum track width (Board Setup > Design Rules > \
                         Constraints) beside the board, then re-run"
             }));
@@ -1406,13 +1417,16 @@ async fn handle_validate_for_manufacturing(
         "[BETA] Manufacturing validation complete"
     );
 
-    let summary = format!(
+    let mut summary = format!(
         "{}: {} issues found. {} footprints, {} copper layers.",
         verdict,
         issues.len(),
         fp_count,
         copper_layers
     );
+    if let Some(note) = generic_note {
+        summary.push_str(&format!(" {note}."));
+    }
     let board_info = json!({
         "footprint_count": fp_count,
         "copper_layers": copper_layers,
@@ -1600,7 +1614,8 @@ async fn handle_estimate_cost(
     // Only the parts the BOM lists are bought and placed; a mounting hole or a
     // `dnp` part is not.
     let placed_count = bom_parts.len();
-    let cost_model = crate::fab::profile(fab_house).cost_model;
+    let profile = crate::fab::profile(fab_house);
+    let cost_model = profile.cost_model;
     let catalog_pricing = match cost_model.components {
         crate::fab::ComponentPrice::JlcpcbCatalog {
             average,
@@ -1649,13 +1664,25 @@ async fn handle_estimate_cost(
             .to_string(),
     ];
     let approximate = cost_model.source.is_none();
-    match cost_model.source {
-        Some(source) => notes.push(source.to_string()),
-        None => notes.push(format!(
+    notes.push(match (
+        profile.generic_note(fab_house),
+        cost_model.source,
+        &cost_model.assembly,
+        &cost_model.components,
+    ) {
+        (Some(generic), _, _, _) => {
+            format!("{generic}. It prices bare boards only, at rough figures with no cited source")
+        }
+        (None, Some(source), _, _) => source.to_string(),
+        (None, None, None, crate::fab::ComponentPrice::None) => format!(
+            "{} has no price model of its own: this estimate prices bare boards only, at rough generic figures with no cited source",
+            fab_house.to_uppercase()
+        ),
+        (None, None, _, _) => format!(
             "{}'s PCB and assembly prices here are rough figures with no cited source",
             fab_house.to_uppercase()
-        )),
-    }
+        ),
+    });
     let components = match &catalog_pricing {
         Some((pricing, average, _, fee_source)) => {
             #[cfg(feature = "jlcpcb")]
@@ -1681,9 +1708,12 @@ async fn handle_estimate_cost(
             })
         }
         None => {
-            notes.push(format!(
-                "Component costs are rough averages per footprint; catalog prices are used only for jlcpcb, not {fab_house}"
-            ));
+            // The generic prices, which OSH Park uses too, include no parts.
+            if let crate::fab::ComponentPrice::PerPart(_) = cost_model.components {
+                notes.push(format!(
+                    "Component costs are rough averages per footprint; catalog prices are used only for jlcpcb, not {fab_house}"
+                ));
+            }
             json!({ "priced_from_catalog": [], "excluded_from_bom": excluded_from_bom })
         }
     };
@@ -3048,6 +3078,52 @@ mod package_export_option_tests {
         );
     }
 
+    /// #1370: "JLCPCB" gets JLCPCB's profile, and a fab house without a
+    /// profile of its own is told that it got the generic one.
+    #[tokio::test]
+    async fn the_summary_names_the_generic_profile_only_when_it_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("order.kicad_pcb");
+        std::fs::write(
+            &board,
+            include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        )
+        .unwrap();
+        let ctx = ToolContext::new(
+            crate::tools::ServerConfig {
+                kicad_cli: board_files_cli(dir.path(), true).display().to_string(),
+                ..Default::default()
+            },
+            std::sync::Arc::new(crate::router::ToolRouter::new()),
+        );
+        let summary = |fab_house: &'static str| {
+            let args = json!({
+                "board": board,
+                "output_dir": dir.path().join(fab_house),
+                "fab_house": fab_house,
+                "include_assembly": false
+            });
+            let ctx = &ctx;
+            async move {
+                let body = result_json(
+                    &handle_export_manufacturing_package(&args, ctx)
+                        .await
+                        .unwrap(),
+                );
+                assert_eq!(body["complete"], true, "{body}");
+                body["summary"].as_str().unwrap().to_string()
+            }
+        };
+
+        let jlcpcb = summary("JLCPCB").await;
+        assert!(!jlcpcb.contains("generic"), "{jlcpcb}");
+        let other = summary("Acme").await;
+        assert!(
+            other.ends_with(" fab_house 'Acme' uses the generic fab profile: only jlcpcb, oshpark, pcbway have profiles of their own."),
+            "{other}"
+        );
+    }
+
     #[tokio::test]
     async fn served_jlcpcb_export_preserves_unserved_binding_evidence() {
         assert_unserved_midpoint_binding("export_manufacturing_package").await;
@@ -3154,45 +3230,50 @@ mod package_export_option_tests {
         }
     }
 
+    /// An expected refusal, with nothing written and no report, in the
+    /// vendor's own spelling too (#1370).
     #[tokio::test]
     async fn jlcpcb_assembly_rejects_non_metric_positions_before_writing_output() {
         let dir = tempfile::tempdir().unwrap();
         let board = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/specctra_two_resistors_locked.kicad_pcb");
         let output = dir.path().join("package");
-        let ctx = ToolContext::new(
-            crate::tools::ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            std::sync::Arc::new(crate::router::ToolRouter::new()),
-        );
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        #[cfg(feature = "issue-reporting")]
+        let reporter = isolated_reporter(&handler, dir.path());
 
-        let result = handle_export_manufacturing_package(
-            &json!({
+        let result = call_served(
+            &handler,
+            "export_manufacturing_package",
+            json!({
                 "board": board,
                 "output_dir": output,
-                "fab_house": "jlcpcb",
+                "fab_house": "JLCPCB",
                 "include_assembly": true,
                 "position_units": "in"
             }),
-            &ctx,
         )
-        .await
-        .unwrap();
+        .await;
 
         assert!(result.is_error);
         assert!(!output.exists(), "invalid request must not create output");
-        let text = match result.content.first() {
-            Some(crate::mcp::protocol::ToolContent::Text { text }) => text,
-            other => panic!("expected text result, got {other:?}"),
-        };
-        assert!(text.contains("must use millimetres"));
+        let body = result_json(&result);
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "position_units", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("JLCPCB CPL coordinates must use millimetres"),
+            "{body}"
+        );
+        #[cfg(feature = "issue-reporting")]
+        assert!(reporter.list_pending().is_empty(), "{body}");
     }
 
     #[tokio::test]
@@ -3616,6 +3697,114 @@ mod readiness_evidence_tests {
             "{unset:?}"
         );
     }
+
+    /// #1370: `validate_for_manufacturing` matches `fab_house` in any case,
+    /// names the generic profile in `summary` even when the track-width check
+    /// passes, and attributes the generic 0.150mm limit to the generic profile.
+    #[tokio::test]
+    async fn validate_for_manufacturing_takes_the_fab_house_in_any_case_and_names_the_generic_profile(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        let project_path = board.with_extension("kicad_pro");
+        std::fs::write(
+            &board,
+            include_str!("../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"),
+        )
+        .unwrap();
+        let check = |fab_house: &'static str| {
+            let board = board.clone();
+            async move {
+                let result = handle_validate_for_manufacturing(
+                    &json!({ "board": board.to_str().unwrap(), "fab_house": fab_house }),
+                    &ctx_without_kicad_cli(),
+                )
+                .await
+                .unwrap();
+                let Some(crate::mcp::protocol::ToolContent::Text { text }) = result.content.first()
+                else {
+                    panic!("expected text content");
+                };
+                serde_json::from_str::<serde_json::Value>(text).unwrap()
+            }
+        };
+        let track_issues = |report: &serde_json::Value| -> Vec<String> {
+            report["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|issue| {
+                    issue["issue"]
+                        .as_str()
+                        .filter(|text| text.contains("minimum track width"))
+                        .map(str::to_string)
+                })
+                .collect()
+        };
+        let expected_note = " fab_house 'Acme' uses the generic fab profile: only jlcpcb, oshpark, pcbway have profiles of their own.";
+
+        // Without `.kicad_pro`, "JLCPCB" uses JLCPCB's 0.127mm limit with no generic note,
+        // while "Acme" attributes the 0.150mm limit to the generic profile and notes it in summary.
+        let jlcpcb = check("JLCPCB").await;
+        assert!(
+            track_issues(&jlcpcb)[0].contains("was not compared with JLCPCB's minimum (0.127mm)"),
+            "{jlcpcb}"
+        );
+        assert!(
+            !jlcpcb["summary"].as_str().unwrap().contains("generic"),
+            "{jlcpcb}"
+        );
+
+        let acme_missing = check("Acme").await;
+        assert!(
+            track_issues(&acme_missing)[0]
+                .contains("was not compared with the generic profile's minimum (0.150mm)"),
+            "{acme_missing}"
+        );
+        assert!(
+            acme_missing["summary"]
+                .as_str()
+                .unwrap()
+                .ends_with(expected_note),
+            "{acme_missing}"
+        );
+
+        // When `.kicad_pro` passes the comparison (0.2mm >= 0.150mm), `summary` still names the generic profile.
+        let mut project: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
+        ))
+        .unwrap();
+        std::fs::write(&project_path, project.to_string()).unwrap();
+        let acme_within = check("Acme").await;
+        assert!(
+            track_issues(&acme_within).is_empty(),
+            "0.2mm is within 0.150mm: {acme_within}"
+        );
+        assert!(
+            acme_within["summary"]
+                .as_str()
+                .unwrap()
+                .ends_with(expected_note),
+            "{acme_within}"
+        );
+
+        // Below 0.150mm, the error names the generic profile's minimum, not Acme's.
+        project["board"]["design_settings"]["rules"]["min_track_width"] = json!(0.1);
+        std::fs::write(&project_path, project.to_string()).unwrap();
+        let acme_below = check("Acme").await;
+        assert_eq!(
+            track_issues(&acme_below),
+            ["Configured minimum track width 0.1mm is below the generic profile's minimum (0.150mm)"],
+            "{acme_below}"
+        );
+        assert!(
+            acme_below["summary"]
+                .as_str()
+                .unwrap()
+                .ends_with(expected_note),
+            "{acme_below}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -4037,6 +4226,78 @@ mod copper_layer_count_tests {
                 .unwrap()
                 .contains("no copper layers"),
             "{report}"
+        );
+    }
+
+    /// #1370: "JLCPCB" is priced as JLCPCB, and a fab house without a profile
+    /// of its own is told that it got the generic one.
+    #[tokio::test]
+    async fn estimate_cost_takes_the_fab_house_in_any_case_and_names_the_generic_profile() {
+        let notes = |report: &serde_json::Value, word: &str| -> Vec<String> {
+            report["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|note| note.as_str().filter(|note| note.contains(word)))
+                .map(str::to_string)
+                .collect()
+        };
+        let jlcpcb = estimate(TWO_LAYER, json!({ "fab_house": "JLCPCB" })).await;
+        assert_eq!(jlcpcb["cost_estimate"]["pcb_fabrication"], "$2.00");
+        assert_eq!(notes(&jlcpcb, "generic"), Vec::<String>::new(), "{jlcpcb}");
+        assert_eq!(
+            notes(&jlcpcb, "PCB and assembly"),
+            ["JLCPCB's PCB and assembly prices here are rough figures with no cited source"],
+            "{jlcpcb}"
+        );
+
+        let pcbway = estimate(TWO_LAYER, json!({ "fab_house": "PCBWay" })).await;
+        assert_eq!(pcbway["cost_estimate"]["pcb_fabrication"], "$5.00");
+        assert_eq!(notes(&pcbway, "generic"), Vec::<String>::new(), "{pcbway}");
+        assert_eq!(
+            notes(&pcbway, "PCB and assembly"),
+            ["PCBWAY's PCB and assembly prices here are rough figures with no cited source"],
+            "{pcbway}"
+        );
+        assert_eq!(notes(&pcbway, "rough averages").len(), 1, "{pcbway}");
+
+        let oshpark = estimate(TWO_LAYER, json!({ "fab_house": "OSHPark" })).await;
+        assert_eq!(oshpark["cost_estimate"]["pcb_fabrication"], "$20.00");
+        assert_eq!(oshpark["cost_estimate"]["components_estimate"], "$0.00");
+        assert_eq!(
+            notes(&oshpark, "bare boards"),
+            ["OSHPARK has no price model of its own: this estimate prices bare boards only, at rough generic figures with no cited source"],
+            "{oshpark}"
+        );
+        assert_eq!(
+            notes(&oshpark, "PCB and assembly"),
+            Vec::<String>::new(),
+            "{oshpark}"
+        );
+        assert_eq!(
+            notes(&oshpark, "uses the generic fab profile"),
+            Vec::<String>::new(),
+            "{oshpark}"
+        );
+        assert_eq!(
+            notes(&oshpark, "rough averages"),
+            Vec::<String>::new(),
+            "{oshpark}"
+        );
+
+        let other = estimate(TWO_LAYER, json!({ "fab_house": "Acme" })).await;
+        assert_eq!(other["cost_estimate"]["pcb_fabrication"], "$20.00");
+        assert_eq!(
+            notes(&other, "generic"),
+            ["fab_house 'Acme' uses the generic fab profile: only jlcpcb, oshpark, pcbway have profiles of their own. It prices bare boards only, at rough figures with no cited source"],
+            "{other}"
+        );
+        // The generic prices include no parts, so none is priced at an average.
+        assert_eq!(other["cost_estimate"]["components_estimate"], "$0.00");
+        assert_eq!(
+            notes(&other, "rough averages"),
+            Vec::<String>::new(),
+            "{other}"
         );
     }
 
