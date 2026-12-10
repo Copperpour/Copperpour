@@ -129,8 +129,9 @@ pub fn tools() -> Vec<ToolDef> {
              DRC on the saved board (unsaved editor changes are excluded) and reports provenance. \
              Reports status, coverage, and diagnostics. Returns an INCOMPLETE \
              verdict instead of approval when coverage is partial, when an audit failed, or \
-             when DRC could not run. This is the tool to call when the user asks 'is my board \
-             ready?' or 'review my design'.",
+             when DRC could not run. The DRC summary names the checks KiCad's report \
+             lists as ignored, as run_drc does. This is the tool to call when the user \
+             asks 'is my board ready?' or 'review my design'.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1377,12 +1378,7 @@ async fn handle_run_design_review(
                         "message": message
                     }));
                 }
-                drc_summary = Some(json!({
-                    "errors": report.error_count(),
-                    "design_rule_violations": report.violations.len(),
-                    "unconnected_items": report.unconnected_items.as_ref().map(Vec::len),
-                    "schematic_parity": report.schematic_parity.as_ref().map(Vec::len),
-                }));
+                drc_summary = Some(super::drc::readiness_summary(&report));
                 let mut drc = AuditAggregate::new("drc");
                 drc.requested += 1;
                 drc.completed += 1;
