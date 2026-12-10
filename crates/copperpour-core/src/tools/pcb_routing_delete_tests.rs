@@ -85,6 +85,8 @@ const LAYERED_VIA: &str = "b0000000-0000-4000-8000-000000000005";
 const LOOSE_TRACK: &str = "b0000000-0000-4000-8000-000000000006";
 const LOOSE_VIA: &str = "b0000000-0000-4000-8000-000000000007";
 const UNTYPED_VIA: &str = "b0000000-0000-4000-8000-000000000008";
+const BURIED_VIA: &str = "b0000000-0000-4000-8000-000000000009";
+const OLD_THROUGH_VIA: &str = "b0000000-0000-4000-8000-00000000000a";
 
 /// KiCad's GND via, moved to x mm on y = 60 and given `uuid`.
 fn gnd_via(uuid: &str, x_mm: i64) -> copperpour_ipc::gen::kiapi::board::types::Via {
@@ -110,7 +112,7 @@ fn apply_copper_faults(plan: &Value) -> Vec<String> {
 /// A blind, buried or micro via comes back with its type and span, named as
 /// apply_copper checks them. A via saved before KiCad 10 is VT_BLIND_BURIED
 /// either way, so its ends decide: buried when neither is F.Cu or B.Cu,
-/// blind when one is.
+/// blind when one is, and through, with no type or span, when both are.
 #[tokio::test]
 async fn the_restore_plan_keeps_each_vias_type_and_span() {
     use BoardLayer::{BlBCu, BlFCu, BlIn1Cu, BlIn2Cu};
@@ -126,6 +128,8 @@ async fn the_restore_plan_keeps_each_vias_type_and_span() {
             130,
         ),
         (OLD_BLIND_VIA, ViaType::VtBlindBuried, BlIn2Cu, BlBCu, 140),
+        (BURIED_VIA, ViaType::VtBuried, BlIn1Cu, BlIn2Cu, 150),
+        (OLD_THROUGH_VIA, ViaType::VtBlindBuried, BlFCu, BlBCu, 160),
     ] {
         let mut via = gnd_via(uuid, x);
         via.r#type = kind as i32;
@@ -161,6 +165,11 @@ async fn the_restore_plan_keeps_each_vias_type_and_span() {
         (json!("buried"), json!("In1.Cu"), json!("In2.Cu"))
     );
     assert_eq!(row(140.0), (json!("blind"), json!("In2.Cu"), json!("B.Cu")));
+    assert_eq!(
+        row(150.0),
+        (json!("buried"), json!("In1.Cu"), json!("In2.Cu"))
+    );
+    assert_eq!(row(160.0), (Value::Null, Value::Null, Value::Null));
     assert_eq!(apply_copper_faults(&plan), Vec::<String>::new(), "{plan}");
 }
 

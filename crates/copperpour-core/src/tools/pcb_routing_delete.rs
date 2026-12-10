@@ -41,10 +41,10 @@ pub(crate) fn tool() -> ToolDef {
          copper (track count and length per layer, arc count, via count) and `restore_plan`, \
          the deleted tracks and vias in `apply_copper`'s argument shape, so a rejected re-route \
          can put them back (without lock state: re-lock with set_routing_lock); what \
-         `apply_copper` cannot recreate (arcs, copper on no net, vias without a padstack or \
-         whose copper differs by layer) is listed in `not_restorable`. After the commit every deleted UUID is read \
-         back as absent; an unconfirmed outcome is mutation_outcome_uncertain with the UUIDs to \
-         inspect. No save and no zone refill.",
+         `apply_copper` cannot recreate (arcs, copper on no net, vias without a padstack, of \
+         unknown type or whose copper differs by layer) is listed in `not_restorable`. After \
+         the commit every deleted UUID is read back as absent; an unconfirmed outcome is \
+         mutation_outcome_uncertain with the UUIDs to inspect. No save and no zone refill.",
         json!({
             "type": "object",
             "properties": properties,
