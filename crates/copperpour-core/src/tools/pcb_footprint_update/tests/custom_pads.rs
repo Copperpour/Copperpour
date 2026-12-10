@@ -189,19 +189,22 @@ fn outline_node_counts(instance: &kiapi::board::types::FootprintInstance) -> Vec
         .collect()
 }
 
+/// #1288: the library's pin-1 triangle lists four points, the last equal to
+/// the first. KiCad reports all four for the footprint loaded from the file,
+/// and three once it has stored a refresh that sent the triangle closed
+/// (before #949). KiCad's parity check counts the vertices first
+/// (`shapeNeedsUpdate`), so it reports the second as
+/// `lib_footprint_mismatch`, and the refresh plans it as a graphics change.
 #[test]
-fn a_closed_outline_without_its_repeated_vertex_matches_the_library() {
-    // The library's pin-1 triangle lists four points, the last equal to
-    // the first. KiCad reports all four for the footprint loaded from the
-    // file, and three once it has stored refresh's update.
+fn a_closed_outline_that_lost_its_repeated_vertex_is_a_graphics_change() {
     let loaded = issue_283_capture("U1");
     let applied =
         kiapi::board::types::FootprintInstance::decode(ISSUE_320_U1_AFTER_REFRESH).unwrap();
     assert_eq!(outline_node_counts(&loaded), [4]);
     assert_eq!(outline_node_counts(&applied), [3]);
     let library = parse_library_footprint(ISSUE_283_DFN14_ID, ISSUE_283_DFN14).unwrap();
-    for current in [&loaded, &applied] {
-        let prepared = build_updated_instance(
+    let changed = |current| {
+        build_updated_instance(
             current,
             &library,
             two_layers(),
@@ -209,13 +212,25 @@ fn a_closed_outline_without_its_repeated_vertex_matches_the_library() {
             &BTreeSet::new(),
             Resets::default(),
         )
-        .unwrap();
-        assert!(
-            prepared.changed_domains.is_empty(),
-            "{:?}",
-            prepared.changed_domains
-        );
-    }
+        .unwrap()
+        .changed_domains
+    };
+    assert_eq!(changed(&loaded), BTreeSet::new());
+    assert_eq!(changed(&applied), BTreeSet::from([ChangedDomain::Graphics]));
+    // What the refresh sends is not planned again: the triangle goes out open
+    // with all four points, and KiCad holds it so.
+    let sent = build_updated_instance(
+        &applied,
+        &library,
+        two_layers(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        Resets::default(),
+    )
+    .unwrap();
+    let sent = kiapi::board::types::FootprintInstance::decode(sent.item.value.as_slice()).unwrap();
+    assert_eq!(outline_node_counts(&sent), [4]);
+    assert_eq!(changed(&sent), BTreeSet::new());
 }
 
 fn fab_properties(instance: &kiapi::board::types::FootprintInstance) -> Vec<(String, i32)> {
@@ -440,13 +455,89 @@ fn custom_outlines(
     outlines
 }
 
+/// A revision the planner before #1288 returned for U1 as KiCad holds it
+/// after an earlier refresh: three triangle points, planned `noop`. The same
+/// inputs now plan a `graphics` change, so that revision cannot authorize it.
+#[tokio::test]
+async fn a_refresh_refuses_a_plan_revision_from_before_the_closing_point_counted() {
+    // `footprint-refresh-plan-v2`'s revision for these same inputs: this
+    // test's dry run with the tag set back to v2 returns it. The revision
+    // hashes only the inputs, so the planner before #1288 returned it too.
+    let old_revision = "c2de5c32ddeda90f72d4937739633166a1c6d589f57031ce2b2dd851eb50621e";
+    let (nickname, entry) = ISSUE_283_DFN14_ID.split_once(':').unwrap();
+    let (_temp, board) = library_project(nickname, entry, ISSUE_283_DFN14);
+    let mock = spawn_planner_mock_keeping(
+        &board,
+        vec![prost_types::Any {
+            type_url: "type.googleapis.com/kiapi.board.types.FootprintInstance".to_string(),
+            value: ISSUE_320_U1_AFTER_REFRESH.to_vec(),
+        }],
+        false,
+        true,
+    );
+    let handler = served(mock.kicad.address()).await;
+    let fresh = result_json(&served_call(&handler, serde_json::json!({ "board": board })).await);
+    assert_eq!(fresh["status"], "ready", "{fresh}");
+    assert_eq!(
+        fresh["changes"][0]["changed_domains"],
+        serde_json::json!(["graphics"])
+    );
+    assert_ne!(fresh["plan_revision"], old_revision);
+    let refused = served_call(
+        &handler,
+        serde_json::json!({
+            "board": board,
+            "dry_run": false,
+            "expected_plan_revision": old_revision,
+        }),
+    )
+    .await;
+    let body = result_json(&refused);
+    assert_eq!(body["status"], "conflict", "{body}");
+    assert_eq!(body["outcome"]["status"], "failed", "{body}");
+    assert_eq!(
+        body["diagnostics"][0]["code"], "stale_plan_revision",
+        "{body}"
+    );
+    {
+        let capture = mock.capture.lock().unwrap();
+        assert_eq!(capture.begin_count, 0);
+        assert!(capture.update_batches.is_empty());
+    }
+    let applied = served_call(
+        &handler,
+        serde_json::json!({
+            "board": board,
+            "dry_run": false,
+            "expected_plan_revision": fresh["plan_revision"],
+        }),
+    )
+    .await;
+    let result = result_json(&applied);
+    assert!(!applied.is_error, "{result}");
+    assert_eq!(result["status"], "applied", "{result}");
+}
+
+/// KiCad 10.0.8's U1, the stock VQFN-29, from a board placed before #1216 and
+/// saved with its custom pad polygons at 156 of 157 points, as KiCad loads it
+/// (`custom_pad_vqfn29_ipc.README.md`).
+const VQFN29_156_POINTS: &[u8] =
+    include_bytes!("../../../../tests/fixtures/custom_pad_vqfn29_156_points_ipc.bin");
+
+/// The same U1 after this refresh replaced it, saved and reopened.
+const VQFN29_REFRESHED: &[u8] =
+    include_bytes!("../../../../tests/fixtures/custom_pad_vqfn29_refreshed_ipc.bin");
+
 /// #1216: a custom pad polygon that repeats its first point plans no change
-/// in any form KiCad reports it: sent open with all 157 points, as the
-/// refresh and placement send it; held closed with 157 after the board is
-/// saved and reopened; and closed with 156, as a footprint placed before
-/// #1216 has it. The comparison treats them as one loop, as for graphics.
+/// in either form KiCad reports it with all 157 points: sent open, as the
+/// refresh and placement send it, and as KiCad holds it after the refreshed
+/// board is saved and reopened (`VQFN29_REFRESHED`). With 156, as KiCad holds
+/// a footprint placed before #1216 (`VQFN29_156_POINTS`), it is a change, as
+/// KiCad's parity check counts the vertices first (`primitiveNeedsUpdate`,
+/// #1288); KiCad's own `FootprintNeedsUpdate` agrees on both captures
+/// (`custom_pad_vqfn29_ipc.README.md`).
 #[test]
-fn a_custom_pad_polygon_with_its_repeated_point_matches_the_library_in_every_form() {
+fn a_custom_pad_polygon_matches_the_library_only_with_its_repeated_point() {
     const VQFN29_ID: &str = "Package_DFN_QFN:Texas_RQM0029A_VQFN-29_4x4mm_P0.4mm";
     const VQFN29: &str =
         include_str!("../../../../tests/fixtures/pad_primitives_vqfn29_kicad10.kicad_mod");
@@ -481,19 +572,25 @@ fn a_custom_pad_polygon_with_its_repeated_point_matches_the_library_in_every_for
         }),
         4
     );
-    let mut reopened = sent.clone();
-    custom_outlines(&mut reopened, |outline| outline.closed = true);
-    let mut before = sent.clone();
-    custom_outlines(&mut before, |outline| {
-        outline.closed = true;
-        outline.nodes.pop();
-    });
-    for (state, current) in [
-        ("sent", &open),
-        ("reopened", &reopened),
-        ("placed before", &before),
-    ] {
+    let mut reopened = kiapi::board::types::FootprintInstance::decode(VQFN29_REFRESHED).unwrap();
+    assert_eq!(
+        custom_outlines(&mut reopened, |outline| assert_eq!(
+            outline.nodes.len(),
+            157
+        )),
+        4
+    );
+    let mut before = kiapi::board::types::FootprintInstance::decode(VQFN29_156_POINTS).unwrap();
+    assert_eq!(
+        custom_outlines(&mut before, |outline| assert_eq!(outline.nodes.len(), 156)),
+        4
+    );
+    for (state, current) in [("sent", &open), ("reopened", &reopened)] {
         let changed = refresh(current).changed_domains;
         assert!(changed.is_empty(), "{state}: {changed:?}");
     }
+    assert_eq!(
+        refresh(&before).changed_domains,
+        BTreeSet::from([ChangedDomain::Pads])
+    );
 }

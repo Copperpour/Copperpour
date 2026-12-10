@@ -182,9 +182,11 @@ pub(super) fn normalized_items(
                             shape.net = None;
                             // A polygon that repeats its first point is sent
                             // open with every point and held open until the
-                            // board is reloaded, then closed; one placed
-                            // before #1216 was held closed without the point.
-                            // All are the same loop, as for graphics.
+                            // board is reloaded, then closed: the same loop.
+                            // One placed before #1216 was held closed without
+                            // the point, which KiCad's parity check counts as
+                            // a change (`primitiveNeedsUpdate`), as for
+                            // graphics (#1288).
                             if let Some(kiapi::common::types::graphic_shape::Geometry::Polygon(
                                 polyset,
                             )) = shape
@@ -228,8 +230,11 @@ pub(super) fn normalized_items(
                 zone.layers.sort_unstable();
                 // A library outline that repeats its first point is sent
                 // closed, and KiCad drops the point (see `normalize_polyline`).
+                // Its point count is left out of the comparison: KiCad
+                // would never hold the point after a refresh, and the zone
+                // would be planned again after every one.
                 if let Some(outline) = zone.outline.as_mut() {
-                    normalize_polyset(outline);
+                    normalize_zone_polyset(outline);
                 }
                 // KiCad reports an empty fill per layer for a rule area,
                 // which it never fills.
@@ -584,20 +589,45 @@ pub(super) fn normalized_field_for_compare(
     normalized
 }
 
+/// The form a graphic's or a custom pad primitive's polygon is compared in,
+/// as KiCad's library parity check compares it (`shapeNeedsUpdate` and
+/// `primitiveNeedsUpdate`, `pcbnew/drc/drc_test_provider_library_parity.cpp`):
+/// first `TotalVertices()`, which counts a repeated closing point, then each
+/// outline with `SHAPE_LINE_CHAIN::CompareGeometry( .., true, .. )`, which
+/// does not care where the loop starts. So a loop that lost its repeated
+/// closing point differs from one that has it (#1288), and two loops that
+/// repeat their first point at different starts do not.
 pub(super) fn normalize_polyset(polyset: &mut kiapi::common::types::PolySet) {
+    normalize_polyset_with(polyset, true);
+}
+
+/// As [`normalize_polyset`], but a repeated closing point does not count: a
+/// footprint zone is sent closed, so KiCad drops the point (see
+/// [`normalize_polyline`]).
+pub(super) fn normalize_zone_polyset(polyset: &mut kiapi::common::types::PolySet) {
+    normalize_polyset_with(polyset, false);
+}
+
+fn normalize_polyset_with(polyset: &mut kiapi::common::types::PolySet, count_repeat: bool) {
     for polygon in &mut polyset.polygons {
         if let Some(outline) = polygon.outline.as_mut() {
-            normalize_polyline(outline);
+            normalize_polyline(outline, count_repeat);
         }
         for hole in &mut polygon.holes {
-            normalize_polyline(hole);
+            normalize_polyline(hole, count_repeat);
         }
         polygon.holes.sort_by_key(prost::Message::encode_to_vec);
     }
     polyset.polygons.sort_by_key(prost::Message::encode_to_vec);
 }
 
-pub(super) fn normalize_polyline(polyline: &mut kiapi::common::types::PolyLine) {
+/// A loop in one canonical form: closed, its least rotation in either
+/// direction, and, when `count_repeat` and its last node repeated its first,
+/// that canonical first node once more at the end.
+pub(super) fn normalize_polyline(
+    polyline: &mut kiapi::common::types::PolyLine,
+    count_repeat: bool,
+) {
     let repeats_first = polyline.nodes.len() > 1 && polyline.nodes.first() == polyline.nodes.last();
     // An open outline whose last node repeats its first is the same loop:
     // `board_polygon` sends a closed outline that way so KiCad keeps the
@@ -607,10 +637,23 @@ pub(super) fn normalize_polyline(polyline: &mut kiapi::common::types::PolyLine) 
     }
     polyline.closed = true;
     // KiCad keeps the repeated node when it loads the loop from a file or
-    // receives it open, and drops it when it receives the loop closed.
+    // receives it open, and drops it when it receives the loop closed
+    // (`SHAPE_LINE_CHAIN::SetClosed`). It is taken off to find the rotation
+    // and put back after it.
     if repeats_first {
         polyline.nodes.pop();
     }
+    canonical_rotation(polyline);
+    if repeats_first && count_repeat {
+        let first = polyline.nodes[0];
+        polyline.nodes.push(first);
+    }
+}
+
+/// Rotate and, if that is less, reverse `polyline`'s nodes to the least
+/// encoding, so a loop compares equal wherever it starts and whichever way
+/// it runs.
+fn canonical_rotation(polyline: &mut kiapi::common::types::PolyLine) {
     if polyline.nodes.len() < 2 {
         return;
     }

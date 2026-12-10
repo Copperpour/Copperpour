@@ -1,4 +1,5 @@
 mod board_gate;
+mod closing_points;
 mod custom_pads;
 mod keep_upright;
 mod kicad_version_clauses;
