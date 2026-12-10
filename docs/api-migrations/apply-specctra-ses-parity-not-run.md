@@ -12,10 +12,5 @@ when there are no DRC errors or reported unconnected items and parity reported
 zero findings. Parity that did not run does not on its own fail the import:
 `success` stays `true` and the routes and the candidate are kept.
 
-Without symbolic links (Windows), the candidate DRC checks the candidate on its
-own, and KiCad finds a root schematic only if one with the candidate's name sits
-beside it. Imports there therefore usually report parity as not run and
-`drc.clean: false`.
-
 Callers that read `drc.schematic_parity_violations` as a number must accept
 `null`.

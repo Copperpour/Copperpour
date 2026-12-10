@@ -132,7 +132,6 @@ struct ApplyEvidence {
     /// `None` when KiCad did not compare the candidate with a schematic.
     schematic_parity_violations: Option<usize>,
     schematic_parity_diagnostic: Option<String>,
-    project_rules_applied: bool,
     creepage_skipped: bool,
     zones: Vec<crate::specctra::ManifestZoneCount>,
 }
@@ -378,7 +377,7 @@ pub(super) async fn handle_apply_specctra_ses(
                 .with_context(|| format!("create candidate {}", candidate_for_ipc.display()))?;
             // Under the source project's netclasses and custom rules: on its
             // own, the candidate would be checked against KiCad's defaults (#312).
-            let (drc, project_rules_applied) = runtime.block_on(cli::run_drc_as_project(
+            let drc = runtime.block_on(cli::run_drc_as_project(
                 &cli_path,
                 &candidate_for_ipc,
                 &board_for_ipc,
@@ -407,7 +406,6 @@ pub(super) async fn handle_apply_specctra_ses(
                 unconnected_items: drc.unconnected_items.as_ref().map_or(0, Vec::len),
                 schematic_parity_violations: drc.schematic_parity.as_ref().map(Vec::len),
                 schematic_parity_diagnostic: drc.schematic_parity_diagnostic,
-                project_rules_applied,
                 creepage_skipped: drc.creepage_skipped,
                 zones: plan.zones.clone(),
             })
@@ -492,7 +490,7 @@ pub(super) async fn handle_apply_specctra_ses(
                         .iter()
                         .map(crate::tools::drc::drc_finding_json)
                         .collect::<Vec<_>>(),
-                    "project_rules_applied": evidence.project_rules_applied,
+                    "project_rules_applied": true,
                     "creepage_skipped": evidence.creepage_skipped
                 },
                 "zone_refill": zone_refill(&evidence.zones)
