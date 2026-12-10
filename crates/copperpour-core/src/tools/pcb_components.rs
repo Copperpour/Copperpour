@@ -45,10 +45,10 @@ mod structured_error_kind_tests;
 #[cfg(test)]
 mod tests;
 
+pub(super) use closed_board::place_closed_board_footprints;
 pub(crate) use closed_board::{
     check_single_board_form, update_closed_board_footprints, ClosedBoardError,
 };
-pub(super) use closed_board::{footprint_reference, place_closed_board_footprints};
 pub(crate) use footprint_data::{
     escape_sexp_string, extract_field_placement, extract_graphic_definitions,
     extract_graphic_definitions_without_properties, extract_pad_definitions, normalize_root_angle,

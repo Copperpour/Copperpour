@@ -2310,14 +2310,7 @@ fn verify_pcb_pad_membership(
             else {
                 continue;
             };
-            let reference = property(fp, "Reference")
-                .or_else(|| {
-                    fp.find_all("fp_text")
-                        .into_iter()
-                        .find(|t| t.get(1).and_then(SexpNode::as_str) == Some("reference"))
-                        .and_then(|t| t.get(2))
-                        .and_then(SexpNode::as_str)
-                })
+            let reference = copperpour_sexp::board::footprint_reference_str(fp)
                 .context("Affected PCB pad has no footprint reference")?;
             let pin = pad
                 .get(1)

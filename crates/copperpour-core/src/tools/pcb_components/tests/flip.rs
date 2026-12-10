@@ -1,5 +1,6 @@
 use super::fallback::{spawn_rejecting_kicad, FLIP_FOOTPRINT};
 use super::*;
+use copperpour_sexp::board::footprint_reference_str;
 
 fn flip_board(footprints: &[&str], eol: &str) -> String {
     let body = footprints
@@ -1184,7 +1185,7 @@ fn layers_by_uuid(board: &str, reference: &str) -> BTreeMap<String, Vec<String>>
     let footprint = root
         .find_all("footprint")
         .into_iter()
-        .find(|footprint| footprint_reference(footprint).as_deref() == Some(reference))
+        .find(|footprint| footprint_reference_str(footprint) == Some(reference))
         .unwrap();
     let mut out = BTreeMap::new();
     walk(footprint, &mut out);
@@ -1198,8 +1199,7 @@ fn footprint_text<'a>(board: &'a str, reference: &str) -> &'a str {
         .filter(|(_, _, tag)| tag == "footprint")
         .map(|(start, end, _)| &board[start..end])
         .find(|block| {
-            footprint_reference(&copperpour_sexp::parse_sexp(block).unwrap()).as_deref()
-                == Some(reference)
+            footprint_reference_str(&copperpour_sexp::parse_sexp(block).unwrap()) == Some(reference)
         })
         .unwrap()
 }

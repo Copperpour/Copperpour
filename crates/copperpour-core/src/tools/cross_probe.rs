@@ -9,6 +9,7 @@ use super::navigation_target::{
     ResolvedNavigationTarget,
 };
 use copperpour_ipc::{IpcEditorKind, IpcProjectIdentity, IpcSheetInstancePath};
+use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::SexpNode;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -298,25 +299,6 @@ fn footprint_identity(footprint: &SexpNode) -> Option<(String, String)> {
         footprint.find_str("uuid")?.to_string(),
         footprint_reference(footprint)?,
     ))
-}
-
-fn footprint_reference(footprint: &SexpNode) -> Option<String> {
-    footprint
-        .find_all("property")
-        .into_iter()
-        .find(|property| property.get(1).and_then(SexpNode::as_str) == Some("Reference"))
-        .and_then(|property| property.get(2))
-        .and_then(SexpNode::as_str)
-        .map(str::to_string)
-        .or_else(|| {
-            footprint
-                .find_all("fp_text")
-                .into_iter()
-                .find(|text| text.get(1).and_then(SexpNode::as_str) == Some("reference"))
-                .and_then(|text| text.get(2))
-                .and_then(SexpNode::as_str)
-                .map(str::to_string)
-        })
 }
 
 fn one_destination(
