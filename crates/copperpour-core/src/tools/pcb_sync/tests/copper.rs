@@ -1240,7 +1240,7 @@ async fn a_track_on_a_net_kicad_removes_goes_to_no_net() {
 
     let (is_error, applied) = apply_acknowledged(&served, &netlist, &plan, &acknowledged).await;
 
-    assert!(!is_error, "{applied:#}");
+    assert_eq!(is_error, PARITY_UNCHECKED, "{applied:#}");
     assert_eq!(applied["status"], "applied", "{applied:#}");
     assert_eq!(copper_moves(&applied), moves, "{applied:#}");
     assert_eq!(
