@@ -16,3 +16,8 @@ and KiCad keeps it. As after placement, the reply carries
 saved and reopened, so the PCB Editor's DRC can report the footprint until then. A dry run
 on a board that has not changed can therefore report changes it did not report before.
 Outlines of zones inside a footprint are compared as before.
+
+A plan revision from an earlier dry run is refused before a commit with the
+`stale_plan_revision` diagnostic, even where the board and libraries have not changed, so
+an approval of the earlier plan cannot apply the new one. Run a fresh dry run and apply
+its revision.

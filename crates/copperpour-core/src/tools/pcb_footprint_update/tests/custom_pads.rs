@@ -455,6 +455,67 @@ fn custom_outlines(
     outlines
 }
 
+/// A revision the planner before #1288 returned for U1 as KiCad holds it
+/// after an earlier refresh: three triangle points, planned `noop`. The same
+/// inputs now plan a `graphics` change, so that revision cannot authorize it.
+#[tokio::test]
+async fn a_refresh_refuses_a_plan_revision_from_before_the_closing_point_counted() {
+    // `footprint-refresh-plan-v2`'s revision for these same inputs.
+    let old_revision = "c2de5c32ddeda90f72d4937739633166a1c6d589f57031ce2b2dd851eb50621e";
+    let (nickname, entry) = ISSUE_283_DFN14_ID.split_once(':').unwrap();
+    let (_temp, board) = library_project(nickname, entry, ISSUE_283_DFN14);
+    let mock = spawn_planner_mock_keeping(
+        &board,
+        vec![prost_types::Any {
+            type_url: "type.googleapis.com/kiapi.board.types.FootprintInstance".to_string(),
+            value: ISSUE_320_U1_AFTER_REFRESH.to_vec(),
+        }],
+        false,
+        true,
+    );
+    let handler = served(mock.kicad.address()).await;
+    let fresh = result_json(&served_call(&handler, serde_json::json!({ "board": board })).await);
+    assert_eq!(fresh["status"], "ready", "{fresh}");
+    assert_eq!(
+        fresh["changes"][0]["changed_domains"],
+        serde_json::json!(["graphics"])
+    );
+    assert_ne!(fresh["plan_revision"], old_revision);
+    let refused = served_call(
+        &handler,
+        serde_json::json!({
+            "board": board,
+            "dry_run": false,
+            "expected_plan_revision": old_revision,
+        }),
+    )
+    .await;
+    let body = result_json(&refused);
+    assert_eq!(body["status"], "conflict", "{body}");
+    assert_eq!(body["outcome"]["status"], "failed", "{body}");
+    assert_eq!(
+        body["diagnostics"][0]["code"], "stale_plan_revision",
+        "{body}"
+    );
+    {
+        let capture = mock.capture.lock().unwrap();
+        assert_eq!(capture.begin_count, 0);
+        assert!(capture.update_batches.is_empty());
+    }
+    let applied = served_call(
+        &handler,
+        serde_json::json!({
+            "board": board,
+            "dry_run": false,
+            "expected_plan_revision": fresh["plan_revision"],
+        }),
+    )
+    .await;
+    let result = result_json(&applied);
+    assert!(!applied.is_error, "{result}");
+    assert_eq!(result["status"], "applied", "{result}");
+}
+
 /// #1216: a custom pad polygon that repeats its first point plans no change
 /// in either form KiCad reports it with all 157 points: sent open, as the
 /// refresh and placement send it, and held closed after the board is saved
