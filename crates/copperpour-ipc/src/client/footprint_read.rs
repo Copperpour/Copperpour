@@ -2025,11 +2025,12 @@ mod footprint_graphic_tests {
             );
         }
     }
-    /// #1326: before `UpdateItems`, a footprint holding a closed outline that
-    /// repeats its first point is re-encoded with that outline open; any other
-    /// item, and a footprint without one, goes out as packed.
+    /// #1326, #1362: before `UpdateItems`, a footprint holding a closed
+    /// outline that repeats its first point, and a board-level graphic that is
+    /// one, are re-encoded with that outline open; any other item, and a
+    /// footprint or graphic without one, goes out as packed.
     #[test]
-    fn only_footprints_with_a_repeated_closing_point_are_re_encoded() {
+    fn only_items_with_a_repeated_closing_point_are_re_encoded() {
         let closed_repeat = || {
             let mut shape = builders::board_polygon(
                 "F.SilkS",
@@ -2062,12 +2063,16 @@ mod footprint_graphic_tests {
             &builders::board_segment("F.SilkS", 0.12, 0.0, 0.0, 1.0, 0.0),
             "kiapi.board.types.BoardGraphicShape",
         )]);
+        let segment = builders::pack_any(
+            &builders::board_segment("F.SilkS", 0.12, 0.0, 0.0, 1.0, 0.0),
+            "kiapi.board.types.BoardGraphicShape",
+        );
         let mut items = vec![
             footprint(vec![closed_repeat()]),
             closed_repeat(),
             plain.clone(),
+            segment.clone(),
         ];
-        let board_graphic = items[1].clone();
 
         keep_repeated_closing_points(&mut items);
 
@@ -2080,11 +2085,17 @@ mod footprint_graphic_tests {
         assert!(builders::open_repeated_closing_points(&mut expected));
         assert_eq!(sent, expected);
         assert!(builders::footprint_holds_open_polygon(&sent));
-        assert_eq!(
-            items[1], board_graphic,
-            "a board graphic is not a footprint"
-        );
+        let graphic =
+            kiapi::board::types::BoardGraphicShape::decode(items[1].value.as_slice()).unwrap();
+        let mut expected =
+            kiapi::board::types::BoardGraphicShape::decode(closed_repeat().value.as_slice())
+                .unwrap();
+        assert!(builders::open_graphic_repeated_closing_points(
+            &mut expected
+        ));
+        assert_eq!(graphic, expected);
         assert_eq!(items[2], plain);
+        assert_eq!(items[3], segment);
     }
 
     // ─── replace_polygon_outline: every refusal, and the rebuild ───────────

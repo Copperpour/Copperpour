@@ -411,12 +411,19 @@ impl Item {
         item
     }
 
-    /// What KiCad holds of it once sent: a footprint's outlines whose last
-    /// point repeats their first go out open (`update_items_in`, #1326).
+    /// What KiCad holds of it once sent: the outlines of a footprint or of a
+    /// graphic whose last point repeats their first go out open
+    /// (`update_items_in`, #1326, #1362).
     fn as_sent(&self) -> Self {
         let mut item = self.clone();
-        if let Self::Footprint(footprint) = &mut item {
-            copperpour_ipc::builders::open_repeated_closing_points(footprint);
+        match &mut item {
+            Self::Footprint(footprint) => {
+                copperpour_ipc::builders::open_repeated_closing_points(footprint);
+            }
+            Self::Graphic(graphic) => {
+                copperpour_ipc::builders::open_graphic_repeated_closing_points(graphic);
+            }
+            _ => {}
         }
         item
     }
@@ -481,7 +488,13 @@ impl Item {
                 }
                 refused
             }
-            Self::Graphic(graphic) => unfit(transform_board_graphic(graphic, &xform)),
+            Self::Graphic(graphic) => {
+                let refused = unfit(transform_board_graphic(graphic, &xform));
+                // As `update_items_in` sends it, so the readback compared with
+                // this plan holds the same outlines (#1362).
+                copperpour_ipc::builders::open_graphic_repeated_closing_points(graphic);
+                refused
+            }
             Self::Zone(zone) => {
                 transform_zone(zone, &xform);
                 None
@@ -2034,7 +2047,7 @@ fn apply(
             check.report(),
         ));
     }
-    // `after` holds its footprints as sent ([`Item::as_sent`]); a transform
+    // `after` holds its footprints and graphics as sent ([`Item::as_sent`]); a transform
     // that moves nothing is unchanged though it would open an outline.
     if before.len() == after.len()
         && before
@@ -2241,7 +2254,7 @@ fn apply(
 /// `observed`, the board's copper as `held` (the same items on the same
 /// nets) and the touched groups as they were; and whether a fresh read then
 /// holds every target as `before` was sent (a zone but for its fill, which
-/// KiCad may rebuild; a footprint with its repeated closing points kept open,
+/// KiCad may rebuild; a footprint or graphic with its repeated closing points kept open,
 /// [`Item::as_sent`]), the board's copper as `copper` and every touched group
 /// as it was.
 fn restore(
