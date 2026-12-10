@@ -455,22 +455,14 @@ fn custom_outlines(
     outlines
 }
 
-/// KiCad 10.0.8's U1, the stock VQFN-29, from a board placed before #1216 and
-/// saved with its custom pad polygons at 156 of 157 points, as KiCad loads it
-/// (`custom_pad_vqfn29_ipc.README.md`).
-const VQFN29_156_POINTS: &[u8] =
-    include_bytes!("../../../../tests/fixtures/custom_pad_vqfn29_156_points_ipc.bin");
-
-/// The same U1 after this refresh replaced it, saved and reopened.
-const VQFN29_REFRESHED: &[u8] =
-    include_bytes!("../../../../tests/fixtures/custom_pad_vqfn29_refreshed_ipc.bin");
-
 /// A revision the planner before #1288 returned for U1 as KiCad holds it
 /// after an earlier refresh: three triangle points, planned `noop`. The same
 /// inputs now plan a `graphics` change, so that revision cannot authorize it.
 #[tokio::test]
 async fn a_refresh_refuses_a_plan_revision_from_before_the_closing_point_counted() {
-    // `footprint-refresh-plan-v2`'s revision for these same inputs.
+    // `footprint-refresh-plan-v2`'s revision for these same inputs: this
+    // test's dry run with the tag set back to v2 returns it. The revision
+    // hashes only the inputs, so the planner before #1288 returned it too.
     let old_revision = "c2de5c32ddeda90f72d4937739633166a1c6d589f57031ce2b2dd851eb50621e";
     let (nickname, entry) = ISSUE_283_DFN14_ID.split_once(':').unwrap();
     let (_temp, board) = library_project(nickname, entry, ISSUE_283_DFN14);
@@ -525,6 +517,16 @@ async fn a_refresh_refuses_a_plan_revision_from_before_the_closing_point_counted
     assert!(!applied.is_error, "{result}");
     assert_eq!(result["status"], "applied", "{result}");
 }
+
+/// KiCad 10.0.8's U1, the stock VQFN-29, from a board placed before #1216 and
+/// saved with its custom pad polygons at 156 of 157 points, as KiCad loads it
+/// (`custom_pad_vqfn29_ipc.README.md`).
+const VQFN29_156_POINTS: &[u8] =
+    include_bytes!("../../../../tests/fixtures/custom_pad_vqfn29_156_points_ipc.bin");
+
+/// The same U1 after this refresh replaced it, saved and reopened.
+const VQFN29_REFRESHED: &[u8] =
+    include_bytes!("../../../../tests/fixtures/custom_pad_vqfn29_refreshed_ipc.bin");
 
 /// #1216: a custom pad polygon that repeats its first point plans no change
 /// in either form KiCad reports it with all 157 points: sent open, as the
