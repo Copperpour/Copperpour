@@ -2839,6 +2839,42 @@ mod structured_error_kind_tests {
     use super::*;
     use crate::tools::library::symbol_ops::handle_create_symbol;
 
+    /// #1291: a library nested deeper than the parser reads is refused, not a
+    /// stack overflow that ends the server. `get_symbol_info` reports it as
+    /// it reports any other library it cannot parse.
+    #[tokio::test]
+    async fn get_symbol_info_refuses_a_library_nested_too_deep() {
+        let tmp = tempfile::tempdir().unwrap();
+        let depth = 100_000;
+        let body = format!(
+            "(kicad_symbol_lib (version 20251024) (symbol \"A\" {}{}))",
+            "(x ".repeat(depth),
+            ")".repeat(depth)
+        );
+        let project = write_project_sym_lib(&tmp, "deep", &body);
+        let (is_err, body) = served_call(
+            "get_symbol_info",
+            json!({ "lib_id": "deep:A", "project_dir": project.to_string_lossy() }),
+        )
+        .await;
+        assert!(is_err, "{body}");
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("failed to parse .kicad_sym library 'deep'"),
+            "{body}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("nested deeper than 256 levels"),
+            "{body}"
+        );
+    }
+
     #[tokio::test]
     async fn list_library_footprints_types_missing_and_non_directory_paths() {
         let tmp = tempfile::tempdir().unwrap();

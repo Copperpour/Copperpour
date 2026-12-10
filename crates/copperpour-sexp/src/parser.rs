@@ -87,6 +87,22 @@ impl SexpNode {
 
 const MAX_PARSE_ERROR_EXCERPT_CHARS: usize = 160;
 
+/// The deepest list nesting [`parse_sexp`] reads; a list one level deeper
+/// is a [`SexpError::Parse`] at its `(` (#1291).
+///
+/// The parser recurses once per level, and Rust aborts the process on a stack
+/// overflow instead of returning an error: on `main` in a debug build a
+/// 1 MiB stack (a Windows main thread) gave out after about 1,500 levels.
+/// KiCad 10.0's own files nest at most 9 deep, so 256 leaves room for any
+/// real file and stays well inside that stack, for the parse and for the
+/// code that walks the tree afterwards (`Clone`, `PartialEq` and `Drop` on
+/// [`SexpNode`] recurse too).
+pub const MAX_NESTING_DEPTH: usize = 256;
+
+/// The error code that marks a list nested past [`MAX_NESTING_DEPTH`]: no
+/// other parser here produces it, so [`format_nom_error`] can name it.
+const TOO_DEEP: nom::error::ErrorKind = nom::error::ErrorKind::TooLarge;
+
 /// Format a UTF-8-safe, single-line prefix of `input` whose escaped length is
 /// at most `max_chars` characters (plus a trailing `…` when truncated).
 fn bounded_input_excerpt(input: &str, max_chars: usize) -> String {
@@ -120,7 +136,9 @@ fn format_nom_error(input: &str, err: nom::Err<nom::error::Error<&str>>) -> Sexp
         }
     };
     let offset = input.len().saturating_sub(e.input.len());
-    let message = if e.input.is_empty() {
+    let message = if e.code == TOO_DEEP {
+        format!("lists nested deeper than {MAX_NESTING_DEPTH} levels")
+    } else if e.input.is_empty() {
         format!("{label}: {:?} at end of input", e.code)
     } else {
         let excerpt = bounded_input_excerpt(e.input, MAX_PARSE_ERROR_EXCERPT_CHARS);
@@ -130,23 +148,32 @@ fn format_nom_error(input: &str, err: nom::Err<nom::error::Error<&str>>) -> Sexp
 }
 
 /// Parse a full KiCAD S-expression document into a `SexpNode::List`.
+///
+/// Lists nested deeper than [`MAX_NESTING_DEPTH`] are a
+/// [`SexpError::Parse`], in the first top-level node and in any after it.
 pub fn parse_sexp(input: &str) -> Result<SexpNode, SexpError> {
-    match sexp(input) {
+    match sexp(input, 0) {
         Ok(("", node)) => Ok(node),
         Ok((rest, node)) => {
             // Some remaining input is acceptable (e.g. trailing whitespace)
             if rest.trim().is_empty() {
                 Ok(node)
             } else {
-                // Multiple top-level nodes — wrap in implicit List
-                let rest_str = format!("{}{}", " ", rest.trim());
+                // Multiple top-level nodes — wrap in implicit List.
+                // `remaining` stays a suffix of `input`, so an error's offset
+                // is right. `trim_start` as well as `sexp`'s own skip: `sexp`
+                // skips ASCII whitespace only, and a node after other
+                // whitespace was read before.
                 let mut nodes = vec![node];
-                let mut remaining = rest_str.as_str();
+                let mut remaining = rest;
                 while !remaining.trim().is_empty() {
-                    match sexp(remaining.trim()) {
+                    match sexp(remaining.trim_start(), 0) {
                         Ok((r, n)) => {
                             nodes.push(n);
                             remaining = r;
+                        }
+                        Err(nom::Err::Failure(e)) if e.code == TOO_DEEP => {
+                            return Err(format_nom_error(input, nom::Err::Failure(e)));
                         }
                         Err(_) => break,
                     }
@@ -158,19 +185,33 @@ pub fn parse_sexp(input: &str) -> Result<SexpNode, SexpError> {
     }
 }
 
-fn sexp(input: &str) -> IResult<&str, SexpNode> {
+/// One node, inside `depth` enclosing lists.
+fn sexp(input: &str, depth: usize) -> IResult<&str, SexpNode> {
     preceded(
         multispace0,
-        alt((parse_list, parse_quoted_string, parse_atom)),
+        alt((
+            |input| parse_list(input, depth),
+            parse_quoted_string,
+            parse_atom,
+        )),
     )
     .parse(input)
 }
 
-fn parse_list(input: &str) -> IResult<&str, SexpNode> {
+/// A list inside `depth` enclosing lists. Past [`MAX_NESTING_DEPTH`] it is a
+/// failure at its `(` before anything in it is read, so the recursion stops
+/// there; a failure, not an error, so `alt` does not try another reading.
+fn parse_list(input: &str, depth: usize) -> IResult<&str, SexpNode> {
+    if depth >= MAX_NESTING_DEPTH && input.starts_with('(') {
+        return Err(nom::Err::Failure(nom::error::Error::new(input, TOO_DEEP)));
+    }
     map(
         preceded(
             char('('),
-            cut(terminated(many0(sexp), preceded(multispace0, char(')')))),
+            cut(terminated(
+                many0(|input| sexp(input, depth + 1)),
+                preceded(multispace0, char(')')),
+            )),
         ),
         SexpNode::List,
     )
@@ -480,5 +521,97 @@ mod tests {
         // `\n` escapes to 2 chars, so with max_chars == 2 after `a` (1 char),
         // it must truncate cleanly before `\n` rather than splitting the escape.
         assert_eq!(bounded_input_excerpt("a\nb", 2), "a…");
+    }
+
+    /// `depth` lists, each with a head atom, around `inner`.
+    fn nested_lists(depth: usize, inner: &str) -> String {
+        format!("{}{inner}{}", "(x ".repeat(depth), ")".repeat(depth))
+    }
+
+    fn too_deep_offset(input: &str) -> usize {
+        match parse_sexp(input) {
+            Err(SexpError::Parse { offset, message }) => {
+                assert_eq!(message, "lists nested deeper than 256 levels");
+                offset
+            }
+            other => panic!("expected the nesting error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn lists_nested_to_the_limit_parse() {
+        let root = parse_sexp(&nested_lists(MAX_NESTING_DEPTH, "end")).unwrap();
+        let mut node = &root;
+        let mut depth = 1;
+        while let Some(child @ SexpNode::List(_)) = node.get(1) {
+            node = child;
+            depth += 1;
+        }
+        assert_eq!(depth, MAX_NESTING_DEPTH);
+        assert_eq!(node.get(1).and_then(SexpNode::as_str), Some("end"));
+    }
+
+    #[test]
+    fn a_list_one_level_past_the_limit_is_an_error_at_its_parenthesis() {
+        let input = nested_lists(MAX_NESTING_DEPTH + 1, "end");
+        // Each level is `(x `, three bytes: the 257th `(` is at 256 * 3.
+        assert_eq!(too_deep_offset(&input), MAX_NESTING_DEPTH * 3);
+        assert_eq!(&input[MAX_NESTING_DEPTH * 3..][..1], "(");
+    }
+
+    #[test]
+    fn a_later_top_level_node_past_the_limit_is_an_error_too() {
+        let first = "(kicad_symbol_lib (version 20251024))\n";
+        let input = format!("{first}{}", nested_lists(MAX_NESTING_DEPTH + 1, "end"));
+        assert_eq!(too_deep_offset(&input), first.len() + MAX_NESTING_DEPTH * 3);
+    }
+
+    /// The nesting from the issue, far past what the stack holds without the
+    /// limit, parsed on a thread with a 1 MiB stack (a Windows main thread's):
+    /// without the limit the process aborts instead of passing.
+    #[test]
+    fn a_deeply_nested_file_is_an_error_not_a_stack_overflow() {
+        let input = format!(
+            "(kicad_symbol_lib (symbol \"A\" {}))",
+            nested_lists(100_000, "")
+        );
+        let offset = std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(move || too_deep_offset(&input))
+            .unwrap()
+            .join()
+            .unwrap();
+        // Two lists of the file's own, then 254 of `(x `.
+        let head = "(kicad_symbol_lib (symbol \"A\" ".len();
+        assert_eq!(offset, head + (MAX_NESTING_DEPTH - 2) * 3);
+    }
+
+    /// Later top-level nodes are still read after any whitespace, as they
+    /// were when the loop parsed a trimmed copy of the rest.
+    #[test]
+    fn later_top_level_nodes_after_unicode_whitespace_are_read() {
+        let node = parse_sexp("(a)\u{a0}(b)\u{3000}(c)").unwrap();
+        let heads = node
+            .children()
+            .unwrap()
+            .iter()
+            .map(|child| child.head().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(heads, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn parentheses_in_quoted_strings_are_not_nesting() {
+        let parens = "(".repeat(1_000);
+        let input = nested_lists(MAX_NESTING_DEPTH, &format!("\"{parens} \\\" {parens}\""));
+        let root = parse_sexp(&input).unwrap();
+        let mut node = &root;
+        while let Some(child @ SexpNode::List(_)) = node.get(1) {
+            node = child;
+        }
+        assert_eq!(
+            node.get(1).and_then(SexpNode::as_str),
+            Some(format!("{parens} \" {parens}").as_str())
+        );
     }
 }
