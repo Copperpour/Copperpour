@@ -85,7 +85,9 @@ pub fn tools() -> Vec<ToolDef> {
             "Pre-flight check before ordering: verifies the design is ready for the target \
              fab house. Reads the saved .kicad_pcb file on disk and runs KiCad's DRC on that \
              saved snapshot (unsaved KiCad editor changes are excluded), checks board outline, \
-             design rules, footprints, and routing evidence, and reports provenance. Returns \
+             design rules, footprints, and routing evidence, and reports provenance. The \
+             minimum track width set in the .kicad_pro beside the board is compared with the \
+             fab's; a warning says when it could not be read. Returns \
              NOT READY — never READY — if \
              DRC reports errors or could not be run, so a READY verdict always rests on \
              evidence rather than on an absence of findings. The response lists the first \
@@ -1296,16 +1298,28 @@ async fn handle_validate_for_manufacturing(
     // Fab-specific checks
     let min_trace = crate::fab::profile(fab_house).min_trace_mm;
 
-    // Check design rules
-    if let Some(min_tw) = find_setup_value(&content, "min_trace_width") {
-        if min_tw < min_trace {
-            issues.push(json!({
-                "severity": "error",
-                "issue": format!("Trace width {:.3}mm is below {}'s minimum ({:.3}mm)", min_tw, fab_house, min_trace),
-                "fix": format!("Increase minimum trace width to {:.3}mm in design rules", min_trace)
-            }));
+    // The minimum track width rule, which KiCad keeps in the project file
+    let project_settings = match super::verification::project_min_track_width(&board) {
+        Ok(min_tw) => {
+            if min_tw < min_trace {
+                issues.push(json!({
+                    "severity": "error",
+                    "issue": format!("Configured minimum track width {min_tw}mm is below {fab_house}'s minimum ({min_trace:.3}mm)"),
+                    "fix": format!("Increase the minimum track width to {min_trace:.3}mm in Board Setup > Design Rules > Constraints")
+                }));
+            }
+            super::board_source::FROM_PROJECT_FILE
         }
-    }
+        Err(reason) => {
+            issues.push(json!({
+                "severity": "warning",
+                "issue": format!("The configured minimum track width was not compared with {fab_house}'s minimum ({min_trace:.3}mm): {reason}"),
+                "fix": "Save the project with a minimum track width (Board Setup > Design Rules > \
+                        Constraints) beside the board, then re-run"
+            }));
+            super::board_source::FROM_UNAVAILABLE
+        }
+    };
 
     // Check for unrouted nets (ratsnest)
     let (net_count, track_count) = count_nets_and_tracks(&tree);
@@ -1407,6 +1421,7 @@ async fn handle_validate_for_manufacturing(
     });
     let sources = json!({
         "board": super::board_source::FROM_SAVED_BOARD,
+        "project_settings": project_settings,
         "drc": if drc.is_ok() {
             super::board_source::FROM_KICAD_CLI
         } else {
@@ -3282,14 +3297,6 @@ fn count_nets_and_tracks(tree: &copperpour_sexp::SexpNode) -> (usize, usize) {
     (net_count, track_count)
 }
 
-fn find_setup_value(content: &str, key: &str) -> Option<f64> {
-    let pat = format!("({} ", key);
-    let pos = content.find(&pat)?;
-    let after = &content[pos + pat.len()..];
-    let end = after.find(')')?;
-    after[..end].trim().parse().ok()
-}
-
 /// Width and height of the board outline: the bbox of the top-level Edge.Cuts
 /// graphics, read from the parsed tree by the function placement reads the
 /// outline with ([`copperpour_sexp::board::board_outline_bbox`]), so
@@ -3519,6 +3526,96 @@ mod readiness_evidence_tests {
             "the missing evidence must be named: {issues:?}"
         );
     }
+
+    /// #1354: KiCad 10 keeps the minimum track width in the project file and
+    /// writes none into the board, so the fab comparison reads it there, and
+    /// says when it could not.
+    #[tokio::test]
+    async fn the_project_minimum_track_width_is_compared_with_the_fab() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        let project_path = board.with_extension("kicad_pro");
+        std::fs::write(
+            &board,
+            include_str!("../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"),
+        )
+        .unwrap();
+        /// The `project_settings` source and the minimum track width issues.
+        async fn checked(board: &std::path::Path) -> (serde_json::Value, Vec<serde_json::Value>) {
+            let result = handle_validate_for_manufacturing(
+                &json!({ "board": board.to_str().unwrap(), "fab_house": "jlcpcb" }),
+                &ctx_without_kicad_cli(),
+            )
+            .await
+            .unwrap();
+            let Some(crate::mcp::protocol::ToolContent::Text { text }) = result.content.first()
+            else {
+                panic!("expected text content");
+            };
+            let report: serde_json::Value = serde_json::from_str(text).unwrap();
+            let issues = report["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|issue| {
+                    issue["issue"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("minimum track width"))
+                })
+                .cloned()
+                .collect();
+            (report["sources"]["project_settings"].clone(), issues)
+        }
+
+        let (source, missing) = checked(&board).await;
+        assert_eq!(source, "unavailable");
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert_eq!(missing[0]["severity"], "warning");
+        let text = missing[0]["issue"].as_str().unwrap();
+        assert!(
+            text.contains("was not compared with jlcpcb's minimum (0.127mm)")
+                && text.contains("could not be read"),
+            "{missing:?}"
+        );
+
+        let mut project: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
+        ))
+        .unwrap();
+        std::fs::write(&project_path, project.to_string()).unwrap();
+        let (source, within) = checked(&board).await;
+        assert_eq!(source, "project_file");
+        assert!(
+            within.is_empty(),
+            "KiCad's 0.2mm is within 0.127mm: {within:?}"
+        );
+
+        project["board"]["design_settings"]["rules"]["min_track_width"] = json!(0.05);
+        std::fs::write(&project_path, project.to_string()).unwrap();
+        let (_, below) = checked(&board).await;
+        assert_eq!(below.len(), 1, "{below:?}");
+        assert_eq!(below[0]["severity"], "error");
+        assert_eq!(
+            below[0]["issue"],
+            "Configured minimum track width 0.05mm is below jlcpcb's minimum (0.127mm)"
+        );
+
+        let rules = project["board"]["design_settings"]["rules"]
+            .as_object_mut()
+            .unwrap();
+        rules.remove("min_track_width");
+        std::fs::write(&project_path, project.to_string()).unwrap();
+        let (source, unset) = checked(&board).await;
+        assert_eq!(source, "unavailable");
+        assert_eq!(unset.len(), 1, "{unset:?}");
+        assert!(
+            unset[0]["issue"]
+                .as_str()
+                .unwrap()
+                .contains("has no numeric board.design_settings.rules.min_track_width"),
+            "{unset:?}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -3531,7 +3628,8 @@ mod bounded_issue_tests {
     use serde_json::{json, Value};
 
     /// A board and a stand-in kicad-cli whose DRC report has `errors` errors
-    /// and no `schematic_parity`: one issue more says the check is missing.
+    /// and no `schematic_parity`, and no project file: two issues more say
+    /// the parity check and the minimum track width comparison did not run.
     struct Served {
         dir: tempfile::TempDir,
         board: PathBuf,
@@ -3610,24 +3708,31 @@ mod bounded_issue_tests {
         let (is_error, text) = served.call(json!({ "limit": 5 })).await;
         assert!(!is_error, "{text}");
         assert!(
-            text.starts_with(r#"{"verdict":"NOT READY","summary":"NOT READY: 61 issues found."#),
+            text.starts_with(r#"{"verdict":"NOT READY","summary":"NOT READY: 62 issues found."#),
             "{text}"
         );
         let body: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(body["issues_count"], ERRORS + 1);
+        assert_eq!(body["issues_count"], ERRORS + 2);
         assert_eq!(body["issues_shown"], 5);
         assert_eq!(body["issues_truncated"], true);
         let issues = body["issues"].as_array().unwrap();
         assert_eq!(issues.len(), 5);
-        // The check that did not run leads; the DRC's errors follow it.
+        // The checks that did not run lead; the DRC's errors follow them.
         assert!(
             issues[0]["issue"]
+                .as_str()
+                .unwrap()
+                .contains("minimum track width was not compared"),
+            "{issues:#?}"
+        );
+        assert!(
+            issues[1]["issue"]
                 .as_str()
                 .unwrap()
                 .contains("did not report DRC 'schematic_parity'"),
             "{issues:#?}"
         );
-        assert_eq!(issues[1]["issue"], "DRC [clearance]: clearance 0");
+        assert_eq!(issues[2]["issue"], "DRC [clearance]: clearance 0");
         assert_eq!(body["drc"]["errors"], ERRORS);
     }
 
@@ -3638,7 +3743,7 @@ mod bounded_issue_tests {
         let body: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(body["issues_shown"], 50, "{body:#}");
         assert_eq!(body["issues"].as_array().unwrap().len(), 50);
-        assert_eq!(body["issues_count"], ERRORS + 1);
+        assert_eq!(body["issues_count"], ERRORS + 2);
     }
 
     #[tokio::test]
@@ -3649,7 +3754,7 @@ mod bounded_issue_tests {
         assert!(!is_error, "{text}");
         let body: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(body["issues"], json!([]));
-        assert_eq!(body["issues_count"], ERRORS + 1);
+        assert_eq!(body["issues_count"], ERRORS + 2);
 
         let written = std::fs::read_to_string(&output).unwrap();
         assert!(
@@ -3657,8 +3762,8 @@ mod bounded_issue_tests {
             "{written}"
         );
         let written: Value = serde_json::from_str(&written).unwrap();
-        assert_eq!(written["issues"].as_array().unwrap().len(), ERRORS + 1);
-        assert_eq!(written["issues_shown"], ERRORS + 1);
+        assert_eq!(written["issues"].as_array().unwrap().len(), ERRORS + 2);
+        assert_eq!(written["issues_shown"], ERRORS + 2);
         assert_eq!(written["issues_truncated"], false);
         assert_eq!(written["verdict"], body["verdict"]);
     }

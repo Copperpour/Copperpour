@@ -73,6 +73,14 @@ KiCad source references are to tag 10.0.6.
 `a_kicad_written_project_reads_explicit_and_inherited_differential_pair_settings`
 and `updating_a_kicad_written_project_changes_only_the_value_named`.
 
+The board's `(setup …)` holds no minimum track width; the project file holds
+`board.design_settings.rules.min_track_width` (0.2). `validate_for_manufacturing`
+and `run_design_review` read it there:
+`the_project_minimum_track_width_is_compared_with_the_fab` in
+`crates/copperpour-core/src/tools/manufacturing.rs` and
+`the_manufacturing_audit_compares_the_project_minimum_track_width` in
+`crates/copperpour-core/src/tools/design_review.rs`.
+
 ## Regenerating
 
 Repeat the three steps with KiCad 10.0.6, removing the `.kicad_prl`, the

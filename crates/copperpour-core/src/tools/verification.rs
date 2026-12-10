@@ -372,6 +372,23 @@ fn project_rule_value(project: &serde_json::Value, key: &str) -> Option<f64> {
     project["board"]["design_settings"]["rules"][key].as_f64()
 }
 
+/// The board's minimum track width in mm, from the sibling `.kicad_pro`: KiCad
+/// 10 keeps it there and writes no board-wide minimum into the `.kicad_pcb`.
+/// The error says why it could not be read.
+pub(super) fn project_min_track_width(board: &Path) -> Result<f64, String> {
+    let path = sibling_project_path(board);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
+    let project: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("{} is not valid JSON: {error}", path.display()))?;
+    project_rule_value(&project, "min_track_width").ok_or_else(|| {
+        format!(
+            "{} has no numeric board.design_settings.rules.min_track_width",
+            path.display()
+        )
+    })
+}
+
 /// A board-wide minimum in `board.design_settings.rules`.
 struct DesignRule {
     /// The tool argument and response key.

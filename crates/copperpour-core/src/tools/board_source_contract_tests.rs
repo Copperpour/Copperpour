@@ -2162,7 +2162,7 @@ async fn stage4b_saved_snapshot_tools_disclose_boundary_offline_and_with_lock() 
     );
     assert_eq!(
         audit["sources"],
-        json!({ "board": "saved_board" }),
+        json!({ "board": "saved_board", "project_settings": "unavailable" }),
         "{audit}"
     );
     assert_eq!(audit["source_evidence"]["board_state"], "saved_board");
@@ -2327,6 +2327,7 @@ async fn stage4b_saved_snapshot_tools_disclose_boundary_offline_and_with_lock() 
         validation["sources"],
         json!({
             "board": "saved_board",
+            "project_settings": "unavailable",
             "drc": "unavailable",
         }),
         "{validation}"
@@ -2379,6 +2380,7 @@ async fn stage4b_saved_snapshot_tools_disclose_boundary_offline_and_with_lock() 
             "schematic": "saved_schematic",
             "board": "saved_board",
             "drc": "unavailable",
+            "project_settings": "unavailable",
         }),
         "{review_both}"
     );
@@ -2513,6 +2515,7 @@ async fn stage4b_cli_drc_analysis_tools_report_kicad_cli_source_when_drc_runs() 
         validation["sources"],
         json!({
             "board": "saved_board",
+            "project_settings": "unavailable",
             "drc": "kicad_cli",
         }),
         "{validation}"
@@ -2536,6 +2539,7 @@ async fn stage4b_cli_drc_analysis_tools_report_kicad_cli_source_when_drc_runs() 
             "schematic": "saved_schematic",
             "board": "saved_board",
             "drc": "kicad_cli",
+            "project_settings": "unavailable",
         }),
         "{review}"
     );
@@ -2597,6 +2601,7 @@ async fn stage4b_design_review_with_unreadable_board_reports_unavailable_state()
             "schematic": "saved_schematic",
             "board": "unavailable",
             "drc": "unavailable",
+            "project_settings": "unavailable",
         }),
         "{review}"
     );

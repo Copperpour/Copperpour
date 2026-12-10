@@ -83,7 +83,8 @@ The current handler checks only:
 
 - presence of at least one `Edge.Cuts` item;
 - presence of footprints;
-- the configured minimum trace width against its built-in fab profile;
+- the minimum track width set in the project file beside the board against its
+  built-in fab profile, with a warning when it cannot read one;
 - the coarse case where several nets exist but no routed tracks exist; and
 - direct `kicad-cli` DRC evidence, which must be available and complete for a
   `READY` verdict.
