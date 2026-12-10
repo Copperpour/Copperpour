@@ -46,7 +46,12 @@ fn kicad(
                 Some(copperpour_ipc::builders::pack_any(
                     &kiapi::board::commands::BoardEnabledLayersResponse {
                         copper_layer_count: 2,
-                        layers: vec![BoardLayer::BlFCu as i32, BoardLayer::BlBCu as i32],
+                        layers: vec![
+                            BoardLayer::BlFCu as i32,
+                            BoardLayer::BlBCu as i32,
+                            BoardLayer::BlFSilkS as i32,
+                            BoardLayer::BlEdgeCuts as i32,
+                        ],
                     },
                     "kiapi.board.commands.BoardEnabledLayersResponse",
                 ))
