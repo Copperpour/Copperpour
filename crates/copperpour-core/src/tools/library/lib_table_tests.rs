@@ -1953,7 +1953,9 @@ mod symbol_source_tests {
                 ),
             )
             .unwrap();
-            let global = settings_dir.join("sym-lib-table");
+            // Passed to the source directly, and kept out of the config
+            // directory, which other tests read while this one has it set.
+            let global = install.path().join("global-sym-lib-table");
             std::fs::write(
                 &global,
                 format!(
@@ -2200,8 +2202,16 @@ mod symbol_source_tests {
 
     /// `search_symbols` offers no symbol from a disabled library: placing it
     /// would be refused.
+    ///
+    /// The search reads the global table under `KICAD_CONFIG_HOME`, which
+    /// other tests point at a directory they delete, so the env lock is held
+    /// across the await.
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn search_skips_a_disabled_library() {
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let proj = tempfile::tempdir().unwrap();
         let library = |name: &str| {
             let file = proj.path().join(format!("{name}.kicad_sym"));
@@ -3706,11 +3716,17 @@ mod unregister_tests {
         assert_eq!(check_dir, Some(tmp.path().to_path_buf()));
     }
 
+    /// The env lock is held across the await, as in
+    /// `search_skips_a_disabled_library`: the global table is read.
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn unregister_for_global_scope_reports_unchanged_without_touching_anything() {
         // A nickname the real global table cannot hold, so the removal is a
         // no-op whatever the developer's KiCad config contains, and the
         // global resolution path is exercised end to end without writing it.
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let project = PlacementProject::copy();
         let (is_err, body) = served_call(
             "unregister_symbol_library",
