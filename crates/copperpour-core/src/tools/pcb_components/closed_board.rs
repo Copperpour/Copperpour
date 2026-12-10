@@ -8,6 +8,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::pcb_board::NoLiveBoard;
 use crate::tools::pcb_copper_check;
 use anyhow::Context;
+use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::layers::{flip_layer, CopperStack, FlipLayerError};
 use copperpour_sexp::writer::{
     apply_edits, find_balanced_block, find_direct_child_blocks, read_consistent,
@@ -45,28 +46,6 @@ pub(super) fn board_contains_reference(
     Ok(footprint_references(&content)
         .map_err(ClosedBoardError::Io)?
         .contains(reference))
-}
-
-pub(crate) fn footprint_reference(footprint: &copperpour_sexp::SexpNode) -> Option<String> {
-    footprint
-        .find_all("property")
-        .into_iter()
-        .find(|property| {
-            property.get(1).and_then(copperpour_sexp::SexpNode::as_str) == Some("Reference")
-        })
-        .and_then(|property| property.get(2))
-        .and_then(copperpour_sexp::SexpNode::as_str)
-        .or_else(|| {
-            footprint
-                .find_all("fp_text")
-                .into_iter()
-                .find(|text| {
-                    text.get(1).and_then(copperpour_sexp::SexpNode::as_str) == Some("reference")
-                })
-                .and_then(|text| text.get(2))
-                .and_then(copperpour_sexp::SexpNode::as_str)
-        })
-        .map(str::to_string)
 }
 
 pub(super) fn persist_board_replacement(

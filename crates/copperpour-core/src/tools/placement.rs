@@ -67,8 +67,8 @@ use crate::tools::{get_path, opt_positive_f64, ToolContext, ToolDef};
 #[cfg(test)]
 use copperpour_sexp::board::board_outline_bbox;
 use copperpour_sexp::board::{
-    board_outline_shape, footprint_courtyards, footprint_outline, footprints,
-    footprints_with_hole_on_outline, ContourRole, CourtyardSource, FootprintCourtyard,
+    board_outline_shape, footprint_courtyards, footprint_outline, footprint_reference_str,
+    footprints, footprints_with_hole_on_outline, ContourRole, CourtyardSource, FootprintCourtyard,
     FootprintOutline, OutlineOwner, OutlineShape, PcbConnectivityIndex, Side,
     OUTLINE_CHAINING_EPSILON_MM,
 };
@@ -974,7 +974,7 @@ async fn handle_place_decoupling(
             .find(|c| c.reference.as_deref() == Some(r.as_str()));
         match found {
             Some(c) => caps.push(c),
-            None if board_references.contains(r) => {
+            None if board_references.contains(r.as_str()) => {
                 bad_refs.push(format!("{r} (no usable courtyard geometry)"));
             }
             None => bad_refs.push(format!("{r} (not on this board)")),
@@ -2528,25 +2528,11 @@ fn footprint_values(tree: &SexpNode) -> HashMap<String, String> {
 /// Every reference authored on the board, including legacy `fp_text`
 /// reference fields. This is deliberately identity-only: exact caller input
 /// replaces any attempt to infer part role from a reference prefix or value.
-fn footprint_references(tree: &SexpNode) -> BTreeSet<String> {
-    let mut references = BTreeSet::new();
-    for fp in footprints(tree) {
-        let current = fp
-            .find_all("property")
-            .into_iter()
-            .find(|property| property.get(1).and_then(|node| node.as_str()) == Some("Reference"))
-            .and_then(|property| property.get(2).and_then(|node| node.as_str()))
-            .or_else(|| {
-                fp.find_all("fp_text")
-                    .into_iter()
-                    .find(|text| text.get(1).and_then(|node| node.as_str()) == Some("reference"))
-                    .and_then(|text| text.get(2).and_then(|node| node.as_str()))
-            });
-        if let Some(reference) = current {
-            references.insert(reference.to_string());
-        }
-    }
-    references
+fn footprint_references(tree: &SexpNode) -> BTreeSet<&str> {
+    footprints(tree)
+        .into_iter()
+        .filter_map(footprint_reference_str)
+        .collect()
 }
 
 /// The leading alphabetic run of a reference designator: `"C12"` → `"C"`,

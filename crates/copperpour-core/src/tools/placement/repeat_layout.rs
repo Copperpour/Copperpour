@@ -39,7 +39,7 @@ use crate::tools::pcb_board::{
 };
 use crate::tools::pcb_board_outline::mm_text;
 use crate::tools::pcb_components::{
-    escape_sexp_string, footprint_reference, normalize_root_angle, place_closed_board_footprints,
+    escape_sexp_string, normalize_root_angle, place_closed_board_footprints,
 };
 use crate::tools::pcb_copper_check::{
     self, flatten_arc, segment_distance, via_diameter_nm, CheckOptions, Checked, Point,
@@ -54,6 +54,7 @@ use copperpour_ipc::transform::rotate_point;
 use copperpour_ipc::types::IpcFootprintPlacement;
 use copperpour_ipc::PreflightCause;
 use copperpour_sexp::board::exact_coordinate_pair;
+use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::bounds::board_item_bounds;
 use copperpour_sexp::net::net_name;
 use copperpour_sexp::writer::{

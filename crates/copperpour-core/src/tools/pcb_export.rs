@@ -706,24 +706,6 @@ async fn handle_export_3d(
     Ok(CallToolResult::json(&body))
 }
 
-fn footprint_reference(fp: &copperpour_sexp::SexpNode) -> String {
-    for prop in fp.find_all("property") {
-        if prop.get(1).and_then(|n| n.as_str()) == Some("Reference") {
-            if let Some(val) = prop.get(2).and_then(|n| n.as_str()) {
-                return val.to_string();
-            }
-        }
-    }
-    for text in fp.find_all("fp_text") {
-        if text.get(1).and_then(|n| n.as_str()) == Some("reference") {
-            if let Some(val) = text.get(2).and_then(|n| n.as_str()) {
-                return val.to_string();
-            }
-        }
-    }
-    String::new()
-}
-
 fn footprint_has_attr(fp: &copperpour_sexp::SexpNode, flag: &str) -> bool {
     fp.find("attr")
         .and_then(|a| a.children())
@@ -816,7 +798,7 @@ async fn handle_check_3d_models(
             continue;
         }
         checked_footprints += 1;
-        let reference = footprint_reference(fp);
+        let reference = copperpour_sexp::board::footprint_reference_str(fp).unwrap_or_default();
         let footprint_id = fp.get(1).and_then(|n| n.as_str()).unwrap_or("").to_string();
         let models = fp.find_all("model");
         if models.is_empty() {

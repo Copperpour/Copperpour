@@ -11,7 +11,7 @@ use crate::tools::pcb_components::escape_sexp_string;
 use crate::tools::{
     get_path, invalid_arg, opt_str, require_f64, require_str, ToolContext, ToolDef,
 };
-use copperpour_sexp::board::exact_coordinate_pair;
+use copperpour_sexp::board::{exact_coordinate_pair, footprint_reference_str};
 use copperpour_sexp::geometry::round6;
 use copperpour_sexp::net::{collect_net_keys, names_nets_in_place, net_name};
 use copperpour_sexp::writer::{
@@ -2248,23 +2248,6 @@ async fn handle_check_clearance(
 const MEASUREMENT_ANCHOR_TO_ANCHOR: &str = "anchor_to_anchor";
 const MEASUREMENT_COURTYARD_BBOX_EDGE: &str = "courtyard_bbox_edge_to_edge";
 
-fn footprint_reference(fp: &copperpour_sexp::parser::SexpNode) -> Option<&str> {
-    fp.find_all("property")
-        .iter()
-        .find_map(|property| {
-            (property.get(1).and_then(|n| n.as_str()) == Some("Reference"))
-                .then(|| property.get(2).and_then(|n| n.as_str()))
-                .flatten()
-        })
-        .or_else(|| {
-            fp.find_all("fp_text").iter().find_map(|text| {
-                (text.get(1).and_then(|n| n.as_str()) == Some("reference"))
-                    .then(|| text.get(2).and_then(|n| n.as_str()))
-                    .flatten()
-            })
-        })
-}
-
 fn authored_courtyard(
     tree: &copperpour_sexp::parser::SexpNode,
     reference: &str,
@@ -2272,7 +2255,7 @@ fn authored_courtyard(
     let footprint_count = tree
         .find_all("footprint")
         .into_iter()
-        .filter(|fp| footprint_reference(fp) == Some(reference))
+        .filter(|fp| footprint_reference_str(fp) == Some(reference))
         .count();
     match footprint_count {
         0 => anyhow::bail!("Footprint '{}' not found on board", reference),
@@ -2444,7 +2427,7 @@ fn find_footprint_position(
     let matches: Vec<_> = tree
         .find_all("footprint")
         .into_iter()
-        .filter(|fp| footprint_reference(fp) == Some(reference))
+        .filter(|fp| footprint_reference_str(fp) == Some(reference))
         .collect();
     let fp_node = match matches.as_slice() {
         [] => anyhow::bail!("Footprint '{}' not found on board", reference),

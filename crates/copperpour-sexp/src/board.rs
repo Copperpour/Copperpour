@@ -1010,14 +1010,19 @@ fn footprint_side(fp: &SexpNode) -> Option<Side> {
 /// The reference designator: `(property "Reference" "R1" …)` in current
 /// formats, `(fp_text reference "R1" …)` in legacy ones.
 pub fn footprint_reference(fp: &SexpNode) -> Option<String> {
+    footprint_reference_str(fp).map(str::to_string)
+}
+
+/// [`footprint_reference`] without the copy.
+pub fn footprint_reference_str(fp: &SexpNode) -> Option<&str> {
     for prop in fp.find_all("property") {
         if prop.get(1).and_then(|n| n.as_str()) == Some("Reference") {
-            return prop.get(2).and_then(|n| n.as_str()).map(str::to_string);
+            return prop.get(2).and_then(|n| n.as_str());
         }
     }
     for text in fp.find_all("fp_text") {
         if text.get(1).and_then(|n| n.as_str()) == Some("reference") {
-            return text.get(2).and_then(|n| n.as_str()).map(str::to_string);
+            return text.get(2).and_then(|n| n.as_str());
         }
     }
     None
@@ -2214,6 +2219,22 @@ mod tests {
 
     fn placement_of(footprint: &str) -> Result<(f64, f64, f64), FootprintPlacementError> {
         footprint_placement(&parse_sexp(footprint).unwrap())
+    }
+
+    #[test]
+    fn footprint_reference_reads_reference_property() {
+        let footprint =
+            parse_sexp(r#"(footprint "R" (property "Value" "10k") (property "Reference" "R1"))"#)
+                .unwrap();
+        assert_eq!(footprint_reference_str(&footprint), Some("R1"));
+    }
+
+    #[test]
+    fn footprint_reference_reads_legacy_fp_text() {
+        let footprint =
+            parse_sexp(r#"(footprint "R" (fp_text value "10k") (fp_text reference "R1"))"#)
+                .unwrap();
+        assert_eq!(footprint_reference_str(&footprint), Some("R1"));
     }
 
     #[test]
