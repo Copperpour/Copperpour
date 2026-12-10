@@ -1756,12 +1756,14 @@ async fn reliability_contract_sync_preserves_bounded_and_full_apply_responses() 
     assert_eq!(whole["changes"].as_array().unwrap().len(), 3);
 }
 
-/// An output that would replace the board or a schematic of the saved
-/// hierarchy, or that cannot be a file, is refused before the board is
-/// read, as `run_drc` refuses its report path.
+/// An output that would replace the board, its project or custom-rules file
+/// or a schematic of the saved hierarchy, or that cannot be a file, is
+/// refused before the board is read, as `run_drc` refuses its report path.
 #[tokio::test]
 async fn an_output_over_the_board_a_schematic_or_a_file_is_refused_first() {
     let served = ServedSync::new().await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, _) = isolated_sync_reporter(&served);
     // A root with one sheet, so a sheet below the root is a source too.
     std::fs::write(
         &served.schematic,
@@ -1776,18 +1778,38 @@ async fn an_output_over_the_board_a_schematic_or_a_file_is_refused_first() {
         include_bytes!("../../../../tests/fixtures/single_pin_nets_child.kicad_sch"),
     )
     .unwrap();
-    let sources = [served.board.clone(), served.schematic.clone(), sheet];
+    let project = served.board.with_extension("kicad_pro");
+    let rules = served.board.with_extension("kicad_dru");
+    for path in [&project, &rules] {
+        std::fs::write(path, "source sentinel").unwrap();
+    }
+    let sources = [
+        served.board.clone(),
+        served.schematic.clone(),
+        sheet,
+        project,
+        rules,
+    ];
     let before = sources.clone().map(|path| std::fs::read(path).unwrap());
     let out = tempfile::tempdir().unwrap();
     let blocker = out.path().join("blocker");
     std::fs::write(&blocker, "a file, not a directory").unwrap();
     let netlist = additions(1);
 
-    for output in sources
+    // The hierarchy check refuses the board, its sheets and unusable paths;
+    // the board's project and custom-rules files are refused as `run_drc`
+    // refuses them.
+    let cases = sources[..3]
         .iter()
         .cloned()
         .chain([out.path().to_path_buf(), blocker.join("sync.json")])
-    {
+        .map(|output| (output, "destination aliases"))
+        .chain(
+            sources[3..]
+                .iter()
+                .map(|output| (output.clone(), "destination overlaps")),
+        );
+    for (output, diagnostic) in cases {
         for mut extra in [
             serde_json::json!({}),
             serde_json::json!({ "dry_run": false, "expected_plan_revision": "any" }),
@@ -1798,14 +1820,49 @@ async fn an_output_over_the_board_a_schematic_or_a_file_is_refused_first() {
             assert!(is_error, "{}: {refused:#}", output.display());
             assert_eq!(refused["error"]["kind"], "invalid_argument", "{refused:#}");
             assert_eq!(refused["error"]["field"], "output", "{refused:#}");
+            let reason = refused["error"]["reason"].as_str().unwrap();
+            assert!(reason.starts_with(diagnostic), "{reason}");
             assert_eq!(refused["outcome"]["status"], "failed");
             assert_eq!(refused["outcome"]["completed"], 0);
             assert_eq!(refused["outcome"]["retry"]["scope"], "whole_request");
         }
     }
-    assert!(served.sent_footprints().is_empty());
-    assert_eq!(served.sent("BeginCommit"), 0);
+    assert!(served.commands.lock().unwrap().is_empty());
     assert_eq!(sources.map(|path| std::fs::read(path).unwrap()), before);
+    #[cfg(feature = "issue-reporting")]
+    assert!(reporter.list_pending().is_empty());
+}
+
+/// A destination that cannot be inspected is an unexpected failure,
+/// reported with its cause and captured, and nothing is planned or applied.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_output_that_cannot_be_inspected_remains_reportable() {
+    let served = ServedSync::new().await;
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, _) = isolated_sync_reporter(&served);
+    let out = tempfile::tempdir().unwrap();
+    // A link to itself cannot be resolved.
+    let parent = out.path().join("loop");
+    std::os::unix::fs::symlink(&parent, &parent).unwrap();
+    let output = parent.join("sync.json");
+    let error = output.canonicalize().unwrap_err();
+    let (is_error, failed) = served
+        .sync(&additions(1), json!({ "output": output }))
+        .await;
+    assert!(is_error, "{failed:#}");
+    assert_eq!(failed["error"]["kind"], "handler_error", "{failed:#}");
+    let reason = failed["error"]["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("could not resolve report destination"),
+        "{reason}"
+    );
+    assert!(reason.contains(&error.to_string()), "{reason}");
+    assert_eq!(failed["outcome"]["status"], "failed");
+    assert_eq!(failed["outcome"]["completed"], 0);
+    assert!(served.commands.lock().unwrap().is_empty());
+    #[cfg(feature = "issue-reporting")]
+    assert_eq!(reporter.list_pending().len(), 1);
 }
 
 #[cfg(unix)]
@@ -1814,9 +1871,9 @@ async fn reliability_contract_sync_output_failure_does_not_repeat_the_committed_
     let served = ServedSync::new().await;
     let netlist = additions(1);
     let out = tempfile::tempdir().unwrap();
-    // The parent is usable at preflight, but the filesystem cannot publish
-    // a file with this long a single name.
-    let output = out.path().join("x".repeat(300));
+    // The path resolves at preflight, but the writer's sibling scratch file
+    // takes a name longer than the filesystem allows.
+    let output = out.path().join("x".repeat(250));
     let plan = served.dry_run(&netlist).await;
     let (is_error, applied) = served
         .sync(
