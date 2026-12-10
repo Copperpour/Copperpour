@@ -178,7 +178,7 @@ those journals.
 Board writes use three distinct patterns:
 
 1. Live IPC handlers call `KiCadIpcClient::ensure_board_is_active` in
-   `copperpour-ipc/src/client.rs` before changing the editor document.
+   `copperpour-ipc/src/client/documents.rs` before changing the editor document.
 2. Hybrid handlers use `attempt_ipc_write` in
    `copperpour-core/src/tools/pcb_board/write_gate.rs`. File fallback is
    allowed only when the

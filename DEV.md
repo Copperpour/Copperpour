@@ -192,9 +192,9 @@ as a structured-error example.
 
 Use `builders::try_layer_from_name` on writes. Unknown layers map to
 `BL_UNDEFINED` in the infallible reader, which can crash the editor and lose
-unsaved work if sent over IPC. `client.rs::build_footprint_item` validates
-footprint, pad and graphic layers and expands KiCad's `*.Cu`, `*.Mask` and
-`*.Paste` wildcards. Read paths that use the infallible mapper must filter
+unsaved work if sent over IPC. `client/footprint_read.rs::build_footprint_item`
+validates footprint, pad and graphic layers and expands KiCad's `*.Cu`, `*.Mask`
+and `*.Paste` wildcards. Read paths that use the infallible mapper must filter
 `BL_UNDEFINED`.
 
 ## Observability

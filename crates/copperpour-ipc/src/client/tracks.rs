@@ -1,0 +1,766 @@
+//! Track, via, zone and pad-net operations on the live board.
+
+use super::*;
+
+/// A zone [`KiCadIpcClient::add_zone`] created: its id when KiCad reported
+/// one, and how the refill KiCad was asked for after it went.
+#[derive(Debug)]
+pub struct AddedZone {
+    pub id: Option<String>,
+    pub refill: Result<()>,
+}
+
+/// Whether `after` has what `sent` set. KiCad 10.0.6 reads a track back with
+/// its parent board and its net by name, without the net code, so the
+/// message is not compared whole.
+fn holds_edit(after: &kiapi::board::types::Track, sent: &kiapi::board::types::Track) -> bool {
+    after.start == sent.start
+        && after.end == sent.end
+        && after.width == sent.width
+        && after.layer == sent.layer
+        && after.net.as_ref().map(|net| &net.name) == sent.net.as_ref().map(|net| &net.name)
+}
+
+/// A via message as the read-back type, with every field taken from KiCad.
+fn ipc_via(via: &kiapi::board::types::Via) -> IpcVia {
+    use kiapi::board::types::ViaType;
+    let stack = via.pad_stack.as_ref();
+    let drill = stack.and_then(|stack| stack.drill.as_ref());
+    IpcVia {
+        uuid: kiid_value(via.id.clone()),
+        net_name: via
+            .net
+            .as_ref()
+            .map(|net| net.name.clone())
+            .unwrap_or_default(),
+        position: point_in_mm(via.position.unwrap_or_default()),
+        drill_mm: drill
+            .and_then(|drill| drill.diameter)
+            .map(|diameter| nm_to_mm(diameter.x_nm)),
+        pad_size_mm: stack
+            .and_then(|stack| stack.copper_layers.first())
+            .and_then(|layer| layer.size)
+            .map(|size| nm_to_mm(size.x_nm)),
+        via_type: match ViaType::try_from(via.r#type).ok() {
+            Some(ViaType::VtThrough) => Some("through".to_string()),
+            Some(ViaType::VtBlindBuried) => Some("blind_buried".to_string()),
+            Some(ViaType::VtMicro) => Some("micro".to_string()),
+            Some(ViaType::VtBlind) => Some("blind".to_string()),
+            Some(ViaType::VtBuried) => Some("buried".to_string()),
+            Some(ViaType::VtUnknown) | None => None,
+        },
+        start_layer: drill.map(|drill| layer_enum_to_name(drill.start_layer).to_string()),
+        end_layer: drill.map(|drill| layer_enum_to_name(drill.end_layer).to_string()),
+        locked: via.locked == kiapi::common::types::LockedState::LsLocked as i32,
+    }
+}
+
+impl KiCadIpcClient {
+    /// Refill zones on the board.
+    pub fn refill_zones(&self) -> Result<()> {
+        let doc = self.get_board_document()?;
+        self.refill_zones_in(doc)
+    }
+
+    /// As [`Self::refill_zones`], targeting a specific open document.
+    pub fn refill_zones_in(&self, document: kiapi::common::types::DocumentSpecifier) -> Result<()> {
+        let cmd = kiapi::board::commands::RefillZones {
+            board: Some(document),
+            zones: vec![],
+        };
+        self.send_command(&cmd, "kiapi.board.commands.RefillZones")?;
+        Ok(())
+    }
+    /// Add a track segment to the board.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_track(
+        &self,
+        net_name: &str,
+        layer: &str,
+        width: f64,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+    ) -> Result<()> {
+        self.add_tracks_in(
+            self.get_board_document()?,
+            net_name,
+            layer,
+            width,
+            &[(x1, y1, x2, y2)],
+        )
+    }
+
+    /// Add track segments `(x1, y1, x2, y2)` of one net to a specific open
+    /// document, in a single `CreateItems`.
+    pub fn add_tracks_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        net_name: &str,
+        layer: &str,
+        width: f64,
+        segments: &[(f64, f64, f64, f64)],
+    ) -> Result<()> {
+        let net_code = self.resolve_net_code_in(document.clone(), net_name)?;
+        let items = segments
+            .iter()
+            .map(|&(x1, y1, x2, y2)| {
+                let track =
+                    crate::builders::build_track(net_name, net_code, layer, width, x1, y1, x2, y2);
+                crate::builders::pack_any(&track, "kiapi.board.types.Track")
+            })
+            .collect();
+        self.create_items_in(document, items)
+    }
+
+    /// Add a through via (F.Cu → B.Cu) to the board.
+    ///
+    /// Uses the protobuf `Via` message via `create_items`, the same path as
+    /// [`add_track`](Self::add_track). The previous implementation sent a bare
+    /// `(via …)` S-expression through `ParseAndCreateItemsFromString`, which
+    /// returned success but never created the via (see `builders::build_via`).
+    pub fn add_via(&self, net_name: &str, x: f64, y: f64, drill: f64, pad_size: f64) -> Result<()> {
+        let net_code = self.resolve_net_code(net_name)?;
+        let via = crate::builders::build_via(net_name, net_code, x, y, drill, pad_size);
+        let any = crate::builders::pack_any(&via, "kiapi.board.types.Via");
+        self.create_items(vec![any])?;
+        Ok(())
+    }
+
+    /// Add a copper zone to the live board and refill it, returning the KIID
+    /// KiCad assigned if it reported one.
+    ///
+    /// The refill is part of the operation rather than the caller's problem: a
+    /// zone created over IPC arrives unfilled, so without it the user sees an
+    /// outline and no copper and reasonably concludes the tool did nothing.
+    ///
+    /// An error KiCad answered with a status means no zone was created. An
+    /// error carrying [`IpcOutcomeUnknown`] means the reply to `CreateItems`
+    /// was lost: the zone may exist, so inspect the board before adding it
+    /// again. Once the zone exists, the refill's outcome is reported beside
+    /// its id: a refill KiCad refuses leaves the zone in place, and adding it
+    /// again would duplicate it.
+    pub fn add_zone(&self, spec: &crate::builders::ZoneSpec<'_>) -> Result<AddedZone> {
+        let net_code = self.resolve_net_code(spec.net_name)?;
+        let zone = crate::builders::build_zone(spec, net_code);
+        let any = crate::builders::pack_any(&zone, "kiapi.board.types.Zone");
+        let created = self.create_items_returning(vec![any])?;
+        // The zone exists from here on: a refill that fails is reported
+        // beside it, not in place of it.
+        let refill = self.refill_zones();
+        // Discriminate on the declared type, never on whether a decode happens
+        // to succeed — see `builders::any_is` for why that distinction cost
+        // every synced footprint its graphics (#244).
+        let id = created
+            .iter()
+            .find(|item| crate::builders::any_is(item, "kiapi.board.types.Zone"))
+            .and_then(|item| kiapi::board::types::Zone::decode(item.value.as_slice()).ok())
+            .and_then(|zone| zone.id)
+            .map(|id| id.value)
+            .filter(|id| !id.is_empty());
+        Ok(AddedZone { id, refill })
+    }
+
+    /// One BGA-fanout element: a via and the stub track reaching it.
+    pub fn apply_fanout(
+        &self,
+        net_stubs: &[(String, f64, f64, f64, f64)],
+        vias: &[(String, f64, f64)],
+        layer: &str,
+        track_width: f64,
+        via_drill: f64,
+        via_pad: f64,
+    ) -> Result<usize> {
+        // Every element in ONE create_items inside one commit: a fanout is a
+        // single design decision and must be a single undo step.
+        self.run_commit("BGA fanout", |client| {
+            let mut items = Vec::with_capacity(net_stubs.len() + vias.len());
+            for (net, x1, y1, x2, y2) in net_stubs {
+                // Netless copper (a fanout of unconnected BGA pads) uses net
+                // code 0 rather than failing name resolution on "".
+                let code = if net.is_empty() {
+                    0
+                } else {
+                    client.resolve_net_code(net)?
+                };
+                let track =
+                    crate::builders::build_track(net, code, layer, track_width, *x1, *y1, *x2, *y2);
+                items.push(crate::builders::pack_any(&track, "kiapi.board.types.Track"));
+            }
+            for (net, x, y) in vias {
+                let code = if net.is_empty() {
+                    0
+                } else {
+                    client.resolve_net_code(net)?
+                };
+                let via = crate::builders::build_via(net, code, *x, *y, via_drill, via_pad);
+                items.push(crate::builders::pack_any(&via, "kiapi.board.types.Via"));
+            }
+            let count = items.len();
+            client.create_items(items)?;
+            Ok(count)
+        })
+    }
+
+    /// Delete one observed trace segment from the requested board.
+    ///
+    /// `DeleteItems` accepts any board-item KIID, so the item must first be
+    /// proven to belong to the requested board's trace set. KiCad before 10.0.7
+    /// omits per-item deletion results (10.0.7 added them, KiCad 77e2d53da2); a
+    /// second trace query therefore proves the observed segment is gone before
+    /// this reports success.
+    pub fn delete_trace_segment_verified(
+        &self,
+        requested: &Path,
+        uuid: &str,
+    ) -> Result<Option<IpcTrack>> {
+        let document = self.find_open_board(requested)?;
+        let before = self
+            .read_tracks_in(document.clone(), None, None, true)
+            .map_err(delete_inventory_refusal)?;
+        let Some(track) = before.into_iter().find(|track| track.uuid == uuid) else {
+            return Ok(None);
+        };
+
+        self.delete_items_in(document.clone(), vec![uuid.to_string()])?;
+        let readback = (|| {
+            let tracks = self.read_tracks_in(document.clone(), None, None, true)?;
+            anyhow::ensure!(
+                !tracks.iter().any(|track| track.uuid == uuid),
+                "trace is still present"
+            );
+            Ok(())
+        })();
+        verify_after_write(
+            "DeleteItems",
+            &document,
+            &format!("trace '{uuid}'"),
+            readback,
+        )?;
+        Ok(Some(track))
+    }
+
+    /// Change one observed trace segment in place, keeping its KIID.
+    ///
+    /// The layer and net are checked against the board before anything is
+    /// sent, and the update is one `UpdateItems` in one commit, so a refusal
+    /// leaves the track as it was and a success is one undo step (#366).
+    /// Fields `edit` does not name, such as the lock, are carried over from
+    /// KiCad's own message.
+    pub fn modify_trace_segment_verified(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        uuid: &str,
+        edit: &IpcTrackEdit<'_>,
+    ) -> Result<IpcTraceModify> {
+        let Some(mut track) = self.find_track_in(document.clone(), uuid)? else {
+            return Ok(IpcTraceModify::NotFound);
+        };
+        let layer = crate::builders::try_layer_from_name(edit.layer)? as i32;
+        let enabled = self.get_layers_in(document.clone())?;
+        if !enabled.iter().any(|enabled| enabled.id == layer) {
+            return Ok(IpcTraceModify::LayerNotOnBoard {
+                copper: enabled
+                    .into_iter()
+                    .filter(|l| copperpour_sexp::layers::is_copper_name(&l.name))
+                    .map(|l| l.name)
+                    .collect(),
+            });
+        }
+        let Some(net) = self
+            .get_nets_in(document.clone())?
+            .into_iter()
+            .find(|net| net.name == edit.net_name)
+        else {
+            return Ok(IpcTraceModify::UnknownNet);
+        };
+
+        track.start = Some(crate::builders::vec2(edit.start.x, edit.start.y));
+        track.end = Some(crate::builders::vec2(edit.end.x, edit.end.y));
+        track.width = Some(crate::builders::distance(edit.width));
+        track.layer = layer;
+        track.net = Some(crate::builders::net(&net.name, net.netcode));
+        let packed = crate::builders::pack_any(&track, "kiapi.board.types.Track");
+        self.run_commit("Modify trace", |client| {
+            client.update_items_in(document.clone(), vec![packed])
+        })?;
+
+        let unproven = match self.find_track_in(document, uuid) {
+            Ok(Some(after)) if holds_edit(&after, &track) => return Ok(IpcTraceModify::Modified),
+            Ok(Some(after)) => format!("reads back as {after:?}, not as sent"),
+            Ok(None) => "is no longer on the board".to_string(),
+            Err(error) => format!("could not be read back: {error:#}"),
+        };
+        Ok(IpcTraceModify::Unproven(format!(
+            "trace segment '{uuid}' {unproven}"
+        )))
+    }
+
+    /// The straight track carrying `uuid` on one exact open board, as KiCad's
+    /// message. `GetItemsById` takes any item's KIID, so the type is checked.
+    fn find_track_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        uuid: &str,
+    ) -> Result<Option<kiapi::board::types::Track>> {
+        for item in self.get_items_by_id_in(document, &[uuid.to_string()])? {
+            if !crate::builders::any_is(&item, "kiapi.board.types.Track") {
+                continue;
+            }
+            let track = kiapi::board::types::Track::decode(item.value.as_slice())
+                .context("KiCad returned an unreadable track")?;
+            if track.id.as_ref().map(|id| id.value.as_str()) == Some(uuid) {
+                return Ok(Some(track));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Query tracks, optionally filtered by net and/or layer.
+    pub fn get_tracks(
+        &self,
+        net_filter: Option<&str>,
+        layer_filter: Option<&str>,
+    ) -> Result<Vec<IpcTrack>> {
+        self.get_tracks_in(self.get_board_document()?, net_filter, layer_filter)
+    }
+
+    /// As [`Self::get_tracks`], targeting one exact open document.
+    pub fn get_tracks_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        net_filter: Option<&str>,
+        layer_filter: Option<&str>,
+    ) -> Result<Vec<IpcTrack>> {
+        self.read_tracks_in(document, net_filter, layer_filter, false)
+    }
+
+    fn read_tracks_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        net_filter: Option<&str>,
+        layer_filter: Option<&str>,
+        strict: bool,
+    ) -> Result<Vec<IpcTrack>> {
+        let kind = kiapi::common::types::KiCadObjectType::KotPcbTrace;
+        let items = if strict {
+            self.read_item_inventory::<kiapi::board::types::Track>(
+                &document,
+                kind,
+                "kiapi.board.types.Track",
+                |track| track.id.as_ref(),
+            )?
+            .into_values()
+            .collect()
+        } else {
+            self.get_items_in(document, kind)?
+                .into_iter()
+                .filter(|item| crate::builders::any_is(item, "kiapi.board.types.Track"))
+                .filter_map(|item| unpack_any::<kiapi::board::types::Track>(&item).ok())
+                .collect::<Vec<_>>()
+        };
+        let mut tracks = Vec::new();
+        for track in &items {
+            let net_name = track.net.as_ref().map(|n| n.name.as_str()).unwrap_or("");
+            let layer_name = layer_enum_to_name(track.layer);
+
+            // Apply net filter
+            if let Some(nf) = net_filter {
+                if net_name != nf {
+                    continue;
+                }
+            }
+            // Apply layer filter
+            if let Some(lf) = layer_filter {
+                if layer_name != lf {
+                    continue;
+                }
+            }
+
+            let start = track.start.as_ref();
+            let end = track.end.as_ref();
+            let uuid = track
+                .id
+                .as_ref()
+                .map(|id| id.value.clone())
+                .unwrap_or_default();
+            tracks.push(IpcTrack {
+                uuid,
+                net_name: net_name.to_string(),
+                layer: layer_name.to_string(),
+                width: track
+                    .width
+                    .as_ref()
+                    .map(|w| crate::builders::nm_to_mm(w.value_nm))
+                    .unwrap_or(0.25),
+                start: IpcVector2 {
+                    x: start
+                        .map(|p| crate::builders::nm_to_mm(p.x_nm))
+                        .unwrap_or(0.0),
+                    y: start
+                        .map(|p| crate::builders::nm_to_mm(p.y_nm))
+                        .unwrap_or(0.0),
+                },
+                end: IpcVector2 {
+                    x: end
+                        .map(|p| crate::builders::nm_to_mm(p.x_nm))
+                        .unwrap_or(0.0),
+                    y: end
+                        .map(|p| crate::builders::nm_to_mm(p.y_nm))
+                        .unwrap_or(0.0),
+                },
+            });
+        }
+        Ok(tracks)
+    }
+    /// Every via on one exact open board, as KiCad holds it.
+    pub fn get_vias_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+    ) -> Result<Vec<IpcVia>> {
+        let items =
+            self.get_items_in(document, kiapi::common::types::KiCadObjectType::KotPcbVia)?;
+        items
+            .iter()
+            // Type-check before decoding, as `get_tracks_in` does: protobuf
+            // decoding accepts compatible bytes under the wrong declared type.
+            .filter(|item| crate::builders::any_is(item, "kiapi.board.types.Via"))
+            .map(|item| {
+                kiapi::board::types::Via::decode(item.value.as_slice())
+                    .map(|via| ipc_via(&via))
+                    .context("KiCad returned an unreadable via")
+            })
+            .collect()
+    }
+
+    /// The via carrying `uuid` on one exact open board, as KiCad's message.
+    fn find_via_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        uuid: &str,
+    ) -> Result<Option<kiapi::board::types::Via>> {
+        Ok(self
+            .read_item_inventory::<kiapi::board::types::Via>(
+                &document,
+                kiapi::common::types::KiCadObjectType::KotPcbVia,
+                "kiapi.board.types.Via",
+                |via| via.id.as_ref(),
+            )?
+            .remove(uuid))
+    }
+
+    /// Add a through via on `net_name` to an exact open board, then report
+    /// the net KiCad actually stored.
+    ///
+    /// KiCad resolves the net by name on creation, but a via that lands on
+    /// copper already carrying another net can be stored on that net instead.
+    /// The create response is serialized before KiCad recomputes
+    /// connectivity, so only a fresh read-back shows it. A via on the wrong
+    /// net is a short the caller never asked for; it is deleted again and
+    /// reported rather than left on the board.
+    pub fn add_via_verified_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        net_name: &str,
+        x: f64,
+        y: f64,
+        drill: f64,
+        pad_size: f64,
+    ) -> Result<IpcViaPlacement> {
+        let net_code = self.resolve_net_code_in(document.clone(), net_name)?;
+        let via = crate::builders::build_via(net_name, net_code, x, y, drill, pad_size);
+        let created = self.create_items_in_returning(
+            document.clone(),
+            vec![crate::builders::pack_any(&via, "kiapi.board.types.Via")],
+        )?;
+        let kiid = verify_after_write(
+            "CreateItems",
+            &document,
+            &format!("via at ({x}, {y}) on net '{net_name}'"),
+            created
+                .iter()
+                .filter(|item| crate::builders::any_is(item, "kiapi.board.types.Via"))
+                .find_map(|item| kiapi::board::types::Via::decode(item.value.as_slice()).ok())
+                .and_then(|via| via.id)
+                .map(|id| id.value)
+                .filter(|id| !id.is_empty())
+                .context(
+                    "KiCad created the via but did not report its KIID, so the net it stored \
+                 cannot be read back",
+                ),
+        )?;
+        let readback = self.find_via_in(document.clone(), &kiid).and_then(|item| {
+            let held = item.context("readback does not list the created via")?;
+            let net = held.net.as_ref().context("readback has no via net")?;
+            if net.name == net_name {
+                anyhow::ensure!(
+                    held.position == via.position,
+                    "readback has an unexpected via position"
+                );
+            } else {
+                anyhow::ensure!(held.position.is_some(), "readback has no via position");
+            }
+            Ok(ipc_via(&held))
+        });
+        let stored = verify_after_write(
+            "CreateItems",
+            &document,
+            &format!("via '{kiid}' at ({x}, {y})"),
+            readback,
+        )?;
+        if stored.net_name == net_name {
+            return Ok(IpcViaPlacement::Placed(stored));
+        }
+        let removed = self
+            .delete_items_in(document.clone(), vec![kiid.clone()])
+            .is_ok()
+            && matches!(self.find_via_in(document, &kiid), Ok(None));
+        Ok(IpcViaPlacement::NetMismatch {
+            requested_net: net_name.to_string(),
+            stored,
+            removed,
+        })
+    }
+
+    /// Delete one observed via from the requested board.
+    ///
+    /// As [`Self::delete_trace_segment_verified`]: `DeleteItems` accepts any
+    /// KIID, so the item is first proven to be a via on this board, and a
+    /// second read proves it is gone. `None` means no via carries `uuid`, and
+    /// nothing was sent.
+    pub fn delete_via_verified(&self, requested: &Path, uuid: &str) -> Result<Option<IpcVia>> {
+        let document = self.find_open_board(requested)?;
+        let Some(via) = self
+            .find_via_in(document.clone(), uuid)
+            .map_err(delete_inventory_refusal)?
+        else {
+            return Ok(None);
+        };
+        self.delete_items_in(document.clone(), vec![uuid.to_string()])?;
+        let readback = self.find_via_in(document.clone(), uuid).and_then(|held| {
+            anyhow::ensure!(held.is_none(), "via is still present");
+            Ok(())
+        });
+        verify_after_write("DeleteItems", &document, &format!("via '{uuid}'"), readback)?;
+        Ok(Some(ipc_via(&via)))
+    }
+
+    /// Move one observed via to `(x, y)` on the requested board.
+    ///
+    /// Only the position changes; drill, size, layers and net are carried
+    /// over from KiCad's own message. Moving a via onto copper of another net
+    /// can make KiCad store it on that net, so the net is read back too, and
+    /// a via that changed net is moved back rather than left shorting.
+    pub fn move_via_verified(
+        &self,
+        requested: &Path,
+        uuid: &str,
+        x: f64,
+        y: f64,
+    ) -> Result<IpcViaMove> {
+        let document = self.find_open_board(requested)?;
+        let Some(original) = self.find_via_in(document.clone(), uuid)? else {
+            return Ok(IpcViaMove::NotFound);
+        };
+        let before = ipc_via(&original);
+        let mut moved = original.clone();
+        moved.position = Some(crate::builders::vec2(x, y));
+        self.update_items_in(
+            document.clone(),
+            vec![crate::builders::pack_any(&moved, "kiapi.board.types.Via")],
+        )?;
+        let readback = self.find_via_in(document.clone(), uuid).and_then(|via| {
+            let via = via.context("readback does not list the moved via")?;
+            anyhow::ensure!(
+                via.position == moved.position,
+                "readback has an unexpected via position"
+            );
+            anyhow::ensure!(via.net.is_some(), "readback has no via net");
+            Ok(ipc_via(&via))
+        });
+        let after = verify_after_write(
+            "UpdateItems",
+            &document,
+            &format!("via '{uuid}' toward ({x}, {y})"),
+            readback,
+        )?;
+        if after.net_name == before.net_name {
+            return Ok(IpcViaMove::Moved { before, after });
+        }
+        let restored = self
+            .update_items_in(
+                document.clone(),
+                vec![crate::builders::pack_any(
+                    &original,
+                    "kiapi.board.types.Via",
+                )],
+            )
+            .is_ok()
+            && self
+                .find_via_in(document, uuid)
+                .ok()
+                .flatten()
+                .map(|via| ipc_via(&via))
+                .as_ref()
+                == Some(&before);
+        Ok(IpcViaMove::NetChanged {
+            before,
+            moved: after,
+            restored,
+        })
+    }
+
+    /// Assign `net_name` to every pad numbered `pad_number` on one placed
+    /// footprint; an empty name leaves the pads unconnected.
+    ///
+    /// On a KiCad 10 board without a schematic this is how the netlist is
+    /// edited. KiCad resolves the net by name and creates it when the board
+    /// has none of that name, which is the same rule copper items follow.
+    /// Pads sharing a number are one pin to KiCad, so all of them move
+    /// together. The whole footprint is sent back in one undo step and a
+    /// fresh read-back is the only evidence of the result.
+    pub fn set_pad_net_in(
+        &self,
+        document: kiapi::common::types::DocumentSpecifier,
+        reference: &str,
+        pad_number: &str,
+        net_name: &str,
+    ) -> Result<IpcPadNetOutcome> {
+        let footprint = self.find_footprint_instance_in(document.clone(), reference)?;
+        let kiid = footprint
+            .id
+            .as_ref()
+            .map(|id| id.value.clone())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| PreflightRefusal::missing_footprint_kiid(reference))?;
+        let definition = footprint.definition.as_ref().ok_or_else(|| {
+            PreflightRefusal::check_failed(format!("footprint '{reference}' carries no definition"))
+        })?;
+        let mut available = BTreeSet::new();
+        let mut changes = Vec::new();
+        for item in &definition.items {
+            if !crate::builders::any_is(item, "kiapi.board.types.Pad") {
+                continue;
+            }
+            let pad = kiapi::board::types::Pad::decode(item.value.as_slice()).map_err(|error| {
+                PreflightRefusal::check_failed(format!(
+                    "footprint '{reference}' has an unreadable pad: {error}"
+                ))
+            })?;
+            available.insert(pad.number.clone());
+            if pad.number != pad_number {
+                continue;
+            }
+            let uuid = kiid_value(pad.id.clone());
+            changes.push(IpcPadNetChange {
+                uuid: (!uuid.is_empty()).then_some(uuid),
+                number: pad.number.clone(),
+                previous_net: pad
+                    .net
+                    .as_ref()
+                    .map(|net| net.name.clone())
+                    .unwrap_or_default(),
+                net: net_name.to_string(),
+            });
+        }
+        if changes.is_empty() {
+            return Ok(IpcPadNetOutcome::NoSuchPad {
+                available: available.into_iter().collect(),
+            });
+        }
+        if changes.iter().all(|change| change.previous_net == net_name) {
+            return Ok(IpcPadNetOutcome::Applied {
+                kiid,
+                changes,
+                changed: false,
+            });
+        }
+
+        let mut previous_nets = std::collections::BTreeMap::new();
+        for change in &changes {
+            let Some(id) = &change.uuid else {
+                return Ok(IpcPadNetOutcome::Stale {
+                    reason: format!("pad '{pad_number}' of '{reference}' has no KIID"),
+                });
+            };
+            if previous_nets
+                .insert(id.as_str(), change.previous_net.as_str())
+                .is_some()
+            {
+                return Ok(IpcPadNetOutcome::Stale {
+                    reason: format!("pad {id} is listed more than once"),
+                });
+            }
+        }
+        let required = previous_nets.keys().map(|id| id.to_string()).collect();
+        let update = self.update_footprint_pads_in(
+            document,
+            "Set pad net",
+            std::slice::from_ref(&kiid),
+            &required,
+            Vec::new(),
+            |_| Ok((Vec::new(), Vec::new())),
+            |_, pad| {
+                if pad.number != pad_number {
+                    return Ok(false);
+                }
+                let id = kiid_value(pad.id.clone());
+                let net = pad.net.as_ref().map_or("", |net| net.name.as_str());
+                if previous_nets.remove(id.as_str()) != Some(net) {
+                    return Err(FootprintEditTargetError {
+                        reason: format!(
+                            "pad '{pad_number}' of '{reference}' changed before the write"
+                        ),
+                    }
+                    .into());
+                }
+                // KiCad resolves the net by name, not by its deprecated code.
+                pad.net = Some(kiapi::board::types::Net {
+                    code: None,
+                    name: net_name.to_string(),
+                });
+                Ok(true)
+            },
+        );
+        match update {
+            Ok(footprint_pads::FootprintPadUpdate::Applied { .. }) => {}
+            // Its pads changed between the two reads: nothing was sent.
+            Ok(footprint_pads::FootprintPadUpdate::Unchanged) => {
+                return Ok(IpcPadNetOutcome::Stale {
+                    reason: format!("'{reference}' no longer has a pad numbered '{pad_number}'"),
+                })
+            }
+            Ok(footprint_pads::FootprintPadUpdate::Refused(error)) => {
+                return Err(error.context(format!(
+                    "KiCad rejected the pad-net update of '{reference}'; a fresh read confirmed \
+                     the footprint is unchanged"
+                )))
+            }
+            Ok(footprint_pads::FootprintPadUpdate::Uncertain { mismatches, reason }) => {
+                return Ok(IpcPadNetOutcome::Uncertain {
+                    reason: if mismatches.is_empty() {
+                        reason
+                    } else {
+                        format!("{reason}: {}", mismatches.join("; "))
+                    },
+                })
+            }
+            // Nothing was sent: a refusal, never "uncertain".
+            Err(error) => {
+                return match error.downcast_ref::<FootprintEditTargetError>() {
+                    Some(stale) => Ok(IpcPadNetOutcome::Stale {
+                        reason: stale.reason.clone(),
+                    }),
+                    None => Err(error),
+                }
+            }
+        }
+        // The shared readback verified the requested net on every required UUID.
+        Ok(IpcPadNetOutcome::Applied {
+            kiid,
+            changes,
+            changed: true,
+        })
+    }
+}
