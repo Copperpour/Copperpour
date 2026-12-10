@@ -455,6 +455,16 @@ fn custom_outlines(
     outlines
 }
 
+/// KiCad 10.0.8's U1, the stock VQFN-29, from a board placed before #1216 and
+/// saved with its custom pad polygons at 156 of 157 points, as KiCad loads it
+/// (`custom_pad_vqfn29_ipc.README.md`).
+const VQFN29_156_POINTS: &[u8] =
+    include_bytes!("../../../../tests/fixtures/custom_pad_vqfn29_156_points_ipc.bin");
+
+/// The same U1 after this refresh replaced it, saved and reopened.
+const VQFN29_REFRESHED: &[u8] =
+    include_bytes!("../../../../tests/fixtures/custom_pad_vqfn29_refreshed_ipc.bin");
+
 /// A revision the planner before #1288 returned for U1 as KiCad holds it
 /// after an earlier refresh: three triangle points, planned `noop`. The same
 /// inputs now plan a `graphics` change, so that revision cannot authorize it.
@@ -518,10 +528,12 @@ async fn a_refresh_refuses_a_plan_revision_from_before_the_closing_point_counted
 
 /// #1216: a custom pad polygon that repeats its first point plans no change
 /// in either form KiCad reports it with all 157 points: sent open, as the
-/// refresh and placement send it, and held closed after the board is saved
-/// and reopened. Closed with 156, as a footprint placed before #1216 has it,
-/// it is a change, as KiCad's parity check counts the vertices first
-/// (`primitiveNeedsUpdate`, #1288).
+/// refresh and placement send it, and as KiCad holds it after the refreshed
+/// board is saved and reopened (`VQFN29_REFRESHED`). With 156, as KiCad holds
+/// a footprint placed before #1216 (`VQFN29_156_POINTS`), it is a change, as
+/// KiCad's parity check counts the vertices first (`primitiveNeedsUpdate`,
+/// #1288); KiCad's own `FootprintNeedsUpdate` agrees on both captures
+/// (`custom_pad_vqfn29_ipc.README.md`).
 #[test]
 fn a_custom_pad_polygon_matches_the_library_only_with_its_repeated_point() {
     const VQFN29_ID: &str = "Package_DFN_QFN:Texas_RQM0029A_VQFN-29_4x4mm_P0.4mm";
@@ -558,13 +570,19 @@ fn a_custom_pad_polygon_matches_the_library_only_with_its_repeated_point() {
         }),
         4
     );
-    let mut reopened = sent.clone();
-    custom_outlines(&mut reopened, |outline| outline.closed = true);
-    let mut before = sent.clone();
-    custom_outlines(&mut before, |outline| {
-        outline.closed = true;
-        outline.nodes.pop();
-    });
+    let mut reopened = kiapi::board::types::FootprintInstance::decode(VQFN29_REFRESHED).unwrap();
+    assert_eq!(
+        custom_outlines(&mut reopened, |outline| assert_eq!(
+            outline.nodes.len(),
+            157
+        )),
+        4
+    );
+    let mut before = kiapi::board::types::FootprintInstance::decode(VQFN29_156_POINTS).unwrap();
+    assert_eq!(
+        custom_outlines(&mut before, |outline| assert_eq!(outline.nodes.len(), 156)),
+        4
+    );
     for (state, current) in [("sent", &open), ("reopened", &reopened)] {
         let changed = refresh(current).changed_domains;
         assert!(changed.is_empty(), "{state}: {changed:?}");
