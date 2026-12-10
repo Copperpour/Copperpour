@@ -1,5 +1,5 @@
-//! A fake KiCad holding routing, for the `set_routing_lock` served-dispatch
-//! tests. It answers deletions too, so a test sees any stray one.
+//! A fake KiCad holding routing, shared by the `set_routing_lock` and
+//! `delete_routing` served-dispatch tests.
 use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::test_support::MockIpcServer;
@@ -48,6 +48,10 @@ pub(crate) struct State {
     frozen_text: Option<String>,
     /// When the commit opens, this item moves by a nanometre.
     pub(crate) hidden_race: Option<&'static str>,
+    /// When the commit opens, this item is deleted, as by a concurrent edit.
+    pub(crate) vanish_on_commit: Option<&'static str>,
+    /// KiCad's `GetItemsById` rows come without their ids.
+    pub(crate) idless_by_id: bool,
     /// KiCad refuses every item of an update or deletion.
     pub(crate) refuse: bool,
     /// KiCad acknowledges an update or deletion but keeps the items as they were.
@@ -116,7 +120,7 @@ fn width() -> Option<Distance> {
 
 /// The via KiCad 10.0.8 sent for the fixture board (0.6 mm, 0.3 mm drill,
 /// through, at (105, 50) on GND), with its UUID and lock state replaced.
-fn captured_via(uuid: &str, locked: LockedState) -> Via {
+pub(crate) fn captured_via(uuid: &str, locked: LockedState) -> Via {
     let captured = commands::GetItemsResponse::decode(CAPTURE).unwrap();
     let any = captured
         .items
@@ -292,7 +296,18 @@ fn answer(
                 .iter()
                 .filter_map(|id| state.items.get(&id.value))
                 .chain(state.extra_by_id.map(|uuid| &state.items[uuid]))
-                .map(Item::pack)
+                .map(|item| {
+                    if !state.idless_by_id {
+                        return item.pack();
+                    }
+                    let mut item = item.clone();
+                    match &mut item {
+                        Item::Track(track) => track.id = None,
+                        Item::Arc(arc) => arc.id = None,
+                        Item::Via(via) => via.id = None,
+                    }
+                    item.pack()
+                })
                 .collect();
             Some(items_response_naming(
                 state
@@ -309,6 +324,9 @@ fn answer(
             state.precommit = Some(state.items.clone());
             if let Some(uuid) = state.hidden_race {
                 nudge(state.items.get_mut(uuid).unwrap());
+            }
+            if let Some(uuid) = state.vanish_on_commit {
+                state.items.remove(uuid);
             }
             if state.untyped_begin {
                 return None;
@@ -366,13 +384,14 @@ fn answer(
             let request = commands::DeleteItems::decode(bytes).unwrap();
             state.deletes += 1;
             let mut deleted_items = Vec::new();
+            let refused = state.refuse || state.refuse_but_apply;
             for id in &request.item_ids {
-                if !state.refuse && !state.ignore {
+                if (!state.refuse && !state.ignore) || state.refuse_but_apply {
                     state.items.remove(&id.value);
                 }
                 deleted_items.push(commands::ItemDeletionResult {
                     id: Some(id.clone()),
-                    status: if state.refuse {
+                    status: if refused {
                         commands::ItemDeletionStatus::IdsImmutable
                     } else {
                         commands::ItemDeletionStatus::IdsOk
@@ -655,11 +674,18 @@ async fn malformed_selections_are_refused_before_kicad_is_asked() {
             "set_routing_lock",
             json!({"locked": true, "all": true, "colour": "red"}),
         ),
+        ("delete_routing", json!({"uuids": []})),
+        (
+            "delete_routing",
+            json!({"nets": ["GND"], "include_locked": "yes"}),
+        ),
+        ("delete_routing", json!({"all": true, "locked": true})),
         // Valid for the schema, refused by the handler's own check.
         (
             "set_routing_lock",
             json!({"locked": true, "all": true, "dry_run": false}),
         ),
+        ("delete_routing", json!({"all": true, "dry_run": false})),
     ] {
         let (error, body) = scene.call(tool, args.clone()).await;
         assert!(error, "{args}: {body}");
@@ -827,6 +853,10 @@ async fn a_board_kicad_does_not_hold_is_refused() {
             "set_routing_lock",
             json!({"locked": false, "nets": ["GND"]}),
         ),
+        (
+            "delete_routing",
+            json!({"all": true, "include_locked": true}),
+        ),
     ] {
         let mut args = args;
         args["board"] = json!(other);
@@ -868,6 +898,13 @@ async fn refusals_are_not_reported_and_an_uncertain_write_is() {
         (
             "set_routing_lock",
             json!({"locked": true, "all": true, "dry_run": false,
+                "expected_plan_revision": "sha256:0"}),
+            "stale_target",
+        ),
+        ("delete_routing", json!({"nets": ["ROW1"]}), "plan_blocked"),
+        (
+            "delete_routing",
+            json!({"all": true, "include_locked": true, "dry_run": false,
                 "expected_plan_revision": "sha256:0"}),
             "stale_target",
         ),

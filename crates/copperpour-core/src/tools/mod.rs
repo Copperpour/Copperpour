@@ -75,6 +75,7 @@ pub(crate) mod pcb_footprint_update;
 mod pcb_item_query;
 mod pcb_item_transform;
 pub mod pcb_routing;
+mod pcb_routing_delete;
 mod pcb_routing_items;
 mod pcb_routing_lock;
 pub(crate) mod pcb_sync;

@@ -247,6 +247,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "delete_graphics",
     "delete_netclass",
     "delete_no_connect",
+    "delete_routing",
     "delete_schematic_component",
     "delete_schematic_net_label",
     "delete_schematic_text",

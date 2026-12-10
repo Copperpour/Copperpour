@@ -272,6 +272,18 @@ fn refusal(faults: &[Fault]) -> CallToolResult {
     )
 }
 
+/// The faults `apply_copper` finds in `args` before it asks KiCad anything,
+/// as `field: reason`, for tests of tools whose output feeds it.
+#[cfg(test)]
+pub(super) fn request_faults(args: &Value) -> Vec<String> {
+    parse_request(args).err().map_or_else(Vec::new, |faults| {
+        faults
+            .iter()
+            .map(|fault| format!("{}: {}", fault.field, fault.reason))
+            .collect()
+    })
+}
+
 /// The request as given, checked for everything that does not need the board.
 fn parse_request(args: &Value) -> Result<Request, Vec<Fault>> {
     let mut faults = Vec::new();
