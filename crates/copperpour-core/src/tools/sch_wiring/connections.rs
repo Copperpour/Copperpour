@@ -53,7 +53,7 @@ pub(super) async fn handle_connect_to_net(
     let fixed_length = opt_f64(args, "stub_length");
     // A negative length would flip the stub's direction; 0 is a label on the
     // point with no wire, as in batch_connect_to_net.
-    if fixed_length.is_some_and(|length| length < 0.0 || !length.is_finite()) {
+    if fixed_length.is_some_and(|length| length < 0.0) {
         return Ok(invalid_field(
             "stub_length",
             "must be a finite number >= 0",

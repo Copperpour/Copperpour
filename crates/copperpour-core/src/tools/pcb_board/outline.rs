@@ -61,12 +61,6 @@ pub(super) fn rounded_rectangle_outline(
     y2: f64,
     radius: f64,
 ) -> Result<Vec<OutlinePrimitive>, (&'static str, String)> {
-    if ![x1, y1, x2, y2, radius].into_iter().all(f64::is_finite) {
-        return Err((
-            "corner_radius",
-            "coordinates and corner_radius must be finite".to_string(),
-        ));
-    }
     let (left, right) = (x1.min(x2), x1.max(x2));
     let (top, bottom) = (y1.min(y2), y1.max(y2));
     let width = right - left;

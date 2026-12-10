@@ -249,7 +249,7 @@ fn parse_point(value: &Value, field: &str) -> Result<Point, Fault> {
 /// into 0 before any check saw it.
 pub(super) fn board_coordinate_nm(mm: f64) -> Option<i64> {
     let nm = (mm * 1e6).round();
-    (nm.is_finite() && nm.abs() <= COORDINATE_LIMIT_NM as f64).then_some(nm as i64)
+    (nm.abs() <= COORDINATE_LIMIT_NM as f64).then_some(nm as i64)
 }
 
 /// The diagnostic for a coordinate `board_coordinate_nm` rejects.

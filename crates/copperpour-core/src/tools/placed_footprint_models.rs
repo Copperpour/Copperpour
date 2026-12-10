@@ -264,12 +264,11 @@ fn parse_model(value: &Value) -> Result<IpcFootprint3DModel, CallToolResult> {
             "must be non-empty and contain no NUL",
         ));
     }
-    let offset_mm = parse_vector(value.get("offset_mm"), 0.0, "model.offset_mm")?;
-    let rotation_degrees =
-        parse_vector(value.get("rotation_degrees"), 0.0, "model.rotation_degrees")?;
-    let scale = parse_vector(value.get("scale"), 1.0, "model.scale")?;
+    let offset_mm = parse_vector(value.get("offset_mm"), 0.0);
+    let rotation_degrees = parse_vector(value.get("rotation_degrees"), 0.0);
+    let scale = parse_vector(value.get("scale"), 1.0);
     let opacity = value.get("opacity").and_then(Value::as_f64).unwrap_or(1.0);
-    if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+    if !(0.0..=1.0).contains(&opacity) {
         return Err(invalid_arg(
             "model.opacity",
             "must be finite and between 0 and 1",
@@ -288,29 +287,17 @@ fn parse_model(value: &Value) -> Result<IpcFootprint3DModel, CallToolResult> {
     })
 }
 
-fn parse_vector(
-    value: Option<&Value>,
-    default: f64,
-    field: &str,
-) -> Result<IpcVector3, CallToolResult> {
+fn parse_vector(value: Option<&Value>, default: f64) -> IpcVector3 {
     let component = |name| {
         value
             .and_then(|value| value.get(name))
             .and_then(Value::as_f64)
             .unwrap_or(default)
     };
-    let vector = IpcVector3 {
+    IpcVector3 {
         x: component("x"),
         y: component("y"),
         z: component("z"),
-    };
-    if [vector.x, vector.y, vector.z]
-        .into_iter()
-        .all(f64::is_finite)
-    {
-        Ok(vector)
-    } else {
-        Err(invalid_arg(field, "components must be finite numbers"))
     }
 }
 

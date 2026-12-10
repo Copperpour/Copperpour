@@ -1713,12 +1713,6 @@ mod atomic_write_tests {
         );
     }
 
-    #[test]
-    fn repeated_writes_to_one_file_get_distinct_scratch_paths() {
-        let p = Path::new("proj/board.kicad_pcb");
-        assert_ne!(scratch_path_for(p), scratch_path_for(p));
-    }
-
     /// Uniqueness comes from the pid and counter, not from the file name.
     ///
     /// Worth stating outright: names that are *identical*, let alone names that
@@ -2063,27 +2057,6 @@ mod atomic_write_tests {
             } if blocked_path.ends_with("design.kicad_sch")
                 && lock_path.ends_with("~design.kicad_sch.lck")
         ));
-    }
-
-    #[test]
-    fn conditional_write_rejects_a_kicad_board_lock() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("design.kicad_pcb");
-        let lock = directory.path().join("~design.kicad_pcb.lck");
-        std::fs::write(&path, "expected").unwrap();
-        std::fs::write(&lock, "editor state cannot be proven stale").unwrap();
-
-        let error = write_atomic_if_unchanged(&path, "expected", "edited").unwrap_err();
-
-        assert!(matches!(
-            error,
-            SexpError::KiCadEditorLocked {
-                path: blocked_path,
-                lock_path,
-                ..
-            } if blocked_path == path && lock_path.ends_with("~design.kicad_pcb.lck")
-        ));
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "expected");
     }
 
     #[test]

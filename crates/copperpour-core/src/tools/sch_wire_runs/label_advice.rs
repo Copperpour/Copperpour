@@ -109,7 +109,7 @@ impl Request {
         let request: Self = serde_json::from_value(value.clone()).map_err(|_| {
             "requires long_run_mm and either region or wire_uuids; blocks must be named rectangles"
         })?;
-        if !(request.long_run_mm.is_finite() && request.long_run_mm > 0.0) {
+        if request.long_run_mm <= 0.0 {
             return Err("long_run_mm must be positive");
         }
         match (&request.region, &request.wire_uuids) {

@@ -13,7 +13,7 @@ use super::sch_wiring::{
     plan_drawn_no_connect_carry, route_paths, select_power_symbol_rotation, RouteGuard,
 };
 use super::{
-    drawn_symbol_pins, get_path, invalid_arg, opt_str_list, require_f64, stub_direction, ToolDef,
+    drawn_symbol_pins, get_path, opt_str_list, require_f64, stub_direction, ToolDef,
     UNRESOLVED_PIN_GEOMETRY,
 };
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
@@ -82,18 +82,11 @@ fn handle_plan_schematic_cleanup(args: &Value) -> anyhow::Result<CallToolResult>
 }
 
 fn cleanup_selection(args: &Value) -> Result<(Region, BTreeSet<String>), CallToolResult> {
-    let coordinate = |key| {
-        require_f64(args, key).and_then(|n| {
-            n.is_finite()
-                .then_some(n)
-                .ok_or_else(|| invalid_arg(key, "expected a finite coordinate in mm"))
-        })
-    };
     let region = Region::new(
-        coordinate("x1")?,
-        coordinate("y1")?,
-        coordinate("x2")?,
-        coordinate("y2")?,
+        require_f64(args, "x1")?,
+        require_f64(args, "y1")?,
+        require_f64(args, "x2")?,
+        require_f64(args, "y2")?,
     );
     let movable = opt_str_list(args, "movable")?.unwrap_or_default();
     Ok((region, movable.into_iter().collect()))

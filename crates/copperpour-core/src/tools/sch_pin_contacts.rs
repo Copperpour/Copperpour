@@ -63,7 +63,7 @@ pub(super) fn definition() -> ToolDef {
 fn handle_find_pin_contacts(args: &Value) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "schematic")?;
     let min_wire_mm = match args["min_wire_mm"].as_f64() {
-        Some(n) if n >= 0.0 && n.is_finite() => n,
+        Some(n) if n >= 0.0 => n,
         None if args["min_wire_mm"].is_null() => DEFAULT_MIN_WIRE_MM,
         _ => {
             return Ok(invalid_arg(

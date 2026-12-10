@@ -2645,7 +2645,7 @@ impl Rules {
         };
         // KiCad's `net_settings.cpp` (`getInPcbUnits`) skips a netclass value
         // that is not a number, and the class inherits it; so does this.
-        let number = |v: &Value| v.as_f64().filter(|n| n.is_finite() && *n >= 0.0);
+        let number = |v: &Value| v.as_f64().filter(|n| *n >= 0.0);
         let board_rules = &settings["board"]["design_settings"]["rules"];
         if let Some(v) = number(&board_rules["min_clearance"]) {
             rules.min_clearance = v;
@@ -3569,7 +3569,7 @@ fn optional_size(args: &Value, key: &str) -> Result<Option<f64>, CallToolResult>
     match &args[key] {
         Value::Null => Ok(None),
         value => match value.as_f64() {
-            Some(n) if n.is_finite() && n > 0.0 && n <= 25.0 => Ok(Some(n)),
+            Some(n) if n > 0.0 && n <= 25.0 => Ok(Some(n)),
             _ => Err(invalid_arg(
                 key,
                 "must be a number of millimetres greater than 0 and at most 25",

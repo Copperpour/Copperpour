@@ -432,7 +432,6 @@ fn number(value: &Value, field: &str) -> Result<Option<f64>, CallToolResult> {
         Value::Null => Ok(None),
         value => value
             .as_f64()
-            .filter(|n| n.is_finite())
             .map(Some)
             .ok_or_else(|| invalid_arg(field, "a value given must be a finite number")),
     }

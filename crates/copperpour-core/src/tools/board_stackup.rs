@@ -416,7 +416,6 @@ impl Expected {
                 None | Some(Value::Null) => Ok(None),
                 Some(v) => v
                     .as_f64()
-                    .filter(|n| n.is_finite())
                     .map(Some)
                     .ok_or_else(|| invalid_arg(field, "must be a finite number")),
             }

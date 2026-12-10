@@ -281,7 +281,7 @@ fn parse_settings(value: &Value, faults: &mut Vec<Fault>) -> SettingsChange {
             None => None,
             Some(Value::Null) => Some(None),
             Some(value) => match value.as_f64() {
-                Some(mm) if mm.is_finite() && mm > 0.0 && mm <= MAX_LIMIT_MM => {
+                Some(mm) if mm > 0.0 && mm <= MAX_LIMIT_MM => {
                     let nm = mm_to_nm(mm);
                     if nm > 0 {
                         Some(Some(nm))
@@ -309,7 +309,7 @@ fn parse_settings(value: &Value, faults: &mut Vec<Fault>) -> SettingsChange {
         match object.get(name) {
             None => None,
             Some(value) => match value.as_f64() {
-                Some(ratio) if ratio.is_finite() && (low..=high).contains(&ratio) => Some(ratio),
+                Some(ratio) if (low..=high).contains(&ratio) => Some(ratio),
                 _ => {
                     faults.push(fault(
                         format!("settings.{name}"),

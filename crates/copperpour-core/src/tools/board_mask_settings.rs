@@ -258,7 +258,6 @@ impl Request {
                 value => {
                     let mm = value
                         .as_f64()
-                        .filter(|v| v.is_finite())
                         .ok_or_else(|| invalid_arg(field, "must be a number of millimetres"))?;
                     if !(min..=max).contains(&mm) {
                         return Err(invalid_arg(

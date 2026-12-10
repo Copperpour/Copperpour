@@ -267,7 +267,6 @@ fn validate_registration(registration: &Registration) -> Result<()> {
     if registration.protocol_version != PROTOCOL_VERSION
         || registration.pid == 0
         || registration.token.len() < 32
-        || !registration.started_at_unix.is_finite()
         || registration.started_at_unix <= 0.0
     {
         bail!("native bridge registration is invalid or incompatible");

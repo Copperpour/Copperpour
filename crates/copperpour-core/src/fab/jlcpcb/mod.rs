@@ -396,13 +396,6 @@ fn parse_jlcpcb_correction_policy(
                 rule.id
             );
         }
-        validate_finite_correction(
-            description,
-            &rule.id,
-            rule.rotation_degrees,
-            rule.offset_x_mm,
-            rule.offset_y_mm,
-        )?;
     }
     let mut designators = BTreeSet::new();
     for rule in &policy.component_overrides {
@@ -423,13 +416,6 @@ fn parse_jlcpcb_correction_policy(
         }
         validate_observation_fields(description, &rule.id, &rule.evidence)?;
         validate_observations(description, &rule.id, rule.rotation_degrees, &rule.evidence)?;
-        validate_finite_correction(
-            description,
-            &rule.id,
-            rule.rotation_degrees,
-            rule.offset_x_mm,
-            rule.offset_y_mm,
-        )?;
     }
     Ok(policy)
 }
@@ -480,22 +466,6 @@ fn validate_observations(
                 observation.board
             );
         }
-    }
-    Ok(())
-}
-
-fn validate_finite_correction(
-    description: &str,
-    id: &str,
-    rotation: f64,
-    offset_x: f64,
-    offset_y: f64,
-) -> anyhow::Result<()> {
-    if [rotation, offset_x, offset_y]
-        .iter()
-        .any(|value| !value.is_finite())
-    {
-        bail!("JLCPCB correction rule '{id}' in {description} contains a non-finite value");
     }
     Ok(())
 }

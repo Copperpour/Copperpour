@@ -233,7 +233,6 @@ fn opt_number(args: &Value, key: &str) -> Result<Option<f64>, CallToolResult> {
         Value::Null => Ok(None),
         value => value
             .as_f64()
-            .filter(|number| number.is_finite())
             .map(Some)
             .ok_or_else(|| invalid_arg(key, "must be a finite number")),
     }

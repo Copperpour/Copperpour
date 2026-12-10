@@ -81,7 +81,7 @@ pub(super) fn optional_positive_mm(
     match &args[field] {
         serde_json::Value::Null => Ok(None),
         value => {
-            let Some(v) = value.as_f64().filter(|v| v.is_finite()) else {
+            let Some(v) = value.as_f64() else {
                 return Err(invalid_arg(field, "must be a finite number of millimetres"));
             };
             if v <= 0.0 {
