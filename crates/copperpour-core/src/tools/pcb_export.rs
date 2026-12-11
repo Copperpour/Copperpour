@@ -64,15 +64,57 @@ fn declared_layers(
         .collect())
 }
 
-/// `default` applied to the board at `board`, for a call that names no layers.
-async fn default_layers(
+struct ResolvedLayers {
+    names: Vec<String>,
+    source: &'static str,
+}
+
+/// Resolve `layers` from `args`, falling back to `default` on the saved board
+/// when omitted or empty.
+async fn resolve_export_layers(
+    args: &serde_json::Value,
     board: &Path,
     default: fn(&str) -> anyhow::Result<Vec<String>>,
-) -> anyhow::Result<Vec<String>> {
-    let source = tokio::fs::read_to_string(board)
-        .await
-        .with_context(|| format!("cannot read board {}", board.display()))?;
-    default(&source)
+) -> anyhow::Result<Result<ResolvedLayers, CallToolResult>> {
+    let layers = match optional_string_array(args, "layers") {
+        Ok(layers) => layers,
+        Err(error) => return Ok(Err(error)),
+    };
+    if layers.is_empty() {
+        let source = tokio::fs::read_to_string(board)
+            .await
+            .with_context(|| format!("cannot read board {}", board.display()))?;
+        return Ok(Ok(ResolvedLayers {
+            names: default(&source)?,
+            source: super::board_source::FROM_SAVED_BOARD,
+        }));
+    }
+    Ok(Ok(ResolvedLayers {
+        names: layers,
+        source: super::board_source::FROM_ARGUMENT,
+    }))
+}
+
+/// Attach provenance for a saved-board `kicad-cli` export with one output entry.
+fn attach_saved_cli_provenance(
+    body: &mut serde_json::Value,
+    ctx: &ToolContext,
+    board: &Path,
+    artifact_key: &str,
+) {
+    super::board_source::provenance(
+        body,
+        json!({
+            "board": super::board_source::FROM_SAVED_BOARD,
+            artifact_key: super::board_source::FROM_KICAD_CLI,
+        }),
+        super::board_source::saved_snapshot_evidence(ctx, board),
+    );
+}
+
+enum SinglePagePlot {
+    Pdf,
+    Svg,
 }
 
 /// Default Gerber selection for a fabrication package: every enabled copper
@@ -188,7 +230,9 @@ pub fn tools() -> Vec<ToolDef> {
                 },
                 "required": ["board", "output"]
             }),
-            |args, ctx| async move { handle_export_pdf(args, ctx).await }
+            |args, ctx| async move {
+                handle_export_single_page(args, ctx, SinglePagePlot::Pdf).await
+            }
         )
         .with_board_access(crate::tools::BoardAccess::CliSaved),
         tool!(
@@ -209,7 +253,9 @@ pub fn tools() -> Vec<ToolDef> {
                 },
                 "required": ["board", "output"]
             }),
-            |args, ctx| async move { handle_export_svg(args, ctx).await }
+            |args, ctx| async move {
+                handle_export_single_page(args, ctx, SinglePagePlot::Svg).await
+            }
         )
         .with_board_access(crate::tools::BoardAccess::CliSaved),
         tool!(
@@ -533,15 +579,11 @@ async fn handle_export_gerber(
     let output_dir = get_path(args, "output_dir")?;
     let drill = args["drill_file"].as_bool().unwrap_or(true);
 
-    let mut layers = match optional_string_array(args, "layers") {
+    let layers = match resolve_export_layers(args, &board, standard_gerber_layers).await? {
         Ok(layers) => layers,
         Err(error) => return Ok(error),
     };
-    let explicit_layers = !layers.is_empty();
-    if layers.is_empty() {
-        layers = default_layers(&board, standard_gerber_layers).await?;
-    }
-    let layer_refs = layers.iter().map(String::as_str).collect::<Vec<_>>();
+    let layer_refs = layers.names.iter().map(String::as_str).collect::<Vec<_>>();
 
     // Ensure output dir exists
     tokio::fs::create_dir_all(&output_dir).await?;
@@ -570,11 +612,7 @@ async fn handle_export_gerber(
 
     let mut sources = json!({
         "board": super::board_source::FROM_SAVED_BOARD,
-        "layers": if explicit_layers {
-            super::board_source::FROM_ARGUMENT
-        } else {
-            super::board_source::FROM_SAVED_BOARD
-        },
+        "layers": layers.source,
         "gerbers": super::board_source::FROM_KICAD_CLI,
     });
     if drill {
@@ -583,7 +621,7 @@ async fn handle_export_gerber(
     let mut body = json!({
         "success": true,
         "output_dir": output_dir.to_str().unwrap_or(""),
-        "layers": layers,
+        "layers": layers.names,
         "files": files
     });
     super::board_source::provenance(
@@ -594,86 +632,45 @@ async fn handle_export_gerber(
     Ok(CallToolResult::json(&body))
 }
 
-async fn handle_export_pdf(
+async fn handle_export_single_page(
     args: &serde_json::Value,
     ctx: &ToolContext,
+    plot: SinglePagePlot,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let output = get_path(args, "output")?;
 
-    let mut layers = match optional_string_array(args, "layers") {
+    let layers = match resolve_export_layers(args, &board, front_view_layers).await? {
         Ok(layers) => layers,
         Err(error) => return Ok(error),
     };
-    let explicit_layers = !layers.is_empty();
-    if layers.is_empty() {
-        layers = default_layers(&board, front_view_layers).await?;
-    }
-    let layer_refs: Vec<&str> = layers.iter().map(|s| s.as_str()).collect();
+    let layer_refs: Vec<&str> = layers.names.iter().map(String::as_str).collect();
     let black_and_white = args["black_and_white"].as_bool().unwrap_or(false);
 
     let cli = &ctx.config.kicad_cli;
-    cli::export_pdf(cli, &board, &output, &layer_refs, black_and_white).await?;
+    let artifact_key = match plot {
+        SinglePagePlot::Pdf => {
+            cli::export_pdf(cli, &board, &output, &layer_refs, black_and_white).await?;
+            "pdf"
+        }
+        SinglePagePlot::Svg => {
+            cli::export_svg_pcb(cli, &board, &output, &layer_refs, black_and_white).await?;
+            "svg"
+        }
+    };
 
     let mut body = json!({
         "success": true,
         "output": output.to_str().unwrap_or(""),
-        "layers": layers,
+        "layers": layers.names,
         "black_and_white": black_and_white
     });
     super::board_source::provenance(
         &mut body,
         json!({
             "board": super::board_source::FROM_SAVED_BOARD,
-            "layers": if explicit_layers {
-                super::board_source::FROM_ARGUMENT
-            } else {
-                super::board_source::FROM_SAVED_BOARD
-            },
-            "pdf": super::board_source::FROM_KICAD_CLI,
-        }),
-        super::board_source::saved_snapshot_evidence(ctx, &board),
-    );
-    Ok(CallToolResult::json(&body))
-}
-
-async fn handle_export_svg(
-    args: &serde_json::Value,
-    ctx: &ToolContext,
-) -> anyhow::Result<CallToolResult> {
-    let board = get_path(args, "board")?;
-    let output = get_path(args, "output")?;
-
-    let mut layers = match optional_string_array(args, "layers") {
-        Ok(layers) => layers,
-        Err(error) => return Ok(error),
-    };
-    let explicit_layers = !layers.is_empty();
-    if layers.is_empty() {
-        layers = default_layers(&board, front_view_layers).await?;
-    }
-    let layer_refs: Vec<&str> = layers.iter().map(|s| s.as_str()).collect();
-    let black_and_white = args["black_and_white"].as_bool().unwrap_or(false);
-
-    let cli = &ctx.config.kicad_cli;
-    cli::export_svg_pcb(cli, &board, &output, &layer_refs, black_and_white).await?;
-
-    let mut body = json!({
-        "success": true,
-        "output": output.to_str().unwrap_or(""),
-        "layers": layers,
-        "black_and_white": black_and_white
-    });
-    super::board_source::provenance(
-        &mut body,
-        json!({
-            "board": super::board_source::FROM_SAVED_BOARD,
-            "layers": if explicit_layers {
-                super::board_source::FROM_ARGUMENT
-            } else {
-                super::board_source::FROM_SAVED_BOARD
-            },
-            "svg": super::board_source::FROM_KICAD_CLI,
+            "layers": layers.source,
+            artifact_key: super::board_source::FROM_KICAD_CLI,
         }),
         super::board_source::saved_snapshot_evidence(ctx, &board),
     );
@@ -698,14 +695,7 @@ async fn handle_export_3d(
         "include_unspecified": include_unspecified,
         "output": output.to_str().unwrap_or("")
     });
-    super::board_source::provenance(
-        &mut body,
-        json!({
-            "board": super::board_source::FROM_SAVED_BOARD,
-            "model_3d": super::board_source::FROM_KICAD_CLI,
-        }),
-        super::board_source::saved_snapshot_evidence(ctx, &board),
-    );
+    attach_saved_cli_provenance(&mut body, ctx, &board, "model_3d");
     Ok(CallToolResult::json(&body))
 }
 
@@ -920,14 +910,7 @@ async fn handle_export_netlist(
     match &source {
         NetlistSource::Board(board) => {
             cli::export_ipcd356(cli, board, &output).await?;
-            super::board_source::provenance(
-                &mut response,
-                json!({
-                    "board": super::board_source::FROM_SAVED_BOARD,
-                    "netlist": super::board_source::FROM_KICAD_CLI,
-                }),
-                super::board_source::saved_snapshot_evidence(ctx, board),
-            );
+            attach_saved_cli_provenance(&mut response, ctx, board, "netlist");
         }
         NetlistSource::Schematic(schematic) => {
             cli::export_netlist(cli, schematic, &output, format).await?;
@@ -1407,14 +1390,7 @@ async fn handle_export_position_file(
     if format != "gerber" {
         result["units"] = json!(units);
     }
-    super::board_source::provenance(
-        &mut result,
-        json!({
-            "board": super::board_source::FROM_SAVED_BOARD,
-            "positions": super::board_source::FROM_KICAD_CLI,
-        }),
-        super::board_source::saved_snapshot_evidence(ctx, &board),
-    );
+    attach_saved_cli_provenance(&mut result, ctx, &board, "positions");
     Ok(CallToolResult::json(&result))
 }
 
@@ -1464,14 +1440,7 @@ async fn handle_export_dxf(
         "output_dir": output_dir.to_str().unwrap_or(""),
         "files": files
     });
-    super::board_source::provenance(
-        &mut body,
-        json!({
-            "board": super::board_source::FROM_SAVED_BOARD,
-            "dxf": super::board_source::FROM_KICAD_CLI,
-        }),
-        super::board_source::saved_snapshot_evidence(ctx, &board),
-    );
+    attach_saved_cli_provenance(&mut body, ctx, &board, "dxf");
     Ok(CallToolResult::json(&body))
 }
 
@@ -1489,14 +1458,7 @@ async fn handle_export_gencad(
         "success": true,
         "output": output.to_str().unwrap_or("")
     });
-    super::board_source::provenance(
-        &mut body,
-        json!({
-            "board": super::board_source::FROM_SAVED_BOARD,
-            "gencad": super::board_source::FROM_KICAD_CLI,
-        }),
-        super::board_source::saved_snapshot_evidence(ctx, &board),
-    );
+    attach_saved_cli_provenance(&mut body, ctx, &board, "gencad");
     Ok(CallToolResult::json(&body))
 }
 
@@ -1518,14 +1480,7 @@ async fn handle_export_ipc2581(
         "compressed": compress,
         "output": output.to_str().unwrap_or("")
     });
-    super::board_source::provenance(
-        &mut body,
-        json!({
-            "board": super::board_source::FROM_SAVED_BOARD,
-            "ipc2581": super::board_source::FROM_KICAD_CLI,
-        }),
-        super::board_source::saved_snapshot_evidence(ctx, &board),
-    );
+    attach_saved_cli_provenance(&mut body, ctx, &board, "ipc2581");
     Ok(CallToolResult::json(&body))
 }
 
@@ -1547,14 +1502,7 @@ async fn handle_export_odb(
         "compression": compression,
         "output": output.to_str().unwrap_or("")
     });
-    super::board_source::provenance(
-        &mut body,
-        json!({
-            "board": super::board_source::FROM_SAVED_BOARD,
-            "odb": super::board_source::FROM_KICAD_CLI,
-        }),
-        super::board_source::saved_snapshot_evidence(ctx, &board),
-    );
+    attach_saved_cli_provenance(&mut body, ctx, &board, "odb");
     Ok(CallToolResult::json(&body))
 }
 
@@ -2189,12 +2137,13 @@ mod default_plot_layers_tests {
             ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::new()),
         );
-        let error = handle_export_svg(
+        let error = handle_export_single_page(
             &json!({
                 "board": board.display().to_string(),
                 "output": dir.path().join("out.svg").display().to_string(),
             }),
             &ctx,
+            SinglePagePlot::Svg,
         )
         .await
         .expect_err("an unreadable board fails before kicad-cli runs");
