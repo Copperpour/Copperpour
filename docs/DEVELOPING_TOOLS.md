@@ -110,13 +110,14 @@ HTTP client or names a vendor host, it can't be in the offline build.
 ## Adding A Fab House
 
 A fab house that differs only in limits or prices is one `FabProfile` in
-`PROFILES` (`crates/copperpour-core/src/fab/mod.rs`): its `fab_house` id, its
-minimum trace width, a `CostModel`, and `AssemblyFormat::KicadNative`. Give the
-`CostModel` a `source` naming where its prices come from and when; without one,
+`PROFILES` (`crates/copperpour-core/src/fab/mod.rs`): its `fab_house` id in
+lower case (a caller's value matches it in any case), its minimum trace width,
+a `CostModel`, and `AssemblyFormat::KicadNative`. Give the `CostModel` a
+`source` naming where its prices come from and when; without one,
 `estimate_cost` marks the estimate approximate. Name the new id in the
 `fab_house` descriptions of `export_manufacturing_package`,
-`validate_for_manufacturing` and `estimate_cost`, and extend
-`profiles_hold_each_fab_houses_limits_and_prices`.
+`validate_for_manufacturing`, `audit_manufacturing` and `estimate_cost`, and
+extend `profiles_hold_each_fab_houses_limits_and_prices`.
 
 Assembly output of its own, as JLCPCB has in `fab/jlcpcb`, is a new
 `AssemblyFormat` variant with a module beside `fab/jlcpcb`, and an arm in each

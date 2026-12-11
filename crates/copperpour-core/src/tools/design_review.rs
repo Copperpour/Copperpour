@@ -111,7 +111,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "board": { "type": "string", "description": "Path to .kicad_pcb file" },
                     "fab_house": {
                         "type": "string",
-                        "description": "Target manufacturer: 'jlcpcb' (default), 'pcbway', 'oshpark'",
+                        "description": "Target manufacturer, in any case: 'jlcpcb' (default), 'pcbway', 'oshpark'. Any other value, 'generic' included, uses the generic profile's minimum track width, and `summary` says so",
                         "default": "jlcpcb"
                     }
                 },
@@ -651,12 +651,13 @@ async fn handle_audit_manufacturing(
 
     let mut findings = Vec::new();
 
-    // Get fab constraints for the target fab house
-    let (min_trace, _min_space, _min_drill, _min_annular) = match fab_house {
-        "jlcpcb" => (0.127, 0.127, 0.3, 0.13), // JLCPCB standard capability
-        "pcbway" => (0.1, 0.1, 0.2, 0.1),
-        "oshpark" => (0.152, 0.152, 0.254, 0.127), // 6mil/6mil
-        _ => (0.15, 0.15, 0.3, 0.13),
+    let profile = crate::fab::profile(fab_house);
+    let min_trace = profile.min_trace_mm;
+    let generic_note = profile.generic_note(fab_house);
+    let capability_owner = if generic_note.is_some() {
+        "the generic profile's"
+    } else {
+        fab_house
     };
 
     // Check board outline exists
@@ -718,7 +719,7 @@ async fn handle_audit_manufacturing(
                     component: None,
                     issue: format!(
                         "Configured minimum track width ({trace_min}mm) is below \
-                         {fab_house} capability ({min_trace:.3}mm)"
+                         {capability_owner} capability ({min_trace:.3}mm)"
                     ),
                     recommendation: format!(
                         "Increase the minimum track width to at least {min_trace:.3}mm"
@@ -732,7 +733,7 @@ async fn handle_audit_manufacturing(
                 "code": "min_track_width_not_compared",
                 "source": board_path.with_extension("kicad_pro").display().to_string(),
                 "message": format!(
-                    "the configured minimum track width was not compared with {fab_house} \
+                    "the configured minimum track width was not compared with {capability_owner} \
                      capability ({min_trace:.3}mm): {reason}. Save the project with a minimum \
                      track width (Board Setup > Design Rules > Constraints) beside the board"
                 )
@@ -741,13 +742,17 @@ async fn handle_audit_manufacturing(
         }
     };
 
+    let mut summary = format!("{} DFM issues found for {}.", findings.len(), fab_house);
+    if let Some(note) = generic_note {
+        summary.push_str(&format!(" {note}."));
+    }
     let mut body = json!({
         "audit": "manufacturing",
         "fab_house": fab_house,
         "components": { "front": front_count, "back": back_count },
         "findings": findings,
         "diagnostics": diagnostics,
-        "summary": format!("{} DFM issues found for {}.", findings.len(), fab_house)
+        "summary": summary
     });
     super::board_source::provenance(
         &mut body,
@@ -2706,6 +2711,118 @@ mod review_completion_tests {
                 .unwrap()
                 .contains("has no numeric board.design_settings.rules.min_track_width"),
             "{unset:?}"
+        );
+    }
+
+    /// #1370: the vendor's own spelling gets JLCPCB's limit with no generic
+    /// note, while an unknown fab house names the generic profile in `summary`
+    /// (even when the track-width check passes) and attributes 0.150mm to it.
+    #[tokio::test]
+    async fn the_manufacturing_audit_takes_the_fab_house_in_any_case_and_names_the_generic_profile()
+    {
+        let tmp = TempDir::new().unwrap();
+        let board = tmp.path().join("board.kicad_pcb");
+        let project_path = board.with_extension("kicad_pro");
+        std::fs::write(
+            &board,
+            include_str!("../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"),
+        )
+        .unwrap();
+        let audit_for = |fab_house: &'static str| {
+            let board = board.clone();
+            async move {
+                review_json(
+                    handle_audit_manufacturing(
+                        &json!({ "board": board, "fab_house": fab_house }),
+                        &test_ctx(),
+                    )
+                    .await
+                    .unwrap(),
+                )
+            }
+        };
+        let expected_note = " fab_house 'Acme' uses the generic fab profile: only jlcpcb, oshpark, pcbway have profiles of their own.";
+
+        let jlcpcb = audit_for("JLCPCB").await;
+        assert!(
+            jlcpcb["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("was not compared with JLCPCB capability (0.127mm)"),
+            "{jlcpcb}"
+        );
+        assert!(
+            !jlcpcb["summary"].as_str().unwrap().contains("generic"),
+            "{jlcpcb}"
+        );
+
+        let acme_missing = audit_for("Acme").await;
+        assert!(
+            acme_missing["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("was not compared with the generic profile's capability (0.150mm)"),
+            "{acme_missing}"
+        );
+        assert!(
+            acme_missing["summary"]
+                .as_str()
+                .unwrap()
+                .ends_with(expected_note),
+            "{acme_missing}"
+        );
+
+        // When `.kicad_pro` passes the comparison (0.2mm >= 0.150mm), `summary` still names the generic profile.
+        let mut project: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
+        ))
+        .unwrap();
+        std::fs::write(&project_path, project.to_string()).unwrap();
+        let acme_within = audit_for("Acme").await;
+        assert_eq!(acme_within["diagnostics"], json!([]), "{acme_within}");
+        assert!(
+            !acme_within["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["issue"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("minimum track width"))),
+            "{acme_within}"
+        );
+        assert!(
+            acme_within["summary"]
+                .as_str()
+                .unwrap()
+                .ends_with(expected_note),
+            "{acme_within}"
+        );
+
+        // Below 0.150mm, the finding attributes the limit to the generic profile, not Acme.
+        project["board"]["design_settings"]["rules"]["min_track_width"] = json!(0.1);
+        std::fs::write(&project_path, project.to_string()).unwrap();
+        let acme_below = audit_for("Acme").await;
+        let track_findings: Vec<&str> = acme_below["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| {
+                f["issue"]
+                    .as_str()
+                    .filter(|s| s.contains("minimum track width"))
+            })
+            .collect();
+        assert_eq!(
+            track_findings,
+            ["Configured minimum track width (0.1mm) is below the generic profile's capability (0.150mm)"],
+            "{acme_below}"
+        );
+        assert!(
+            acme_below["summary"]
+                .as_str()
+                .unwrap()
+                .ends_with(expected_note),
+            "{acme_below}"
         );
     }
 

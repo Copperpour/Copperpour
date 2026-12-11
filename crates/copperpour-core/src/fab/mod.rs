@@ -187,12 +187,27 @@ const GENERIC: FabProfile = FabProfile {
     assembly: AssemblyFormat::KicadNative,
 };
 
-/// The profile for a `fab_house` value, or the generic one.
+/// The profile for a `fab_house` value in any case, such as "JLCPCB", or the
+/// generic one.
 pub(crate) fn profile(fab_house: &str) -> &'static FabProfile {
     PROFILES
         .iter()
-        .find(|profile| profile.id == fab_house)
+        .find(|profile| profile.id.eq_ignore_ascii_case(fab_house))
         .unwrap_or(&GENERIC)
+}
+
+impl FabProfile {
+    /// The note for a response that names `fab_house` but used the generic
+    /// profile, or `None` for a profile of its own.
+    pub(crate) fn generic_note(&self, fab_house: &str) -> Option<String> {
+        (self.id == GENERIC.id).then(|| {
+            let named: Vec<&str> = PROFILES.iter().map(|profile| profile.id).collect();
+            format!(
+                "fab_house '{fab_house}' uses the generic fab profile: only {} have profiles of their own",
+                named.join(", ")
+            )
+        })
+    }
 }
 
 /// The assembly files `export_manufacturing_package` writes for a fab house.
@@ -383,6 +398,10 @@ mod tests {
             ("pcbway", 0.1),
             ("generic", 0.15),
             ("unknown", 0.15),
+            // Upper- and mixed-case ids (#1370).
+            ("JLCPCB", 0.127),
+            ("OSHPark", 0.152),
+            ("PCBWay", 0.1),
         ] {
             assert_eq!(profile(fab_house).min_trace_mm, min_trace, "{fab_house}");
         }
