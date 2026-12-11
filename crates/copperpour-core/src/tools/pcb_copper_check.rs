@@ -150,6 +150,10 @@ struct PadCopper {
     kiid: String,
     number: String,
     net: String,
+    /// The copper layers the pad's own padstack lists (`PadStack.layers` as
+    /// `GetItems` reports them). Empty when the pad carries no padstack to
+    /// read them from, which leaves presence as the only evidence.
+    copper_layers: Vec<BoardLayer>,
 }
 
 /// A moved pad that would overlap copper of another net.
@@ -590,7 +594,18 @@ fn test_copper(
 
     // `GetPadShapeAsPolygon` answers for layers a pad has no copper on, so
     // presence decides which layers hold copper. A pair KiCad leaves out or
-    // calls unknown is tested as present: a needless test, never a missed one.
+    // calls unknown does not exclude a layer the pad lists: a needless test,
+    // never a missed one.
+    //
+    // Presence is stale right after KiCad's native `FlipItems`: in the live
+    // capture behind #1287 (`issue_1287_footprints.ipc.bin`) the footprint,
+    // its layer, and each pad's padstack layers are on B.Cu while presence
+    // still answers F.Cu present and B.Cu not present, and it keeps doing so
+    // until the board is saved and reloaded. A pad KiCad calls present on a
+    // layer its own padstack does not list therefore has an unusable
+    // presence answer, and its listed layers decide alone. Where presence
+    // does not contradict the padstack, both must agree, so a shape KiCad
+    // removes on an unconnected layer stays excluded.
     let via_ids: Vec<String> = vias.iter().map(|via| kiid(&via.id)).collect();
     let moved_via_ids: Vec<String> = moved.vias.iter().map(|via| kiid(&via.id)).collect();
     let mut ids: Vec<String> = check
@@ -604,6 +619,29 @@ fn test_copper(
     let present = |id: &str, layer: BoardLayer| {
         presence.get(&(id.to_string(), layer as i32))
             != Some(&kiapi::board::commands::PadstackPresence::PspNotPresent)
+    };
+    let stale_presence: HashSet<String> = check
+        .poses
+        .iter()
+        .chain(&staying)
+        .flat_map(|pose| pose.pads.iter())
+        .filter(|pad| {
+            copper.iter().any(|&layer| {
+                presence.get(&(pad.kiid.clone(), layer as i32))
+                    == Some(&kiapi::board::commands::PadstackPresence::PspPresent)
+                    && !pad.copper_layers.contains(&layer)
+            })
+        })
+        .map(|pad| pad.kiid.clone())
+        .collect();
+    let present_pad = |pad: &PadCopper, layer: BoardLayer| {
+        if pad.copper_layers.is_empty() {
+            present(&pad.kiid, layer)
+        } else if stale_presence.contains(&pad.kiid) {
+            pad.copper_layers.contains(&layer)
+        } else {
+            pad.copper_layers.contains(&layer) && present(&pad.kiid, layer)
+        }
     };
     // The copper on `layer` of the given vias, tracks and arcs.
     let obstacles_on = |layer: BoardLayer,
@@ -637,7 +675,7 @@ fn test_copper(
         for (side, poses) in sides.iter().enumerate() {
             for (pose_index, pose) in poses.iter().enumerate() {
                 for (pad_index, pad) in pose.pads.iter().enumerate() {
-                    if present(&pad.kiid, layer) {
+                    if present_pad(pad, layer) {
                         on_layer.push((side, pose_index, pad_index));
                     }
                 }
@@ -890,10 +928,23 @@ fn pads_of(
             "footprint '{reference}' pad '{}' has no KIID to ask KiCad its shape by",
             pad.number
         );
+        let copper_layers = pad
+            .pad_stack
+            .as_ref()
+            .map(|stack| {
+                stack
+                    .layers
+                    .iter()
+                    .filter_map(|layer| BoardLayer::try_from(*layer).ok())
+                    .filter(|layer| is_copper(*layer))
+                    .collect()
+            })
+            .unwrap_or_default();
         pads.push(PadCopper {
             kiid: pad_kiid,
             number: pad.number,
             net: pad.net.map(|net| net.name).unwrap_or_default(),
+            copper_layers,
         });
     }
     Ok(pads)
@@ -1932,6 +1983,31 @@ mod served_tests {
         ],
     };
 
+    /// R1 flipped F.Cu → B.Cu by KiCad's native `FlipItems` and captured
+    /// live, before any save (`issue_1287_flip.README.md`): the footprint
+    /// and its pads' layer lists are on B.Cu, but presence still answers
+    /// F.Cu present and B.Cu not present.
+    static FLIPPED: Capture = Capture {
+        board_name: "issue_1287_flip.kicad_pcb",
+        board: include_str!("../../tests/fixtures/issue_1287_flip.kicad_pcb"),
+        footprints: include_bytes!("../../tests/fixtures/issue_1287_footprints.ipc.bin"),
+        tracks: include_bytes!("../../tests/fixtures/issue_1287_tracks.ipc.bin"),
+        vias: include_bytes!("../../tests/fixtures/issue_1287_vias.ipc.bin"),
+        arcs: include_bytes!("../../tests/fixtures/issue_1287_arcs.ipc.bin"),
+        enabled_layers: include_bytes!("../../tests/fixtures/issue_1287_enabled_layers.ipc.bin"),
+        presence: include_bytes!("../../tests/fixtures/issue_1287_presence.ipc.bin"),
+        outlines: &[
+            (
+                BoardLayer::BlFCu,
+                include_bytes!("../../tests/fixtures/issue_1287_polygons_before_F_Cu.ipc.bin"),
+            ),
+            (
+                BoardLayer::BlBCu,
+                include_bytes!("../../tests/fixtures/issue_1287_polygons_before_B_Cu.ipc.bin"),
+            ),
+        ],
+    };
+
     // The four-layer board's NET_C copper on F.Cu, as KiCad names it.
     const VIA_F_TO_IN1_CU: &str = "ab6f8834-1aac-4fb7-b536-bb2b9e1d69cf";
     const F_CU_ARC: &str = "37d64abc-9509-4951-b192-03a717da9b67";
@@ -2030,6 +2106,12 @@ mod served_tests {
     /// A KiCad holding the four-layer board, replaying its recorded answers.
     async fn layers_kicad() -> Kicad {
         kicad_holding(&LAYERS, |command| replay_from(&LAYERS, command)).await
+    }
+
+    /// A KiCad holding the just-flipped board, replaying its recorded
+    /// (stale-presence) answers.
+    async fn flipped_kicad() -> Kicad {
+        kicad_holding(&FLIPPED, |command| replay_from(&FLIPPED, command)).await
     }
 
     /// A KiCad holding `capture`'s board, its footprints in the store.
@@ -3396,5 +3478,238 @@ mod served_tests {
         assert_eq!(kicad.commits(), DROPPED, "{:?}", kicad.sent.lock().unwrap());
         assert!(kicad.sent("UpdateItems"));
         assert_eq!(std::fs::read_to_string(&kicad.board).unwrap(), BOARD);
+    }
+
+    /// #1287: right after KiCad's native flip, presence still calls R1's
+    /// pads F.Cu copper. The check follows the pads' own layer lists, so a
+    /// dry run onto the y = 80 tracks reports the B.Cu track (TB) the
+    /// flipped pads would land on, never the F.Cu one (TF) underneath it.
+    #[tokio::test]
+    async fn a_move_right_after_a_flip_checks_the_new_layer() {
+        let kicad = flipped_kicad().await;
+        let (is_error, body) = kicad
+            .call(
+                "move_component",
+                json!({ "reference": "R1", "x": 150.0, "y": 80.0, "dry_run": true }),
+            )
+            .await;
+        assert!(!is_error, "{body:#}");
+        assert_eq!(
+            body["copper_check"]["coverage"]["layers"],
+            json!(["B.Cu"]),
+            "{body:#}"
+        );
+        assert_eq!(body["copper_check"]["coverage"]["pad_count"], 2, "{body:#}");
+        assert_eq!(
+            body["copper_check"]["conflicts"],
+            json!([
+                {
+                    "reference": "R1",
+                    "pad": "1",
+                    "pad_net": "PA",
+                    "layer": "B.Cu",
+                    "item_kind": "track",
+                    "item_uuid": "56b2a4b6-5afe-4ea4-8d0e-a34578a8df14",
+                    "item_net": "TB",
+                },
+                {
+                    "reference": "R1",
+                    "pad": "2",
+                    "pad_net": "PB",
+                    "layer": "B.Cu",
+                    "item_kind": "track",
+                    "item_uuid": "56b2a4b6-5afe-4ea4-8d0e-a34578a8df14",
+                    "item_net": "TB",
+                },
+            ]),
+            "{body:#}"
+        );
+        kicad.assert_only_reads();
+    }
+
+    /// Helper for served tests on the `FLIPPED` capture that override only the
+    /// `CheckPadstackPresenceOnLayers` response entries.
+    async fn flipped_kicad_with_presence(
+        mutate: impl Fn(&mut board_commands::PadstackPresenceResponse) + Send + 'static,
+    ) -> Kicad {
+        kicad_holding(&FLIPPED, move |command| {
+            if any_type_name(command) == "kiapi.board.commands.CheckPadstackPresenceOnLayers" {
+                let request =
+                    board_commands::CheckPadstackPresenceOnLayers::decode(command.value.as_slice())
+                        .unwrap();
+                let mut answer =
+                    board_commands::PadstackPresenceResponse::decode(FLIPPED.presence).unwrap();
+                answer.entries.retain(|entry| {
+                    request.items.contains(entry.item.as_ref().unwrap())
+                        && request.layers.contains(&entry.layer)
+                });
+                mutate(&mut answer);
+                return Some(pack_any(
+                    &answer,
+                    "kiapi.board.commands.PadstackPresenceResponse",
+                ));
+            }
+            replay_from(&FLIPPED, command)
+        })
+        .await
+    }
+
+    /// Non-stale connectivity exclusion: when a pad's padstack lists B.Cu but
+    /// KiCad's presence says `PspNotPresent` on B.Cu (and not present on F.Cu,
+    /// so presence is not stale), the pad is excluded and produces no conflicts.
+    #[tokio::test]
+    async fn non_stale_not_present_excludes_listed_pad_layer() {
+        let kicad = flipped_kicad_with_presence(|answer| {
+            for entry in &mut answer.entries {
+                entry.presence = board_commands::PadstackPresence::PspNotPresent as i32;
+            }
+        })
+        .await;
+        let (is_error, body) = kicad
+            .call(
+                "move_component",
+                json!({ "reference": "R1", "x": 150.0, "y": 80.0, "dry_run": true }),
+            )
+            .await;
+        assert!(!is_error, "{body:#}");
+        assert_eq!(
+            body["copper_check"]["coverage"]["layers"],
+            json!([]),
+            "{body:#}"
+        );
+        assert_eq!(body["copper_check"]["coverage"]["pad_count"], 0, "{body:#}");
+        assert_eq!(body["copper_check"]["conflicts"], json!([]), "{body:#}");
+        kicad.assert_only_reads();
+    }
+
+    /// Non-stale unlisted layer: when presence omits one pad's F.Cu entry and
+    /// marks the other pad's F.Cu entry `PspUnknown` (while B.Cu is present),
+    /// neither pad is stale and F.Cu is not tested because the padstacks list
+    /// only B.Cu.
+    #[tokio::test]
+    async fn non_stale_missing_or_unknown_presence_skips_unlisted_layer() {
+        let kicad = flipped_kicad_with_presence(|answer| {
+            let mut saw_first_f_cu = false;
+            let mut filtered = Vec::with_capacity(answer.entries.len());
+            for mut entry in std::mem::take(&mut answer.entries) {
+                if entry.layer == BoardLayer::BlFCu as i32 {
+                    if !saw_first_f_cu {
+                        saw_first_f_cu = true;
+                        continue;
+                    }
+                    entry.presence = board_commands::PadstackPresence::PspUnknown as i32;
+                } else if entry.layer == BoardLayer::BlBCu as i32 {
+                    entry.presence = board_commands::PadstackPresence::PspPresent as i32;
+                }
+                filtered.push(entry);
+            }
+            answer.entries = filtered;
+        })
+        .await;
+        let (is_error, body) = kicad
+            .call(
+                "move_component",
+                json!({ "reference": "R1", "x": 150.0, "y": 80.0, "dry_run": true }),
+            )
+            .await;
+        assert!(!is_error, "{body:#}");
+        assert_eq!(
+            body["copper_check"]["coverage"]["layers"],
+            json!(["B.Cu"]),
+            "{body:#}"
+        );
+        assert_eq!(body["copper_check"]["coverage"]["pad_count"], 2, "{body:#}");
+        assert_eq!(
+            body["copper_check"]["conflicts"],
+            json!([
+                {
+                    "reference": "R1",
+                    "pad": "1",
+                    "pad_net": "PA",
+                    "layer": "B.Cu",
+                    "item_kind": "track",
+                    "item_uuid": "56b2a4b6-5afe-4ea4-8d0e-a34578a8df14",
+                    "item_net": "TB",
+                },
+                {
+                    "reference": "R1",
+                    "pad": "2",
+                    "pad_net": "PB",
+                    "layer": "B.Cu",
+                    "item_kind": "track",
+                    "item_uuid": "56b2a4b6-5afe-4ea4-8d0e-a34578a8df14",
+                    "item_net": "TB",
+                },
+            ]),
+            "{body:#}"
+        );
+        kicad.assert_only_reads();
+    }
+
+    /// Empty padstack fallback: when a pad carries no padstack layers, the
+    /// check falls back to KiCad's presence answer alone (here F.Cu -> TF).
+    #[tokio::test]
+    async fn empty_padstack_layers_falls_back_to_presence() {
+        let kicad = flipped_kicad().await;
+        {
+            let mut store = kicad.store.lock().unwrap();
+            for item in &mut store.items {
+                if any_type_name(item) != "kiapi.board.types.FootprintInstance" {
+                    continue;
+                }
+                let mut footprint =
+                    kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).unwrap();
+                if let Some(definition) = footprint.definition.as_mut() {
+                    for def_item in &mut definition.items {
+                        if any_type_name(def_item) != "kiapi.board.types.Pad" {
+                            continue;
+                        }
+                        let mut pad =
+                            kiapi::board::types::Pad::decode(def_item.value.as_slice()).unwrap();
+                        pad.pad_stack = None;
+                        *def_item = pack_any(&pad, "kiapi.board.types.Pad");
+                    }
+                }
+                *item = pack_any(&footprint, "kiapi.board.types.FootprintInstance");
+            }
+        }
+        let (is_error, body) = kicad
+            .call(
+                "move_component",
+                json!({ "reference": "R1", "x": 150.0, "y": 80.0, "dry_run": true }),
+            )
+            .await;
+        assert!(!is_error, "{body:#}");
+        assert_eq!(
+            body["copper_check"]["coverage"]["layers"],
+            json!(["F.Cu"]),
+            "{body:#}"
+        );
+        assert_eq!(body["copper_check"]["coverage"]["pad_count"], 2, "{body:#}");
+        assert_eq!(
+            body["copper_check"]["conflicts"],
+            json!([
+                {
+                    "reference": "R1",
+                    "pad": "1",
+                    "pad_net": "PA",
+                    "layer": "F.Cu",
+                    "item_kind": "track",
+                    "item_uuid": "a5a6d53a-3069-437c-94e3-4554740803d0",
+                    "item_net": "TF",
+                },
+                {
+                    "reference": "R1",
+                    "pad": "2",
+                    "pad_net": "PB",
+                    "layer": "F.Cu",
+                    "item_kind": "track",
+                    "item_uuid": "a5a6d53a-3069-437c-94e3-4554740803d0",
+                    "item_net": "TF",
+                },
+            ]),
+            "{body:#}"
+        );
+        kicad.assert_only_reads();
     }
 }
