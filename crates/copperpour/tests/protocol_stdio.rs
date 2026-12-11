@@ -2885,6 +2885,7 @@ fn server_guidance_works_over_stdio_without_init_or_profile_skill_writes() {
         .unwrap()
         .contains("Never hand-edit"));
     assert_eq!(init["capabilities"]["resources"], json!({}));
+    assert_eq!(init["capabilities"]["tools"]["listChanged"], json!(true));
     let listed = McpProcess::tool_body(&process.call_tool("get_guidance", json!({})));
     assert_eq!(listed["count"], 17);
     let uri = "copperpour://guidance/copperpour/references/reliability-contract.md";
