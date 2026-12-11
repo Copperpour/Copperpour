@@ -2939,10 +2939,10 @@ fn groups(model: &Model, net: &str) -> Vec<Group> {
     }
 
     let mut by_root: BTreeMap<usize, Group> = BTreeMap::new();
-    for i in 0..nf {
+    for (i, fill) in model.fills.iter().enumerate() {
         let g = by_root.entry(uf.find(i)).or_default();
         g.fills.push(i);
-        g.area += model.fills[i].region.area;
+        g.area += fill.region.area;
     }
     for (k, &p) in pads.iter().enumerate() {
         let root = uf.find(pad_node(k));

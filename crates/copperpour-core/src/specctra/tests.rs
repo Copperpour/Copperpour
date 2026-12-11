@@ -1467,7 +1467,9 @@ fn boundary_points(dsn: &str) -> Vec<(f64, f64)> {
         .find("path")
         .unwrap();
     path.children().unwrap()[3..]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             (
                 pair[0].as_str().unwrap().parse().unwrap(),

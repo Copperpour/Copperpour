@@ -535,12 +535,7 @@ fn moving_and_rotating_footprint_preserves_child_geometry() {
 
 fn confirmed_flip(outcome: IpcFlipOutcome) -> (String, Vec<IpcFootprint3DModel>) {
     match outcome {
-        IpcFlipOutcome::Flipped {
-            layer,
-            models,
-            already_on_layer: _,
-            ..
-        } => (layer, models),
+        IpcFlipOutcome::Flipped { layer, models, .. } => (layer, models),
         other => panic!("expected a confirmed footprint flip, got {other:?}"),
     }
 }
