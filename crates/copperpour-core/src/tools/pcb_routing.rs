@@ -158,7 +158,7 @@ pub fn tools() -> Vec<ToolDef> {
         .with_board_access(crate::tools::BoardAccess::LiveOnly),
         tool!(
             "apply_specctra_ses",
-            "Apply a fully validated Freerouting SES to the exact live KiCad board as one undo transaction, without saving over the source. Creates a new candidate .kicad_pcb, proves IPC read-back counts, and runs KiCad DRC on it under the source project's netclasses and custom rules before committing. It never creates, changes, deletes or refills a copper zone: when the board has zones, zone_refill.required is true, and the DRC ran on the fills as exported; refill them afterwards (refill_zones, or run_drc with refill_zones and sync_live_board).",
+            "Apply a fully validated Freerouting SES to the exact live KiCad board as one undo transaction, without saving over the source. Creates a new candidate .kicad_pcb, proves IPC read-back counts, and runs KiCad DRC on it under the source project's netclasses and custom rules before committing. When the candidate DRC reports that schematic parity did not run, drc.schematic_parity_violations is null, drc.schematic_parity_diagnostic says why when known, and drc.clean is false. It never creates, changes, deletes or refills a copper zone: when the board has zones, zone_refill.required is true, and the DRC ran on the fills as exported; refill them afterwards (refill_zones, or run_drc with refill_zones and sync_live_board).",
             json!({
                 "type": "object",
                 "properties": {
@@ -1158,7 +1158,9 @@ struct ApplyEvidence {
     drc_warnings: usize,
     drc_findings: Vec<cli::DrcViolation>,
     unconnected_items: usize,
-    schematic_parity_violations: usize,
+    /// `None` when KiCad did not compare the candidate with a schematic.
+    schematic_parity_violations: Option<usize>,
+    schematic_parity_diagnostic: Option<String>,
     project_rules_applied: bool,
     creepage_skipped: bool,
     zones: Vec<crate::specctra::ManifestZoneCount>,
@@ -1411,7 +1413,6 @@ async fn handle_apply_specctra_ses(
                 &board_for_ipc,
                 skip_creepage,
             ))?;
-            let parity_count = drc.schematic_parity.as_ref().map_or(0, Vec::len);
             let drc_errors = drc.all().filter(|v| v.severity == "error").count();
             let drc_warnings = drc.all().filter(|v| v.severity == "warning").count();
             let mut drc_findings: Vec<cli::DrcViolation> = drc.all().cloned().collect();
@@ -1433,7 +1434,8 @@ async fn handle_apply_specctra_ses(
                 drc_warnings,
                 drc_findings,
                 unconnected_items: drc.unconnected_items.as_ref().map_or(0, Vec::len),
-                schematic_parity_violations: parity_count,
+                schematic_parity_violations: drc.schematic_parity.as_ref().map(Vec::len),
+                schematic_parity_diagnostic: drc.schematic_parity_diagnostic,
                 project_rules_applied,
                 creepage_skipped: drc.creepage_skipped,
                 zones: plan.zones.clone(),
@@ -1504,12 +1506,13 @@ async fn handle_apply_specctra_ses(
                 "drc": {
                     "clean": evidence.drc_errors == 0
                         && evidence.unconnected_items == 0
-                        && evidence.schematic_parity_violations == 0,
+                        && evidence.schematic_parity_violations == Some(0),
                     "errors": evidence.drc_errors,
                     "warnings": evidence.drc_warnings,
                     "violations": evidence.drc_violations,
                     "unconnected_items": evidence.unconnected_items,
                     "schematic_parity_violations": evidence.schematic_parity_violations,
+                    "schematic_parity_diagnostic": evidence.schematic_parity_diagnostic,
                     "shown": bounded.shown,
                     "truncated": bounded.truncated,
                     "findings": bounded
@@ -6223,6 +6226,7 @@ mod apply_specctra_ses_candidate_drc_tests {
             drc_report_json,
             failure,
             edit,
+            true,
         )
         .await
     }
@@ -6230,6 +6234,9 @@ mod apply_specctra_ses_candidate_drc_tests {
     /// Serves `tool` (`plan_specctra_ses_import` or `apply_specctra_ses`) as
     /// [`apply_with_manifest_edit`] does, with the project's rules file
     /// replaced by `rules_at_call` (or removed, for `None`) after the export.
+    /// With `schematic`, the project has a root schematic beside the board,
+    /// so the canned empty parity array reads as a checked zero.
+    #[allow(clippy::too_many_arguments)]
     async fn serve_with_manifest_edit(
         tool: &str,
         rules: &str,
@@ -6238,6 +6245,7 @@ mod apply_specctra_ses_candidate_drc_tests {
         drc_report_json: &str,
         failure: ItemFailure,
         edit: fn(&mut serde_json::Value),
+        schematic: bool,
     ) -> Applied {
         let project = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
@@ -6246,6 +6254,10 @@ mod apply_specctra_ses_candidate_drc_tests {
         std::fs::write(&board, SAVED).unwrap();
         std::fs::write(board.with_extension("kicad_dru"), rules).unwrap();
         std::fs::write(board.with_extension("kicad_pro"), "{}").unwrap();
+        if schematic {
+            // kicad-cli is a stub here: only the file's presence matters.
+            std::fs::write(board.with_extension("kicad_sch"), "").unwrap();
+        }
         let board = board.canonicalize().unwrap();
         let export = crate::specctra::export_dsn(&board, SAVED, &routing_rules()).unwrap();
         let manifest = elsewhere.path().join("board.dsn.copperpour.json");
@@ -6578,6 +6590,7 @@ mod apply_specctra_ses_candidate_drc_tests {
             r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#,
             ItemFailure::None,
             record_pad_only_rules,
+            true,
         )
         .await
     }
@@ -6706,6 +6719,12 @@ mod apply_specctra_ses_candidate_drc_tests {
         let body = &applied.body;
         assert!(!applied.result.is_error, "{body}");
         assert_eq!(body["drc"]["clean"], true, "{body}");
+        assert_eq!(body["drc"]["schematic_parity_violations"], 0, "{body}");
+        assert_eq!(
+            body["drc"].get("schematic_parity_diagnostic"),
+            Some(&json!(null)),
+            "{body}"
+        );
         assert_eq!(body["drc"]["errors"], 0, "{body}");
         assert_eq!(body["drc"]["warnings"], 1, "{body}");
         assert_eq!(body["drc"]["violations"], 1, "{body}");
@@ -6721,6 +6740,40 @@ mod apply_specctra_ses_candidate_drc_tests {
         assert_eq!(
             body["drc"]["findings"][0]["items"].as_array().map(Vec::len),
             Some(1),
+            "{body}"
+        );
+    }
+
+    /// #1373: without a schematic beside the board, kicad-cli writes an empty
+    /// parity array without comparing anything. The import still succeeds;
+    /// its DRC is not clean and says that parity did not run.
+    #[tokio::test]
+    async fn parity_that_did_not_run_is_null_and_not_clean() {
+        let applied = serve_with_manifest_edit(
+            "apply_specctra_ses",
+            RULES,
+            Some(RULES),
+            json!({}),
+            r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#,
+            ItemFailure::None,
+            |_| {},
+            false,
+        )
+        .await;
+        let body = &applied.body;
+        assert!(!applied.result.is_error, "{body}");
+        assert_eq!(body["success"], true, "{body}");
+        assert_eq!(body["drc"]["clean"], false, "{body}");
+        assert_eq!(
+            body["drc"].get("schematic_parity_violations"),
+            Some(&json!(null)),
+            "{body}"
+        );
+        let diagnostic = body["drc"]["schematic_parity_diagnostic"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{body}"));
+        assert!(
+            diagnostic.contains("did not run the schematic parity test"),
             "{body}"
         );
     }
