@@ -178,6 +178,34 @@ pub fn is_transport_unreachable(error: &anyhow::Error) -> bool {
         .any(|cause| cause.is::<TransportUnreachable>())
 }
 
+/// Marker error carried by an outside-commit IPC request whose caller deadline
+/// expired while waiting for an active commit on the same endpoint to finish.
+///
+/// No request was dialed or sent over NNG, so callers must classify this as a
+/// pre-send command failure rather than `mutation_outcome_uncertain` or
+/// [`TransportUnreachable`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitGateTimeout {
+    pub command: String,
+}
+
+impl std::fmt::Display for CommitGateTimeout {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "timed out waiting for an active KiCad IPC commit to finish before sending {}",
+            self.command
+        )
+    }
+}
+
+impl std::error::Error for CommitGateTimeout {}
+
+/// Whether `error` failed at the per-endpoint commit gate before sending.
+pub fn is_commit_gate_timeout(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<CommitGateTimeout>())
+}
+
 /// Why `error` never reached KiCad, or `None` when it did (or may have).
 ///
 /// Classifies by type, never by message text: the [`TransportUnreachable`]

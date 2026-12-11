@@ -680,3 +680,138 @@ async fn live_routing_lock_round_trip() {
         tracks + vias
     );
 }
+
+static BEFORE_COMMIT_BARRIERS: std::sync::OnceLock<
+    std::sync::Mutex<
+        std::collections::HashMap<std::path::PathBuf, std::sync::Arc<std::sync::Barrier>>,
+    >,
+> = std::sync::OnceLock::new();
+
+pub(super) fn wait_before_commit(path: &std::path::Path) {
+    let barrier = BEFORE_COMMIT_BARRIERS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(path)
+        .cloned();
+    if let Some(barrier) = barrier {
+        barrier.wait();
+    }
+}
+
+struct BeforeCommitBarrierGuard(std::path::PathBuf);
+
+impl BeforeCommitBarrierGuard {
+    fn install(path: &std::path::Path, parties: usize) -> Self {
+        BEFORE_COMMIT_BARRIERS
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                path.to_path_buf(),
+                std::sync::Arc::new(std::sync::Barrier::new(parties)),
+            );
+        Self(path.to_path_buf())
+    }
+}
+
+impl Drop for BeforeCommitBarrierGuard {
+    fn drop(&mut self) {
+        if let Some(map) = BEFORE_COMMIT_BARRIERS.get() {
+            map.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&self.0);
+        }
+    }
+}
+
+/// Two overlapping `set_routing_lock` applies dispatched concurrently through
+/// `McpHandler::handle_message` (as Streamable HTTP runs them) serialize on the
+/// endpoint gate: both pass their pre-commit revision check before either opens
+/// a commit, then the first publishes only its own items and the second waits
+/// for the commit to close and refuses inside its own commit as `stale_target`
+/// (dropping its commit) instead of colliding on KiCad's single-open-commit
+/// limit or mixing items.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_served_apply_calls_serialize_without_mixing_commits() {
+    let mut initial = fixture();
+    initial.delay_first_update_ms = 80;
+    let scene = Scene::new(initial).await;
+
+    let (err1, plan_row1) = scene
+        .call(TOOL, json!({"locked": true, "nets": ["ROW1"]}))
+        .await;
+    assert!(!err1, "{plan_row1}");
+    let (err2, plan_gnd) = scene
+        .call(TOOL, json!({"locked": true, "nets": ["GND"]}))
+        .await;
+    assert!(!err2, "{plan_gnd}");
+
+    let apply_row1 = json!({
+        "locked": true,
+        "nets": ["ROW1"],
+        "dry_run": false,
+        "expected_plan_revision": plan_row1["plan_revision"],
+    });
+    let apply_gnd = json!({
+        "locked": true,
+        "nets": ["GND"],
+        "dry_run": false,
+        "expected_plan_revision": plan_gnd["plan_revision"],
+    });
+
+    // Synchronize both applies right after their pre-commit revision checks so
+    // neither can refuse early before reaching the endpoint commit gate.
+    let _barrier = BeforeCommitBarrierGuard::install(&scene.path, 2);
+    let (res_row1, res_gnd) =
+        tokio::join!(scene.call(TOOL, apply_row1), scene.call(TOOL, apply_gnd));
+
+    let (winner, loser, expected_uuids) = if !res_row1.0 {
+        (
+            res_row1.1,
+            res_gnd,
+            vec![ROW1_TRACK.to_string(), ROW1_ARC.to_string()],
+        )
+    } else {
+        (
+            res_gnd.1,
+            res_row1,
+            vec![
+                GND_TRACK_1.to_string(),
+                GND_TRACK_2.to_string(),
+                GND_VIA.to_string(),
+            ],
+        )
+    };
+    assert_eq!(winner["outcome"]["status"], "complete", "{winner}");
+    assert!(
+        loser.0,
+        "second concurrent apply should be stale: {:?}",
+        loser.1
+    );
+    assert_eq!(
+        loser.1["error"]["kind"], "stale_target",
+        "second call must wait and see stale_target, not collide: {}",
+        loser.1
+    );
+
+    let state = scene.state.lock().unwrap();
+    assert_eq!(
+        state.published_batches.len(),
+        1,
+        "exactly one commit should publish: {:?}",
+        state.published_batches
+    );
+    assert_eq!(
+        state.drops, 1,
+        "second apply must refuse inside its commit after waiting, not at the pre-check"
+    );
+    let mut published = state.published_batches[0].clone();
+    published.sort();
+    let mut expected = expected_uuids;
+    expected.sort();
+    assert_eq!(
+        published, expected,
+        "published commit must contain only winner's items"
+    );
+}

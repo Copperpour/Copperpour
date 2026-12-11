@@ -458,6 +458,21 @@ fn uncertain_after_save(
     )
 }
 
+fn classify_sync_failure(board: &Path, refill: bool, error: anyhow::Error) -> CallToolResult {
+    // A save that timed out at the per-endpoint commit gate was never sent.
+    // Report a plain command error when no zone refill ran beforehand; keep
+    // `mutation_outcome_uncertain` when a refill may already have been queued.
+    if !refill && copperpour_ipc::is_commit_gate_timeout(&error) {
+        return handler_error(&error);
+    }
+    let result = uncertain(board, "synchronize_drc_source", error);
+    if refill {
+        outcome::extend(result, json!({"zone_refill_requested": true}))
+    } else {
+        result
+    }
+}
+
 fn target_failure(failure: IpcFailure) -> CallToolResult {
     match failure {
         IpcFailure::Target { error, .. } => ipc_target_error_result(&error),
@@ -761,14 +776,7 @@ async fn run_check(
                 client.save_board()?;
                 verify_saved_board(client, &path)
             };
-            Ok(operation().map_err(|error| {
-                let result = uncertain(&path, "synchronize_drc_source", error);
-                if refill {
-                    outcome::extend(result, json!({"zone_refill_requested": true}))
-                } else {
-                    result
-                }
-            }))
+            Ok(operation().map_err(|error| classify_sync_failure(&path, refill, error)))
         })
         .await?;
         match synchronized {
@@ -3284,5 +3292,51 @@ mod tests {
                 "{tool} must not overwrite or delete existing <board>.drc.json"
             );
         }
+    }
+
+    #[test]
+    fn commit_gate_timeout_before_save_is_handler_error_unless_refill_ran() {
+        let board = Path::new("/tmp/test-drc-gate-timeout.kicad_pcb");
+        let gate_err = || {
+            anyhow::Error::new(copperpour_ipc::CommitGateTimeout {
+                command: "kiapi.common.commands.SaveDocument".into(),
+            })
+        };
+
+        let body = |result: &CallToolResult| -> Value {
+            let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+                panic!("expected text tool content");
+            };
+            serde_json::from_str(text).unwrap()
+        };
+
+        // Without refill, a pre-send gate timeout is a plain command error,
+        // never `mutation_outcome_uncertain` or `editor_unavailable`.
+        let no_refill = failed_drc(classify_sync_failure(board, false, gate_err()), board, 1);
+        let no_refill_body = body(&no_refill);
+        assert_eq!(no_refill_body["error"]["kind"], "handler_error");
+        assert_eq!(no_refill_body["outcome"]["status"], "failed");
+        assert_eq!(no_refill_body["outcome"]["retry"]["safe"], true);
+
+        // With refill, a refill may already have been queued, so the outcome
+        // remains `mutation_outcome_uncertain` with `zone_refill_requested`.
+        let with_refill = failed_drc(classify_sync_failure(board, true, gate_err()), board, 1);
+        let with_refill_body = body(&with_refill);
+        assert_eq!(
+            with_refill_body["error"]["kind"],
+            "mutation_outcome_uncertain"
+        );
+        assert_eq!(with_refill_body["zone_refill_requested"], true);
+        assert_eq!(with_refill_body["outcome"]["status"], "uncertain");
+        assert_eq!(with_refill_body["outcome"]["retry"]["safe"], false);
+
+        // A non-gate-timeout save error without refill stays uncertain.
+        let other = failed_drc(
+            classify_sync_failure(board, false, anyhow::anyhow!("save reply lost")),
+            board,
+            1,
+        );
+        let other_body = body(&other);
+        assert_eq!(other_body["error"]["kind"], "mutation_outcome_uncertain");
     }
 }
