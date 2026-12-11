@@ -135,8 +135,9 @@ pub fn is_canonical_name(name: &str) -> bool {
         return true;
     }
     if let Some(n) = name.strip_prefix("User.") {
+        // KiCad's number starts 1-9: `parse` would also take a `+` or a `0`.
         return matches!(n.parse::<u32>(), Ok(n) if (1..=MAX_USER).contains(&n))
-            && !n.starts_with('0');
+            && n.starts_with(|c: char| matches!(c, '1'..='9'));
     }
     false
 }
@@ -306,7 +307,9 @@ pub fn flip_layer(layer: &str, stack: CopperStack) -> Result<String, FlipLayerEr
 fn inner_copper_index(name: &str) -> Option<u32> {
     let n = name.strip_prefix("In")?.strip_suffix(".Cu")?;
     let k = n.parse::<u32>().ok()?;
-    ((1..=MAX_INNER_COPPER).contains(&k) && !n.starts_with('0')).then_some(k)
+    // KiCad's number starts 1-9: `parse` would also take a `+` or a `0`.
+    ((1..=MAX_INNER_COPPER).contains(&k) && n.starts_with(|c: char| matches!(c, '1'..='9')))
+        .then_some(k)
 }
 
 fn layer_from(node: &SexpNode) -> Option<Layer> {
@@ -457,6 +460,15 @@ mod tests {
         ] {
             assert!(!is_canonical_name(name), "{name} should not be canonical");
         }
+    }
+
+    #[test]
+    fn a_signed_ordinal_is_rejected() {
+        // `u32`'s parse takes a leading `+`; KiCad's names carry no sign.
+        for name in ["User.+1", "In+1.Cu"] {
+            assert!(!is_canonical_name(name), "{name} should not be canonical");
+        }
+        assert!(stack(4).checked_inner_copper_index("In+1.Cu").is_err());
     }
 
     #[test]
