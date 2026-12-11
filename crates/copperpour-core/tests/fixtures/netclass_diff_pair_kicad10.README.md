@@ -69,7 +69,8 @@ KiCad source references are to tag 10.0.6.
 
 ## Tests using this fixture
 
-`netclass_tests` in `crates/copperpour-core/src/tools/pcb_routing.rs`:
+`netclass_tests` in
+`crates/copperpour-core/src/tools/pcb_routing/tests/netclass_tests.rs`:
 `a_kicad_written_project_reads_explicit_and_inherited_differential_pair_settings`
 and `updating_a_kicad_written_project_changes_only_the_value_named`.
 

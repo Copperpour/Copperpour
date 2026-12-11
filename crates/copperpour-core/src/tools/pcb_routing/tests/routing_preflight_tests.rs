@@ -5,7 +5,9 @@ use crate::tools::pcb_board::board_mock::{
     board_document, spawn_kicad_holding_board, spawn_kicad_holding_items, ItemStore,
 };
 use copperpour_ipc::{builders::pack_any, gen::kiapi};
+use prost::Message;
 use serde_json::Value;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy)]
@@ -119,7 +121,7 @@ impl Scene {
         .unwrap();
         // Unsaved live pads: the existing #700 oracle, independent of saved-file coordinates.
         let store = Arc::new(Mutex::new(ItemStore {
-            items: super::route_pad_to_pad_tests::moved_r1(),
+            items: super::traces::route_pad_to_pad_tests::moved_r1(),
             ..Default::default()
         }));
         let document = board_document(&board.to_string_lossy());
@@ -885,7 +887,7 @@ async fn route_pad_to_pad_skips_footprints_with_empty_references() {
         .lock()
         .unwrap()
         .items
-        .push(super::route_pad_to_pad_tests::footprint(
+        .push(super::traces::route_pad_to_pad_tests::footprint(
             "",
             (120.0, 80.0),
             &[("1", 119.5, 80.0), ("2", 120.5, 80.0)],
