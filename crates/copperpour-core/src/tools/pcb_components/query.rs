@@ -2,8 +2,10 @@
 
 use super::edit::{ambiguous_footprint_result, optional_kiid};
 use crate::mcp::protocol::CallToolResult;
+use crate::tools::sch_annotate::opt_string;
 use crate::tools::{
-    get_path, require_str, with_bound_board_ipc_classified, BoardBinding, ToolContext,
+    get_path, invalid_arg, opt_str_list, require_str, with_bound_board_ipc_classified,
+    BoardBinding, ToolContext,
 };
 use anyhow::Context;
 use serde_json::json;
@@ -495,25 +497,161 @@ pub(super) async fn handle_get_pad_position(
 }
 
 pub(super) async fn handle_get_component_list(
-    _args: &serde_json::Value,
+    args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    let fps = ipc!(ctx, _args, |c| c.list_footprints());
+    let board = get_path(args, "board")?;
+    let references = match opt_str_list(args, "references") {
+        Ok(Some(references)) if references.iter().any(String::is_empty) => {
+            return Ok(invalid_arg(
+                "references",
+                "every entry must be a non-empty string",
+            ))
+        }
+        Ok(references) => references,
+        Err(refusal) => return Ok(refusal),
+    };
+    // KiCad ends every sheet path with `/`, so `/CH1` also finds `/CH1/`
+    // and below, but not `/CH10/`.
+    let sheet_name = match opt_string(args, "sheet_name") {
+        Ok(Some(sheet_name)) if sheet_name.is_empty() => {
+            return Ok(invalid_arg("sheet_name", "must not be empty"))
+        }
+        Ok(Some(sheet_name)) if !sheet_name.ends_with('/') => Some(format!("{sheet_name}/")),
+        Ok(sheet_name) => sheet_name,
+        Err(refusal) => return Ok(refusal),
+    };
+    let output = match opt_string(args, "output") {
+        Ok(output) => output,
+        Err(refusal) => return Ok(refusal),
+    };
+    // Refused before the board is read, as `run_drc` refuses its report path,
+    // and checked again as the response is published.
+    let destination = match output {
+        Some(output) => {
+            let checked =
+                crate::tools::drc::ReportDestination::new(std::path::Path::new(&output), &board)
+                    .map_err(|error| {
+                        anyhow::anyhow!("could not resolve report destination {output}: {error}")
+                    })?;
+            let Some(destination) = checked else {
+                return Ok(invalid_arg(
+                    "output",
+                    "destination overlaps the board or its project or custom-rules file, is a \
+                     schematic file or a directory, has a non-directory ancestor, or cannot be \
+                     resolved safely",
+                ));
+            };
+            Some((output, destination))
+        }
+        None => None,
+    };
+
+    let fps = ipc!(ctx, args, |c| c.list_footprints());
+    if let Some(references) = &references {
+        let missing: Vec<&str> = references
+            .iter()
+            .filter(|reference| !fps.iter().any(|fp| &fp.reference == *reference))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Ok(invalid_arg(
+                "references",
+                &format!("not on this board: {}", missing.join(", ")),
+            ));
+        }
+    }
+    let on_sheet = |fp: &copperpour_ipc::IpcFootprint| match &sheet_name {
+        Some(sheet_name) => fp
+            .sheet_name
+            .as_deref()
+            .is_some_and(|held| held.starts_with(sheet_name)),
+        None => true,
+    };
+    if let Some(sheet_name) = &sheet_name {
+        if !fps.iter().any(on_sheet) {
+            return Ok(invalid_arg(
+                "sheet_name",
+                &format!("no footprint on this board is on {sheet_name} or a sheet below it"),
+            ));
+        }
+    }
     let items: Vec<serde_json::Value> = fps
         .iter()
+        .filter(|fp| {
+            references
+                .as_ref()
+                .is_none_or(|references| references.contains(&fp.reference))
+        })
+        .filter(|fp| on_sheet(fp))
         .map(|fp| {
             json!({
                 "reference": fp.reference,
                 "value": fp.value,
                 "footprint": fp.footprint,
                 "x": fp.position.x, "y": fp.position.y,
-                "rotation": fp.rotation, "layer": fp.layer
+                "rotation": fp.rotation, "layer": fp.layer,
+                "sheet_name": fp.sheet_name
             })
         })
         .collect();
-    Ok(CallToolResult::json(
-        &json!({ "count": items.len(), "components": items }),
-    ))
+    let count = items.len();
+    let response = json!({ "count": count, "components": items });
+    let Some((output, destination)) = destination else {
+        return Ok(CallToolResult::json(&response));
+    };
+    let text = serde_json::to_string_pretty(&response)?;
+    let failure = match tokio::task::spawn_blocking(move || destination.publish(&text)).await {
+        Ok(Ok(())) => return Ok(CallToolResult::json(&json!({ "count": count }))),
+        Ok(Err(failure)) => failure,
+        // A write that did not return may have replaced the output.
+        Err(error) => crate::tools::drc::ReportWriteFailure {
+            error: error.into(),
+            replacement_possible: true,
+        },
+    };
+    Ok(publication_failure(output, &failure))
+}
+
+/// A failed `output` write, with what it may have left on disk.
+fn publication_failure(
+    output: String,
+    failure: &crate::tools::drc::ReportWriteFailure,
+) -> CallToolResult {
+    use crate::mcp::error::ToolErrorKind;
+    let error = &failure.error;
+    if failure.replacement_possible {
+        CallToolResult::error_kind(
+            ToolErrorKind::MutationOutcomeUncertain {
+                operation: "publish_component_list".into(),
+                path: output,
+                reason: format!("{error:#}"),
+            },
+            "The full response may have replaced the output, but its publication could not be \
+             verified. Inspect the output before running the call again.",
+        )
+    } else if error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<copperpour_sexp::SexpError>(),
+            Some(copperpour_sexp::SexpError::Conflict { .. })
+        )
+    }) {
+        CallToolResult::error_kind(
+            ToolErrorKind::Conflict {
+                paths: vec![output],
+            },
+            "The output destination changed after it was checked. The response was not \
+             published. Choose a safe output path.",
+        )
+    } else {
+        CallToolResult::error_kind(
+            ToolErrorKind::HandlerError {
+                reason: format!("the full response was not written to {output}: {error:#}"),
+            },
+            "The output was not replaced, though directories made for it may remain. Choose a \
+             writable output path and run the call again.",
+        )
+    }
 }
 
 pub(super) async fn handle_get_board_2d_view(

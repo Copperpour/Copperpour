@@ -1,3 +1,4 @@
+mod component_list;
 mod fallback;
 mod flip;
 mod library_ipc;

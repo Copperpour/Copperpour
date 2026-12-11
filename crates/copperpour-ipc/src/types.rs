@@ -287,6 +287,9 @@ pub struct IpcFootprint {
     pub position: IpcVector2,
     pub rotation: f64,
     pub layer: String,
+    /// The path of the sheet its symbol is on, as KiCad's netlist writes it
+    /// (`/` or `/child/grandchild/`), or `None` for a footprint without one.
+    pub sheet_name: Option<String>,
 }
 
 /// A pad of a footprint placed on the board, read back from KiCad.

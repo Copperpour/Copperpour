@@ -438,11 +438,30 @@ pub fn tools() -> Vec<ToolDef> {
         .with_board_access(crate::tools::BoardAccess::LivePreferredWithFallback),
         tool!(
             "get_component_list",
-            "List all footprints on the board with their positions, layers, and values.",
+            "List the footprints on the board, in board order, with their positions, layers \
+             and values, and the sheet each one's symbol is on ('sheet_name', its path as \
+             update_pcb_from_schematic gives it, '/' or '/child/grandchild/'; null for a \
+             footprint with no symbol, which no 'sheet_name' filter lists). 'references' and \
+             'sheet_name' narrow the list, together when both are given; a reference not on \
+             the board, or a sheet no footprint is on, is refused. 'output' writes the whole \
+             response to a file and answers with its count alone.",
             json!({
                 "type": "object",
                 "properties": {
-                    "board": { "type": "string" }
+                    "board": { "type": "string" },
+                    "references": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "description": "Only these footprints, e.g. [\"U1\", \"C3\"]. A reference several footprints share lists each of them."
+                    },
+                    "sheet_name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Only the footprints whose symbols are on this sheet or a sheet below it, by its path, e.g. \"/Channel 1/\""
+                    },
+                    "output": { "type": "string", "minLength": 1, "description": "Optional path to write the whole response JSON, every component listed" }
                 },
                 "required": ["board"]
             }),
