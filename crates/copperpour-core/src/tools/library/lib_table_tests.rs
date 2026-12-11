@@ -2839,6 +2839,73 @@ mod structured_error_kind_tests {
     use super::*;
     use crate::tools::library::symbol_ops::handle_create_symbol;
 
+    /// #1291: a library nested deeper than the parser reads is refused, not a
+    /// stack overflow that ends the server, and as `malformed_file`: an
+    /// expected refusal, so no bug report is captured (only `handler_error`
+    /// and `mutation_outcome_uncertain` are, `ToolFailureCapture::allows`).
+    #[tokio::test]
+    async fn get_symbol_info_refuses_a_library_nested_too_deep_as_malformed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let depth = 100_000;
+        let body = format!(
+            "(kicad_symbol_lib (version 20251024) (symbol \"A\" {}{}))",
+            "(x ".repeat(depth),
+            ")".repeat(depth)
+        );
+        let project = write_project_sym_lib(&tmp, "deep", &body);
+        let (is_err, body) = served_call(
+            "get_symbol_info",
+            json!({ "lib_id": "deep:A", "project_dir": project.to_string_lossy() }),
+        )
+        .await;
+        assert!(is_err, "{body}");
+        assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+        assert!(body.get("pending_reports").is_none(), "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Cannot parse symbol library 'deep'"),
+            "{body}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("nested deeper than 256 levels"),
+            "{body}"
+        );
+    }
+
+    /// #1291: `list_symbols_in_library` refuses a library it cannot parse,
+    /// here one nested too deep, as `malformed_file`, without a bug report.
+    #[tokio::test]
+    async fn list_symbols_in_library_refuses_a_library_nested_too_deep_as_malformed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let depth = 100_000;
+        let lib = tmp.path().join("deep.kicad_sym");
+        std::fs::write(
+            &lib,
+            format!(
+                "(kicad_symbol_lib (version 20251024) (symbol \"A\" {}{}))",
+                "(x ".repeat(depth),
+                ")".repeat(depth)
+            ),
+        )
+        .unwrap();
+        let (is_err, body) = served_call(
+            "list_symbols_in_library",
+            json!({ "library_path": lib.to_string_lossy() }),
+        )
+        .await;
+        assert!(is_err, "{body}");
+        assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+        assert!(body.get("pending_reports").is_none(), "{body}");
+        let message = body["message"].as_str().unwrap_or("");
+        assert!(message.contains("Cannot parse symbol library"), "{body}");
+        assert!(message.contains("nested deeper than 256 levels"), "{body}");
+    }
+
     #[tokio::test]
     async fn list_library_footprints_types_missing_and_non_directory_paths() {
         let tmp = tempfile::tempdir().unwrap();

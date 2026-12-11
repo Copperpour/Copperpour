@@ -356,7 +356,16 @@ pub(super) async fn handle_list_symbols_in_library(
         Err(error) => return Ok(error),
     };
     let content = tokio::fs::read_to_string(&lib_path).await?;
-    let symbols = top_level_symbol_names(&content)?;
+    let symbols = match top_level_symbol_names(&content) {
+        Ok(symbols) => symbols,
+        Err(error) => {
+            return Ok(crate::tools::malformed_file_refusal(
+                &lib_path,
+                "Cannot parse symbol library",
+                error.to_string(),
+            ));
+        }
+    };
     let bounded = crate::tools::BoundedList::new(&symbols, limit);
 
     Ok(CallToolResult::text(
@@ -1032,8 +1041,18 @@ pub(super) async fn handle_get_symbol_info(
     let lib_nick = lib_label.as_str();
 
     let content = tokio::fs::read_to_string(&lib_path).await?;
-    let root = parse_sexp(&content)
-        .map_err(|e| anyhow::anyhow!("failed to parse .kicad_sym library '{lib_nick}': {e}"))?;
+    // A library that does not parse, a too-deep one included (#1291), is the
+    // caller's input, not a fault: `malformed_file`, which files no bug report.
+    let root = match parse_sexp(&content) {
+        Ok(root) => root,
+        Err(error) => {
+            return Ok(crate::tools::malformed_file_refusal(
+                &lib_path,
+                &format!("Cannot parse symbol library '{lib_nick}'"),
+                error.to_string(),
+            ));
+        }
+    };
 
     // Top-level symbol with the exact name (the lib_id suffix). Nested unit
     // sub-symbols (NAME_N_M) are one level deeper, so they are skipped here.
