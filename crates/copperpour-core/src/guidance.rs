@@ -94,11 +94,12 @@ must surface that notice in your reply to the user and ask them to run the \
 reported init command.\n\
 When you hit a Copperpour bug (wrong result, unexplained refusal, crash) or a \
 missing tool/argument, offer to file it via report_issue, showing the user the \
-exact text first and never sending without their approval. When initialize \
-instructions or a tool result includes a pending_reports notice, show the user \
+exact text first and never sending without their approval. When a tool result \
+includes a pending_reports notice, show the user \
 each report's summary and exact payload and ask them to choose: send \
 (report_issue), discard (discard_pending_reports), always send \
-(report_issue with always_send: true), or never ask \
+(report_issue with always_send: true, which sends any reports still pending \
+and future ones automatically), or never ask \
 (discard_pending_reports with never_ask: true). Never send pending reports \
 without the user's answer.";
 

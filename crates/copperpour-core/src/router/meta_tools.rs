@@ -429,7 +429,7 @@ pub fn meta_tool_descriptions_for(reload_enabled: bool) -> Vec<McpToolDescriptio
                     "always_send": {
                         "type": "boolean",
                         "default": false,
-                        "description": "When true, persist issue_reporting.automatic = true before sending so future crash/error reports send automatically without asking."
+                        "description": "When true, persist issue_reporting.automatic = true before sending; this sends any reports still pending and sends future crash/error reports automatically without asking."
                     }
                 },
                 "required": []
@@ -892,6 +892,36 @@ async fn handle_get_active_toolsets(ctx: &std::sync::Arc<ToolContext>) -> CallTo
 }
 
 #[cfg(feature = "issue-reporting")]
+fn partition_resolved_ids(
+    ids: impl IntoIterator<Item = String>,
+    resolved: &std::collections::BTreeMap<String, crate::issue_reporting::ResolvedPendingReport>,
+) -> (Vec<Value>, Vec<String>, Vec<String>) {
+    use crate::issue_reporting::PendingReportResolution;
+
+    let mut already_sent = Vec::new();
+    let mut already_discarded = Vec::new();
+    let mut not_found = Vec::new();
+    for id in ids {
+        if let Some(entry) = resolved.get(&id) {
+            match entry.resolution {
+                PendingReportResolution::Sent => {
+                    already_sent.push(json!({
+                        "pending_id": entry.id,
+                        "event_id": entry.event_id,
+                    }));
+                }
+                PendingReportResolution::Discarded => {
+                    already_discarded.push(entry.id.clone());
+                }
+            }
+        } else {
+            not_found.push(id);
+        }
+    }
+    (already_sent, already_discarded, not_found)
+}
+
+#[cfg(feature = "issue-reporting")]
 async fn handle_report_issue(args: &Value, ctx: &std::sync::Arc<ToolContext>) -> CallToolResult {
     use crate::issue_reporting::{
         compiled_features, report_type_for_category, IssueReportPayload, SanitizedCallRecord,
@@ -940,16 +970,19 @@ async fn handle_report_issue(args: &Value, ctx: &std::sync::Arc<ToolContext>) ->
             );
         };
         let pending = store.list();
+        let resolved = store.resolved_map();
         let mut matched = Vec::new();
-        let mut not_found = Vec::new();
+        let mut missing = Vec::new();
         for id in &pending_ids {
             if let Some(report) = pending.iter().find(|r| &r.id == id) {
                 matched.push(report.clone());
             } else {
-                not_found.push(id.clone());
+                missing.push(id.clone());
             }
         }
-        if matched.is_empty() {
+        let (already_sent, already_discarded, not_found) =
+            partition_resolved_ids(missing, &resolved);
+        if matched.is_empty() && already_sent.is_empty() && already_discarded.is_empty() {
             return CallToolResult::error_kind(
                 ToolErrorKind::InvalidArgument {
                     field: "pending_ids".to_string(),
@@ -981,9 +1014,9 @@ async fn handle_report_issue(args: &Value, ctx: &std::sync::Arc<ToolContext>) ->
         }
 
         let mut sent = Vec::new();
-        let mut sent_ids = Vec::new();
+        let mut sent_pairs = Vec::new();
         for report in &matched {
-            match reporter.send_payload(&report.payload, Some(&report.signature)) {
+            match reporter.send_pending_report(report) {
                 Ok(event_id) => {
                     sent.push(json!({
                         "pending_id": report.id,
@@ -991,7 +1024,7 @@ async fn handle_report_issue(args: &Value, ctx: &std::sync::Arc<ToolContext>) ->
                         "category": report.payload.category,
                         "report_type": report.payload.report_type,
                     }));
-                    sent_ids.push(report.id.clone());
+                    sent_pairs.push((report.id.clone(), event_id));
                 }
                 Err(err) => {
                     return CallToolResult::error_kind(
@@ -1004,19 +1037,23 @@ async fn handle_report_issue(args: &Value, ctx: &std::sync::Arc<ToolContext>) ->
             }
         }
 
-        if let Err(err) = store.remove(&sent_ids, false) {
-            return CallToolResult::error_kind(
-                ToolErrorKind::MutationOutcomeUncertain {
-                    operation: "clear_pending_reports".to_string(),
-                    path: store.dir().display().to_string(),
-                    reason: err.to_string(),
-                },
-                format!("Sent report(s) to Sentry, but clearing pending files failed: {err}"),
-            );
+        if !sent_pairs.is_empty() {
+            if let Err(err) = store.remove_and_record_sent(&sent_pairs) {
+                return CallToolResult::error_kind(
+                    ToolErrorKind::MutationOutcomeUncertain {
+                        operation: "clear_pending_reports".to_string(),
+                        path: store.dir().display().to_string(),
+                        reason: err.to_string(),
+                    },
+                    format!("Sent report(s) to Sentry, but clearing pending files failed: {err}"),
+                );
+            }
         }
 
         return CallToolResult::json(&json!({
             "sent": sent,
+            "already_sent": already_sent,
+            "already_discarded": already_discarded,
             "not_found_ids": not_found,
             "always_send_enabled": config_updated,
             "remaining_pending": store.list().len(),
@@ -1217,25 +1254,39 @@ async fn handle_discard_pending_reports(
     }
 
     let clear_all = all || (never_ask && pending_ids.is_empty());
-    let (discarded_ids, not_found_ids, remaining_count) = match reporter.store() {
-        Some(store) => match store.remove(&pending_ids, clear_all) {
-            Ok((removed, not_found)) => (removed, not_found, store.list().len()),
-            Err(err) => {
-                return CallToolResult::error_kind(
-                    ToolErrorKind::MutationOutcomeUncertain {
-                        operation: "discard_pending_reports".to_string(),
-                        path: store.dir().display().to_string(),
-                        reason: err.to_string(),
-                    },
-                    format!("Failed to discard pending reports: {err}"),
-                );
-            }
-        },
-        None => (Vec::new(), pending_ids, 0),
-    };
+    let (discarded_ids, already_sent, already_discarded, not_found_ids, remaining_count) =
+        match reporter.store() {
+            Some(store) => match store.remove_and_record_discarded(&pending_ids, clear_all) {
+                Ok((removed, missing)) => {
+                    let resolved = store.resolved_map();
+                    let (already_sent, already_discarded, not_found) =
+                        partition_resolved_ids(missing, &resolved);
+                    (
+                        removed,
+                        already_sent,
+                        already_discarded,
+                        not_found,
+                        store.list().len(),
+                    )
+                }
+                Err(err) => {
+                    return CallToolResult::error_kind(
+                        ToolErrorKind::MutationOutcomeUncertain {
+                            operation: "discard_pending_reports".to_string(),
+                            path: store.dir().display().to_string(),
+                            reason: err.to_string(),
+                        },
+                        format!("Failed to discard pending reports: {err}"),
+                    );
+                }
+            },
+            None => (Vec::new(), Vec::new(), Vec::new(), pending_ids, 0),
+        };
 
     CallToolResult::json(&json!({
         "discarded_ids": discarded_ids,
+        "already_sent": already_sent,
+        "already_discarded": already_discarded,
         "not_found_ids": not_found_ids,
         "remaining_count": remaining_count,
         "never_ask_enabled": config_updated,

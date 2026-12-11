@@ -608,8 +608,8 @@ impl McpHandler {
                     }
                 }
                 #[cfg(feature = "issue-reporting")]
-                if let Some(pending) = self.ctx.issue_reporter().initialize_pending_notice() {
-                    notices.push(pending);
+                {
+                    let _ = self.ctx.issue_reporter().drain_pending_if_automatic();
                 }
                 let combined = if notices.is_empty() {
                     None
@@ -703,33 +703,41 @@ impl McpHandler {
         #[cfg(not(feature = "issue-reporting"))]
         let (mut result, status, error_kind) = dispatch.await;
         #[cfg(feature = "issue-reporting")]
-        if let Some(kind) = error_kind.as_deref() {
-            if capture.allows(kind)
-                && !matches!(
-                    recorded_name.as_str(),
-                    "report_issue" | "discard_pending_reports"
-                )
-            {
-                let (kicad_version, kicad_cli_version) =
-                    self.ctx.prerequisite_health.cached_kicad_versions();
-                let recent_calls = self
-                    .observer
-                    .recent(20)
-                    .await
-                    .iter()
-                    .map(crate::issue_reporting::SanitizedCallRecord::from)
-                    .collect();
-                let message = extract_result_message(&result, capture);
-                if let Some(pending_notice) = self.ctx.issue_reporter().capture_tool_error(
-                    &recorded_name,
-                    kind,
-                    &message,
-                    kicad_version,
-                    kicad_cli_version,
-                    recent_calls,
-                ) {
-                    attach_pending_reports_notice(&mut result, pending_notice);
+        if !matches!(
+            recorded_name.as_str(),
+            "report_issue" | "discard_pending_reports"
+        ) {
+            let mut pending_notice = None;
+            if let Some(kind) = error_kind.as_deref() {
+                if capture.allows(kind) {
+                    let (kicad_version, kicad_cli_version) =
+                        self.ctx.prerequisite_health.cached_kicad_versions();
+                    let recent_calls = self
+                        .observer
+                        .recent(20)
+                        .await
+                        .iter()
+                        .map(crate::issue_reporting::SanitizedCallRecord::from)
+                        .collect();
+                    let message = extract_result_message(&result, capture);
+                    pending_notice = self.ctx.issue_reporter().capture_tool_error(
+                        &recorded_name,
+                        kind,
+                        &message,
+                        kicad_version,
+                        kicad_cli_version,
+                        recent_calls,
+                    );
                 }
+            }
+            if pending_notice.is_none() {
+                pending_notice = self
+                    .ctx
+                    .issue_reporter()
+                    .take_pending_notice_for_tool_result();
+            }
+            if let Some(notice) = pending_notice {
+                attach_pending_reports_notice(&mut result, notice);
             }
         }
         if recorded_name != "get_guidance" {
