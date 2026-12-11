@@ -239,13 +239,25 @@ async fn connect_pins_preserves_editor_lock_diagnostics_and_writes_nothing() {
             std::fs::copy(&path, &target).unwrap();
         }
         test_hooks::lock_before_replace(&target, "{}");
-        let (is_error, body) = call(&target, "connect_pins", pair(CLEAR)).await;
+        let mut arguments = pair(CLEAR);
+        arguments["schematic"] = json!(target.display().to_string());
+        let (is_error, body, captured) =
+            crate::test_support::served_tool("connect_pins", arguments).await;
         assert!(is_error, "{body}");
+        assert_eq!(captured, 0, "expected refusal adds no report: {body}");
         let shown = target.display().to_string();
         let (expected, message_start) = if extension == "kicad_sch" {
+            let lock = crate::test_support::resolved_dir(target.parent().unwrap()).join(format!(
+                "~{}.lck",
+                target.file_name().unwrap().to_str().unwrap()
+            ));
             (
                 json!({"kind": "conflict", "paths": [shown]}),
-                format!("Schematic '{shown}' has a KiCad editor lock."),
+                format!(
+                    "KiCad's editor lock '{}' is present, so connect_pins wrote nothing to \
+                     '{shown}'.",
+                    lock.display()
+                ),
             )
         } else {
             (
@@ -264,6 +276,53 @@ async fn connect_pins_preserves_editor_lock_diagnostics_and_writes_nothing() {
         assert_connect_refused(&body, &target, "saved_file");
         assert_eq!(std::fs::read(&target).unwrap(), before);
     }
+}
+
+async fn assert_ordinary_editor_lock_refusal(tool: &str, mut arguments: Value) {
+    let (dir, path) = fixture();
+    let before = std::fs::read(&path).unwrap();
+    let lock = crate::test_support::resolved_dir(dir.path())
+        .join("~route_obstacles_kicad10.kicad_sch.lck");
+    std::fs::write(&lock, r#"{"hostname":"x","username":"y"}"#).unwrap();
+    let shown = path.display().to_string();
+    arguments["schematic"] = json!(shown);
+
+    let (is_error, body, captured) = crate::test_support::served_tool(tool, arguments).await;
+    assert!(is_error, "{tool}: {body}");
+    assert_eq!(
+        captured, 0,
+        "{tool}: expected refusal adds no report: {body}"
+    );
+    assert_eq!(
+        body["error"],
+        json!({"kind": "conflict", "paths": [shown]}),
+        "{tool}: {body}"
+    );
+    assert_eq!(
+        body["message"],
+        format!(
+            "KiCad's editor lock '{}' is present, so {tool} wrote nothing to '{shown}'. \
+             Save and close the schematic in Eeschema, then retry. Remove a stale lock only \
+             after confirming that no editor owns the file.",
+            lock.display()
+        ),
+        "{tool}: {body}"
+    );
+    if tool == "connect_pins" {
+        assert_connect_refused(&body, &path, "saved_file");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before, "{tool}");
+    assert!(lock.exists(), "{tool} must leave KiCad's lock alone");
+}
+
+#[tokio::test]
+async fn connect_pins_refuses_ordinary_editor_lock_with_shared_refusal() {
+    assert_ordinary_editor_lock_refusal("connect_pins", pair(CLEAR)).await;
+}
+
+#[tokio::test]
+async fn dispatch_refuses_ordinary_editor_lock_with_shared_refusal() {
+    assert_ordinary_editor_lock_refusal("add_schematic_connection", wire_args(TAP)).await;
 }
 
 #[tokio::test]

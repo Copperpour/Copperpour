@@ -389,7 +389,7 @@ fn report_write_failure(
             "CLI DRC completed, but report publication could not be verified. Inspect the output before retrying; do not repeat live refill or save to recover the report.",
         )
     } else if let Some(lock) = editor_lock {
-        crate::mcp::handler::editor_lock_result(&lock)
+        crate::mcp::handler::editor_lock_result(&lock, "publish_drc_report")
     } else if error.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<SexpError>(),

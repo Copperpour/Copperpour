@@ -424,7 +424,7 @@ pub(super) async fn handle_connect_pins(
         let result = match &error {
             SexpError::Conflict { path } => crate::tools::revision_conflict_result(path, OPERATION),
             _ => crate::tools::kicad_editor_lock(&error)
-                .map(|lock| crate::mcp::handler::editor_lock_result(&lock))
+                .map(|lock| crate::mcp::handler::editor_lock_result(&lock, OPERATION))
                 .or_else(|| crate::tools::non_regular_write_refusal(&error, OPERATION))
                 .unwrap_or_else(|| connect_pins_legacy_error(error)),
         };

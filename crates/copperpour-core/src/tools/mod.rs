@@ -2474,6 +2474,32 @@ pub(crate) fn install_schematic_editor_owners() {
     copperpour_sexp::writer::set_editor_owners(schematic_editor_owners);
 }
 
+/// The `conflict` refusal for a schematic write blocked by KiCad's editor lock.
+/// `paths` names the schematic without a Windows verbatim prefix, and the message
+/// names both the lock file and the failed `operation`.
+pub(crate) fn schematic_editor_lock_refusal(
+    operation: &str,
+    locked: &LockedDocument<'_>,
+) -> CallToolResult {
+    let shown = copperpour_sexp::paths::display_path(locked.path);
+    let lock = copperpour_sexp::paths::display_path(locked.lock_path);
+    let message = match locked.inspection_error {
+        None => format!(
+            "KiCad's editor lock '{lock}' is present, so {operation} wrote nothing to \
+             '{shown}'. Save and close the schematic in Eeschema, then retry. Remove a \
+             stale lock only after confirming that no editor owns the file."
+        ),
+        Some(reason) => format!(
+            "KiCad's editor lock '{lock}' could not be checked ({reason}), so {operation} \
+             wrote nothing to '{shown}'. Make the lock path readable, then retry."
+        ),
+    };
+    CallToolResult::error_kind(
+        crate::mcp::error::ToolErrorKind::Conflict { paths: vec![shown] },
+        message,
+    )
+}
+
 /// The refusal for a schematic write that `error` shows never happened:
 /// KiCad's editor lock blocked it, the path was not a regular file, or the
 /// file changed after it was read. The checks precede rename, so the file is as
@@ -2489,24 +2515,7 @@ pub(crate) fn unwritten_schematic_refusal(
         return Some(refusal);
     }
     if let Some(locked) = kicad_editor_lock(error) {
-        // `paths` names the schematic, as dispatch's lock refusal does.
-        let shown = copperpour_sexp::paths::display_path(locked.path);
-        let lock = copperpour_sexp::paths::display_path(locked.lock_path);
-        let message = match locked.inspection_error {
-            None => format!(
-                "KiCad's editor lock '{lock}' is present, so {operation} wrote nothing to \
-                 '{shown}'. Save and close the schematic in Eeschema, then retry. Remove a \
-                 stale lock only after confirming that no editor owns the file."
-            ),
-            Some(reason) => format!(
-                "KiCad's editor lock '{lock}' could not be checked ({reason}), so {operation} \
-                 wrote nothing to '{shown}'. Make the lock path readable, then retry."
-            ),
-        };
-        return Some(CallToolResult::error_kind(
-            crate::mcp::error::ToolErrorKind::Conflict { paths: vec![shown] },
-            message,
-        ));
+        return Some(schematic_editor_lock_refusal(operation, &locked));
     }
     let changed = match (error.downcast_ref(), error.downcast_ref()) {
         (

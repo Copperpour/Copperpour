@@ -545,12 +545,34 @@ async fn a_sole_listed_sheet_is_guarded_by_the_projects_editor_lock() {
             json!({"schematic": second, "schematic_scope": "hierarchy"}),
         ),
     ] {
-        let (refused, body) = served(tool, arguments).await;
+        let (refused, body, captured) = crate::test_support::served_tool(tool, arguments).await;
         assert!(refused, "{tool}: {body}");
+        assert_eq!(
+            captured, 0,
+            "{tool}: expected refusal adds no report: {body}"
+        );
         assert_eq!(kind(&body), "conflict", "{tool}: {body}");
         let text = body.to_string();
-        assert!(text.contains("KiCad editor lock"), "{tool}: {body}");
-        assert!(text.contains("toplevel.kicad_sch"), "{tool}: {body}");
+        if tool == "annotate_schematic" {
+            assert!(text.contains("KiCad editor lock"), "{tool}: {body}");
+            assert!(text.contains("toplevel.kicad_sch"), "{tool}: {body}");
+        } else {
+            assert_eq!(
+                body["error"]["paths"],
+                json!([project.file("toplevel.kicad_sch")]),
+                "{tool}: {body}"
+            );
+            let message = body["message"].as_str().unwrap();
+            assert!(message.contains("KiCad's editor lock"), "{tool}: {body}");
+            assert!(
+                message.contains("~toplevel.kicad_sch.lck"),
+                "{tool}: {body}"
+            );
+            assert!(
+                message.contains(&format!("so {tool} wrote nothing")),
+                "{tool}: {body}"
+            );
+        }
         assert_eq!(project.saved(), before, "{tool}");
     }
 }
