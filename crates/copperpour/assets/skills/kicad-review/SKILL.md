@@ -200,16 +200,20 @@ Checks:
 ### Manufacturing Audit
 
 ```
-audit_manufacturing()
+audit_manufacturing(board, fab_house="jlcpcb")
 ```
 
-Checks:
-- All footprints are fab-house compatible
-- Pad sizes meet minimum requirements
-- Silkscreen readability
-- Test point accessibility
-- Fiducial marks present (for SMT assembly)
-- Mechanical clearances around mounting holes
+Checks on the saved `.kicad_pcb` and sibling `.kicad_pro`:
+- Whether `Edge.Cuts` appears in the saved board text (does not verify a drawn outline)
+- Front/back (`F.Cu`/`B.Cu`) footprint counts, adding an `info` finding when both sides
+  have footprints
+- Pairs of footprints with a readable `Reference` property and placement whose anchors
+  are less than 1 mm apart (including opposite sides; does not inspect silkscreen
+  geometry)
+- The minimum track width rule in the same-stem `.kicad_pro` (not routed track widths)
+  against the selected fab profile (`jlcpcb`, `pcbway`, `oshpark` in any case; any other
+  value uses the generic profile; once the board is read, `diagnostics` says when the
+  rule could not be read)
 
 ---
 
