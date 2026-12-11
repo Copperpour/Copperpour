@@ -1159,6 +1159,124 @@ async fn footprint_courtyards_refusals_add_no_report() {
 }
 
 #[tokio::test]
+async fn net_lengths_refusals_add_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb"),
+        &board,
+    )
+    .unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) =
+        call_tool(&handler, "load_toolset", json!({"name": "verification"})).await;
+    assert!(!is_error, "{body}");
+
+    let too_many: Vec<String> = (0..200).map(|index| format!("N{index}")).collect();
+    for (arguments, field, reason) in [
+        (
+            json!({"nets": ["ARCS", "NOPE"]}),
+            "nets",
+            "the board has no net named 'NOPE'".to_string(),
+        ),
+        (
+            json!({"nets": ["arcs"]}),
+            "nets",
+            "a KiCad rule condition naming 'arcs' also covers 'ARCS'".to_string(),
+        ),
+        (
+            json!({"nets": ["R?_PAD1"]}),
+            "nets",
+            "a KiCad rule condition naming 'R?_PAD1' also covers 'R1_PAD1', 'R2_PAD1'".to_string(),
+        ),
+        (
+            json!({"nets": ["${NET}"]}),
+            "nets",
+            "'${NET}' holds '${', which KiCad expands as a text variable in a rule".to_string(),
+        ),
+        (
+            json!({"nets": ["ARCS\\"]}),
+            "nets",
+            "'ARCS\\' ends in a backslash, which a KiCad rule condition cannot quote".to_string(),
+        ),
+        (
+            json!({"nets": ["ARCS", "THREE"], "net_groups": {"lane": ["ARCS", "FLAT"]}}),
+            "net_groups",
+            "group 'lane' names nets not in `nets`: 'FLAT'".to_string(),
+        ),
+        (
+            json!({"nets": ["ARCS", "THREE"], "net_groups": {"lane": ["ARCS"]}}),
+            "net_groups.lane",
+            "[\"ARCS\"] has less than 2 items".to_string(),
+        ),
+        (
+            json!({"nets": ["ARCS", "THREE"], "net_groups": {"lane": ["ARCS", "ARCS"]}}),
+            "net_groups.lane",
+            "[\"ARCS\",\"ARCS\"] has non-unique elements".to_string(),
+        ),
+        (
+            json!({"nets": []}),
+            "nets",
+            "[] has less than 1 item".to_string(),
+        ),
+        (
+            json!({"nets": ["ARCS", "ARCS"]}),
+            "nets",
+            "[\"ARCS\",\"ARCS\"] has non-unique elements".to_string(),
+        ),
+        (
+            json!({"nets": [""]}),
+            "nets[0]",
+            "\"\" is shorter than 1 character".to_string(),
+        ),
+        (
+            json!({"nets": too_many}),
+            "nets",
+            format!("{} has more than 199 items", json!(too_many)),
+        ),
+    ] {
+        let mut arguments = arguments;
+        arguments["board"] = json!(board);
+        let (is_error, body) = call_tool(&handler, "list_net_lengths", arguments).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], field, "{body}");
+        assert_eq!(body["error"]["reason"], reason, "{body}");
+        assert!(handler.issue_reporter().list_pending().is_empty());
+    }
+    let (is_error, body) = call_tool(
+        &handler,
+        "list_net_lengths",
+        json!({"board": dir.path().join("missing.kicad_pcb"), "nets": ["ARCS"]}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+    assert!(handler.issue_reporter().list_pending().is_empty());
+    std::fs::write(board.with_extension("kicad_pro"), "{").unwrap();
+    let (is_error, body) = call_tool(
+        &handler,
+        "list_net_lengths",
+        json!({"board": board, "nets": ["ARCS"]}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    assert!(handler.issue_reporter().list_pending().is_empty());
+
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn report_issue_refuses_when_disabled_and_sends_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (handler, events) = make_handler(

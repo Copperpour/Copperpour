@@ -243,7 +243,9 @@ mod tests {
                         // schema validates them before it runs.
                         "call_tool/properties/arguments" |
                         // Caller-named groups of net patterns.
-                        "get_placement_overview/properties/net_groups"
+                        "get_placement_overview/properties/net_groups" |
+                        // Caller-named groups of nets.
+                        "list_net_lengths/properties/net_groups"
                     ),
                         "unreviewed open input record: {path}"
                     );

@@ -1,0 +1,17 @@
+(version 1)
+
+(rule "copperpour_net_length_0"
+  (condition "A.NetName == 'ARCS'")
+  (constraint length (min 2000mm)))
+
+(rule "copperpour_net_length_1"
+  (condition "A.NetName == 'R1_PAD1'")
+  (constraint length (min 2000mm)))
+
+(rule "copperpour_net_length_2"
+  (condition "A.NetName == 'THREE'")
+  (constraint length (min 2000mm)))
+
+(rule "copperpour_net_length_3"
+  (condition "A.NetName == 'COPPER_GRAPHIC'")
+  (constraint length (min 2000mm)))

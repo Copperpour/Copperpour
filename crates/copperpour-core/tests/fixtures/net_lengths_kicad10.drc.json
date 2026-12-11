@@ -1,0 +1,573 @@
+{
+    "$schema": "https://schemas.kicad.org/drc.v1.json",
+    "coordinate_units": "mm",
+    "ignored_checks": [
+        {
+            "description": "Footprint has no courtyard defined",
+            "key": "missing_courtyard"
+        },
+        {
+            "description": "Track endpoint not centered on via",
+            "key": "track_not_centered_on_via"
+        },
+        {
+            "description": "Tuning profile track geometries",
+            "key": "tuning_profile_track_geometries"
+        },
+        {
+            "description": "Footprint doesn't match symbol's footprint filters",
+            "key": "footprint_filters_mismatch"
+        },
+        {
+            "description": "Footprint component type doesn't match footprint pads",
+            "key": "footprint_type_mismatch"
+        }
+    ],
+    "included_severities": [
+        "error",
+        "warning"
+    ],
+    "kicad_version": "10.0.8",
+    "schematic_parity": [],
+    "source": "board.kicad_pcb",
+    "unconnected_items": [
+        {
+            "description": "Missing connection between items",
+            "items": [
+                {
+                    "description": "Pad 2 [GND] of R1 on F.Cu",
+                    "pos": {
+                        "x": 95.825,
+                        "y": 90.0
+                    },
+                    "uuid": "1a99abc7-d0f9-48f3-8d3e-4cfab8e601fb"
+                },
+                {
+                    "description": "Pad 2 [GND] of R2 on F.Cu",
+                    "pos": {
+                        "x": 100.759417,
+                        "y": 124.677647
+                    },
+                    "uuid": "525e18b6-5271-4de6-b443-49eca0fe7101"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "description": "Missing connection between items",
+            "items": [
+                {
+                    "description": "Track (arc) [ARCS] on F.Cu, length 4.1888 mm",
+                    "pos": {
+                        "x": 125.0,
+                        "y": 137.0
+                    },
+                    "uuid": "c8b9d2dd-6289-4df1-bab0-94a851fc7e92"
+                },
+                {
+                    "description": "Track (arc) [ARCS] on F.Cu, length 3.1416 mm",
+                    "pos": {
+                        "x": 135.0,
+                        "y": 95.0
+                    },
+                    "uuid": "db3f64f1-8d48-495f-9f16-c9b22153f941"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "description": "Missing connection between items",
+            "items": [
+                {
+                    "description": "Track (arc) [ARCS] on F.Cu, length 10.6029 mm",
+                    "pos": {
+                        "x": 145.0,
+                        "y": 97.0
+                    },
+                    "uuid": "e961c33a-c823-4d2a-84ca-1faa74f8f096"
+                },
+                {
+                    "description": "Track (arc) [ARCS] on F.Cu, length 3.1416 mm",
+                    "pos": {
+                        "x": 135.0,
+                        "y": 95.0
+                    },
+                    "uuid": "db3f64f1-8d48-495f-9f16-c9b22153f941"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        }
+    ],
+    "violations": [
+        {
+            "description": "Track length out of range (rule 'copperpour_net_length_0' min length 2000.0000 mm; actual 17.9333 mm)",
+            "items": [
+                {
+                    "description": "Track (arc) [ARCS] on F.Cu, length 4.1888 mm",
+                    "pos": {
+                        "x": 125.0,
+                        "y": 137.0
+                    },
+                    "uuid": "c8b9d2dd-6289-4df1-bab0-94a851fc7e92"
+                },
+                {
+                    "description": "Track (arc) [ARCS] on F.Cu, length 3.1416 mm",
+                    "pos": {
+                        "x": 135.0,
+                        "y": 95.0
+                    },
+                    "uuid": "db3f64f1-8d48-495f-9f16-c9b22153f941"
+                }
+            ],
+            "severity": "error",
+            "type": "length_out_of_range"
+        },
+        {
+            "description": "Track length out of range (rule 'copperpour_net_length_1' min length 2000.0000 mm; actual 1.5000 mm)",
+            "items": [
+                {
+                    "description": "Pad 1 [R1_PAD1] of R1 on F.Cu",
+                    "pos": {
+                        "x": 94.175,
+                        "y": 90.0
+                    },
+                    "uuid": "80f4997f-252d-48ff-839f-e235937eaede"
+                },
+                {
+                    "description": "Track [R1_PAD1] on F.Cu, length 1.5000 mm",
+                    "pos": {
+                        "x": 94.175,
+                        "y": 90.0
+                    },
+                    "uuid": "1fb1cfb9-ba2a-4a62-9725-57dee911eb77"
+                }
+            ],
+            "severity": "error",
+            "type": "length_out_of_range"
+        },
+        {
+            "description": "Track length out of range (rule 'copperpour_net_length_2' min length 2000.0000 mm; actual 7.0000 mm)",
+            "items": [
+                {
+                    "description": "Track [THREE] on F.Cu, length 4.0000 mm",
+                    "pos": {
+                        "x": 112.0,
+                        "y": 97.0
+                    },
+                    "uuid": "5b4f3d5a-ee77-494c-9d34-fa7f340fdd46"
+                },
+                {
+                    "description": "Track [THREE] on F.Cu, length 3.0000 mm",
+                    "pos": {
+                        "x": 116.0,
+                        "y": 97.0
+                    },
+                    "uuid": "e10cf4bf-67e4-4c81-97c5-c815fe3d287a"
+                }
+            ],
+            "severity": "error",
+            "type": "length_out_of_range"
+        },
+        {
+            "description": "Silkscreen clearance",
+            "items": [
+                {
+                    "description": "PCB text 'LEFT 30' on F.Silkscreen",
+                    "pos": {
+                        "x": 87.0,
+                        "y": 104.0
+                    },
+                    "uuid": "8b5fb671-6078-40a5-b32d-6e30ec908755"
+                },
+                {
+                    "description": "PCB text 'CENTRED' on F.Silkscreen",
+                    "pos": {
+                        "x": 90.0,
+                        "y": 100.0
+                    },
+                    "uuid": "ed03cddb-89f0-4402-811c-c42daae39c81"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_overlap"
+        },
+        {
+            "description": "The current configuration does not include the footprint library 'fixture'",
+            "items": [
+                {
+                    "description": "Footprint R1",
+                    "pos": {
+                        "x": 95.0,
+                        "y": 90.0
+                    },
+                    "uuid": "1246cf7f-374e-404f-934e-571386b0b1a4"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "The current configuration does not include the footprint library 'fixture'",
+            "items": [
+                {
+                    "description": "Footprint U1",
+                    "pos": {
+                        "x": 125.0,
+                        "y": 90.0
+                    },
+                    "uuid": "ab4b2e28-2bae-48d6-925a-da00f845a634"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "The current configuration does not include the footprint library 'fixture'",
+            "items": [
+                {
+                    "description": "Footprint R2",
+                    "pos": {
+                        "x": 100.0,
+                        "y": 125.0
+                    },
+                    "uuid": "b01d0162-75af-4bc0-88ef-b24aeea43f19"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "Via is not connected or connected on only one layer",
+            "items": [
+                {
+                    "description": "Via [R1_PAD1] on F.Cu - B.Cu",
+                    "pos": {
+                        "x": 92.675,
+                        "y": 90.0
+                    },
+                    "uuid": "c7635528-f2bd-4d58-a0e5-8381c5e06ed6"
+                }
+            ],
+            "severity": "warning",
+            "type": "via_dangling"
+        },
+        {
+            "description": "Via is not connected or connected on only one layer",
+            "items": [
+                {
+                    "description": "Via [U1_PAD1] on F.Cu - B.Cu",
+                    "pos": {
+                        "x": 122.0,
+                        "y": 89.0
+                    },
+                    "uuid": "c028a965-c686-44a0-ad6c-735d0846dbaf"
+                }
+            ],
+            "severity": "warning",
+            "type": "via_dangling"
+        },
+        {
+            "description": "Via is not connected or connected on only one layer",
+            "items": [
+                {
+                    "description": "Via [R2_PAD1] on F.Cu - B.Cu",
+                    "pos": {
+                        "x": 97.859825,
+                        "y": 125.908449
+                    },
+                    "uuid": "7337bfc6-a9a6-4e33-a112-9493eca84890"
+                }
+            ],
+            "severity": "warning",
+            "type": "via_dangling"
+        },
+        {
+            "description": "Track has unconnected end",
+            "items": [
+                {
+                    "description": "Track (arc) [ARCS] on F.Cu, length 4.1888 mm",
+                    "pos": {
+                        "x": 125.0,
+                        "y": 137.0
+                    },
+                    "uuid": "c8b9d2dd-6289-4df1-bab0-94a851fc7e92"
+                }
+            ],
+            "severity": "warning",
+            "type": "track_dangling"
+        },
+        {
+            "description": "Track has unconnected end",
+            "items": [
+                {
+                    "description": "Track (arc) [ARCS] on F.Cu, length 3.1416 mm",
+                    "pos": {
+                        "x": 135.0,
+                        "y": 95.0
+                    },
+                    "uuid": "db3f64f1-8d48-495f-9f16-c9b22153f941"
+                }
+            ],
+            "severity": "warning",
+            "type": "track_dangling"
+        },
+        {
+            "description": "Track has unconnected end",
+            "items": [
+                {
+                    "description": "Track (arc) [ARCS] on F.Cu, length 10.6029 mm",
+                    "pos": {
+                        "x": 145.0,
+                        "y": 97.0
+                    },
+                    "uuid": "e961c33a-c823-4d2a-84ca-1faa74f8f096"
+                }
+            ],
+            "severity": "warning",
+            "type": "track_dangling"
+        },
+        {
+            "description": "Via is not connected or connected on only one layer",
+            "items": [
+                {
+                    "description": "Via [ZONE_SIGNAL] on F.Cu - B.Cu",
+                    "pos": {
+                        "x": 114.0,
+                        "y": 112.0
+                    },
+                    "uuid": "396ccf33-8665-426c-aba1-4d97b1a40401"
+                }
+            ],
+            "severity": "warning",
+            "type": "via_dangling"
+        },
+        {
+            "description": "Track has unconnected end",
+            "items": [
+                {
+                    "description": "Track [FLAT] on F.Cu, length 4.0000 mm",
+                    "pos": {
+                        "x": 100.0,
+                        "y": 92.0
+                    },
+                    "uuid": "a6c9d48a-4c63-4c0f-96ca-d2807e6fd2e1"
+                }
+            ],
+            "severity": "warning",
+            "type": "track_dangling"
+        },
+        {
+            "description": "Via is not connected or connected on only one layer",
+            "items": [
+                {
+                    "description": "Via [FLAT] on F.Cu - B.Cu",
+                    "pos": {
+                        "x": 104.0,
+                        "y": 92.0
+                    },
+                    "uuid": "435ec50a-230b-4d28-a3b7-ef795459dbd2"
+                }
+            ],
+            "severity": "warning",
+            "type": "via_dangling"
+        },
+        {
+            "description": "Track has unconnected end",
+            "items": [
+                {
+                    "description": "Track [NESTED] on F.Cu, length 4.0000 mm",
+                    "pos": {
+                        "x": 100.0,
+                        "y": 97.0
+                    },
+                    "uuid": "9655b5a0-b4c9-4efd-905e-125fdd00ccbb"
+                }
+            ],
+            "severity": "warning",
+            "type": "track_dangling"
+        },
+        {
+            "description": "Track has unconnected end",
+            "items": [
+                {
+                    "description": "Track [NESTED] on F.Cu, length 3.0000 mm",
+                    "pos": {
+                        "x": 104.0,
+                        "y": 97.0
+                    },
+                    "uuid": "d47eaaea-bb7a-44f1-b72d-e8a6b2e4ef52"
+                }
+            ],
+            "severity": "warning",
+            "type": "track_dangling"
+        },
+        {
+            "description": "Via is not connected or connected on only one layer",
+            "items": [
+                {
+                    "description": "Via [NESTED] on F.Cu - B.Cu",
+                    "pos": {
+                        "x": 104.0,
+                        "y": 97.0
+                    },
+                    "uuid": "9b98ffbe-27fe-4b2b-a7b0-9f8699c17720"
+                }
+            ],
+            "severity": "warning",
+            "type": "via_dangling"
+        },
+        {
+            "description": "Track has unconnected end",
+            "items": [
+                {
+                    "description": "Track [LOCKED_GROUP] on F.Cu, length 4.0000 mm",
+                    "pos": {
+                        "x": 112.0,
+                        "y": 92.0
+                    },
+                    "uuid": "fa2fb718-b36f-407e-9eae-59091f3dd1c2"
+                }
+            ],
+            "severity": "warning",
+            "type": "track_dangling"
+        },
+        {
+            "description": "Via is not connected or connected on only one layer",
+            "items": [
+                {
+                    "description": "Via [LOCKED_GROUP] on F.Cu - B.Cu",
+                    "pos": {
+                        "x": 116.0,
+                        "y": 92.0
+                    },
+                    "uuid": "75d7c08f-94f1-4131-b32f-152135278086"
+                }
+            ],
+            "severity": "warning",
+            "type": "via_dangling"
+        },
+        {
+            "description": "Track has unconnected end",
+            "items": [
+                {
+                    "description": "Track [THREE] on F.Cu, length 4.0000 mm",
+                    "pos": {
+                        "x": 112.0,
+                        "y": 97.0
+                    },
+                    "uuid": "5b4f3d5a-ee77-494c-9d34-fa7f340fdd46"
+                }
+            ],
+            "severity": "warning",
+            "type": "track_dangling"
+        },
+        {
+            "description": "Track has unconnected end",
+            "items": [
+                {
+                    "description": "Track [THREE] on F.Cu, length 3.0000 mm",
+                    "pos": {
+                        "x": 116.0,
+                        "y": 97.0
+                    },
+                    "uuid": "e10cf4bf-67e4-4c81-97c5-c815fe3d287a"
+                }
+            ],
+            "severity": "warning",
+            "type": "track_dangling"
+        },
+        {
+            "description": "Via is not connected or connected on only one layer",
+            "items": [
+                {
+                    "description": "Via [THREE] on F.Cu - B.Cu",
+                    "pos": {
+                        "x": 116.0,
+                        "y": 97.0
+                    },
+                    "uuid": "ab25ca20-e715-4243-9404-8a79df88742a"
+                }
+            ],
+            "severity": "warning",
+            "type": "via_dangling"
+        },
+        {
+            "description": "Isolated copper fill",
+            "items": [
+                {
+                    "description": "Zone 'ZONE_GND' [GND] on F.Cu, priority 3",
+                    "pos": {
+                        "x": 112.0,
+                        "y": 110.0
+                    },
+                    "uuid": "4227b8fa-ac49-4681-beaa-830ab93169f6"
+                }
+            ],
+            "severity": "warning",
+            "type": "isolated_copper"
+        },
+        {
+            "description": "Isolated copper fill",
+            "items": [
+                {
+                    "description": "Zone 'ZONE_TWO_LAYERS' [GND] on F.Cu and B.Cu, priority 1",
+                    "pos": {
+                        "x": 140.0,
+                        "y": 110.0
+                    },
+                    "uuid": "3b6f0eec-80e9-4357-9923-b2ef6997b7e5"
+                }
+            ],
+            "severity": "warning",
+            "type": "isolated_copper"
+        },
+        {
+            "description": "Isolated copper fill",
+            "items": [
+                {
+                    "description": "Zone 'ZONE_TWO_LAYERS' [GND] on F.Cu and B.Cu, priority 1",
+                    "pos": {
+                        "x": 140.0,
+                        "y": 110.0
+                    },
+                    "uuid": "3b6f0eec-80e9-4357-9923-b2ef6997b7e5"
+                }
+            ],
+            "severity": "warning",
+            "type": "isolated_copper"
+        },
+        {
+            "description": "Isolated copper fill",
+            "items": [
+                {
+                    "description": "Zone 'ZONE_LOCKED' [GND] on B.Cu, priority 0",
+                    "pos": {
+                        "x": 132.0,
+                        "y": 120.0
+                    },
+                    "uuid": "450aa490-a376-42a6-9416-d6588e2e4a92"
+                }
+            ],
+            "severity": "warning",
+            "type": "isolated_copper"
+        },
+        {
+            "description": "Isolated copper fill",
+            "items": [
+                {
+                    "description": "Zone 'ZONE_GROUPED' [GND] on B.Cu, priority 0",
+                    "pos": {
+                        "x": 112.0,
+                        "y": 128.0
+                    },
+                    "uuid": "f97b6dd2-b590-43d7-a952-733d21736975"
+                }
+            ],
+            "severity": "warning",
+            "type": "isolated_copper"
+        }
+    ]
+}
