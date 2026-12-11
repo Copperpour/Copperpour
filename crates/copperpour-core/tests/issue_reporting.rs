@@ -1248,7 +1248,7 @@ async fn scrubbing_strips_project_path_home_and_prior_tool_arguments() {
 }
 
 #[tokio::test]
-async fn pending_panic_surfaces_in_next_initialize_and_sends_or_discards() {
+async fn pending_panic_surfaces_on_first_tool_call_and_sends_or_discards() {
     let dir = tempfile::tempdir().unwrap();
     let store_dir = dir.path().join("pending");
     let config_file = dir.path().join("config.toml");
@@ -1270,7 +1270,7 @@ async fn pending_panic_surfaces_in_next_initialize_and_sends_or_discards() {
         .expect("pending report stored");
     assert!(events1.lock().unwrap().is_empty());
 
-    // Session 2: initialize carries pending_reports notice with ID and payload.
+    // Session 2: initialize does NOT bake pending_reports into static instructions.
     let (handler2, events2) = make_handler(
         IssueReportingConfig::default(),
         store_dir.clone(),
@@ -1280,10 +1280,29 @@ async fn pending_panic_surfaces_in_next_initialize_and_sends_or_discards() {
     .await;
     let init = call_initialize(&handler2).await;
     let instructions = init["instructions"].as_str().unwrap();
-    assert!(instructions.contains("pending_reports:"), "{instructions}");
-    assert!(instructions.contains(&stored.id), "{instructions}");
-    assert!(instructions.contains("always_send"), "{instructions}");
-    assert!(instructions.contains("never_ask"), "{instructions}");
+    assert!(
+        !instructions.contains("pending_reports:"),
+        "initialize must not embed static pending_reports: {instructions}"
+    );
+
+    // First tool call reads live pending reports from disk and attaches the notice.
+    let (is_err, first_body) = call_tool(&handler2, "get_active_toolsets", json!({})).await;
+    assert!(!is_err, "{first_body}");
+    let notice = first_body
+        .get("pending_reports")
+        .expect("first tool call must attach pending_reports notice");
+    let notice_text = notice.to_string();
+    assert!(notice_text.contains(&stored.id), "{notice}");
+    assert!(notice_text.contains("always_send"), "{notice}");
+    assert!(notice_text.contains("never_ask"), "{notice}");
+
+    // Second tool call in the same session does not repeat the notice.
+    let (is_err, second_body) = call_tool(&handler2, "get_active_toolsets", json!({})).await;
+    assert!(!is_err, "{second_body}");
+    assert!(
+        second_body.get("pending_reports").is_none(),
+        "pending_reports must not repeat on subsequent tool calls: {second_body}"
+    );
 
     // Send pending report + enable always_send.
     let (is_err, body) = call_tool(
@@ -1296,9 +1315,48 @@ async fn pending_panic_surfaces_in_next_initialize_and_sends_or_discards() {
     assert_eq!(body["always_send_enabled"], true);
     assert_eq!(body["remaining_pending"], 0);
     assert_eq!(body["sent"].as_array().unwrap().len(), 1);
+    let sent_event_id = body["sent"][0]["event_id"].as_str().unwrap().to_string();
+    assert_eq!(body["already_sent"], json!([]));
+    assert_eq!(body["already_discarded"], json!([]));
     assert_eq!(events2.lock().unwrap().len(), 1);
     assert!(handler2.issue_reporter().list_pending().is_empty());
     assert!(handler2.issue_reporter().effective_config().automatic);
+
+    // Acting on the same stale ID again succeeds with already_sent instead of invalid_argument.
+    let (is_err, repeat_body) = call_tool(
+        &handler2,
+        "report_issue",
+        json!({"pending_ids": [stored.id]}),
+    )
+    .await;
+    assert!(!is_err, "{repeat_body}");
+    assert_eq!(repeat_body["sent"], json!([]));
+    assert_eq!(
+        repeat_body["already_sent"],
+        json!([{"pending_id": stored.id, "event_id": sent_event_id}])
+    );
+    assert_eq!(repeat_body["already_discarded"], json!([]));
+    assert_eq!(repeat_body["not_found_ids"], json!([]));
+    assert_eq!(
+        events2.lock().unwrap().len(),
+        1,
+        "already_sent must not resend to Sentry"
+    );
+
+    // Discarding an already-sent ID reports it in already_sent, not not_found_ids.
+    let (is_err, discard_sent_body) = call_tool(
+        &handler2,
+        "discard_pending_reports",
+        json!({"pending_ids": [stored.id]}),
+    )
+    .await;
+    assert!(!is_err, "{discard_sent_body}");
+    assert_eq!(discard_sent_body["discarded_ids"], json!([]));
+    assert_eq!(
+        discard_sent_body["already_sent"],
+        json!([{"pending_id": stored.id, "event_id": sent_event_id}])
+    );
+    assert_eq!(discard_sent_body["not_found_ids"], json!([]));
 
     // Config file now has issue_reporting.automatic = true.
     let cfg_text = std::fs::read_to_string(&config_file).unwrap();
@@ -1328,10 +1386,36 @@ async fn pending_panic_surfaces_in_next_initialize_and_sends_or_discards() {
     assert!(!is_err, "{body}");
     assert_eq!(body["never_ask_enabled"], true);
     assert_eq!(body["remaining_count"], 0);
+    assert_eq!(body["discarded_ids"], json!([stored2.id]));
     assert!(events3.lock().unwrap().is_empty(), "discard must not send");
     assert!(!handler3.issue_reporter().effective_config().capture);
     let cfg_text2 = std::fs::read_to_string(&config_file).unwrap();
     assert!(cfg_text2.contains("capture = false"), "{cfg_text2}");
+
+    // Acting on a discarded ID via report_issue or discard_pending_reports succeeds with already_discarded.
+    let (is_err, send_discarded) = call_tool(
+        &handler3,
+        "report_issue",
+        json!({"pending_ids": [stored2.id]}),
+    )
+    .await;
+    assert!(!is_err, "{send_discarded}");
+    assert_eq!(send_discarded["sent"], json!([]));
+    assert_eq!(send_discarded["already_sent"], json!([]));
+    assert_eq!(send_discarded["already_discarded"], json!([stored2.id]));
+    assert_eq!(send_discarded["not_found_ids"], json!([]));
+    assert!(events3.lock().unwrap().is_empty());
+
+    let (is_err, discard_again) = call_tool(
+        &handler3,
+        "discard_pending_reports",
+        json!({"pending_ids": [stored2.id]}),
+    )
+    .await;
+    assert!(!is_err, "{discard_again}");
+    assert_eq!(discard_again["discarded_ids"], json!([]));
+    assert_eq!(discard_again["already_discarded"], json!([stored2.id]));
+    assert_eq!(discard_again["not_found_ids"], json!([]));
 }
 
 #[tokio::test]
@@ -1431,7 +1515,7 @@ async fn handler_error_capture_attaches_pending_reports_at_most_once_per_session
 }
 
 #[tokio::test]
-async fn duplicate_pending_ids_send_once_and_capture_false_silences_initialize() {
+async fn duplicate_pending_ids_send_once_and_capture_false_silences_notice() {
     let dir = tempfile::tempdir().unwrap();
     let store_dir = dir.path().join("pending");
     let config_file = dir.path().join("config.toml");
@@ -1451,17 +1535,20 @@ async fn duplicate_pending_ids_send_once_and_capture_false_silences_initialize()
         )
         .unwrap();
 
-    // First initialize shows pending_reports; second initialize in same session does not.
+    // Initialize never embeds pending_reports.
     let init1 = call_initialize(&handler).await;
-    assert!(init1["instructions"]
+    assert!(!init1["instructions"]
         .as_str()
         .unwrap()
         .contains("pending_reports:"));
-    let init2 = call_initialize(&handler).await;
-    assert!(!init2["instructions"]
-        .as_str()
-        .unwrap()
-        .contains("pending_reports:"));
+
+    // First tool call shows pending_reports; second tool call in same session does not.
+    let (is_err, call1) = call_tool(&handler, "get_active_toolsets", json!({})).await;
+    assert!(!is_err, "{call1}");
+    assert!(call1.get("pending_reports").is_some(), "{call1}");
+    let (is_err, call2) = call_tool(&handler, "get_active_toolsets", json!({})).await;
+    assert!(!is_err, "{call2}");
+    assert!(call2.get("pending_reports").is_none(), "{call2}");
 
     // Duplicate pending_ids must send once, not twice.
     let (is_err, body) = call_tool(
@@ -1488,7 +1575,7 @@ async fn duplicate_pending_ids_send_once_and_capture_false_silences_initialize()
     assert!(is_err);
     assert_eq!(body["error"]["kind"], "invalid_argument");
 
-    // When capture = false, leftover pending reports on disk are NOT surfaced in initialize.
+    // When capture = false, leftover pending reports on disk are NOT surfaced.
     let (handler_cap_off, _events_off) = make_handler(
         IssueReportingConfig {
             enabled: true,
@@ -1516,11 +1603,403 @@ async fn duplicate_pending_ids_send_once_and_capture_false_silences_initialize()
             .contains("pending_reports:"),
         "capture=false must not surface pending_reports on initialize"
     );
+    let (is_err, call_off) = call_tool(&handler_cap_off, "get_active_toolsets", json!({})).await;
+    assert!(!is_err, "{call_off}");
+    assert!(
+        call_off.get("pending_reports").is_none(),
+        "capture=false must not surface pending_reports on tool call"
+    );
 
     // discard_pending_reports(all: true) clears all remaining reports.
     let (is_err, body) = call_tool(&handler, "discard_pending_reports", json!({"all": true})).await;
     assert!(!is_err, "{body}");
     assert_eq!(body["remaining_count"], 0);
+}
+
+#[tokio::test]
+async fn automatic_mode_drains_pending_reports_on_initialize_and_tool_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let store_dir = dir.path().join("pending");
+
+    // Session 1 (automatic=false): capture two reports locally.
+    let (handler_manual, events_manual) = make_handler(
+        IssueReportingConfig::default(),
+        store_dir.clone(),
+        None,
+        None,
+    )
+    .await;
+    let first = handler_manual
+        .issue_reporter()
+        .capture_panic(
+            "auto drain on init",
+            Some("crates/copperpour-core/src/tools/a.rs:10:1"),
+        )
+        .expect("stored");
+    assert!(events_manual.lock().unwrap().is_empty());
+
+    // Session 2 (automatic=true): initialize automatically sends and clears the pending report.
+    let (handler_auto, events_auto) = make_handler(
+        IssueReportingConfig {
+            enabled: true,
+            capture: true,
+            automatic: true,
+        },
+        store_dir.clone(),
+        None,
+        None,
+    )
+    .await;
+    let init = call_initialize(&handler_auto).await;
+    assert!(!init["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("pending_reports:"));
+    assert_eq!(events_auto.lock().unwrap().len(), 1);
+    assert!(handler_auto.issue_reporter().list_pending().is_empty());
+
+    // Subsequent tool call attaches no pending_reports notice.
+    let (is_err, tool_body) = call_tool(&handler_auto, "get_active_toolsets", json!({})).await;
+    assert!(!is_err, "{tool_body}");
+    assert!(tool_body.get("pending_reports").is_none());
+
+    // Acting on the auto-sent ID later succeeds with already_sent and its event_id.
+    let (is_err, stale_body) = call_tool(
+        &handler_auto,
+        "report_issue",
+        json!({"pending_ids": [first.id]}),
+    )
+    .await;
+    assert!(!is_err, "{stale_body}");
+    assert_eq!(stale_body["sent"], json!([]));
+    let already_sent = stale_body["already_sent"].as_array().unwrap();
+    assert_eq!(already_sent.len(), 1);
+    assert_eq!(already_sent[0]["pending_id"], first.id);
+    assert!(already_sent[0]["event_id"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+    assert_eq!(events_auto.lock().unwrap().len(), 1);
+
+    // If a new report arrives on disk later while automatic=true, a tool call drains it too.
+    let second = handler_manual
+        .issue_reporter()
+        .capture_panic(
+            "auto drain on tool call",
+            Some("crates/copperpour-core/src/tools/b.rs:20:1"),
+        )
+        .expect("stored");
+    let (is_err, tool_body2) = call_tool(&handler_auto, "get_active_toolsets", json!({})).await;
+    assert!(!is_err, "{tool_body2}");
+    assert!(tool_body2.get("pending_reports").is_none());
+    assert_eq!(events_auto.lock().unwrap().len(), 2);
+    assert!(handler_auto.issue_reporter().list_pending().is_empty());
+
+    let (is_err, stale_body2) = call_tool(
+        &handler_auto,
+        "report_issue",
+        json!({"pending_ids": [second.id]}),
+    )
+    .await;
+    assert!(!is_err, "{stale_body2}");
+    assert_eq!(stale_body2["already_sent"].as_array().unwrap().len(), 1);
+    assert_eq!(stale_body2["already_sent"][0]["pending_id"], second.id);
+
+    // When automatic=true but capture=false, pending reports on disk must NOT be drained.
+    let third = handler_manual
+        .issue_reporter()
+        .capture_panic(
+            "blocked by capture=false",
+            Some("crates/copperpour-core/src/tools/c.rs:30:1"),
+        )
+        .expect("stored");
+    let (handler_auto_no_capture, events_no_capture) = make_handler(
+        IssueReportingConfig {
+            enabled: true,
+            capture: false,
+            automatic: true,
+        },
+        store_dir.clone(),
+        None,
+        None,
+    )
+    .await;
+    let _ = call_initialize(&handler_auto_no_capture).await;
+    let (is_err, body_no_cap) =
+        call_tool(&handler_auto_no_capture, "get_active_toolsets", json!({})).await;
+    assert!(!is_err, "{body_no_cap}");
+    assert!(body_no_cap.get("pending_reports").is_none());
+    assert!(
+        events_no_capture.lock().unwrap().is_empty(),
+        "capture=false must not auto-send pending reports"
+    );
+    assert!(
+        handler_manual
+            .issue_reporter()
+            .list_pending()
+            .iter()
+            .any(|r| r.id == third.id),
+        "report must remain on disk when capture=false"
+    );
+}
+
+#[tokio::test]
+async fn automatic_drain_sends_once_when_report_remains_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let store_dir = dir.path().join("pending");
+
+    let (handler_manual, _events_manual) = make_handler(
+        IssueReportingConfig::default(),
+        store_dir.clone(),
+        None,
+        None,
+    )
+    .await;
+    let stored = handler_manual
+        .issue_reporter()
+        .capture_panic(
+            "persistent removal failure",
+            Some("crates/copperpour-core/src/tools/drain_dedup.rs:12:1"),
+        )
+        .expect("stored");
+    let report_path = store_dir.join(format!("{}.json", stored.id));
+    let saved_json = std::fs::read_to_string(&report_path).expect("saved report json");
+
+    let (handler_auto, events_auto) = make_handler(
+        IssueReportingConfig {
+            enabled: true,
+            capture: true,
+            automatic: true,
+        },
+        store_dir.clone(),
+        None,
+        None,
+    )
+    .await;
+
+    // First drain via initialize sends the report once.
+    let _ = call_initialize(&handler_auto).await;
+    assert_eq!(events_auto.lock().unwrap().len(), 1);
+
+    // Simulate a removal failure leaving the same report on disk, then trigger
+    // another drain via a tool call: session_sent_signatures must prevent re-sending.
+    std::fs::write(&report_path, saved_json).expect("restore pending report file");
+    let (is_err, body) = call_tool(&handler_auto, "get_active_toolsets", json!({})).await;
+    assert!(!is_err, "{body}");
+    assert!(body.get("pending_reports").is_none());
+    assert_eq!(
+        events_auto.lock().unwrap().len(),
+        1,
+        "second drain must not re-send a signature already sent in this session"
+    );
+}
+
+#[tokio::test]
+async fn automatic_drain_skips_report_already_sent_by_report_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let store_dir = dir.path().join("pending");
+    let config_file = dir.path().join("config.toml");
+
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        store_dir.clone(),
+        Some(config_file),
+        None,
+    )
+    .await;
+    let stored = handler
+        .issue_reporter()
+        .capture_panic(
+            "explicit send followed by drain",
+            Some("crates/copperpour-core/src/tools/explicit_drain.rs:24:1"),
+        )
+        .expect("stored");
+    let report_path = store_dir.join(format!("{}.json", stored.id));
+    let saved_json = std::fs::read_to_string(&report_path).expect("saved report json");
+
+    // Explicit send with always_send: true sends once and enables automatic mode.
+    let (is_err, body) = call_tool(
+        &handler,
+        "report_issue",
+        json!({"pending_ids": [stored.id], "always_send": true}),
+    )
+    .await;
+    assert!(!is_err, "{body}");
+    assert_eq!(body["sent"].as_array().unwrap().len(), 1);
+    assert_eq!(body["always_send_enabled"], true);
+    assert_eq!(events.lock().unwrap().len(), 1);
+
+    // Simulate a removal failure leaving the same report on disk, then trigger
+    // automatic drain via a tool call: session_sent_signatures must prevent re-sending.
+    std::fs::write(&report_path, &saved_json).expect("restore pending report file");
+    let (is_err, body) = call_tool(&handler, "get_active_toolsets", json!({})).await;
+    assert!(!is_err, "{body}");
+    assert!(body.get("pending_reports").is_none());
+    assert_eq!(
+        events.lock().unwrap().len(),
+        1,
+        "automatic drain must not re-send a report already sent by report_issue"
+    );
+
+    // An explicit report_issue call for the same pending file is still honored.
+    let (is_err, body) = call_tool(
+        &handler,
+        "report_issue",
+        json!({"pending_ids": [stored.id]}),
+    )
+    .await;
+    assert!(!is_err, "{body}");
+    assert_eq!(body["sent"].as_array().unwrap().len(), 1);
+    assert_eq!(events.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn capture_tool_error_includes_prior_pending_reports_in_first_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let store_dir = dir.path().join("pending");
+
+    let (handler, _events) = make_handler(
+        IssueReportingConfig::default(),
+        store_dir.clone(),
+        None,
+        None,
+    )
+    .await;
+    let prior = handler
+        .issue_reporter()
+        .capture_panic(
+            "prior panic",
+            Some("crates/copperpour-core/src/tools/prior.rs:1:1"),
+        )
+        .expect("prior stored");
+
+    let notice = handler
+        .issue_reporter()
+        .capture_tool_error("add_wire", "handler_error", "boom", None, None, Vec::new())
+        .expect("first notice");
+    let reports = notice["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 2, "must include both prior and new report");
+    assert!(reports.iter().any(|r| r["id"] == prior.id));
+    assert!(reports
+        .iter()
+        .any(|r| r["payload"]["tool"].as_str() == Some("add_wire")));
+}
+
+#[tokio::test]
+async fn live_store_read_skips_notice_if_resolved_before_first_tool_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let store_dir = dir.path().join("pending");
+
+    let (handler_a, _events_a) = make_handler(
+        IssueReportingConfig::default(),
+        store_dir.clone(),
+        None,
+        None,
+    )
+    .await;
+    let stored = handler_a
+        .issue_reporter()
+        .capture_panic(
+            "resolved elsewhere",
+            Some("crates/copperpour-core/src/tools/c.rs:30:1"),
+        )
+        .expect("stored");
+
+    // Session B initializes while the report is on disk, then Session A resolves it.
+    let (handler_b, _events_b) = make_handler(
+        IssueReportingConfig::default(),
+        store_dir.clone(),
+        None,
+        None,
+    )
+    .await;
+    let _ = call_initialize(&handler_b).await;
+
+    let (is_err, _) = call_tool(
+        &handler_a,
+        "discard_pending_reports",
+        json!({"pending_ids": [stored.id]}),
+    )
+    .await;
+    assert!(!is_err);
+
+    // Session B's first tool call reads the store live and attaches no stale notice.
+    let (is_err, body) = call_tool(&handler_b, "get_active_toolsets", json!({})).await;
+    assert!(!is_err, "{body}");
+    assert!(
+        body.get("pending_reports").is_none(),
+        "already-resolved report must not surface on first tool call: {body}"
+    );
+}
+
+#[tokio::test]
+async fn report_issue_mixed_live_resolved_and_unknown_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let store_dir = dir.path().join("pending");
+    let config_file = dir.path().join("config.toml");
+
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        store_dir.clone(),
+        Some(config_file.clone()),
+        None,
+    )
+    .await;
+    let live = handler
+        .issue_reporter()
+        .capture_panic("live", Some("crates/copperpour-core/src/tools/m1.rs:1:1"))
+        .unwrap();
+    let to_send = handler
+        .issue_reporter()
+        .capture_panic("sent", Some("crates/copperpour-core/src/tools/m2.rs:2:1"))
+        .unwrap();
+    let to_discard = handler
+        .issue_reporter()
+        .capture_panic("disc", Some("crates/copperpour-core/src/tools/m3.rs:3:1"))
+        .unwrap();
+
+    let (is_err, first_send) = call_tool(
+        &handler,
+        "report_issue",
+        json!({"pending_ids": [to_send.id]}),
+    )
+    .await;
+    assert!(!is_err, "{first_send}");
+    let first_event_id = first_send["sent"][0]["event_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (is_err, _) = call_tool(
+        &handler,
+        "discard_pending_reports",
+        json!({"pending_ids": [to_discard.id]}),
+    )
+    .await;
+    assert!(!is_err);
+
+    // Mixed call: live is sent, to_send is already_sent, to_discard is already_discarded,
+    // unknown is not_found_ids.
+    let (is_err, mixed) = call_tool(
+        &handler,
+        "report_issue",
+        json!({
+            "pending_ids": [live.id, to_send.id, to_discard.id, "rep_unknown"],
+            "always_send": true
+        }),
+    )
+    .await;
+    assert!(!is_err, "{mixed}");
+    assert_eq!(mixed["sent"].as_array().unwrap().len(), 1);
+    assert_eq!(mixed["sent"][0]["pending_id"], live.id);
+    assert_eq!(
+        mixed["already_sent"],
+        json!([{"pending_id": to_send.id, "event_id": first_event_id}])
+    );
+    assert_eq!(mixed["already_discarded"], json!([to_discard.id]));
+    assert_eq!(mixed["not_found_ids"], json!(["rep_unknown"]));
+    assert_eq!(mixed["always_send_enabled"], true);
+    assert_eq!(mixed["remaining_pending"], 0);
+    assert_eq!(events.lock().unwrap().len(), 2);
 }
 
 const WRITER_ROLE: &str = "COPPERPOUR_TEST_PENDING_STORE_ROLE";

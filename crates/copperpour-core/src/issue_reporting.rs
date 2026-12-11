@@ -37,6 +37,9 @@ pub const VALID_CATEGORIES: &[&str] = &[
 pub const MAX_PENDING_REPORTS: usize = 20;
 
 #[cfg(feature = "issue-reporting")]
+pub const MAX_RESOLVED_REPORTS: usize = 100;
+
+#[cfg(feature = "issue-reporting")]
 pub const MAX_PENDING_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 fn default_true() -> bool {
@@ -811,6 +814,26 @@ mod imp {
             .or_else(|| crate::app_dirs::user_state_dir().map(|d| d.join("pending_reports")))
     }
 
+    const RESOLVED_HISTORY_FILE: &str = ".resolved.json";
+
+    /// How a previously pending report was resolved.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum PendingReportResolution {
+        Sent,
+        Discarded,
+    }
+
+    /// Record of a pending report ID that was already sent or discarded.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ResolvedPendingReport {
+        pub id: String,
+        pub resolution: PendingReportResolution,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub event_id: Option<String>,
+        pub resolved_at_ms: u64,
+    }
+
     /// File-backed store for scrubbed pending reports.
     #[derive(Debug, Clone)]
     pub struct PendingReportStore {
@@ -835,6 +858,13 @@ mod imp {
             let mut reports = Vec::new();
             for entry in entries.flatten() {
                 let path = entry.path();
+                if path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with('.'))
+                {
+                    continue;
+                }
                 if path.extension().and_then(|e| e.to_str()) != Some("json") {
                     continue;
                 }
@@ -852,6 +882,90 @@ mod imp {
             }
             reports.sort_by_key(|r| r.updated_at_ms);
             reports
+        }
+
+        /// Load non-expired records of recently sent or discarded report IDs.
+        pub fn list_resolved(&self) -> Vec<ResolvedPendingReport> {
+            self.load_resolved_unlocked(unix_ms())
+        }
+
+        /// Map of non-expired resolved report IDs to their resolution records.
+        pub fn resolved_map(&self) -> BTreeMap<String, ResolvedPendingReport> {
+            self.list_resolved()
+                .into_iter()
+                .map(|entry| (entry.id.clone(), entry))
+                .collect()
+        }
+
+        fn resolved_path(&self) -> PathBuf {
+            self.dir.join(RESOLVED_HISTORY_FILE)
+        }
+
+        fn load_resolved_unlocked(&self, now: u64) -> Vec<ResolvedPendingReport> {
+            let Ok(content) = std::fs::read_to_string(self.resolved_path()) else {
+                return Vec::new();
+            };
+            let Ok(mut entries) = serde_json::from_str::<Vec<ResolvedPendingReport>>(&content)
+            else {
+                return Vec::new();
+            };
+            entries.retain(|r| now.saturating_sub(r.resolved_at_ms) <= MAX_PENDING_AGE_MS);
+            entries.sort_by_key(|r| r.resolved_at_ms);
+            entries
+        }
+
+        fn write_resolved_unlocked(&self, entries: &[ResolvedPendingReport]) -> anyhow::Result<()> {
+            let path = self.resolved_path();
+            let tmp = self
+                .dir
+                .join(format!(".resolved.{}.tmp", uuid::Uuid::new_v4().simple()));
+            let serialized = serde_json::to_string_pretty(entries)?;
+
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let write_res = (|| -> anyhow::Result<()> {
+                let mut file = options.open(&tmp)?;
+                file.write_all(serialized.as_bytes())?;
+                file.sync_all()?;
+                drop(file);
+                std::fs::rename(&tmp, &path)?;
+                Ok(())
+            })();
+            if let Err(err) = write_res {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(err);
+            }
+
+            let readback = std::fs::read_to_string(&path)?;
+            let parsed: Vec<ResolvedPendingReport> = serde_json::from_str(&readback)?;
+            if parsed != entries {
+                anyhow::bail!("resolved pending-report history readback mismatch");
+            }
+            Ok(())
+        }
+
+        fn record_resolved_unlocked(
+            &self,
+            new_entries: &[ResolvedPendingReport],
+        ) -> anyhow::Result<()> {
+            if new_entries.is_empty() {
+                return Ok(());
+            }
+            let now = unix_ms();
+            let mut entries = self.load_resolved_unlocked(now);
+            let replacing: HashSet<&str> = new_entries.iter().map(|e| e.id.as_str()).collect();
+            entries.retain(|e| !replacing.contains(e.id.as_str()));
+            entries.extend(new_entries.iter().cloned());
+            entries.sort_by_key(|e| e.resolved_at_ms);
+            while entries.len() > MAX_RESOLVED_REPORTS {
+                entries.remove(0);
+            }
+            self.write_resolved_unlocked(&entries)
         }
 
         /// Store or deduplicate (by `signature`) a scrubbed pending report,
@@ -905,6 +1019,62 @@ mod imp {
             all: bool,
         ) -> anyhow::Result<(Vec<String>, Vec<String>)> {
             let _lock = self.lock()?;
+            self.remove_unlocked(ids, all)
+        }
+
+        /// Remove sent report IDs and record each `(id, event_id)` in resolved
+        /// history so later calls on stale notices return `already_sent`.
+        pub fn remove_and_record_sent(
+            &self,
+            sent: &[(String, String)],
+        ) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+            let _lock = self.lock()?;
+            let ids: Vec<String> = sent.iter().map(|(id, _)| id.clone()).collect();
+            let (removed, not_found) = self.remove_unlocked(&ids, false)?;
+            let now = unix_ms();
+            let records: Vec<ResolvedPendingReport> = sent
+                .iter()
+                .filter(|(id, _)| is_safe_report_id(id))
+                .map(|(id, event_id)| ResolvedPendingReport {
+                    id: id.clone(),
+                    resolution: PendingReportResolution::Sent,
+                    event_id: Some(event_id.clone()),
+                    resolved_at_ms: now,
+                })
+                .collect();
+            self.record_resolved_unlocked(&records)?;
+            Ok((removed, not_found))
+        }
+
+        /// Remove discarded report IDs (or all if `all` is true) and record
+        /// removed IDs in resolved history so later calls return
+        /// `already_discarded`.
+        pub fn remove_and_record_discarded(
+            &self,
+            ids: &[String],
+            all: bool,
+        ) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+            let _lock = self.lock()?;
+            let (removed, not_found) = self.remove_unlocked(ids, all)?;
+            let now = unix_ms();
+            let records: Vec<ResolvedPendingReport> = removed
+                .iter()
+                .map(|id| ResolvedPendingReport {
+                    id: id.clone(),
+                    resolution: PendingReportResolution::Discarded,
+                    event_id: None,
+                    resolved_at_ms: now,
+                })
+                .collect();
+            self.record_resolved_unlocked(&records)?;
+            Ok((removed, not_found))
+        }
+
+        fn remove_unlocked(
+            &self,
+            ids: &[String],
+            all: bool,
+        ) -> anyhow::Result<(Vec<String>, Vec<String>)> {
             let existing = self.list();
             let target_ids: Vec<String> = if all {
                 existing.iter().map(|r| r.id.clone()).collect()
@@ -1351,6 +1521,31 @@ mod imp {
             Ok(sent_id.to_string())
         }
 
+        /// Explicitly send a pending report and claim its signature in
+        /// `session_sent_signatures` before sending (releasing the claim if
+        /// sending fails and this call inserted it). Unlike
+        /// `drain_pending_if_automatic`, an explicit send is never skipped if
+        /// the signature was already sent, while automatic drain will not
+        /// re-send the report if it remains on disk.
+        pub(crate) fn send_pending_report(&self, report: &PendingReport) -> anyhow::Result<String> {
+            let inserted = self
+                .session_sent_signatures
+                .lock()
+                .map(|mut set| set.insert(report.signature.clone()))
+                .unwrap_or(false);
+            match self.send_payload(&report.payload, Some(&report.signature)) {
+                Ok(event_id) => Ok(event_id),
+                Err(err) => {
+                    if inserted {
+                        if let Ok(mut set) = self.session_sent_signatures.lock() {
+                            set.remove(&report.signature);
+                        }
+                    }
+                    Err(err)
+                }
+            }
+        }
+
         /// Capture a panic according to the current config:
         /// - `!enabled || !capture`: do nothing.
         /// - `automatic`: send once per signature per session, store nothing.
@@ -1459,7 +1654,12 @@ mod imp {
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
-                Some(build_pending_reports_notice_json(&[stored]))
+                let reports = self.list_pending();
+                if reports.is_empty() {
+                    Some(build_pending_reports_notice_json(&[stored]))
+                } else {
+                    Some(build_pending_reports_notice_json(&reports))
+                }
             } else {
                 None
             }
@@ -1502,11 +1702,56 @@ mod imp {
                 .unwrap_or_default()
         }
 
-        /// Build the `initialize` instructions notice for any pending reports
-        /// from a previous session, and mark the session as already asked.
-        pub fn initialize_pending_notice(&self) -> Option<String> {
+        /// When `issue_reporting.automatic = true` (and capture/enabled are on),
+        /// send any pending reports already on disk and record them as sent so
+        /// they are never shown in a prompt or treated as unknown later.
+        pub fn drain_pending_if_automatic(&self) -> Vec<(String, String)> {
+            let cfg = self.effective_config();
+            if !cfg.enabled || !cfg.capture || !cfg.automatic {
+                return Vec::new();
+            }
+            let Some(store) = self.store.as_ref() else {
+                return Vec::new();
+            };
+            let pending = store.list();
+            if pending.is_empty() {
+                return Vec::new();
+            }
+            let mut sent = Vec::new();
+            for report in pending {
+                let claimed = self
+                    .session_sent_signatures
+                    .lock()
+                    .map(|mut set| set.insert(report.signature.clone()))
+                    .unwrap_or(false);
+                if !claimed {
+                    continue;
+                }
+                if let Ok(event_id) = self.send_payload(&report.payload, Some(&report.signature)) {
+                    sent.push((report.id, event_id));
+                } else if let Ok(mut set) = self.session_sent_signatures.lock() {
+                    set.remove(&report.signature);
+                }
+            }
+            if !sent.is_empty() {
+                let _ = store.remove_and_record_sent(&sent);
+            }
+            sent
+        }
+
+        /// Read live pending reports from disk for attachment to a tool result
+        /// (at most once per session). When `automatic = true`, drains them to
+        /// Sentry instead of returning a prompt.
+        pub fn take_pending_notice_for_tool_result(&self) -> Option<Value> {
             let cfg = self.effective_config();
             if !cfg.enabled || !cfg.capture {
+                return None;
+            }
+            if cfg.automatic {
+                let _ = self.drain_pending_if_automatic();
+                return None;
+            }
+            if self.notice_shown_this_session.load(Ordering::Acquire) {
                 return None;
             }
             let pending = self.list_pending();
@@ -1520,7 +1765,7 @@ mod imp {
             {
                 return None;
             }
-            Some(format_pending_reports_notice_text(&pending))
+            Some(build_pending_reports_notice_json(&pending))
         }
 
         /// Resolved config path used when persisting `always_send` / `never_ask`.
@@ -1580,7 +1825,7 @@ mod imp {
             "choices": {
                 "send": "Call report_issue(pending_ids: [...]) to send these reports and return their Sentry event IDs.",
                 "discard": "Call discard_pending_reports(pending_ids: [...]) to delete them without sending.",
-                "always_send": "Call report_issue(pending_ids: [...], always_send: true) to set issue_reporting.automatic = true and send these; future reports will send automatically without storing.",
+                "always_send": "Call report_issue(pending_ids: [...], always_send: true) to set issue_reporting.automatic = true, send these and any reports still pending, and send future reports automatically without storing.",
                 "never_ask": "Call discard_pending_reports(pending_ids: [...], never_ask: true) to set issue_reporting.capture = false and stop storing reports."
             }
         })
@@ -2645,6 +2890,187 @@ mod imp {
             assert!(
                 !is_panic_hook_installed(),
                 "unit tests must not install the process-global Sentry panic hook"
+            );
+        }
+
+        #[test]
+        fn resolved_history_is_ignored_by_list_bounded_and_prunes_expired() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = PendingReportStore::new(dir.path().to_path_buf());
+
+            // Record MAX_RESOLVED_REPORTS + 5 sent entries; oldest 5 must be pruned.
+            let entries: Vec<(String, String)> = (0..(MAX_RESOLVED_REPORTS + 5))
+                .map(|i| (format!("rep_{i:04}"), format!("evt_{i:04}")))
+                .collect();
+            for pair in &entries {
+                store
+                    .remove_and_record_sent(std::slice::from_ref(pair))
+                    .expect("record sent");
+            }
+
+            assert!(
+                store.list().is_empty(),
+                ".resolved.json must not appear as a pending report in list()"
+            );
+
+            // A dotfile holding a valid PendingReport JSON must also be skipped by list().
+            let sample = store
+                .upsert(
+                    "sig:dotfile-check",
+                    "dotfile check",
+                    IssueReportPayload {
+                        category: "tool_error".to_string(),
+                        report_type: "bug".to_string(),
+                        summary: "dotfile check".to_string(),
+                        tool: Some("get_pcb_info".to_string()),
+                        argument: None,
+                        capability: None,
+                        expected: None,
+                        actual: None,
+                        error_kind: Some("handler_error".to_string()),
+                        workaround: None,
+                        source: "tool_error".to_string(),
+                        version: "0.19.0".to_string(),
+                        features: vec![],
+                        os: "linux".to_string(),
+                        arch: "x86_64".to_string(),
+                        kicad_version: None,
+                        kicad_cli_version: None,
+                        transport: "stdio".to_string(),
+                        recent_calls: vec![],
+                        occurrences: 1,
+                    },
+                )
+                .expect("sample upsert");
+            let sample_json = serde_json::to_string_pretty(&sample).unwrap();
+            store.remove(&[sample.id], false).expect("remove sample");
+            std::fs::write(store.dir().join(".hidden.json"), sample_json).unwrap();
+            assert!(
+                store.list().is_empty(),
+                "dotfiles must be ignored by list() even if they hold valid PendingReport JSON"
+            );
+            let resolved = store.list_resolved();
+            assert_eq!(resolved.len(), MAX_RESOLVED_REPORTS);
+            assert!(
+                !resolved.iter().any(|r| r.id == "rep_0000"),
+                "oldest entries must be evicted beyond MAX_RESOLVED_REPORTS"
+            );
+            assert!(
+                resolved
+                    .iter()
+                    .any(|r| r.id == format!("rep_{:04}", MAX_RESOLVED_REPORTS + 4)),
+                "newest entry must be retained"
+            );
+
+            // Expired entries in .resolved.json are filtered out by list_resolved().
+            let mut with_expired = resolved;
+            with_expired.push(ResolvedPendingReport {
+                id: "rep_expired".to_string(),
+                resolution: PendingReportResolution::Discarded,
+                event_id: None,
+                resolved_at_ms: 1,
+            });
+            std::fs::write(
+                store.resolved_path(),
+                serde_json::to_string_pretty(&with_expired).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                !store.resolved_map().contains_key("rep_expired"),
+                "expired resolved entry must be filtered out"
+            );
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // Re-write through store so mode 0600 is enforced.
+                store
+                    .remove_and_record_sent(&[("rep_perm".to_string(), "evt_perm".to_string())])
+                    .expect("record perm");
+                let mode = std::fs::metadata(store.resolved_path())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(mode, 0o600, ".resolved.json must have 0600 permissions");
+            }
+        }
+
+        #[test]
+        fn send_pending_report_releases_claim_on_failure_and_preserves_prior_claim() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = PendingReportStore::new(dir.path().to_path_buf());
+            let make_report = |sig: &str| {
+                store
+                    .upsert(
+                        sig,
+                        "test failure",
+                        IssueReportPayload {
+                            category: "crash".to_string(),
+                            report_type: "bug".to_string(),
+                            summary: "test failure".to_string(),
+                            tool: None,
+                            argument: None,
+                            capability: None,
+                            expected: None,
+                            actual: None,
+                            error_kind: Some("panic".to_string()),
+                            workaround: None,
+                            source: "panic".to_string(),
+                            version: "0.17.0".to_string(),
+                            features: vec!["issue-reporting".to_string()],
+                            os: "linux".to_string(),
+                            arch: "x86_64".to_string(),
+                            kicad_version: None,
+                            kicad_cli_version: None,
+                            transport: "stdio".to_string(),
+                            recent_calls: vec![],
+                            occurrences: 1,
+                        },
+                    )
+                    .expect("upsert")
+            };
+
+            let report_new = make_report("sig-release-on-fail");
+            let report_existing = make_report("sig-already-claimed");
+
+            let reporter = IssueReporter::with_overrides(
+                IssueReportingConfig {
+                    enabled: false,
+                    capture: true,
+                    automatic: false,
+                },
+                None,
+                Some(dir.path().to_path_buf()),
+                None,
+                None,
+                "stdio".to_string(),
+                None,
+            );
+            reporter
+                .session_sent_signatures
+                .lock()
+                .unwrap()
+                .insert(report_existing.signature.clone());
+
+            assert!(reporter.send_pending_report(&report_new).is_err());
+            assert!(
+                !reporter
+                    .session_sent_signatures
+                    .lock()
+                    .unwrap()
+                    .contains(&report_new.signature),
+                "failed send_pending_report must release a signature it newly claimed"
+            );
+
+            assert!(reporter.send_pending_report(&report_existing).is_err());
+            assert!(
+                reporter
+                    .session_sent_signatures
+                    .lock()
+                    .unwrap()
+                    .contains(&report_existing.signature),
+                "failed send_pending_report must not release a signature claimed earlier"
             );
         }
     }

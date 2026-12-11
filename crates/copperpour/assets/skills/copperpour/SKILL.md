@@ -70,14 +70,16 @@ For scenario-specific playbooks (CLI/binary/guidance drift, IPC/endpoints/`AS_NO
 
 When you encounter a Copperpour bug (`wrong_result`, `bad_refusal`, `crash`, `docs_or_guidance`) or a missing capability (`missing_tool`, `missing_argument`), offer to report it via `report_issue` (no GitHub account needed). Always show the user the exact free-text summary/details first and **never send without the user's approval**.
 
-When `initialize` instructions or a tool result includes a `pending_reports` notice
+When a tool result includes a `pending_reports` notice
 (locally captured panics, `handler_error`, `mutation_outcome_uncertain`, or tool-marked
 `ipc_outcome_unknown` results), show the user each report's summary and exact payload
 and ask them to choose one of all four options:
 
 1. **Send**: `report_issue(pending_ids: [...])` — sends the reports and returns their Sentry event IDs.
 2. **Discard**: `discard_pending_reports(pending_ids: [...])` — deletes them without sending.
-3. **Always send**: `report_issue(pending_ids: [...], always_send: true)` — sets `issue_reporting.automatic = true` and sends these; future crash/error reports send automatically without storing.
+3. **Always send**: `report_issue(pending_ids: [...], always_send: true)` — sets
+   `issue_reporting.automatic = true`, sends these and any reports still pending, and
+   sends future crash/error reports automatically without storing.
 4. **Never ask**: `discard_pending_reports(pending_ids: [...], never_ask: true)` — sets `issue_reporting.capture = false` and stops storing crash/error reports.
 
 Never send pending reports without the user's answer. If the user does not choose, leave them pending for the next session without asking again in the same session.
