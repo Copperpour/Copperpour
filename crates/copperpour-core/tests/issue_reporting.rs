@@ -125,6 +125,13 @@ async fn add_layer_refusals_add_no_report() {
             "'F.Cu' is already in the board's layer table. Nothing was written.",
         ),
         (
+            "Rescue",
+            None,
+            "layer_name",
+            "KiCad loads a board's Rescue layer but drops it at its next save. \
+             Nothing was written.",
+        ),
+        (
             "User.1",
             Some("signal"),
             "layer_type",
