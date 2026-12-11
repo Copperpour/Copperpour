@@ -28,6 +28,7 @@ use crate::tools::{
     require_str, write_if_unchanged, ToolContext, ToolDef,
 };
 use anyhow::Context;
+use copperpour_sexp::parser::MAX_NESTING_DEPTH;
 use copperpour_sexp::writer::read_consistent;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -1886,6 +1887,50 @@ enum Node {
     Binary(&'static str, Box<Node>, Box<Node>),
 }
 
+impl Node {
+    /// Whether this node has no child nodes, so dropping it recurses no further.
+    fn is_leaf(&self) -> bool {
+        match self {
+            Node::Number(_) | Node::Str | Node::Ident(_) => true,
+            Node::Call(_, arguments) => arguments.is_empty(),
+            Node::Negate(_) | Node::Not(_) | Node::Member(..) | Node::Binary(..) => false,
+        }
+    }
+
+    /// Move the children of this node that have children of their own into
+    /// `into`; the others are dropped where they are.
+    fn detach_children(&mut self, into: &mut Vec<Node>) {
+        let mut detach = |child: &mut Node| {
+            if !child.is_leaf() {
+                into.push(std::mem::replace(child, Node::Str));
+            }
+        };
+        match self {
+            Node::Negate(inner) | Node::Not(inner) => detach(inner),
+            Node::Member(left, right) | Node::Binary(_, left, right) => {
+                detach(left);
+                detach(right);
+            }
+            Node::Call(_, arguments) => arguments.iter_mut().for_each(detach),
+            Node::Number(_) | Node::Str | Node::Ident(_) => {}
+        }
+    }
+}
+
+/// Drops the tree one node at a time. A chain such as `a && b && c ...` is
+/// parsed in a loop, without recursion, but builds a tree as deep as the chain
+/// is long, and the default recursive drop of 10,000 terms overflows a 2 MiB
+/// stack (#1399).
+impl Drop for Node {
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        self.detach_children(&mut pending);
+        while let Some(mut node) = pending.pop() {
+            node.detach_children(&mut pending);
+        }
+    }
+}
+
 /// The precedence `grammar.lemon` gives a binary operator, lowest first, and
 /// whether it is non-associative.
 fn binary(lexeme: &Lexeme) -> Option<(&'static str, u8, bool)> {
@@ -1907,6 +1952,8 @@ const SIGN_BINDS: u8 = 7;
 struct ExpressionParser {
     lexemes: Vec<Lexeme>,
     at: usize,
+    /// How many calls of [`ExpressionParser::expression`] are open.
+    depth: usize,
 }
 
 impl ExpressionParser {
@@ -1920,7 +1967,25 @@ impl ExpressionParser {
         lexeme
     }
 
+    /// Every recursion of the parser goes through here, so counting the open
+    /// calls bounds its stack. Past [`MAX_NESTING_DEPTH`] levels below the top
+    /// one the expression is refused instead of overflowing the stack (#1399).
+    /// KiCad's own parser is lemon's, with the default stack of 100 entries
+    /// (`grammar.lemon` sets no `%stack_size`): kicad-cli 10.0.8 drops a rules
+    /// file whose condition nests 97 parentheses.
     fn expression(&mut self, lowest: u8) -> Result<Node, String> {
+        if self.depth > MAX_NESTING_DEPTH {
+            return Err(format!(
+                "the expression is nested deeper than {MAX_NESTING_DEPTH} levels"
+            ));
+        }
+        self.depth += 1;
+        let node = self.operators(lowest);
+        self.depth -= 1;
+        node
+    }
+
+    fn operators(&mut self, lowest: u8) -> Result<Node, String> {
         let mut left = self.prefix()?;
         while let Some((op, binds, non_associative)) = binary(self.peek()) {
             if binds < lowest {
@@ -1961,9 +2026,10 @@ impl ExpressionParser {
                 } else {
                     // `squashParamList`: the left spine of a comma list.
                     let mut list = self.expression(1)?;
-                    while let Node::Binary(",", rest, last) = list {
-                        arguments.push(*last);
-                        list = *rest;
+                    while let Node::Binary(",", rest, last) = &mut list {
+                        arguments.push(std::mem::replace(&mut **last, Node::Str));
+                        let rest = std::mem::replace(&mut **rest, Node::Str);
+                        list = rest;
                     }
                     arguments.push(list);
                     arguments.reverse();
@@ -2001,121 +2067,134 @@ struct Codegen<'a> {
 }
 
 impl Codegen<'_> {
-    fn visit(&mut self, node: &Node) -> Result<(), String> {
-        match node {
-            Node::Number(unit) => {
-                self.numbers += 1;
-                match unit {
-                    Some(unit) => {
-                        self.first_unit.get_or_insert(*unit);
+    /// Walks the tree depth first, left before right, with its own stack: a
+    /// chain such as `a && b && c ...` is as deep as it is long (#1399), as
+    /// `COMPILER::generateUCode` in KiCad's `libeval_compiler.cpp` walks it.
+    fn visit(&mut self, root: &Node) -> Result<(), String> {
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            match node {
+                Node::Number(unit) => {
+                    self.numbers += 1;
+                    match unit {
+                        Some(unit) => {
+                            self.first_unit.get_or_insert(*unit);
+                        }
+                        None => self.bare_number = true,
                     }
-                    None => self.bare_number = true,
                 }
-                Ok(())
+                Node::Negate(inner) => {
+                    self.numbers += 1;
+                    pending.push(inner);
+                }
+                Node::Not(inner) => pending.push(inner),
+                Node::Str => {}
+                Node::Ident(name) if is_item(name) => {}
+                Node::Ident(name) => {
+                    return Err(format!(
+                        "'{name}' is not an item; KiCad's are A, B, AB, L and null"
+                    ))
+                }
+                Node::Call(name, _) => {
+                    return Err(format!("{name}() is called on no item, as in A.{name}()"))
+                }
+                Node::Binary(_, left, right) => {
+                    pending.push(right);
+                    pending.push(left);
+                }
+                Node::Member(item, field) => {
+                    pending.extend(self.member(item, field)?.iter().rev());
+                }
             }
-            Node::Negate(inner) => {
-                self.numbers += 1;
-                self.visit(inner)
+        }
+        Ok(())
+    }
+
+    /// Checks `item.field`; gives the arguments of a function call to walk next.
+    fn member<'n>(&mut self, item: &'n Node, field: &'n Node) -> Result<&'n [Node], String> {
+        let Node::Ident(item) = item else {
+            return Err("a property or function must follow an item, as in A.Type".into());
+        };
+        match field {
+            Node::Ident(property) => {
+                if let Some(dependency) = self.dependency {
+                    let independent: &[&str] = match dependency {
+                        RuleDependency::NetNames => &["NetClass", "ComponentClass", "Type"],
+                        RuleDependency::FootprintSheets {
+                            dynamic_component_classes: true,
+                        } => &["NetClass", "NetName", "Type"],
+                        RuleDependency::FootprintSheets { .. } => ITEM_FIELDS,
+                    };
+                    if !independent
+                        .iter()
+                        .any(|name| property.eq_ignore_ascii_case(name))
+                    {
+                        return Err(format!("cannot classify rule property {property}"));
+                    }
+                }
+                let item_field = ITEM_FIELDS
+                    .iter()
+                    .any(|field| field.eq_ignore_ascii_case(property));
+                if item.eq_ignore_ascii_case("null") {
+                    Ok(&[])
+                } else if item_field && is_item(item) {
+                    if matches!(item.as_str(), "A" | "B") {
+                        Ok(&[])
+                    } else {
+                        Err(format!("'{item}.{property}' is read for A and B only"))
+                    }
+                } else if is_item(item) {
+                    self.properties.insert(property.clone());
+                    Ok(&[])
+                } else {
+                    Err(format!(
+                        "'{item}' is not an item; KiCad's are A, B, AB, L and null"
+                    ))
+                }
             }
-            Node::Not(inner) => self.visit(inner),
-            Node::Str => Ok(()),
-            Node::Ident(name) if is_item(name) => Ok(()),
-            Node::Ident(name) => Err(format!(
-                "'{name}' is not an item; KiCad's are A, B, AB, L and null"
-            )),
-            Node::Call(name, _) => Err(format!("{name}() is called on no item, as in A.{name}()")),
-            Node::Binary(_, left, right) => {
-                self.visit(left)?;
-                self.visit(right)
-            }
-            Node::Member(item, field) => {
-                let Node::Ident(item) = &**item else {
-                    return Err("a property or function must follow an item, as in A.Type".into());
+            Node::Call(function, arguments) => {
+                let dependent: &[&str] = match self.dependency {
+                    Some(RuleDependency::NetNames) => &["inDiffPair", "isCoupledDiffPair"],
+                    Some(RuleDependency::FootprintSheets {
+                        dynamic_component_classes: true,
+                    }) => &[
+                        "memberOfSheet",
+                        "memberOfSheetOrChildren",
+                        "hasComponentClass",
+                    ],
+                    Some(RuleDependency::FootprintSheets { .. }) => {
+                        &["memberOfSheet", "memberOfSheetOrChildren"]
+                    }
+                    None => &[],
                 };
-                match &**field {
-                    Node::Ident(property) => {
-                        if let Some(dependency) = self.dependency {
-                            let independent: &[&str] = match dependency {
-                                RuleDependency::NetNames => &["NetClass", "ComponentClass", "Type"],
-                                RuleDependency::FootprintSheets {
-                                    dynamic_component_classes: true,
-                                } => &["NetClass", "NetName", "Type"],
-                                RuleDependency::FootprintSheets { .. } => ITEM_FIELDS,
-                            };
-                            if !independent
-                                .iter()
-                                .any(|name| property.eq_ignore_ascii_case(name))
-                            {
-                                return Err(format!("cannot classify rule property {property}"));
-                            }
-                        }
-                        let item_field = ITEM_FIELDS
-                            .iter()
-                            .any(|field| field.eq_ignore_ascii_case(property));
-                        if item.eq_ignore_ascii_case("null") {
-                            Ok(())
-                        } else if item_field && is_item(item) {
-                            if matches!(item.as_str(), "A" | "B") {
-                                Ok(())
-                            } else {
-                                Err(format!("'{item}.{property}' is read for A and B only"))
-                            }
-                        } else if is_item(item) {
-                            self.properties.insert(property.clone());
-                            Ok(())
-                        } else {
-                            Err(format!(
-                                "'{item}' is not an item; KiCad's are A, B, AB, L and null"
-                            ))
-                        }
-                    }
-                    Node::Call(function, arguments) => {
-                        let dependent: &[&str] = match self.dependency {
-                            Some(RuleDependency::NetNames) => &["inDiffPair", "isCoupledDiffPair"],
-                            Some(RuleDependency::FootprintSheets {
-                                dynamic_component_classes: true,
-                            }) => &[
-                                "memberOfSheet",
-                                "memberOfSheetOrChildren",
-                                "hasComponentClass",
-                            ],
-                            Some(RuleDependency::FootprintSheets { .. }) => {
-                                &["memberOfSheet", "memberOfSheetOrChildren"]
-                            }
-                            None => &[],
-                        };
-                        if dependent
-                            .iter()
-                            .any(|name| function.eq_ignore_ascii_case(name))
-                        {
-                            return Err(format!("rule calls {function}()"));
-                        }
-                        if !is_item(item) {
-                            return Err(format!(
-                                "'{item}' is not an item; KiCad's are A, B, AB, L and null"
-                            ));
-                        }
-                        let Some((_, takes)) = FUNCTIONS
-                            .iter()
-                            .find(|(name, _)| name.eq_ignore_ascii_case(function))
-                        else {
-                            return Err(format!("'{function}' is not a function KiCad 10 knows"));
-                        };
-                        if arguments.len() < *takes {
-                            return Err(format!(
-                                "{function}() takes {takes} argument{}",
-                                if *takes == 1 { "" } else { "s" }
-                            ));
-                        }
-                        arguments
-                            .iter()
-                            .try_for_each(|argument| self.visit(argument))
-                    }
-                    _ => Err(format!(
-                        "only a property or a function can follow '{item}.'"
-                    )),
+                if dependent
+                    .iter()
+                    .any(|name| function.eq_ignore_ascii_case(name))
+                {
+                    return Err(format!("rule calls {function}()"));
                 }
+                if !is_item(item) {
+                    return Err(format!(
+                        "'{item}' is not an item; KiCad's are A, B, AB, L and null"
+                    ));
+                }
+                let Some((_, takes)) = FUNCTIONS
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(function))
+                else {
+                    return Err(format!("'{function}' is not a function KiCad 10 knows"));
+                };
+                if arguments.len() < *takes {
+                    return Err(format!(
+                        "{function}() takes {takes} argument{}",
+                        if *takes == 1 { "" } else { "s" }
+                    ));
+                }
+                Ok(arguments)
             }
+            _ => Err(format!(
+                "only a property or a function can follow '{item}.'"
+            )),
         }
     }
 }
@@ -2145,7 +2224,11 @@ fn check_expression_with_policy(
     if lexemes.first() == Some(&Lexeme::End) {
         return Ok(Quantity::Unitless);
     }
-    let mut parser = ExpressionParser { lexemes, at: 0 };
+    let mut parser = ExpressionParser {
+        lexemes,
+        at: 0,
+        depth: 0,
+    };
     let tree = parser.expression(1)?;
     if *parser.peek() != Lexeme::End {
         return Err("syntax error".to_string());
@@ -2547,6 +2630,115 @@ mod tests {
             );
             assert_eq!(rules_of(&board).unwrap(), before, "{says}");
         }
+    }
+
+    /// `depth` copies of `open` before `inner` and of `close` after it.
+    fn nested_in(open: &str, close: &str, depth: usize, inner: &str) -> String {
+        format!("{}{inner}{}", open.repeat(depth), close.repeat(depth))
+    }
+
+    fn too_deep() -> Result<(), String> {
+        Err(format!(
+            "the expression is nested deeper than {MAX_NESTING_DEPTH} levels"
+        ))
+    }
+
+    fn checked(text: &str) -> Result<(), String> {
+        check_expression(text, Resolver::Pcb, &mut BTreeSet::new()).map(|_| ())
+    }
+
+    /// #1399: each recursive form KiCad's grammar has, at the limit and one
+    /// level past it.
+    #[test]
+    fn an_expression_nested_to_the_limit_is_read_and_one_level_more_is_refused() {
+        for (open, close) in [("(", ")"), ("!", ""), ("-", ""), ("+", "")] {
+            let at = nested_in(open, close, MAX_NESTING_DEPTH, "1mm");
+            assert_eq!(checked(&at), Ok(()), "{open}");
+            let past = nested_in(open, close, MAX_NESTING_DEPTH + 1, "1mm");
+            assert_eq!(checked(&past), too_deep(), "{open}");
+        }
+    }
+
+    /// #1399: on a 1 MiB stack, so without the limit, or with the tree walked
+    /// or dropped recursively, the test process aborts instead of passing. A
+    /// chain of `&&` is read in a loop and is not limited, as in KiCad.
+    #[test]
+    fn deep_and_long_expressions_are_checked_on_a_small_stack() {
+        let chain = vec!["A.Type == 'Via'"; 100_000].join(" && ");
+        let cases = [
+            nested_in("(", ")", 100_000, "A.Type == 'Via'"),
+            nested_in("!", "", 100_000, "A.Type == 'Via'"),
+            chain.clone(),
+            format!("{chain} && )"),
+        ];
+        let results = std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(move || cases.map(|text| checked(&text)))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(
+            results,
+            [
+                too_deep(),
+                too_deep(),
+                Ok(()),
+                Err("syntax error".to_string())
+            ]
+        );
+    }
+
+    /// The walk visits left before right, so the first fault reported is the
+    /// leftmost, as before the walk kept its own stack.
+    #[test]
+    fn the_leftmost_fault_is_the_one_reported() {
+        assert_eq!(
+            checked("X.Type == 'a' && Y.Type == 'b'"),
+            Err("'X' is not an item; KiCad's are A, B, AB, L and null".to_string())
+        );
+        assert_eq!(
+            checked("A.memberOfSheet(X.Type, Y.Type)"),
+            Err("'X' is not an item; KiCad's are A, B, AB, L and null".to_string())
+        );
+    }
+
+    /// #1399, served: a condition nested too deep is a fault like any other,
+    /// so `set_custom_rule` refuses it and writes nothing.
+    #[tokio::test]
+    async fn a_condition_nested_too_deep_is_refused_and_writes_nothing() {
+        let (_dir, board) = board_with(Some(RULES));
+        let mut request = dp_pairs(&board);
+        request["condition"] = json!(nested_in("(", ")", 100_000, "A.Type == 'Via'"));
+        let body = call(request).await;
+        assert_eq!(body["error"]["kind"], "plan_blocked");
+        assert!(
+            body["error"]["reasons"]
+                .to_string()
+                .contains("nested deeper than 256 levels"),
+            "{}",
+            body["error"]["reasons"]
+        );
+        assert_eq!(rules_of(&board).unwrap(), RULES);
+    }
+
+    /// #1399, served: a rule file holding such a condition is listed, with the
+    /// rule's fault, instead of ending the server.
+    #[tokio::test]
+    async fn a_listed_rule_nested_too_deep_reports_its_fault() {
+        let deep = format!(
+            "(version 1)\n(rule \"deep\"\n  (condition \"{}\")\n  (constraint clearance (min 1mm)))\n",
+            nested_in("(", ")", 100_000, "A.Type == 'Via'")
+        );
+        let (_dir, board) = board_with(Some(&deep));
+        let body = list(&board).await;
+        assert_ne!(body["is_error"], true);
+        assert!(
+            body["faults"]
+                .to_string()
+                .contains("nested deeper than 256 levels"),
+            "{}",
+            body["faults"]
+        );
     }
 
     #[tokio::test]
