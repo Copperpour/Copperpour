@@ -88,7 +88,7 @@ fn layers_canonical_names_match_kicads_own_enum() {
     assert!(checked > 90, "only {checked} layers checked");
 }
 
-/// #907 through the served dispatch: five layers added to a KiCad 10 board
+/// #907 through the served dispatch: seven layers added to a KiCad 10 board
 /// get the ids and types KiCad 10.0.8 writes for them when it resaves the
 /// board (`add_layer_kicad10.README.md`).
 #[tokio::test]
@@ -119,6 +119,8 @@ async fn add_layer_writes_the_ids_and_types_kicad_writes() {
         ("In2.Cu", Some("power")),
         ("Eco1.User", None),
         ("User.2", Some("front")),
+        ("In3.Cu", Some("jumper")),
+        ("In4.Cu", Some("mixed")),
     ] {
         let mut arguments = json!({"board": board, "layer_name": layer_name});
         if let Some(layer_type) = layer_type {

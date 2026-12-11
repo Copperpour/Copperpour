@@ -261,6 +261,20 @@ pub(super) async fn handle_add_layer(
         ));
     };
 
+    // KiCad loads `Rescue` and drops it at the next save: `formatBoardLayers`
+    // writes the copper stack and `LSET::TechAndUserUIOrder()`, which lacks it.
+    if layer_name == "Rescue" {
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: "layer_name".to_string(),
+                reason: "KiCad does not keep the Rescue layer".to_string(),
+            },
+            "KiCad loads a board's Rescue layer but drops it at its next save. \
+             Nothing was written."
+                .to_string(),
+        ));
+    }
+
     // The types KiCad 10 writes for the layer (`formatBoardLayers`): a copper
     // type on copper, `user`, `front` or `back` on `User.<n>`, and `user` on
     // the rest. The first is the default.

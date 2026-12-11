@@ -79,11 +79,13 @@ async fn served_pcb_board_refusals_return_structured_error_kinds() {
         .unwrap()
         .contains("No (layers) section found"));
 
-    // 3. add_layer: a layer the table has, or a type KiCad does not give
-    // the layer -> invalid_argument, nothing written
+    // 3. add_layer: a layer the table has, `Rescue`, which KiCad drops at its
+    // next save, or a type KiCad does not give the layer -> invalid_argument,
+    // nothing written
     let before = std::fs::read_to_string(&valid_board).unwrap();
     for (layer_name, layer_type, field) in [
         ("F.Cu", None, "layer_name"),
+        ("Rescue", None, "layer_name"),
         ("User.1", Some("signal"), "layer_type"),
         ("Edge.Cuts", Some("front"), "layer_type"),
         ("In1.Cu", Some("user"), "layer_type"),

@@ -189,7 +189,8 @@ pub fn tools() -> Vec<ToolDef> {
         tool!(
             "add_layer",
             "Add a new inner copper or technical layer to the board layer stack, under the \
-             id KiCad gives its name. Refuses a layer the board already has.",
+             id KiCad gives its name. Refuses a layer the board already has, and \
+             `Rescue`, which KiCad drops at its next save.",
             json!({
                 "type": "object",
                 "properties": {
