@@ -32,7 +32,7 @@ base64.workspace = true
 sha2.workspace = true
 reqwest = { workspace = true, optional = true }
 sentry = { workspace = true, optional = true }
-toml.workspace = true
+toml = { workspace = true, optional = true }
 dirs.workspace = true
 rusqlite = { workspace = true, optional = true }
 usvg.workspace = true
@@ -54,7 +54,7 @@ freerouting = ["dep:zip"]
 # The KiCad plugin's native Specctra export bridge: HTTP to localhost only.
 native-bridge = ["dep:reqwest"]
 # Agent issue reporting and opt-in crash/error capture to Sentry (#824).
-issue-reporting = ["dep:sentry"]
+issue-reporting = ["dep:sentry", "dep:toml"]
 
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true
