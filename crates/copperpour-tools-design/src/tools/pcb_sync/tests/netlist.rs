@@ -699,7 +699,7 @@ async fn root_prefixed_hierarchy_syncs_and_preserves_stored_paths_and_poses() {
         assert_eq!(r1.orientation.as_ref().unwrap().value_degrees, 90.0);
 
         let r3 = find_held("fp-r3");
-        assert_eq!(field_text(&r3.reference_field), "R3");
+        assert_eq!(field_text(r3.reference_field.as_ref()), "R3");
         assert_eq!(
             board_symbol_path(r3.symbol_path.as_ref()).as_deref(),
             Some(rooted(R3_REL).as_str())
@@ -716,7 +716,7 @@ async fn root_prefixed_hierarchy_syncs_and_preserves_stored_paths_and_poses() {
         assert_eq!(c1.orientation.as_ref().unwrap().value_degrees, 270.0);
 
         let c2 = find_held("fp-c2");
-        assert_eq!(field_text(&c2.reference_field), "C2");
+        assert_eq!(field_text(c2.reference_field.as_ref()), "C2");
         assert_eq!(
             board_symbol_path(c2.symbol_path.as_ref()).as_deref(),
             Some(C2_REL)
@@ -726,7 +726,7 @@ async fn root_prefixed_hierarchy_syncs_and_preserves_stored_paths_and_poses() {
     // Verify newly added C4 carries native root-relative path.
     let added = served.sent_footprints();
     assert_eq!(added.len(), 1);
-    assert_eq!(field_text(&added[0].reference_field), "C4");
+    assert_eq!(field_text(added[0].reference_field.as_ref()), "C4");
     assert_eq!(
         board_symbol_path(added[0].symbol_path.as_ref()).as_deref(),
         Some(C4_REL)

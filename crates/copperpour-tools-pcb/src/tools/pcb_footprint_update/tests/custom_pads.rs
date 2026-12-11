@@ -111,7 +111,7 @@ fn custom_layers(
 fn kicad_placed_custom_pads_match_their_library() {
     for (capture, source) in CUSTOM_PAD_CAPTURES {
         let (current, updated, changed) = custom_pads_refresh(capture, source).unwrap();
-        let reference = field_text(&current.reference_field);
+        let reference = field_text(current.reference_field.as_ref());
         assert!(changed.is_empty(), "{reference:?}: {changed:?}");
         assert!(!custom_layers(&current).is_empty(), "{reference:?}");
         assert_eq!(

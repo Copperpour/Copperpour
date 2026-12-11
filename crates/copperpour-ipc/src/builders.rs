@@ -545,18 +545,22 @@ pub fn any_is(item: &prost_types::Any, type_name: &str) -> bool {
     any_type_name(item) == type_name
 }
 
+/// The text carried by an optional KiCad board field, or `""` when the field
+/// or its text payload is absent.
+pub fn field_text(field: Option<&crate::gen::kiapi::board::types::Field>) -> &str {
+    field
+        .and_then(|field| field.text.as_ref())
+        .and_then(|text| text.text.as_ref())
+        .map(|text| text.text.as_str())
+        .unwrap_or("")
+}
+
 /// The reference designator text of a placed footprint, or `""` when the
 /// instance carries no reference field.
 pub(crate) fn footprint_reference(
     footprint: &crate::gen::kiapi::board::types::FootprintInstance,
 ) -> &str {
-    footprint
-        .reference_field
-        .as_ref()
-        .and_then(|field| field.text.as_ref())
-        .and_then(|text| text.text.as_ref())
-        .map(|text| text.text.as_str())
-        .unwrap_or("")
+    field_text(footprint.reference_field.as_ref())
 }
 
 /// The fully-qualified message name a packed `Any` declares, without the
@@ -1485,6 +1489,29 @@ pub(crate) mod tests {
             value: Vec::new(),
         };
         assert!(any_is(&bare, "kiapi.board.types.Pad"));
+    }
+
+    #[test]
+    fn field_text_reads_text_and_defaults_to_empty() {
+        assert_eq!(field_text(None), "");
+        let empty = kiapi::board::types::Field::default();
+        assert_eq!(field_text(Some(&empty)), "");
+        let no_body = kiapi::board::types::Field {
+            text: Some(kiapi::board::types::BoardText::default()),
+            ..Default::default()
+        };
+        assert_eq!(field_text(Some(&no_body)), "");
+        let populated = kiapi::board::types::Field {
+            text: Some(kiapi::board::types::BoardText {
+                text: Some(kiapi::common::types::Text {
+                    text: "R1".to_string(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(field_text(Some(&populated)), "R1");
     }
 
     /// Every layer a KiCAD 10 footprint may legally draw on has a `BoardLayer`.

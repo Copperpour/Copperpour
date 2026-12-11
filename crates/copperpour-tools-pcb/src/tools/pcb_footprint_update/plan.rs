@@ -1,6 +1,6 @@
 use super::apply::{build_updated_instance, FieldEffectsChange, Resets};
 use super::library_footprint::parse_library_footprint;
-use super::normalize::{field_text, normalized_overrides};
+use super::normalize::normalized_overrides;
 use crate::hex::encode_hex;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::library_footprint::{carries_kicad_10_0_7_fields, carries_net_ties};
@@ -525,7 +525,8 @@ pub(super) fn plan_updates(
                 continue;
             }
         };
-        let reference = field_text(&instance.reference_field);
+        let reference =
+            copperpour_ipc::builders::field_text(instance.reference_field.as_ref()).to_string();
         *reference_counts.entry(reference.clone()).or_insert(0) += 1;
         let library_id = instance
             .definition

@@ -78,13 +78,7 @@ impl KiCadIpcClient {
             if let Ok(mut fp) =
                 kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
             {
-                let ref_text = fp
-                    .reference_field
-                    .as_ref()
-                    .and_then(|f| f.text.as_ref())
-                    .and_then(|bt| bt.text.as_ref())
-                    .map(|t| t.text.as_str())
-                    .unwrap_or("");
+                let ref_text = crate::builders::footprint_reference(&fp);
                 if ref_text == reference {
                     let old = fp.position.unwrap_or_default();
                     let new_pos = crate::builders::vec2(x, y);
@@ -322,13 +316,7 @@ impl KiCadIpcClient {
             if let Ok(mut fp) =
                 kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
             {
-                let ref_text = fp
-                    .reference_field
-                    .as_ref()
-                    .and_then(|f| f.text.as_ref())
-                    .and_then(|bt| bt.text.as_ref())
-                    .map(|t| t.text.as_str())
-                    .unwrap_or("");
+                let ref_text = crate::builders::footprint_reference(&fp);
                 if ref_text == reference {
                     let old_deg = fp
                         .orientation
@@ -410,13 +398,7 @@ impl KiCadIpcClient {
                 }
                 let mut footprint =
                     kiapi::board::types::FootprintInstance::decode(item.value.as_slice())?;
-                let reference = footprint
-                    .reference_field
-                    .as_ref()
-                    .and_then(|field| field.text.as_ref())
-                    .and_then(|text| text.text.as_ref())
-                    .map(|text| text.text.as_str())
-                    .unwrap_or("");
+                let reference = crate::builders::footprint_reference(&footprint);
                 let Some(target) = placements
                     .iter()
                     .find(|placement| placement.reference == reference)
@@ -487,13 +469,7 @@ impl KiCadIpcClient {
                 continue;
             }
             let footprint = kiapi::board::types::FootprintInstance::decode(item.value.as_slice())?;
-            let reference = footprint
-                .reference_field
-                .as_ref()
-                .and_then(|field| field.text.as_ref())
-                .and_then(|text| text.text.as_ref())
-                .map(|text| text.text.clone())
-                .unwrap_or_default();
+            let reference = crate::builders::footprint_reference(&footprint).to_string();
             let position = footprint.position.unwrap_or_default();
             held.insert(
                 reference.clone(),

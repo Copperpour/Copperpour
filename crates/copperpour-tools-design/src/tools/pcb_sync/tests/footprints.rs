@@ -501,7 +501,7 @@ fn an_update_changes_only_the_text_of_a_field_the_footprint_has() {
         ],
     );
 
-    assert_eq!(field_text(&updated.description_field), "Resistor");
+    assert_eq!(field_text(updated.description_field.as_ref()), "Resistor");
     assert_eq!(
         presentation(updated.description_field.as_ref().unwrap()),
         presentation(live.description_field.as_ref().unwrap())
@@ -512,7 +512,7 @@ fn an_update_changes_only_the_text_of_a_field_the_footprint_has() {
     );
     let custom = field_items(&updated);
     assert_eq!(custom.len(), 1, "{:?}", custom.keys());
-    assert_eq!(field_text(&Some(custom["LCSC"].clone())), "C788002");
+    assert_eq!(field_text(Some(&custom["LCSC"])), "C788002");
     assert_eq!(presentation(&custom["LCSC"]), presentation(&shown));
 }
 
@@ -530,7 +530,7 @@ fn an_update_adds_a_field_the_footprint_lacks_as_update_pcb_adds_it() {
     ))
     .remove("MPN")
     .expect("an added field");
-    assert_eq!(field_text(&Some(added.clone())), "MPN-788-R1");
+    assert_eq!(field_text(Some(&added)), "MPN-788-R1");
     let (layer, visible, locked, position, attributes) = presentation(&added);
     let attributes = attributes.unwrap();
     assert_eq!(layer, BoardLayer::BlFFab as i32);
@@ -577,7 +577,7 @@ fn a_missing_datasheet_is_made_as_kicads_footprint_constructor_makes_it() {
 
     apply_symbol_fields(&mut built, &[symbol_field("Datasheet", "r1-datasheet")]).unwrap();
 
-    assert_eq!(field_text(&built.datasheet_field), "r1-datasheet");
+    assert_eq!(field_text(built.datasheet_field.as_ref()), "r1-datasheet");
     assert_eq!(
         presentation(built.datasheet_field.as_ref().unwrap()),
         presentation(kicad.datasheet_field.as_ref().unwrap())
@@ -1040,7 +1040,7 @@ async fn a_part_missing_a_pad_is_skipped_and_the_rest_applied_through_the_served
     assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
     let sent = served.sent_footprints();
     assert_eq!(sent.len(), 1);
-    assert_eq!(field_text(&sent[0].reference_field), "C2");
+    assert_eq!(field_text(sent[0].reference_field.as_ref()), "C2");
 }
 
 /// A footprint on the board without a pad the schematic connects used to
@@ -1092,7 +1092,7 @@ async fn a_board_footprint_missing_a_connected_pad_is_skipped_and_the_rest_appli
     assert_eq!(served.sent("UpdateItems"), 0, "R1 is left as it is");
     let sent = served.sent_footprints();
     assert_eq!(sent.len(), 1);
-    assert_eq!(field_text(&sent[0].reference_field), "C1");
+    assert_eq!(field_text(sent[0].reference_field.as_ref()), "C1");
 }
 
 /// The real-board case: a keyed header's footprint has no pad at the
@@ -1129,7 +1129,7 @@ async fn a_keyed_board_footprint_is_updated_without_a_pad_at_its_key() {
     let applied = served.apply(&netlist).await;
     assert_eq!(applied["status"], "applied", "{applied:#}");
     let held = FootprintInstance::decode(served.held.lock().unwrap()[0].value.as_slice()).unwrap();
-    assert_eq!(field_text(&held.value_field), "10k");
+    assert_eq!(field_text(held.value_field.as_ref()), "10k");
 }
 
 /// An added footprint without a pad for a pin wired to nothing, which
@@ -1510,7 +1510,7 @@ async fn a_footprint_the_schematic_names_differently_is_replaced_in_place() {
         held.symbol_path.as_ref().map(|path| &path.path),
         before.symbol_path.as_ref().map(|path| &path.path)
     );
-    assert_eq!(field_text(&held.value_field), "10k");
+    assert_eq!(field_text(held.value_field.as_ref()), "10k");
     let pads = held
         .definition
         .as_ref()
@@ -1773,7 +1773,7 @@ async fn a_replacement_takes_the_new_footprints_text_and_attributes() {
         FootprintMountingStyle::FmsSmd as i32
     );
     assert!(!attributes.exclude_from_position_files);
-    assert_eq!(field_text(&held.datasheet_field), LIBRARY_DATASHEET);
+    assert_eq!(field_text(held.datasheet_field.as_ref()), LIBRARY_DATASHEET);
 }
 
 /// A replacement that only the dry run's build rejects: R1's two pads are
@@ -1859,11 +1859,11 @@ async fn a_replacement_that_cannot_be_built_skips_only_its_part() {
     served.apply(&netlist).await;
     let sent = served.sent_footprints();
     assert_eq!(sent.len(), 1);
-    assert_eq!(field_text(&sent[0].reference_field), "C1");
+    assert_eq!(field_text(sent[0].reference_field.as_ref()), "C1");
     let held = FootprintInstance::decode(served.held.lock().unwrap()[0].value.as_slice()).unwrap();
     let id = held.definition.as_ref().unwrap().id.clone().unwrap();
     assert_eq!(id.entry_name, "R_0402");
-    assert_eq!(field_text(&held.value_field), "1k");
+    assert_eq!(field_text(held.value_field.as_ref()), "1k");
 }
 
 /// An acknowledged routed pad net change (#38) on a part that is then
@@ -1928,7 +1928,7 @@ async fn an_acknowledged_change_on_a_skipped_part_is_neither_made_nor_checked() 
     assert_eq!(held_r1_pad_2(&served).as_deref(), Some("GND"));
     let sent = served.sent_footprints();
     assert_eq!(sent.len(), 1);
-    assert_eq!(field_text(&sent[0].reference_field), "C1");
+    assert_eq!(field_text(sent[0].reference_field.as_ref()), "C1");
 }
 
 /// KiCad's Update PCB leaves a locked footprint's footprint as it is,
@@ -1970,7 +1970,7 @@ async fn a_locked_footprint_keeps_its_footprint_and_takes_the_rest() {
     let held = FootprintInstance::decode(served.held.lock().unwrap()[0].value.as_slice()).unwrap();
     let id = held.definition.as_ref().unwrap().id.clone().unwrap();
     assert_eq!(id.entry_name, "R_0402");
-    assert_eq!(field_text(&held.value_field), "10k");
+    assert_eq!(field_text(held.value_field.as_ref()), "10k");
     let plan = served.dry_run(&netlist).await;
     assert_eq!(plan["status"], "noop", "{plan:#}");
     let (is_error, noop) = served
@@ -4045,7 +4045,7 @@ async fn an_added_or_replacing_footprint_carries_its_own_zone_connection() {
     let by_reference = |footprints: &[FootprintInstance], reference: &str| {
         footprints
             .iter()
-            .find(|footprint| field_text(&footprint.reference_field) == reference)
+            .find(|footprint| field_text(footprint.reference_field.as_ref()) == reference)
             .unwrap()
             .clone()
     };

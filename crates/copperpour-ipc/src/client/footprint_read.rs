@@ -246,20 +246,8 @@ impl KiCadIpcClient {
     /// A placed footprint as `list_footprints` reports it.
     pub(super) fn ipc_footprint(fp: &kiapi::board::types::FootprintInstance) -> IpcFootprint {
         let pos = fp.position.as_ref();
-        let ref_text = fp
-            .reference_field
-            .as_ref()
-            .and_then(|f| f.text.as_ref())
-            .and_then(|bt| bt.text.as_ref())
-            .map(|t| t.text.clone())
-            .unwrap_or_default();
-        let val_text = fp
-            .value_field
-            .as_ref()
-            .and_then(|f| f.text.as_ref())
-            .and_then(|bt| bt.text.as_ref())
-            .map(|t| t.text.clone())
-            .unwrap_or_default();
+        let ref_text = crate::builders::footprint_reference(fp).to_string();
+        let val_text = crate::builders::field_text(fp.value_field.as_ref()).to_string();
         let lib_id = fp
             .definition
             .as_ref()
@@ -432,10 +420,7 @@ impl KiCadIpcClient {
         let layer_label = crate::builders::layer_name(layer).unwrap_or(layer.as_str_name());
         let command = kiapi::board::commands::GetPadShapeAsPolygon {
             board: Some(document),
-            pads: pad_ids
-                .iter()
-                .map(|id| kiapi::common::types::Kiid { value: id.clone() })
-                .collect(),
+            pads: kiids(pad_ids),
             layer: layer as i32,
         };
         let response: kiapi::board::commands::PadShapeAsPolygonResponse = unpack_required(
@@ -480,10 +465,7 @@ impl KiCadIpcClient {
         }
         let command = kiapi::board::commands::CheckPadstackPresenceOnLayers {
             board: Some(document),
-            items: item_ids
-                .iter()
-                .map(|id| kiapi::common::types::Kiid { value: id.clone() })
-                .collect(),
+            items: kiids(item_ids),
             layers: layers.iter().map(|layer| *layer as i32).collect(),
         };
         let response: kiapi::board::commands::PadstackPresenceResponse = unpack_required(
@@ -530,11 +512,10 @@ impl KiCadIpcClient {
             .map(|d| d.items.clone())
             .unwrap_or_default()
         {
-            if !crate::builders::any_is(any, "kiapi.board.types.BoardGraphicShape") {
-                continue;
-            }
-            let Ok(shape) = kiapi::board::types::BoardGraphicShape::decode(any.value.as_slice())
-            else {
+            let Some(shape) = decode_as::<kiapi::board::types::BoardGraphicShape>(
+                any,
+                "kiapi.board.types.BoardGraphicShape",
+            ) else {
                 continue;
             };
             let Some(geometry) = shape.shape.as_ref().and_then(|s| s.geometry.as_ref()) else {
@@ -614,12 +595,10 @@ impl KiCadIpcClient {
             // would refuse it anyway. Both of those are accidents of the
             // current schema. The check makes the safety a property of this
             // code instead of of KiCad's field numbering.
-            if !crate::builders::any_is(any, "kiapi.board.types.BoardGraphicShape") {
-                continue;
-            }
-            let Ok(mut shape) =
-                kiapi::board::types::BoardGraphicShape::decode(any.value.as_slice())
-            else {
+            let Some(mut shape) = decode_as::<kiapi::board::types::BoardGraphicShape>(
+                any,
+                "kiapi.board.types.BoardGraphicShape",
+            ) else {
                 continue;
             };
             if shape.id.as_ref().map(|k| k.value.as_str()) != Some(uuid) {
@@ -663,13 +642,7 @@ impl KiCadIpcClient {
         let items = self.get_items(kiapi::common::types::KiCadObjectType::KotPcbFootprint)?;
         for (i, item) in items.iter().enumerate() {
             if let Ok(fp) = kiapi::board::types::FootprintInstance::decode(item.value.as_slice()) {
-                let ref_text = fp
-                    .reference_field
-                    .as_ref()
-                    .and_then(|f| f.text.as_ref())
-                    .and_then(|bt| bt.text.as_ref())
-                    .map(|t| t.text.as_str())
-                    .unwrap_or("");
+                let ref_text = crate::builders::footprint_reference(&fp);
                 if ref_text == reference {
                     return Ok((fp, i));
                 }

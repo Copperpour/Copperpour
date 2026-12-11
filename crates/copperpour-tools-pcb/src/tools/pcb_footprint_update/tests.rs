@@ -31,6 +31,7 @@ use crate::tools::library_footprint::test_margins::{
     expected_margins, placed_margins, NO_MARGINS, SOLDER_MARGIN_FOOTPRINTS,
 };
 use copperpour_ipc::builders;
+pub(super) use copperpour_ipc::builders::field_text;
 use copperpour_ipc::gen::kiapi;
 use copperpour_ipc::transform::within_a_turn;
 use kiapi::common::types::ElectricalPinType;

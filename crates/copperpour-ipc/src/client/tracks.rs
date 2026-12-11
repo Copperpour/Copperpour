@@ -356,8 +356,9 @@ impl KiCadIpcClient {
         } else {
             self.get_items_in(document, kind)?
                 .into_iter()
-                .filter(|item| crate::builders::any_is(item, "kiapi.board.types.Track"))
-                .filter_map(|item| unpack_any::<kiapi::board::types::Track>(&item).ok())
+                .filter_map(|item| {
+                    decode_as::<kiapi::board::types::Track>(&item, "kiapi.board.types.Track")
+                })
                 .collect::<Vec<_>>()
         };
         let mut tracks = Vec::new();
@@ -480,8 +481,9 @@ impl KiCadIpcClient {
             &format!("via at ({x}, {y}) on net '{net_name}'"),
             created
                 .iter()
-                .filter(|item| crate::builders::any_is(item, "kiapi.board.types.Via"))
-                .find_map(|item| kiapi::board::types::Via::decode(item.value.as_slice()).ok())
+                .find_map(|item| {
+                    decode_as::<kiapi::board::types::Via>(item, "kiapi.board.types.Via")
+                })
                 .and_then(|via| via.id)
                 .map(|id| id.value)
                 .filter(|id| !id.is_empty())

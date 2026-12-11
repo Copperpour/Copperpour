@@ -1,7 +1,5 @@
 use super::library_footprint::{LibraryFootprint, ReplacementFootprint};
-use super::normalize::{
-    field_text, normalized_field_for_compare, normalized_items, planned_changed_domains,
-};
+use super::normalize::{normalized_field_for_compare, normalized_items, planned_changed_domains};
 use super::plan::{ChangedDomain, PreservedState};
 use crate::tools::library_footprint::{
     apply_pad_margins, apply_reference_points, apply_rule_areas, fab_property, PadZoneSettings,
@@ -354,8 +352,8 @@ pub(super) fn build_updated_instance(
     };
     let packed = copperpour_ipc::KiCadIpcClient::build_footprint_item(
         &library.library_id,
-        &field_text(&current.reference_field),
-        &field_text(&current.value_field),
+        copperpour_ipc::builders::field_text(current.reference_field.as_ref()),
+        copperpour_ipc::builders::field_text(current.value_field.as_ref()),
         &pads,
         &graphics,
         &Default::default(),
@@ -717,7 +715,7 @@ pub(super) fn merge_custom_properties(
             // instance. Preserve its complete typed representation verbatim.
             updated.items.push(item.clone());
         } else if keep_text {
-            let text = field_text(&Some(field.clone()));
+            let text = copperpour_ipc::builders::field_text(Some(&field)).to_string();
             placed_text.insert(field.name, text);
         }
     }

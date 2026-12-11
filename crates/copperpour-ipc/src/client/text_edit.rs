@@ -349,16 +349,6 @@ fn apply_field_edit(field: &mut board::Field, edit: &IpcTextEdit) -> Result<()> 
     )
 }
 
-fn footprint_reference(footprint: &board::FootprintInstance) -> String {
-    footprint
-        .reference_field
-        .as_ref()
-        .and_then(|field| field.text.as_ref())
-        .and_then(|text| text.text.as_ref())
-        .map(|text| text.text.clone())
-        .unwrap_or_default()
-}
-
 pub(super) fn footprint_kiid(footprint: &board::FootprintInstance) -> String {
     footprint
         .id
@@ -404,7 +394,7 @@ fn field_view(
         },
     };
     IpcFootprintField {
-        footprint_reference: footprint_reference(footprint),
+        footprint_reference: crate::builders::footprint_reference(footprint).to_string(),
         footprint_kiid: footprint_kiid(footprint),
         slot: slot.to_string(),
         name: field.name.clone(),
@@ -449,7 +439,7 @@ fn footprint_fields(footprint: &board::FootprintInstance) -> Vec<IpcFootprintFie
         match board::Field::decode(item.value.as_slice()) {
             Ok(field) => fields.push(field_view(footprint, "user", &field)),
             Err(error) => fields.push(IpcFootprintField {
-                footprint_reference: footprint_reference(footprint),
+                footprint_reference: crate::builders::footprint_reference(footprint).to_string(),
                 footprint_kiid: footprint_kiid(footprint),
                 slot: "user".to_string(),
                 name: String::new(),
@@ -948,9 +938,9 @@ impl KiCadIpcClient {
             Some(references) => {
                 let mut targets = Vec::with_capacity(references.len());
                 for reference in references {
-                    let mut matches = placed
-                        .iter()
-                        .filter(|footprint| footprint_reference(footprint) == *reference);
+                    let mut matches = placed.iter().filter(|footprint| {
+                        crate::builders::footprint_reference(footprint) == *reference
+                    });
                     match (matches.next(), matches.count()) {
                         (Some(footprint), 0) => targets.push(footprint),
                         (None, _) => {
@@ -981,7 +971,7 @@ impl KiCadIpcClient {
         )> = Vec::new();
         let mut skipped = Vec::new();
         for footprint in targets {
-            let reference = footprint_reference(footprint);
+            let reference = crate::builders::footprint_reference(footprint).to_string();
             let kiid = footprint_kiid(footprint);
             let edit = match back_edit {
                 Some(back) if footprint.layer == board::BoardLayer::BlBCu as i32 => back,
@@ -1075,7 +1065,7 @@ impl KiCadIpcClient {
                 let mut to_before = Vec::new();
                 for (original, edited, slots) in &planned {
                     let kiid = footprint_kiid(original);
-                    let reference = footprint_reference(original);
+                    let reference = crate::builders::footprint_reference(original);
                     let mut matches = after
                         .iter()
                         .filter(|footprint| footprint_kiid(footprint) == kiid);
