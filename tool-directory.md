@@ -443,7 +443,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 | `export_ipc2581` | Export the PCB in IPC-2581 format using kicad-cli — a unified fab/assembly/test data format. Writes XML to `output`, or with `compress` a zip archive under that same name. |
 | `export_odb` | Export the PCB in ODB++ format using kicad-cli — a unified fabrication data format. Writes one archive file at `output` for `zip` or `tgz`, and a directory there for `none`. |
 | `refill_zones` | Refill every copper pour zone over KiCad IPC. Per-zone selection is not available; requires a running KiCad with the board open. |
-| `get_drc_violations` | Run KiCad's configured DRC on the saved board and return up to `limit` violations (default 50). Reports full totals, `shown`/`truncated`, the saved snapshot checked, `ignored_checks`, and `outcome` coverage. Optional `sync_live_board` saves the exact live board first; `output` writes the full report. Finding items identify ownership by exact UUID where available. |
+| `get_drc_violations` | Run KiCad's configured DRC on the saved board and return up to `limit` violations (default 50). Reports totals before `limit`, `shown`/`truncated`, the saved snapshot checked, `ignored_checks`, `rules_at_kicad_limit` (each rule whose count reached KiCad's per-rule limit, a floor), and `outcome` coverage. Optional `sync_live_board` saves the exact live board first; `output` writes the full report. Finding items identify ownership by exact UUID where available. |
 
 ---
 
@@ -541,7 +541,7 @@ the router or relying on the KiCad ActionPlugin workflow.
 
 | Tool | Description |
 |------|-------------|
-| `run_drc` | Run KiCad's configured DRC on the saved board and return up to `limit` violations (default 50), with per-rule `by_rule` counts and `shown`/`truncated`. Reports the saved snapshot checked, `ignored_checks`, and `outcome` coverage, including unchecked schematic parity or skipped creepage. Optional `sync_live_board` saves the exact live board first; `rules` filters the summary, and `output` writes the full report. Finding items identify ownership by exact UUID where available. |
+| `run_drc` | Run KiCad's configured DRC on the saved board and return up to `limit` violations (default 50), with per-rule `by_rule` counts and `shown`/`truncated`. Reports the saved snapshot checked, `ignored_checks`, `rules_at_kicad_limit` (each rule whose count reached KiCad's per-rule limit, a floor), and `outcome` coverage, including unchecked schematic parity or skipped creepage. Optional `sync_live_board` saves the exact live board first; `rules` filters the summary, and `output` writes the full report. Finding items identify ownership by exact UUID where available. |
 | `set_drc_severity` | Set the severity of named DRC checks (`error`, `warning`, `ignore`) under `board.design_settings.rule_severities` in the `.kicad_pro`, the sibling of `set_erc_severity`. A check is one KiCad 10.0.6 has or one the file already names; any other is refused with the list. Changes only the checks named, writes nothing when they already hold those severities, and returns each check's previous and current severity. Refuses while KiCad holds the project. |
 | `set_design_rules` | Set board-level design rules (clearance, trace width, via size, via annular width, hole clearance, copper-to-edge clearance, silkscreen text height and thickness) in the sibling `.kicad_pro` project file. The board file is not modified. |
 | `get_design_rules` | Return the current design rule constraints from the sibling `.kicad_pro` project file. |

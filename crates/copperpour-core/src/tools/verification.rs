@@ -35,8 +35,9 @@ pub fn tools() -> Vec<ToolDef> {
              `get_drc_violations` (pcb_export toolset) — they run the same underlying \
              kicad-cli check, but `run_drc` returns a cleaner breakdown. KiCad runs the \
              complete configured DRC ruleset; kicad-cli has no per-test selector. \
-             `ignored_checks` lists disabled checks. Reports the saved board snapshot \
-             checked and whether the requested coverage was complete.",
+             `ignored_checks` lists disabled checks; `rules_at_kicad_limit` names each \
+             rule whose count reached KiCad's per-rule limit, a floor. Reports the saved \
+             board snapshot checked and whether the requested coverage was complete.",
             json!({
                 "type": "object",
                 "properties": {
