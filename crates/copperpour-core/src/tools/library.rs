@@ -183,7 +183,6 @@ pub(super) fn parse_drill_offset_request(
                 .ok_or("drill_offset requires exactly x and y".to_string())?;
             value
                 .as_f64()
-                .filter(|mm| mm.is_finite())
                 .ok_or(format!("drill_offset {axis} must be a finite number"))
         };
         let x = point("x")?;
@@ -239,7 +238,7 @@ fn footprint_drill_sexp(
             "drill must be a positive diameter or an oval object".into(),
         ));
     };
-    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+    if width <= 0.0 || height <= 0.0 {
         return Err(refuse(
             "drill",
             "drill dimensions must be finite and positive".into(),

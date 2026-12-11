@@ -86,7 +86,7 @@ pub(super) async fn handle_add_board_text(
         Ok(Some(v)) => v,
         Ok(None) => {
             let derived = round6(size_written * 0.15);
-            if !derived.is_finite() || derived <= 0.0 {
+            if derived <= 0.0 {
                 return Ok(invalid_arg(
                     "size",
                     "is too small to derive a positive stroke thickness",
