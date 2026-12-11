@@ -1755,9 +1755,12 @@ pub fn wire_end_needs_junction(
     const IU_PER_MM: f64 = 10_000.0;
     let saved = |(x, y): (f64, f64)| ((x * IU_PER_MM).round(), (y * IU_PER_MM).round());
     let at = saved((px, py));
+    // A zero-length wire with both ends at the point matches too, but
+    // has_junction_exits skips coincident-ended wires, so it supplies no
+    // exit; an XOR excluding it here was a redundant second layer (#1055).
     let short_arm = |[a, b]: [(f64, f64); 2]| {
         let (a, b) = (saved(a), saved(b));
-        ((a == at) ^ (b == at)) && (b.0 - a.0).hypot(b.1 - a.1) < tol * IU_PER_MM
+        (a == at || b == at) && (b.0 - a.0).hypot(b.1 - a.1) < tol * IU_PER_MM
     };
     if !wire_points().any(short_arm) {
         return false;
@@ -2090,6 +2093,29 @@ mod wire_end_junction_tests {
         assert!(!wire_end_needs_junction(&wires, &[], 0.0, 0.0, 0.01));
         wires[2] = wire(0.008, 0.008);
         assert!(!wire_end_needs_junction(&wires, &[], 0.0, 0.0, 0.01));
+    }
+
+    #[test]
+    fn a_short_arm_still_counts_when_the_queried_point_has_float_noise() {
+        // 0.1 + 0.2 is not the f64 literal 0.3, so the wire ends at 0.3
+        // meet the queried point only once both are rounded to saved
+        // internal units. Dropping that rounding fails this test (#1055).
+        let at = |x2: f64, y2: f64| Wire {
+            x1: 0.3,
+            y1: 0.3,
+            x2,
+            y2,
+            uuid: None,
+        };
+        let wires = [at(-0.7, 0.3), at(1.3, 0.3), at(0.3, 0.3001)];
+        assert!(wire_end_needs_junction(&wires, &[], 0.1 + 0.2, 0.3, 0.01));
+        assert!(!wire_end_needs_junction(
+            &wires[..2],
+            &[],
+            0.1 + 0.2,
+            0.3,
+            0.01
+        ));
     }
 
     #[test]
