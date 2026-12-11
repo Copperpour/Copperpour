@@ -4,5 +4,5 @@
 # on unrelated PRs whenever a new lint ships. Bump deliberately, in its own
 # commit, after running the full local gate on the new version.
 [toolchain]
-channel = "1.96.0"
+channel = "1.100.1"
 components = ["clippy", "rustfmt"]
