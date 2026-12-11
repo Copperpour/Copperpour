@@ -407,13 +407,16 @@ pub fn tools() -> Vec<ToolDef> {
         tool!(
             "export_dxf",
             "Export the saved .kicad_pcb file on disk (unsaved KiCad editor changes are excluded) \
-             to DXF using kicad-cli, one file per requested layer, and report provenance. \
+             to DXF using kicad-cli, one file per layer KiCad plots, and report provenance. \
+             KiCad skips copper layers the board does not enable; the call fails when no file \
+             is written. 'files' lists only the files this call wrote; other files already in \
+             output_dir are left in place and not reported. \
              Useful for mechanical CAD interchange (enclosures, panelization, laser cutting).",
             json!({
                 "type": "object",
                 "properties": {
                     "board": { "type": "string", "description": "Path to .kicad_pcb file" },
-                    "output_dir": { "type": "string", "description": "Directory to write DXF files into (one per layer)" },
+                    "output_dir": { "type": "string", "description": "Directory to write DXF files into (one per plotted layer)" },
                     "layers": {
                         "type": "array",
                         "description": "Layer names to export, e.g. ['Edge.Cuts', 'F.Cu']",
@@ -451,9 +454,9 @@ pub fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "board": { "type": "string", "description": "Path to .kicad_pcb file" },
-                    "output": { "type": "string", "description": "Output file path (.xml)" },
+                    "output": { "type": "string", "description": "Output file path. KiCad writes an IPC-2581 .xml file there, or with 'compress' a zip archive under the same name, so give a .zip name then" },
                     "units": { "type": "string", "description": "Output units: 'mm' (default) or 'in'", "default": "mm" },
-                    "compress": { "type": "boolean", "description": "Compress the output into a zip archive", "default": false }
+                    "compress": { "type": "boolean", "description": "Write a zip archive holding '<output stem>.xml' to 'output' instead of the XML itself. KiCad does not change the output name.", "default": false }
                 },
                 "required": ["board", "output"]
             }),
@@ -469,9 +472,9 @@ pub fn tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "board": { "type": "string", "description": "Path to .kicad_pcb file" },
-                    "output": { "type": "string", "description": "Output file path" },
+                    "output": { "type": "string", "description": "Output path. KiCad writes one archive file there for 'zip' or 'tgz' (it does not add an extension), or with compression 'none' a directory holding the ODB++ tree" },
                     "units": { "type": "string", "description": "Output units: 'mm' (default) or 'in'", "default": "mm" },
-                    "compression": { "type": "string", "description": "Compression mode: 'zip' (default), 'none', or 'tgz'", "default": "zip" }
+                    "compression": { "type": "string", "description": "Compression mode: 'zip' (default) or 'tgz' writes one archive file at 'output'; 'none' writes an uncompressed directory there", "default": "zip" }
                 },
                 "required": ["board", "output"]
             }),
@@ -1436,18 +1439,25 @@ async fn handle_export_dxf(
     };
     let layer_refs: Vec<&str> = layers.iter().map(|s| s.as_str()).collect();
 
-    tokio::fs::create_dir_all(&output_dir).await?;
-
     let cli = &ctx.config.kicad_cli;
-    cli::export_dxf(cli, &board, &output_dir, &layer_refs).await?;
-
-    let mut files = Vec::new();
-    if let Ok(mut rd) = tokio::fs::read_dir(&output_dir).await {
-        while let Ok(Some(entry)) = rd.next_entry().await {
-            files.push(entry.file_name().to_string_lossy().to_string());
-        }
+    let files: Vec<String> = cli::export_dxf(cli, &board, &output_dir, &layer_refs)
+        .await?
+        .iter()
+        .filter_map(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    // KiCad 10.0.8 skips copper layers the board does not enable, such as
+    // In1.Cu on a two-layer board, and exits 0 when it skipped them all. It
+    // drops unknown names and exits non-zero only when none resolve.
+    if files.is_empty() {
+        return Ok(invalid_export_argument(
+            "layers",
+            format!(
+                "KiCad wrote no DXF file for {}; it skips copper layers the board does not enable.",
+                layers.join(", ")
+            ),
+        ));
     }
-    files.sort();
 
     let mut body = json!({
         "success": true,
@@ -1579,11 +1589,11 @@ async fn handle_get_drc_violations(
 mod new_export_format_tests {
     //! Tests for `export_dxf`/`export_gencad`/`export_ipc2581`/`export_odb`.
     //!
-    //! These handlers shell out to `kicad-cli`, which isn't available in CI
-    //! (no kicad-cli mock exists yet), so we can only test what's reachable without it:
-    //! argument validation (missing required args fail before ever touching
-    //! `kicad-cli`) and that a missing/unconfigured `kicad-cli` binary produces
-    //! a clean error instead of a panic.
+    //! These handlers shell out to `kicad-cli`, which isn't available in CI.
+    //! Most tests cover what's reachable without it: argument validation
+    //! (missing required args fail before ever touching `kicad-cli`) and that a
+    //! missing/unconfigured `kicad-cli` binary produces a clean error instead
+    //! of a panic. The DXF output tests use a stand-in script for `kicad-cli`.
 
     use super::*;
     use crate::router::ToolRouter;
@@ -1710,6 +1720,89 @@ mod new_export_format_tests {
         // kicad_cli is "" in test_ctx, so spawning must fail — but as a
         // returned error, not a panic.
         assert!(handle_export_dxf(&args, &ctx).await.is_err());
+    }
+
+    /// A reused `output_dir` keeps an earlier run's file; only this run's file
+    /// is reported (#1309).
+    #[tokio::test]
+    async fn export_dxf_reports_only_files_from_this_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let output_dir = dir.path().join("dxf");
+        std::fs::create_dir_all(&output_dir).unwrap();
+        std::fs::write(output_dir.join("board-F_Cu.dxf"), "0\nEOF\n").unwrap();
+        // Arguments: pcb export dxf --output <dir> --layers B.Cu --mode-multi <board>
+        let cli = crate::tools::cli::test_support::write_script(
+            dir.path(),
+            "fake-kicad-cli",
+            "#!/bin/sh\nprintf '0\\nEOF\\n' > \"$5/board-B_Cu.dxf\"\n",
+            "@echo off\r\necho EOF>\"%~5\\board-B_Cu.dxf\"\r\n",
+        );
+        let mut ctx = test_ctx();
+        ctx.config.kicad_cli = cli.to_string_lossy().into_owned();
+        let args = json!({
+            "board": dir.path().join("board.kicad_pcb"),
+            "output_dir": output_dir,
+            "layers": ["B.Cu"]
+        });
+
+        let result = handle_export_dxf(&args, &ctx).await.expect("export runs");
+
+        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+            panic!("expected text result");
+        };
+        let body: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(body["files"], json!(["board-B_Cu.dxf"]), "{body}");
+        assert!(output_dir.join("board-B_Cu.dxf").is_file());
+        assert!(output_dir.join("board-F_Cu.dxf").is_file());
+    }
+
+    /// KiCad 10.0.8 exits 0 without writing a DXF for a copper layer the
+    /// board does not enable (In1.Cu on a two-layer board): served as the
+    /// caller's to correct, with no report queued.
+    #[cfg(feature = "issue-reporting")]
+    #[tokio::test]
+    async fn export_dxf_with_no_file_written_is_refused_without_a_report() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let output_dir = dir.path().join("dxf");
+        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+            kicad_cli: crate::tools::cli::test_support::noop_cli(dir.path())
+                .to_string_lossy()
+                .into_owned(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "export_dxf", "arguments": {
+                    "board": dir.path().join("board.kicad_pcb"),
+                    "output_dir": output_dir,
+                    "layers": ["In1.Cu"]
+                }}
+            }))
+            .await
+            .unwrap();
+        let result: CallToolResult = serde_json::from_value(response.result.unwrap()).unwrap();
+
+        assert!(result.is_error);
+        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+            panic!("expected text result");
+        };
+        let body: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "layers", "{body}");
+        assert_eq!(
+            body["message"],
+            "Argument 'layers' is invalid: KiCad wrote no DXF file for In1.Cu; it skips copper \
+             layers the board does not enable."
+        );
+        assert_eq!(std::fs::read_dir(&output_dir).unwrap().count(), 0);
+        assert!(reporter.list_pending().is_empty());
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
