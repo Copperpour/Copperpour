@@ -1022,7 +1022,7 @@ pub(crate) fn parse_easyeda_3d_model(
                     .filter_map(|t| t.parse::<f64>().ok())
                     .filter(|v| v.is_finite())
                     .collect();
-                for pair in nums.chunks_exact(2) {
+                for pair in nums.as_chunks::<2>().0 {
                     min_x = min_x.min(pair[0]);
                     max_x = max_x.max(pair[0]);
                     min_y = min_y.min(pair[1]);

@@ -1094,7 +1094,7 @@ pub(crate) fn placed_component_readback(
     let mut result = component_mutation_readback_from_schematic(
         sch_path,
         committed,
-        &[uuid.to_owned()],
+        std::slice::from_ref(uuid),
         expected.fields.get("Reference").map(String::as_str),
     )?;
     verify_component_expectations(sch_path, &result, std::slice::from_ref(expected))?;

@@ -874,7 +874,9 @@ fn parse_network(
                     )?;
                     let width_mm = width_um / UM_PER_MM;
                     let points = data[2..]
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|pair| {
                             let x_um =
                                 scaled(number_text(pair[0], "path x")?, resolution, "path x")?;

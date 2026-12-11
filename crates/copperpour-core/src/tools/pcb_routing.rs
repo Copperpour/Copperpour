@@ -2895,10 +2895,10 @@ async fn handle_get_netclasses(
                 .map(String::as_str)
                 .collect();
             if !missing.is_empty() {
-                entry["note"] = json!(format!(
+                entry["note"] = json!(
                     "Incomplete Default: KiCad resolves these from nothing. Repair with \
                      create_netclass(name=\"Default\")."
-                ));
+                );
             }
             entry["missing_fields"] = json!(missing);
         }

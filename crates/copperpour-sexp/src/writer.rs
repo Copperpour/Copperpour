@@ -1909,7 +1909,7 @@ mod atomic_write_tests {
         let path = dir.path().join("board.kicad_pcb");
         std::fs::write(&path, "seed").unwrap();
 
-        let bytes = [b'a', b'b', b'c', b'd', b'e', b'f', b'g', b'h'];
+        let bytes = *b"abcdefgh";
         std::thread::scope(|s| {
             for b in bytes {
                 let path = path.clone();

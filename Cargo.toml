@@ -19,7 +19,7 @@ license = "AGPL-3.0-only"
 # Minimum supported Rust version. Set to the pinned toolchain
 # (rust-toolchain.toml) — the only version the gate actually verifies.
 # Lower it only after genuinely building and testing on the older compiler.
-rust-version = "1.96"
+rust-version = "1.100"
 
 [workspace.dependencies]
 # Serialization

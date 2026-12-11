@@ -3344,16 +3344,20 @@ mod served_tests {
                 )),
                 _ => replay(&command).or_else(|| {
                     // The footprints, the one class `replay` leaves to the store.
-                    Some(pack_any(
-                        &kiapi::common::commands::GetItemsResponse {
-                            header: None,
-                            status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
-                            items: held.lock().unwrap().items.clone(),
-                        },
-                        "kiapi.common.commands.GetItemsResponse",
-                    ))
-                    .filter(|_| name == "GetItems")
-                    .or_else(|| crate::tools::pcb_board::board_mock::empty_saved_board(&command))
+                    (name == "GetItems")
+                        .then(|| {
+                            pack_any(
+                                &kiapi::common::commands::GetItemsResponse {
+                                    header: None,
+                                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                                    items: held.lock().unwrap().items.clone(),
+                                },
+                                "kiapi.common.commands.GetItemsResponse",
+                            )
+                        })
+                        .or_else(|| {
+                            crate::tools::pcb_board::board_mock::empty_saved_board(&command)
+                        })
                 }),
             };
             log.lock().unwrap().push(name);
