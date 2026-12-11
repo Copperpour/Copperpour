@@ -233,7 +233,7 @@ pub fn snapshot_tree(
     root: &Path,
     entries: &[SheetEntry],
     snap_dir: &Path,
-) -> HashMap<String, PathBuf> {
+) -> Result<HashMap<String, PathBuf>, String> {
     let base = root.parent().unwrap_or(Path::new("."));
     let mut map = HashMap::new();
     let mut seen = HashSet::new();
@@ -263,16 +263,28 @@ pub fn snapshot_tree(
     }
     // Text variables and title-block settings live in the project file;
     // copy it alongside the root sheet so rendered frames stay faithful.
+    // A failed copy is an error, not a best-effort skip: a write that stops
+    // part-way (disk full, RLIMIT_FSIZE) leaves a regular partial file that
+    // a mere existence check would accept, and kicad-cli would render from
+    // truncated settings. Report the copy error so callers can refuse the
+    // render instead, and remove any partial destination first.
     let pro = root.with_extension("kicad_pro");
     if pro.exists() {
         if let Some(name) = pro.file_name() {
-            let _ = std::fs::create_dir_all(snap_dir);
-            if let Ok(bytes) = std::fs::read(&pro) {
-                let _ = std::fs::write(snap_dir.join(name), bytes);
+            let dest = snap_dir.join(name);
+            let copy = std::fs::create_dir_all(snap_dir)
+                .and_then(|()| std::fs::read(&pro))
+                .and_then(|bytes| std::fs::write(&dest, bytes));
+            if let Err(error) = copy {
+                let _ = std::fs::remove_file(&dest);
+                return Err(format!(
+                    "project snapshot copy failed for '{}': {error}",
+                    dest.display()
+                ));
             }
         }
     }
-    map
+    Ok(map)
 }
 
 /// Render `schematic` to SVG via kicad-cli, writing into `output_dir` (which
@@ -379,7 +391,13 @@ pub fn render_some(
     // live ones (see snapshot_tree for why), inside a batch dir that's
     // cleaned up at the end.
     let batch_dir = render_batch_dir();
-    let snapshot = snapshot_tree(root, entries, &batch_dir.join("src"));
+    let snapshot = match snapshot_tree(root, entries, &batch_dir.join("src")) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&batch_dir);
+            return (HashMap::new(), vec![error]);
+        }
+    };
 
     let results: Vec<(String, Result<String, String>)> = std::thread::scope(|scope| {
         let handles: Vec<_> = unique_files
@@ -695,6 +713,48 @@ mod tests {
     }
 
     #[test]
+    fn render_all_refuses_when_project_snapshot_copy_fails() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("root.kicad_sch");
+        std::fs::write(
+            &root,
+            include_str!("../../copperpour-core/tests/fixtures/derived_lib_name.kicad_sch"),
+        )
+        .unwrap();
+        // A directory where the project file should be makes the snapshot
+        // copy fail on every platform and privilege level.
+        std::fs::create_dir(tmp.path().join("root.kicad_pro")).unwrap();
+        let entries = walk_sheet_tree(&root);
+        assert_eq!(entries.len(), 1);
+
+        #[cfg(unix)]
+        let (cli_str, calls) = {
+            let cli = tmp.path().join("cli");
+            crate::write_executable_script::write_executable_script(
+                &cli,
+                "#!/bin/sh\nprintf 'ran\\n' >> \"$0.calls\"\n",
+            );
+            let calls = cli.with_extension("calls");
+            (cli.to_string_lossy().into_owned(), calls)
+        };
+        #[cfg(not(unix))]
+        let cli_str = "kicad-cli-that-does-not-exist".to_string();
+
+        let (cache, errors) = render_all(&cli_str, &root, &entries);
+        assert!(cache.is_empty());
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0].contains("project snapshot copy failed"),
+            "error must report the copy failure, got: {errors:?}"
+        );
+        #[cfg(unix)]
+        assert!(
+            !calls.exists(),
+            "renderer must not run after a failed project snapshot copy"
+        );
+    }
+
+    #[test]
     fn snapshot_tree_mirrors_relative_layout_and_copies_content() {
         let tmp = TempDir::new().unwrap();
         let root = blank_schematic(tmp.path(), "root.kicad_sch");
@@ -706,7 +766,7 @@ mod tests {
         assert_eq!(entries.len(), 2);
 
         let snap = TempDir::new().unwrap();
-        let map = snapshot_tree(&root, &entries, snap.path());
+        let map = snapshot_tree(&root, &entries, snap.path()).unwrap();
 
         let snap_root = map.get(&entries[0].file).unwrap();
         let snap_child = map.get(&entries[1].file).unwrap();
@@ -730,9 +790,66 @@ mod tests {
 
         let entries = walk_sheet_tree(&root);
         let snap = TempDir::new().unwrap();
-        snapshot_tree(&root, &entries, snap.path());
+        snapshot_tree(&root, &entries, snap.path()).unwrap();
 
         assert!(snap.path().join("root.kicad_pro").exists());
+    }
+
+    #[test]
+    fn snapshot_tree_reports_a_failed_project_write_and_leaves_no_partial_file() {
+        let tmp = TempDir::new().unwrap();
+        let root = blank_schematic(tmp.path(), "root.kicad_sch");
+        std::fs::write(tmp.path().join("root.kicad_pro"), "{}").unwrap();
+
+        let entries = walk_sheet_tree(&root);
+        let snap = TempDir::new().unwrap();
+        // A directory at the destination makes the write fail on every
+        // platform and privilege level, unlike chmod(000) (see the browser
+        // regression test). A real failed write can instead stop part-way
+        // and leave a partial regular file behind, which is exactly the
+        // leftover this must not leave: only the directory we made is here.
+        let dest = snap.path().join("root.kicad_pro");
+        std::fs::create_dir(&dest).unwrap();
+
+        let error = snapshot_tree(&root, &entries, snap.path()).unwrap_err();
+        assert!(
+            error.contains("project snapshot copy failed"),
+            "error must report the copy failure, got: {error}"
+        );
+        assert!(
+            !dest.is_file(),
+            "no partial project file may be left for a later existence check to accept"
+        );
+    }
+
+    #[test]
+    fn snapshot_tree_removes_the_project_destination_when_the_copy_fails() {
+        let tmp = TempDir::new().unwrap();
+        let root = blank_schematic(tmp.path(), "root.kicad_sch");
+        // A directory where the project file should be makes the copy's read
+        // fail on every platform and privilege level (see the browser
+        // regression test), through the same cleanup branch a failed write
+        // takes.
+        std::fs::create_dir(tmp.path().join("root.kicad_pro")).unwrap();
+
+        let entries = walk_sheet_tree(&root);
+        let snap = TempDir::new().unwrap();
+        // Pre-create the destination as a regular file: the cleanup must
+        // remove it, so a leftover partial project copy cannot be mistaken
+        // for a complete one. Deleting the cleanup leaves it behind and
+        // fails this test.
+        let dest = snap.path().join("root.kicad_pro");
+        std::fs::write(&dest, "{}").unwrap();
+
+        let error = snapshot_tree(&root, &entries, snap.path()).unwrap_err();
+        assert!(
+            error.contains("project snapshot copy failed"),
+            "error must report the copy failure, got: {error}"
+        );
+        assert!(
+            !dest.exists(),
+            "a failed copy must remove its project destination"
+        );
     }
 
     #[test]
@@ -755,7 +872,7 @@ mod tests {
             },
         ];
         let snap = TempDir::new().unwrap();
-        let map = snapshot_tree(&root, &entries, snap.path());
+        let map = snapshot_tree(&root, &entries, snap.path()).unwrap();
 
         // In-tree file is copied; out-of-tree file is left at its live path
         assert!(map.get(&entries[0].file).unwrap().starts_with(snap.path()));

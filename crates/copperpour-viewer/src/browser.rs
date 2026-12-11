@@ -437,25 +437,19 @@ async fn render_selected(
         Ok(dir) => dir,
         Err(e) => return (cache, vec![e.to_string()]),
     };
-    let snapshot = crate::snapshot_tree(root, entries, &batch.path().join("src"));
+    // A failed project snapshot copy refuses the render here, before
+    // kicad-cli runs, with the original copy error: `snapshot_tree` has
+    // already removed any partial destination, so no truncated project
+    // file can reach the renderer.
+    let snapshot = match crate::snapshot_tree(root, entries, &batch.path().join("src")) {
+        Ok(snapshot) => snapshot,
+        Err(error) => return (cache, vec![error]),
+    };
     // A failed copy must never turn browser rendering into a live-file read.
     if snapshot.values().any(|p| !p.starts_with(batch.path())) {
         return (
             cache,
             vec!["snapshot copy failed; browser render refused".into()],
-        );
-    }
-    let project = root.with_extension("kicad_pro");
-    if project.exists()
-        && !batch
-            .path()
-            .join("src")
-            .join(project.file_name().unwrap())
-            .is_file()
-    {
-        return (
-            cache,
-            vec!["project snapshot copy failed; browser render refused".into()],
         );
     }
     let mut seen = HashSet::new();
