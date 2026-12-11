@@ -357,7 +357,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 | `set_placed_footprint_models` | Inspect, append, replace, or remove one exact indexed 3D-model entry on a placed footprint through live KiCad IPC. Mutations require the latest inspection revision, update the complete parent footprint in one undo step, preserve unrelated entries, and return fresh readback. There is no open-board file fallback. |
 | `get_component_pads` | Return live board-space pad positions, layers, and net assignments for a named footprint. Skip empty references and report `preflight_refusal` for incomplete live footprint inventory. Fall back to the saved board only when KiCad IPC is unreachable. A present but unreadable saved pad net reports `null`. |
 | `get_pad_position` | Return the live board-space position, layers, and net assignment of a specific pad number. Live lookup skips empty references and reports `preflight_refusal` for incomplete footprint inventory. |
-| `get_component_list` | List all footprints on the board with positions, layers, and values. |
+| `get_component_list` | List the footprints on the board with positions, layers, values, and the sheet each one's symbol is on (`sheet_name`). `references` and `sheet_name` narrow the list; `output` writes it whole to a file and the answer carries its count. |
 | `place_component_array` | Place multiple copies of a footprint in a grid or line array via KiCAD IPC. |
 | `align_components` | Align multiple footprints along a common X or Y axis via KiCAD IPC. |
 | `duplicate_component` | Duplicate an existing footprint at a new position via KiCAD IPC. |

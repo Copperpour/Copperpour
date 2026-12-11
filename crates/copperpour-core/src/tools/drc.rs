@@ -48,9 +48,9 @@ pub(crate) fn write_report_blocking(path: &Path, contents: &str) -> anyhow::Resu
         .with_context(|| format!("could not write report to {}", path.display()))
 }
 
-struct ReportWriteFailure {
-    error: anyhow::Error,
-    replacement_possible: bool,
+pub(crate) struct ReportWriteFailure {
+    pub(crate) error: anyhow::Error,
+    pub(crate) replacement_possible: bool,
 }
 
 fn create_report_parent(path: &Path) -> anyhow::Result<()> {
@@ -177,14 +177,14 @@ pub(crate) fn report_destination_is_safe(output: &Path, board: &Path) -> std::io
     Ok(ReportDestination::new(output, board)?.is_some())
 }
 
-struct ReportDestination {
+pub(crate) struct ReportDestination {
     path: PathBuf,
     resolved: PathBuf,
     inputs: [PathBuf; 5],
 }
 
 impl ReportDestination {
-    fn new(path: &Path, board: &Path) -> std::io::Result<Option<Self>> {
+    pub(crate) fn new(path: &Path, board: &Path) -> std::io::Result<Option<Self>> {
         let Some(resolved) = resolve_report_path(path)? else {
             return Ok(None);
         };
@@ -233,7 +233,7 @@ impl ReportDestination {
         }
     }
 
-    fn publish(&self, contents: &str) -> Result<(), ReportWriteFailure> {
+    pub(crate) fn publish(&self, contents: &str) -> Result<(), ReportWriteFailure> {
         let before_replace = |error| ReportWriteFailure {
             error,
             replacement_possible: false,

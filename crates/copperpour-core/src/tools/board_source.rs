@@ -745,7 +745,7 @@ mod tests {
 
         // Read-only tool with canonical selector but ineligible class (LiveOnly).
         let ineligible_selector = dummy_tool(
-            "get_component_list",
+            "find_component",
             json!({
                 "type": "object",
                 "properties": {

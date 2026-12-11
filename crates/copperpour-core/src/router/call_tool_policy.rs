@@ -114,7 +114,6 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "list_footprint_fields",
     // pcb_components
     "find_component",
-    "get_component_list",
     "get_component_pads",
     "get_pad_position",
     "list_board_footprint_graphics",
@@ -296,6 +295,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "generate_jlcpcb_order_link",
     "generate_netlist",
     "get_board_2d_view",
+    "get_component_list",
     "get_datasheet_url",
     "get_drc_violations",
     "get_effective_config",
@@ -559,5 +559,15 @@ mod tests {
             Some(Refusal::WritesNotEnabled)
         );
         assert_eq!(refusal("set_teardrop_settings", true), None);
+    }
+
+    /// `get_component_list` can write its response to `output`.
+    #[test]
+    fn the_component_list_needs_write_permission() {
+        assert_eq!(
+            refusal("get_component_list", false),
+            Some(Refusal::WritesNotEnabled)
+        );
+        assert_eq!(refusal("get_component_list", true), None);
     }
 }

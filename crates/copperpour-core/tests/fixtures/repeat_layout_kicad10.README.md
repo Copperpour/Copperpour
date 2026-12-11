@@ -33,6 +33,22 @@ Channel 1: R7 flipped back to F.Cu, R8 removed, R6 renamed R2, pad 2 removed
 from R10, R12's library identifier set to `Resistor_SMD:R_0603`, R15 added on
 Channel 3's sheet with a symbol Channel 1 lacks, and R16 added on R11's path.
 
+## `repeat_layout_kicad10.footprints.ipc.bin`
+
+KiCad 10.0.8's answer to `GetItems` `KOT_PCB_FOOTPRINT` with
+`repeat_layout_kicad10.kicad_pcb` open in the PCB Editor on Linux, its API
+server enabled, asked over its IPC socket: the bytes of the reply's
+`Any.value`, a `GetItemsResponse`, unchanged. It lists the 14 footprints in
+KiCad's order, R2 first. Each one's `symbol_sheet_name` and
+`symbol_sheet_filename` are the board's `(sheetname …)` and `(sheetfile …)`:
+`/Channel 1/` and `channel.kicad_sch` for R1, `/Channel 1/Stage/` and
+`stage.kicad_sch` for R4, `/` for R13, and both empty for R14. Every
+footprint's `symbol_path` carries its KIIDs, none for R14, and an empty
+`path_human_readable`. It holds no file path.
+
+`get_component_list`'s tests serve its footprints
+(`crates/copperpour-core/src/tools/pcb_components/tests/component_list.rs`).
+
 ## The expected poses
 
 The `oracle` step loads `repeat_layout_kicad10.kicad_pcb` and moves each
