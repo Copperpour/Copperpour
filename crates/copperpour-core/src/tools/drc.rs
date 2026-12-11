@@ -22,6 +22,8 @@ use std::{
 
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const DRC_CATEGORIES: usize = 3;
+const KICAD_ERROR_LIMIT: usize = 199;
+const KICAD_EXTENDED_ERROR_LIMIT: usize = 499;
 
 pub(crate) enum DrcPresentation {
     RuleSummary,
@@ -319,6 +321,31 @@ fn ignored_check_keys(report: &cli::DrcReport) -> Option<Vec<&str>> {
         .map(|checks| checks.iter().map(|check| check.key.as_str()).collect())
 }
 
+/// How many violations of one check KiCad's DRC keeps in a run: 499 of
+/// `clearance` and of `unconnected_items`, 199 of any other
+/// (`EXTENDED_ERROR_LIMIT` and `ERROR_LIMIT` in `pcbnew/drc/drc_engine.cpp`).
+/// KiCad keeps the limit by error code, and its report names each code by its
+/// own settings key, the `type` read as `rule`.
+fn kicad_rule_limit(rule: &str) -> usize {
+    match rule {
+        "clearance" | "unconnected_items" => KICAD_EXTENDED_ERROR_LIMIT,
+        _ => KICAD_ERROR_LIMIT,
+    }
+}
+
+/// The rules whose count in the report reached KiCad's limit, with that
+/// count, which is then a floor: KiCad 10.0.6 and later record no more of a
+/// rule once it reaches the limit, and earlier KiCad can record past it, so a
+/// count over the limit is named too.
+fn rules_at_kicad_limit(report: &cli::DrcReport) -> BTreeMap<&str, usize> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for finding in report.all() {
+        *counts.entry(finding.rule.as_str()).or_default() += 1;
+    }
+    counts.retain(|rule, count| *count >= kicad_rule_limit(rule));
+    counts
+}
+
 /// The `drc` summary of `validate_for_manufacturing` and `run_design_review`.
 /// `ignored_checks` reads as in `run_drc`: an ignored check is the board's
 /// configuration, so it does not change their verdicts.
@@ -583,6 +610,7 @@ pub(crate) async fn serve(
         // Null means the category was not checked, rather than a checked zero.
         "unconnected_items": report.unconnected_items.as_ref().map(Vec::len),
         "schematic_parity": report.schematic_parity.as_ref().map(Vec::len),
+        "rules_at_kicad_limit": rules_at_kicad_limit(&report),
         "categories_not_reported": missing,
         "schematic_parity_diagnostic": report.schematic_parity_diagnostic,
         "ownership_diagnostic": report.ownership_diagnostic,
@@ -1316,6 +1344,70 @@ mod tests {
                     drc.get("ignored_checks_diagnostic"),
                     Some(&Value::Null),
                     "{tool}: {drc}"
+                );
+            }
+        }
+    }
+
+    /// KiCad 10.0.6 and later keep at most 199 violations of a check, 499 of
+    /// `clearance` and of `unconnected_items`. Both tools name each rule whose
+    /// count reached or passed its limit, with that count, whatever the
+    /// severity, rule and display filters; a rule one short of its limit is not
+    /// named. The first report is KiCad 10.0.8's, stopped at 199
+    /// `silk_overlap`.
+    #[tokio::test]
+    async fn drc_tools_name_the_rules_whose_count_reached_kicads_limit() {
+        let row = |severity: &str, rule: &str| json!({"severity":severity,"type":rule,"description":rule,"items":[]});
+        let rows = |severity: &str, rule: &str, count: usize| vec![row(severity, rule); count];
+        let capped = |clearance: usize, unconnected: usize| {
+            let mut violations = rows("warning", "via_dangling", 100);
+            violations.extend(rows("error", "via_dangling", 99));
+            violations.extend(rows("warning", "silk_overlap", 198));
+            violations.extend(rows("error", "clearance", clearance));
+            // KiCad before 10.0.6 can record past the limit.
+            violations.extend(rows("error", "courtyards_overlap", 205));
+            json!({"violations": violations,
+                "unconnected_items": rows("error", "unconnected_items", unconnected),
+                "schematic_parity": []})
+        };
+        let kicad: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/drc_report_at_limit_kicad10.json"
+        ))
+        .unwrap();
+        for (report, expected) in [
+            (kicad, json!({"silk_overlap": 199})),
+            (
+                capped(498, 499),
+                json!({"courtyards_overlap": 205, "unconnected_items": 499, "via_dangling": 199}),
+            ),
+            (
+                capped(499, 498),
+                json!({"clearance": 499, "courtyards_overlap": 205, "via_dangling": 199}),
+            ),
+            (drc_rule_report(), json!({})),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = dir.path().join("clock.kicad_pcb");
+            std::fs::write(&board, OLD).unwrap();
+            let executable = cli_fixture(dir.path(), &board);
+            std::fs::write(dir.path().join("fixture-report.json"), report.to_string()).unwrap();
+            for (tool, extra) in [
+                ("run_drc", json!({})),
+                (
+                    "run_drc",
+                    json!({"severity": "error", "rules": ["silk_overlap"], "limit": 0}),
+                ),
+                ("get_drc_violations", json!({})),
+                (
+                    "get_drc_violations",
+                    json!({"severity": "error", "limit": 0}),
+                ),
+            ] {
+                let body = call(tool, &board, "", &executable, extra.clone()).await;
+                assert_eq!(body["isError"], false, "{tool} {extra}: {body}");
+                assert_eq!(
+                    body["rules_at_kicad_limit"], expected,
+                    "{tool} {extra}: {body}"
                 );
             }
         }

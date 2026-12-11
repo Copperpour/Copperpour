@@ -87,6 +87,15 @@ or alter synchronization, refill, report publication, or source evidence. Raise
 `limit` for a larger sample or inspect the full report; there is no pagination.
 This limits row counts, not bytes or nested violation items.
 
+KiCad 10.0.6 and later keep at most 499 violations of `clearance` and of
+`unconnected_items` in a DRC run, and 199 of any other rule; before 10.0.6 a
+run can record more. `rules_at_kicad_limit` names each rule whose count
+in the report reached its limit, with that count, which is then a floor, as is
+every total that includes it. It counts every reported category and severity,
+whatever `severity`, `rules` and `limit` select. KiCad spends the limit on
+excluded violations too, which its report leaves out by default, so a rule
+with exclusions can stop below its limit without being named.
+
 ## Rule summaries and selection
 
 `run_drc` adds `by_rule`, an object keyed by the exact rule names in the complete
@@ -103,9 +112,10 @@ or `null` when all rules are included. Unknown names produce no matching rows.
 `filtered_count`, `errors`, `warnings`, `by_rule`, `shown`, `truncated`, and
 `violations` all describe the set after both severity and rule selection.
 
-The category counts and `total_violations` remain full-report counts, and
-`output` still contains every reported category and severity. Rule selection
-changes presentation only: KiCad still runs the complete configured DRC ruleset.
+The category counts and `total_violations` still count the whole report, a
+floor where `rules_at_kicad_limit` names a rule, and `output` still contains
+every reported category and severity. Rule selection changes presentation
+only: KiCad still runs the complete configured DRC ruleset.
 Use a rule name returned in `by_rule` to inspect a less common rule without the
 response's display limit being spent on another rule's repeated findings.
 
