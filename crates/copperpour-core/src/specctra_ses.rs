@@ -580,7 +580,6 @@ fn validate_manifest_relations(manifest: &Manifest) -> Result<()> {
         if component.reference.is_empty()
             || component.kiid.is_empty()
             || component.image_name.is_empty()
-            || !component.rotation_degrees.is_finite()
             || !matches!(component.side.as_str(), "front" | "back")
             || !references.insert(component.reference.as_str())
         {

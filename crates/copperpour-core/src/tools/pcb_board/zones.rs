@@ -246,7 +246,7 @@ impl ZoneFill {
         let islands = IslandRemoval::parse(&args["island_removal"])?;
         let area = match &args["min_island_area_mm2"] {
             serde_json::Value::Null => None,
-            value => match value.as_f64().filter(|area| area.is_finite()) {
+            value => match value.as_f64() {
                 Some(area) if (0.0..=MAX_MIN_ISLAND_AREA_MM2).contains(&area) => Some(area),
                 _ => {
                     return Err(invalid_arg(
@@ -401,7 +401,7 @@ fn optional_non_negative_mm(
     match &args[field] {
         serde_json::Value::Null => Ok(None),
         value => {
-            let Some(v) = value.as_f64().filter(|v| v.is_finite()) else {
+            let Some(v) = value.as_f64() else {
                 return Err(invalid_arg(field, "must be a finite number of millimetres"));
             };
             if v < 0.0 {
@@ -422,8 +422,7 @@ fn optional_priority(args: &serde_json::Value) -> Result<u32, CallToolResult> {
             let parsed = if let Some(v) = value.as_u64() {
                 u32::try_from(v).ok()
             } else if let Some(v) = value.as_f64() {
-                (v.is_finite() && v.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&v))
-                    .then_some(v as u32)
+                (v.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&v)).then_some(v as u32)
             } else {
                 None
             };
