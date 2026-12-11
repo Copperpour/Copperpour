@@ -100,11 +100,16 @@ pub fn tools() -> Vec<ToolDef> {
         ),
         tool!(
             "audit_manufacturing",
-            "DFM checks for the configured fab house: component spacing, silkscreen overlap, \
-             via-in-pad, acid traps, board outline issues. Reads the saved .kicad_pcb file on \
-             disk (unsaved KiCad editor changes are excluded) and reports provenance. The \
-             minimum track width set in the .kicad_pro beside the board is compared with the \
-             fab's; `diagnostics` says when it could not be read.",
+            "Basic DFM checks on the saved .kicad_pcb file on disk (unsaved KiCad editor \
+             changes are excluded) with provenance: checks whether `Edge.Cuts` appears in the \
+             saved board text (does not verify a drawn outline), reports front/back \
+             (`F.Cu`/`B.Cu`) footprint counts and adds an `info` finding when both sides have \
+             footprints, warns when two footprints with a readable `Reference` property and \
+             placement have anchors less than 1 mm apart (including opposite sides; does not \
+             inspect silkscreen geometry), and compares the minimum track width rule in the \
+             same-stem `.kicad_pro` beside the board against the selected fab profile's limit \
+             (not routed track widths; once the board is read, `diagnostics` says when it \
+             could not be read).",
             json!({
                 "type": "object",
                 "properties": {
@@ -704,7 +709,7 @@ async fn handle_audit_manufacturing(
         });
     }
 
-    // Check for silkscreen overlapping pads
+    // Warn when footprint anchors are closer than 1 mm
     let silkscreen_issues = check_silkscreen_overlap(&content, &tree);
     findings.extend(silkscreen_issues);
 
@@ -2824,6 +2829,49 @@ mod review_completion_tests {
                 .ends_with(expected_note),
             "{acme_below}"
         );
+    }
+
+    /// #1371: `audit_manufacturing`'s description must not claim checks the
+    /// handler does not run, and must name the checks and limits it actually has.
+    #[test]
+    fn audit_manufacturing_description_matches_actual_checks() {
+        let def = tools()
+            .into_iter()
+            .find(|t| t.name == "audit_manufacturing")
+            .expect("audit_manufacturing tool");
+        let desc = def.description.to_lowercase().replace('`', "");
+
+        for unimplemented in [
+            "silkscreen overlap",
+            "via-in-pad",
+            "acid trap",
+            "board outline issues",
+        ] {
+            assert!(
+                !desc.contains(unimplemented),
+                "description must not claim unimplemented check `{unimplemented}`: {}",
+                def.description
+            );
+        }
+
+        for expected in [
+            "edge.cuts",
+            "does not verify a drawn outline",
+            "f.cu",
+            "b.cu",
+            "reference property",
+            "less than 1 mm",
+            "does not inspect silkscreen",
+            ".kicad_pro",
+            "not routed track widths",
+            "diagnostics",
+        ] {
+            assert!(
+                desc.contains(expected),
+                "description should describe `{expected}`: {}",
+                def.description
+            );
+        }
     }
 
     /// Footprints but no pads is not a design, it is a failed read — and #185's
