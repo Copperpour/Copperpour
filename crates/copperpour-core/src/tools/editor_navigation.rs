@@ -7,7 +7,7 @@
 
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
-use crate::tools::{invalid_arg, opt_str, require_array, require_str, ToolContext, ToolDef};
+use crate::tools::{invalid_arg, opt_str, require_str, require_str_list, ToolContext, ToolDef};
 use copperpour_ipc::{
     IpcEditorDocument, IpcEditorKind, IpcProjectIdentity, IpcSelectionMutation,
     IpcSelectionMutationErrorKind, IpcSelectionObservationErrorKind, IpcSheetInstancePath,
@@ -132,11 +132,8 @@ async fn handle_get_editor_state(
             }
             if let Some(status) = copperpour_ipc::ApiStatusError::from_error(&error) {
                 if status.is_unsupported() {
-                    return Ok(CallToolResult::error_kind(
-                        ToolErrorKind::UnsupportedCapability {
-                            capability: "editor_state_observation".to_string(),
-                            kicad_version: None,
-                        },
+                    return Ok(unsupported_capability(
+                        "editor_state_observation",
                         "The running KiCad endpoint does not support editor-state observation.",
                     ));
                 }
@@ -148,20 +145,12 @@ async fn handle_get_editor_state(
                     "The configured KiCad endpoint responded but could not provide a stable editor-state observation.",
                 ));
             }
-            let failure = copperpour_ipc::IpcFailure::from_error(error);
-            match failure {
-                copperpour_ipc::IpcFailure::Unreachable { .. } => {
-                    Ok(editor_unavailable_for_failure(&failure))
-                }
-                _ => Ok(CallToolResult::error_kind(
-                    ToolErrorKind::StaleTarget {
-                        target: "configured KiCad IPC endpoint".to_string(),
-                        reason: "the endpoint did not return a complete typed observation"
-                            .to_string(),
-                    },
-                    "The configured KiCad endpoint did not return a complete typed editor-state observation.",
-                )),
-            }
+            Ok(unreachable_or_stale(
+                error,
+                "configured KiCad IPC endpoint",
+                "the endpoint did not return a complete typed observation",
+                "The configured KiCad endpoint did not return a complete typed editor-state observation.",
+            ))
         }
     }
 }
@@ -218,6 +207,87 @@ fn editor_unavailable_for_failure(failure: &copperpour_ipc::IpcFailure) -> CallT
     )
 }
 
+/// The fallback once the caller has mapped its typed errors: an unreachable
+/// endpoint is `editor_unavailable`, anything else a stale `target`.
+fn unreachable_or_stale(
+    error: anyhow::Error,
+    target: &str,
+    reason: &str,
+    message: &str,
+) -> CallToolResult {
+    let failure = copperpour_ipc::IpcFailure::from_error(error);
+    match failure {
+        copperpour_ipc::IpcFailure::Unreachable { .. } => editor_unavailable_for_failure(&failure),
+        _ => CallToolResult::error_kind(
+            ToolErrorKind::StaleTarget {
+                target: target.to_string(),
+                reason: reason.to_string(),
+            },
+            message,
+        ),
+    }
+}
+
+fn unsupported_capability(capability: &str, message: &str) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::UnsupportedCapability {
+            capability: capability.to_string(),
+            kicad_version: None,
+        },
+        message,
+    )
+}
+
+fn editor_kind(args: &serde_json::Value, key: &str) -> Result<IpcEditorKind, CallToolResult> {
+    match require_str(args, key)? {
+        "schematic" => Ok(IpcEditorKind::Schematic),
+        "pcb" => Ok(IpcEditorKind::Pcb),
+        _ => Err(invalid_arg(key, "expected 'schematic' or 'pcb'")),
+    }
+}
+
+/// The sheet instance of a schematic target; a PCB target must carry none.
+fn target_sheet_instance_path(
+    args: &serde_json::Value,
+    editor: IpcEditorKind,
+) -> Result<Option<IpcSheetInstancePath>, CallToolResult> {
+    match editor {
+        IpcEditorKind::Pcb => {
+            if !args["sheet_instance_path"].is_null()
+                || !args["sheet_path_human_readable"].is_null()
+            {
+                return Err(invalid_arg(
+                    "sheet_instance_path",
+                    "PCB targets cannot carry schematic sheet identity",
+                ));
+            }
+            Ok(None)
+        }
+        IpcEditorKind::Schematic => Ok(Some(sheet_instance_path(args, "sheet_instance_path")?)),
+    }
+}
+
+/// The non-empty list of non-empty sheet KIIDs under `key`, with the optional
+/// display path.
+fn sheet_instance_path(
+    args: &serde_json::Value,
+    key: &str,
+) -> Result<IpcSheetInstancePath, CallToolResult> {
+    let kiids = require_str_list(args, key)?;
+    if kiids.is_empty() || kiids.iter().any(String::is_empty) {
+        return Err(invalid_arg(
+            key,
+            "must contain non-empty root-to-leaf KIIIDs",
+        ));
+    }
+    Ok(IpcSheetInstancePath {
+        kiids,
+        human_readable: opt_str(args, "sheet_path_human_readable")
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
 async fn handle_get_editor_selection(
     args: &serde_json::Value,
     ctx: &ToolContext,
@@ -239,11 +309,7 @@ async fn handle_get_editor_selection(
 }
 
 fn parse_selection_target(args: &serde_json::Value) -> Result<IpcEditorDocument, CallToolResult> {
-    let editor = match require_str(args, "editor")? {
-        "schematic" => IpcEditorKind::Schematic,
-        "pcb" => IpcEditorKind::Pcb,
-        _ => return Err(invalid_arg("editor", "expected 'schematic' or 'pcb'")),
-    };
+    let editor = editor_kind(args, "editor")?;
     let project_name = require_str(args, "project_name")?;
     let project_path = require_str(args, "project_path")?;
     if project_name.is_empty() {
@@ -286,29 +352,11 @@ fn parse_selection_target(args: &serde_json::Value) -> Result<IpcEditorDocument,
                     "PCB document paths are not schematic sheet identity",
                 ));
             }
-            let ids = require_array(args, "sheet_instance_path")?
-                .iter()
-                .map(|value| value.as_str().map(str::to_string))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| {
-                    invalid_arg("sheet_instance_path", "every entry must be a string")
-                })?;
-            if ids.is_empty() || ids.iter().any(String::is_empty) {
-                return Err(invalid_arg(
-                    "sheet_instance_path",
-                    "must contain non-empty root-to-leaf KIIIDs",
-                ));
-            }
             Ok(IpcEditorDocument {
                 editor,
                 project,
                 document_path: None,
-                sheet_instance_path: Some(IpcSheetInstancePath {
-                    kiids: ids,
-                    human_readable: opt_str(args, "sheet_path_human_readable")
-                        .unwrap_or("")
-                        .to_string(),
-                }),
+                sheet_instance_path: Some(sheet_instance_path(args, "sheet_instance_path")?),
             })
         }
     }
@@ -356,26 +404,18 @@ fn selection_error_result(error: anyhow::Error) -> CallToolResult {
     }
     if let Some(status) = copperpour_ipc::ApiStatusError::from_error(&error) {
         if status.is_unsupported() {
-            return CallToolResult::error_kind(
-                ToolErrorKind::UnsupportedCapability {
-                    capability: "selection_observation".to_string(),
-                    kicad_version: None,
-                },
+            return unsupported_capability(
+                "selection_observation",
                 "The running KiCad endpoint does not support typed selection observation.",
             );
         }
     }
-    let failure = copperpour_ipc::IpcFailure::from_error(error);
-    match failure {
-        copperpour_ipc::IpcFailure::Unreachable { .. } => editor_unavailable_for_failure(&failure),
-        _ => CallToolResult::error_kind(
-            ToolErrorKind::StaleTarget {
-                target: "requested editor selection".to_string(),
-                reason: "KiCad did not return a complete typed selection readback".to_string(),
-            },
-            "KiCad did not return a complete typed selection readback.",
-        ),
-    }
+    unreachable_or_stale(
+        error,
+        "requested editor selection",
+        "KiCad did not return a complete typed selection readback",
+        "KiCad did not return a complete typed selection readback.",
+    )
 }
 
 async fn handle_resolve_navigation_target(
@@ -424,11 +464,7 @@ async fn handle_resolve_navigation_target(
 fn parse_navigation_target_request(
     args: &serde_json::Value,
 ) -> Result<NavigationTargetRequest, CallToolResult> {
-    let editor = match require_str(args, "editor")? {
-        "schematic" => IpcEditorKind::Schematic,
-        "pcb" => IpcEditorKind::Pcb,
-        _ => return Err(invalid_arg("editor", "expected 'schematic' or 'pcb'")),
-    };
+    let editor = editor_kind(args, "editor")?;
     let project_name = require_str(args, "project_name")?;
     let project_path = require_str(args, "project_path")?;
     let document_path = require_str(args, "document_path")?;
@@ -439,40 +475,7 @@ fn parse_navigation_target_request(
         ));
     }
 
-    let sheet_instance_path = match editor {
-        IpcEditorKind::Pcb => {
-            if !args["sheet_instance_path"].is_null()
-                || !args["sheet_path_human_readable"].is_null()
-            {
-                return Err(invalid_arg(
-                    "sheet_instance_path",
-                    "PCB targets cannot carry schematic sheet identity",
-                ));
-            }
-            None
-        }
-        IpcEditorKind::Schematic => {
-            let ids = require_array(args, "sheet_instance_path")?
-                .iter()
-                .map(|value| value.as_str().map(str::to_string))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| {
-                    invalid_arg("sheet_instance_path", "every entry must be a string")
-                })?;
-            if ids.is_empty() || ids.iter().any(String::is_empty) {
-                return Err(invalid_arg(
-                    "sheet_instance_path",
-                    "must contain non-empty root-to-leaf KIIIDs",
-                ));
-            }
-            Some(IpcSheetInstancePath {
-                kiids: ids,
-                human_readable: opt_str(args, "sheet_path_human_readable")
-                    .unwrap_or("")
-                    .to_string(),
-            })
-        }
-    };
+    let sheet_instance_path = target_sheet_instance_path(args, editor)?;
     let object_kiid = opt_str(args, "object_kiid").map(str::to_string);
     let human_reference = opt_str(args, "human_reference").map(str::to_string);
     if object_kiid.as_deref().is_some_and(str::is_empty)
@@ -582,11 +585,7 @@ fn parse_selection_mutation_request(
             ))
         }
     };
-    let editor = match require_str(args, "editor")? {
-        "schematic" => IpcEditorKind::Schematic,
-        "pcb" => IpcEditorKind::Pcb,
-        _ => return Err(invalid_arg("editor", "expected 'schematic' or 'pcb'")),
-    };
+    let editor = editor_kind(args, "editor")?;
     let project_name = require_str(args, "project_name")?;
     let project_path = require_str(args, "project_path")?;
     let document_path = require_str(args, "document_path")?;
@@ -596,11 +595,7 @@ fn parse_selection_mutation_request(
             "project and document identity strings must not be empty",
         ));
     }
-    let object_kiids = require_array(args, "object_kiids")?
-        .iter()
-        .map(|value| value.as_str().map(str::to_string))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| invalid_arg("object_kiids", "every entry must be a string"))?;
+    let object_kiids = require_str_list(args, "object_kiids")?;
     if object_kiids.iter().any(String::is_empty) {
         return Err(invalid_arg("object_kiids", "KIIIDs must not be empty"));
     }
@@ -630,40 +625,7 @@ fn parse_selection_mutation_request(
         name: project_name.to_string(),
         path: project_path.to_string(),
     };
-    let sheet_instance_path = match editor {
-        IpcEditorKind::Pcb => {
-            if !args["sheet_instance_path"].is_null()
-                || !args["sheet_path_human_readable"].is_null()
-            {
-                return Err(invalid_arg(
-                    "sheet_instance_path",
-                    "PCB targets cannot carry schematic sheet identity",
-                ));
-            }
-            None
-        }
-        IpcEditorKind::Schematic => {
-            let ids = require_array(args, "sheet_instance_path")?
-                .iter()
-                .map(|value| value.as_str().map(str::to_string))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| {
-                    invalid_arg("sheet_instance_path", "every entry must be a string")
-                })?;
-            if ids.is_empty() || ids.iter().any(String::is_empty) {
-                return Err(invalid_arg(
-                    "sheet_instance_path",
-                    "must contain non-empty root-to-leaf KIIIDs",
-                ));
-            }
-            Some(IpcSheetInstancePath {
-                kiids: ids,
-                human_readable: opt_str(args, "sheet_path_human_readable")
-                    .unwrap_or("")
-                    .to_string(),
-            })
-        }
-    };
+    let sheet_instance_path = target_sheet_instance_path(args, editor)?;
     let saved_document = PathBuf::from(document_path);
     let structural_targets = object_kiids
         .iter()
@@ -720,27 +682,18 @@ fn selection_mutation_error_result(error: anyhow::Error) -> CallToolResult {
     }
     if let Some(status) = copperpour_ipc::ApiStatusError::from_error(&error) {
         if status.is_unsupported() {
-            return CallToolResult::error_kind(
-                ToolErrorKind::UnsupportedCapability {
-                    capability: "selection_mutation".to_string(),
-                    kicad_version: None,
-                },
+            return unsupported_capability(
+                "selection_mutation",
                 "The running KiCad endpoint does not support typed selection mutation.",
             );
         }
     }
-    let failure = copperpour_ipc::IpcFailure::from_error(error);
-    match failure {
-        copperpour_ipc::IpcFailure::Unreachable { .. } => editor_unavailable_for_failure(&failure),
-        _ => CallToolResult::error_kind(
-            ToolErrorKind::StaleTarget {
-                target: "requested editor selection mutation".to_string(),
-                reason: "KiCad did not return a complete typed mutation/readback sequence"
-                    .to_string(),
-            },
-            "KiCad did not return a complete typed selection mutation/readback sequence.",
-        ),
-    }
+    unreachable_or_stale(
+        error,
+        "requested editor selection mutation",
+        "KiCad did not return a complete typed mutation/readback sequence",
+        "KiCad did not return a complete typed selection mutation/readback sequence.",
+    )
 }
 
 async fn handle_resolve_cross_probe_target(
@@ -792,16 +745,7 @@ async fn handle_resolve_cross_probe_target(
 fn parse_cross_probe_request(
     args: &serde_json::Value,
 ) -> Result<CrossProbeRequest, CallToolResult> {
-    let source_editor = match require_str(args, "source_editor")? {
-        "schematic" => IpcEditorKind::Schematic,
-        "pcb" => IpcEditorKind::Pcb,
-        _ => {
-            return Err(invalid_arg(
-                "source_editor",
-                "expected 'schematic' or 'pcb'",
-            ))
-        }
-    };
+    let source_editor = editor_kind(args, "source_editor")?;
     let project_name = require_str(args, "project_name")?;
     let project_path = require_str(args, "project_path")?;
     let schematic_document_path = require_str(args, "schematic_document_path")?;
@@ -822,22 +766,7 @@ fn parse_cross_probe_request(
             "project, document, and source KIID strings must not be empty",
         ));
     }
-    let sheet_kiids = require_array(args, "schematic_sheet_instance_path")?
-        .iter()
-        .map(|value| value.as_str().map(str::to_string))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| {
-            invalid_arg(
-                "schematic_sheet_instance_path",
-                "every entry must be a string",
-            )
-        })?;
-    if sheet_kiids.is_empty() || sheet_kiids.iter().any(String::is_empty) {
-        return Err(invalid_arg(
-            "schematic_sheet_instance_path",
-            "must contain non-empty root-to-leaf KIIIDs",
-        ));
-    }
+    let schematic_sheet_instance_path = sheet_instance_path(args, "schematic_sheet_instance_path")?;
     Ok(CrossProbeRequest {
         project: IpcProjectIdentity {
             name: project_name.to_string(),
@@ -845,12 +774,7 @@ fn parse_cross_probe_request(
         },
         schematic_document_path: PathBuf::from(schematic_document_path),
         pcb_document_path: PathBuf::from(pcb_document_path),
-        schematic_sheet_instance_path: IpcSheetInstancePath {
-            kiids: sheet_kiids,
-            human_readable: opt_str(args, "sheet_path_human_readable")
-                .unwrap_or("")
-                .to_string(),
-        },
+        schematic_sheet_instance_path,
         source_editor,
         source_object_kiid: source_object_kiid.to_string(),
     })
@@ -897,17 +821,12 @@ fn cross_probe_error_result(error: anyhow::Error) -> CallToolResult {
     if copperpour_ipc::IpcSelectionObservationError::from_error(&error).is_some() {
         return selection_error_result(error);
     }
-    let failure = copperpour_ipc::IpcFailure::from_error(error);
-    match failure {
-        copperpour_ipc::IpcFailure::Unreachable { .. } => editor_unavailable_for_failure(&failure),
-        _ => CallToolResult::error_kind(
-            ToolErrorKind::StaleTarget {
-                target: "requested cross-probe context".to_string(),
-                reason: "live or structural evidence was incomplete".to_string(),
-            },
-            "Cross-probe resolution did not return complete live and structural evidence.",
-        ),
-    }
+    unreachable_or_stale(
+        error,
+        "requested cross-probe context",
+        "live or structural evidence was incomplete",
+        "Cross-probe resolution did not return complete live and structural evidence.",
+    )
 }
 
 #[cfg(test)]

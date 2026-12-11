@@ -2729,6 +2729,17 @@ pub fn opt_str_list(args: &Value, key: &str) -> Result<Option<Vec<String>>, Call
     }
 }
 
+/// Extract a required array-of-strings argument: a structured
+/// `InvalidArgument` error when missing, not an array, or holding a
+/// non-string entry.
+pub fn require_str_list(args: &Value, key: &str) -> Result<Vec<String>, CallToolResult> {
+    require_array(args, key)?
+        .iter()
+        .map(|value| value.as_str().map(str::to_string))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| invalid_arg(key, "every entry must be a string"))
+}
+
 /// Extract a required f64 argument. Returns a structured `InvalidArgument`
 /// error result if missing or not a number.
 pub fn require_f64(args: &Value, key: &str) -> Result<f64, CallToolResult> {
