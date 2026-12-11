@@ -173,6 +173,10 @@ fn streamable_http_conformance() {
     assert_eq!(status, 200);
     assert!(headers.to_lowercase().contains("application/json"));
     assert_eq!(body["result"]["serverInfo"]["name"], "copperpour");
+    assert_eq!(
+        body["result"]["capabilities"]["tools"]["listChanged"],
+        json!(true)
+    );
 
     // 2. POST a notification → 202 Accepted, no body.
     let (status, _, body) = server
