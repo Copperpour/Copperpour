@@ -946,6 +946,45 @@ async fn a_board_that_changes_while_it_is_read_is_refused() {
     );
 }
 
+/// Each refusal, served with capture on and an isolated report store, keeps
+/// its kind and adds no report: an argument refused before KiCad is asked, a
+/// layer the board does not have, and a board that changes while it is read.
+#[cfg(feature = "issue-reporting")]
+#[tokio::test]
+async fn refusals_add_no_issue_report() {
+    let mut changing = Kicad::board();
+    changing.texts.push(format!("{BOARD}\n"));
+    for (kicad, args, kind, says) in [
+        (
+            Kicad::board(),
+            json!({"region": region([10.0, 0.0, 5.0, 1.0])}),
+            "invalid_argument",
+            "Argument 'region' is invalid: x_min must be less than x_max",
+        ),
+        (
+            Kicad::board(),
+            json!({"region": region(U1_BLOCK), "layers": ["In1.Cu"]}),
+            "invalid_argument",
+            "the board has no copper layer In1.Cu: its copper layers are F.Cu, B.Cu",
+        ),
+        (
+            changing,
+            json!({"region": region(U1_BLOCK)}),
+            "conflict",
+            "changed while its items were read; nothing was listed",
+        ),
+    ] {
+        let scene = Scene::new(kicad).await;
+        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&scene.handler);
+        let (error, body) = scene.call(args).await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], kind, "{body}");
+        assert!(body["message"].as_str().unwrap().contains(says), "{body}");
+        assert!(reporter.list_pending().is_empty(), "{body}");
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0, "{body}");
+    }
+}
+
 #[tokio::test]
 async fn the_same_query_gives_the_same_answer_and_only_reads() {
     let scene = Scene::new(Kicad::board()).await;
