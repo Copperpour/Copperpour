@@ -1,4 +1,4 @@
-### `add_zone` sets thermal relief and island removal; `list_zones` lists zone settings (minor release)
+### `add_zone` sets thermal relief and island removal; `list_zones` lists zone settings and outlines (minor release)
 
 `add_zone` and its alias `add_copper_pour` take `thermal_gap` and `thermal_spoke_width` in
 mm, and `island_removal` (`always`, `never` or `area`) with, for `area` only,
@@ -22,3 +22,15 @@ file leaves it out reads that default (`priority` 0, `pad_connection` `thermal`,
 file leaves out reads null, as does a value `add_zone` does not name, live or saved.
 `min_island_area_mm2` is null unless `island_removal` is `area`. Rule-area rows are
 unchanged.
+
+With `include_outline: true`, `list_zones` also gives each zone, copper or rule area, its
+outline in mm, live and saved alike. `points` is the outline in the form `add_zone` and
+`add_rule_area` take, `[{x, y}]`, when the zone is one polygon with no hole and no arc.
+Otherwise `points` is null and `polygons` gives it: each polygon an `outline` and its
+`holes`, each a path of corners `{x, y}` and arcs `{type: "arc", start, mid, end}`, as
+KiCad holds them. Each path, `points` too, is as KiCad saves it: in its order, closed
+back to its start, which is not repeated at its end, and with an arc's start and end not
+repeated as corners. A saved board holds one polygon, as KiCad saves only the first;
+KiCad's live answer can give more. Both are null for an outline that cannot be read, and
+`polygons` is empty for a zone with none. Without `include_outline` the rows are as
+before.

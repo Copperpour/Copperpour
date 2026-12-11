@@ -44,6 +44,96 @@ struct ZoneRecord {
     filled: Option<bool>,
     /// Only for a copper zone.
     copper: Option<CopperSettings>,
+    /// `None` where the board gives an outline this reader cannot take.
+    outline: Option<Vec<OutlinePolygon>>,
+}
+
+/// One node of a zone's outline path, in nm: a corner, or an arc by its start,
+/// a point on it and its end, as KiCad's `PolyLineNode`
+/// (`api/proto/common/types/base_types.proto:241-256`) and a saved `(pts …)`
+/// give it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutlineNode {
+    Point((i64, i64)),
+    Arc {
+        start: (i64, i64),
+        mid: (i64, i64),
+        end: (i64, i64),
+    },
+}
+
+/// One polygon of a zone's outline and its holes, KiCad's `PolygonWithHoles`
+/// (`base_types.proto:269-273`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OutlinePolygon {
+    outline: Vec<OutlineNode>,
+    holes: Vec<Vec<OutlineNode>>,
+}
+
+impl OutlinePolygon {
+    /// From KiCad's `PolySet` (KiCad 10.0.8 `PackPolySet`,
+    /// `common/api/api_utils.cpp:125-198`).
+    fn from_ipc(outline: Option<&kiapi::common::types::PolySet>) -> Option<Vec<Self>> {
+        use kiapi::common::types::{poly_line_node::Geometry, PolyLine, Vector2};
+        let xy = |point: Option<&Vector2>| point.map(|point| (point.x_nm, point.y_nm));
+        let path = |line: &PolyLine| {
+            line.nodes
+                .iter()
+                .map(|node| match node.geometry.as_ref()? {
+                    Geometry::Point(point) => Some(OutlineNode::Point((point.x_nm, point.y_nm))),
+                    Geometry::Arc(arc) => Some(OutlineNode::Arc {
+                        start: xy(arc.start.as_ref())?,
+                        mid: xy(arc.mid.as_ref())?,
+                        end: xy(arc.end.as_ref())?,
+                    }),
+                })
+                .collect::<Option<Vec<_>>>()
+        };
+        outline?
+            .polygons
+            .iter()
+            .map(|polygon| {
+                Some(Self {
+                    outline: path(polygon.outline.as_ref()?)?,
+                    holes: polygon.holes.iter().map(path).collect::<Option<_>>()?,
+                })
+            })
+            .collect()
+    }
+
+    /// From a saved `(zone …)`: its first `(polygon …)` the outline and each
+    /// later one a hole in it, as KiCad 10.0.8 reads them
+    /// (`pcb_io_kicad_sexpr_parser.cpp:8415-8439`, `zone.cpp:1246-1257`). A
+    /// saved board holds one polygon, as KiCad writes only the first
+    /// (`pcb_io_kicad_sexpr.cpp:3061-3074`).
+    fn from_file(node: &SexpNode) -> Option<Vec<Self>> {
+        use copperpour_ipc::builders::mm_to_nm;
+        use copperpour_sexp::board::ZoneOutlineElement;
+        let nm = |(x, y): (f64, f64)| (mm_to_nm(x), mm_to_nm(y));
+        let mut paths = node.find_all("polygon").into_iter().map(|polygon| {
+            let elements = copperpour_sexp::board::zone_path_elements(polygon.find("pts")?)?;
+            Some(
+                elements
+                    .into_iter()
+                    .map(|element| match element {
+                        ZoneOutlineElement::Point(point) => OutlineNode::Point(nm(point)),
+                        ZoneOutlineElement::Arc { start, mid, end } => OutlineNode::Arc {
+                            start: nm(start),
+                            mid: nm(mid),
+                            end: nm(end),
+                        },
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let Some(outline) = paths.next() else {
+            return Some(Vec::new());
+        };
+        Some(vec![Self {
+            outline: outline?,
+            holes: paths.collect::<Option<_>>()?,
+        }])
+    }
 }
 
 /// A copper zone's settings, named as `add_zone`'s arguments, so the zone can
@@ -149,12 +239,13 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
             "list_zones",
-            "List copper fill zones and rule areas on the exact live or saved board. Returns stable UUIDs, names, kind, layers, net, source, and a revision token for a later exact deletion; each copper zone also gives its settings under add_zone's argument names. A name filter limits returned rows only; the revision always covers the complete board.",
+            "List copper fill zones and rule areas on the exact live or saved board. Returns stable UUIDs, names, kind, layers, net, source, and a revision token for a later exact deletion; each copper zone also gives its settings under add_zone's argument names, and with include_outline each zone its outline. A name filter limits returned rows only; the revision always covers the complete board.",
             json!({
                 "type": "object",
                 "properties": {
                     "board": { "type": "string", "description": "Path to .kicad_pcb file" },
                     "name": { "type": "string", "description": "Optional exact zone name filter" },
+                    "include_outline": { "type": "boolean", "description": "Give each zone's outline in mm: 'points', add_zone's form, for one polygon with no hole and no arc; else 'polygons', each an outline and its holes, corners {x, y} and arcs {type: 'arc', start, mid, end}. Both null if unreadable.", "default": false },
                     "board_source": board_source::board_source_schema()
                 },
                 "required": ["board"]
@@ -188,6 +279,10 @@ async fn handle_list_zones(args: &Value, ctx: &ToolContext) -> anyhow::Result<Ca
         Ok(name) => name,
         Err(result) => return Ok(result),
     };
+    let include_outline = match crate::tools::opt_bool_flag(args, "include_outline") {
+        Ok(include) => include.unwrap_or(false),
+        Err(result) => return Ok(result),
+    };
     let source = match BoardSource::from_args(args) {
         Ok(source) => source,
         Err(result) => return Ok(result),
@@ -210,7 +305,11 @@ async fn handle_list_zones(args: &Value, ctx: &ToolContext) -> anyhow::Result<Ca
         .iter()
         .filter(|zone| matches!(zone.kind, ZoneKind::Copper | ZoneKind::RuleArea))
         .filter(|zone| name.as_ref().is_none_or(|wanted| zone.name == *wanted))
-        .map(zone_json)
+        .map(if include_outline {
+            zone_json_with_outline
+        } else {
+            zone_json
+        })
         .collect::<Vec<_>>();
     Ok(CallToolResult::json(&json!({
         "count": zones.len(),
@@ -739,6 +838,7 @@ fn decode_ipc_zones(items: &[prost_types::Any]) -> anyhow::Result<Vec<ZoneRecord
             span: None,
             filled: Some(zone.filled),
             copper,
+            outline: OutlinePolygon::from_ipc(zone.outline.as_ref()),
         });
     }
     Ok(zones)
@@ -863,6 +963,7 @@ fn parse_file_zones(content: &str) -> anyhow::Result<Vec<ZoneRecord>> {
             ),
             filled: None,
             copper,
+            outline: OutlinePolygon::from_file(&node),
         });
     }
     Ok(zones)
@@ -1082,6 +1183,62 @@ fn zone_json(zone: &ZoneRecord) -> Value {
             json!(settings.min_island_area_nm2.map(|area| area as f64 / 1e12));
     }
     row
+}
+
+/// [`zone_json`] with the zone's outline: `points`, the form `add_zone` and
+/// `add_rule_area` take, when it is one polygon with no hole and no arc; else
+/// `points` null and `polygons`, each an outline and its holes. Both null for
+/// an outline the reader cannot take.
+fn zone_json_with_outline(zone: &ZoneRecord) -> Value {
+    let mut row = zone_json(zone);
+    let (points, polygons) = outline_json(zone.outline.as_deref());
+    row["points"] = points;
+    row["polygons"] = polygons;
+    row
+}
+
+fn outline_json(outline: Option<&[OutlinePolygon]>) -> (Value, Value) {
+    let mm = |(x, y): (i64, i64)| {
+        json!({
+            "x": copperpour_ipc::builders::nm_to_mm(x),
+            "y": copperpour_ipc::builders::nm_to_mm(y),
+        })
+    };
+    let path = |nodes: &[OutlineNode]| {
+        nodes
+            .iter()
+            .map(|node| match *node {
+                OutlineNode::Point(point) => mm(point),
+                OutlineNode::Arc { start, mid, end } => json!({
+                    "type": "arc", "start": mm(start), "mid": mm(mid), "end": mm(end)
+                }),
+            })
+            .collect::<Vec<_>>()
+    };
+    match outline {
+        None => (Value::Null, Value::Null),
+        Some([polygon])
+            if polygon.holes.is_empty()
+                && polygon
+                    .outline
+                    .iter()
+                    .all(|node| matches!(node, OutlineNode::Point(_))) =>
+        {
+            (json!(path(&polygon.outline)), Value::Null)
+        }
+        Some(polygons) => (
+            Value::Null,
+            polygons
+                .iter()
+                .map(|polygon| {
+                    json!({
+                        "outline": path(&polygon.outline),
+                        "holes": polygon.holes.iter().map(|hole| path(hole)).collect::<Vec<_>>(),
+                    })
+                })
+                .collect(),
+        ),
+    }
 }
 
 fn canonical_board(args: &Value) -> Result<PathBuf, CallToolResult> {
@@ -1515,6 +1672,11 @@ mod tests {
         include_str!("../../tests/fixtures/zone_settings_kicad10.kicad_pcb");
     const SETTINGS_ZONES: &[u8] =
         include_bytes!("../../tests/fixtures/zone_settings_kicad10.zones.ipc.bin");
+    /// A plain zone, one with a hole and one with an arc, resaved by KiCad
+    /// 10.0.8, and KiCad's IPC answer for them (`zone_outline_kicad10.README.md`).
+    const OUTLINE_BOARD: &str = include_str!("../../tests/fixtures/zone_outline_kicad10.kicad_pcb");
+    const OUTLINE_ZONES: &[u8] =
+        include_bytes!("../../tests/fixtures/zone_outline_kicad10.zones.ipc.bin");
 
     fn row<'a>(listed: &'a Value, name: &str) -> &'a Value {
         listed["zones"]
@@ -1565,17 +1727,19 @@ mod tests {
         assert!(rule_area.get("priority").is_none(), "{rule_area}");
     }
 
-    /// KiCad's IPC answer and its saved file give every zone the same row.
+    /// KiCad's IPC answer and its saved file give every zone the same row,
+    /// its outline included.
     #[test]
     fn the_live_and_saved_readings_of_a_board_agree_on_each_zone() {
         let rows = |zones: Vec<ZoneRecord>| {
-            let mut rows = zones.iter().map(zone_json).collect::<Vec<_>>();
+            let mut rows = zones.iter().map(zone_json_with_outline).collect::<Vec<_>>();
             rows.sort_by(|a, b| a["uuid"].as_str().cmp(&b["uuid"].as_str()));
             rows
         };
         for (board, zones, count, copper) in [
             (TRANSFORM_BOARD, TRANSFORM_ZONES, 6, 4),
             (SETTINGS_BOARD, SETTINGS_ZONES, 4, 4),
+            (OUTLINE_BOARD, OUTLINE_ZONES, 3, 3),
         ] {
             let response = kiapi::common::commands::GetItemsResponse::decode(zones).unwrap();
             let live = rows(decode_ipc_zones(&response.items).unwrap());
@@ -1585,7 +1749,339 @@ mod tests {
                 live.iter().filter(|zone| zone["kind"] == "copper").count(),
                 copper
             );
+            assert!(
+                live.iter()
+                    .all(|zone| !zone["points"].is_null() || !zone["polygons"].is_null()),
+                "{live:?}"
+            );
             assert_eq!(live, saved);
+        }
+    }
+
+    /// `include_outline` gives a plain zone's outline as `add_zone`'s
+    /// `points`, and one with a hole or an arc as `polygons`; left out, the
+    /// rows are as before.
+    #[tokio::test]
+    async fn each_zone_gives_its_outline_on_request() {
+        let (_dir, path) = path_with(OUTLINE_BOARD);
+        let list = |include_outline: Option<bool>| {
+            let mut args = json!({"board": path, "board_source": "saved"});
+            if let Some(include) = include_outline {
+                args["include_outline"] = json!(include);
+            }
+            async move {
+                let listed = handle_list_zones(&args, &ctx()).await.unwrap();
+                assert!(!listed.is_error, "{}", body(&listed));
+                body(&listed)
+            }
+        };
+        let xy = |x: f64, y: f64| json!({"x": x, "y": y});
+        let square = |x: f64, y: f64, side: f64| {
+            json!([
+                xy(x, y),
+                xy(x + side, y),
+                xy(x + side, y + side),
+                xy(x, y + side)
+            ])
+        };
+
+        let listed = list(Some(true)).await;
+        let plain = row(&listed, "PLAIN");
+        assert_eq!(plain["points"], square(100.0, 100.0, 20.0), "{plain}");
+        assert_eq!(plain["polygons"], Value::Null, "{plain}");
+        let hole = row(&listed, "HOLE");
+        assert_eq!(hole["points"], Value::Null, "{hole}");
+        assert_eq!(
+            hole["polygons"],
+            json!([{
+                "outline": square(100.0, 100.0, 20.0),
+                "holes": [square(105.0, 105.0, 10.0)]
+            }]),
+            "{hole}"
+        );
+        let rounded = row(&listed, "ROUNDED");
+        assert_eq!(rounded["points"], Value::Null, "{rounded}");
+        assert_eq!(
+            rounded["polygons"],
+            json!([{
+                "outline": [
+                    xy(130.0, 100.0),
+                    xy(150.0, 100.0),
+                    {
+                        "type": "arc",
+                        "start": xy(150.0, 115.0),
+                        "mid": xy(148.535534, 118.535534),
+                        "end": xy(145.0, 120.0)
+                    },
+                    xy(130.0, 120.0)
+                ],
+                "holes": []
+            }]),
+            "{rounded}"
+        );
+
+        for listed in [list(None).await, list(Some(false)).await] {
+            for zone in listed["zones"].as_array().unwrap() {
+                assert!(zone.get("points").is_none(), "{zone}");
+                assert!(zone.get("polygons").is_none(), "{zone}");
+            }
+        }
+    }
+
+    /// A non-boolean `include_outline` is refused by name, by the handler and
+    /// served, and so is a misspelt one; neither adds a pending report.
+    #[tokio::test]
+    async fn include_outline_must_be_a_boolean() {
+        let (_dir, path) = path_with(OUTLINE_BOARD);
+        let args = |key: &str, value: Value| {
+            let mut args = json!({"board": path, "board_source": "saved"});
+            args[key] = value;
+            args
+        };
+        let listed = handle_list_zones(&args("include_outline", json!("yes")), &ctx())
+            .await
+            .unwrap();
+        assert!(listed.is_error);
+        assert_eq!(
+            crate::mcp::error::extract_error_kind(&listed).as_deref(),
+            Some("invalid_argument")
+        );
+
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .expect("handler builds");
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+        for (key, value) in [
+            ("include_outline", json!("yes")),
+            ("include_outlines", json!(true)),
+        ] {
+            let result = crate::tools::project_file_writer_tests::served_call(
+                &handler,
+                "list_zones",
+                args(key, value),
+            )
+            .await;
+            assert!(result.is_error, "{key}");
+            let served = body(&result);
+            assert_eq!(served["error"]["kind"], "invalid_argument", "{served}");
+            assert_eq!(served["error"]["field"], key, "{served}");
+            assert!(
+                served["message"].as_str().unwrap().contains(key),
+                "{served}"
+            );
+        }
+        #[cfg(feature = "issue-reporting")]
+        {
+            assert!(reporter.list_pending().is_empty());
+            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+        }
+    }
+
+    /// KiCad's IPC answer gives every polygon of a zone
+    /// (`common/api/api_utils.cpp:177-198`), and a saved board none but the
+    /// first, as KiCad writes no other (`pcb_io_kicad_sexpr.cpp:3061-3074`);
+    /// each comes back in `polygons`.
+    /// The second polygon is the fixture's own hole, moved to be an outline.
+    #[test]
+    fn several_outlines_come_back_as_polygons() {
+        let response = kiapi::common::commands::GetItemsResponse::decode(OUTLINE_ZONES).unwrap();
+        let mut zones = response
+            .items
+            .iter()
+            .map(|item| kiapi::board::types::Zone::decode(item.value.as_slice()).unwrap())
+            .collect::<Vec<_>>();
+        let hole = zones.iter().find(|zone| zone.name == "HOLE").unwrap();
+        let island = hole.outline.as_ref().unwrap().polygons[0].holes[0].clone();
+        let plain = zones.iter_mut().find(|zone| zone.name == "PLAIN").unwrap();
+        plain
+            .outline
+            .as_mut()
+            .unwrap()
+            .polygons
+            .push(kiapi::common::types::PolygonWithHoles {
+                outline: Some(island),
+                holes: Vec::new(),
+            });
+        let listed =
+            zone_json_with_outline(&decode_ipc_zones(&[ipc_item(plain.clone())]).unwrap()[0]);
+        assert_eq!(listed["points"], Value::Null, "{listed}");
+        let polygons = listed["polygons"].as_array().unwrap();
+        assert_eq!(polygons.len(), 2, "{listed}");
+        assert_eq!(
+            polygons[1]["outline"].as_array().unwrap().len(),
+            4,
+            "{listed}"
+        );
+    }
+
+    /// An outline the reader cannot take reads null in both keys, live and
+    /// saved, and the rest of the board still lists.
+    #[test]
+    fn an_outline_that_cannot_be_read_reads_null() {
+        use kiapi::common::types::poly_line_node::Geometry;
+        let unreadable = |zone: &ZoneRecord| {
+            let listed = zone_json_with_outline(zone);
+            listed["points"].is_null() && listed["polygons"].is_null()
+        };
+        let response = kiapi::common::commands::GetItemsResponse::decode(OUTLINE_ZONES).unwrap();
+        let ipc_zone = |name: &str| {
+            response
+                .items
+                .iter()
+                .map(|item| kiapi::board::types::Zone::decode(item.value.as_slice()).unwrap())
+                .find(|zone| zone.name == name)
+                .unwrap()
+        };
+        type Edit = fn(&mut kiapi::board::types::Zone);
+        let edits: [(&str, &str, Edit); 5] = [
+            ("ROUNDED", "no PolySet", |zone| zone.outline = None),
+            ("ROUNDED", "a polygon with no outline", |zone| {
+                zone.outline.as_mut().unwrap().polygons[0].outline = None
+            }),
+            ("ROUNDED", "a node with no geometry", |zone| {
+                zone.outline.as_mut().unwrap().polygons[0]
+                    .outline
+                    .as_mut()
+                    .unwrap()
+                    .nodes[0]
+                    .geometry = None
+            }),
+            ("ROUNDED", "an arc with no mid point", |zone| {
+                let nodes = &mut zone.outline.as_mut().unwrap().polygons[0]
+                    .outline
+                    .as_mut()
+                    .unwrap()
+                    .nodes;
+                let Some(Geometry::Arc(arc)) = nodes[2].geometry.as_mut() else {
+                    panic!("the fixture's third node is its arc")
+                };
+                arc.mid = None;
+            }),
+            ("HOLE", "a hole's node with no geometry", |zone| {
+                zone.outline.as_mut().unwrap().polygons[0].holes[0].nodes[0].geometry = None
+            }),
+        ];
+        for (name, case, edit) in edits {
+            let mut zone = ipc_zone(name);
+            edit(&mut zone);
+            assert!(
+                unreadable(&decode_ipc_zones(&[ipc_item(zone)]).unwrap()[0]),
+                "{case}"
+            );
+        }
+
+        let saved = parse_file_zones(OUTLINE_BOARD).unwrap();
+        let hole = saved.iter().position(|zone| zone.name == "HOLE").unwrap();
+        for (case, corner) in [("the outline", "(xy 100 100)"), ("a hole", "(xy 105 105)")] {
+            let board = rewrite_saved_zone(OUTLINE_BOARD, hole, |block| {
+                block.replacen(corner, "(xy 105)", 1)
+            });
+            let zones = parse_file_zones(&board).unwrap();
+            assert_eq!(zones.len(), 3, "{case}");
+            assert!(unreadable(&zones[hole]), "{case}");
+            assert!(
+                zones
+                    .iter()
+                    .filter(|zone| zone.name != "HOLE")
+                    .all(|zone| !unreadable(zone)),
+                "{case}"
+            );
+        }
+    }
+
+    /// A zone with no corners, which KiCad saves with no `(polygon …)`
+    /// (`pcb_io_kicad_sexpr.cpp:3061`) and packs as a `PolySet` with no
+    /// polygon (`common/api/api_utils.cpp:177-198`), lists `polygons` empty
+    /// and `points` null, live and saved. No tool makes one, so the fixture is
+    /// edited here.
+    #[test]
+    fn a_zone_with_no_outline_lists_no_polygons() {
+        let no_outline = |zone: &ZoneRecord, case: &str| {
+            let listed = zone_json_with_outline(zone);
+            assert_eq!(listed["points"], Value::Null, "{case}: {listed}");
+            assert_eq!(listed["polygons"], json!([]), "{case}: {listed}");
+        };
+        let response = kiapi::common::commands::GetItemsResponse::decode(OUTLINE_ZONES).unwrap();
+        let mut zone = response
+            .items
+            .iter()
+            .map(|item| kiapi::board::types::Zone::decode(item.value.as_slice()).unwrap())
+            .find(|zone| zone.name == "HOLE")
+            .unwrap();
+        zone.outline.as_mut().unwrap().polygons.clear();
+        no_outline(&decode_ipc_zones(&[ipc_item(zone)]).unwrap()[0], "live");
+
+        let saved = parse_file_zones(OUTLINE_BOARD).unwrap();
+        let hole = saved.iter().position(|zone| zone.name == "HOLE").unwrap();
+        let board = rewrite_saved_zone(OUTLINE_BOARD, hole, |block| {
+            let mut edited = block.to_string();
+            for (start, end) in copperpour_sexp::writer::find_direct_child_blocks(block, "zone")
+                .into_iter()
+                .rev()
+            {
+                if block_tag(&block[start..end]) == Some("polygon") {
+                    edited.replace_range(start..end, "");
+                }
+            }
+            edited
+        });
+        no_outline(&parse_file_zones(&board).unwrap()[hole], "saved");
+    }
+
+    /// A zone added again from its own row, its `points` and settings passed
+    /// to `add_zone` under the keys they are listed by, lists as the zone did.
+    #[tokio::test]
+    async fn a_zone_is_added_again_from_its_own_row() {
+        for (board, name) in [
+            (SETTINGS_BOARD, "PTH_AREA"),
+            (SETTINGS_BOARD, "NONE_NEVER"),
+            (SETTINGS_BOARD, "DEFAULTS"),
+            (SETTINGS_BOARD, "AREA_DEFAULT"),
+            (OUTLINE_BOARD, "PLAIN"),
+        ] {
+            let zones = parse_file_zones(board).unwrap();
+            let listed =
+                zone_json_with_outline(zones.iter().find(|zone| zone.name == name).unwrap());
+            let (_dir, path) = path_with(board);
+            let mut args = json!({
+                "board": path,
+                "name": "AGAIN",
+                "net_name": listed["net"],
+                "layer": listed["layers"][0],
+            });
+            for key in [
+                "points",
+                "priority",
+                "clearance",
+                "min_width",
+                "pad_connection",
+                "thermal_gap",
+                "thermal_spoke_width",
+                "island_removal",
+                "min_island_area_mm2",
+            ] {
+                if !listed[key].is_null() {
+                    args[key] = listed[key].clone();
+                }
+            }
+            let written = crate::tools::pcb_board::add_zone_impl(&args, &ctx())
+                .await
+                .unwrap();
+            assert!(!written.is_error, "{name}: {}", body(&written));
+            let again = parse_file_zones(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let mut again =
+                zone_json_with_outline(again.iter().find(|zone| zone.name == "AGAIN").unwrap());
+            let mut listed = listed;
+            for row in [&mut again, &mut listed] {
+                let row = row.as_object_mut().unwrap();
+                row.remove("uuid");
+                row.remove("name");
+            }
+            assert_eq!(again, listed, "{name}");
         }
     }
 
