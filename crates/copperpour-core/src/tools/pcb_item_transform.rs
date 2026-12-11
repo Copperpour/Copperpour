@@ -1343,7 +1343,7 @@ fn is_generated_teardrop(zone: &Zone) -> bool {
 /// zone `id`. `ZONE::Serialize` sends no lock state
 /// (`pcbnew/zone.cpp:249-354`); the board text writes `(locked yes)`
 /// for a locked zone (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:2877-2878`).
-fn zone_locked(tree: &SexpNode, id: &str) -> Option<bool> {
+pub(super) fn zone_locked(tree: &SexpNode, id: &str) -> Option<bool> {
     tree.find_all("zone")
         .into_iter()
         .find(|zone| zone.find_str("uuid") == Some(id))

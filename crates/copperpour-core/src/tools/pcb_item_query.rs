@@ -1,5 +1,6 @@
-//! `query_pcb_items`: the footprints, vias, tracks and arcs in a rectangle of
-//! the board open in KiCad, by UUID, for `transform_pcb_items` (#653).
+//! `query_pcb_items`: the footprints, vias, tracks, arcs and zones in a
+//! rectangle of the board open in KiCad, by UUID, for `transform_pcb_items`
+//! (#653).
 //!
 //! What an item's extent is, at KiCad 10.0.6:
 //! - a footprint: KiCad's box of it without its text (`BBM_ITEM_ONLY`), which
@@ -27,28 +28,76 @@
 //!   width past its centreline (1053-1095), and its window selection tests
 //!   the box of the three points widened by half the width (2647-2662), which
 //!   can miss copper between them.
+//! - a zone (cites in this bullet at KiCad 10.0.8), a copper zone, a
+//!   graphical one (on no copper layer) or a rule area: its outline and
+//!   cutouts as KiCad sends them, never the cached fill. Each ring is read as
+//!   `pcb_copper_check` reads one, straight edges and the chords of
+//!   `flatten_arc`; every edge of a ring that held an arc is widened by the
+//!   chord error, its straight sides too.
+//!   `contained`: every edge lies in the region. KiCad's window selection
+//!   holds a zone by the box of its outline as KiCad polygonised it
+//!   (`ZONE::HitTest`, `pcbnew/zone.cpp:850-852`; the box is the outline's,
+//!   `ZONE::GetBoundingBox`, 702-733), which can differ slightly at an arc
+//!   from the chords widened by the chord error here.
+//!   `intersecting`: the area, the outline less its cutouts, meets the
+//!   region: an edge of any ring does, its closing edge too, or the region
+//!   lies inside the area, clear of every edge. KiCad's crossing selection
+//!   walks one chain of vertices through every ring of every polygon in turn
+//!   and tests each with the segment to the next (`ZONE::HitTest`,
+//!   `pcbnew/zone.cpp:860-874`; `SHAPE_POLY_SET::CVertex`,
+//!   `libs/kimath/src/geometry/shape_poly_set.cpp:163-200, 421-430`). It
+//!   tests a ring's own closing edge only when that ring is the whole zone,
+//!   and it tests the segments from the last vertex of a ring to the first
+//!   of the next, which are no edge of the zone. So a region wholly inside a
+//!   zone's area, or crossed only by a closing edge, is listed here and
+//!   can be missed there; a region outside the zone crossed only by a
+//!   joining segment is taken there, not here. Copperpour lists no zone
+//!   for a region wholly inside a cutout. A zone of several outlines meets
+//!   the region by any of them. A teardrop zone belongs to the copper it is
+//!   built on and is never listed: KiCad rebuilds it for moved copper when it
+//!   pushes a commit (`pcbnew/board_commit.cpp:631-633`) and saves no UUID
+//!   for it
+//!   (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:2893-2894`). On a
+//!   board with `legacy_teardrops` set, which the writer always writes
+//!   (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:651`) and the parser
+//!   sets for a file older than 20230517 that holds a teardrop
+//!   (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp:1720-1721,
+//!   8699-8700`), KiCad does not rebuild teardrops
+//!   (`TEARDROP_MANAGER::UpdateTeardrops`,
+//!   `pcbnew/teardrop/teardrop.cpp:444-445`) and the query still leaves them
+//!   out, a limitation. A zone of a type
+//!   KiCad 10.0.8 never sends (`ZONE::Serialize`, `pcbnew/zone.cpp:258-265`)
+//!   fails the read. The API sends no zone's lock (`pcbnew/zone.cpp:249-358`);
+//!   it is read from the board text, as `transform_pcb_items` reads it, and is
+//!   null when the text holds no such zone or does not parse.
+//!   `nets` selects copper by its net, `""` for copper on none, so a
+//!   graphical zone and a rule area, which are not copper, are left out of
+//!   every `nets` filter, `""` too, and their rows carry no `net`, though
+//!   KiCad's parser gives a graphical zone the unconnected net
+//!   (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp:8588-8591`).
 //!
-//! The region is closed: an item that touches its edge from outside meets
-//! it. Texts, text boxes, graphics, zones and rule areas, groups and
-//! the other classes KiCad lists are not listed; when `kinds` is left out,
-//! they are counted in `not_covered` by their own KiCad box, so an answer
-//! never reads as a complete block when it is not. Under `contained`, an
-//! item counts when its box lies inside the region: KiCad's window selection
-//! holds a text, a text box, a zone and a graphic other than a line so
-//! (`PCB_TEXT::TextHitTest`, `pcbnew/pcb_text.cpp:426-436`;
-//! `PCB_TEXTBOX::HitTest`, `pcbnew/pcb_textbox.cpp:603-613`; `ZONE::HitTest`,
-//! `pcbnew/zone.cpp:812-825`; `EDA_SHAPE::hitTest`,
-//! `common/eda_shape.cpp:1567-1759`). Under `intersecting`, it counts when
-//! its box meets the region, so an outline drawn around the region counts
-//! too. A group counts whenever its box meets the region, under either
-//! match, as its membership is not reported. KiCad 10 declines to list
-//! generators (measured on 10.0.8); they are named `unavailable` only when
-//! the board text holds a `(generated …)` block, a tuning pattern. `complete`
-//! speaks for the block: a filter makes it false. The board text is read
-//! before and after the items, and a change between is a conflict.
+//! The region is closed: an item that touches its edge from outside meets it.
+//! Texts, text boxes, graphics, groups and the other classes KiCad lists are
+//! not listed; when `kinds` is left out, they are counted in `not_covered` by
+//! their own KiCad box, so an answer never reads as a complete block when it is
+//! not. Under `contained`, an item counts when its box lies inside the region:
+//! KiCad's window selection holds a text, a text box and a graphic other than a
+//! line so (`PCB_TEXT::TextHitTest`, `pcbnew/pcb_text.cpp:426-436`;
+//! `PCB_TEXTBOX::HitTest`, `pcbnew/pcb_textbox.cpp:603-613`;
+//! `EDA_SHAPE::hitTest`, `common/eda_shape.cpp:1567-1759`). Under
+//! `intersecting`, it counts when its box meets the region, so an outline drawn
+//! around the region counts too. A group counts whenever its box meets the
+//! region, under either match, as its membership is not reported. KiCad 10
+//! declines to list generators (measured on 10.0.8); they are named
+//! `unavailable` only when the board text holds a `(generated …)` block, a
+//! tuning pattern. `complete` speaks for the block: a filter makes it false.
+//! The board text is read before and after the items, and a change between is a
+//! conflict.
 
-use super::pcb_copper_check::{flatten_arc, footprint_reference, ARC_CHORD_ERROR_NM};
-use super::pcb_item_transform::{group_id, read_groups};
+use super::pcb_copper_check::{
+    flatten_arc, footprint_reference, ring_points, Point, ARC_CHORD_ERROR_NM,
+};
+use super::pcb_item_transform::{group_id, read_groups, zone_locked};
 use super::pcb_via_positions::snapshot;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
@@ -61,55 +110,69 @@ use copperpour_ipc::builders::{
     any_type_name, layer_name, mm_to_nm, nm_to_mm, try_layer_from_name,
 };
 use copperpour_ipc::client::KiCadIpcClient;
-use copperpour_ipc::gen::kiapi::board::types::{Arc, BoardLayer, FootprintInstance, Track, Via};
+use copperpour_ipc::gen::kiapi::board::types::{
+    zone::Settings as ZoneSettings, Arc, BoardLayer, FootprintInstance, Track, Via, Zone, ZoneType,
+};
 use copperpour_ipc::gen::kiapi::common::types::{
-    Box2, DocumentSpecifier, KiCadObjectType as Kot, LockedState, Vector2,
+    poly_line_node::Geometry as NodeGeometry, Box2, DocumentSpecifier, KiCadObjectType as Kot,
+    LockedState, PolyLine, PolygonWithHoles, Vector2,
 };
 use copperpour_ipc::IpcEnabledLayers;
 use copperpour_sexp::geometry::segment_distance;
+use copperpour_sexp::SexpNode;
 use prost::Message;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::OnceLock;
 
 const FOOTPRINT: &str = "kiapi.board.types.FootprintInstance";
 const VIA: &str = "kiapi.board.types.Via";
 const TRACK: &str = "kiapi.board.types.Track";
 const ARC: &str = "kiapi.board.types.Arc";
+const ZONE: &str = "kiapi.board.types.Zone";
 /// The kinds this query lists, as `kinds` names them, with their class.
-const KINDS: [(&str, Kot); 4] = [
+const KINDS: [(&str, Kot); 5] = [
     ("footprint", Kot::KotPcbFootprint),
     ("via", Kot::KotPcbVia),
     ("track", Kot::KotPcbTrace),
     ("arc", Kot::KotPcbArc),
+    ("zone", Kot::KotPcbZone),
 ];
+/// The index of `zones` among the lists of an answer.
+const ZONES: usize = 4;
 /// The classes `list_board_items_in` would list that this query reads by
 /// their own messages.
-const LISTED_HERE: [&str; 4] = ["footprints", "vias", "tracks", "arcs"];
+const LISTED_HERE: [&str; 5] = ["footprints", "vias", "tracks", "arcs", "zones"];
 const LIMIT: i64 = super::pcb_board_outline::COORDINATE_LIMIT_NM;
 
 pub(crate) fn tool() -> ToolDef {
     tool!(
         "query_pcb_items",
-        "List the footprints, vias, tracks and arcs in a rectangle of the board open in \
+        "List the footprints, vias, tracks, arcs and zones in a rectangle of the board open in \
          KiCad, by UUID, for transform_pcb_items. region {x_min, y_min, x_max, y_max} mm, \
          edges included; match contained (default: wholly inside) or intersecting (extent \
          meets the region, each row with its relation). A footprint is KiCad's box of it \
          without its text, a via the disc of its largest pad, a track or an arc its copper \
          with its width; an arc whose stored mid lies halfway along its sweep is taken to \
-         reach up to about 200 nm past its copper. Under \
-         intersecting, a footprint matches when KiCad's box of it (without text) meets the \
-         region, so it can be listed even though none of its copper or graphics lies inside; \
-         KiCad's own crossing selection tests each child. Filters intersect: kinds, nets \
-         (vias, tracks and arcs), layers (the board's copper layers; a via by its drill \
-         span), references (footprints); a footprint's pads and graphics are never listed \
-         apart from it. crossing_count counts the items that cross the edge. Without kinds, \
-         not_covered counts the texts, graphics, zones, groups and other items by their \
+         reach up to about 200 nm past its copper; a zone (kind copper, graphical or rule_area) \
+         its outline less its cutouts, never the cached fill (teardrop zones go with their \
+         copper, unlisted). Under intersecting, a footprint matches when KiCad's box of it \
+         (without text) meets the region, so it can be listed even though none of its copper \
+         or graphics lies inside; KiCad's own crossing selection tests each child. A region \
+         inside a zone's area meets it, where KiCad's crossing selection can miss it. Filters \
+         intersect: kinds, nets (vias, tracks, arcs and copper zones; a graphical zone or a \
+         rule area has no net), layers (the board's copper layers; a via by its drill span, a \
+         zone by any of its layers), \
+         references (footprints); a footprint's pads and graphics are never listed apart from \
+         it. crossing_count counts the items that meet the region without lying inside it, a \
+         zone around the region among them. Without kinds, \
+         not_covered counts the texts, graphics, groups and other items by their \
          KiCad box: inside the region under contained, meeting it under intersecting, and a \
          group meeting it under either. complete is true only with no filter, nothing \
          counted, no class unavailable and no cut by limit. The board text is read before and \
          after the items; a change between is a conflict. geometry adds boxes, diameters, \
-         spans and widths. Reads only.",
+         spans, widths and zone polygons. Reads only.",
         json!({
             "type": "object",
             "properties": {
@@ -126,7 +189,7 @@ pub(crate) fn tool() -> ToolDef {
                     "required": ["x_min", "y_min", "x_max", "y_max"]
                 },
                 "match": { "type": "string", "enum": ["contained", "intersecting"], "default": "contained" },
-                "kinds": { "type": "array", "items": { "type": "string", "enum": ["footprint", "via", "track", "arc"] } },
+                "kinds": { "type": "array", "items": { "type": "string", "enum": ["footprint", "via", "track", "arc", "zone"] } },
                 "nets": { "type": "array", "items": { "type": "string" } },
                 "layers": { "type": "array", "items": { "type": "string" }, "description": "Copper layers of the board, as F.Cu" },
                 "references": { "type": "array", "items": { "type": "string" } },
@@ -266,6 +329,79 @@ impl Region {
                 .any(|&(p, q)| segment_distance(a, b, p, q) <= r);
         meets.then_some(Relation::Crossing)
     }
+
+    /// The area of a zone's polygons, each its outline less its cutouts. It
+    /// is inside when every edge of every ring is, and meets the region when
+    /// an edge does or, with none meeting it, the region lies inside an area:
+    /// a corner of it is in an outline and in no cutout of it.
+    fn against_polygons(&self, polygons: &[Vec<Ring>]) -> Option<Relation> {
+        let corner = (self.x_min as f64, self.y_min as f64);
+        let (mut inside, mut meets, mut enclosed) = (true, false, false);
+        for rings in polygons {
+            let mut depth = 0;
+            for ring in rings {
+                for (a, b, r) in ring.edges() {
+                    let edge = self.against_stroke(a, b, r);
+                    inside &= edge == Some(Relation::Inside);
+                    meets |= edge.is_some();
+                }
+                depth += usize::from(encloses(&ring.points, corner));
+            }
+            enclosed |= depth % 2 == 1;
+        }
+        if inside {
+            Some(Relation::Inside)
+        } else {
+            (meets || enclosed).then_some(Relation::Crossing)
+        }
+    }
+}
+
+/// A closed ring of a zone, as `ring_points` reads it. A ring that held an
+/// arc has every edge tested widened by the chord error, the straight ones
+/// too.
+struct Ring {
+    points: Vec<Point>,
+    held_arc: bool,
+}
+
+impl Ring {
+    /// KiCad does not repeat an arc's start and end as point nodes
+    /// (`api/proto/common/types/base_types.proto:258-262`); the edge into an
+    /// arc's start is a straight one, and the last point joins the first.
+    fn of(line: &PolyLine) -> anyhow::Result<Self> {
+        let mut held_arc = false;
+        let points = ring_points(line, &mut held_arc)?;
+        Ok(Self { points, held_arc })
+    }
+
+    /// Each edge, the last point joined to the first, with the widening its
+    /// test takes. `ring_points` flags a ring, not an edge, so a ring that
+    /// held an arc widens its straight sides too.
+    fn edges(&self) -> impl Iterator<Item = (Point, Point, f64)> + '_ {
+        let count = self.points.len();
+        let widen = if self.held_arc {
+            ARC_CHORD_ERROR_NM
+        } else {
+            0.0
+        };
+        (0..count).map(move |index| (self.points[index], self.points[(index + 1) % count], widen))
+    }
+}
+
+/// Whether `(x, y)` lies inside the closed `ring`, by a ray towards +x.
+fn encloses(ring: &[Point], (x, y): Point) -> bool {
+    let mut inside = false;
+    let mut previous = ring.last().copied();
+    for &(x1, y1) in ring {
+        if let Some((x0, y0)) = previous {
+            if (y1 > y) != (y0 > y) && x < (x0 - x1) * (y - y1) / (y0 - y1) + x1 {
+                inside = !inside;
+            }
+        }
+        previous = Some((x1, y1));
+    }
+    inside
 }
 
 fn box_corners(bounds: &Box2) -> (f64, f64, f64, f64) {
@@ -371,7 +507,7 @@ fn parse(args: &Value) -> Refusal<Query> {
         if !KINDS.iter().any(|(name, _)| name == kind) {
             return Err(invalid_arg(
                 &format!("kinds[{index}]"),
-                "must be footprint, via, track or arc",
+                "must be footprint, via, track, arc or zone",
             ));
         }
     }
@@ -436,6 +572,7 @@ enum Item {
     Via(Box<Via>),
     Track(Track),
     Arc(Arc),
+    Zone(Box<Zone>),
 }
 
 /// What the reads gave, all from one board text.
@@ -446,6 +583,8 @@ struct Read {
     boxes: BTreeMap<String, Box2>,
     /// Each other item's class, by KIID; `None` when `kinds` was given.
     others: Option<Vec<(String, String)>>,
+    /// The board text, parsed once, when a zone row first needs its lock.
+    tree: OnceLock<Option<SexpNode>>,
     unavailable: Vec<copperpour_ipc::IpcUnavailableItemClass>,
 }
 
@@ -517,6 +656,28 @@ fn read(
                 let arc = Arc::decode(bytes)?;
                 (arc.id.clone(), Item::Arc(arc))
             }
+            ZONE => {
+                let zone = Zone::decode(bytes)?;
+                // Built for the copper it joins: see the module doc.
+                if zone.r#type == ZoneType::ZtTeardrop as i32 {
+                    continue;
+                }
+                match ZoneType::try_from(zone.r#type) {
+                    Ok(ZoneType::ZtCopper | ZoneType::ZtGraphical | ZoneType::ZtRuleArea) => {
+                        (zone.id.clone(), Item::Zone(Box::new(zone)))
+                    }
+                    Ok(other) => anyhow::bail!(
+                        "zone '{}' has unsupported KiCad type {}",
+                        zone.id.as_ref().map_or("", |id| id.value.as_str()),
+                        other.as_str_name()
+                    ),
+                    Err(_) => anyhow::bail!(
+                        "zone '{}' has unknown KiCad type {}",
+                        zone.id.as_ref().map_or("", |id| id.value.as_str()),
+                        zone.r#type
+                    ),
+                }
+            }
             other => anyhow::bail!("KiCad listed an unrequested {other}"),
         };
         let id = id.map(|id| id.value).unwrap_or_default();
@@ -558,8 +719,21 @@ fn read(
         items,
         boxes,
         others,
+        tree: OnceLock::new(),
         unavailable,
     }))
+}
+
+impl Read {
+    /// A zone's lock is not in KiCad's message: see `zone_locked`. Null when
+    /// the board text holds no such zone or does not parse.
+    fn zone_lock(&self, id: &str) -> Value {
+        self.tree
+            .get_or_init(|| copperpour_sexp::parse_sexp(&self.contents).ok())
+            .as_ref()
+            .and_then(|tree| zone_locked(tree, id))
+            .map_or(Value::Null, |locked| json!(locked))
+    }
 }
 
 fn xy(p: Option<Vector2>) -> (f64, f64) {
@@ -601,6 +775,39 @@ fn via_shape(via: &Via, id: &str) -> anyhow::Result<(i64, i32, i32)> {
         .and_then(|stack| stack.drill.as_ref())
         .ok_or_else(|| anyhow::anyhow!("via '{id}' has no drill"))?;
     Ok((diameter, drill.start_layer, drill.end_layer))
+}
+
+/// A zone's `polygons` in mm as KiCad sent them, each `{outline, holes}`: a
+/// point node as `{x, y}`, an arc node as `{type: "arc", start, mid, end}`.
+fn polygons_as_sent(polygons: &[PolygonWithHoles]) -> Value {
+    let line = |line: &PolyLine| {
+        Value::Array(
+            line.nodes
+                .iter()
+                .filter_map(|node| match node.geometry {
+                    Some(NodeGeometry::Point(point)) => Some(mm_point(xy(Some(point)))),
+                    Some(NodeGeometry::Arc(arc)) => Some(json!({
+                        "type": "arc",
+                        "start": mm_point(xy(arc.start)),
+                        "mid": mm_point(xy(arc.mid)),
+                        "end": mm_point(xy(arc.end)),
+                    })),
+                    None => None,
+                })
+                .collect(),
+        )
+    };
+    Value::Array(
+        polygons
+            .iter()
+            .map(|polygon| {
+                json!({
+                    "outline": polygon.outline.as_ref().map_or(Value::Null, line),
+                    "holes": polygon.holes.iter().map(line).collect::<Vec<_>>(),
+                })
+            })
+            .collect(),
+    )
 }
 
 /// One listed row, and where it lies.
@@ -737,6 +944,67 @@ fn row_of(id: &str, item: &Item, read: &Read, query: &Query) -> anyhow::Result<O
             let relation = query.region.against_arc(a, m, b, width as f64 / 2.0);
             (3, (String::new(), id.to_string()), relation)
         }
+        Item::Zone(zone) => {
+            let rule_area = zone.r#type == ZoneType::ZtRuleArea as i32;
+            let copper = zone.r#type == ZoneType::ZtCopper as i32;
+            let net = match zone.settings.as_ref() {
+                Some(ZoneSettings::CopperSettings(settings)) => net_of(settings.net.as_ref()),
+                _ => "",
+            };
+            // `read` asks KiCad for zones only when `kinds` is left out or names
+            // one. Only copper is on a net: any `nets` filter, `""` too, leaves a
+            // rule area and a graphical zone out, as it does graphics on no copper.
+            if !query.references.is_empty()
+                || !(query.nets.is_empty() || (copper && on_net(net)))
+                || !(query.layers.is_empty() || zone.layers.iter().any(|layer| on_layer(*layer)))
+            {
+                return Ok(None);
+            }
+            let polygons = zone
+                .outline
+                .as_ref()
+                .map_or(&[][..], |set| &set.polygons[..]);
+            anyhow::ensure!(
+                polygons.iter().any(|polygon| polygon
+                    .outline
+                    .as_ref()
+                    .is_some_and(|line| !line.nodes.is_empty())),
+                "zone '{id}' has no outline"
+            );
+            let rings = polygons
+                .iter()
+                .map(|polygon| {
+                    polygon
+                        .outline
+                        .iter()
+                        .chain(&polygon.holes)
+                        .map(Ring::of)
+                        .collect::<anyhow::Result<Vec<_>>>()
+                })
+                .collect::<anyhow::Result<Vec<_>>>()
+                .map_err(|error| anyhow::anyhow!("zone '{id}': {error}"))?;
+            let kind = if rule_area {
+                "rule_area"
+            } else if zone.r#type == ZoneType::ZtGraphical as i32 {
+                "graphical"
+            } else {
+                "copper"
+            };
+            row.insert("kind".into(), json!(kind));
+            row.insert("name".into(), json!(zone.name));
+            if copper {
+                row.insert("net".into(), json!(net));
+            }
+            row.insert(
+                "layers".into(),
+                Value::Array(zone.layers.iter().map(|layer| layer_text(*layer)).collect()),
+            );
+            if query.geometry {
+                row.insert("polygons".into(), polygons_as_sent(polygons));
+            }
+            let relation = query.region.against_polygons(&rings);
+            (ZONES, (String::new(), id.to_string()), relation)
+        }
     };
     Ok(relation.map(|relation| Row {
         kind,
@@ -762,9 +1030,12 @@ fn answer(board: &Path, query: &Query, read: Read) -> anyhow::Result<Value> {
         rows.retain(|row| row.relation == Relation::Inside);
     }
     let listed = BoundedList::new(&rows, query.limit);
-    let mut lists: [Vec<Value>; 4] = Default::default();
+    let mut lists: [Vec<Value>; 5] = Default::default();
     for row in listed.items {
         let mut fields = row.row.clone();
+        if row.kind == ZONES {
+            fields.insert("locked".into(), read.zone_lock(&row.key.1));
+        }
         if query.matching == Match::Intersecting {
             fields.insert("relation".into(), json!(row.relation.as_str()));
         }
@@ -834,6 +1105,7 @@ fn answer(board: &Path, query: &Query, read: Read) -> anyhow::Result<Value> {
         "vias": lists[1],
         "tracks": lists[2],
         "arcs": lists[3],
+        "zones": lists[ZONES],
         "duplicate_references": duplicate_references,
         "not_covered": not_covered,
         "unavailable": read.others.as_ref().map(|_| {
