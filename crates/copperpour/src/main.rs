@@ -134,7 +134,9 @@ async fn main() -> Result<()> {
     let _run_record = run_registry::sweep_and_register(&config.transport);
 
     let server_config = config.apply_to_process();
-    let handler = McpHandler::new_with_config_resolution(server_config, config_resolution).await?;
+    let calls_log_path = Config::resolve_calls_log_path();
+    let handler =
+        McpHandler::new_with_calls_log(server_config, config_resolution, calls_log_path).await?;
     config.apply_to_handler(&handler);
     if ipc_source.rediscovers() {
         handler.enable_ipc_rediscovery();

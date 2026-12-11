@@ -23,6 +23,7 @@ struct McpProcess {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
+    _state_dir: tempfile::TempDir,
 }
 
 impl McpProcess {
@@ -34,10 +35,12 @@ impl McpProcess {
             serde_json::to_vec(&json!({"ipc_address": socket, "kicad_cli": kicad_cli})).unwrap(),
         )
         .unwrap();
+        let state_dir = tempfile::tempdir().unwrap();
         let (_, config_path) = config.keep().unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_copperpour"))
             .arg("--config")
             .arg(config_path)
+            .env("COPPERPOUR_STATE_DIR", state_dir.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -50,6 +53,7 @@ impl McpProcess {
             stdin,
             stdout,
             next_id: 1,
+            _state_dir: state_dir,
         };
         process.request(
             "initialize",

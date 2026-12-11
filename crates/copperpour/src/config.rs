@@ -260,6 +260,22 @@ impl Config {
             eager_toolsets: self.eager_toolsets,
         }
     }
+
+    /// Resolve the per-call JSONL log path for a real server process, logging a
+    /// warning when no valid log directory is available. Both entry points
+    /// (`main` and `ffi`) call this; in-process tests stay in-memory only
+    /// (#1401).
+    pub fn resolve_calls_log_path() -> Option<PathBuf> {
+        let log_path = copperpour_core::observability::default_calls_log_path();
+        if log_path.is_none() {
+            if copperpour_core::app_dirs::env_var("STATE_DIR").is_some() {
+                warn!("no call log: COPPERPOUR_STATE_DIR must be an absolute path");
+            } else {
+                warn!("no call log: {}", copperpour_core::app_dirs::NO_USER_DIR);
+            }
+        }
+        log_path
+    }
 }
 
 impl Config {

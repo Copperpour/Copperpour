@@ -39,6 +39,9 @@ fn spawn_child(
         .env("APPDATA", home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("COPPERPOUR_ISSUE_REPORTING", "0")
+        // Keep the embedded server's calls.jsonl out of the temp HOME: the
+        // state dir points at `cwd`, itself a per-case tempdir.
+        .env("COPPERPOUR_STATE_DIR", cwd)
         .env_remove("KICAD_API_SOCKET")
         .env_remove("RUST_LOG")
         .env(CHILD_ENV, "1")
@@ -506,6 +509,66 @@ fn null_config_without_files_starts_with_defaults_provenance() {
         .parse()
         .unwrap();
     assert_eq!(rc, 1);
+}
+
+#[test]
+fn served_server_stats_writes_calls_log_under_state_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    // `spawn_child` sets COPPERPOUR_STATE_DIR to `cwd`, so this pins the
+    // `ffi.rs` embedded-plugin wiring: the served handler must resolve the
+    // call log under the state dir instead of staying in-memory only or
+    // writing under HOME.
+    let (mut child, result_file, stop_file) = spawn_child(tmp.path(), &home, "null", None, None);
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    writeln!(stdin, "{}", initialize_request(1)).unwrap();
+    stdin.flush().unwrap();
+    let _ = read_jsonrpc_response(&mut stdout, 1);
+
+    writeln!(
+        stdin,
+        "{}",
+        tools_call_request(2, "server_stats", json!({}))
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let stats_resp = read_jsonrpc_response(&mut stdout, 2);
+    let text = stats_resp["result"]["content"][0]["text"]
+        .as_str()
+        .expect("server_stats text");
+    let body: Value = serde_json::from_str(text).expect("server_stats JSON");
+    let expected_log = tmp.path().join("logs").join("calls.jsonl");
+    assert_eq!(
+        body["log_path"].as_str(),
+        Some(expected_log.to_string_lossy().as_ref()),
+        "embedded plugin (ffi.rs) must resolve calls.jsonl under COPPERPOUR_STATE_DIR"
+    );
+    let log_contents = std::fs::read_to_string(&expected_log)
+        .expect("calls.jsonl should be written under COPPERPOUR_STATE_DIR");
+    assert!(
+        log_contents.contains("\"tool\":\"server_stats\""),
+        "expected server_stats entry in calls.jsonl, got:\n{log_contents}"
+    );
+
+    drop(stdin);
+    std::fs::write(&stop_file, "stop").unwrap();
+    let output = child.wait_with_output().expect("wait for state-dir child");
+    assert!(output.status.success());
+    let rc: i32 = std::fs::read_to_string(&result_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(rc, 1);
+    assert!(
+        !home.join(".copperpour").join("logs").exists(),
+        "calls.jsonl must not be written under HOME when COPPERPOUR_STATE_DIR is set"
+    );
 }
 
 #[test]

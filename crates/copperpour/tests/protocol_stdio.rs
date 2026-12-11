@@ -95,11 +95,11 @@ impl McpProcess {
                 command.env("HOME", dir);
                 command.env("COPPERPOUR_HOME", dir);
                 command.env("APPDATA", dir);
-                let state_overridden = env.iter().any(|(k, _)| *k == "COPPERPOUR_STATE_DIR")
-                    || removed_env.contains(&"COPPERPOUR_STATE_DIR");
-                if !state_overridden {
-                    command.env("COPPERPOUR_STATE_DIR", dir.join(".copperpour-state"));
-                }
+            }
+            let state_overridden = env.iter().any(|(k, _)| *k == "COPPERPOUR_STATE_DIR")
+                || removed_env.contains(&"COPPERPOUR_STATE_DIR");
+            if !state_overridden {
+                command.env("COPPERPOUR_STATE_DIR", dir.join(".copperpour-state"));
             }
         }
         let mut child = command
@@ -3976,5 +3976,76 @@ fn stdio_warns_on_invalid_rust_log_even_when_config_log_level_is_error() {
     assert!(
         stderr.contains("falling back to config log_level"),
         "expected fallback to config log_level in stderr, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn server_stats_reports_state_dir_calls_log_and_keeps_home_clean() {
+    let home = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+
+    // Absolute COPPERPOUR_STATE_DIR directs calls.jsonl there, leaving HOME untouched.
+    let mut p = McpProcess::spawn_with_env(
+        Some(home.path()),
+        true,
+        &[("COPPERPOUR_STATE_DIR", state.path().to_str().unwrap())],
+    );
+    let result = p.call_tool("server_stats", json!({}));
+    assert_ne!(result["isError"], true, "{result}");
+    let body = McpProcess::tool_body(&result);
+    let expected_log = state.path().join("logs").join("calls.jsonl");
+    assert_eq!(
+        body["log_path"].as_str(),
+        Some(expected_log.to_string_lossy().as_ref())
+    );
+    let log_contents = std::fs::read_to_string(&expected_log)
+        .expect("calls.jsonl should be written under COPPERPOUR_STATE_DIR");
+    assert!(
+        log_contents.contains("\"tool\":\"server_stats\""),
+        "expected server_stats entry in calls.jsonl, got:\n{log_contents}"
+    );
+    assert!(
+        !home.path().join(".copperpour").join("logs").exists(),
+        "calls.jsonl must not be written under HOME when COPPERPOUR_STATE_DIR is set"
+    );
+    assert!(
+        !home.path().join("copperpour").join("logs").exists(),
+        "calls.jsonl must not be written under APPDATA when COPPERPOUR_STATE_DIR is set"
+    );
+    assert!(
+        !home
+            .path()
+            .join("Library")
+            .join("Application Support")
+            .join("copperpour")
+            .join("logs")
+            .exists(),
+        "calls.jsonl must not be written under macOS Application Support when COPPERPOUR_STATE_DIR is set"
+    );
+    drop(p);
+
+    // Relative COPPERPOUR_STATE_DIR disables the call log rather than falling back to HOME.
+    let mut rel =
+        McpProcess::spawn_with_env(Some(home.path()), true, &[("COPPERPOUR_STATE_DIR", "rel")]);
+    let rel_result = rel.call_tool("server_stats", json!({}));
+    assert_ne!(rel_result["isError"], true, "{rel_result}");
+    let rel_body = McpProcess::tool_body(&rel_result);
+    assert!(
+        rel_body.get("log_path").is_none(),
+        "relative COPPERPOUR_STATE_DIR should disable call log, got: {rel_body}"
+    );
+    assert!(
+        !home.path().join(".copperpour").join("logs").exists(),
+        "relative COPPERPOUR_STATE_DIR must not fall back to HOME"
+    );
+    assert!(
+        !home
+            .path()
+            .join("Library")
+            .join("Application Support")
+            .join("copperpour")
+            .join("logs")
+            .exists(),
+        "relative COPPERPOUR_STATE_DIR must not fall back to macOS Application Support"
     );
 }

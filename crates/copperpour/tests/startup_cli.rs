@@ -21,6 +21,7 @@ fn copperpour_at(exe: &Path, home: &Path) -> Command {
     command.env("HOME", home);
     command.env("COPPERPOUR_HOME", home);
     command.env("XDG_CONFIG_HOME", home.join(".config"));
+    command.env("COPPERPOUR_STATE_DIR", home.join(".copperpour-state"));
     command
 }
 

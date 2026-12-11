@@ -250,12 +250,13 @@ unsafe fn kicad_plugin_init_inner(config_path: *const c_char) -> c_int {
     crate::config::log_config_resolution(&config_resolution);
 
     let server_config = config.apply_to_process();
+    let calls_log_path = Config::resolve_calls_log_path();
 
     rt.spawn(async move {
         use copperpour_core::mcp::handler::McpHandler;
 
         let handler =
-            McpHandler::new_with_config_resolution(server_config, config_resolution).await;
+            McpHandler::new_with_calls_log(server_config, config_resolution, calls_log_path).await;
         if let (Ok(handler), true) = (&handler, ipc_source.rediscovers()) {
             handler.enable_ipc_rediscovery();
         }
