@@ -38,10 +38,8 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
-        with:
-          tool: protoc@3.23.4
-          fallback: none
+      # Workaround for windows-latest image 20261207 dropping unzip (#1421).
+      - uses: ./.github/actions/install-protoc-windows
 
       - uses: Swatinem/rust-cache@v2
         with:

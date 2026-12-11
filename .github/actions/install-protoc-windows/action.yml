@@ -1,0 +1,58 @@
+name: Install protoc (Windows)
+description: >-
+  Install protoc 3.23.4 on Windows without unzip (workaround for
+  Copperpour/Copperpour#1421 and actions/partner-runner-images#169).
+
+runs:
+  using: composite
+  steps:
+    - name: Install protoc 3.23.4 (Windows)
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
+
+        $url = 'https://github.com/protocolbuffers/protobuf/releases/download/v23.4/protoc-23.4-win64.zip'
+        $expectedSha256 = 'a309c39442fb75f0db343cb22c111a00f91cdf0767f332e170644b9378e2bcc6'
+        $dest = Join-Path $env:RUNNER_TEMP 'protoc-23.4'
+        $zip = Join-Path $env:RUNNER_TEMP 'protoc-23.4-win64.zip'
+
+        # Retry transient GitHub release download errors (5xx / network blips).
+        $maxAttempts = 3
+        for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+          try {
+            Invoke-WebRequest -Uri $url -OutFile $zip
+            break
+          } catch {
+            if ($attempt -eq $maxAttempts) {
+              throw
+            }
+            Write-Warning "Download attempt $attempt failed: $($_.Exception.Message); retrying..."
+            Start-Sleep -Seconds (5 * $attempt)
+          }
+        }
+
+        $actualSha256 = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualSha256 -ne $expectedSha256) {
+          throw "protoc-23.4-win64.zip SHA-256 mismatch: expected $expectedSha256, got $actualSha256"
+        }
+
+        if (Test-Path $dest) {
+          Remove-Item -Path $dest -Recurse -Force
+        }
+        Expand-Archive -Path $zip -DestinationPath $dest -Force
+        Remove-Item -Path $zip -Force
+
+        $binDir = Join-Path $dest 'bin'
+        $includeDir = Join-Path $dest 'include'
+        $protocExe = Join-Path $binDir 'protoc.exe'
+        if (-not (Test-Path $protocExe)) {
+          throw "protoc.exe not found at $protocExe after extraction"
+        }
+        if (-not (Test-Path (Join-Path $includeDir 'google' 'protobuf' 'any.proto'))) {
+          throw "protobuf well-known types not found under $includeDir"
+        }
+
+        $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        "PROTOC_INCLUDE=$includeDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        & $protocExe --version
