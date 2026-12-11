@@ -947,7 +947,7 @@ impl McpHandler {
                 }
                 Err(e) if kicad_editor_lock(&e).is_some() => {
                     let lock = kicad_editor_lock(&e).expect("guard matched");
-                    let result = editor_lock_result(&lock);
+                    let result = editor_lock_result(&lock, name);
                     let kind = extract_error_kind(&result);
                     (result, CallStatus::Error, kind)
                 }
@@ -1093,13 +1093,16 @@ fn kicad_editor_lock(error: &anyhow::Error) -> Option<crate::tools::LockedDocume
 }
 
 /// Keep the same editor-lock diagnostics when a tool attaches its own outcome.
-pub(crate) fn editor_lock_result(lock: &crate::tools::LockedDocument<'_>) -> CallToolResult {
-    let path = lock.path.display().to_string();
+pub(crate) fn editor_lock_result(
+    lock: &crate::tools::LockedDocument<'_>,
+    operation: &str,
+) -> CallToolResult {
     if lock
         .path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("kicad_pcb"))
     {
+        let path = lock.path.display().to_string();
         let reason = board_lock_reason(lock).to_string();
         CallToolResult::error_kind(
             ToolErrorKind::UnsafeFileFallback {
@@ -1111,14 +1114,7 @@ pub(crate) fn editor_lock_result(lock: &crate::tools::LockedDocument<'_>) -> Cal
             ),
         )
     } else {
-        CallToolResult::error_kind(
-            ToolErrorKind::Conflict {
-                paths: vec![path.clone()],
-            },
-            format!(
-                "Schematic '{path}' has a KiCad editor lock. Close Eeschema, or resolve a stale lock only after confirming no editor owns the file, then retry."
-            ),
-        )
+        crate::tools::schematic_editor_lock_refusal(operation, lock)
     }
 }
 
@@ -1300,6 +1296,46 @@ mod required_argument_dispatch_tests {
         };
         assert_eq!(reason(None), "kicad_lock_present");
         assert_eq!(reason(Some("permission denied")), "kicad_lock_unreadable");
+    }
+
+    /// Schematic locks formatted through `editor_lock_result` reuse the shared
+    /// formatter's verbatim-prefix stripping, operation naming, and
+    /// inspection-error wording (#1310).
+    #[test]
+    fn schematic_editor_lock_result_reuses_display_path_and_inspection_error() {
+        let format_lock = |inspection_error: Option<&str>| {
+            let lock = crate::tools::LockedDocument {
+                path: std::path::Path::new(r"\\?\C:\p\a.kicad_sch"),
+                lock_path: std::path::Path::new(r"\\?\C:\p\~a.kicad_sch.lck"),
+                inspection_error,
+            };
+            let result = editor_lock_result(&lock, "connect_pins");
+            assert!(result.is_error, "{result:?}");
+            let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+                panic!("{result:?}");
+            };
+            assert!(!text.contains(r"\\?\"), "{text}");
+            let body: serde_json::Value = serde_json::from_str(text).unwrap();
+            assert_eq!(
+                body["error"],
+                json!({"kind": "conflict", "paths": [r"C:\p\a.kicad_sch"]}),
+                "{body}"
+            );
+            body["message"].as_str().unwrap().to_owned()
+        };
+
+        let present = format_lock(None);
+        assert_eq!(
+            present,
+            r"KiCad's editor lock 'C:\p\~a.kicad_sch.lck' is present, so connect_pins wrote nothing to 'C:\p\a.kicad_sch'. Save and close the schematic in Eeschema, then retry. Remove a stale lock only after confirming that no editor owns the file."
+        );
+
+        let unreadable = format_lock(Some("permission denied"));
+        assert!(!unreadable.contains("is present"), "{unreadable}");
+        assert_eq!(
+            unreadable,
+            r"KiCad's editor lock 'C:\p\~a.kicad_sch.lck' could not be checked (permission denied), so connect_pins wrote nothing to 'C:\p\a.kicad_sch'. Make the lock path readable, then retry."
+        );
     }
 
     #[test]
