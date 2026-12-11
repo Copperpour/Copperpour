@@ -1247,13 +1247,17 @@ async fn handle_validate_for_manufacturing(
     };
     let output = args["output"].as_str();
     // Refused before the board is read, as `run_drc` refuses its report path.
-    if output.is_some_and(|output| {
-        super::drc::output_is_unusable(std::path::Path::new(output), &[board.as_path()])
-    }) {
-        return Ok(invalid_manufacturing_argument(
-            "output",
-            "destination aliases the board, is a directory or has a non-directory ancestor",
-        ));
+    if let Some(output) = output {
+        if !super::drc::report_destination_is_safe(std::path::Path::new(output), &board).map_err(
+            |error| anyhow::anyhow!("could not resolve report destination {output}: {error}"),
+        )? {
+            return Ok(invalid_manufacturing_argument(
+                "output",
+                "destination overlaps the board or its project or custom-rules file, is a \
+                 schematic file or a directory, has a non-directory ancestor, or cannot be \
+                 resolved safely",
+            ));
+        }
     }
 
     info!(
@@ -3764,28 +3768,46 @@ mod bounded_issue_tests {
         assert_eq!(written["verdict"], body["verdict"]);
     }
 
-    /// Refused before DRC runs: an existing `<board>.drc.json` is untouched.
+    /// Refused before DRC runs, as `run_drc` refuses its report path: an
+    /// existing `<board>.drc.json` is untouched.
     #[tokio::test]
     async fn an_output_over_the_board_a_directory_or_a_file_is_refused_first() {
         let served = Served::new().await;
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, _) = crate::test_support::isolated_issue_reporter(&served.handler);
+        let inputs =
+            ["kicad_pro", "kicad_dru", "kicad_sch"].map(|ext| served.board.with_extension(ext));
+        for input in &inputs {
+            std::fs::write(input, b"source sentinel").unwrap();
+        }
         let before = std::fs::read(&served.board).unwrap();
         std::fs::write(served.board.with_extension("drc.json"), b"OLD-REPORT").unwrap();
-        for output in [
+        for output in inputs.clone().into_iter().chain([
             served.board.clone(),
             served.dir.path().to_path_buf(),
             served.board.join("validate.json"),
-        ] {
+        ]) {
             let (is_error, text) = served.call(json!({ "output": output })).await;
             assert!(is_error, "{}: {text}", output.display());
             let refused: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(refused["error"]["kind"], "invalid_argument", "{refused:#}");
             assert_eq!(refused["error"]["field"], "output", "{refused:#}");
+            let reason = refused["error"]["reason"].as_str().unwrap();
+            assert!(
+                reason.starts_with("destination overlaps the board"),
+                "{reason}"
+            );
         }
         assert_eq!(
             std::fs::read(served.board.with_extension("drc.json")).unwrap(),
             b"OLD-REPORT"
         );
         assert_eq!(std::fs::read(&served.board).unwrap(), before);
+        for input in &inputs {
+            assert_eq!(std::fs::read(input).unwrap(), b"source sentinel");
+        }
+        #[cfg(feature = "issue-reporting")]
+        assert!(reporter.list_pending().is_empty());
     }
 
     #[tokio::test]
@@ -3830,17 +3852,46 @@ mod bounded_issue_tests {
     #[tokio::test]
     async fn an_output_that_cannot_be_written_fails_the_call() {
         let served = Served::new().await;
-        // A socket is neither a file nor a directory, so the check passes it,
-        // and no directory can be made where it stands.
-        let socket = served.dir.path().join("socket");
-        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let output = socket.join("validate.json");
+        // The path resolves at the check, but the writer's sibling scratch
+        // file takes a name longer than the filesystem allows.
+        let output = served.dir.path().join("x".repeat(250));
         let (is_error, text) = served.call(json!({ "output": output })).await;
         assert!(is_error, "{text}");
         let refused: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(refused["error"]["kind"], "handler_error", "{refused:#}");
         let reason = refused["error"]["reason"].as_str().unwrap();
+        assert!(
+            reason.starts_with("the full response was not written"),
+            "{reason}"
+        );
         assert!(reason.contains(output.to_str().unwrap()), "{reason}");
+    }
+
+    /// A destination that cannot be inspected is an unexpected failure,
+    /// reported with its cause and captured, not a refusal of the argument.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_output_that_cannot_be_inspected_remains_reportable() {
+        let served = Served::new().await;
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, _) = crate::test_support::isolated_issue_reporter(&served.handler);
+        // A link to itself cannot be resolved.
+        let parent = served.dir.path().join("loop");
+        std::os::unix::fs::symlink(&parent, &parent).unwrap();
+        let output = parent.join("validate.json");
+        let error = output.canonicalize().unwrap_err();
+        let (is_error, text) = served.call(json!({ "output": output })).await;
+        assert!(is_error, "{text}");
+        let failed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(failed["error"]["kind"], "handler_error", "{failed:#}");
+        let reason = failed["error"]["reason"].as_str().unwrap();
+        assert!(
+            reason.starts_with("could not resolve report destination"),
+            "{reason}"
+        );
+        assert!(reason.contains(&error.to_string()), "{reason}");
+        #[cfg(feature = "issue-reporting")]
+        assert_eq!(reporter.list_pending().len(), 1);
     }
 }
 

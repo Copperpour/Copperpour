@@ -823,6 +823,35 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 "Choose a writable file path for the response. Nothing was planned or applied.",
             )));
         }
+        // The board's project and custom-rules files too, as `run_drc`
+        // protects them.
+        match super::drc::report_destination_is_safe(output, &board) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Ok(refused(CallToolResult::error_kind(
+                    crate::mcp::error::ToolErrorKind::InvalidArgument {
+                        field: "output".to_string(),
+                        reason: "destination overlaps the board's project or custom-rules \
+                                 file, is a schematic file, or cannot be resolved safely"
+                            .to_string(),
+                    },
+                    "Choose a writable file path for the response. Nothing was planned or \
+                     applied.",
+                )))
+            }
+            Err(error) => {
+                let reason = format!(
+                    "could not resolve report destination {}: {error}",
+                    output.display()
+                );
+                return Ok(refused(CallToolResult::error_kind(
+                    crate::mcp::error::ToolErrorKind::HandlerError {
+                        reason: reason.clone(),
+                    },
+                    format!("Tool error: {reason}"),
+                )));
+            }
+        }
     }
     let temp = match tempfile::Builder::new().suffix(".net").tempfile() {
         Ok(temp) => temp,
