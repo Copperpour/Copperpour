@@ -927,6 +927,139 @@ async fn disconnecting_the_first_of_two_same_named_sheet_ports_blocks() {
 }
 
 #[tokio::test]
+async fn cutting_the_bus_between_two_sheet_pins_blocks_unless_bus_labels_join_them() {
+    let handler = handler().await;
+    let before = Sheet::input("sheet_pin_bus_kicad10/sheet_pin_bus.kicad_sch");
+    let after = before.fork();
+    // The middle of the three bus segments from sheet A's pin to sheet B's.
+    let middle = json!({"uuids": ["41dfe442-7646-44e1-8d75-138074a52cab"]});
+    ok(&handler, &after, "batch_delete", middle).await;
+    let result = compare(&handler, &before, &after, &[]).await;
+    assert_verdict(&result, "blocked");
+    // KiCad 10.0.8 then nets R1.1 as /A/D0 and R2.1 as /B/D0 (README).
+    let a = "sheet fbe2be96-fb54-4689-8130-f9db533289b1 pin D[0..1]";
+    let b = "sheet 88802a0b-7549-4e90-a744-48dee2963887 pin D[0..1]";
+    assert_eq!(
+        result["reasons"],
+        json!([format!("the bus of [{b}, {a}] would lose [{a}]")]),
+        "{result}"
+    );
+    // With a D[0..1] label on the bus at each pin, KiCad keeps one net.
+    for sheet in [&before, &after] {
+        for x in [86.36, 121.92] {
+            let label = json!({"net": "D[0..1]", "x": x, "y": 53.34});
+            ok(&handler, sheet, "add_schematic_net_label", label).await;
+        }
+    }
+    assert_verdict(&compare(&handler, &before, &after, &[]).await, "unchanged");
+}
+
+/// As on a middle sheet whose hierarchical label reaches a child sheet pin only
+/// through the bus. KiCad 10.0.8 splits that net when the bus is cut (README).
+#[tokio::test]
+async fn separating_a_hierarchical_label_from_a_sheet_pin_on_its_bus_blocks() {
+    let handler = handler().await;
+    let before = Sheet::input("sheet_pin_bus_kicad10/sheet_pin_bus.kicad_sch");
+    let label =
+        json!({"net": "UP[0..1]", "label_type": "hierarchical_label", "x": 101.6, "y": 53.34});
+    ok(&handler, &before, "add_schematic_net_label", label).await;
+    // Take sheet B off the bus, so only the bus joins the label to sheet A.
+    let right = json!({"uuids": ["ad99c815-8eb8-4f9d-a5dd-6e9d963bfa11"]});
+    ok(&handler, &before, "batch_delete", right).await;
+    let a = "sheet fbe2be96-fb54-4689-8130-f9db533289b1 pin D[0..1]";
+    let lost = json!([format!("the bus of [label UP[0..1], {a}] would lose [{a}]")]);
+
+    let cut = before.fork();
+    let left = json!({"uuids": ["dae5f951-6e61-4162-a719-2784fb219bca"]});
+    ok(&handler, &cut, "batch_delete", left).await;
+    let result = compare(&handler, &before, &cut, &[]).await;
+    assert_verdict(&result, "blocked");
+    assert_eq!(result["reasons"], lost, "{result}");
+
+    // The label moved one grid step off the bus leaves the bus whole.
+    let moved = before.fork();
+    let uuid = copperpour_sexp::schematic::extract_labels(&moved.tree())
+        .into_iter()
+        .find(|label| label.net == "UP[0..1]")
+        .and_then(|label| label.uuid)
+        .unwrap();
+    let step = json!({"uuid": uuid, "x": 101.6, "y": 55.88});
+    ok(&handler, &moved, "move_schematic_label", step).await;
+    let result = compare(&handler, &before, &moved, &[]).await;
+    assert_verdict(&result, "blocked");
+    assert_eq!(result["reasons"], lost, "{result}");
+}
+
+#[tokio::test]
+async fn scalar_sheet_pins_and_labels_are_not_compared_as_buses() {
+    let handler = handler().await;
+    let before = Sheet::input("sheet_pin_edges/sheet_pin_edges.kicad_sch");
+    // Two scalar sheet pins touching tip-to-tip at (101.6, 106.68), and two
+    // scalar labels touching at the same wire endpoint on pin B.
+    let peer = json!({
+        "sheet_file": "peer.kicad_sch",
+        "sheet_name": "peer",
+        "x": 50.8,
+        "y": 101.6,
+        "width": 50.8,
+        "height": 30.48
+    });
+    ok(&handler, &before, "add_hierarchical_sheet", peer).await;
+    let peer_pin = json!({
+        "sheet_name": "peer",
+        "pin_name": "OUT",
+        "pin_type": "passive",
+        "x": 101.6,
+        "y": 106.68,
+        "side": "right"
+    });
+    ok(&handler, &before, "add_sheet_pin", peer_pin).await;
+    wire(&handler, &before, &[[152.4, 106.68, 162.56, 106.68]]).await;
+    for net in ["X", "Y"] {
+        let label = json!({"net": net, "x": 152.4, "y": 106.68});
+        ok(&handler, &before, "add_schematic_net_label", label).await;
+    }
+
+    // Separate the touching scalar pins with an ordinary wire, and slide
+    // scalar label X along its wire off label Y.
+    let after = before.fork();
+    let shift = json!({"sheet_name": "peer", "x": 40.64, "y": 101.6});
+    ok(&handler, &after, "move_sheet", shift).await;
+    wire(&handler, &after, &[[91.44, 106.68, 101.6, 106.68]]).await;
+    let x_uuid = copperpour_sexp::schematic::extract_labels(&after.tree())
+        .into_iter()
+        .find(|label| label.net == "X")
+        .and_then(|label| label.uuid)
+        .unwrap();
+    let slide = json!({"uuid": x_uuid, "x": 162.56, "y": 106.68});
+    ok(&handler, &after, "move_schematic_label", slide).await;
+
+    let result = compare(&handler, &before, &after, &[]).await;
+    assert_eq!(result["reasons"], json!([]), "{result}");
+}
+
+#[tokio::test]
+async fn renaming_a_bus_sheet_pin_does_not_repeat_the_pin_key_reason() {
+    let handler = handler().await;
+    let before = Sheet::input("sheet_pin_bus_kicad10/sheet_pin_bus.kicad_sch");
+    let after = before.fork();
+    ok(
+        &handler,
+        &after,
+        "edit_sheet_pin",
+        json!({"sheet_name": "A", "pin_name": "D[0..1]", "new_name": "Q[0..1]"}),
+    )
+    .await;
+    let result = compare(&handler, &before, &after, &[]).await;
+    assert_verdict(&result, "blocked");
+    assert_eq!(
+        result["reasons"],
+        json!(["the move changes which pins the sheet places"]),
+        "{result}"
+    );
+}
+
+#[tokio::test]
 async fn disconnecting_ch1_out_reports_the_lost_sheet_pin() {
     let handler = handler().await;
     let before = Sheet::input("multichannel_mixer.kicad_sch");

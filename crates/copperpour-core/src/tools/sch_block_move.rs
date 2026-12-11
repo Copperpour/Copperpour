@@ -15,7 +15,7 @@ use copperpour_schematic_editor as cse;
 use copperpour_schematic_editor::sexp::{atom, SexpNode as RawNode};
 use copperpour_schematic_editor::types::{fmt_f64, translate_field_ats};
 use copperpour_sexp::geometry::points_coincident;
-use copperpour_sexp::schematic::{extract_wires, parse_at, pin_endpoint};
+use copperpour_sexp::schematic::{extract_buses, extract_wires, parse_at, pin_endpoint};
 use copperpour_sexp::SexpNode;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -377,6 +377,29 @@ fn collect_pin_nets(
     }
     // A sheet pin carries a net into its child, so a sheet net with no symbol
     // pin on this sheet still counts.
+    insert_sheet_pins(tree, graph, net_name, &mut nets);
+    if matches!(comparison, NetComparison::Cleanup) {
+        // A label with no pin of its own can still silently join another net.
+        for (ordinal, label) in copperpour_sexp::schematic::extract_labels(tree)
+            .iter()
+            .enumerate()
+        {
+            let root = graph.root_at(label.x, label.y);
+            nets.insert(
+                (String::new(), 0, ordinal, label.net.clone()),
+                (root, net_name(graph, root), format!("label {}", label.net)),
+            );
+        }
+    }
+    Some(nets)
+}
+
+fn insert_sheet_pins(
+    tree: &SexpNode,
+    graph: &mut NetGraph,
+    net_name: impl Fn(&NetGraph, NetRoot) -> Option<(String, u8)>,
+    nets: &mut PinNets,
+) {
     for sheet in tree.find_all("sheet") {
         let uuid = sheet.find_str("uuid").unwrap_or("").to_owned();
         // A port is its name on the sheet, not its place in the file's list.
@@ -399,20 +422,31 @@ fn collect_pin_nets(
             );
         }
     }
-    if matches!(comparison, NetComparison::Cleanup) {
-        // A label with no pin of its own can still silently join another net.
-        for (ordinal, label) in copperpour_sexp::schematic::extract_labels(tree)
-            .iter()
-            .enumerate()
-        {
-            let root = graph.root_at(label.x, label.y);
-            nets.insert(
-                (String::new(), 0, ordinal, label.net.clone()),
-                (root, net_name(graph, root), format!("label {}", label.net)),
-            );
-        }
+}
+
+/// Bus sheet pins and bus label names, grouped by the buses, junctions and
+/// same-named bus labels that join them. A cut that KiCad joins again by
+/// member name, such as through a sheet pin's own name, is not modelled and is
+/// still reported.
+fn bus_terminals(tree: &SexpNode) -> PinNets {
+    let buses = extract_buses(tree);
+    // By name, as KiCad tells a bus label or sheet pin from a scalar net: one
+    // moved off the bus still counts, while scalar pins and labels stay out of
+    // the bus graph.
+    let labels: Vec<_> = copperpour_sexp::schematic::extract_labels(tree)
+        .into_iter()
+        .filter(|label| super::sch_label_rename::is_bus_name(&label.net))
+        .collect();
+    let mut graph = net_graph_for(tree, &buses, &labels);
+    let mut terminals = BTreeMap::new();
+    insert_sheet_pins(tree, &mut graph, |_, _| None, &mut terminals);
+    terminals.retain(|(_, _, _, name), _| super::sch_label_rename::is_bus_name(name));
+    for label in &labels {
+        let root = graph.root_at(label.x, label.y);
+        let key = (String::new(), 0, 0, label.net.clone());
+        terminals.insert(key, (root, None, format!("label {}", label.net)));
     }
-    Some(nets)
+    terminals
 }
 
 /// How the move would change the sheet's pin nets or named nets.
@@ -424,6 +458,7 @@ pub(crate) fn move_net_changes(before: &SexpNode, after: &SexpNode) -> Vec<Strin
     let mut reasons = compare_pin_nets(
         collect_pin_nets(before, &mut was, &BTreeSet::new(), NetComparison::Move),
         collect_pin_nets(after, &mut now, &BTreeSet::new(), NetComparison::Move),
+        "net",
     );
     if reasons.is_empty() {
         compare_named_nets(&mut reasons, &mut was, &mut now);
@@ -441,7 +476,7 @@ pub(super) fn pin_net_changes(before: &SexpNode, after: &SexpNode) -> Vec<String
             NetComparison::Move,
         )
     };
-    compare_pin_nets(pins(before), pins(after))
+    compare_pin_nets(pins(before), pins(after), "net")
 }
 
 /// Omit only the removed pins from the comparison, not their original
@@ -464,7 +499,14 @@ pub(super) fn snapshot_net_changes(
     let mut reasons = compare_pin_nets(
         collect_pin_nets(before, &mut was, removed, comparison),
         collect_pin_nets(after, &mut now, &BTreeSet::new(), comparison),
+        "net",
     );
+    let (mut was_bus, mut now_bus) = (bus_terminals(before), bus_terminals(after));
+    // Added or removed pins and labels are reported by the pin-key and
+    // named-net checks.
+    was_bus.retain(|key, _| now_bus.contains_key(key));
+    now_bus.retain(|key, _| was_bus.contains_key(key));
+    reasons.extend(compare_pin_nets(Some(was_bus), Some(now_bus), "bus"));
     compare_named_nets(&mut reasons, &mut was, &mut now);
     reasons
 }
@@ -482,7 +524,11 @@ fn compare_named_nets(reasons: &mut Vec<String>, was: &mut NetGraph, now: &mut N
     }
 }
 
-fn compare_pin_nets(before: Option<PinNets>, after: Option<PinNets>) -> Vec<String> {
+fn compare_pin_nets(
+    before: Option<PinNets>,
+    after: Option<PinNets>,
+    connection: &str,
+) -> Vec<String> {
     let (Some(before), Some(after)) = (before, after) else {
         return vec![crate::tools::UNRESOLVED_PIN_GEOMETRY.to_owned()];
     };
@@ -517,7 +563,9 @@ fn compare_pin_nets(before: Option<PinNets>, after: Option<PinNets>) -> Vec<Stri
         let gained = list(now.difference(was).collect());
         if !gained.is_empty() {
             let part = list(was.intersection(now).collect());
-            changes.insert(format!("the net of [{part}] would gain [{gained}]"));
+            changes.insert(format!(
+                "the {connection} of [{part}] would gain [{gained}]"
+            ));
         }
         // Losses and names relative to the net's first pin.
         if !seen.insert(*root) {
@@ -541,7 +589,7 @@ fn compare_pin_nets(before: Option<PinNets>, after: Option<PinNets>) -> Vec<Stri
         }
         let lost = list(was.difference(now).collect());
         if !lost.is_empty() {
-            changes.insert(format!("the net of [{net}] would lose [{lost}]"));
+            changes.insert(format!("the {connection} of [{net}] would lose [{lost}]"));
         }
     }
     changes.into_iter().collect()

@@ -66,7 +66,8 @@ pub(super) fn compare_tool_def() -> ToolDef {
          Counts undotted wire crossings and wire-to-symbol clearance violations below 0.381 mm. \
          Counts wires crossing visible Reference or Value text on ordinary symbols \
          and wires crossing drawn pin names or numbers. \
-         Before ranking layout changes, check pin connectivity, primary net names, \
+         Before ranking layout changes, check pin connectivity, which bus sheet pins \
+         and bus labels the drawn buses join, primary net names, \
          scoped aliases, symbol identity, saved PCB/BOM fields and flags (including \
          variants and child-sheet instances), embedded library identity, jumpers, \
          fields (including Description, ki_keywords, and ki_fp_filters), units, and \

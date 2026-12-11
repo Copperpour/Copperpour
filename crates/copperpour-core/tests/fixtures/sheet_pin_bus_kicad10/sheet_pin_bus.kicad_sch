@@ -1,0 +1,155 @@
+(kicad_sch
+	(version 20260306)
+	(generator "eeschema")
+	(generator_version "10.0")
+	(uuid "2c11d119-98ac-42bc-903f-4c3cd0ba2a55")
+	(paper "A4")
+	(lib_symbols)
+	(bus
+		(pts
+			(xy 91.44 53.34) (xy 116.84 53.34)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "41dfe442-7646-44e1-8d75-138074a52cab")
+	)
+	(bus
+		(pts
+			(xy 116.84 53.34) (xy 127 53.34)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "ad99c815-8eb8-4f9d-a5dd-6e9d963bfa11")
+	)
+	(bus
+		(pts
+			(xy 81.28 53.34) (xy 91.44 53.34)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "dae5f951-6e61-4162-a719-2784fb219bca")
+	)
+	(sheet
+		(at 127 50.8)
+		(size 30.48 20.32)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(stroke
+			(width 0.1524)
+			(type solid)
+		)
+		(fill
+			(color 0 0 0 0)
+		)
+		(uuid "88802a0b-7549-4e90-a744-48dee2963887")
+		(property "Sheetname" "B"
+			(at 127 50.165 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Sheetfile" "b.kicad_sch"
+			(at 127 71.755 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left top)
+			)
+		)
+		(pin "D[0..1]" bidirectional
+			(at 127 53.34 180)
+			(uuid "ef7bf014-2c07-49bd-a76b-36f328be5549")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(instances
+			(project "sheet_pin_bus"
+				(path "/2c11d119-98ac-42bc-903f-4c3cd0ba2a55"
+					(page "3")
+				)
+			)
+		)
+	)
+	(sheet
+		(at 50.8 50.8)
+		(size 30.48 20.32)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(stroke
+			(width 0.1524)
+			(type solid)
+		)
+		(fill
+			(color 0 0 0 0)
+		)
+		(uuid "fbe2be96-fb54-4689-8130-f9db533289b1")
+		(property "Sheetname" "A"
+			(at 50.8 50.165 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Sheetfile" "a.kicad_sch"
+			(at 50.8 71.755 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left top)
+			)
+		)
+		(pin "D[0..1]" bidirectional
+			(at 81.28 53.34 0)
+			(uuid "d2c37e1c-d5c4-470e-959d-c914298b426c")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+		(instances
+			(project "sheet_pin_bus"
+				(path "/2c11d119-98ac-42bc-903f-4c3cd0ba2a55"
+					(page "2")
+				)
+			)
+		)
+	)
+	(sheet_instances
+		(path "/"
+			(page "1")
+		)
+	)
+)
