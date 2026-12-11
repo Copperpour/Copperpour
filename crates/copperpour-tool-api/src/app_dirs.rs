@@ -220,19 +220,6 @@ mod tests {
                 // The account's own home stays the account's, and issue
                 // reports scrub it beside the override.
                 assert_ne!(account_home_dir(), Some(PathBuf::from(&expected)));
-                #[cfg(feature = "issue-reporting")]
-                {
-                    let scrub = crate::issue_reporting::ScrubContext::from_environment(None);
-                    assert_eq!(
-                        scrub.home_dir.as_deref(),
-                        Some(PathBuf::from(&expected).display().to_string().as_str())
-                    );
-                    assert!(scrub.account_home_dir.is_some(), "{scrub:?}");
-                    assert_eq!(
-                        scrub.account_home_dir,
-                        account_home_dir().map(|home| home.display().to_string())
-                    );
-                }
                 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                 assert_eq!(
                     user_state_dir(),

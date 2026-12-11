@@ -12,7 +12,6 @@ mod create;
 mod hierarchy_query;
 mod page;
 mod renumber;
-mod saved_hierarchy;
 mod sheet_crud;
 mod sheet_files;
 mod sheet_pins;
@@ -32,14 +31,14 @@ mod sheet_pin_resize_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use copperpour_tool_api::tools::saved_hierarchy::{
+    load_saved_hierarchy, natural_compare, SavedHierarchy, SavedHierarchyError,
+};
 pub(crate) use create::{handle_create_schematic, paper_dimensions, PAPER_SIZES};
 pub(crate) use hierarchy_query::build_hierarchy_node;
 pub(super) use page::commit_sheets;
 #[cfg(test)]
 pub(super) use page::stale_sheet_refusal;
-pub(crate) use saved_hierarchy::{
-    load_saved_hierarchy, natural_compare, SavedHierarchy, SavedHierarchyError,
-};
 pub(crate) use sheet_files::MAX_HIERARCHY_DEPTH;
 pub(super) use sheet_pins::checked_pin_rotation;
 pub(crate) use sheet_pins::ALLOWED_PIN_TYPES;
@@ -59,7 +58,7 @@ use sheet_pins::{
 #[cfg(test)]
 use copperpour_sexp::prepare_command;
 #[cfg(test)]
-use saved_hierarchy::{
+use copperpour_tool_api::tools::saved_hierarchy::{
     compare_page_numbers, page_as_integer, read_page_number, saved_sheet_instances,
 };
 #[cfg(test)]

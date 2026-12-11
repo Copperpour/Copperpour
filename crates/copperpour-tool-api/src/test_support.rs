@@ -1,0 +1,981 @@
+//! Shared test helpers for `copperpour-tool-api` and downstream tool crates
+//! (enabled via the dev-only `test-support` feature).
+
+use crate::hooks::IssueReportingHook;
+use crate::mcp::handler::McpHandler;
+use crate::observability::CallRecord;
+use crate::tools::{ContextFlavor, ToolContext};
+use copperpour_ipc::gen::kiapi;
+use prost::Message;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+#[cfg(unix)]
+pub fn write_executable_script(path: &Path, script: impl AsRef<str>) {
+    crate::write_executable_script::write_executable_script(path, script);
+}
+
+/// Root directory holding the shared KiCad test fixtures
+/// (`crates/copperpour-core/tests/fixtures`).
+pub fn core_fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../copperpour-core/tests/fixtures")
+}
+
+/// Resolve a relative path under `crates/copperpour-core/tests/fixtures`.
+pub fn core_fixture(rel: impl AsRef<Path>) -> PathBuf {
+    core_fixtures_dir().join(rel)
+}
+
+/// `dir` as Copperpour spells a path it derived from a file under it: resolved,
+/// so a symlink or an 8.3 short name such as `RUNNER~1` in `%TEMP%` is expanded,
+/// and without Windows' `\\?\` prefix (#598).
+pub fn resolved_dir(dir: &Path) -> PathBuf {
+    let resolved = dir.canonicalize().unwrap();
+    let text = resolved.to_str().unwrap();
+    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text))
+}
+
+/// An older journal whose second target receives an external save during replay.
+pub fn arm_late_save_during_recovery(dir: &Path) -> PathBuf {
+    let journal = write_recovery_journal(dir, "before");
+    copperpour_sexp::writer::test_hooks::save_before_final_check(&dir.join("b.txt"), "external");
+    journal
+}
+
+pub fn write_recovery_journal(dir: &Path, second_on_disk: &str) -> PathBuf {
+    let journal = dir.join(".copperpour-transaction-interrupted.json");
+    let contents = serde_json::json!({
+        "version": 1, "id": "interrupted",
+        "entries": [
+            {"path": "a.txt", "expected": "before", "replacement": "after"},
+            {"path": "b.txt", "expected": "before", "replacement": "after"}
+        ]
+    });
+    std::fs::write(dir.join("a.txt"), "before").unwrap();
+    std::fs::write(dir.join("b.txt"), second_on_disk).unwrap();
+    std::fs::write(&journal, contents.to_string()).unwrap();
+    journal
+}
+
+pub fn assert_recovery_targets(dir: &Path, first_applied: bool) {
+    let first = if first_applied { "after" } else { "before" };
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), first);
+    assert_eq!(std::fs::read(dir.join("b.txt")).unwrap(), b"external");
+}
+
+/// One tool failure captured by [`RecordingCaptureSink`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedToolFailure {
+    pub tool: String,
+    pub error_kind: String,
+    pub message: String,
+}
+
+/// In-memory [`IssueReportingHook`] for area tool crates' served tests,
+/// letting refusal and uncertainty tests assert capture policy without
+/// depending on `sentry` or `copperpour-core`.
+#[derive(Debug, Default)]
+pub struct RecordingCaptureSink {
+    captured: Mutex<Vec<CapturedToolFailure>>,
+}
+
+impl RecordingCaptureSink {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn install<F: ContextFlavor>(handler: &McpHandler<F>) -> Arc<Self> {
+        let sink = Self::new();
+        assert!(
+            handler.context().failure_capture.set(sink.clone()).is_ok(),
+            "reporting hook already installed"
+        );
+        sink
+    }
+
+    pub fn captured(&self) -> Vec<CapturedToolFailure> {
+        self.captured
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl<F: ContextFlavor> IssueReportingHook<F> for RecordingCaptureSink {
+    fn capture_tool_error(
+        &self,
+        _ctx: &ToolContext<F>,
+        tool: &str,
+        error_kind: &str,
+        message: &str,
+        _recent_calls: &[CallRecord],
+    ) -> Option<Value> {
+        self.captured
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(CapturedToolFailure {
+                tool: tool.to_string(),
+                error_kind: error_kind.to_string(),
+                message: message.to_string(),
+            });
+        None
+    }
+}
+
+/// `source` with the symbol `old` named `new`, and every symbol whose name
+/// starts with `old_` and a digit, as its unit blocks are (`old_<unit>_<body style>`).
+pub fn spelled(source: &str, old: &str, new: &str) -> String {
+    (0..10).fold(
+        source.replace(
+            &format!("(symbol \"{old}\"\n"),
+            &format!("(symbol \"{new}\"\n"),
+        ),
+        |text, unit| {
+            text.replace(
+                &format!("(symbol \"{old}_{unit}"),
+                &format!("(symbol \"{new}_{unit}"),
+            )
+        },
+    )
+}
+
+/// An already-listening in-process KiCad IPC double.
+pub struct MockIpcServer {
+    address: String,
+    control: nng::Socket,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MockIpcServer {
+    pub fn spawn(
+        purpose: &str,
+        respond: impl Fn(kiapi::common::ApiRequest) -> kiapi::common::ApiResponse + Send + 'static,
+    ) -> Self {
+        static NEXT_SERVER: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT_SERVER.fetch_add(1, Ordering::Relaxed);
+        Self::spawn_at(
+            format!(
+                "inproc://copperpour-core-{}-{sequence}-{purpose}",
+                std::process::id()
+            ),
+            respond,
+        )
+    }
+
+    pub fn not_ready(purpose: &str) -> Self {
+        Self::spawn(purpose, |_| kiapi::common::ApiResponse {
+            status: Some(kiapi::common::ApiResponseStatus {
+                status: kiapi::common::ApiStatusCode::AsNotReady as i32,
+                error_message: "KiCad is not ready".to_string(),
+            }),
+            header: None,
+            message: None,
+        })
+    }
+
+    pub fn spawn_at(
+        address: String,
+        respond: impl Fn(kiapi::common::ApiRequest) -> kiapi::common::ApiResponse + Send + 'static,
+    ) -> Self {
+        Self::spawn_at_with_optional_reply(address, move |request| Some(respond(request)))
+    }
+
+    pub fn spawn_at_with_optional_reply(
+        address: String,
+        respond: impl Fn(kiapi::common::ApiRequest) -> Option<kiapi::common::ApiResponse>
+            + Send
+            + 'static,
+    ) -> Self {
+        Self::spawn_at_raw(address, move |request| {
+            respond(request).map(|response| response.encode_to_vec())
+        })
+    }
+
+    pub fn spawn_at_raw(
+        address: String,
+        respond: impl Fn(kiapi::common::ApiRequest) -> Option<Vec<u8>> + Send + 'static,
+    ) -> Self {
+        let socket = nng::Socket::new(nng::Protocol::Rep0).expect("mock rep socket");
+        socket.listen(&address).expect("mock listen");
+
+        let control = socket.clone();
+        let worker = std::thread::spawn(move || {
+            while let Ok(message) = socket.recv() {
+                let Ok(request) = kiapi::common::ApiRequest::decode(message.as_slice()) else {
+                    break;
+                };
+                let Some(response) = respond(request) else {
+                    socket.close();
+                    break;
+                };
+                let output = nng::Message::from(response.as_slice());
+                if socket.send(output).is_err() {
+                    break;
+                }
+            }
+        });
+
+        Self {
+            address,
+            control,
+            worker: Some(worker),
+        }
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+}
+
+impl Drop for MockIpcServer {
+    fn drop(&mut self) {
+        self.control.close();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+pub mod board_mock {
+    //! Shared scaffolding for this module's tests: a `ToolContext` pointed at a
+    //! given IPC address, and a mock KiCad that answers `GetOpenDocuments` with
+    //! one board and delegates every other command to the test.
+    use crate::tools::ToolContext;
+
+    use crate::router::ToolRouter;
+    use crate::test_support::MockIpcServer;
+    use crate::tools::ServerConfig;
+    use copperpour_ipc::gen::kiapi;
+    use std::sync::Arc;
+
+    /// An empty `address` classifies as transport-unreachable, which is the
+    /// file-editing path — no live KiCad needed.
+    pub fn ctx_talking_to(address: String) -> ToolContext {
+        ToolContext::new(mock_board_config(address), Arc::new(ToolRouter::empty()))
+    }
+
+    pub fn mock_board_config(address: String) -> ServerConfig {
+        ServerConfig {
+            kicad_cli: String::new(),
+            kicad_binary: String::new(),
+            ipc_address: address,
+            project_dir: None,
+            jlcpcb_db_path: None,
+            auto_load_toolsets: false,
+            eager_toolsets: false,
+        }
+    }
+
+    /// A rep0 endpoint playing a KiCad that holds `board` open. `respond`
+    /// answers the commands the test cares about and returns `None` for the
+    /// rest; the socket, the envelope, and the `GetOpenDocuments` answer are
+    /// handled here so each test only writes its own command arms.
+    pub fn spawn_kicad_holding_board(
+        board: &std::path::Path,
+        respond: impl Fn(&prost_types::Any) -> Option<prost_types::Any> + Send + 'static,
+    ) -> MockIpcServer {
+        spawn_kicad_holding_boards(&[board], respond)
+    }
+
+    /// What KiCad 10.0.5 answers `GetItems` with for a class it will not list
+    /// on a board (tables and generators among them), measured 2026-10-03.
+    pub const KICAD_CLASS_REFUSAL: &str =
+        "none of the requested types are valid for a Board object";
+
+    /// As [`spawn_kicad_holding_board`], refusing `GetItems` for each class in
+    /// `refused` with `AS_BAD_REQUEST` and [`KICAD_CLASS_REFUSAL`], as KiCad
+    /// 10.0.5 refuses tables and generators.
+    pub fn spawn_kicad_holding_board_refusing(
+        board: &std::path::Path,
+        refused: Vec<kiapi::common::types::KiCadObjectType>,
+        respond: impl Fn(&prost_types::Any) -> Option<prost_types::Any> + Send + 'static,
+    ) -> MockIpcServer {
+        spawn_kicad_holding_board_with_reply_override(board, refused, |_| None, respond)
+    }
+
+    /// Also let a test replace the IPC envelope for selected commands.
+    pub fn spawn_kicad_holding_board_with_reply_override(
+        board: &std::path::Path,
+        refused: Vec<kiapi::common::types::KiCadObjectType>,
+        override_reply: impl Fn(&prost_types::Any) -> Option<kiapi::common::ApiResponse>
+            + Send
+            + 'static,
+        respond: impl Fn(&prost_types::Any) -> Option<prost_types::Any> + Send + 'static,
+    ) -> MockIpcServer {
+        use prost::Message;
+        let documents = vec![board_document(&board.to_string_lossy())];
+        MockIpcServer::spawn("board-refusing-classes", move |request| {
+            let command = request.message.expect("a command");
+            let reply = |status: kiapi::common::ApiStatusCode, error: &str, message| {
+                kiapi::common::ApiResponse {
+                    status: Some(kiapi::common::ApiResponseStatus {
+                        status: status as i32,
+                        error_message: error.to_string(),
+                    }),
+                    header: None,
+                    message,
+                }
+            };
+            if let Some(response) = override_reply(&command) {
+                return response;
+            }
+            if command.type_url.ends_with("GetOpenDocuments") {
+                return reply(
+                    kiapi::common::ApiStatusCode::AsOk,
+                    "",
+                    Some(copperpour_ipc::builders::pack_any(
+                        &kiapi::common::commands::GetOpenDocumentsResponse {
+                            documents: documents.clone(),
+                        },
+                        "kiapi.common.commands.GetOpenDocumentsResponse",
+                    )),
+                );
+            }
+            if command.type_url.ends_with("GetItems") {
+                let asked = kiapi::common::commands::GetItems::decode(command.value.as_slice())
+                    .expect("GetItems request");
+                if refused
+                    .iter()
+                    .any(|kind| asked.types.contains(&(*kind as i32)))
+                {
+                    return reply(
+                        kiapi::common::ApiStatusCode::AsBadRequest,
+                        KICAD_CLASS_REFUSAL,
+                        None,
+                    );
+                }
+            }
+            reply(
+                kiapi::common::ApiStatusCode::AsOk,
+                "",
+                respond(&command).or_else(|| empty_saved_board(&command)),
+            )
+        })
+    }
+
+    /// The board text [`empty_saved_board`] answers with.
+    pub const EMPTY_SAVED_BOARD: &str =
+        "(kicad_pcb\n\t(version 20260206)\n\t(generator \"pcbnew\")\n)\n";
+
+    /// KiCad's answer to a `SaveDocumentToString` the test left unanswered: a
+    /// board with nothing on it. A tool that reads the board text before it
+    /// edits a footprint (the groups a footprint owns, #701) then finds
+    /// nothing to refuse; a test about that read answers it itself.
+    pub fn empty_saved_board(command: &prost_types::Any) -> Option<prost_types::Any> {
+        use prost::Message;
+        if !command.type_url.ends_with("SaveDocumentToString") {
+            return None;
+        }
+        let request =
+            kiapi::common::commands::SaveDocumentToString::decode(command.value.as_slice())
+                .expect("SaveDocumentToString request");
+        Some(copperpour_ipc::builders::pack_any(
+            &kiapi::common::commands::SavedDocumentResponse {
+                document: request.document,
+                contents: EMPTY_SAVED_BOARD.to_string(),
+            },
+            "kiapi.common.commands.SavedDocumentResponse",
+        ))
+    }
+
+    /// As [`spawn_kicad_holding_board`], for the two answers that are not
+    /// "the board you asked about": some other project, and nothing at all.
+    pub fn spawn_kicad_holding_boards(
+        boards: &[&std::path::Path],
+        respond: impl Fn(&prost_types::Any) -> Option<prost_types::Any> + Send + 'static,
+    ) -> MockIpcServer {
+        spawn_kicad_reporting_documents(
+            boards
+                .iter()
+                .map(|board| board_document(&board.to_string_lossy()))
+                .collect(),
+            respond,
+        )
+    }
+
+    /// KiCad's answer to a `GetBoundingBox` request: one box for each KIID the
+    /// request names, in its order, and nothing else. An empty request gets an
+    /// empty answer, which is what KiCad 10.0.5 does on every board and why an
+    /// empty request can never measure one (#688). `box_of` gives each KIID's
+    /// box as `(x, y, width, height)` in millimetres.
+    pub fn kicad_bounding_boxes(
+        command: &prost_types::Any,
+        box_of: impl Fn(&str) -> (f64, f64, f64, f64),
+    ) -> prost_types::Any {
+        use prost::Message;
+        let request = kiapi::common::commands::GetBoundingBox::decode(command.value.as_slice())
+            .expect("GetBoundingBox request");
+        let boxes = request
+            .items
+            .iter()
+            .map(|id| {
+                let (x, y, w, h) = box_of(&id.value);
+                kiapi::common::types::Box2 {
+                    position: Some(copperpour_ipc::builders::vec2(x, y)),
+                    size: Some(copperpour_ipc::builders::vec2(w, h)),
+                }
+            })
+            .collect();
+        copperpour_ipc::builders::pack_any(
+            &kiapi::common::commands::GetBoundingBoxResponse {
+                items: request.items,
+                boxes,
+            },
+            "kiapi.common.commands.GetBoundingBoxResponse",
+        )
+    }
+
+    /// One item as `GetItems` lists it: a message of the type KiCad answers `kind` with, carrying
+    /// only its KIID.
+    pub fn listed_item(
+        kind: kiapi::common::types::KiCadObjectType,
+        kiid: &str,
+    ) -> prost_types::Any {
+        let id = Some(kiapi::common::types::Kiid {
+            value: kiid.to_string(),
+        });
+        use kiapi::board::types as board;
+        match kind {
+            kiapi::common::types::KiCadObjectType::KotPcbFootprint => {
+                copperpour_ipc::builders::pack_any(
+                    &board::FootprintInstance {
+                        id,
+                        ..Default::default()
+                    },
+                    "kiapi.board.types.FootprintInstance",
+                )
+            }
+            kiapi::common::types::KiCadObjectType::KotPcbShape => {
+                copperpour_ipc::builders::pack_any(
+                    &board::BoardGraphicShape {
+                        id,
+                        ..Default::default()
+                    },
+                    "kiapi.board.types.BoardGraphicShape",
+                )
+            }
+            kiapi::common::types::KiCadObjectType::KotPcbTrace => {
+                copperpour_ipc::builders::pack_any(
+                    &board::Track {
+                        id,
+                        ..Default::default()
+                    },
+                    "kiapi.board.types.Track",
+                )
+            }
+            kiapi::common::types::KiCadObjectType::KotPcbTable => {
+                copperpour_ipc::builders::pack_any(
+                    &board::Table {
+                        id,
+                        column_count: 1,
+                        column_widths: vec![20_000_000],
+                        locked: kiapi::common::types::LockedState::LsUnlocked as i32,
+                        ..Default::default()
+                    },
+                    "kiapi.board.types.Table",
+                )
+            }
+            other => panic!("the double lists no {other:?}"),
+        }
+    }
+
+    /// One open PCB document in the form KiCad sends: a `board_filename` and,
+    /// when the name is relative, the project directory that places it.
+    pub fn board_document(filename: &str) -> kiapi::common::types::DocumentSpecifier {
+        kiapi::common::types::DocumentSpecifier {
+            r#type: kiapi::common::types::DocumentType::DoctypePcb as i32,
+            project: None,
+            identifier: Some(
+                kiapi::common::types::document_specifier::Identifier::BoardFilename(
+                    filename.to_string(),
+                ),
+            ),
+        }
+    }
+
+    /// As [`spawn_kicad_holding_boards`], but the caller supplies the open
+    /// documents verbatim — including the shapes Copperpour cannot place on
+    /// disk, which is the whole subject of the ambiguity gate.
+    pub fn spawn_kicad_reporting_documents(
+        documents: Vec<kiapi::common::types::DocumentSpecifier>,
+        respond: impl Fn(&prost_types::Any) -> Option<prost_types::Any> + Send + 'static,
+    ) -> MockIpcServer {
+        MockIpcServer::spawn("board-documents", move |request| {
+            let command = request.message.expect("a command");
+            let body = if command.type_url.ends_with("GetOpenDocuments") {
+                Some(copperpour_ipc::builders::pack_any(
+                    &kiapi::common::commands::GetOpenDocumentsResponse {
+                        documents: documents.clone(),
+                    },
+                    "kiapi.common.commands.GetOpenDocumentsResponse",
+                ))
+            } else {
+                respond(&command).or_else(|| empty_saved_board(&command))
+            };
+            kiapi::common::ApiResponse {
+                status: Some(kiapi::common::ApiResponseStatus {
+                    status: kiapi::common::ApiStatusCode::AsOk as i32,
+                    error_message: String::new(),
+                }),
+                header: None,
+                message: body,
+            }
+        })
+    }
+
+    /// Every item a [`spawn_kicad_holding_items`] board holds, and how many of
+    /// each mutating command it received.
+    #[derive(Default)]
+    pub struct ItemStore {
+        pub items: Vec<prost_types::Any>,
+        pub creates: usize,
+        pub updates: usize,
+        pub deletes: usize,
+        /// The last KIID number `CreateItems` handed out.
+        pub next_id: usize,
+    }
+
+    /// The KIID of a via, track, arc or footprint message.
+    pub fn item_kiid(item: &prost_types::Any) -> Option<String> {
+        use kiapi::board::types as board;
+        use prost::Message;
+        let id = if copperpour_ipc::builders::any_is(item, "kiapi.board.types.Via") {
+            board::Via::decode(item.value.as_slice()).ok()?.id
+        } else if copperpour_ipc::builders::any_is(item, "kiapi.board.types.Track") {
+            board::Track::decode(item.value.as_slice()).ok()?.id
+        } else if copperpour_ipc::builders::any_is(item, "kiapi.board.types.Arc") {
+            board::Arc::decode(item.value.as_slice()).ok()?.id
+        } else if copperpour_ipc::builders::any_is(item, "kiapi.board.types.FootprintInstance") {
+            board::FootprintInstance::decode(item.value.as_slice())
+                .ok()?
+                .id
+        } else {
+            None
+        };
+        id.map(|id| id.value)
+    }
+
+    /// A KiCad holding `board` whose items live in `store`: `GetItems` lists
+    /// them by class, `CreateItems` gives each new item a KIID and keeps it,
+    /// `UpdateItems` replaces by KIID, `DeleteItems` removes, and commits
+    /// succeed. `GetNets` names `nets`. `settle` runs on every created or
+    /// updated item before it is stored, standing in for what KiCad does on
+    /// commit — re-netting a via that landed on another net's copper, say.
+    /// `extra` is asked first and answers any other command it knows, such as
+    /// `FlipItems`, against the same store.
+    pub fn spawn_kicad_holding_items(
+        board: &std::path::Path,
+        nets: Vec<&'static str>,
+        store: std::sync::Arc<std::sync::Mutex<ItemStore>>,
+        settle: impl Fn(&mut prost_types::Any) + Send + 'static,
+        extra: impl Fn(&prost_types::Any, &mut ItemStore) -> Option<prost_types::Any> + Send + 'static,
+    ) -> MockIpcServer {
+        use copperpour_ipc::builders::{any_is, pack_any};
+        use kiapi::common::commands;
+        use kiapi::common::types::KiCadObjectType as Kot;
+        use prost::Message;
+
+        let with_id = move |item: &mut prost_types::Any, id: String| {
+            use kiapi::board::types as board;
+            let kiid = Some(kiapi::common::types::Kiid { value: id });
+            if any_is(item, "kiapi.board.types.Via") {
+                let mut via = board::Via::decode(item.value.as_slice()).unwrap();
+                via.id = kiid;
+                *item = pack_any(&via, "kiapi.board.types.Via");
+            } else if any_is(item, "kiapi.board.types.Track") {
+                let mut track = board::Track::decode(item.value.as_slice()).unwrap();
+                track.id = kiid;
+                *item = pack_any(&track, "kiapi.board.types.Track");
+            } else if any_is(item, "kiapi.board.types.Arc") {
+                let mut arc = board::Arc::decode(item.value.as_slice()).unwrap();
+                arc.id = kiid;
+                *item = pack_any(&arc, "kiapi.board.types.Arc");
+            } else if any_is(item, "kiapi.board.types.FootprintInstance") {
+                let mut fp = board::FootprintInstance::decode(item.value.as_slice()).unwrap();
+                fp.id = kiid;
+                *item = pack_any(&fp, "kiapi.board.types.FootprintInstance");
+            }
+        };
+        let ok_status = || {
+            Some(commands::ItemStatus {
+                code: commands::ItemStatusCode::IscOk as i32,
+                error_message: String::new(),
+            })
+        };
+        spawn_kicad_holding_board(board, move |command| {
+            let mut held = store.lock().unwrap();
+            if let Some(answer) = extra(command, &mut held) {
+                return Some(answer);
+            }
+            let url = command.type_url.as_str();
+            if url.ends_with("GetNets") {
+                return Some(pack_any(
+                    &kiapi::board::commands::NetsResponse {
+                        nets: nets
+                            .iter()
+                            .enumerate()
+                            .map(|(code, name)| copperpour_ipc::builders::net(name, code as i32))
+                            .collect(),
+                    },
+                    "kiapi.board.commands.NetsResponse",
+                ));
+            }
+            if url.ends_with("BeginCommit") {
+                return Some(pack_any(
+                    &commands::BeginCommitResponse {
+                        id: Some(kiapi::common::types::Kiid {
+                            value: "mock-commit".to_string(),
+                        }),
+                    },
+                    "kiapi.common.commands.BeginCommitResponse",
+                ));
+            }
+            if url.ends_with("EndCommit") {
+                return Some(pack_any(
+                    &commands::EndCommitResponse {},
+                    "kiapi.common.commands.EndCommitResponse",
+                ));
+            }
+            if url.ends_with("GetItems") {
+                let request = commands::GetItems::decode(command.value.as_slice()).unwrap();
+                let wants = |kind: Kot| request.types.contains(&(kind as i32));
+                let items = held
+                    .items
+                    .iter()
+                    .filter(|item| {
+                        (wants(Kot::KotPcbVia) && any_is(item, "kiapi.board.types.Via"))
+                            || (wants(Kot::KotPcbTrace) && any_is(item, "kiapi.board.types.Track"))
+                            || (wants(Kot::KotPcbArc) && any_is(item, "kiapi.board.types.Arc"))
+                            || (wants(Kot::KotPcbFootprint)
+                                && any_is(item, "kiapi.board.types.FootprintInstance"))
+                            || (wants(Kot::KotPcbGroup) && any_is(item, "kiapi.board.types.Group"))
+                    })
+                    .cloned()
+                    .collect();
+                return Some(pack_any(
+                    &commands::GetItemsResponse {
+                        header: None,
+                        status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                        items,
+                    },
+                    "kiapi.common.commands.GetItemsResponse",
+                ));
+            }
+            if url.ends_with("GetItemsById") {
+                let request = commands::GetItemsById::decode(command.value.as_slice()).unwrap();
+                let ids: Vec<String> = request.items.into_iter().map(|id| id.value).collect();
+                let items = held
+                    .items
+                    .iter()
+                    .filter(|item| item_kiid(item).is_some_and(|id| ids.contains(&id)))
+                    .cloned()
+                    .collect();
+                return Some(pack_any(
+                    &commands::GetItemsResponse {
+                        header: None,
+                        status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                        items,
+                    },
+                    "kiapi.common.commands.GetItemsResponse",
+                ));
+            }
+            if url.ends_with("CreateItems") {
+                let request = commands::CreateItems::decode(command.value.as_slice()).unwrap();
+                held.creates += 1;
+                let mut created = Vec::new();
+                for mut item in request.items {
+                    held.next_id += 1;
+                    with_id(&mut item, format!("created-{}", held.next_id));
+                    let reply = item.clone();
+                    settle(&mut item);
+                    held.items.push(item);
+                    created.push(commands::ItemCreationResult {
+                        status: ok_status(),
+                        item: Some(reply),
+                    });
+                }
+                return Some(pack_any(
+                    &commands::CreateItemsResponse {
+                        header: None,
+                        status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                        created_items: created,
+                    },
+                    "kiapi.common.commands.CreateItemsResponse",
+                ));
+            }
+            if url.ends_with("UpdateItems") {
+                let request = commands::UpdateItems::decode(command.value.as_slice()).unwrap();
+                held.updates += 1;
+                let mut updated = Vec::new();
+                for mut item in request.items {
+                    let id = item_kiid(&item);
+                    settle(&mut item);
+                    if let Some(slot) = held
+                        .items
+                        .iter_mut()
+                        .find(|existing| item_kiid(existing) == id)
+                    {
+                        *slot = item.clone();
+                    }
+                    updated.push(commands::ItemUpdateResult {
+                        status: ok_status(),
+                        item: Some(item),
+                    });
+                }
+                return Some(pack_any(
+                    &commands::UpdateItemsResponse {
+                        header: None,
+                        status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                        updated_items: updated,
+                    },
+                    "kiapi.common.commands.UpdateItemsResponse",
+                ));
+            }
+            if url.ends_with("DeleteItems") {
+                let request = commands::DeleteItems::decode(command.value.as_slice()).unwrap();
+                held.deletes += 1;
+                let ids: Vec<String> = request.item_ids.into_iter().map(|id| id.value).collect();
+                held.items
+                    .retain(|item| !item_kiid(item).is_some_and(|id| ids.contains(&id)));
+                return Some(pack_any(
+                    &commands::DeleteItemsResponse {
+                        header: None,
+                        status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                        deleted_items: vec![],
+                    },
+                    "kiapi.common.commands.DeleteItemsResponse",
+                ));
+            }
+            None
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nng::options::Options;
+    use std::collections::HashSet;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// How long closing the socket and joining the worker may take.
+    const PROMPT_RELEASE: Duration = Duration::from_secs(1);
+
+    /// Drops the guard and asserts it finished promptly. The drop runs on its
+    /// own thread: with no receive timeout, a guard that never woke the worker
+    /// would otherwise hang the test instead of failing it.
+    fn drop_promptly(server: MockIpcServer) {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(server);
+            let _ = done.send(());
+        });
+        assert!(
+            finished.recv_timeout(PROMPT_RELEASE).is_ok(),
+            "dropping the guard took over {PROMPT_RELEASE:?}; it must close the socket to wake the worker"
+        );
+    }
+
+    /// Under `PROMPT_RELEASE`, so a joining guard sets the flag in time.
+    const WORKER_EXIT_PAUSE: Duration = Duration::from_millis(200);
+
+    /// How long `responder_failure_still_releases_the_endpoint` waits for a
+    /// panicked worker to finish unwinding after the client's receive times out.
+    const WORKER_EXIT_WAIT: Duration = Duration::from_secs(5);
+
+    /// Polls `exited` until it turns `true` or `timeout` elapses.
+    fn wait_for_exit(exited: &AtomicBool, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if exited.load(Ordering::SeqCst) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Moved into a responder, so the worker drops it only as it exits. The
+    /// pause keeps the flag clear for a guard that detaches the worker instead
+    /// of joining it.
+    struct WorkerExit(Arc<AtomicBool>);
+
+    impl Drop for WorkerExit {
+        fn drop(&mut self) {
+            std::thread::sleep(WORKER_EXIT_PAUSE);
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// As [`MockIpcServer::spawn`], with a flag the worker sets as it exits.
+    fn spawn_witnessed(
+        purpose: &str,
+        respond: impl Fn(kiapi::common::ApiRequest) -> kiapi::common::ApiResponse + Send + 'static,
+    ) -> (MockIpcServer, Arc<AtomicBool>) {
+        let exited = Arc::new(AtomicBool::new(false));
+        let witness = WorkerExit(Arc::clone(&exited));
+        let server = MockIpcServer::spawn(purpose, move |request| {
+            let _ = &witness;
+            respond(request)
+        });
+        (server, exited)
+    }
+
+    fn ok_response() -> kiapi::common::ApiResponse {
+        kiapi::common::ApiResponse {
+            status: Some(kiapi::common::ApiResponseStatus {
+                status: kiapi::common::ApiStatusCode::AsOk as i32,
+                error_message: String::new(),
+            }),
+            header: None,
+            message: None,
+        }
+    }
+
+    fn round_trip(server: &MockIpcServer) {
+        let socket = nng::Socket::new(nng::Protocol::Req0).expect("mock client socket");
+        socket
+            .set_opt::<nng::options::RecvTimeout>(Some(Duration::from_secs(1)))
+            .expect("client timeout");
+        socket.dial(server.address()).expect("server is ready");
+        let request = kiapi::common::ApiRequest {
+            header: None,
+            message: None,
+        };
+        socket
+            .send(nng::Message::from(request.encode_to_vec().as_slice()))
+            .expect("request");
+        let response = socket.recv().expect("response");
+        let response = kiapi::common::ApiResponse::decode(response.as_slice()).expect("decode");
+        assert_eq!(
+            response.status.expect("status").status,
+            kiapi::common::ApiStatusCode::AsOk as i32
+        );
+    }
+
+    #[test]
+    fn returned_server_is_already_bound_and_responsive() {
+        let server = MockIpcServer::spawn("ready", |_| ok_response());
+        round_trip(&server);
+    }
+
+    /// Checks the option, since no idle test can outwait every finite timeout.
+    #[test]
+    fn worker_has_no_idle_deadline() {
+        let server = MockIpcServer::spawn("idle", |_| ok_response());
+        assert_eq!(
+            server
+                .control
+                .get_opt::<nng::options::RecvTimeout>()
+                .expect("receive timeout"),
+            None,
+            "the worker must wait for requests until the guard closes its socket"
+        );
+    }
+
+    #[test]
+    fn concurrent_servers_own_distinct_endpoints() {
+        let servers: Vec<_> = (0..64)
+            .map(|_| MockIpcServer::spawn("parallel", |_| ok_response()))
+            .collect();
+        let addresses: HashSet<_> = servers.iter().map(MockIpcServer::address).collect();
+        assert_eq!(addresses.len(), servers.len());
+        for server in &servers {
+            round_trip(server);
+        }
+    }
+
+    #[test]
+    fn dropping_the_guard_closes_and_releases_its_endpoint() {
+        let (server, exited) = spawn_witnessed("release", |_| ok_response());
+        let address = server.address().to_string();
+        drop_promptly(server);
+        assert!(exited.load(Ordering::SeqCst), "the worker must have exited");
+
+        let replacement = nng::Socket::new(nng::Protocol::Rep0).expect("replacement socket");
+        replacement
+            .listen(&address)
+            .expect("the dropped guard releases the in-process endpoint");
+    }
+
+    #[test]
+    fn responder_failure_still_releases_the_endpoint() {
+        let (server, exited) =
+            spawn_witnessed("failed-response", |_| panic!("mock responder failed"));
+        let address = server.address().to_string();
+        let socket = nng::Socket::new(nng::Protocol::Req0).expect("mock client socket");
+        socket
+            .set_opt::<nng::options::RecvTimeout>(Some(Duration::from_millis(100)))
+            .expect("client timeout");
+        socket.dial(server.address()).expect("server is ready");
+        let request = kiapi::common::ApiRequest {
+            header: None,
+            message: None,
+        };
+        socket
+            .send(nng::Message::from(request.encode_to_vec().as_slice()))
+            .expect("request");
+        assert!(socket.recv().is_err(), "failed responder must not reply");
+        // The panic ends the worker on its own, before the guard is dropped;
+        // only the endpoint check below depends on `Drop` here. Wait with a
+        // deadline because `socket.recv()` returns on the client's
+        // `RecvTimeout`, which can fire before the worker finishes unwinding
+        // and dropping `WorkerExit` (#727).
+        assert!(
+            wait_for_exit(&exited, WORKER_EXIT_WAIT),
+            "the failed worker must have exited within {WORKER_EXIT_WAIT:?}"
+        );
+        drop(socket);
+        drop_promptly(server);
+
+        let replacement = nng::Socket::new(nng::Protocol::Rep0).expect("replacement socket");
+        replacement
+            .listen(&address)
+            .expect("a failed worker must not leak its endpoint");
+    }
+
+    #[test]
+    fn repeated_fixture_lifecycles_remain_ready_and_releasable() {
+        for _ in 0..32 {
+            let server = MockIpcServer::spawn("repeated", |_| ok_response());
+            round_trip(&server);
+            let address = server.address().to_string();
+            drop_promptly(server);
+
+            let replacement = nng::Socket::new(nng::Protocol::Rep0).expect("replacement socket");
+            replacement
+                .listen(&address)
+                .expect("each fixture lifecycle releases its endpoint");
+        }
+    }
+
+    #[test]
+    fn wait_for_exit_observes_delayed_flag() {
+        let exited = Arc::new(AtomicBool::new(false));
+        let setter = Arc::clone(&exited);
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            setter.store(true, Ordering::SeqCst);
+        });
+        assert!(
+            wait_for_exit(&exited, Duration::from_secs(2)),
+            "wait_for_exit must wait for a flag set before the deadline"
+        );
+        handle.join().expect("setter thread");
+    }
+
+    #[test]
+    fn wait_for_exit_times_out_when_flag_never_sets() {
+        let exited = AtomicBool::new(false);
+        assert!(
+            !wait_for_exit(&exited, Duration::from_millis(30)),
+            "wait_for_exit must return false once the deadline expires"
+        );
+    }
+}

@@ -30,8 +30,8 @@ These modules are common entry points for implementation changes.
 
 | Module | Ownership |
 |---|---|
-| `copperpour-core/src/tools/board_source.rs` and `live_board.rs` | Live and saved board provenance and editor authority |
-| `copperpour-core/src/tools/cli.rs` | KiCad CLI checks and exports |
+| `copperpour-tool-api/src/tools/board_source.rs` and `live_board.rs` | Live and saved board provenance and editor authority |
+| `copperpour-tool-api/src/tools/cli.rs` | KiCad CLI checks and exports |
 | `copperpour-core/src/tools/sch_connectivity.rs` | Schematic net identity |
 | `copperpour-core/src/tools/pcb_sync.rs` and `pcb_footprint_update.rs` | Pure plans and one-commit IPC apply |
 | `copperpour-sexp/src/geometry.rs` | Canonical schematic pin geometry |
@@ -137,7 +137,7 @@ must choose `prefer` or `require` to use the bridge.
 
 ## Structured Errors
 
-Failures are typed by `ToolErrorKind` (`crates/copperpour-core/src/mcp/error.rs`). MCP's
+Failures are typed by `ToolErrorKind` (`crates/copperpour-tool-api/src/mcp/error.rs`). MCP's
 `CallToolResult` has no top-level `data`, so the error rides in the text content as JSON,
 with `is_error: true`:
 
@@ -229,7 +229,7 @@ and `*.Paste` wildcards. Read paths that use the infallible mapper must filter
 call-log path via `McpHandler::new_with_calls_log`; `McpHandler::new` and
 `ToolContext::new(...)` stay in-memory only so tests never append to the user's call
 log. JSONL IO failures never fail a call (`tracing::warn!`, dropped). Source:
-`crates/copperpour-core/src/observability.rs`.
+`crates/copperpour-tool-api/src/observability.rs`.
 
 ## Tool Routing
 

@@ -17,7 +17,7 @@ use serde_json::json;
 const TROUBLESHOOTING_BASE: &str =
     "https://github.com/Copperpour/Copperpour/blob/main/docs/TROUBLESHOOTING.md";
 
-pub(crate) fn troubleshooting_url(anchor: &str) -> String {
+pub fn troubleshooting_url(anchor: &str) -> String {
     format!("{TROUBLESHOOTING_BASE}#{anchor}")
 }
 
@@ -61,7 +61,7 @@ fn redact_candidates(candidates: &[String]) -> Vec<String> {
 /// Recovery guidance for an unreachable IPC endpoint, shared between
 /// `PingOutcome::Unreachable`, `IpcFailure::Unreachable`, and
 /// `IpcEndpoint::unavailable_reason`.
-pub(crate) fn for_unreachable(
+pub fn for_unreachable(
     reason: UnreachableReason,
     address: Option<&str>,
     candidates: &[String],
@@ -208,7 +208,7 @@ pub(crate) fn for_unreachable(
 }
 
 /// Recovery guidance for a [`PingOutcome`], or `None` when responsive.
-pub(crate) fn for_ping_outcome(
+pub fn for_ping_outcome(
     endpoint: Option<&IpcEndpoint>,
     outcome: &PingOutcome,
 ) -> Option<RecoveryGuidance> {
@@ -286,7 +286,7 @@ pub(crate) fn for_ping_outcome(
 
 /// Recovery guidance for an [`IpcEndpoint`] that is unavailable before any
 /// request is sent.
-pub(crate) fn for_unavailable_endpoint(endpoint: &IpcEndpoint, message: &str) -> RecoveryGuidance {
+pub fn for_unavailable_endpoint(endpoint: &IpcEndpoint, message: &str) -> RecoveryGuidance {
     match endpoint {
         IpcEndpoint::Ambiguous(candidates) => {
             for_unreachable(UnreachableReason::NotConfigured, None, candidates, message)
@@ -301,7 +301,7 @@ pub(crate) fn for_unavailable_endpoint(endpoint: &IpcEndpoint, message: &str) ->
 }
 
 /// Recovery guidance for a [`BoardTargetError`] refusal.
-pub(crate) fn for_board_target_error(error: &BoardTargetError) -> RecoveryGuidance {
+pub fn for_board_target_error(error: &BoardTargetError) -> RecoveryGuidance {
     match error {
         BoardTargetError::UnresolvedTransport { reason, message } => {
             for_unreachable(*reason, None, &[], message)
@@ -411,7 +411,7 @@ pub(crate) fn for_board_target_error(error: &BoardTargetError) -> RecoveryGuidan
 }
 
 /// Recovery guidance for `IpcOutcomeUnknown`.
-pub(crate) fn for_ipc_outcome_unknown(reason: &str) -> RecoveryGuidance {
+pub fn for_ipc_outcome_unknown(reason: &str) -> RecoveryGuidance {
     RecoveryGuidance {
         cause: "ipc_outcome_unknown".to_string(),
         observed: "Copperpour sent an IPC request but could not establish its outcome, or an attempted rollback failed.".to_string(),
@@ -432,7 +432,7 @@ pub(crate) fn for_ipc_outcome_unknown(reason: &str) -> RecoveryGuidance {
 }
 
 /// Recovery guidance for `IpcBatchRecovered`.
-pub(crate) fn for_ipc_batch_recovered(reason: &str) -> RecoveryGuidance {
+pub fn for_ipc_batch_recovered(reason: &str) -> RecoveryGuidance {
     RecoveryGuidance {
         cause: "ipc_batch_recovered".to_string(),
         observed: "The apply was aborted after a late IPC reply, the commit was confirmed dropped, and the live snapshot matched the pre-apply snapshot.".to_string(),
@@ -455,10 +455,7 @@ pub(crate) fn for_ipc_batch_recovered(reason: &str) -> RecoveryGuidance {
 
 /// Recovery guidance for a [`BoardEditorAbsence`] when KiCad answered without
 /// serving a PCB document.
-pub(crate) fn for_board_editor_absence(
-    absence: BoardEditorAbsence,
-    message: &str,
-) -> RecoveryGuidance {
+pub fn for_board_editor_absence(absence: BoardEditorAbsence, message: &str) -> RecoveryGuidance {
     match absence {
         BoardEditorAbsence::NoPcbEditor => RecoveryGuidance {
             cause: absence.reason_code().to_string(),
@@ -500,7 +497,7 @@ pub(crate) fn for_board_editor_absence(
 }
 
 /// Recovery guidance for any [`IpcFailure`].
-pub(crate) fn for_ipc_failure(failure: &IpcFailure) -> RecoveryGuidance {
+pub fn for_ipc_failure(failure: &IpcFailure) -> RecoveryGuidance {
     match failure {
         IpcFailure::Unreachable {
             reason,
@@ -579,9 +576,7 @@ pub(crate) fn for_ipc_failure(failure: &IpcFailure) -> RecoveryGuidance {
     }
 }
 
-pub(crate) fn for_preflight_refusal(
-    refusal: &copperpour_ipc::PreflightRefusal,
-) -> RecoveryGuidance {
+pub fn for_preflight_refusal(refusal: &copperpour_ipc::PreflightRefusal) -> RecoveryGuidance {
     RecoveryGuidance {
         cause: "preflight_refusal".to_string(),
         observed: "Copperpour refused the request before applying any change.".to_string(),
@@ -602,7 +597,7 @@ pub(crate) fn for_preflight_refusal(
 /// Human-readable message for an unreachable IPC failure that matches the
 /// actual [`UnreachableReason`] rather than telling a user with an open board
 /// to open it again.
-pub(crate) fn unreachable_summary(
+pub fn unreachable_summary(
     reason: UnreachableReason,
     candidates: &[String],
     message: &str,

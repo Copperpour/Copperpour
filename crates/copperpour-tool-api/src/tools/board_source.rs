@@ -19,11 +19,11 @@ use serde_json::{json, Value};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::live_board::{self, LiveBoard};
-use crate::tools::{invalid_arg, ipc_target_error_result, ToolContext};
+use crate::tools::{invalid_arg, ipc_target_error_result, ContextFlavor, ToolContext};
 
 /// Which board state a read-only tool should answer about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum BoardSource {
+pub enum BoardSource {
     /// Prefer the exact live board; answer from the saved file only when the
     /// response can say truthfully why no live observation was used.
     #[default]
@@ -40,7 +40,7 @@ impl BoardSource {
     ///
     /// The advertised schema refuses an unknown value before dispatch; this
     /// keeps the same refusal for the direct handler calls the tests make.
-    pub(crate) fn from_args(args: &Value) -> Result<Self, CallToolResult> {
+    pub fn from_args(args: &Value) -> Result<Self, CallToolResult> {
         // The name is written out rather than held in a constant: the
         // schema-parameter guard reads handler bodies for the literal, and a
         // parameter it cannot see read is a parameter it reports as ignored.
@@ -64,7 +64,7 @@ impl BoardSource {
 }
 
 /// The `board_source` property an eligible reader advertises.
-pub(crate) fn board_source_schema() -> Value {
+pub fn board_source_schema() -> Value {
     json!({
         "type": "string",
         "enum": ["auto", "live", "saved"],
@@ -80,39 +80,39 @@ pub(crate) fn board_source_schema() -> Value {
 // ─── Provenance vocabulary ───────────────────────────────────────────────────
 
 /// A domain answered from the live board over KiCad's IPC API.
-pub(crate) const FROM_IPC: &str = "ipc";
+pub const FROM_IPC: &str = "ipc";
 /// A domain answered from the `.kicad_pcb` file as last saved.
-pub(crate) const FROM_SAVED_BOARD: &str = "saved_board";
+pub const FROM_SAVED_BOARD: &str = "saved_board";
 /// A domain answered from `.kicad_sch` schematic files as last saved.
-pub(crate) const FROM_SAVED_SCHEMATIC: &str = "saved_schematic";
+pub const FROM_SAVED_SCHEMATIC: &str = "saved_schematic";
 /// A domain answered from the `.kicad_pro` project file.
-pub(crate) const FROM_PROJECT_FILE: &str = "project_file";
+pub const FROM_PROJECT_FILE: &str = "project_file";
 /// A domain answered from the sibling `.kicad_dru` custom rules file.
-pub(crate) const FROM_CUSTOM_RULES_FILE: &str = "custom_rules_file";
+pub const FROM_CUSTOM_RULES_FILE: &str = "custom_rules_file";
 /// A domain produced by running `kicad-cli` against the saved board file.
-pub(crate) const FROM_KICAD_CLI: &str = "kicad_cli";
+pub const FROM_KICAD_CLI: &str = "kicad_cli";
 /// A domain computed from other reported domains rather than observed.
-pub(crate) const FROM_DERIVED: &str = "derived";
+pub const FROM_DERIVED: &str = "derived";
 /// A domain supplied directly by a tool argument rather than read from disk or IPC.
-pub(crate) const FROM_ARGUMENT: &str = "argument";
+pub const FROM_ARGUMENT: &str = "argument";
 /// A domain no reachable source could answer.
-pub(crate) const FROM_UNAVAILABLE: &str = "unavailable";
+pub const FROM_UNAVAILABLE: &str = "unavailable";
 
 /// Why a read answered from the saved board file rather than a live editor.
 #[derive(Debug, Clone)]
-pub(crate) struct SavedBoard {
+pub struct SavedBoard {
     reason: &'static str,
     detail: String,
 }
 
 impl SavedBoard {
     /// The machine-readable reason in prose, for the tools that carry a note.
-    pub(crate) fn detail(&self) -> &str {
+    pub fn detail(&self) -> &str {
         &self.detail
     }
 
     /// Observed provenance for an answer read off the saved file.
-    pub(crate) fn evidence(&self) -> Value {
+    pub fn evidence(&self) -> Value {
         json!({
             "board_state": FROM_SAVED_BOARD,
             "excludes_unsaved_editor_state": true,
@@ -126,13 +126,13 @@ impl SavedBoard {
 /// contract is structural rather than a convention each handler re-spells.
 /// `sources` names the origin of each domain of the answer; `evidence` is the
 /// board observation behind it.
-pub(crate) fn provenance(body: &mut Value, sources: Value, evidence: Value) {
+pub fn provenance(body: &mut Value, sources: Value, evidence: Value) {
     body["sources"] = sources;
     body["source_evidence"] = evidence;
 }
 
 /// Observed provenance for an answer KiCad gave for the exact requested board.
-pub(crate) fn live_evidence() -> Value {
+pub fn live_evidence() -> Value {
     json!({
         "board_state": FROM_IPC,
         "excludes_unsaved_editor_state": false,
@@ -143,7 +143,7 @@ pub(crate) fn live_evidence() -> Value {
 
 /// Observed provenance for a saved-snapshot tool that reads `.kicad_pcb`
 /// (and/or runs `kicad-cli` against it) without consulting KiCad IPC.
-pub(crate) fn saved_snapshot_evidence(ctx: &ToolContext, board_path: &Path) -> Value {
+pub fn saved_snapshot_evidence(ctx: &ToolContext<impl ContextFlavor>, board_path: &Path) -> Value {
     saved_file_evidence(
         ctx,
         board_path,
@@ -154,7 +154,7 @@ pub(crate) fn saved_snapshot_evidence(ctx: &ToolContext, board_path: &Path) -> V
 
 /// Observed provenance for a saved-snapshot tool that reads only the sibling
 /// `.kicad_pro` project file without consulting KiCad IPC.
-pub(crate) fn saved_project_evidence(ctx: &ToolContext, board_path: &Path) -> Value {
+pub fn saved_project_evidence(ctx: &ToolContext<impl ContextFlavor>, board_path: &Path) -> Value {
     let lock = match live_board::editor_lock(board_path) {
         live_board::EditorLock::Absent => {
             live_board::project_lock(&board_path.with_extension("kicad_pro"))
@@ -166,7 +166,10 @@ pub(crate) fn saved_project_evidence(ctx: &ToolContext, board_path: &Path) -> Va
 
 /// Observed provenance when a board path was supplied to a saved-snapshot
 /// workflow, but neither the board file nor CLI DRC could be read.
-pub(crate) fn saved_board_unavailable_evidence(ctx: &ToolContext, board_path: &Path) -> Value {
+pub fn saved_board_unavailable_evidence(
+    ctx: &ToolContext<impl ContextFlavor>,
+    board_path: &Path,
+) -> Value {
     saved_file_evidence(
         ctx,
         board_path,
@@ -177,7 +180,7 @@ pub(crate) fn saved_board_unavailable_evidence(ctx: &ToolContext, board_path: &P
 
 /// Observed provenance for a saved-snapshot tool that reads only a saved
 /// `.kicad_sch` schematic file without consulting KiCad IPC.
-pub(crate) fn saved_schematic_evidence(schematic_path: &Path) -> Value {
+pub fn saved_schematic_evidence(schematic_path: &Path) -> Value {
     saved_lock_evidence(
         FROM_SAVED_SCHEMATIC,
         live_board::editor_lock(schematic_path),
@@ -186,7 +189,7 @@ pub(crate) fn saved_schematic_evidence(schematic_path: &Path) -> Value {
 
 /// Per-domain provenance for the saved `.kicad_sch` input of a mixed-source
 /// tool whose top-level `source_evidence` describes the board domain.
-pub(crate) fn saved_schematic_domain_evidence(schematic_path: &Path) -> Value {
+pub fn saved_schematic_domain_evidence(schematic_path: &Path) -> Value {
     let (reason, detail) = saved_lock_fields(live_board::editor_lock(schematic_path));
     json!({
         "schematic_state": FROM_SAVED_SCHEMATIC,
@@ -198,10 +201,7 @@ pub(crate) fn saved_schematic_domain_evidence(schematic_path: &Path) -> Value {
 
 /// Attach per-domain `schematic` provenance to a board `source_evidence`
 /// object when the tool also read a saved `.kicad_sch` file on disk.
-pub(crate) fn with_saved_schematic_evidence(
-    mut evidence: Value,
-    schematic_path: Option<&Path>,
-) -> Value {
+pub fn with_saved_schematic_evidence(mut evidence: Value, schematic_path: Option<&Path>) -> Value {
     if let Some(path) = schematic_path {
         evidence["schematic"] = saved_schematic_domain_evidence(path);
     }
@@ -209,7 +209,7 @@ pub(crate) fn with_saved_schematic_evidence(
 }
 
 /// Observed provenance for a mixed review run when no board path was supplied.
-pub(crate) fn schematic_only_evidence() -> Value {
+pub fn schematic_only_evidence() -> Value {
     json!({
         "board_state": Value::Null,
         "excludes_unsaved_editor_state": true,
@@ -223,7 +223,7 @@ pub(crate) fn schematic_only_evidence() -> Value {
 /// this server session previously saw the board live or whether an exact-board
 /// sibling lock file is present on disk.
 fn saved_file_evidence(
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl ContextFlavor>,
     board_path: &Path,
     board_state: &'static str,
     lock: live_board::EditorLock,
@@ -282,7 +282,7 @@ fn saved_lock_evidence(board_state: &'static str, lock: live_board::EditorLock) 
 // ─── The seam ────────────────────────────────────────────────────────────────
 
 /// What a board read may answer with.
-pub(crate) enum BoardRead<T> {
+pub enum BoardRead<T> {
     /// KiCad answered for the exact requested board.
     Live(T),
     /// The saved file is what the caller gets, and why.
@@ -296,8 +296,8 @@ pub(crate) enum BoardRead<T> {
 /// `f` receives the document KiCad resolved for the requested board, so a
 /// consumer cannot address the wrong one. `what` names the read in refusals,
 /// e.g. `"layer list"`.
-pub(crate) async fn read_board<T, F>(
-    ctx: &ToolContext,
+pub async fn read_board<T, F>(
+    ctx: &ToolContext<impl ContextFlavor>,
     board_path: &Path,
     source: BoardSource,
     what: &str,
@@ -446,7 +446,7 @@ fn not_live_enough(
 /// The caller asked for the saved file by name. KiCad is not consulted, so the
 /// disclosure is all the freshness evidence there is — and it is stronger when
 /// this server has watched KiCad hold the board.
-fn explicitly_requested(ctx: &ToolContext, board_path: &Path) -> SavedBoard {
+fn explicitly_requested(ctx: &ToolContext<impl ContextFlavor>, board_path: &Path) -> SavedBoard {
     if ctx.board_session.was_observed_live(board_path) {
         SavedBoard {
             reason: "explicitly_requested_after_live_observation",
@@ -559,8 +559,10 @@ fn lost_live_board(board_path: &Path, situation: &str) -> CallToolResult {
 /// 7. Every read-only tool with a selector-eligible [`BoardAccess`]
 ///    (`LivePreferredWithFallback` or `MixedSource`) advertises the canonical
 ///    `board_source` selector.
-#[cfg(test)]
-pub(crate) fn validate_board_access_inventory(tools: &[crate::tools::ToolDef]) -> Vec<String> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn validate_board_access_inventory(
+    tools: &[crate::tools::ToolDef<impl ContextFlavor>],
+) -> Vec<String> {
     use crate::router::call_tool_policy;
     use crate::tools::BoardAccess;
     use std::collections::BTreeSet;
@@ -652,18 +654,8 @@ pub(crate) fn validate_board_access_inventory(tools: &[crate::tools::ToolDef]) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::handler::McpHandler;
-    use crate::router::registry;
-    use crate::tools::{BoardAccess, ServerConfig, ToolDef};
+    use crate::tools::{BoardAccess, ToolDef};
     use serde_json::json;
-    use std::collections::BTreeMap;
-
-    fn all_registered_tools() -> Vec<ToolDef> {
-        registry::ALL_TOOLSETS
-            .iter()
-            .flat_map(|toolset| registry::tools_for(toolset.name).unwrap_or_default())
-            .collect()
-    }
 
     fn dummy_tool(name: &'static str, schema: Value, board_access: BoardAccess) -> ToolDef {
         ToolDef::new(
@@ -673,42 +665,6 @@ mod tests {
             std::sync::Arc::new(|_, _| Box::pin(async { Ok(CallToolResult::text("{}")) })),
         )
         .with_board_access(board_access)
-    }
-
-    #[test]
-    fn reliability_contract_board_access_inventory_is_complete() {
-        let tools = all_registered_tools();
-        let violations = validate_board_access_inventory(&tools);
-        assert!(
-            violations.is_empty(),
-            "board-access inventory violations ({}):\n  {}",
-            violations.len(),
-            violations.join("\n  ")
-        );
-
-        let board_tools: Vec<&ToolDef> = tools.iter().filter(|t| t.accepts_board_arg()).collect();
-        assert!(
-            board_tools.len() >= 100,
-            "expected at least 100 registered board tools, found {}",
-            board_tools.len()
-        );
-        // Every non-None variant in the inventory is represented by at least one registered tool.
-        for variant in [
-            BoardAccess::LiveOnly,
-            BoardAccess::LivePreferredWithFallback,
-            BoardAccess::SavedSnapshot,
-            BoardAccess::CliSaved,
-            BoardAccess::MixedSource,
-            BoardAccess::ClosedBoardOnly,
-            BoardAccess::ApplyModeDependent,
-            BoardAccess::EditorLifecycle,
-            BoardAccess::Unsupported,
-        ] {
-            assert!(
-                board_tools.iter().any(|t| t.board_access == variant),
-                "BoardAccess::{variant:?} has no registered tool"
-            );
-        }
     }
 
     #[test]
@@ -891,123 +847,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn served_catalogue_matches_executable_inventory_and_mutators_reject_board_source() {
-        let handler = McpHandler::new(ServerConfig {
-            eager_toolsets: true,
-            ..Default::default()
-        })
-        .await
-        .expect("initialize handler with all toolsets");
-
-        let list_reply = handler
-            .handle_message(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))
-            .await
-            .expect("tools/list response");
-        let list_json = serde_json::to_value(&list_reply).unwrap();
-        let served_tools = list_json["result"]["tools"]
-            .as_array()
-            .expect("served tool list");
-
-        let by_name: BTreeMap<&'static str, BoardAccess> = all_registered_tools()
-            .into_iter()
-            .map(|tool| (tool.name, tool.board_access))
-            .collect();
-
-        let mut served_board_count = 0usize;
-        for tool in served_tools {
-            let name = tool["name"].as_str().expect("tool name");
-            let has_board = tool["inputSchema"].pointer("/properties/board").is_some();
-            let Some(&access) = by_name.get(name) else {
-                // Meta-tools do not live in ALL_TOOLSETS and must not accept `board`.
-                assert!(
-                    !has_board,
-                    "meta-tool '{name}' unexpectedly accepts 'board'"
-                );
-                continue;
-            };
-            if has_board {
-                served_board_count += 1;
-                assert_ne!(
-                    access,
-                    BoardAccess::None,
-                    "served tool '{name}' accepts 'board' but has BoardAccess::None"
-                );
-            } else {
-                assert_eq!(
-                    access,
-                    BoardAccess::None,
-                    "served tool '{name}' has no 'board' arg but declares BoardAccess::{access:?}"
-                );
-            }
-        }
-        assert!(
-            served_board_count >= 100,
-            "served_board_count={served_board_count}"
-        );
-
-        // Mutating tools across every mutating class (LiveOnly, LivePreferredWithFallback,
-        // ClosedBoardOnly, ApplyModeDependent) keep their closed schemas and refuse a
-        // caller-supplied `board_source` by name before the handler runs.
-        for (id, name, extra) in [
-            (2, "refill_zones", json!({})),
-            (3, "export_specctra_dsn", json!({"output": "out.dsn"})),
-            (
-                4,
-                "copy_routing_pattern",
-                json!({
-                    "src_x1": 0.0, "src_y1": 0.0, "src_x2": 1.0, "src_y2": 1.0,
-                    "dest_x": 2.0, "dest_y": 2.0
-                }),
-            ),
-            (5, "set_design_rules", json!({"min_clearance": 0.2})),
-            (
-                6,
-                "place_component",
-                json!({"footprint": "R_0603", "reference": "R1", "x": 1.0, "y": 1.0}),
-            ),
-            (7, "add_layer", json!({"layer_name": "In1.Cu"})),
-            (
-                8,
-                "place_decoupling_caps",
-                json!({"ic_reference": "U1", "capacitor_references": ["C1"]}),
-            ),
-        ] {
-            let mut arguments = extra;
-            arguments["board"] = json!("/nonexistent/board.kicad_pcb");
-            arguments["board_source"] = json!("saved");
-            let request = json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": "tools/call",
-                "params": { "name": name, "arguments": arguments }
-            });
-            let reply = handler
-                .handle_message(request)
-                .await
-                .expect("tools/call response");
-            let parsed = serde_json::to_value(&reply).unwrap();
-            assert_eq!(
-                parsed["result"]["isError"],
-                json!(true),
-                "{name} must refuse board_source: {parsed}"
-            );
-            let body: Value =
-                serde_json::from_str(parsed["result"]["content"][0]["text"].as_str().unwrap())
-                    .unwrap();
-            assert_eq!(
-                body["error"]["kind"],
-                json!("invalid_argument"),
-                "{name} must refuse board_source as invalid_argument: {body}"
-            );
-            let message = body["message"].as_str().unwrap_or("");
-            assert!(
-                message.contains("board_source"),
-                "{name} must specifically reject 'board_source', got: {body}"
-            );
-        }
-    }
-
     #[test]
     fn every_board_access_variant_has_a_distinct_snake_case_name() {
         let variants = [
@@ -1133,9 +972,9 @@ mod tests {
 
     #[test]
     fn saved_file_evidence_discloses_uninspectable_lock() {
-        let ctx = ToolContext::new(
+        let ctx = ToolContext::<crate::tools::Standalone>::new(
             crate::tools::ServerConfig::default(),
-            std::sync::Arc::new(crate::router::ToolRouter::new()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
         let board = Path::new("/tmp/board.kicad_pcb");
         let lock_path = std::path::PathBuf::from("/tmp/~board.kicad_pcb.lck");

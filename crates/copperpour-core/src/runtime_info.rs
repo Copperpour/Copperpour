@@ -4,7 +4,7 @@ pub(crate) mod prerequisites;
 
 use crate::config_resolution::{ConfigResolution, SEARCH_POLICY};
 use crate::guidance::GuidanceProbe;
-use crate::tools::{IpcEndpoint, IpcEndpointOrigin, ToolContext};
+use crate::tools::{ContextInternals, IpcEndpoint, IpcEndpointOrigin, ToolContext};
 use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -16,8 +16,7 @@ const PCM_IDENTIFIER: &str = "com.github.copperpour.copperpour";
 
 pub(crate) async fn collect(ctx: &ToolContext, refresh_prerequisite_health: bool) -> Value {
     let ipc = ctx.diagnostic_ipc_endpoint();
-    let assessment = ctx
-        .prerequisite_health
+    let assessment = crate::runtime_info::prerequisites::for_context(ctx)
         .read(ctx, refresh_prerequisite_health.then(|| ipc.clone()))
         .await;
     let running_version = env!("CARGO_PKG_VERSION");

@@ -9,7 +9,8 @@ use crate::tool;
 use crate::tools::pcb_board::block_tag;
 use crate::tools::pcb_components::escape_sexp_string;
 use crate::tools::{
-    get_path, invalid_arg, opt_str, require_f64, require_str, ToolContext, ToolDef,
+    get_path, invalid_arg, opt_str, require_f64, require_str, ContextInternals, ToolContext,
+    ToolDef,
 };
 use copperpour_sexp::board::{exact_coordinate_pair, footprint_reference_str};
 use copperpour_sexp::geometry::round6;

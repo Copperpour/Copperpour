@@ -23,6 +23,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 use tracing::warn;
 
+const LOG_TARGET: &str = "copperpour_core::observability";
+
 /// Keep the last N calls in memory for `get_recent_calls`.
 pub const MAX_RECENT_CALLS: usize = 100;
 
@@ -142,6 +144,7 @@ impl CallObserver {
             Some(dir) if std::fs::create_dir_all(dir).is_ok() => Some(p),
             Some(dir) => {
                 warn!(
+                    target: LOG_TARGET,
                     "[observability] could not create log directory '{}' — JSONL logging disabled",
                     dir.display()
                 );
@@ -212,7 +215,7 @@ impl CallObserver {
         // Append to JSONL (best effort).
         if let Some(path) = self.inner.log_path.as_ref() {
             if let Err(e) = self.append_jsonl(path, &rec).await {
-                warn!("[observability] JSONL write failed: {}", e);
+                warn!(target: LOG_TARGET, "[observability] JSONL write failed: {}", e);
             }
         }
     }
@@ -306,6 +309,7 @@ fn rotate_log_file(path: &std::path::Path) {
         // Another process may have rotated the file between metadata() and rename().
         if err.kind() != std::io::ErrorKind::NotFound {
             warn!(
+                target: LOG_TARGET,
                 "[observability] could not rotate '{}' to '{}': {}",
                 path.display(),
                 backup.display(),
@@ -516,80 +520,6 @@ mod tests {
             }
             Some(other) => panic!("unexpected case: {other}"),
         }
-    }
-
-    /// Building `McpHandler::new` and serving a tool call must not write
-    /// `calls.jsonl` under the user state directory (#1401).
-    #[tokio::test]
-    async fn handler_new_does_not_write_user_calls_log() {
-        const CHILD: &str = "COPPERPOUR_TEST_HANDLER_NO_USER_LOG";
-        if std::env::var_os(CHILD).is_none() {
-            let home = tempfile::tempdir().unwrap();
-            let state = tempfile::tempdir().unwrap();
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "observability::tests::handler_new_does_not_write_user_calls_log",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .env("COPPERPOUR_HOME", home.path())
-                .env("HOME", home.path())
-                .env("APPDATA", home.path())
-                .env("COPPERPOUR_STATE_DIR", state.path())
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains("1 passed"),
-                "{stdout}\n{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(
-                !home.path().join(".copperpour").join("logs").exists(),
-                "handler wrote under user home dir"
-            );
-            assert!(
-                !home.path().join("copperpour").join("logs").exists(),
-                "handler wrote under APPDATA dir"
-            );
-            assert!(
-                !home
-                    .path()
-                    .join("Library")
-                    .join("Application Support")
-                    .join("copperpour")
-                    .join("logs")
-                    .exists(),
-                "handler wrote under macOS Application Support dir"
-            );
-            assert!(
-                !state.path().join("logs").exists(),
-                "handler wrote under COPPERPOUR_STATE_DIR"
-            );
-            return;
-        }
-
-        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig::default())
-            .await
-            .unwrap();
-        let req = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "server_stats",
-                "arguments": {}
-            }
-        });
-        let resp = handler.handle_message(req).await.unwrap();
-        let parsed = serde_json::to_value(&resp).unwrap();
-        let text = parsed["result"]["content"][0]["text"].as_str().unwrap();
-        let body: serde_json::Value = serde_json::from_str(text).unwrap();
-        assert!(
-            body.get("log_path").is_none(),
-            "McpHandler::new should be in-memory only, got: {body}"
-        );
     }
 
     #[tokio::test]

@@ -1,21 +1,11 @@
-pub mod call_tool_policy;
+pub use copperpour_tool_api::router::call_tool_policy;
 mod find_tools;
 pub mod meta_tools;
 pub mod registry;
 
 use crate::tools::ToolDef;
-use std::collections::{HashMap, HashSet};
-use tokio::sync::RwLock;
-
-/// Tracks which toolsets are currently loaded in the session.
-pub struct ToolRouter {
-    /// All registered toolset definitions
-    registry: &'static [ToolsetMeta],
-    /// Names of currently active toolsets
-    active: RwLock<HashSet<String>>,
-    /// Flat map of tool_name → ToolDef for fast dispatch
-    loaded_tools: RwLock<HashMap<String, ToolDef>>,
-}
+use copperpour_tool_api::router::ToolRouter as SharedRouter;
+use copperpour_tool_api::tools::ContextFlavor;
 
 /// Static metadata for a toolset (not the tools themselves).
 #[derive(Debug, Clone)]
@@ -32,112 +22,73 @@ impl ToolsetMeta {
     }
 }
 
+/// Tracks which toolsets from the full catalogue are loaded in the session.
+pub struct ToolRouter(SharedRouter<Self>);
+
 impl ToolRouter {
     pub fn new() -> Self {
-        ToolRouter {
-            registry: registry::ALL_TOOLSETS,
-            active: RwLock::new(HashSet::new()),
-            loaded_tools: RwLock::new(HashMap::new()),
-        }
+        Self(SharedRouter::from_catalogue(std::sync::Arc::new(
+            registry::CoreCatalogue,
+        )))
     }
 
     pub fn all_toolsets(&self) -> &'static [ToolsetMeta] {
-        self.registry
+        registry::ALL_TOOLSETS
     }
 
     pub async fn load(&self, name: &str) -> Option<Vec<ToolDef>> {
-        let defs = registry::tools_for(name)?;
-        let mut active = self.active.write().await;
-        let mut loaded = self.loaded_tools.write().await;
-        active.insert(name.to_string());
-        for def in &defs {
-            loaded.insert(def.name.to_string(), def.clone());
-        }
-        Some(defs)
+        self.0.load(name).await
     }
 
-    /// Load the starter kit — a minimal set of toolsets that every session needs.
-    ///
-    /// This is what runs at server startup. Additional toolsets are loaded on demand
-    /// by the LLM calling `load_toolset(name)`. Keeping the baseline small means
-    /// `tools/list` costs ~2K tokens instead of ~23K.
     pub async fn load_starter_kit(&self) {
-        for name in registry::STARTER_KIT {
-            let _ = self.load(name).await;
-        }
+        self.0.load_starter_kit().await;
     }
 
-    /// Load **every** toolset, so the very first `tools/list` is complete.
-    ///
-    /// This exists for MCP clients that cache the initial tool list and never
-    /// re-fetch it on `notifications/tools/list_changed`. For those, a tool
-    /// that is not in the first listing can never be called: `load_toolset`
-    /// reports the names it loaded but returns no schemas, so the client has
-    /// nothing to invoke and `auto_load_toolsets` never gets a chance to fire
-    /// — it only helps a caller that already knows the tool name (#134, #169).
-    ///
-    /// The cost is the whole point of the router: a complete listing is ~25K
-    /// tokens per `tools/list` instead of ~2K. Off by default; opt in only if
-    /// your client needs it.
     pub async fn load_all(&self) {
-        for ts in self.registry {
-            let _ = self.load(ts.name).await;
-        }
+        self.0.load_all().await;
     }
 
-    /// Find which toolset a tool name belongs to, whether or not that toolset
-    /// is currently loaded. Used to give the LLM an actionable error when it
-    /// calls a tool whose toolset hasn't been loaded yet.
     pub fn find_toolset_for_tool(&self, tool_name: &str) -> Option<&'static str> {
-        for ts in self.registry {
-            if let Some(defs) = registry::tools_for(ts.name) {
-                if defs.iter().any(|d| d.name == tool_name) {
-                    return Some(ts.name);
-                }
-            }
-        }
-        None
+        self.0.find_toolset_for_tool(tool_name)
     }
 
-    /// The definition of a domain tool, whether or not its toolset is loaded.
-    /// `call_tool` runs tools through this without changing `tools/list`.
     pub fn tool_definition(&self, tool_name: &str) -> Option<ToolDef> {
-        let toolset = self.find_toolset_for_tool(tool_name)?;
-        registry::tools_for(toolset)?
-            .into_iter()
-            .find(|def| def.name == tool_name)
+        self.0.tool_definition(tool_name)
     }
 
     pub async fn unload(&self, name: &str) -> bool {
-        let defs = match registry::tools_for(name) {
-            Some(d) => d,
-            None => return false,
-        };
-        let mut active = self.active.write().await;
-        let mut loaded = self.loaded_tools.write().await;
-        active.remove(name);
-        for def in &defs {
-            loaded.remove(def.name);
-        }
-        true
+        self.0.unload(name).await
     }
 
-    /// Whether the toolset is currently loaded.
     pub async fn is_active(&self, name: &str) -> bool {
-        self.active.read().await.contains(name)
+        self.0.is_active(name).await
     }
 
     pub async fn active_names(&self) -> Vec<String> {
-        self.active.read().await.iter().cloned().collect()
+        self.0.active_names().await
     }
 
     pub async fn get_tool(&self, name: &str) -> Option<ToolDef> {
-        self.loaded_tools.read().await.get(name).cloned()
+        self.0.get_tool(name).await
     }
 
-    /// Return all currently active ToolDefs for use in MCP tool listings.
     pub async fn active_tools(&self) -> Vec<ToolDef> {
-        self.loaded_tools.read().await.values().cloned().collect()
+        self.0.active_tools().await
+    }
+}
+
+impl ContextFlavor for ToolRouter {
+    type Router = Self;
+
+    fn shared_router(router: &Self::Router) -> &SharedRouter<Self> {
+        &router.0
+    }
+
+    #[cfg(feature = "issue-reporting")]
+    fn reporting_hook(
+        ctx: &crate::tools::ToolContext,
+    ) -> Option<std::sync::Arc<dyn copperpour_tool_api::hooks::IssueReportingHook<Self>>> {
+        Some(crate::issue_reporting::reporting_hook(ctx))
     }
 }
 

@@ -11,7 +11,9 @@
 
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
-use crate::tools::{get_path, invalid_arg, opt_str, require_str, ToolContext, ToolDef};
+use crate::tools::{
+    get_path, invalid_arg, opt_str, require_str, ContextInternals, ToolContext, ToolDef,
+};
 use copperpour_sexp::{
     commit_file_transaction, try_commit_file_transaction, FileTransition, SexpError,
     TransactionConflictKind, TransactionFailure,
@@ -774,7 +776,7 @@ async fn handle_open_viewer(
         }
     };
     let (url, reused) = match ctx
-        .viewers
+        .get_or_init_extension::<super::viewer::ViewerRegistry>()
         .open(&root, &ctx.config.kicad_cli, &ctx.config.kicad_binary)
         .await
     {

@@ -235,7 +235,7 @@ fn resolve_explicit_path(configured: &str) -> Option<PathBuf> {
     (path.components().count() > 1 && path.is_file()).then_some(path)
 }
 
-pub(crate) fn find_on_path(filename: &Path) -> Option<PathBuf> {
+pub fn find_on_path(filename: &Path) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     // An empty or relative entry would search the working directory again.
     std::env::split_paths(&paths)
@@ -263,7 +263,7 @@ fn push_existing_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
 
 /// A release version such as `10.0.3`, `10.0.0-rc1` or `10.99.0-123-gabc` as `(major, minor)`.
 #[cfg(any(target_os = "windows", test))]
-pub(crate) fn parse_kicad_release_version(version: &str) -> Option<(u32, u32)> {
+pub fn parse_kicad_release_version(version: &str) -> Option<(u32, u32)> {
     let (major, rest) = version.trim().split_once('.')?;
     let minor_len = rest.bytes().take_while(u8::is_ascii_digit).count();
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -274,14 +274,14 @@ pub(crate) fn parse_kicad_release_version(version: &str) -> Option<(u32, u32)> {
 }
 
 /// A version directory name, exactly `MAJOR.MINOR` such as `10.99`, as `(major, minor)`.
-pub(crate) fn parse_kicad_version_dir(name: &str) -> Option<(u32, u32)> {
+pub fn parse_kicad_version_dir(name: &str) -> Option<(u32, u32)> {
     let (major, minor) = name.split_once('.')?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     (digits(major) && digits(minor)).then_some((major.parse().ok()?, minor.parse().ok()?))
 }
 
 /// Subdirectories of `base` named `MAJOR.MINOR` (10.99 nightlies included), newest first.
-pub(crate) fn version_subdirs_newest_first(base: &Path) -> Vec<((u32, u32), PathBuf)> {
+pub fn version_subdirs_newest_first(base: &Path) -> Vec<((u32, u32), PathBuf)> {
     let mut dirs: Vec<_> = std::fs::read_dir(base)
         .into_iter()
         .flatten()
@@ -458,8 +458,8 @@ fn windows_registry_install_roots() -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
-    /// With a relative `HOME`, no per-user KiCad root, `kicad-cli` or native
-    /// bridge directory is found below the working directory, even one
+    /// With a relative `HOME`, no per-user KiCad root or `kicad-cli`
+    /// is found below the working directory, even one
     /// planted there (#179). Run in a child process, since `HOME` is
     /// process-wide.
     #[cfg(unix)]
@@ -485,7 +485,6 @@ mod tests {
                 .env("HOME", "home")
                 .env_remove(crate::app_dirs::HOME_OVERRIDE)
                 .env("XDG_DATA_HOME", "")
-                .env("COPPERPOUR_BRIDGE_DIR", "")
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -497,8 +496,6 @@ mod tests {
             return;
         }
         let found = share_roots().into_iter().chain(cli_candidates());
-        #[cfg(feature = "native-bridge")]
-        let found = found.chain(crate::native_specctra_bridge::registration_root());
         for path in found {
             assert!(path.is_absolute(), "{path:?}");
         }

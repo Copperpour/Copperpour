@@ -430,6 +430,7 @@ dependencies = [
  "copperpour-render",
  "copperpour-schematic-editor",
  "copperpour-sexp",
+ "copperpour-tool-api",
  "copperpour-viewer",
  "csv",
  "dirs",
@@ -514,6 +515,31 @@ dependencies = [
  "tempfile",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "copperpour-tool-api"
+version = "0.20.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "copperpour-ipc",
+ "copperpour-schematic-editor",
+ "copperpour-sexp",
+ "dirs",
+ "jsonschema",
+ "nng",
+ "prost",
+ "prost-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+ "winreg",
 ]
 
 [[package]]

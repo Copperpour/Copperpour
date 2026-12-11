@@ -19,14 +19,14 @@ use std::sync::{Arc, Mutex};
 use super::live_board::{editor_lock, EditorLock};
 
 #[derive(Clone, Default)]
-pub(crate) struct BoardSessionMemory {
+pub struct BoardSessionMemory {
     /// Board -> whether the exact-board KiCad lock was present when it was observed
     /// live. A board observed without a lock yields no close evidence (#671).
     observed_live: Arc<Mutex<HashMap<PathBuf, bool>>>,
 }
 
 impl BoardSessionMemory {
-    pub(crate) fn observe_live(&self, board: &Path) {
+    pub fn observe_live(&self, board: &Path) {
         self.observed_live
             .lock()
             .expect("board-session memory poisoned")
@@ -41,7 +41,7 @@ impl BoardSessionMemory {
     /// Read gates word their own refusals from it; authority to fall back to the
     /// file is [`Self::authorize_file_fallback`], which can release an
     /// observation a clean editor close has made moot.
-    pub(crate) fn was_observed_live(&self, board: &Path) -> bool {
+    pub fn was_observed_live(&self, board: &Path) -> bool {
         self.observed_live
             .lock()
             .expect("board-session memory poisoned")
@@ -56,12 +56,12 @@ impl BoardSessionMemory {
     /// file is authoritative and the observation is cleared. Refuses (returns
     /// `false`) while the lock is still present (crash, kill, or an unanswered
     /// close prompt) and when no lock was recorded at observation time.
-    pub(crate) fn authorize_file_fallback(&self, board: &Path) -> bool {
+    pub fn authorize_file_fallback(&self, board: &Path) -> bool {
         self.authorize_file_fallback_with(board, || editor_lock(board))
     }
 
     /// Check the same close evidence without releasing a live observation.
-    pub(crate) fn permits_file_fallback_without_release(&self, board: &Path) -> bool {
+    pub fn permits_file_fallback_without_release(&self, board: &Path) -> bool {
         let observed = self
             .observed_live
             .lock()

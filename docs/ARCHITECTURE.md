@@ -17,21 +17,27 @@ fallback for `KICAD_API_SOCKET`. The transport implementations live in
 installation is owned by `crates/copperpour/src/install.rs`; schematic transaction
 inspection and recovery commands are owned by `transaction_cli.rs`.
 
-### MCP and domain logic: `crates/copperpour-core`
+### MCP and domain logic: `crates/copperpour-tool-api` and `crates/copperpour-core`
 
-`crates/copperpour-core/src/mcp/handler.rs` handles MCP methods, validates advertised
-input schemas, dispatches tool calls, emits tool-list notifications, and
-records calls through `observability.rs`.
+`crates/copperpour-tool-api/src/mcp/handler.rs` holds the generic MCP dispatch
+kernel (method dispatch, input schema validation, error envelopes, tool-list
+notifications, and call recording through `observability.rs`).
+`crates/copperpour-core/src/mcp/handler.rs` supplies the full toolset registry,
+guidance, runtime diagnostics, and issue reporting. A tool crate can supply
+its own tool list and run served tests through the same dispatcher.
 
 `crates/copperpour-core/src/router/registry.rs` declares toolsets and resolves each
-toolset to its definitions. `router/mod.rs` tracks loaded definitions, and
-`router/meta_tools.rs` implements the always-visible discovery, loading, and
-observability tools. `runtime_info.rs` supplies the read-only serving-build,
-installation, KiCad, and IPC evidence returned by `get_installation_info`.
+toolset to its definitions. `crates/copperpour-tool-api/src/router/mod.rs` tracks
+loaded definitions, and `router/meta_tools.rs` implements the always-visible
+discovery, loading, and observability tools. `runtime_info.rs` supplies the
+read-only serving-build, installation, KiCad, and IPC evidence returned by
+`get_installation_info`.
 
-`crates/copperpour-core/src/tools/mod.rs` owns `ToolDef`, `ToolContext`,
-`ServerConfig`, the `tool!` macro, required-argument helpers, and shared path and
-library helpers. Domain handlers live in the other files under `src/tools`.
+`crates/copperpour-tool-api/src/tools/mod.rs` owns the shared `ToolDef`,
+`ToolContext`, `ServerConfig`, and argument, path, and library helpers. Core ties
+its context and tool definitions to its concrete router, so its public fields
+and `tool!` callbacks still use the original core types. Domain handlers live
+in the other files under `crates/copperpour-core/src/tools`.
 
 Tool handlers in `src/tools` delegate vendor and external program logic to
 domain modules.
@@ -202,7 +208,7 @@ reads the result back, including the footprint child types.
 
 ## Checks, Exports, And Verdicts
 
-`crates/copperpour-core/src/tools/cli.rs` is the subprocess wrapper for KiCad CLI
+`crates/copperpour-tool-api/src/tools/cli.rs` is the subprocess wrapper for KiCad CLI
 checks and exports. Domain-facing handlers in `verification.rs`,
 `pcb_export.rs`, `sch_export.rs`, `manufacturing.rs`, and `design_review.rs`
 interpret those results.

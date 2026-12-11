@@ -1,12 +1,13 @@
 # Tool System
 
 Copperpour exposes always-visible meta-tools plus domain toolsets loaded on demand.
-The implementation is split between `crates/copperpour-core/src/mcp`, `router`, and
-`tools`.
+The shared protocol, dispatcher, router, and tool definitions live in
+`crates/copperpour-tool-api/src/{mcp,router,tools}`. The public Rust entry points,
+full registry, and domain handlers remain in `crates/copperpour-core`.
 
 ## Definitions And Context
 
-`ToolDef` in `crates/copperpour-core/src/tools/mod.rs` is the unit exposed through
+`ToolDef` in `crates/copperpour-tool-api/src/tools/mod.rs` is the unit exposed through
 MCP. It carries a public name, description, JSON input schema, and async handler.
 The `tool!` macro constructs definitions in each domain module.
 
@@ -111,7 +112,7 @@ claim.
 ## Structured Errors
 
 `CallToolResult` does not provide a separate top-level structured error object.
-`crates/copperpour-core/src/mcp/error.rs` serializes the error detail into text
+`crates/copperpour-tool-api/src/mcp/error.rs` serializes the error detail into text
 content while setting `is_error`.
 
 Common error kinds include `toolset_not_loaded`, `unknown_tool`,

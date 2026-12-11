@@ -22,107 +22,24 @@
 //! baseline context stays small. The LLM reads `list_toolboxes` and calls
 //! `load_toolset(name)` to expose the tools it actually needs for the task.
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use copperpour_tool_api::router::reload::executable_handle_path;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+use copperpour_tool_api::router::reload::ExecutableIdentity;
+#[cfg(any(unix, test))]
+use copperpour_tool_api::router::reload::{queue_reload, reload_plan};
+pub use copperpour_tool_api::router::{ReloadControl, ReloadPlan};
+
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::{CallToolResult, McpToolDescription};
 use crate::tools::ToolContext;
 use serde_json::{json, Value};
+#[cfg(any(unix, test))]
 use std::ffi::OsString;
 #[cfg(unix)]
 use std::fs::File;
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use std::os::fd::AsRawFd;
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex};
-
-#[derive(Debug)]
-pub struct ReloadPlan {
-    /// User-facing path of the installed binary. The open handle below is the
-    /// executable identity used for both validation and the eventual exec.
-    pub binary_path: PathBuf,
-    #[cfg(unix)]
-    executable: File,
-    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-    identity: ExecutableIdentity,
-    pub arguments: Vec<OsString>,
-}
-
-impl ReloadPlan {
-    /// Resolve the platform's safest handoff for the candidate that passed the
-    /// version probe.
-    #[cfg(unix)]
-    pub fn validated_exec_path(&self) -> Result<PathBuf, String> {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        {
-            // Linux can execute the open file itself, so a concurrent rename
-            // of the installation path cannot change the selected image.
-            Ok(executable_handle_path(&self.executable))
-        }
-
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        {
-            // macOS and the remaining Unix targets expose no portable fexecve.
-            // Recheck the open file and its pathname at the final handoff so a
-            // normal atomic build/install replacement is refused.
-            self.identity.verify(&self.executable, &self.binary_path)?;
-            Ok(self.binary_path.clone())
-        }
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn executable_handle_path(executable: &File) -> PathBuf {
-    PathBuf::from("/proc/self/fd").join(executable.as_raw_fd().to_string())
-}
-
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ExecutableIdentity {
-    device: u64,
-    inode: u64,
-    length: u64,
-    modified_seconds: i64,
-    modified_nanoseconds: i64,
-}
-
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-impl ExecutableIdentity {
-    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
-        Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            length: metadata.len(),
-            modified_seconds: metadata.mtime(),
-            modified_nanoseconds: metadata.mtime_nsec(),
-        }
-    }
-
-    fn capture(executable: &File, path: &std::path::Path) -> Result<Self, String> {
-        let open = Self::from_metadata(
-            &executable
-                .metadata()
-                .map_err(|error| format!("cannot inspect open candidate: {error}"))?,
-        );
-        let named = Self::from_metadata(
-            &std::fs::metadata(path)
-                .map_err(|error| format!("cannot inspect candidate path: {error}"))?,
-        );
-        if open != named {
-            return Err("candidate path changed during validation".to_string());
-        }
-        Ok(open)
-    }
-
-    fn verify(&self, executable: &File, path: &std::path::Path) -> Result<(), String> {
-        let current = Self::capture(executable, path)?;
-        if current != *self {
-            return Err("candidate executable changed after its version probe".to_string());
-        }
-        Ok(())
-    }
-}
+#[cfg(test)]
+use std::sync::Arc;
 
 #[cfg(any(unix, test))]
 #[derive(Debug, PartialEq, Eq)]
@@ -154,39 +71,6 @@ where
     I: IntoIterator<Item = OsString>,
 {
     arguments.into_iter().skip(1).collect()
-}
-
-/// One-shot handoff between the core handler and the stdio transport. The
-/// handler validates and queues a reload; the transport performs it only after
-/// the JSON-RPC response and notifications have been flushed.
-#[derive(Debug, Clone, Default)]
-pub struct ReloadControl {
-    enabled: Arc<AtomicBool>,
-    pending: Arc<Mutex<Option<ReloadPlan>>>,
-}
-
-impl ReloadControl {
-    pub fn enable(&self) {
-        self.enabled.store(true, AtomicOrdering::Release);
-    }
-
-    pub fn is_enabled(&self) -> bool {
-        self.enabled.load(AtomicOrdering::Acquire)
-    }
-
-    #[cfg(any(unix, test))]
-    fn request(&self, plan: ReloadPlan) -> Result<(), &'static str> {
-        let mut pending = self.pending.lock().map_err(|_| "reload state poisoned")?;
-        if pending.is_some() {
-            return Err("a reload is already pending");
-        }
-        *pending = Some(plan);
-        Ok(())
-    }
-
-    pub fn take(&self) -> Option<ReloadPlan> {
-        self.pending.lock().ok()?.take()
-    }
 }
 
 /// Return the always-visible meta-tool descriptions. `reload_server` is added
@@ -262,22 +146,7 @@ pub fn meta_tool_descriptions_for(reload_enabled: bool) -> Vec<McpToolDescriptio
                  may allow mutating tools without their usual individual approval prompts. \
                  call_tool never runs itself or reload_server."
                     .to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "Tool name, e.g. 'get_component_nets'"
-                    },
-                    "arguments": {
-                        "type": "object",
-                        // The target's schema checks these, not this one.
-                        "additionalProperties": true,
-                        "description": "The tool's arguments (default: {})"
-                    }
-                },
-                "required": ["name"]
-            }),
+            input_schema: copperpour_tool_api::mcp::handler::call_tool_input_schema(),
         },
         McpToolDescription {
             name: "unload_toolset".to_string(),
@@ -641,14 +510,14 @@ async fn handle_reload_server(args: &Value, reload: &ReloadControl) -> CallToolR
         Ok(()) => {}
     }
 
-    let plan = ReloadPlan {
-        binary_path: executable.clone(),
-        executable: candidate,
+    let plan = reload_plan(
+        executable.clone(),
+        reload_arguments(std::env::args_os()),
+        candidate,
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         identity,
-        arguments: reload_arguments(std::env::args_os()),
-    };
-    if let Err(reason) = reload.request(plan) {
+    );
+    if let Err(reason) = queue_reload(reload, plan) {
         return CallToolResult::error_kind(
             ToolErrorKind::HandlerError {
                 reason: reason.to_string(),
@@ -1150,7 +1019,8 @@ async fn handle_report_issue(args: &Value, ctx: &std::sync::Arc<ToolContext>) ->
         config_updated = true;
     }
 
-    let (kicad_version, kicad_cli_version) = ctx.prerequisite_health.cached_kicad_versions();
+    let (kicad_version, kicad_cli_version) =
+        crate::runtime_info::prerequisites::for_context(ctx).cached_kicad_versions();
     let recent_calls: Vec<SanitizedCallRecord> = ctx
         .observer
         .recent(20)
@@ -1326,33 +1196,30 @@ mod reload_tests {
         control.enable();
         assert!(control.is_enabled());
 
-        let plan = ReloadPlan {
-            binary_path: std::env::current_exe().unwrap(),
+        let plan = |arguments| {
+            let path = std::env::current_exe().unwrap();
             #[cfg(unix)]
-            executable: File::open(std::env::current_exe().unwrap()).unwrap(),
+            let executable = File::open(&path).unwrap();
             #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-            identity: {
-                let path = std::env::current_exe().unwrap();
-                let file = File::open(&path).unwrap();
-                ExecutableIdentity::capture(&file, &path).unwrap()
-            },
-            arguments: vec![OsString::from("--config"), OsString::from("custom.toml")],
-        };
-        control.request(plan).expect("first request queues");
-        assert!(control
-            .request(ReloadPlan {
-                binary_path: std::env::current_exe().unwrap(),
+            let identity = ExecutableIdentity::capture(&executable, &path).unwrap();
+            reload_plan(
+                path,
+                arguments,
                 #[cfg(unix)]
-                executable: File::open(std::env::current_exe().unwrap()).unwrap(),
+                executable,
                 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-                identity: {
-                    let path = std::env::current_exe().unwrap();
-                    let file = File::open(&path).unwrap();
-                    ExecutableIdentity::capture(&file, &path).unwrap()
-                },
-                arguments: Vec::new(),
-            })
-            .is_err());
+                identity,
+            )
+        };
+        queue_reload(
+            &control,
+            plan(vec![
+                OsString::from("--config"),
+                OsString::from("custom.toml"),
+            ]),
+        )
+        .expect("first request queues");
+        assert!(queue_reload(&control, plan(Vec::new())).is_err());
         let queued = control.take().expect("queued request");
         assert_eq!(queued.arguments[0], "--config");
         assert!(control.take().is_none());
@@ -1403,12 +1270,7 @@ mod reload_tests {
         std::fs::copy(&current, &copied_path).unwrap();
         let executable = File::open(&copied_path).unwrap();
         let identity = ExecutableIdentity::capture(&executable, &copied_path).unwrap();
-        let plan = ReloadPlan {
-            binary_path: copied_path.clone(),
-            executable,
-            identity,
-            arguments: Vec::new(),
-        };
+        let plan = reload_plan(copied_path.clone(), Vec::new(), executable, identity);
 
         assert_eq!(plan.validated_exec_path().unwrap(), copied_path);
         std::fs::remove_file(&copied_path).unwrap();

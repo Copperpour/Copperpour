@@ -14,17 +14,19 @@
 
 use std::path::Path;
 
-use super::{with_bound_board_ipc_classified, BoardBinding, BoardEditorAbsence, ToolContext};
+use super::{
+    with_bound_board_ipc_classified, BoardBinding, BoardEditorAbsence, ContextFlavor, ToolContext,
+};
 
 /// The stable `reason` code for a board this process observed live and can no
 /// longer reach. Read and write gates report the same fact, so they must not
 /// spell it two ways: the code is machine-readable public API.
-pub(crate) const PREVIOUSLY_OBSERVED_LIVE: &str = "board_previously_observed_live";
+pub const PREVIOUSLY_OBSERVED_LIVE: &str = "board_previously_observed_live";
 
 /// What KiCad's answer proves, with the [#240] veto already applied.
 ///
 /// [#240]: https://github.com/mixelpixx/Konnect/pull/240
-pub(crate) enum LiveBoard<T> {
+pub enum LiveBoard<T> {
     /// KiCad holds the requested board and `f` ran against it.
     Answered(T),
     /// An API error status or an unclassified error does not establish that
@@ -96,8 +98,8 @@ pub(crate) enum LiveBoard<T> {
 ///
 /// `f` receives the document KiCad resolved, so a caller cannot address the
 /// wrong board by reaching for a document-less client method.
-pub(crate) async fn observe<T, F>(
-    ctx: &ToolContext,
+pub async fn observe<T, F>(
+    ctx: &ToolContext<impl ContextFlavor>,
     board_path: &Path,
     f: F,
 ) -> anyhow::Result<LiveBoard<T>>
@@ -187,19 +189,19 @@ where
 /// fails is not an absence: the three answers stay distinct and each gate
 /// decides what to do with them. Collapsing `Unreadable` into `Absent` is the
 /// mistake this type exists to make hard.
-pub(crate) enum EditorLock {
+pub enum EditorLock {
     Absent,
     Present(std::path::PathBuf),
     Unreadable(std::path::PathBuf, std::io::Error),
 }
 
-pub(crate) fn editor_lock(board_path: &Path) -> EditorLock {
+pub fn editor_lock(board_path: &Path) -> EditorLock {
     editor_lock_with(board_path, |path| {
         std::fs::symlink_metadata(path).map(|_| ())
     })
 }
 
-pub(crate) fn editor_lock_with(
+pub fn editor_lock_with(
     board_path: &Path,
     inspect: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> EditorLock {
@@ -211,13 +213,13 @@ pub(crate) fn editor_lock_with(
 
 /// Whether KiCad's project lock sits beside a project file (#804), with the
 /// same three answers as [`editor_lock`].
-pub(crate) fn project_lock(project_path: &Path) -> EditorLock {
+pub fn project_lock(project_path: &Path) -> EditorLock {
     project_lock_with(project_path, |path| {
         std::fs::symlink_metadata(path).map(|_| ())
     })
 }
 
-pub(crate) fn project_lock_with(
+pub fn project_lock_with(
     project_path: &Path,
     inspect: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> EditorLock {
@@ -244,63 +246,7 @@ fn lock_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::pcb_board::board_mock::{ctx_talking_to, spawn_kicad_holding_board};
-
-    /// Exercise the shared classification through every consumer, independently:
-    /// one successful gate must not hide a missing recovery path in another.
-    #[tokio::test]
-    async fn clean_close_recovers_with_unreachable_ipc() {
-        clean_close_recovers_consumers(String::new()).await;
-    }
-
-    #[tokio::test]
-    async fn clean_close_recovers_when_kicad_reports_the_board_not_open() {
-        let dir = tempfile::tempdir().unwrap();
-        let other = dir.path().join("other.kicad_pcb");
-        std::fs::write(&other, "").unwrap();
-        let server = spawn_kicad_holding_board(&other, |_| None);
-        clean_close_recovers_consumers(server.address().to_string()).await;
-    }
-
-    async fn clean_close_recovers_consumers(endpoint: String) {
-        use crate::tools::board_source::{read_board, BoardRead, BoardSource};
-        use crate::tools::pcb_board::{
-            attempt_ipc_write, refuse_if_board_open_in_kicad, BoardWrite,
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let requested = board(dir.path());
-        for consumer in 0..4 {
-            let ctx = ctx_talking_to(endpoint.clone());
-            let lock = copperpour_sexp::writer::kicad_editor_lock_path(&requested).unwrap();
-            std::fs::write(&lock, "lock").unwrap();
-            ctx.board_session.observe_live(&requested);
-            std::fs::remove_file(&lock).unwrap();
-            match consumer {
-                0 => assert!(matches!(
-                    attempt_ipc_write(&ctx, &requested, "test", |_| Ok(()))
-                        .await
-                        .unwrap(),
-                    BoardWrite::File(_)
-                )),
-                1 => assert!(refuse_if_board_open_in_kicad(&ctx, &requested, "test")
-                    .await
-                    .unwrap()
-                    .is_none()),
-                2 => assert!(matches!(
-                    read_board(&ctx, &requested, BoardSource::Auto, "test", |_, _| Ok(()))
-                        .await
-                        .unwrap(),
-                    BoardRead::Saved(_)
-                )),
-                _ => assert!(matches!(
-                    read_board(&ctx, &requested, BoardSource::Live, "test", |_, _| Ok(()))
-                        .await
-                        .unwrap(),
-                    BoardRead::Refused(_)
-                )),
-            }
-        }
-    }
+    use crate::test_support::board_mock::{ctx_talking_to, spawn_kicad_holding_board};
 
     /// KiCad proves it holds the board, and the editor is gone by the time the
     /// next command dials. Every `send_command` opens its own socket, and
