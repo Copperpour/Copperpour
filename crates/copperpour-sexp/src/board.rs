@@ -342,23 +342,14 @@ pub fn lossless_zone_outlines(tree: &SexpNode) -> Scan<LosslessZoneOutline> {
                 return None;
             }
 
-            let pts = zone.find("polygon")?.find("pts")?;
-            let mut elements = Vec::new();
-            let mut defining_coordinate_count = 0usize;
-            for node in pts.children()?.iter().skip(1) {
-                let element = match node.head()? {
-                    "xy" => {
-                        defining_coordinate_count += 1;
-                        ZoneOutlineElement::Point(exact_coordinate_pair(node)?)
-                    }
-                    "arc" => {
-                        defining_coordinate_count += 3;
-                        exact_outline_arc(node)?
-                    }
-                    _ => return None,
-                };
-                elements.push(element);
-            }
+            let elements = zone_path_elements(zone.find("polygon")?.find("pts")?)?;
+            let defining_coordinate_count: usize = elements
+                .iter()
+                .map(|element| match element {
+                    ZoneOutlineElement::Point(_) => 1,
+                    ZoneOutlineElement::Arc { .. } => 3,
+                })
+                .sum();
             if defining_coordinate_count < 3 {
                 return None;
             }
@@ -375,6 +366,21 @@ pub fn lossless_zone_outlines(tree: &SexpNode) -> Scan<LosslessZoneOutline> {
         }
     }
     Scan { items, skipped }
+}
+
+/// The ordered elements of one zone path, a `(pts …)` of `(xy …)` and
+/// `(arc …)`, as [`lossless_zone_outlines`] reads a zone's first. `None` for
+/// a path with an incomplete, duplicated or unknown element.
+pub fn zone_path_elements(pts: &SexpNode) -> Option<Vec<ZoneOutlineElement>> {
+    pts.children()?
+        .iter()
+        .skip(1)
+        .map(|node| match node.head()? {
+            "xy" => Some(ZoneOutlineElement::Point(exact_coordinate_pair(node)?)),
+            "arc" => exact_outline_arc(node),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The board outline's proven geometry class (#594).
@@ -2579,12 +2585,14 @@ mod tests {
              \t\t(xy NaN 0) (xy 2 0) (xy 0 2))))\n\
              \t(zone (layer \"F.Cu\") (polygon (pts\n\
              \t\t(xy 0 0) (curve (start 1 0) (end 1 1)) (xy 0 2))))\n\
+             \t(zone (layer \"F.Cu\") (polygon (pts\n\
+             \t\t(xy 0 0) (xy 2 0))))\n\
              )",
         )
         .unwrap();
 
         let scan = lossless_zone_outlines(&tree);
-        assert_eq!((scan.items.len(), scan.skipped), (1, 7));
+        assert_eq!((scan.items.len(), scan.skipped), (1, 8));
         assert_eq!(
             scan.items[0].elements,
             vec![
