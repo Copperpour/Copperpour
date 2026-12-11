@@ -356,7 +356,16 @@ pub(super) async fn handle_list_symbols_in_library(
         Err(error) => return Ok(error),
     };
     let content = tokio::fs::read_to_string(&lib_path).await?;
-    let symbols = top_level_symbol_names(&content)?;
+    let symbols = match top_level_symbol_names(&content) {
+        Ok(symbols) => symbols,
+        Err(error) => {
+            return Ok(crate::tools::malformed_file_refusal(
+                &lib_path,
+                "Cannot parse symbol library",
+                error.to_string(),
+            ));
+        }
+    };
     let bounded = crate::tools::BoundedList::new(&symbols, limit);
 
     Ok(CallToolResult::text(
