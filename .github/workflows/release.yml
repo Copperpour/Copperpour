@@ -93,10 +93,15 @@ jobs:
       - name: Add matrix target to the pinned toolchain
         run: rustup target add ${{ matrix.target }}
 
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      - if: runner.os != 'Windows'
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: protoc@3.23.4
           fallback: none
+
+      # Workaround for windows-latest image 20261207 dropping unzip (#1421).
+      - if: runner.os == 'Windows'
+        uses: ./.github/actions/install-protoc-windows
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
@@ -152,10 +157,15 @@ jobs:
         if: matrix.platform == 'macos'
         run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
 
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      - if: runner.os != 'Windows'
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: protoc@3.23.4
           fallback: none
+
+      # Workaround for windows-latest image 20261207 dropping unzip (#1421).
+      - if: runner.os == 'Windows'
+        uses: ./.github/actions/install-protoc-windows
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
