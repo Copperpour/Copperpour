@@ -18,6 +18,7 @@ struct Mcp {
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
     next_id: i64,
+    _state_dir: tempfile::TempDir,
 }
 
 /// Locate kicad-cli: KICAD_CLI env override, PATH, then platform defaults.
@@ -68,12 +69,16 @@ impl Mcp {
         config.flush().unwrap();
         let (_persist, config_path) = config.keep().unwrap();
 
+        let state_dir = tempfile::tempdir().unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_copperpour"));
         cmd.arg("--config")
             .arg(&config_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if !env.iter().any(|(k, _)| *k == "COPPERPOUR_STATE_DIR") {
+            cmd.env("COPPERPOUR_STATE_DIR", state_dir.path());
+        }
         for (key, value) in env {
             cmd.env(key, value);
         }
@@ -85,6 +90,7 @@ impl Mcp {
             stdin,
             reader,
             next_id: 1,
+            _state_dir: state_dir,
         };
         p.request(
             "initialize",

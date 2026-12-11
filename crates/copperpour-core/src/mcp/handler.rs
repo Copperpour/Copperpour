@@ -4,9 +4,7 @@
 use super::error::{extract_error_kind, ToolErrorKind};
 use super::protocol::*;
 use super::server::McpServerState;
-use crate::observability::{
-    default_calls_log_path, new_call_id, unix_ms, CallObserver, CallRecord, CallStatus,
-};
+use crate::observability::{new_call_id, unix_ms, CallObserver, CallRecord, CallStatus};
 use crate::outcome::OutcomeStatus;
 use crate::router::{call_tool_policy, meta_tools, ToolRouter};
 use axum::response::sse::Event;
@@ -264,12 +262,24 @@ impl McpHandler {
     }
 
     /// As `new`, but recording which configuration file configured this process
-    /// so `get_installation_info` can report it (#419). The real server entry
-    /// point uses this; `new` keeps its signature for the many callers that do
-    /// not resolve a config file and would otherwise have to invent one.
+    /// so `get_installation_info` can report it (#419). Keeps per-call logging
+    /// in-memory only; server entry points pass a disk log path through
+    /// [`Self::new_with_calls_log`].
     pub async fn new_with_config_resolution(
         config: crate::tools::ServerConfig,
         config_resolution: crate::config_resolution::ConfigResolution,
+    ) -> anyhow::Result<Self> {
+        Self::new_with_calls_log(config, config_resolution, None).await
+    }
+
+    /// As [`Self::new_with_config_resolution`], with an explicit JSONL call-log
+    /// path. Real server entry points (`main` and `ffi`) pass the resolved path
+    /// here so tests using `McpHandler::new` never write to the user's call log
+    /// (#1401).
+    pub async fn new_with_calls_log(
+        config: crate::tools::ServerConfig,
+        config_resolution: crate::config_resolution::ConfigResolution,
+        calls_log_path: Option<std::path::PathBuf>,
     ) -> anyhow::Result<Self> {
         let router = Arc::new(ToolRouter::new());
 
@@ -286,11 +296,7 @@ impl McpHandler {
             router.load_starter_kit().await;
         }
 
-        let log_path = default_calls_log_path();
-        if log_path.is_none() {
-            tracing::warn!("no call log: {}", crate::app_dirs::NO_USER_DIR);
-        }
-        let observer = CallObserver::new(log_path);
+        let observer = CallObserver::new(calls_log_path);
         let meta_tool_inputs = meta_tools::meta_tool_descriptions_for(cfg!(unix))
             .into_iter()
             .map(|tool| {

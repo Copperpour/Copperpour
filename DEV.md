@@ -203,17 +203,22 @@ and `*.Paste` wildcards. Read paths that use the infallible mapper must filter
 
 - a ring buffer of the last 100 `CallRecord`s (`get_recent_calls`);
 - per-tool counters: totals, errors, duration, last status/error (`server_stats`);
-- a JSONL line per call in `<copperpour dir>/logs/calls.jsonl` — Windows
-  `%APPDATA%\copperpour`, macOS `~/Library/Application Support/copperpour`, Linux
-  `~/.copperpour`;
+- a JSONL line per call in `COPPERPOUR_STATE_DIR/logs/calls.jsonl` when
+  `COPPERPOUR_STATE_DIR` is set to an absolute path; unset or empty uses
+  `<copperpour dir>/logs/calls.jsonl` — Windows `%APPDATA%\copperpour`, macOS
+  `~/Library/Application Support/copperpour`, Linux `~/.copperpour`; a relative
+  value disables the file log with a startup warning. A write that would exceed
+  10 MiB rotates `calls.jsonl` to `calls.jsonl.1` (keeping at most one backup);
 - `tracing` events `tool_call_start`/`tool_call_end` with `call_id`, `tool`, `toolset`,
   `status`, `dur_ms`.
 
 `CallRecord`: `call_id`, `ts` (unix ms), `tool`, `toolset` (`None` for meta-tools),
 `dur_ms`, `status` (`ok`/`error`/`not_found`), `error_kind`, `args_bytes`,
-`result_bytes`. Built once by `McpHandler::new` and shared with `ToolContext` for the
-meta-tools. JSONL IO failures never fail a call (`tracing::warn!`, dropped). Tests use
-`ToolContext::new(...)`, in-memory only. Source: `crates/copperpour-core/src/observability.rs`.
+`result_bytes`. Real server entry points (`main.rs` and `ffi.rs`) pass the resolved
+call-log path via `McpHandler::new_with_calls_log`; `McpHandler::new` and
+`ToolContext::new(...)` stay in-memory only so tests never append to the user's call
+log. JSONL IO failures never fail a call (`tracing::warn!`, dropped). Source:
+`crates/copperpour-core/src/observability.rs`.
 
 ## Tool Routing
 

@@ -18,6 +18,7 @@ struct HttpServer {
     child: Child,
     addr: String,
     _config: tempfile::NamedTempFile,
+    _state_dir: tempfile::TempDir,
 }
 
 impl HttpServer {
@@ -48,9 +49,14 @@ impl HttpServer {
         write!(config, r#"{{"transport":"http","http_address":"{addr}"}}"#).unwrap();
         config.flush().unwrap();
 
+        let state_dir = tempfile::tempdir().unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_copperpour"))
             .arg("--config")
             .arg(config.path())
+            .env("HOME", state_dir.path())
+            .env("COPPERPOUR_HOME", state_dir.path())
+            .env("APPDATA", state_dir.path())
+            .env("COPPERPOUR_STATE_DIR", state_dir.path().join("state"))
             .stdin(Stdio::piped()) // piped stdin so it doesn't detect a TTY
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -61,6 +67,7 @@ impl HttpServer {
             child,
             addr,
             _config: config,
+            _state_dir: state_dir,
         };
         let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {

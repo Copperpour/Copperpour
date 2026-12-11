@@ -124,9 +124,10 @@ Configure Copperpour only for the surface you use unless you are intentionally
 testing multiple registrations; registering in both Claude Code and Claude
 Desktop spawns separate server processes side by side and makes diagnosis
 harder. Note also that `calls.jsonl` is written by every Copperpour process on
-the machine, so interleaved entries in that log do not prove two sessions share
-a process — `server_stats` (`started_at_ms`, `total_calls`, `per_tool`) is
-in-process and settles it.
+the machine (rotating to `calls.jsonl.1` at 10 MiB, or under
+`COPPERPOUR_STATE_DIR/logs/` when that override is set), so interleaved entries
+in that log do not prove two sessions share a process — `server_stats`
+(`started_at_ms`, `total_calls`, `per_tool`) is in-process and settles it.
 
 ## Relative paths return `file_not_found`
 
@@ -676,10 +677,11 @@ the repository `.gitignore`.
 
 Cooperative document locks are stored outside the project under the platform
 local-data directory. Set `COPPERPOUR_STATE_DIR` to an absolute directory to
-override that location. A relative override is rejected rather than falling
-back to project-local sidecars, and so is a relative default (a relative
-`HOME`, say): edits then refuse until `HOME`, `XDG_DATA_HOME` or
-`COPPERPOUR_STATE_DIR` is an absolute path.
+override that location (this also redirects `pending_reports` and
+`logs/calls.jsonl`). A relative override is rejected rather than falling back
+to project-local sidecars or the user's home directory, and so is a relative
+default (a relative `HOME`, say): edits then refuse until `HOME`,
+`XDG_DATA_HOME` or `COPPERPOUR_STATE_DIR` is an absolute path.
 
 ## Which clients see a loaded toolset
 
