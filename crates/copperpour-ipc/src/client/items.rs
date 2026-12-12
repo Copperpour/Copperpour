@@ -30,6 +30,15 @@ fn creation_outcome(
     (code, created)
 }
 
+/// The IDs a short `DeleteItems` reply left unreported, sorted so the
+/// rollback evidence a caller reads is deterministic: `expected_ids`
+/// iterates in `HashSet` order, which varies between runs (#673).
+fn sorted_unreported_kiids(kiids: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut kiids: Vec<String> = kiids.into_iter().collect();
+    kiids.sort_unstable();
+    kiids
+}
+
 /// One per-item answer of KiCad's `CreateItems`, in request order
 /// ([`KiCadIpcClient::create_items_in_reporting`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -855,13 +864,11 @@ impl KiCadIpcClient {
             if !exact_type || rejected_items.is_empty() {
                 anyhow::bail!(diagnostic);
             }
-            let mut unreported_kiids: Vec<_> = expected_ids.into_iter().collect();
-            unreported_kiids.sort_unstable();
             return Err(ItemRejection::Delete {
                 reported_deleted_kiids,
                 rejected_items,
                 unclassified_kiids,
-                unreported_kiids,
+                unreported_kiids: sorted_unreported_kiids(expected_ids),
                 diagnostic,
             }
             .into());
@@ -1122,5 +1129,22 @@ impl KiCadIpcClient {
                 _ => Err(error.context(format!("KiCad did not list the board's {key}"))),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sorted_unreported_kiids;
+
+    /// #673: the input arrives in a known, unsorted order, so dropping the
+    /// sort in `sorted_unreported_kiids` fails this test on every run —
+    /// unlike the mock-server test, whose `HashSet` order is random.
+    #[test]
+    fn unreported_kiids_are_sorted() {
+        let sorted = sorted_unreported_kiids(
+            ["omitted-z", "omitted-f", "omitted-c", "omitted-a"].map(String::from),
+        );
+
+        assert_eq!(sorted, ["omitted-a", "omitted-c", "omitted-f", "omitted-z"]);
     }
 }
