@@ -57,6 +57,7 @@ pub mod model_3d;
 #[cfg(test)]
 mod modify_trace_tests;
 pub(crate) mod navigation_target;
+mod net_lengths;
 #[cfg(test)]
 mod own_at_children_tests;
 mod pad_nets;

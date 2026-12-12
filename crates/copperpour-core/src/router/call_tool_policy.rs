@@ -306,6 +306,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "import_svg_logo",
     "launch_kicad_ui",
     "list_design_rules",
+    "list_net_lengths",
     "load_project_config",
     "load_user_config",
     "mirror_schematic_component",

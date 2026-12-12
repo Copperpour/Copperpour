@@ -1905,7 +1905,7 @@ fn move_pcb_net_names(
 /// KiCad 10.0.8 DRC_ENGINE::MatchDpSuffix skips digits and underscores
 /// after the polarity marker. Keep the peer identity and polarity, not
 /// the spelling of its name.
-fn pcb_diff_pair_peer(name: &str) -> Option<(bool, String)> {
+pub(super) fn pcb_diff_pair_peer(name: &str) -> Option<(bool, String)> {
     let tail = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
     let marker = tail.chars().next_back()?;
     let (positive, opposite) = match marker {
