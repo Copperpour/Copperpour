@@ -137,6 +137,24 @@ pub(super) fn malformed_schematic_error(
     )
 }
 
+pub(crate) fn requested_schematic_scope(
+    args: &serde_json::Value,
+) -> Result<&'static str, CallToolResult> {
+    match args.get("schematic_scope") {
+        None | Some(serde_json::Value::Null) => Ok("file"),
+        Some(serde_json::Value::String(scope)) if scope == "file" => Ok("file"),
+        Some(serde_json::Value::String(scope)) if scope == "hierarchy" => Ok("hierarchy"),
+        Some(serde_json::Value::String(_)) => Err(crate::tools::invalid_arg(
+            "schematic_scope",
+            "expected 'file' or 'hierarchy'",
+        )),
+        Some(_) => Err(crate::tools::invalid_arg(
+            "schematic_scope",
+            "expected a string",
+        )),
+    }
+}
+
 pub(crate) fn field_placements_schema() -> serde_json::Value {
     json!({
         "type": "object",

@@ -25,8 +25,7 @@ use std::path::{Path, PathBuf};
 
 /// Why no catalog is read in a build without the `jlcpcb` feature.
 #[cfg(not(feature = "jlcpcb"))]
-pub(crate) const NOT_IN_THIS_BUILD: &str =
-    "this build of Copperpour has no JLCPCB parts catalog (built without the 'jlcpcb' feature)";
+pub(crate) use copperpour_tool_api::tools::lcsc_catalog::LCSC_NOT_IN_THIS_BUILD as NOT_IN_THIS_BUILD;
 
 /// The local catalog a tool call reads: the `db_path` argument, else the
 /// `jlcpcb_db_path` setting, else the default path.
@@ -49,6 +48,29 @@ pub(crate) enum Lookup<T> {
     Missing(String),
     /// A catalog is there but can't be read.
     Unreadable(String),
+}
+
+impl<T> From<Lookup<T>> for copperpour_tool_api::tools::lcsc_catalog::CatalogLookup<T> {
+    fn from(value: Lookup<T>) -> Self {
+        match value {
+            Lookup::Read(v) => Self::Read(v),
+            Lookup::Missing(reason) => Self::Missing(reason),
+            Lookup::Unreadable(reason) => Self::Unreadable(reason),
+        }
+    }
+}
+
+impl copperpour_tool_api::tools::lcsc_catalog::LcscCatalogProvider for LcscCatalog {
+    fn path(&self) -> Option<&Path> {
+        self.path()
+    }
+
+    fn lookup_part_info(
+        &self,
+        lcsc_id: &str,
+    ) -> copperpour_tool_api::tools::lcsc_catalog::CatalogLookup<Option<JlcpchPartInfo>> {
+        self.part_info(lcsc_id).into()
+    }
 }
 
 impl LcscCatalog {

@@ -29,9 +29,51 @@ fn arguments() -> &'static [&'static str] {
     ]
 }
 
+/// Paper sizes KiCad accepts in a `(paper …)` node, with their landscape
+/// dimensions in mm — reported back so the caller can sanity-check the layout
+/// against the frame instead of discovering the overflow at print time.
+pub const PAPER_SIZES: &[(&str, f64, f64)] = &[
+    ("A0", 1189.0, 841.0),
+    ("A1", 841.0, 594.0),
+    ("A2", 594.0, 420.0),
+    ("A3", 420.0, 297.0),
+    ("A4", 297.0, 210.0),
+    ("A5", 210.0, 148.0),
+    ("A", 279.4, 215.9),
+    ("B", 431.8, 279.4),
+    ("C", 558.8, 431.8),
+    ("D", 863.6, 558.8),
+    ("E", 1117.6, 863.6),
+    ("USLetter", 279.4, 215.9),
+    ("USLegal", 355.6, 215.9),
+    ("USLedger", 431.8, 279.4),
+];
+
+/// Landscape width and height of a named paper size, or the `invalid_argument`
+/// refusal naming every size that would have worked.
+pub fn paper_dimensions(size: &str) -> Result<(f64, f64), CallToolResult> {
+    match PAPER_SIZES.iter().find(|(n, _, _)| *n == size) {
+        Some(&(_, w, h)) => Ok((w, h)),
+        None => {
+            let valid = PAPER_SIZES
+                .iter()
+                .map(|(n, _, _)| *n)
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::InvalidArgument {
+                    field: "size".into(),
+                    reason: format!("unknown paper size '{size}'; valid: {valid}"),
+                },
+                format!("Argument 'size' is invalid: unknown paper size '{size}'; valid: {valid}"),
+            ))
+        }
+    }
+}
+
 /// A tool schema whose required `target` path argument is followed by
 /// `extra` properties and the thirteen field arguments.
-pub(crate) fn schema(target: &str, target_description: &str, extra: Map<String, Value>) -> Value {
+pub fn schema(target: &str, target_description: &str, extra: Map<String, Value>) -> Value {
     let mut properties = Map::new();
     properties.insert(
         target.into(),
@@ -53,10 +95,10 @@ pub(crate) fn schema(target: &str, target_description: &str, extra: Map<String, 
 
 /// The title-block fields a call supplies, each replacing the stored value.
 #[derive(Clone)]
-pub(crate) struct TitleBlockUpdate(Vec<(&'static str, String)>);
+pub struct TitleBlockUpdate(Vec<(&'static str, String)>);
 
 impl TitleBlockUpdate {
-    pub(crate) fn from_arguments(args: &Value) -> Result<Self, CallToolResult> {
+    pub fn from_arguments(args: &Value) -> Result<Self, CallToolResult> {
         let mut fields = Vec::new();
         for &field in arguments() {
             match &args[field] {
@@ -74,7 +116,7 @@ impl TitleBlockUpdate {
         Ok(Self(fields))
     }
 
-    pub(crate) fn applied_to(&self, block: &TitleBlock) -> TitleBlock {
+    pub fn applied_to(&self, block: &TitleBlock) -> TitleBlock {
         let mut block = block.clone();
         for (field, value) in &self.0 {
             *block.field_mut(field).expect("a title_block::FIELDS entry") = value.clone();
@@ -83,7 +125,7 @@ impl TitleBlockUpdate {
     }
 }
 
-pub(crate) fn to_json(block: &TitleBlock) -> Value {
+pub fn to_json(block: &TitleBlock) -> Value {
     block
         .fields()
         .into_iter()
@@ -94,7 +136,7 @@ pub(crate) fn to_json(block: &TitleBlock) -> Value {
 
 /// The refusal for a title block holding something the model cannot
 /// represent, so a write would drop it.
-pub(crate) fn unrepresentable(path: &Path, error: &copperpour_sexp::SexpError) -> CallToolResult {
+pub fn unrepresentable(path: &Path, error: &copperpour_sexp::SexpError) -> CallToolResult {
     CallToolResult::error_kind(
         crate::mcp::error::ToolErrorKind::UnsupportedCapability {
             capability: "unrepresentable_title_block".to_string(),
@@ -109,7 +151,7 @@ pub(crate) fn unrepresentable(path: &Path, error: &copperpour_sexp::SexpError) -
 
 /// The saved file's title block, which must equal `intended`; `Err` gives
 /// why it does not. The post-write readback both tools run.
-pub(crate) fn read_back(path: &Path, intended: &TitleBlock) -> Result<TitleBlock, String> {
+pub fn read_back(path: &Path, intended: &TitleBlock) -> Result<TitleBlock, String> {
     let source = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let tree = copperpour_sexp::parse_sexp(&source).map_err(|error| error.to_string())?;
     let saved = title_block::read(&tree).map_err(|error| error.to_string())?;

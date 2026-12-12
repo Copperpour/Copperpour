@@ -55,7 +55,7 @@ pub(super) async fn handle_batch_place_components(
     // The catalog's report on each placement's LCSC number, in step with
     // `placements`.
     let mut lcsc_catalogs = Vec::new();
-    let catalog = crate::sourcing::LcscCatalog::resolve(args, _ctx);
+    let catalog = _ctx.placement_catalog(args);
     let mut errors: Vec<String> = Vec::new();
     let mut failures: Vec<Value> = Vec::new();
     let mut in_use = crate::tools::sch_annotate::DesignatorsInUse::new(

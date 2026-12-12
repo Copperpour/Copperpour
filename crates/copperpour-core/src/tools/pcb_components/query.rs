@@ -2,7 +2,7 @@
 
 use super::edit::{ambiguous_footprint_result, optional_kiid};
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::sch_annotate::opt_string;
+use crate::tools::opt_string;
 use crate::tools::{
     get_path, invalid_arg, opt_str_list, require_str, with_bound_board_ipc_classified,
     BoardBinding, ToolContext,

@@ -390,71 +390,8 @@ fn names_net(pattern: &str, net: &str) -> bool {
             .is_some_and(|(_, short)| wildcard_matches(pattern, short))
 }
 
-/// A netclass pattern from the project file, matched as KiCad matches it:
-/// against the whole net name, case-sensitively, as a wildcard pattern or as
-/// a regular expression, whichever names the net. `A.B` therefore names
-/// `AxB`, and `+3V3`, no valid expression, still names `+3V3`.
-///
-/// Measured against pcbnew 10.0.7; the fixture
-/// `placement_overview_kicad10` records the patterns. Two kinds of pattern
-/// are matched as wildcards only, where KiCad may name more nets: one with a
-/// brace, which KiCad reads as a repeat count only in some positions, and
-/// one the `regex` crate does not accept, such as look-around or `\Q...\E`.
-struct NetclassPattern {
-    wildcard: String,
-    expression: Option<regex::Regex>,
-}
-
-impl NetclassPattern {
-    fn new(pattern: &str) -> Self {
-        let expression = (!pattern.contains(['{', '}']))
-            .then(|| regex::Regex::new(&format!("^(?:{pattern})$")).ok())
-            .flatten();
-        Self {
-            wildcard: pattern.to_string(),
-            expression,
-        }
-    }
-
-    fn names(&self, net: &str) -> bool {
-        wildcard_matches(&self.wildcard, net)
-            || self.expression.as_ref().is_some_and(|e| e.is_match(net))
-    }
-}
-
-/// For mutation preflight, a wildcard-only approximation is not evidence.
-pub(in crate::tools) fn check_netclass_rename_pattern(
-    pattern: &str,
-    mapping: &BTreeMap<String, String>,
-) -> anyhow::Result<()> {
-    if mapping
-        .iter()
-        .all(|(old, new)| wildcard_matches(pattern, old) && wildcard_matches(pattern, new))
-    {
-        return Ok(());
-    }
-    // KiCad adds an end anchor only when the pattern does not end in '$'.
-    // An escaped final '$' can therefore match a prefix there. Use only
-    // simple regex atoms here rather than assuming wxRegEx and Rust agree.
-    let supported = pattern
-        .bytes()
-        .all(|c| c.is_ascii_alphanumeric() || b" /_-:~#=%@.,+*?^$".contains(&c))
-        && mapping
-            .iter()
-            .all(|(old, new)| !old.contains(['\r', '\n']) && !new.contains(['\r', '\n']));
-    let matcher = NetclassPattern::new(pattern);
-    anyhow::ensure!(
-        matcher.expression.is_some() && supported,
-        "Cannot prove a net rename preserves unsupported netclass pattern {pattern:?}"
-    );
-    for (old, new) in mapping {
-        anyhow::ensure!(
-            matcher.names(old) == matcher.names(new),
-            "Renaming {old:?} to {new:?} changes the match of netclass pattern {pattern:?}"
-        );
-    }
-    Ok(())
-}
+pub(in crate::tools) use copperpour_tool_api::tools::netclass_pattern::check_netclass_rename_pattern;
+use copperpour_tool_api::tools::netclass_pattern::NetclassPattern;
 
 /// The project's netclasses other than `Default`, each with its patterns,
 /// plus whether a readable `.kicad_pro` backed them.

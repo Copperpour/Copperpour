@@ -1902,25 +1902,7 @@ fn move_pcb_net_names(
     Ok((apply_edits(source.to_owned(), edits), renamed))
 }
 
-/// KiCad 10.0.8 DRC_ENGINE::MatchDpSuffix skips digits and underscores
-/// after the polarity marker. Keep the peer identity and polarity, not
-/// the spelling of its name.
-pub(super) fn pcb_diff_pair_peer(name: &str) -> Option<(bool, String)> {
-    let tail = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
-    let marker = tail.chars().next_back()?;
-    let (positive, opposite) = match marker {
-        '+' => (true, '-'),
-        '-' => (false, '+'),
-        'P' => (true, 'N'),
-        'N' => (false, 'P'),
-        _ => return None,
-    };
-    let prefix = &tail[..tail.len() - 1];
-    Some((
-        positive,
-        format!("{prefix}{opposite}{}", &name[tail.len()..]),
-    ))
-}
+use crate::tools::netclass_pattern::pcb_diff_pair_peer;
 
 fn check_pcb_diff_pair_membership(
     before: &BTreeSet<&str>,

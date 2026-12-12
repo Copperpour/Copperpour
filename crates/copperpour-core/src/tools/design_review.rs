@@ -13,8 +13,8 @@ use crate::tools::sch_connectivity::{
     COINCIDENT_TOLERANCE,
 };
 use crate::tools::{
-    get_path, invalid_arg, is_power_symbol_reference, placed_pins_by_reference, project_name_for,
-    sch_hierarchy, ToolContext, ToolDef,
+    get_path, is_power_symbol_reference, placed_pins_by_reference, project_name_for, sch_hierarchy,
+    ToolContext, ToolDef,
 };
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
@@ -1032,19 +1032,6 @@ fn args_for_schematic(args: &Value, path: &Path) -> Value {
     sheet_args
 }
 
-pub(crate) fn requested_schematic_scope(args: &Value) -> Result<&'static str, CallToolResult> {
-    match args.get("schematic_scope") {
-        None | Some(Value::Null) => Ok("file"),
-        Some(Value::String(scope)) if scope == "file" => Ok("file"),
-        Some(Value::String(scope)) if scope == "hierarchy" => Ok("hierarchy"),
-        Some(Value::String(_)) => Err(invalid_arg(
-            "schematic_scope",
-            "expected 'file' or 'hierarchy'",
-        )),
-        Some(_) => Err(invalid_arg("schematic_scope", "expected a string")),
-    }
-}
-
 fn audit_result_json(result: CallToolResult) -> anyhow::Result<Value> {
     let text = match result.content.first() {
         Some(crate::mcp::protocol::ToolContent::Text { text }) => text,
@@ -1090,7 +1077,7 @@ async fn handle_scoped_schematic_audit(
     args: &Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    let schematic_scope = match requested_schematic_scope(args) {
+    let schematic_scope = match crate::tools::sch_components::requested_schematic_scope(args) {
         Ok(scope) => scope,
         Err(error) => return Ok(error),
     };

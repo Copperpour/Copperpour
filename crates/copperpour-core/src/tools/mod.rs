@@ -146,7 +146,7 @@ pub mod svg_import;
 #[cfg(test)]
 mod svg_import_served_tests;
 pub mod templates;
-pub(crate) mod title_block_args;
+pub(crate) use copperpour_tool_api::tools::title_block_args;
 #[cfg(test)]
 mod top_level_sheet_tests;
 pub mod verification;
@@ -203,9 +203,8 @@ use std::sync::Arc;
 /// A placement tool's schema as this build offers it. Without the JLCPCB
 /// catalog (#210) nothing fills a symbol's fields from an LCSC number, so
 /// `lcsc_id` isn't offered; the `LCSC` field can still be set with `fields`.
-pub(crate) fn placement_schema(schema: Value) -> Value {
-    #[cfg(not(feature = "jlcpcb"))]
-    let schema = {
+pub(crate) fn placement_schema(mut schema: Value) -> Value {
+    if !ToolRouter::HAS_LCSC_CATALOG {
         fn drop_lcsc_id(node: &mut Value) {
             if let Some(properties) = node.get_mut("properties").and_then(Value::as_object_mut) {
                 properties.remove("lcsc_id");
@@ -216,10 +215,8 @@ pub(crate) fn placement_schema(schema: Value) -> Value {
                 _ => {}
             }
         }
-        let mut schema = schema;
         drop_lcsc_id(&mut schema);
-        schema
-    };
+    }
     schema
 }
 

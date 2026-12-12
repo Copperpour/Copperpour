@@ -147,7 +147,7 @@ pub(super) async fn handle_annotate_schematic(
         annotate_file, annotate_hierarchy, opt_bool, opt_string, AnnotateOptions,
     };
     let sch_path = get_path(args, "schematic")?;
-    let hierarchy = match crate::tools::design_review::requested_schematic_scope(args) {
+    let hierarchy = match super::requested_schematic_scope(args) {
         Ok(scope) => scope == "hierarchy",
         Err(refusal) => return Ok(refusal),
     };

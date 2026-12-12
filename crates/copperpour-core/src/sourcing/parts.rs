@@ -3,15 +3,7 @@
 
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct JlcpchPartInfo {
-    #[allow(dead_code)]
-    pub lcsc: String,
-    pub mfr_part: String,
-    pub manufacturer: String,
-    pub datasheet: String,
-    pub description: String,
-}
+pub(crate) use copperpour_tool_api::tools::lcsc_catalog::LcscPartInfo as JlcpchPartInfo;
 
 /// A part's catalog price and library type, as `estimate_cost` prices it.
 #[derive(Debug, Clone, PartialEq)]

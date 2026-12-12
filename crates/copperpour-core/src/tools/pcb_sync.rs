@@ -53,6 +53,124 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+pub(crate) fn tool() -> crate::tools::ToolDef {
+    crate::tool!(
+            "update_pcb_from_schematic",
+            "Plan saved schematic hierarchy changes or apply them to the live PCB in one \
+             KiCad undo commit. \
+             Defaults to a non-mutating dry run; apply requires its exact plan revision. \
+             Preserves placement, routing, board-only footprints, and footprint artwork. \
+             A footprint linked to any unit of a multi-unit symbol is that symbol's, as \
+             KiCad's Update PCB matches it, and keeps its link. \
+             A symbol with no footprint assigned is reported under `unassigned_footprints` \
+             and the sync proceeds for every other component. A pin KiCad left \
+             unconnected, alone on an `unconnected-…` net or with a no-connect pin type, \
+             needs no pad: a keyed header's footprint, with no pad at the key, takes \
+             every other net. A part the dry run finds \
+             cannot be built is skipped and every other part is still synced, as KiCad's \
+             Update PCB reports its errors and commits the rest: a library footprint that \
+             cannot be placed, a connected pad its footprint does not have, an update of a \
+             footprint that owns groups or variants, or points before KiCad 10.0.7, which \
+             KiCad's API would drop, \
+             or a replacement footprint that cannot be read or rebuilt, lacks a connected \
+             pad or would drop a pad that carries a net. Skipped parts are listed under \
+             `skipped_footprints` in the dry run and the apply, each with its diagnostic \
+             (an added footprint's names every part that needs it), and counted as \
+             `coverage.skipped_footprint`. With nothing else to apply, or when the board \
+             KiCad wrote cannot be read for an update, the dry run is a conflict with \
+             those diagnostics. \
+             A footprint the schematic names differently is replaced in place, as KiCad's \
+             Update PCB replaces it (`replace_footprint` in the change): it keeps its \
+             position, rotation, side, nets and pin functions, and takes the new library \
+             footprint's pads, artwork, texts, properties and 3D models before the \
+             schematic's fields and value are set; a locked footprint keeps its footprint, \
+             with a `footprint_locked_not_replaced` note that refuses nothing. \
+             A pad net change on a net routed copper uses is a `routed_pad_net_change` \
+             conflict; naming its `reference` and `net_change` in `acknowledged_net_changes` \
+             plans it as KiCad's Update PCB makes it: KiCad moves the copper connected to a \
+             pad only when it reaches no pad keeping another net, and each via and copper zone \
+             whose net leaves the schematic \
+             moves as KiCad's `updateCopperZoneNets` moves it, a zone to the new net of a pad \
+             connected to it, else to where its net's pads go, listed in `copper_net_changes` \
+             and sent in the same commit. A via or zone on such a net that no pad leads off \
+             stays while a pad keeps the net, with a `via_net_not_in_schematic` or \
+             `zone_net_not_in_schematic` note; a zone on a net whose name starts with a \
+             schematic net's name stays without one. Where no pad keeps it, KiCad's Update PCB \
+             removes the net and its copper goes to no net, so the plan lists there, with \
+             `to` empty, each such via and zone and each track and arc on the net (`kind` \
+             `track` or `arc`), even when nothing else changes. It leaves to KiCad's commit \
+             the copper KiCad lists as connected to a reassigned pad, through a zone too, \
+             unless it is routed only to pads that take two nets or none. \
+             The apply of that dry run's plan then reports `routed_copper`, each named net's \
+             copper before and after as KiCad's commit left it, and `drc` of the result, and \
+             names the copper still connected to a reassigned pad on its old net \
+             (`connected_copper_on_old_net`; when KiCad's pre-commit list joins the pad to a \
+             filled zone, only copper chained to the pad's centre by track and arc ends and \
+             via centres that meet exactly, layer by layer, is named, and the rest of that \
+             list still on the old net is counted per pad in `connected_copper_through_zone` \
+             for inspection) and the other tracks left on such an old net \
+             when it left the schematic (`track_net_not_in_schematic`); it does not list all \
+             copper on an old net, and tracks left on other nets that left the schematic are \
+             not named. When that check cannot run, for example on KiCad before 10.0.1, a \
+             `connected_copper_unchecked` note says so; then inspect the board. When KiCad \
+             cannot list a reassigned pad's connected copper, the note is in the dry run too \
+             when a track is on a net the schematic does not have, and no track on a net \
+             such a pad leaves for another is moved; the apply is partial when the plan left \
+             such a track on a net KiCad removes, whether or not KiCad's commit moved it. \
+             KiCad busy for that read refuses the plan. \
+             A board footprint no symbol matched is kept and counted in \
+             `coverage.board_only_preserved`; `footprints_without_symbols` names each one \
+             without the board-only attribute (KiCad's \"Not in schematic\"), with its \
+             `reason`: `symbol_removed`, or `excluded_from_board` for the footprint of a \
+             symbol marked Exclude from board, which KiCad's Update PCB handles the same \
+             way. With \
+             `delete_footprints_without_symbols`, as KiCad's \"Delete footprints with no \
+             symbols\", the plan deletes those in the same commit as `delete` changes \
+             (`coverage.footprints_deleted`), never a board-only one; a locked one is kept \
+             with a `footprint_locked_not_deleted` note that refuses nothing. \
+             Added footprints are staged in bounded columns beside the board as KiCad \
+             measured it; a plan that would stage one past KiCad's coordinate limit is \
+             refused as `plan_blocked` with a `staging_out_of_range` diagnostic, and no PCB \
+             change is sent. `staging` names the item classes KiCad would not list, so a \
+             partial or unmeasured board is never reported as complete or empty. `changes` lists the first `limit` \
+             planned changes, `changes_count` all of them; `output` writes the whole \
+             response to a file. `outcome` distinguishes refused requests, verified \
+             completion, partial results and uncertain commits. Inspect the live board \
+             before retrying a partial or uncertain apply.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "schematic": { "type": "string", "description": "Saved root .kicad_sch path" },
+                    "board": { "type": "string", "description": "Matching .kicad_pcb path currently open in KiCad" },
+                    "dry_run": { "type": "boolean", "description": "Plan without changing the board", "default": true },
+                    "expected_plan_revision": { "type": "string", "description": "Required for apply; exact revision returned by the latest dry run" },
+                    "acknowledged_net_changes": {
+                        "type": "array",
+                        "description": "Routed pad net changes to plan anyway, each a routed_pad_net_change diagnostic's reference and net_change; one the plan does not report is a conflict",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "reference": { "type": "string" },
+                                "pad": { "type": "string" },
+                                "from": { "type": "string" },
+                                "to": { "type": "string" }
+                            },
+                            "required": ["reference", "pad", "from", "to"]
+                        }
+                    },
+                    "delete_footprints_without_symbols": { "type": "boolean", "description": "Delete each unlocked footprint no symbol matched, the footprints of symbols marked Exclude from board included, apart from board-only ones, in the same commit; the dry run plans them as delete changes", "default": false },
+                    "limit": { "type": "integer", "minimum": 0, "description": "Maximum planned changes to list; the plan and its revision stay whole", "default": 50 },
+                    "output": { "type": "string", "minLength": 1, "description": "Optional path to write the whole response JSON, every change listed" }
+                },
+                "required": ["schematic", "board"]
+            }),
+            |args, ctx| async move {
+                handle_update_pcb_from_schematic(args, ctx).await
+            }
+        )
+        .with_board_access(crate::tools::BoardAccess::LiveOnly)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ExportedDesign {
     /// UUID of the requested root schematic sheet, used to normalize

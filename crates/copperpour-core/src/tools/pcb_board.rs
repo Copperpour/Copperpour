@@ -51,9 +51,9 @@ use zones::handle_add_zone;
 
 use crate::tool;
 use crate::tools::board_source;
-use crate::tools::sch_hierarchy::PAPER_SIZES;
 use crate::tools::title_block_args;
 use crate::tools::ToolDef;
+use crate::tools::PAPER_SIZES;
 use serde_json::json;
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────

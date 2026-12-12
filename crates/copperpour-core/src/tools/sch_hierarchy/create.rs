@@ -99,44 +99,4 @@ fn ownership_report(
     }
 }
 
-/// Paper sizes KiCad accepts in a `(paper …)` node, with their landscape
-/// dimensions in mm — reported back so the caller can sanity-check the layout
-/// against the frame instead of discovering the overflow at print time.
-pub(crate) const PAPER_SIZES: &[(&str, f64, f64)] = &[
-    ("A0", 1189.0, 841.0),
-    ("A1", 841.0, 594.0),
-    ("A2", 594.0, 420.0),
-    ("A3", 420.0, 297.0),
-    ("A4", 297.0, 210.0),
-    ("A5", 210.0, 148.0),
-    ("A", 279.4, 215.9),
-    ("B", 431.8, 279.4),
-    ("C", 558.8, 431.8),
-    ("D", 863.6, 558.8),
-    ("E", 1117.6, 863.6),
-    ("USLetter", 279.4, 215.9),
-    ("USLegal", 355.6, 215.9),
-    ("USLedger", 431.8, 279.4),
-];
-
-/// Landscape width and height of a named paper size, or the `invalid_argument`
-/// refusal naming every size that would have worked.
-pub(crate) fn paper_dimensions(size: &str) -> Result<(f64, f64), CallToolResult> {
-    match PAPER_SIZES.iter().find(|(n, _, _)| *n == size) {
-        Some(&(_, w, h)) => Ok((w, h)),
-        None => {
-            let valid = PAPER_SIZES
-                .iter()
-                .map(|(n, _, _)| *n)
-                .collect::<Vec<_>>()
-                .join(", ");
-            Err(CallToolResult::error_kind(
-                crate::mcp::error::ToolErrorKind::InvalidArgument {
-                    field: "size".into(),
-                    reason: format!("unknown paper size '{size}'; valid: {valid}"),
-                },
-                format!("Argument 'size' is invalid: unknown paper size '{size}'; valid: {valid}"),
-            ))
-        }
-    }
-}
+pub(crate) use copperpour_tool_api::tools::title_block_args::{paper_dimensions, PAPER_SIZES};

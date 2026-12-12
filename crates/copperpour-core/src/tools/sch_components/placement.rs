@@ -5,6 +5,7 @@ use super::readback::{
     tool_error_summary, wants_verbose, ComponentTargetUnit,
 };
 use crate::mcp::protocol::CallToolResult;
+use crate::tools::lcsc_catalog::{CatalogLookup, LcscCatalogProvider, LcscPartInfo};
 use crate::tools::{
     get_path, invalid_arg, opt_bool_flag, opt_str, opt_u32, require_f64, require_str, ToolContext,
 };
@@ -81,7 +82,7 @@ pub(crate) async fn handle_add_schematic_component(
 
     let lcsc_id = opt_str(args, "lcsc_id");
     let fields = args["fields"].as_object();
-    let catalog = crate::sourcing::LcscCatalog::resolve(args, _ctx);
+    let catalog = _ctx.placement_catalog(args);
     let extras = ComponentPlacementExtras {
         lcsc_id,
         fields,
@@ -364,7 +365,7 @@ pub(crate) struct ComponentPlacementExtras<'a> {
     pub fields: Option<&'a serde_json::Map<String, serde_json::Value>>,
     /// Where the LCSC number's MPN, manufacturer, datasheet and description
     /// come from. `None` skips the lookup, as templates do.
-    pub catalog: Option<&'a crate::sourcing::LcscCatalog>,
+    pub catalog: Option<&'a dyn LcscCatalogProvider>,
 }
 
 /// Place one symbol into `sch`: embeds the lib_symbols definition, validates
@@ -573,9 +574,9 @@ pub(crate) fn place_one_component(
         }
 
         if let Some(catalog) = extras.catalog {
-            let lookup = catalog.part_info(&lcsc);
+            let lookup = catalog.lookup_part_info(&lcsc);
             lcsc_catalog = Some(placement_catalog_report(&lookup, catalog));
-            if let crate::sourcing::Lookup::Read(Some(info)) = lookup {
+            if let CatalogLookup::Read(Some(info)) = lookup {
                 if !info.mfr_part.is_empty()
                     && (sym.property("MPN").is_none() || sym.property("MPN") == Some(""))
                 {
@@ -663,11 +664,11 @@ pub(crate) fn place_one_component(
 /// What the catalog gave for a placed symbol's LCSC number: `{ read, path,
 /// reason }` as every catalog report, plus `part_found` when it was read.
 fn placement_catalog_report(
-    lookup: &crate::sourcing::Lookup<Option<crate::sourcing::JlcpchPartInfo>>,
-    catalog: &crate::sourcing::LcscCatalog,
+    lookup: &CatalogLookup<Option<LcscPartInfo>>,
+    catalog: &dyn LcscCatalogProvider,
 ) -> serde_json::Value {
-    let mut report = lookup.report(catalog);
-    if let crate::sourcing::Lookup::Read(part) = lookup {
+    let mut report = lookup.report_for_path(catalog.path());
+    if let CatalogLookup::Read(part) = lookup {
         report["part_found"] = json!(part.is_some());
     }
     report
