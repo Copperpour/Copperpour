@@ -235,12 +235,23 @@ pub(super) async fn handle_query_traces(
     args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    let net = args["net_name"].as_str().map(String::from);
-    let layer = args["layer"].as_str().map(String::from);
+    let net = match super::optional_str_arg(args, "net_name") {
+        Ok(value) => value,
+        Err(refusal) => return Ok(refusal),
+    };
+    let layer = match super::optional_str_arg(args, "layer") {
+        Ok(value) => value,
+        Err(refusal) => return Ok(refusal),
+    };
 
-    let tracks = ipc!(ctx, args, |c| {
-        c.get_tracks(net.as_deref(), layer.as_deref())
-    });
+    let tracks = match super::query_live_board("query_traces", args, ctx, move |c, document| {
+        c.get_tracks_in(document, net.as_deref(), layer.as_deref())
+    })
+    .await?
+    {
+        Ok(tracks) => tracks,
+        Err(refusal) => return Ok(refusal),
+    };
 
     let items: Vec<serde_json::Value> = tracks
         .iter()

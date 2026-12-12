@@ -129,12 +129,18 @@ pub(super) async fn handle_query_vias(
     args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    let net = match &args["net_name"] {
-        serde_json::Value::Null => None,
-        serde_json::Value::String(net) => Some(net.clone()),
-        _ => return Ok(crate::tools::invalid_arg("net_name", "must be a string")),
+    let net = match super::optional_str_arg(args, "net_name") {
+        Ok(value) => value,
+        Err(refusal) => return Ok(refusal),
     };
-    let vias = ipc!(ctx, args, |c, document| c.get_vias_in(document));
+    let vias = match super::query_live_board("query_vias", args, ctx, |c, document| {
+        c.get_vias_in(document)
+    })
+    .await?
+    {
+        Ok(vias) => vias,
+        Err(refusal) => return Ok(refusal),
+    };
     let vias: Vec<_> = vias
         .into_iter()
         .filter(|via| net.as_deref().is_none_or(|net| via.net_name == net))

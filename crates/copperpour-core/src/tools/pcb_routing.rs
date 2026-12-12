@@ -71,6 +71,10 @@ mod routing_preflight_tests;
 #[path = "pcb_routing/tests/zone_net_format_tests.rs"]
 mod zone_net_format_tests;
 
+#[cfg(test)]
+#[path = "pcb_routing/tests/query_routing_tests.rs"]
+mod query_routing_tests;
+
 pub fn tools() -> Vec<ToolDef> {
     vec![
         tool!(
@@ -540,6 +544,97 @@ fn routing_dimension(
 fn routing_zone_refill() -> serde_json::Value {
     // Unlike Specctra import, an ordinary routing call has no zone inventory.
     json!({ "remedy": zone_refill_remedy!(routing) })
+}
+
+fn optional_str_arg(
+    args: &serde_json::Value,
+    field: &str,
+) -> Result<Option<String>, CallToolResult> {
+    match &args[field] {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(value) => Ok(Some(value.clone())),
+        _ => Err(invalid_arg(field, "must be a string")),
+    }
+}
+
+/// Run a read-only live-board IPC query against the bound document for
+/// `args["board"]`, typing `AS_BUSY` and `AS_NOT_READY` refusals as
+/// `editor_unavailable` with read-only recovery guidance instead of a generic
+/// `handler_error`.
+async fn query_live_board<T, F>(
+    tool: &str,
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+    f: F,
+) -> anyhow::Result<Result<T, CallToolResult>>
+where
+    T: Send + 'static,
+    F: FnOnce(
+            &copperpour_ipc::client::KiCadIpcClient,
+            copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+        ) -> anyhow::Result<T>
+        + Send
+        + 'static,
+{
+    let requested_board = crate::tools::get_path(args, "board")?;
+    match crate::tools::with_bound_board_ipc_classified(ctx, &requested_board, f).await? {
+        Ok(crate::tools::BoardBinding::Bound(value)) => Ok(Ok(value)),
+        Ok(crate::tools::BoardBinding::Unserved { absence, message }) => {
+            Ok(Err(crate::tools::ipc_unserved_result(absence, &message)))
+        }
+        Err(failure) => Ok(Err(ipc_read_failure_result(tool, failure))),
+    }
+}
+
+fn ipc_read_failure_result(tool: &str, failure: copperpour_ipc::IpcFailure) -> CallToolResult {
+    if let copperpour_ipc::IpcFailure::Rejected {
+        message,
+        status: Some(status),
+    } = &failure
+    {
+        if crate::tools::pcb_board::UNREADY_STATUSES.contains(&status.as_str()) {
+            let (cause_text, advice) = crate::tools::pcb_board::unready(status);
+            let cause = if status == "AS_NOT_READY" {
+                "kicad_not_ready"
+            } else {
+                "kicad_api_rejection"
+            };
+            let recovery = crate::mcp::error::RecoveryGuidance {
+                cause: cause.to_string(),
+                observed: format!(
+                    "{cause_text} ({status}) and could not serve {tool}. The board was not modified."
+                ),
+                evidence: json!({ "message": message, "status": status }),
+                mutation_outcome: "none".to_string(),
+                retry_safe: true,
+                retry_prerequisites: vec![advice.to_string()],
+                next_steps: vec![
+                    crate::mcp::error::RecoveryStep {
+                        actor: "user".to_string(),
+                        action: advice.to_string(),
+                        tool: None,
+                    },
+                    crate::mcp::error::RecoveryStep {
+                        actor: "agent".to_string(),
+                        action: format!("Retry {tool} once KiCad is ready."),
+                        tool: Some(tool.to_string()),
+                    },
+                ],
+                troubleshooting_url: None,
+            };
+            return CallToolResult::error_kind_with_recovery(
+                crate::mcp::error::ToolErrorKind::EditorUnavailable {
+                    editor: "pcb".to_string(),
+                    reason: message.clone(),
+                },
+                format!(
+                    "{cause_text} ({status}), so {tool} could not read the live board: {message}. {advice}"
+                ),
+                recovery,
+            );
+        }
+    }
+    crate::tools::ipc_failure_result(failure)
 }
 
 /// `add_copper_pour` is an alias of `add_zone`; both build the same zone
