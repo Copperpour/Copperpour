@@ -22,9 +22,7 @@ reported as with an English KiCad:
 - `run_design_review` returns the `INCOMPLETE` verdict.
 - `update_pcb_from_schematic` still applies the commit, and its reply has
   `isError: true`, a `partial` outcome and an `acknowledged_apply_unchecked`
-  diagnostic. Without symbolic links (Windows) its DRC checks the synced board
-  alone, where KiCad never finds a root schematic, so this is every acknowledged
-  apply there, as it already was with an English KiCad.
+  diagnostic.
 
 `schematic_parity_diagnostic` now begins "kicad-cli did not run the schematic
 parity test for …" instead of quoting kicad-cli's English message. Test whether

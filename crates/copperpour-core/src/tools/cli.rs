@@ -1305,43 +1305,201 @@ pub async fn run_drc_with(
 /// board's name is the candidate: the project's netclasses, custom rules and
 /// schematic (for parity) apply, and nothing in the project is written.
 ///
+/// Without symbolic links (Windows), the view is built from copies instead:
+/// see `run_drc_in_copied_view`.
+///
 /// With `skip_creepage`, the view's `.kicad_dru` is the project's without its
 /// creepage constraints, as in [`run_drc_with`]; the report says
 /// `creepage_skipped` when there were constraints to leave out.
-///
-/// The second value says whether the source project's rules applied. It is
-/// `false` only on a platform without symbolic links, where the candidate is
-/// checked on its own as before.
 pub async fn run_drc_as_project(
     cli: &str,
     candidate: &Path,
     project_board: &Path,
     skip_creepage: bool,
-) -> Result<(DrcReport, bool)> {
+) -> Result<DrcReport> {
+    let rules = if skip_creepage {
+        std::fs::read_to_string(project_board.with_extension("kicad_dru"))
+            .ok()
+            .and_then(|dru| strip_creepage_constraints(&dru))
+    } else {
+        None
+    };
     #[cfg(unix)]
-    {
-        let rules = if skip_creepage {
-            std::fs::read_to_string(project_board.with_extension("kicad_dru"))
-                .ok()
-                .and_then(|dru| strip_creepage_constraints(&dru))
-        } else {
-            None
-        };
+    let mut report = {
         let (view, checked) = project_view(project_board, candidate, rules.as_deref())?;
-        let mut report = run_drc_checking(cli, candidate, &checked, project_board, false).await?;
-        report.creepage_skipped = rules.is_some();
+        let report = run_drc_checking(cli, candidate, &checked, project_board, false).await?;
         drop(view);
-        Ok((report, true))
-    }
+        report
+    };
     #[cfg(not(unix))]
-    {
-        let _ = (project_board, skip_creepage);
-        warn!("checking a candidate under its project's rules needs symbolic links; checking it alone");
-        Ok((
-            run_drc_checking(cli, candidate, candidate, candidate, false).await?,
-            false,
-        ))
+    let mut report =
+        run_drc_in_copied_view(cli, candidate, project_board, rules.as_deref()).await?;
+    report.creepage_skipped = rules.is_some();
+    Ok(report)
+}
+
+/// [`run_drc_as_project`] where symbolic links are not available (#1387):
+/// kicad-cli checks a copy of `candidate` under `project_board`'s file name in
+/// a temporary directory that also holds copies of the project's `.kicad_pro`,
+/// its `.kicad_dru` (or `rules`, when given), and its root schematic with
+/// every sheet file of its hierarchy where KiCad's loader looks for it.
+///
+/// A hierarchy that cannot be copied as KiCad would load it (a sheet file
+/// missing or unreadable, or a relative one outside the project directory)
+/// leaves the schematic out, and parity is reported as not run with the
+/// reason: a root without its sheets would turn their footprints into false
+/// parity findings.
+/// The directory is removed when the check ends, also when it fails; nothing
+/// in the project is written.
+#[cfg(any(not(unix), test))]
+async fn run_drc_in_copied_view(
+    cli: &str,
+    candidate: &Path,
+    project_board: &Path,
+    rules: Option<&str>,
+) -> Result<DrcReport> {
+    let view = tempfile::Builder::new()
+        .prefix("copperpour-drc-")
+        .tempdir()
+        .context("create DRC project copy")?;
+    let board = view
+        .path()
+        .join(project_board.file_name().context("board file name")?);
+    std::fs::copy(candidate, &board).with_context(|| format!("copy {}", candidate.display()))?;
+    copy_if_present(
+        &project_board.with_extension("kicad_pro"),
+        &board.with_extension("kicad_pro"),
+    )?;
+    match rules {
+        Some(rules) => {
+            std::fs::write(board.with_extension("kicad_dru"), rules).context("write DRC rules")?
+        }
+        None => copy_if_present(
+            &project_board.with_extension("kicad_dru"),
+            &board.with_extension("kicad_dru"),
+        )?,
     }
+    let left_out = copy_schematic_hierarchy(project_board, view.path())?;
+    let mut report = run_drc_checking(cli, candidate, &board, project_board, false).await?;
+    if let Some(reason) = left_out {
+        report.schematic_parity = None;
+        report.schematic_parity_diagnostic = Some(format!(
+            "kicad-cli did not run the schematic parity test for {}: the project's schematic \
+             could not be copied beside the board it checked ({reason})",
+            copperpour_sexp::paths::display_path(project_board)
+        ));
+    }
+    drop(view);
+    Ok(report)
+}
+
+#[cfg(any(not(unix), test))]
+fn copy_if_present(from: &Path, to: &Path) -> Result<()> {
+    match std::fs::copy(from, to) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("copy {}", from.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Copies the root schematic of `project_board`'s project and its sheet files
+/// into `view` for [`run_drc_in_copied_view`], each where KiCad looks for it
+/// from the copied root: a relative `Sheetfile` from the directory of the copy
+/// that places it. A sheet named by an absolute path, and the sheets under it,
+/// are read in place and need no copy. `Some(reason)` when the hierarchy
+/// cannot be copied as KiCad would load it, including when its root is absent;
+/// then nothing is copied.
+#[cfg(any(not(unix), test))]
+fn copy_schematic_hierarchy(project_board: &Path, view: &Path) -> Result<Option<String>> {
+    use crate::tools::sch_hierarchy::{load_saved_hierarchy, SavedHierarchyError};
+    use copperpour_sexp::{paths::display_path, SexpNode};
+    use std::path::Component;
+
+    let root = std::path::absolute(parity_root_schematic(project_board))
+        .with_context(|| format!("resolve {}", project_board.display()))?;
+    let hierarchy = match load_saved_hierarchy(&root) {
+        Ok(hierarchy) => hierarchy,
+        Err(SavedHierarchyError::Missing { path }) => {
+            return Ok(Some(format!(
+                "sheet file {} does not exist",
+                display_path(&path)
+            )))
+        }
+        Err(SavedHierarchyError::Invalid { path, reason }) => {
+            return Ok(Some(format!("{}: {reason}", display_path(&path))))
+        }
+    };
+    if let Some(file) = hierarchy
+        .files
+        .iter()
+        .find(|file| file.tree.head() != Some("kicad_sch"))
+    {
+        return Ok(Some(format!(
+            "{} is not a KiCad schematic",
+            display_path(&file.path)
+        )));
+    }
+    // (where the copy goes in the view, the file it copies)
+    let mut pending = vec![(
+        PathBuf::from(root.file_name().context("schematic name")?),
+        root,
+    )];
+    let mut copies = std::collections::BTreeMap::new();
+    while let Some((place, path)) = pending.pop() {
+        let canonical = path
+            .canonicalize()
+            .with_context(|| format!("resolve {}", path.display()))?;
+        let file = hierarchy
+            .files
+            .iter()
+            .find(|file| file.canonical == canonical)
+            .with_context(|| format!("{} is not in the hierarchy read", path.display()))?;
+        copies.insert(place.clone(), &file.content);
+        let sheetfiles = file.tree.find_all("sheet").into_iter().filter_map(|sheet| {
+            sheet
+                .find_all("property")
+                .into_iter()
+                .find(|p| p.get(1).and_then(SexpNode::as_str) == Some("Sheetfile"))
+                .and_then(|p| p.get(2))
+                .and_then(SexpNode::as_str)
+        });
+        for sheetfile in sheetfiles {
+            if Path::new(sheetfile).is_absolute() {
+                continue;
+            }
+            let mut child = PathBuf::new();
+            for component in place
+                .parent()
+                .unwrap_or(Path::new(""))
+                .join(sheetfile)
+                .components()
+            {
+                match component {
+                    Component::Normal(part) => child.push(part),
+                    Component::CurDir => {}
+                    Component::ParentDir if child.pop() => {}
+                    _ => {
+                        return Ok(Some(format!(
+                            "sheet file {sheetfile} placed in {} is outside the project directory",
+                            display_path(&path)
+                        )))
+                    }
+                }
+            }
+            pending.push((
+                child,
+                path.parent().unwrap_or(Path::new("")).join(sheetfile),
+            ));
+        }
+    }
+    for (place, content) in copies {
+        let copy = view.join(place);
+        let parent = copy.parent().unwrap_or(view);
+        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+        std::fs::write(&copy, content).with_context(|| format!("write {}", copy.display()))?;
+    }
+    Ok(None)
 }
 
 /// Runs kicad-cli's DRC on `checked_pcb`, the path kicad-cli is given, and
@@ -4877,11 +5035,9 @@ mod creepage_view_tests {
             ),
             "@exit /b 1\r\n",
         );
-        let (report, applied) =
-            run_drc_as_project(cli.to_str().unwrap(), &candidate, &board, false)
-                .await
-                .unwrap();
-        assert!(applied);
+        let report = run_drc_as_project(cli.to_str().unwrap(), &candidate, &board, false)
+            .await
+            .unwrap();
         assert!(!report.creepage_skipped);
         // Parity reads the source project's schematic, so an unchecked
         // parity names that schematic, not one beside the candidate.
@@ -4954,10 +5110,9 @@ mod creepage_view_tests {
         let cli = cli.to_str().unwrap();
         let rules_seen = || std::fs::read_to_string(seen.path().join("rules")).unwrap();
 
-        let (report, applied) = run_drc_as_project(cli, &candidate, &board, true)
+        let report = run_drc_as_project(cli, &candidate, &board, true)
             .await
             .unwrap();
-        assert!(applied);
         assert!(report.creepage_skipped);
         let checked = rules_seen();
         assert_eq!(checked, strip_creepage_constraints(RULES).unwrap());
@@ -4968,7 +5123,7 @@ mod creepage_view_tests {
         assert!(!checked.contains("creepage"), "{checked}");
         assert_eq!(std::fs::read_to_string(&dru).unwrap(), RULES);
 
-        let (report, _) = run_drc_as_project(cli, &candidate, &board, false)
+        let report = run_drc_as_project(cli, &candidate, &board, false)
             .await
             .unwrap();
         assert!(!report.creepage_skipped);
@@ -4979,7 +5134,7 @@ mod creepage_view_tests {
         );
 
         std::fs::write(&dru, NO_CREEPAGE).unwrap();
-        let (report, _) = run_drc_as_project(cli, &candidate, &board, true)
+        let report = run_drc_as_project(cli, &candidate, &board, true)
             .await
             .unwrap();
         assert!(
@@ -5075,11 +5230,9 @@ mod creepage_view_tests {
             "@exit /b 1\r\n",
         );
 
-        let (report, applied) =
-            run_drc_as_project(cli.to_str().unwrap(), &candidate, &board, false)
-                .await
-                .unwrap();
-        assert!(applied);
+        let report = run_drc_as_project(cli.to_str().unwrap(), &candidate, &board, false)
+            .await
+            .unwrap();
         assert!(report.violations.is_empty());
         assert_eq!(
             std::fs::read(&existing_report).unwrap(),
@@ -5096,5 +5249,371 @@ mod creepage_view_tests {
             b"OLD-REPORT",
             "skip_creepage view must not overwrite project <board>.drc.json"
         );
+    }
+}
+
+/// #1387: the project view built from copies where symbolic links are not
+/// available, with a KiCad-saved hierarchy: the root places `bank.kicad_sch`
+/// twice, and `bank.kicad_sch` places `cell.kicad_sch` twice.
+#[cfg(test)]
+mod copied_view_tests {
+    use super::*;
+
+    const ROOT: &str =
+        include_str!("../../tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch");
+    const BANK: &str =
+        include_str!("../../tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch");
+    const CELL: &str =
+        include_str!("../../tests/fixtures/annotate_nested_hierarchy/cell.kicad_sch");
+    const PROJECT: &str =
+        include_str!("../../tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_pro");
+    const RULES: &str = "(version 1)\n(rule \"mains\"\n\t(constraint clearance (min 40mm)))\n";
+
+    /// The project in `dir` with the root placing its bank sheet as
+    /// `sheetfile`, the bank written at `bank_at` and its cell sheet beside it;
+    /// returns the board.
+    fn project(dir: &Path, sheetfile: &str, bank_at: &Path) -> PathBuf {
+        let board = dir.join("nested_pages.kicad_pcb");
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(&board, "(kicad_pcb source)").unwrap();
+        std::fs::write(board.with_extension("kicad_pro"), PROJECT).unwrap();
+        std::fs::write(board.with_extension("kicad_dru"), RULES).unwrap();
+        let root = ROOT.replace(
+            "(property \"Sheetfile\" \"bank.kicad_sch\"",
+            &format!("(property \"Sheetfile\" \"{sheetfile}\""),
+        );
+        std::fs::write(board.with_extension("kicad_sch"), root).unwrap();
+        std::fs::create_dir_all(bank_at.parent().unwrap()).unwrap();
+        std::fs::write(bank_at, BANK).unwrap();
+        std::fs::write(bank_at.with_file_name("cell.kicad_sch"), CELL).unwrap();
+        board
+    }
+
+    fn candidate(dir: &Path) -> PathBuf {
+        let candidate = dir.join("routed.kicad_pcb");
+        std::fs::write(&candidate, "(kicad_pcb candidate)").unwrap();
+        candidate
+    }
+
+    /// Copies the directory of the board it is given to `seen/view`, then
+    /// writes an empty report, as KiCad does whether or not parity ran.
+    #[cfg(unix)]
+    fn recording_cli(seen: &Path) -> PathBuf {
+        test_support::write_script(
+            seen,
+            "drc-copy-probe",
+            &format!(
+                "#!/bin/sh\nprev=\nfor a; do [ \"$prev\" = --output ] && out=\"$a\"; prev=\"$a\"; last=\"$a\"; done\n\
+                 rm -rf '{seen}/view'; cp -R \"$(dirname \"$last\")\" '{seen}/view'\n\
+                 printf '%s' \"$last\" > '{seen}/board'\n\
+                 printf '%s' '{{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}}' > \"$out\"\nexit 0\n",
+                seen = seen.display()
+            ),
+            "@exit /b 1\r\n",
+        )
+    }
+
+    /// Every file under `dir` with its bytes, by path relative to `dir`.
+    #[cfg(unix)]
+    fn files(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = std::collections::BTreeMap::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(next) = pending.pop() {
+            for entry in std::fs::read_dir(next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    let bytes = std::fs::read(&path).unwrap();
+                    found.insert(path.strip_prefix(dir).unwrap().to_path_buf(), bytes);
+                }
+            }
+        }
+        found
+    }
+
+    /// The candidate under the board's name, the project's files, the root
+    /// and every sheet where KiCad looks for it (the cell from the bank's
+    /// directory): parity runs, the rules are the project's or the given ones,
+    /// and the project is not written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn copies_the_project_and_its_whole_hierarchy() {
+        let project_dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let seen = tempfile::tempdir().unwrap();
+        let board = project(
+            project_dir.path(),
+            "sub/bank.kicad_sch",
+            &project_dir.path().join("sub/bank.kicad_sch"),
+        );
+        let before = files(project_dir.path());
+        let candidate = candidate(elsewhere.path());
+        let cli = recording_cli(seen.path());
+        let cli = cli.to_str().unwrap();
+
+        let report = run_drc_in_copied_view(cli, &candidate, &board, None)
+            .await
+            .unwrap();
+
+        assert_eq!(report.schematic_parity.as_ref().map(Vec::len), Some(0));
+        assert_eq!(report.schematic_parity_diagnostic, None);
+        let mut expected = before.clone();
+        expected.insert(
+            "nested_pages.kicad_pcb".into(),
+            b"(kicad_pcb candidate)".to_vec(),
+        );
+        assert_eq!(files(&seen.path().join("view")), expected);
+        let checked = PathBuf::from(std::fs::read_to_string(seen.path().join("board")).unwrap());
+        assert!(!checked.parent().unwrap().exists(), "the copy is removed");
+        assert_eq!(files(project_dir.path()), before);
+
+        run_drc_in_copied_view(cli, &candidate, &board, Some("(version 1)\n"))
+            .await
+            .unwrap();
+        let view = files(&seen.path().join("view"));
+        assert_eq!(view[Path::new("nested_pages.kicad_dru")], b"(version 1)\n");
+        assert_eq!(files(project_dir.path()), before);
+    }
+
+    /// Each sheet is copied where KiCad looks for it from the copied root, or
+    /// read in place when named by an absolute path. A sheet that is missing,
+    /// unreadable or outside the project leaves the schematic out: parity is
+    /// not run, never a zero, and the reason is given.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sheets_are_copied_where_kicad_looks_or_parity_is_not_run() {
+        let outer = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let seen = tempfile::tempdir().unwrap();
+        let project_dir = outer.path().join("project");
+        let outside = outer.path().join("bank.kicad_sch");
+        let inside = project_dir.join("bank.kicad_sch");
+        let in_sub = project_dir.join("sub/bank.kicad_sch");
+        let candidate = candidate(elsewhere.path());
+        let cli = recording_cli(seen.path());
+        let in_sub_display = in_sub.display().to_string();
+        let always = [
+            "nested_pages.kicad_pcb",
+            "nested_pages.kicad_pro",
+            "nested_pages.kicad_dru",
+            "nested_pages.kicad_sch",
+        ];
+        for (sheetfile, bank_at, bank, copies, reason) in [
+            (
+                "sub/../bank.kicad_sch",
+                &inside,
+                BANK,
+                &["bank.kicad_sch", "cell.kicad_sch"][..],
+                None,
+            ),
+            (outside.to_str().unwrap(), &outside, BANK, &[][..], None),
+            (
+                "sub/bank.kicad_sch",
+                &outside,
+                BANK,
+                &[][..],
+                Some("does not exist"),
+            ),
+            (
+                "../bank.kicad_sch",
+                &outside,
+                BANK,
+                &[][..],
+                Some("is outside the project directory"),
+            ),
+            (
+                "sub/bank.kicad_sch",
+                &in_sub,
+                "(kicad_sch",
+                &[][..],
+                Some(in_sub_display.as_str()),
+            ),
+            (
+                "sub/bank.kicad_sch",
+                &in_sub,
+                "(kicad_pcb source)",
+                &[][..],
+                Some("is not a KiCad schematic"),
+            ),
+        ] {
+            let _ = std::fs::remove_dir_all(&project_dir);
+            let _ = std::fs::remove_file(&outside);
+            let board = project(&project_dir, sheetfile, bank_at);
+            std::fs::write(bank_at, bank).unwrap();
+            // A `..` step is resolved on disk, as from a sheet that lives in it.
+            std::fs::create_dir_all(project_dir.join("sub")).unwrap();
+
+            let report = run_drc_in_copied_view(cli.to_str().unwrap(), &candidate, &board, None)
+                .await
+                .unwrap();
+
+            let diagnostic = report.schematic_parity_diagnostic.unwrap_or_default();
+            let names: Vec<PathBuf> = files(&seen.path().join("view")).into_keys().collect();
+            match reason {
+                None => {
+                    let parity = report.schematic_parity.as_ref().map(Vec::len);
+                    assert_eq!(parity, Some(0), "{sheetfile}: {diagnostic}");
+                    let mut expected: Vec<PathBuf> =
+                        always.iter().chain(copies).map(PathBuf::from).collect();
+                    expected.sort();
+                    assert_eq!(names, expected, "{sheetfile}");
+                }
+                Some(reason) => {
+                    assert!(report.schematic_parity.is_none(), "{sheetfile}");
+                    assert!(
+                        diagnostic.contains("could not be copied") && diagnostic.contains(reason),
+                        "{sheetfile}: {diagnostic}"
+                    );
+                    assert!(
+                        !names.contains(&PathBuf::from("nested_pages.kicad_sch")),
+                        "{sheetfile}: the root is left out"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Without a root schematic or project files, the candidate is still
+    /// checked. A root saved during the DRC was absent from the checked view.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_board_without_a_schematic_reports_the_missing_root() {
+        let project_dir = tempfile::tempdir().unwrap();
+        let seen = tempfile::tempdir().unwrap();
+        let board = project_dir.path().join("b.kicad_pcb");
+        std::fs::write(&board, "(kicad_pcb source)").unwrap();
+        let candidate = candidate(seen.path());
+        let record = recording_cli(seen.path());
+        let root = board.with_extension("kicad_sch");
+        let cli = test_support::write_script(
+            seen.path(),
+            "drc-with-late-root",
+            &format!(
+                "#!/bin/sh\ncp '{fixture}' '{root}' || exit 4\nexec '{record}' \"$@\"\n",
+                fixture = concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch"
+                ),
+                root = root.display(),
+                record = record.display(),
+            ),
+            "@exit /b 1\r\n",
+        );
+
+        let report = run_drc_in_copied_view(cli.to_str().unwrap(), &candidate, &board, None)
+            .await
+            .unwrap();
+
+        assert!(root.is_file());
+        assert!(report.schematic_parity.is_none());
+        let diagnostic = report.schematic_parity_diagnostic.unwrap();
+        assert!(
+            diagnostic.contains(&root.display().to_string())
+                && diagnostic.contains("does not exist"),
+            "{diagnostic}"
+        );
+        let view: Vec<PathBuf> = files(&seen.path().join("view")).into_keys().collect();
+        assert_eq!(view, vec![PathBuf::from("b.kicad_pcb")]);
+    }
+
+    /// The copy is removed when kicad-cli fails too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_copy_is_removed_when_kicad_cli_fails() {
+        let project_dir = tempfile::tempdir().unwrap();
+        let seen = tempfile::tempdir().unwrap();
+        let board = project(
+            project_dir.path(),
+            "bank.kicad_sch",
+            &project_dir.path().join("bank.kicad_sch"),
+        );
+        let candidate = candidate(seen.path());
+        let cli = test_support::write_script(
+            seen.path(),
+            "drc-fails",
+            &format!(
+                "#!/bin/sh\nfor a; do last=\"$a\"; done\nprintf '%s' \"$last\" > '{seen}/board'\nexit 3\n",
+                seen = seen.path().display()
+            ),
+            "@exit /b 1\r\n",
+        );
+
+        let error = run_drc_in_copied_view(cli.to_str().unwrap(), &candidate, &board, None)
+            .await
+            .unwrap_err();
+
+        assert!(format!("{error:#}").contains("exited with 3"), "{error:#}");
+        let checked = PathBuf::from(std::fs::read_to_string(seen.path().join("board")).unwrap());
+        assert!(
+            checked.ends_with("nested_pages.kicad_pcb"),
+            "{}",
+            checked.display()
+        );
+        assert!(!checked.parent().unwrap().exists(), "the copy is removed");
+    }
+
+    /// On every platform, a candidate elsewhere under another name is checked
+    /// under the board's name with the project's files and its whole
+    /// hierarchy, sheets in a subdirectory included. Before #1387, Windows
+    /// checked it alone.
+    #[tokio::test]
+    async fn a_candidate_is_checked_with_the_projects_rules_and_hierarchy() {
+        let project_dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let seen = tempfile::tempdir().unwrap();
+        let board = project(
+            project_dir.path(),
+            "sub/bank.kicad_sch",
+            &project_dir.path().join("sub/bank.kicad_sch"),
+        );
+        // `apply_specctra_ses` passes the canonical board path, which is a
+        // verbatim `\\?\` path on Windows.
+        let board = board.canonicalize().unwrap();
+        let candidate = candidate(elsewhere.path());
+        // Records the board, project and rules files named like the board it
+        // is given, and reports a parity finding unless the root and both
+        // sheets are where KiCad looks for them.
+        let finding = r#"[{"type":"missing_footprint","description":"sheet not loaded","severity":"warning","items":[]}]"#;
+        let cli = test_support::write_script(
+            seen.path(),
+            "drc-hierarchy-probe",
+            &format!(
+                "#!/bin/sh\nprev=\nfor a; do [ \"$prev\" = --output ] && out=\"$a\"; prev=\"$a\"; last=\"$a\"; done\n\
+                 dir=$(dirname \"$last\"); stem=\"${{last%.kicad_pcb}}\"\n\
+                 cp \"$last\" '{seen}/board'; cp \"$stem.kicad_pro\" '{seen}/project'; cp \"$stem.kicad_dru\" '{seen}/rules'\n\
+                 parity='{finding}'\n\
+                 [ -f \"$stem.kicad_sch\" ] && [ -f \"$dir/sub/bank.kicad_sch\" ] && [ -f \"$dir/sub/cell.kicad_sch\" ] && parity='[]'\n\
+                 printf '{{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":%s}}' \"$parity\" > \"$out\"\nexit 0\n",
+                seen = seen.path().display()
+            ),
+            &format!(
+                "@echo off\r\n:loop\r\nif \"%~1\"==\"\" goto run\r\nif \"%~1\"==\"--output\" set \"out=%~2\"\r\n\
+                 set \"board=%~1\"\r\nshift\r\ngoto loop\r\n:run\r\n\
+                 for %%F in (\"%board%\") do set \"dir=%%~dpF\"\r\n\
+                 for %%F in (\"%board%\") do set \"stem=%%~dpnF\"\r\n\
+                 copy /Y \"%board%\" \"{seen}\\board\" >nul || exit /b 4\r\n\
+                 copy /Y \"%stem%.kicad_pro\" \"{seen}\\project\" >nul || exit /b 4\r\n\
+                 copy /Y \"%stem%.kicad_dru\" \"{seen}\\rules\" >nul || exit /b 4\r\n\
+                 if not exist \"%stem%.kicad_sch\" goto unchecked\r\n\
+                 if not exist \"%dir%sub\\bank.kicad_sch\" goto unchecked\r\n\
+                 if not exist \"%dir%sub\\cell.kicad_sch\" goto unchecked\r\n\
+                 echo {{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":[]}}> \"%out%\"\r\nexit /b 0\r\n\
+                 :unchecked\r\n\
+                 echo {{\"violations\":[],\"unconnected_items\":[],\"schematic_parity\":{finding}}}> \"%out%\"\r\nexit /b 0\r\n",
+                seen = seen.path().display()
+            ),
+        );
+
+        let report = run_drc_as_project(cli.to_str().unwrap(), &candidate, &board, false)
+            .await
+            .unwrap();
+
+        assert_eq!(report.schematic_parity.as_ref().map(Vec::len), Some(0));
+        assert_eq!(report.schematic_parity_diagnostic, None);
+        let read = |name: &str| std::fs::read_to_string(seen.path().join(name)).unwrap();
+        assert_eq!(read("board"), "(kicad_pcb candidate)");
+        assert_eq!(read("project"), PROJECT);
+        assert_eq!(read("rules"), RULES);
     }
 }

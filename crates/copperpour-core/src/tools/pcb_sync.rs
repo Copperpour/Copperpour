@@ -1474,8 +1474,7 @@ pub(crate) async fn handle_update_pcb_from_schematic(
                 Ok((report, issue)) => (Some(report), issue),
                 Err(error) => (None, Some(format!("{error:#}"))),
             };
-            let drc_complete = drc_issue.is_none()
-                && drc.as_ref().is_some_and(|report| report["project_rules_applied"] == true);
+            let drc_complete = drc_issue.is_none();
             plan.acknowledged_apply = Some(AcknowledgedApply {
                 routed_copper,
                 drc,
