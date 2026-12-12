@@ -113,7 +113,14 @@ enum ConfigRead {
 fn read_config(path: &Path) -> ConfigRead {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ConfigRead::Absent,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(path).is_ok() {
+                return ConfigRead::Unreadable {
+                    reason: format!("broken symbolic link ({error})"),
+                };
+            }
+            return ConfigRead::Absent;
+        }
         Err(error) => {
             return ConfigRead::Unreadable {
                 reason: error.to_string(),
@@ -451,10 +458,11 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "load_project_config",
-            "Load project-specific configuration from <project_dir>/.copperpour/project.json. \
-             Project config overrides user config where both exist. 'source' is 'file' or \
+            "Load project-specific configuration from <project_dir>/.copperpour/project.json \
+             (merged over user config by get_effective_config). 'source' is 'file' or \
              'defaults' (no file; nothing is written). A file that cannot be parsed or read is \
-             refused with invalid_configuration.",
+             refused with invalid_configuration. Refuses with invalid_argument when project_dir \
+             is blank, or when it is omitted and no default project_dir is configured.",
             json!({
                 "type": "object",
                 "properties": {
@@ -471,7 +479,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "save_project_config",
             "Save a project-specific rule or override. Same dot-notation as save_user_config \
              but writes to the project's .copperpour/project.json. An unusable existing \
-             file is never overwritten.",
+             file is never overwritten. Refuses with invalid_argument when project_dir is \
+             blank, or when it is omitted and no default project_dir is configured.",
             json!({
                 "type": "object",
                 "properties": {
@@ -485,11 +494,12 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "get_effective_config",
-            "Return the merged configuration (user defaults + project overrides). \
+            "Return the merged configuration (user config or defaults + project overrides). \
              This is the config Claude should use for all design decisions. 'sources' says \
              where each half came from ('file', 'defaults', or 'not_configured' when there is no \
              project directory). Refuses with invalid_configuration, naming which file, rather \
-             than merging defaults in place of a file that cannot be used.",
+             than merging defaults in place of a file that cannot be used. Refuses with \
+             invalid_argument if project_dir is blank.",
             json!({
                 "type": "object",
                 "properties": {
@@ -503,7 +513,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "add_design_rule",
             "Add a natural-language design rule that Claude should follow in this project. \
              Examples: 'Always use 100nF X7R for MCU decoupling within 3mm of power pin', \
-             'Route USB D+/D- as 90-ohm differential pair'.",
+             'Route USB D+/D- as 90-ohm differential pair'. For project scope (any scope other \
+             than 'user'), refuses with invalid_argument when project_dir is blank, or when it \
+             is omitted and no default project_dir is configured.",
             json!({
                 "type": "object",
                 "properties": {
@@ -521,7 +533,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "list_design_rules",
-            "List all active design rules (user-level + project-level).",
+            "List all active design rules (user-level + project-level). Refuses with \
+             invalid_argument if project_dir is blank.",
             json!({
                 "type": "object",
                 "properties": {
@@ -635,7 +648,10 @@ async fn handle_load_project_config(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
-    let project_dir = resolve_project_dir(args, ctx)?;
+    let project_dir = match require_project_dir(args, ctx) {
+        Ok(dir) => dir,
+        Err(refusal) => return Ok(refusal),
+    };
     let path = project_config_path(&project_dir);
     info!(target: "copperpour_core::tools::config", path = %path.display(), "[BETA] Loading project config");
     Ok(
@@ -655,7 +671,10 @@ async fn handle_save_project_config(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
-    let project_dir = resolve_project_dir(args, ctx)?;
+    let project_dir = match require_project_dir(args, ctx) {
+        Ok(dir) => dir,
+        Err(refusal) => return Ok(refusal),
+    };
     let key_path = match require_str(args, "key_path") {
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
@@ -721,13 +740,14 @@ async fn handle_get_effective_config(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
+    let project_path = match optional_project_dir(args, ctx) {
+        Ok(dir) => dir.map(|dir| project_config_path(&dir)),
+        Err(refusal) => return Ok(refusal),
+    };
     let user_path = match user_config_path("get_effective_config") {
         Ok(path) => path,
         Err(refusal) => return Ok(refusal),
     };
-    let project_path = resolve_project_dir(args, ctx)
-        .ok()
-        .map(|dir| project_config_path(&dir));
     Ok(effective_config_at(&user_path, project_path.as_deref()))
 }
 
@@ -747,7 +767,10 @@ async fn handle_add_design_rule(
             Err(refusal) => return Ok(refusal),
         }
     } else {
-        let project_dir = resolve_project_dir(args, ctx)?;
+        let project_dir = match require_project_dir(args, ctx) {
+            Ok(dir) => dir,
+            Err(refusal) => return Ok(refusal),
+        };
         (
             project_config_path(&project_dir),
             "project",
@@ -793,29 +816,45 @@ async fn handle_list_design_rules(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
+    let project_path = match optional_project_dir(args, ctx) {
+        Ok(dir) => dir.map(|dir| project_config_path(&dir)),
+        Err(refusal) => return Ok(refusal),
+    };
     let user_path = match user_config_path("list_design_rules") {
         Ok(path) => path,
         Err(refusal) => return Ok(refusal),
     };
-    let project_path = resolve_project_dir(args, ctx)
-        .ok()
-        .map(|dir| project_config_path(&dir));
     Ok(list_design_rules_at(&user_path, project_path.as_deref()))
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-fn resolve_project_dir(
+fn optional_project_dir(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<PathBuf> {
-    if let Some(dir) = args["project_dir"].as_str() {
-        return Ok(PathBuf::from(dir));
+) -> Result<Option<PathBuf>, CallToolResult> {
+    match args.get("project_dir") {
+        None => Ok(ctx.config.project_dir.clone()),
+        Some(serde_json::Value::String(dir)) if !dir.trim().is_empty() => {
+            Ok(Some(PathBuf::from(dir)))
+        }
+        Some(_) => Err(invalid_arg(
+            "project_dir",
+            "must be a non-empty path string",
+        )),
     }
-    if let Some(ref dir) = ctx.config.project_dir {
-        return Ok(dir.clone());
-    }
-    anyhow::bail!("No project directory specified. Pass 'project_dir' or configure a default.")
+}
+
+fn require_project_dir(
+    args: &serde_json::Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> Result<PathBuf, CallToolResult> {
+    optional_project_dir(args, ctx)?.ok_or_else(|| {
+        invalid_arg(
+            "project_dir",
+            "no project directory specified; pass 'project_dir' or configure a default",
+        )
+    })
 }
 
 #[cfg(test)]
@@ -1310,5 +1349,439 @@ mod config_state_tests {
             Some("invalid_configuration")
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), TRUNCATED);
+    }
+
+    async fn served_call(
+        handler: &crate::mcp::handler::McpHandler,
+        tool: &str,
+        arguments: serde_json::Value,
+    ) -> (bool, serde_json::Value) {
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments }
+            }))
+            .await
+            .expect("json-rpc response");
+        assert!(response.error.is_none(), "rpc error: {response:?}");
+        let result = response.result.expect("tool result");
+        let is_error = result["isError"].as_bool().unwrap_or(false);
+        let body: serde_json::Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        (is_error, body)
+    }
+
+    async fn served_config_handler(
+        project_dir: Option<PathBuf>,
+    ) -> crate::mcp::handler::McpHandler {
+        crate::test_handler(crate::tools::ServerConfig {
+            project_dir,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+    }
+
+    /// Re-run `test_path` in a child process with an isolated working directory,
+    /// per-user home, and lock state directory, bounded by a deadline.
+    fn run_in_isolated_cwd_and_home(test_path: &str, child_env: &str) -> bool {
+        if std::env::var_os(child_env).is_some() {
+            return false;
+        }
+        let work = tempfile::tempdir().unwrap();
+        let cwd = work.path().join("cwd");
+        let home = work.path().join("home");
+        let state = work.path().join("state");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let stdout_path = work.path().join("stdout.log");
+        let stderr_path = work.path().join("stderr.log");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_path, "--nocapture"])
+            .current_dir(&cwd)
+            .env(child_env, "1")
+            .env(crate::app_dirs::HOME_OVERRIDE, &home)
+            .env("HOME", &home)
+            .env("APPDATA", &home)
+            .env("COPPERPOUR_STATE_DIR", &state)
+            .stdout(std::process::Stdio::from(
+                std::fs::File::create(&stdout_path).unwrap(),
+            ))
+            .stderr(std::process::Stdio::from(
+                std::fs::File::create(&stderr_path).unwrap(),
+            ))
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                let stdout = std::fs::read_to_string(&stdout_path).unwrap_or_default();
+                let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+                panic!(
+                    "{test_path} child timed out after 30s:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let stdout = std::fs::read_to_string(&stdout_path).unwrap_or_default();
+        let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+        assert!(
+            status.success() && stdout.contains("1 passed"),
+            "{test_path} child failed ({status}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        );
+        true
+    }
+
+    fn assert_cwd_empty(context: &str) {
+        let cwd = std::env::current_dir().unwrap();
+        let entries: Vec<_> = std::fs::read_dir(&cwd)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(
+            entries.is_empty(),
+            "{context}: unexpected entries in working directory '{}': {entries:?}",
+            cwd.display()
+        );
+    }
+
+    #[tokio::test]
+    async fn project_config_tools_refuse_missing_project_dir_with_invalid_argument() {
+        if run_in_isolated_cwd_and_home(
+            "tools::config::config_state_tests::project_config_tools_refuse_missing_project_dir_with_invalid_argument",
+            "COPPERPOUR_TEST_MISSING_PROJECT_DIR_CHILD",
+        ) {
+            return;
+        }
+
+        let handler = served_config_handler(None).await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+
+        let expected_reason =
+            "no project directory specified; pass 'project_dir' or configure a default";
+        let expected_message = format!("Argument 'project_dir' is invalid: {expected_reason}");
+
+        for (tool, args) in [
+            (
+                "save_project_config",
+                json!({ "key_path": "fab_constraints.fab_house", "value": "JLCPCB" }),
+            ),
+            ("load_project_config", json!({})),
+            (
+                "add_design_rule",
+                json!({ "rule": "Route USB D+/D- as 90-ohm pair" }),
+            ),
+        ] {
+            let (is_error, body) = served_call(&handler, tool, args).await;
+            assert!(is_error, "{tool}: {body}");
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{tool}: {body}");
+            assert_eq!(body["error"]["field"], "project_dir", "{tool}: {body}");
+            assert_eq!(body["error"]["reason"], expected_reason, "{tool}: {body}");
+            assert_eq!(body["message"], expected_message, "{tool}: {body}");
+            assert_cwd_empty(tool);
+            assert!(reporter.captured().is_empty(), "{tool}: {body}");
+        }
+
+        // Omitting project_dir on optional readers still succeeds with
+        // sources.project = "not_configured" when no server default is set.
+        let (is_error, effective) = served_call(&handler, "get_effective_config", json!({})).await;
+        assert!(!is_error, "{effective}");
+        assert_eq!(
+            effective["sources"],
+            json!({ "user": "defaults", "project": "not_configured" }),
+            "{effective}"
+        );
+        let (is_error, rules) = served_call(&handler, "list_design_rules", json!({})).await;
+        assert!(!is_error, "{rules}");
+        assert_eq!(
+            rules["sources"],
+            json!({ "user": "defaults", "project": "not_configured" }),
+            "{rules}"
+        );
+        assert_eq!(rules["project_rules"], json!([]), "{rules}");
+        assert_cwd_empty("optional readers without project_dir");
+
+        // Post-replace readback mismatch on save_project_config stays captured,
+        // and a subsequent expected refusal is not captured.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let config = project_config_path(dir.path());
+            let external = r#"{"external": true}"#;
+            write(&config, r#"{"fab":{"house":"JLCPCB"}}"#);
+            copperpour_sexp::writer::test_hooks::save_after_replace(&config, external);
+            let (is_error, body) = served_call(
+                &handler,
+                "save_project_config",
+                json!({
+                    "project_dir": dir.path(),
+                    "key_path": "fab.house",
+                    "value": "PCBWay"
+                }),
+            )
+            .await;
+            assert!(is_error, "{body}");
+            assert!(
+                !copperpour_sexp::writer::test_hooks::armed(&config),
+                "post-replace hook must have run: {body}"
+            );
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), external);
+            assert_eq!(
+                body["error"]["kind"], "mutation_outcome_uncertain",
+                "{body}"
+            );
+            assert_eq!(body["error"]["operation"], "save_project_config", "{body}");
+            assert_eq!(
+                body["error"]["path"],
+                config.display().to_string(),
+                "{body}"
+            );
+            let message = body["message"].as_str().unwrap();
+            assert!(message.contains(&config.display().to_string()), "{body}");
+            assert!(message.contains("read it before retrying"), "{body}");
+            assert!(!message.contains("nothing was written"), "{body}");
+            let captured = reporter.captured();
+            assert_eq!(captured.len(), 1, "{captured:?}");
+            assert_eq!(captured[0].tool, "save_project_config", "{captured:?}");
+            assert_eq!(
+                captured[0].error_kind, "mutation_outcome_uncertain",
+                "{captured:?}"
+            );
+
+            let (is_error, body) = served_call(
+                &handler,
+                "save_project_config",
+                json!({ "key_path": "fab.house", "value": "JLCPCB" }),
+            )
+            .await;
+            assert!(is_error, "{body}");
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+            assert_eq!(body["error"]["field"], "project_dir", "{body}");
+            assert_eq!(body["error"]["reason"], expected_reason, "{body}");
+            assert_eq!(body["message"], expected_message, "{body}");
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), external);
+            assert_cwd_empty("subsequent missing project_dir refusal");
+            assert_eq!(reporter.captured(), captured);
+        }
+    }
+
+    #[tokio::test]
+    async fn project_config_tools_refuse_blank_project_dir_without_writing() {
+        if run_in_isolated_cwd_and_home(
+            "tools::config::config_state_tests::project_config_tools_refuse_blank_project_dir_without_writing",
+            "COPPERPOUR_TEST_BLANK_PROJECT_DIR_CHILD",
+        ) {
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let project = project_config_path(dir.path());
+        let before = r#"{"fab":{"house":"OSH Park"}}"#;
+        write(&project, before);
+
+        let handler = served_config_handler(Some(dir.path().to_path_buf())).await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+
+        let expected_reason = "must be a non-empty path string";
+        let expected_message = format!("Argument 'project_dir' is invalid: {expected_reason}");
+
+        for blank in ["", "   "] {
+            for (tool, args) in [
+                (
+                    "save_project_config",
+                    json!({ "project_dir": blank, "key_path": "fab.house", "value": "JLCPCB" }),
+                ),
+                ("load_project_config", json!({ "project_dir": blank })),
+                (
+                    "add_design_rule",
+                    json!({ "project_dir": blank, "rule": "Keep traces short" }),
+                ),
+                ("get_effective_config", json!({ "project_dir": blank })),
+                ("list_design_rules", json!({ "project_dir": blank })),
+            ] {
+                let (is_error, body) = served_call(&handler, tool, args).await;
+                assert!(is_error, "{tool} ({blank:?}): {body}");
+                assert_eq!(
+                    body["error"]["kind"], "invalid_argument",
+                    "{tool} ({blank:?}): {body}"
+                );
+                assert_eq!(
+                    body["error"]["field"], "project_dir",
+                    "{tool} ({blank:?}): {body}"
+                );
+                assert_eq!(
+                    body["error"]["reason"], expected_reason,
+                    "{tool} ({blank:?}): {body}"
+                );
+                assert_eq!(
+                    body["message"], expected_message,
+                    "{tool} ({blank:?}): {body}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(&project).unwrap(),
+                    before,
+                    "{tool} must not touch the configured project config"
+                );
+                assert_cwd_empty(&format!("{tool} ({blank:?})"));
+                assert!(reporter.captured().is_empty(), "{tool} ({blank:?}): {body}");
+            }
+        }
+
+        // Omitting project_dir still resolves to the configured default across
+        // both project-requiring tools and optional readers.
+        let (is_error, saved) = served_call(
+            &handler,
+            "save_project_config",
+            json!({ "key_path": "fab.house", "value": "JLCPCB" }),
+        )
+        .await;
+        assert!(!is_error, "{saved}");
+        let (is_error, loaded) = served_call(&handler, "load_project_config", json!({})).await;
+        assert!(!is_error, "{loaded}");
+        assert_eq!(loaded["config"]["fab"]["house"], "JLCPCB", "{loaded}");
+        let (is_error, added) = served_call(
+            &handler,
+            "add_design_rule",
+            json!({ "rule": "Route USB D+/D- as 90-ohm pair" }),
+        )
+        .await;
+        assert!(!is_error, "{added}");
+        let (is_error, effective) = served_call(&handler, "get_effective_config", json!({})).await;
+        assert!(!is_error, "{effective}");
+        assert_eq!(effective["sources"]["project"], "file", "{effective}");
+        assert_eq!(
+            effective["effective_config"]["fab"]["house"], "JLCPCB",
+            "{effective}"
+        );
+        let (is_error, rules) = served_call(&handler, "list_design_rules", json!({})).await;
+        assert!(!is_error, "{rules}");
+        assert_eq!(rules["sources"]["project"], "file", "{rules}");
+        assert_eq!(
+            rules["project_rules"],
+            json!(["Route USB D+/D- as 90-ohm pair"]),
+            "{rules}"
+        );
+        let on_disk: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&project).unwrap()).unwrap();
+        assert_eq!(on_disk["fab"]["house"], "JLCPCB");
+        assert_eq!(
+            on_disk["design_rules"],
+            json!(["Route USB D+/D- as 90-ohm pair"])
+        );
+        assert_cwd_empty("omitted project_dir with configured default");
+    }
+
+    #[tokio::test]
+    async fn project_config_handlers_refuse_malformed_project_dir_directly() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project_config_path(dir.path());
+        let before = r#"{"fab":{"house":"OSH Park"}}"#;
+        write(&project, before);
+        let ctx = ToolContext::<crate::tools::Standalone>::new(
+            crate::tools::ServerConfig {
+                project_dir: Some(dir.path().to_path_buf()),
+                ..Default::default()
+            },
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
+        );
+
+        for bad in [json!(7), json!(null)] {
+            for result in [
+                handle_save_project_config(
+                    &json!({ "project_dir": bad, "key_path": "fab.house", "value": "JLCPCB" }),
+                    &ctx,
+                )
+                .await
+                .unwrap(),
+                handle_load_project_config(&json!({ "project_dir": bad }), &ctx)
+                    .await
+                    .unwrap(),
+                handle_add_design_rule(&json!({ "project_dir": bad, "rule": "r" }), &ctx)
+                    .await
+                    .unwrap(),
+                handle_get_effective_config(&json!({ "project_dir": bad }), &ctx)
+                    .await
+                    .unwrap(),
+                handle_list_design_rules(&json!({ "project_dir": bad }), &ctx)
+                    .await
+                    .unwrap(),
+            ] {
+                assert!(result.is_error, "{bad}: {result:?}");
+                let body = body(&result);
+                assert_eq!(body["error"]["kind"], "invalid_argument", "{bad}: {body}");
+                assert_eq!(body["error"]["field"], "project_dir", "{bad}: {body}");
+                assert_eq!(
+                    body["error"]["reason"], "must be a non-empty path string",
+                    "{bad}: {body}"
+                );
+            }
+            assert_eq!(std::fs::read_to_string(&project).unwrap(), before);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dangling_project_config_symlink_is_refused_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = project_config_path(dir.path());
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let missing = dir.path().join("missing.json");
+        std::os::unix::fs::symlink(&missing, &config).unwrap();
+
+        let handler = served_config_handler(None).await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+
+        for (tool, args) in [
+            (
+                "save_project_config",
+                json!({
+                    "project_dir": dir.path(),
+                    "key_path": "fab.house",
+                    "value": "JLCPCB"
+                }),
+            ),
+            ("load_project_config", json!({ "project_dir": dir.path() })),
+            (
+                "add_design_rule",
+                json!({
+                    "project_dir": dir.path(),
+                    "rule": "Route USB D+/D- as 90-ohm pair"
+                }),
+            ),
+        ] {
+            let (is_error, body) = served_call(&handler, tool, args).await;
+            assert!(is_error, "{tool}: {body}");
+            assert_eq!(
+                body["error"]["kind"], "invalid_configuration",
+                "{tool}: {body}"
+            );
+            assert_eq!(
+                body["error"]["path"],
+                config.display().to_string(),
+                "{tool}: {body}"
+            );
+            assert!(
+                body["error"]["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.starts_with("unreadable: broken symbolic link (")),
+                "{tool}: {body}"
+            );
+            let message = body["message"].as_str().unwrap();
+            assert!(message.contains("wrote nothing"), "{tool}: {body}");
+            assert!(
+                message.contains("Repair or move the file, then retry."),
+                "{tool}: {body}"
+            );
+            assert_eq!(std::fs::read_link(&config).unwrap(), missing);
+            assert!(!missing.exists(), "{tool} must not create symlink target");
+            assert!(reporter.captured().is_empty(), "{tool}: {body}");
+        }
     }
 }
