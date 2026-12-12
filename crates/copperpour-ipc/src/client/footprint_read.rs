@@ -280,6 +280,9 @@ impl KiCadIpcClient {
                 .map(|a| a.value_degrees)
                 .unwrap_or(0.0),
             layer: layer_enum_to_name(fp.layer).to_string(),
+            // KiCad sends the sheet's path here and leaves the symbol
+            // path's `path_human_readable` empty.
+            sheet_name: Some(fp.symbol_sheet_name.clone()).filter(|sheet| !sheet.is_empty()),
         }
     }
     /// Find a footprint by reference and return its IpcFootprint + KIID.

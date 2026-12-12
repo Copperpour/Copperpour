@@ -2,8 +2,10 @@
 
 use super::edit::{ambiguous_footprint_result, optional_kiid};
 use crate::mcp::protocol::CallToolResult;
+use crate::tools::sch_annotate::opt_string;
 use crate::tools::{
-    get_path, require_str, with_bound_board_ipc_classified, BoardBinding, ToolContext,
+    get_path, invalid_arg, opt_str_list, require_str, with_bound_board_ipc_classified,
+    BoardBinding, ToolContext,
 };
 use anyhow::Context;
 use serde_json::json;
@@ -495,19 +497,75 @@ pub(super) async fn handle_get_pad_position(
 }
 
 pub(super) async fn handle_get_component_list(
-    _args: &serde_json::Value,
+    args: &serde_json::Value,
     ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
-    let fps = ipc!(ctx, _args, |c| c.list_footprints());
+    let references = match opt_str_list(args, "references") {
+        Ok(Some(references)) if references.iter().any(String::is_empty) => {
+            return Ok(invalid_arg(
+                "references",
+                "every entry must be a non-empty string",
+            ))
+        }
+        Ok(references) => references,
+        Err(refusal) => return Ok(refusal),
+    };
+    // KiCad ends every sheet path with `/`, so `/CH1` also finds `/CH1/`
+    // and below, but not `/CH10/`.
+    let sheet_name = match opt_string(args, "sheet_name") {
+        Ok(Some(sheet_name)) if sheet_name.is_empty() => {
+            return Ok(invalid_arg("sheet_name", "must not be empty"))
+        }
+        Ok(Some(sheet_name)) if !sheet_name.ends_with('/') => Some(format!("{sheet_name}/")),
+        Ok(sheet_name) => sheet_name,
+        Err(refusal) => return Ok(refusal),
+    };
+
+    let fps = ipc!(ctx, args, |c| c.list_footprints());
+    if let Some(references) = &references {
+        let missing: Vec<&str> = references
+            .iter()
+            .filter(|reference| !fps.iter().any(|fp| &fp.reference == *reference))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Ok(invalid_arg(
+                "references",
+                &format!("not on this board: {}", missing.join(", ")),
+            ));
+        }
+    }
+    let on_sheet = |fp: &copperpour_ipc::IpcFootprint| match &sheet_name {
+        Some(sheet_name) => fp
+            .sheet_name
+            .as_deref()
+            .is_some_and(|held| held.starts_with(sheet_name)),
+        None => true,
+    };
+    if let Some(sheet_name) = &sheet_name {
+        if !fps.iter().any(on_sheet) {
+            return Ok(invalid_arg(
+                "sheet_name",
+                &format!("no footprint on this board is on {sheet_name} or a sheet below it"),
+            ));
+        }
+    }
     let items: Vec<serde_json::Value> = fps
         .iter()
+        .filter(|fp| {
+            references
+                .as_ref()
+                .is_none_or(|references| references.contains(&fp.reference))
+        })
+        .filter(|fp| on_sheet(fp))
         .map(|fp| {
             json!({
                 "reference": fp.reference,
                 "value": fp.value,
                 "footprint": fp.footprint,
                 "x": fp.position.x, "y": fp.position.y,
-                "rotation": fp.rotation, "layer": fp.layer
+                "rotation": fp.rotation, "layer": fp.layer,
+                "sheet_name": fp.sheet_name
             })
         })
         .collect();
