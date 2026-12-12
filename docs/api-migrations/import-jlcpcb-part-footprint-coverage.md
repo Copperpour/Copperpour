@@ -11,14 +11,18 @@ converted even when its pad is approximated: a polygon pad is written as a
 rectangle, a slot length or a non-plated flag is not kept, and an unparsable
 source coordinate or size is read as zero.
 
-`unsupported_record` is a record type the importer does not convert.
-`unsupported_geometry` is a layer-99 body region that is not written as the
-body. `unmappable_layer` is a track or circle on a layer with no KiCad
+`unsupported_record` is a record type the importer does not convert, or a
+track on layer 100 or 101 or a circle on layer 100, where only lead regions and
+marking circles are written. `unsupported_geometry` is a layer-99 body region
+that is not written as the body, or a layer-100 region outside the supported
+lead artwork. `unmappable_layer` is a track or circle on a layer with no KiCad
 destination. `malformed_record` is a record the importer cannot use: a track
-whose points are all equal, a truncated circle, a truncated track without a
-mapped layer, a pad with too few fields, or a hole without a usable position
-or size. A truncated track or unreadable track or circle geometry on a mapped
-layer still blocks the import with `plan_blocked`. `SVGNODE` 3D-model records
+whose points are all equal, a truncated circle, a truncated track on another
+layer, a truncated layer-100 region, a layer-101 circle with unreadable
+geometry, a pad with too few fields, or a hole without a usable position or
+size. A truncated track or
+unreadable track or circle geometry on a silkscreen or fabrication layer still
+blocks the import with `plan_blocked`. `SVGNODE` 3D-model records
 are not counted; `model_3d` reports the 3D model when `include_3d` is true.
 
 The `purpose` field says what the record describes. `electrical` covers pads,
