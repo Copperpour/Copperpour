@@ -530,19 +530,112 @@ async fn handle_get_project_info(
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "path")?;
-
-    // Demonstration of the structured-error pattern: returning a FileNotFound
-    // kind lets clients branch (e.g. show a file picker) without string-parsing
-    // the message.
-    if !path.exists() {
-        return Ok(CallToolResult::error_kind(
-            crate::mcp::error::ToolErrorKind::file_not_found(&path),
-            format!("Project file not found: {}", path.display()),
-        ));
+    if path.to_str().is_some_and(|path| path.contains('\0')) {
+        return Ok(invalid_arg("path", "must not contain a NUL byte"));
     }
 
-    let content = tokio::fs::read_to_string(&path).await?;
-    let pro: serde_json::Value = serde_json::from_str(&content)?;
+    // A plain read, not the cooperative lock: this tool only reports
+    // metadata, so it must not fail on the lock state or create state for a
+    // project it does not modify. Expected read failures are classified by
+    // I/O kind below; unexpected kinds propagate (with the path named) to
+    // the dispatcher's reportable `handler_error`, as in the shared readers.
+    let content = match tokio::fs::read_to_string(&path).await {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::file_not_found(&path),
+                format!("Project file not found: {}", path.display()),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            return Ok(malformed_project_file(
+                &path,
+                error.to_string(),
+                format!(
+                    "Cannot read project file '{}': {error}. Restore a valid UTF-8 \
+                     .kicad_pro copy, or fix its encoding in a text editor, then retry.",
+                    path.display()
+                ),
+            ));
+        }
+        Err(error)
+            if error.kind() == std::io::ErrorKind::IsADirectory
+                || (error.kind() == std::io::ErrorKind::PermissionDenied && path.is_dir()) =>
+        {
+            return Ok(invalid_arg(
+                "path",
+                &format!(
+                    "expected a .kicad_pro project file, got a directory: '{}'",
+                    path.display()
+                ),
+            ));
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied
+                    | std::io::ErrorKind::NotADirectory
+                    | std::io::ErrorKind::InvalidFilename
+            ) =>
+        {
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::file_not_found(&path),
+                format!(
+                    "Project file could not be read at '{}': {error}. Check that the path \
+                     names a readable .kicad_pro file and that its permissions allow \
+                     reading it.",
+                    path.display()
+                ),
+            ));
+        }
+        Err(error) if !path.exists() => {
+            // The path does not resolve to a file (a symlink loop): as
+            // `!path.exists()` answered before this classification, that is
+            // `file_not_found`.
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::file_not_found(&path),
+                format!(
+                    "Project file not found at '{}': {error}. Check that the path \
+                     names the .kicad_pro file.",
+                    path.display()
+                ),
+            ));
+        }
+        Err(error) => {
+            return Err(anyhow::anyhow!(
+                "Project file could not be read at '{}': {error}",
+                path.display()
+            ));
+        }
+    };
+
+    // KiCad's JSON parser skips a UTF-8 BOM; serde_json does not.
+    let json_text = content.strip_prefix('\u{feff}').unwrap_or(&content);
+    let pro: serde_json::Value = match serde_json::from_str(json_text) {
+        Ok(pro) => pro,
+        Err(error) => {
+            return Ok(malformed_project_file(
+                &path,
+                format!("malformed_json: {error}"),
+                format!(
+                    "The project file '{}' is not valid JSON ({error}). Fix the JSON in \
+                     the .kicad_pro file or restore a valid copy, then retry.",
+                    path.display()
+                ),
+            ));
+        }
+    };
+    if !pro.is_object() {
+        return Ok(malformed_project_file(
+            &path,
+            "not_a_project: the JSON root is not an object".to_string(),
+            format!(
+                "The project file '{}' is JSON but not a KiCad project (its root is not \
+                 an object). Restore a valid .kicad_pro copy, then retry.",
+                path.display()
+            ),
+        ));
+    }
 
     let dir = path.parent().unwrap_or(&path);
     let stem = path
@@ -585,6 +678,16 @@ async fn handle_get_project_info(
         "pcb_generator_version": pcb_generator_version,
         "kicad_version": kicad_version
     })))
+}
+
+fn malformed_project_file(path: &Path, reason: String, message: String) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::MalformedFile {
+            path: path.display().to_string(),
+            reason,
+        },
+        message,
+    )
 }
 
 async fn read_generator_version(path: &Path) -> Option<String> {
@@ -1581,6 +1684,12 @@ mod tests {
             extract_error_kind(&result).as_deref(),
             Some("file_not_found")
         );
+        let body = response_json(&result);
+        assert_eq!(
+            body["message"],
+            format!("Project file not found: {}", missing.display()),
+            "{body}"
+        );
     }
 
     #[tokio::test]
@@ -1634,6 +1743,288 @@ mod tests {
         let body: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(body["error"]["path"], path_str);
         assert_eq!(body["error"]["absolute_path"], path_str);
+    }
+
+    /// KiCad's own project file (meta version 3), the committed fixture the
+    /// malformed variants below are derived from.
+    const KICAD_PROJECT_FIXTURE: &str =
+        include_str!("../../tests/fixtures/multichannel_mixer.kicad_pro");
+
+    #[tokio::test]
+    async fn get_project_info_malformed_json_is_malformed_file_through_served_dispatch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pro = dir.path().join("multichannel_mixer.kicad_pro");
+        let truncated: String = KICAD_PROJECT_FIXTURE.chars().take(64).collect();
+        std::fs::write(&pro, &truncated).unwrap();
+
+        // `served_tool` runs with issue capture on, in an isolated store,
+        // and verifies that configuration before the call.
+        let (is_error, body, captured) =
+            crate::test_support::served_tool("get_project_info", json!({ "path": pro })).await;
+        assert!(is_error, "{body}");
+        assert_eq!(
+            captured, 0,
+            "an expected refusal is not a bug report: {body}"
+        );
+        assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+        assert_eq!(body["error"]["path"], pro.display().to_string());
+        let reason = body["error"]["reason"].as_str().unwrap();
+        assert!(reason.starts_with("malformed_json:"), "{reason}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains(&pro.display().to_string()),
+            "{body}"
+        );
+        assert_eq!(std::fs::read_to_string(&pro).unwrap(), truncated);
+    }
+
+    #[tokio::test]
+    async fn get_project_info_non_utf8_is_malformed_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pro = dir.path().join("broken.kicad_pro");
+        std::fs::write(&pro, [0xff, 0xfe, 0x00, 0x28]).unwrap();
+
+        let (is_error, body, captured) =
+            crate::test_support::served_tool("get_project_info", json!({ "path": pro })).await;
+        assert!(is_error, "{body}");
+        assert_eq!(
+            captured, 0,
+            "an expected refusal is not a bug report: {body}"
+        );
+        assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+        assert_eq!(body["error"]["path"], pro.display().to_string());
+        assert!(
+            body["error"]["reason"].as_str().unwrap().contains("UTF-8"),
+            "{body}"
+        );
+        assert_eq!(std::fs::read(&pro).unwrap(), [0xff, 0xfe, 0x00, 0x28]);
+    }
+
+    #[tokio::test]
+    async fn get_project_info_non_object_json_is_malformed_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pro = dir.path().join("array_root.kicad_pro");
+        std::fs::write(&pro, "[]\n").unwrap();
+
+        let (is_error, body, captured) =
+            crate::test_support::served_tool("get_project_info", json!({ "path": pro })).await;
+        assert!(is_error, "{body}");
+        assert_eq!(
+            captured, 0,
+            "an expected refusal is not a bug report: {body}"
+        );
+        assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+        assert_eq!(body["error"]["path"], pro.display().to_string());
+        assert!(
+            body["error"]["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("not_a_project:"),
+            "{body}"
+        );
+        assert_eq!(std::fs::read_to_string(&pro).unwrap(), "[]\n");
+    }
+
+    #[tokio::test]
+    async fn get_project_info_bom_prefixed_project_file_reports_its_version() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ctx = test_ctx();
+        let pro = dir.path().join("multichannel_mixer.kicad_pro");
+        std::fs::write(&pro, format!("\u{feff}{KICAD_PROJECT_FIXTURE}")).unwrap();
+
+        let result = handle_get_project_info(&json!({ "path": pro }), &ctx)
+            .await
+            .expect("handler should succeed");
+        assert!(!result.is_error, "{result:?}");
+        let body = response_json(&result);
+        assert_eq!(body["name"], "multichannel_mixer", "{body}");
+        assert_eq!(body["project_file_version"], 3, "{body}");
+    }
+
+    #[tokio::test]
+    async fn get_project_info_directory_is_invalid_argument() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let (is_error, body, captured) =
+            crate::test_support::served_tool("get_project_info", json!({ "path": dir.path() }))
+                .await;
+        assert!(is_error, "{body}");
+        assert_eq!(
+            captured, 0,
+            "an expected refusal is not a bug report: {body}"
+        );
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "path");
+        assert!(
+            body["error"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("directory"),
+            "{body}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn get_project_info_unreadable_file_is_file_not_found() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pro = dir.path().join("multichannel_mixer.kicad_pro");
+        std::fs::write(&pro, KICAD_PROJECT_FIXTURE).unwrap();
+        let original_mode = pro.metadata().unwrap().permissions().mode();
+        std::fs::set_permissions(&pro, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&pro).is_ok() {
+            // A privileged user (root) reads despite mode 0, so permission
+            // denial cannot be staged here; non-root CI legs pin this arm.
+            std::fs::set_permissions(&pro, std::fs::Permissions::from_mode(original_mode)).unwrap();
+            eprintln!("permission denial unavailable to this user");
+            return;
+        }
+
+        let (is_error, body, captured) =
+            crate::test_support::served_tool("get_project_info", json!({ "path": pro })).await;
+        std::fs::set_permissions(&pro, std::fs::Permissions::from_mode(original_mode)).unwrap();
+        assert!(is_error, "{body}");
+        assert_eq!(
+            captured, 0,
+            "an expected refusal is not a bug report: {body}"
+        );
+        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+        assert_eq!(body["error"]["path"], pro.display().to_string());
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("could not be read"),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_project_info_nul_in_path_is_invalid_argument() {
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "get_project_info",
+            json!({ "path": "bad\u{0}name.kicad_pro" }),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(
+            captured, 0,
+            "an expected refusal is not a bug report: {body}"
+        );
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "path");
+        assert!(
+            body["error"]["reason"].as_str().unwrap().contains("NUL"),
+            "{body}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn get_project_info_symlink_loop_is_file_not_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pro = dir.path().join("loop.kicad_pro");
+        std::os::unix::fs::symlink(&pro, &pro).unwrap();
+
+        let (is_error, body, captured) =
+            crate::test_support::served_tool("get_project_info", json!({ "path": pro })).await;
+        assert!(is_error, "{body}");
+        assert_eq!(
+            captured, 0,
+            "an expected refusal is not a bug report: {body}"
+        );
+        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+        assert_eq!(body["error"]["path"], pro.display().to_string());
+        assert!(
+            body["message"].as_str().unwrap().contains("not found at")
+                && body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Too many levels"),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_project_info_path_through_a_file_is_file_not_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let regular = dir.path().join("regular.kicad_pro");
+        std::fs::write(&regular, "{}\n").unwrap();
+        let pro = regular.join("x.kicad_pro");
+
+        let (is_error, body, captured) =
+            crate::test_support::served_tool("get_project_info", json!({ "path": pro })).await;
+        assert!(is_error, "{body}");
+        assert_eq!(
+            captured, 0,
+            "an expected refusal is not a bug report: {body}"
+        );
+        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+        assert_eq!(body["error"]["path"], pro.display().to_string());
+        // The named-kind wording is pinned on Unix, where opening through a
+        // file fails with NotADirectory; on Windows the same call may take
+        // the not-found arm, which the kind assertion above still covers.
+        #[cfg(unix)]
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("could not be read"),
+            "{body}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn get_project_info_overlong_name_is_file_not_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pro = dir.path().join(format!("{}.kicad_pro", "a".repeat(300)));
+
+        let (is_error, body, captured) =
+            crate::test_support::served_tool("get_project_info", json!({ "path": pro })).await;
+        assert!(is_error, "{body}");
+        assert_eq!(
+            captured, 0,
+            "an expected refusal is not a bug report: {body}"
+        );
+        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+        assert_eq!(body["error"]["path"], pro.display().to_string());
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("could not be read"),
+            "{body}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn get_project_info_socket_is_an_unexpected_handler_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pro = dir.path().join("sock.kicad_pro");
+        let _listener = std::os::unix::net::UnixListener::bind(&pro).unwrap();
+
+        let (is_error, body, captured) =
+            crate::test_support::served_tool("get_project_info", json!({ "path": pro })).await;
+        assert!(is_error, "{body}");
+        if cfg!(feature = "issue-reporting") {
+            assert_eq!(
+                captured, 1,
+                "an unexpected failure stays reportable: {body}"
+            );
+        }
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains(&pro.display().to_string()),
+            "{body}"
+        );
     }
 
     #[tokio::test]
