@@ -901,3 +901,105 @@ async fn a_placed_derived_symbol_takes_the_attributes_get_symbol_info_reports() 
         );
     }
 }
+
+/// Pending-report `repeat_count` deduplication for `route_specctra_dsn`
+/// missing/old Java refusals; kept in `copperpour-core` because
+/// `PendingReportStore` lives here rather than in `copperpour-routing`.
+#[cfg(all(unix, feature = "freerouting", feature = "issue-reporting"))]
+#[test]
+fn served_route_specctra_dsn_refuses_missing_or_old_java_dedup() {
+    use crate::test_support::isolated_issue_reporter;
+    use copperpour_tool_api::test_support::write_executable_script;
+
+    let _env = crate::java_runtime::JAVA_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let temp = tempfile::tempdir().unwrap();
+    let jar = crate::autorouting::freerouting::test_java_25_jar(temp.path());
+    let dsn = temp.path().join("board.dsn");
+    std::fs::write(
+        &dsn,
+        include_bytes!("../tests/fixtures/specctra_stock_roundrect.native-kicad-10.dsn"),
+    )
+    .unwrap();
+    let output_dir = temp.path().join("output");
+    let ses = output_dir.join("board.ses");
+    let jdk = temp.path().join("jdk");
+    let java = jdk.join("bin/java");
+    std::fs::create_dir_all(java.parent().unwrap()).unwrap();
+
+    let previous = std::env::var_os("JAVA_HOME");
+    std::env::set_var("JAVA_HOME", &jdk);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (counts, total_captured, sent) = rt.block_on(async {
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (_store, reporter, sent) = isolated_issue_reporter(&handler);
+        let route = |ses: &std::path::Path| {
+            handler.handle_message(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "route_specctra_dsn",
+                    "arguments": { "dsn_path": dsn, "ses_output_path": ses, "jar_path": jar }
+                }
+            }))
+        };
+        let write_java = |release, status| {
+            write_executable_script(
+                &java,
+                format!(
+                    "#!/bin/sh\n\
+                     for last; do :; done\n\
+                     if [ \"$last\" = -version ]; then\n\
+                       case \" $* \" in *\" -XX:ErrorFile=\"*) ;; *) exit 99;; esac\n\
+                       case \" $* \" in *\" -XX:-CreateCoredumpOnCrash \"*) ;; *) exit 99;; esac\n\
+                       echo 'Picked up JAVA_TOOL_OPTIONS: -Dnote=\"version \"21\"\"' >&2\n\
+                       echo 'openjdk version \"{release}\"' >&2; exit {status}\n\
+                     fi\n\
+                     IFS= read -r request\n\
+                     echo 'Freerouting failed during startup' >&2; exit 1\n"
+                ),
+            );
+        };
+        write_java(25, 0);
+        let _ = route(&temp.path().join("crash.ses")).await;
+        write_java(21, 1);
+        let _ = route(&temp.path().join("crash.ses")).await;
+        let counts = || {
+            reporter
+                .list_pending()
+                .iter()
+                .map(|report| report.count)
+                .collect::<Vec<_>>()
+        };
+        let before = counts();
+        write_executable_script(&java, "#!/nonexistent-copperpour-test-interpreter\n");
+        let _ = route(&ses).await;
+        write_java(21, 0);
+        let _ = route(&ses).await;
+        let after_refusals = counts();
+        write_executable_script(&java, "#!/dev/null\n");
+        let _ = route(&temp.path().join("denied.ses")).await;
+        (
+            (before, after_refusals),
+            counts().iter().sum::<u32>(),
+            sent.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    });
+    match previous {
+        Some(value) => std::env::set_var("JAVA_HOME", value),
+        None => std::env::remove_var("JAVA_HOME"),
+    }
+    assert_eq!(counts, (vec![2], vec![2]));
+    assert_eq!(total_captured, 3);
+    assert_eq!(sent, 0);
+}
