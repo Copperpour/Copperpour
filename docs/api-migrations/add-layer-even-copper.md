@@ -28,3 +28,11 @@ after the last entry, whatever copper the board has. A call that adds copper to 
 whose table names a copper layer twice is refused as `malformed_file`, and nothing is
 written: in the copper run KiCad counts both entries. KiCad loads a repeat past the run,
 but saves a repeat in the run once, into a file it cannot open again.
+
+As a last check before it writes copper, `add_layer` reads the copper run of the layer
+table it is about to write as KiCad 10.0.8 reads it, by type: the leading entries of a
+type KiCad counts as copper. The run must be every copper layer of the table, each once
+with a copper type, an even count, `F.Cu`, `In1.Cu`..`In<N-2>.Cu`, `B.Cu`, and must hold
+every layer the call adds. A table that fails it is refused as `plan_blocked` and nothing
+is written: for example one whose `In1.Cu` is typed `user`, which KiCad cannot load at
+all. Other entries of the table are not checked here.

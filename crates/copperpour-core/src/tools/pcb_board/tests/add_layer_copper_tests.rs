@@ -151,6 +151,18 @@ async fn add_layer_keeps_the_copper_count_even_and_without_gaps() {
             Written(pair),
         ),
         (
+            "B.Cu before F.Cu",
+            &[B_CU, F_CU, EDGE, CRTYD],
+            json!({"layer_names": ["In1.Cu", "In2.Cu"]}),
+            Written(pair),
+        ),
+        (
+            "B.Cu after a technical layer, outside the copper run",
+            &[F_CU, EDGE, B_CU, CRTYD],
+            json!({"layer_names": ["In1.Cu", "In2.Cu"]}),
+            Written(pair),
+        ),
+        (
             "copper out of order is written in KiCad's order",
             SWAPPED,
             json!({"layer_names": ["In3.Cu", "In4.Cu"]}),
@@ -311,6 +323,10 @@ async fn add_layer_keeps_the_copper_count_even_and_without_gaps() {
                         .take_while(|(name, _)| name.ends_with(".Cu"))
                         .count();
                     assert_eq!(run, copper.len(), "{what}: copper outside the leading run");
+                    // And the run is the one KiCad reads and writes: each copper
+                    // layer once, an even count, F.Cu, In1.Cu.., B.Cu.
+                    crate::tools::pcb_board::layers::check_written_copper(&after, &[])
+                        .unwrap_or_else(|reason| panic!("{what}: {reason}"));
                 }
                 parse_sexp(&after).unwrap();
             }
@@ -461,6 +477,143 @@ async fn a_table_naming_a_copper_layer_twice_is_refused() {
             "{what}"
         );
     }
+}
+
+/// The last check before a copper write reads the text the way KiCad loads
+/// it, so it refuses what the checks on names would let through.
+#[test]
+fn the_written_copper_run_is_checked_as_kicad_reads_it() {
+    use crate::tools::pcb_board::layers::check_written_copper;
+    const IN3: &str = "(8 \"In3.Cu\" signal)";
+    const IN4: &str = "(10 \"In4.Cu\" signal)";
+    for (what, table, fault) in [
+        ("two layers", &[F_CU, B_CU, EDGE][..], None),
+        (
+            "four layers",
+            &[F_CU, IN1, IN2, B_CU, EDGE, CRTYD][..],
+            None,
+        ),
+        (
+            "three in the run",
+            &[F_CU, IN1, B_CU, EDGE][..],
+            Some("3 copper layers in the run"),
+        ),
+        (
+            "one in the run",
+            &[F_CU, EDGE][..],
+            Some("1 copper layer in the run"),
+        ),
+        (
+            "copper after the run",
+            &[F_CU, B_CU, EDGE, IN1][..],
+            Some("In1.Cu after the copper run"),
+        ),
+        (
+            "a layer twice in the run",
+            &[F_CU, IN1, IN1, B_CU][..],
+            Some("In1.Cu twice"),
+        ),
+        (
+            "inner layers out of order",
+            &[F_CU, IN2, IN1, B_CU][..],
+            Some("KiCad writes F.Cu, In1.Cu, In2.Cu, B.Cu"),
+        ),
+        (
+            "a gap",
+            &[F_CU, IN3, IN4, B_CU][..],
+            Some("KiCad writes F.Cu, In1.Cu, In2.Cu, B.Cu"),
+        ),
+        (
+            "B.Cu first",
+            &[B_CU, IN1, IN2, F_CU][..],
+            Some("KiCad writes F.Cu, In1.Cu, In2.Cu, B.Cu"),
+        ),
+    ] {
+        let result = check_written_copper(&board(table, "\n", "\t"), &[]);
+        match fault {
+            None => assert_eq!(result, Ok(()), "{what}"),
+            Some(text) => {
+                let reason = result.expect_err(what);
+                assert!(reason.contains(text), "{what}: {reason}");
+            }
+        }
+    }
+    assert!(check_written_copper("(kicad_pcb (layers", &[]).is_err());
+
+    // KiCad reads the run by type (`parseLayer`, `LAYER::ParseType`), not by
+    // name: a copper name with another type ends it, and an entry of a type
+    // KiCad knows right after it is counted in it.
+    for (what, table, fault) in [
+        (
+            "In1.Cu typed user in the run",
+            &[F_CU, "(4 \"In1.Cu\" user)", IN2, B_CU, EDGE][..],
+            "In1.Cu typed 'user' in the copper run",
+        ),
+        (
+            "a user layer typed front right after B.Cu",
+            &[F_CU, B_CU, "(39 \"User.1\" front)", EDGE][..],
+            "User.1 typed 'front' right after the copper run",
+        ),
+        (
+            "a user layer typed auxiliary right after B.Cu",
+            &[F_CU, B_CU, "(39 \"User.1\" auxiliary)"][..],
+            "User.1 typed 'auxiliary' right after the copper run",
+        ),
+    ] {
+        let reason = check_written_copper(&board(table, "\n", "\t"), &[]).expect_err(what);
+        assert!(reason.contains(fault), "{what}: {reason}");
+    }
+    // A front layer further down is not in the run.
+    assert_eq!(
+        check_written_copper(
+            &board(&[F_CU, B_CU, EDGE, "(39 \"User.1\" front)"], "\n", "\t"),
+            &[]
+        ),
+        Ok(())
+    );
+
+    // Every layer the call adds must be in the table written.
+    let written = board(&[F_CU, IN1, IN2, B_CU, EDGE], "\n", "\t");
+    assert_eq!(
+        check_written_copper(&written, &["In1.Cu", "In2.Cu"]),
+        Ok(())
+    );
+    let reason = check_written_copper(&written, &["In3.Cu"]).unwrap_err();
+    assert!(
+        reason.contains("would not write In3.Cu into the board's layer table"),
+        "{reason}"
+    );
+}
+
+/// A table the checks on names accept but KiCad reads differently reaches
+/// the last check through the served handler: `In1.Cu` typed `user` ends
+/// KiCad's copper run after `F.Cu`.
+#[tokio::test]
+async fn a_copper_layer_typed_user_is_refused_before_the_write() {
+    let handler = served_handler().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.kicad_pcb");
+    let before = board(
+        &[F_CU, "(4 \"In1.Cu\" user)", IN2, B_CU, EDGE, CRTYD],
+        "\n",
+        "\t",
+    );
+    std::fs::write(&path, &before).unwrap();
+    let (is_error, body) = add_layer(
+        &handler,
+        json!({"board": path, "layer_names": ["In3.Cu", "In4.Cu"]}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("In1.Cu typed 'user' in the copper run"),
+        "{body}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
 
 /// `layer_names` answers with every layer it wrote; `layer_name` keeps its

@@ -10,7 +10,7 @@ use copperpour_ipc::builders;
 use copperpour_sexp::{
     layers::{is_copper_name, kicad_id, table_layers},
     parser::parse_sexp,
-    writer::{read_consistent, SexpEdit},
+    writer::{apply_edits, read_consistent, SexpEdit},
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -353,7 +353,7 @@ pub(super) async fn handle_add_layer(
         if let Err(refusal) = check_copper_result(field, layer_type, &table, &new_layers) {
             return Ok(refusal);
         }
-        match copper_run_edit(&content, layers_pos, close, &new_layers) {
+        let edit = match copper_run_edit(&content, layers_pos, close, &new_layers) {
             Ok(edit) => edit,
             Err(reason) => {
                 return Ok(CallToolResult::error_kind(
@@ -364,7 +364,26 @@ pub(super) async fn handle_add_layer(
                     format!("{reason}; refusing to write"),
                 ))
             }
+        };
+        // The checks above look at the table and the names asked for; this one
+        // looks at the text that would be written, the way KiCad reads it, so
+        // a gap between what was checked and what is written is refused here.
+        let added = new_layers
+            .iter()
+            .map(|layer| layer.name.as_str())
+            .collect::<Vec<_>>();
+        if let Err(reason) =
+            check_written_copper(&apply_edits(content.clone(), vec![edit.clone()]), &added)
+        {
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::PlanBlocked {
+                    operation: "add_layer".to_string(),
+                    reasons: vec![reason.clone()],
+                },
+                format!("{reason}. Nothing was written."),
+            ));
         }
+        edit
     } else {
         // Insert after the last entry rather than immediately before the close, so
         // the newline and indent that already sit in front of `)` stay in front of
@@ -515,6 +534,105 @@ fn copper_order(name: &str) -> i32 {
         "B.Cu" => i32::MAX,
         _ => kicad_id(name).unwrap_or(i32::MAX - 1),
     }
+}
+
+/// The copper run of a board `add_layer` is about to write, checked as KiCad
+/// 10.0.8 loads it. `parseLayers`
+/// (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp`) takes the
+/// leading entries of the layer table whose type `LAYER::ParseType`
+/// (`pcbnew/board.cpp`) knows - signal, power, mixed, jumper, auxiliary,
+/// front, back - as the copper run, whatever their names, and refuses an odd
+/// count or one under two; Board Setup keeps only `F.Cu`,
+/// `In1.Cu`..`In<N-2>.Cu` and `B.Cu` (see `check_copper_result`). So the run
+/// must be exactly the copper-named entries, each with a copper type, each
+/// layer once, in the order `formatBoardLayers` writes, the entry after it of
+/// a type KiCad does not count, and every layer the call adds must be in the
+/// table. Checked on the text, not on names gathered into a set, which would
+/// hide a repeated entry.
+pub(super) fn check_written_copper(content: &str, added: &[&str]) -> Result<(), String> {
+    const COPPER_TYPES: [&str; 4] = ["signal", "power", "mixed", "jumper"];
+    const RUN_TYPES: [&str; 7] = [
+        "signal",
+        "power",
+        "mixed",
+        "jumper",
+        "auxiliary",
+        "front",
+        "back",
+    ];
+    let tree = parse_sexp(content)
+        .map_err(|error| format!("the board add_layer would write does not parse: {error}"))?;
+    let table = copperpour_sexp::layers::layers(&tree);
+    if let Some(missing) = added
+        .iter()
+        .find(|name| !table.iter().any(|layer| layer.name == **name))
+    {
+        return Err(format!(
+            "add_layer would not write {missing} into the board's layer table"
+        ));
+    }
+    let names = table
+        .iter()
+        .map(|layer| layer.name.as_str())
+        .collect::<Vec<_>>();
+    let run = names
+        .iter()
+        .copied()
+        .take_while(|name| is_copper_name(name))
+        .collect::<Vec<_>>();
+    let listed = run.join(", ");
+    if let Some(layer) = table[..run.len()]
+        .iter()
+        .find(|layer| !COPPER_TYPES.contains(&layer.kind.as_str()))
+    {
+        return Err(format!(
+            "add_layer would write {} typed '{}' in the copper run ({listed}); KiCad ends the \
+             run there",
+            layer.name, layer.kind
+        ));
+    }
+    if let Some(next) = table
+        .get(run.len())
+        .filter(|layer| RUN_TYPES.contains(&layer.kind.as_str()))
+    {
+        return Err(format!(
+            "add_layer would write {} typed '{}' right after the copper run ({listed}); KiCad \
+             counts it in the run",
+            next.name, next.kind
+        ));
+    }
+    if let Some(stray) = names[run.len()..].iter().find(|name| is_copper_name(name)) {
+        return Err(format!(
+            "add_layer would write {stray} after the copper run ({listed}), where KiCad does \
+             not count it"
+        ));
+    }
+    if run.len() < 2 || run.len() % 2 == 1 {
+        return Err(format!(
+            "add_layer would write {} copper {} in the run ({listed}); KiCad loads only an even \
+             count of at least two",
+            run.len(),
+            if run.len() == 1 { "layer" } else { "layers" }
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    if let Some(repeated) = run.iter().find(|name| !seen.insert(**name)) {
+        return Err(format!(
+            "add_layer would write {repeated} twice in the copper run ({listed})"
+        ));
+    }
+    let inner = (1..=run.len() - 2).map(|k| format!("In{k}.Cu"));
+    let expected = std::iter::once("F.Cu".to_string())
+        .chain(inner)
+        .chain(std::iter::once("B.Cu".to_string()))
+        .collect::<Vec<_>>();
+    if run != expected.iter().map(String::as_str).collect::<Vec<_>>() {
+        return Err(format!(
+            "add_layer would write the copper run {listed}; KiCad writes {}",
+            expected.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 /// The first copper layer the table names more than once, if any.
