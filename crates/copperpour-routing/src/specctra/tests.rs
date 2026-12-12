@@ -1143,8 +1143,8 @@ fn native_kicad_dsn_rewrites_manifest_identifiers_without_changing_semantics() {
 
 /// Optional local parity check against the Freerouting engine. CI does not
 /// install Java or Freerouting; maintainers can opt in with
-/// `FREEROUTING_JAR=/path/to/freerouting.jar cargo test -p copperpour-core
-/// freerouting_accepts_exported_fixture -- --ignored`.
+/// `FREEROUTING_JAR=/path/to/freerouting.jar cargo test -p copperpour-routing
+/// --features freerouting freerouting_accepts_exported_fixture -- --ignored`.
 #[cfg(feature = "freerouting")]
 #[test]
 #[ignore = "requires Java and FREEROUTING_JAR"]

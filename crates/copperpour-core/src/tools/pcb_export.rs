@@ -2396,7 +2396,7 @@ mod specctra_roundrect_served_tests {
 #[cfg(test)]
 mod specctra_rotation_served_tests {
     use crate::mcp::handler::McpHandler;
-    use crate::specctra::tests::pin_rotations;
+    use crate::specctra::test_pin_rotations as pin_rotations;
     use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
     use crate::tools::ServerConfig;
     use copperpour_ipc::builders::{distance, pack_any, vec2};

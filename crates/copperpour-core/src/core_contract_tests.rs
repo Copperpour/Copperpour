@@ -911,7 +911,7 @@ fn served_route_specctra_dsn_refuses_missing_or_old_java_dedup() {
     use crate::test_support::isolated_issue_reporter;
     use copperpour_tool_api::test_support::write_executable_script;
 
-    let _env = crate::java_runtime::JAVA_ENV_LOCK
+    let _env = copperpour_routing::java_runtime::JAVA_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let temp = tempfile::tempdir().unwrap();

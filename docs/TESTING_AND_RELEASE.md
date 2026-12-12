@@ -209,7 +209,7 @@ served as resources. The normal workspace gates cover catalog/installer sharing.
 
 ## Native/Rust Specctra selection
 
-`cargo test -p copperpour-core --locked --lib specctra` covers the shared model,
+`cargo test -p copperpour-routing -p copperpour-core --locked --lib specctra` covers the shared model,
 existing parser/adoption corpus and exporter selection. The native-profile mode
 matrix uses a child process with an isolated bridge directory, an authenticated
 HTTP bridge double serving KiCad-authored DSNs and a bound IPC double. It checks

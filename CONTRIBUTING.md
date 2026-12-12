@@ -113,7 +113,7 @@ reviews do. Commit first, then pass a label and the command that breaks the guar
 ```bash
 CONTROL_TESTS="the_log_is_read_incrementally" scripts/control.sh "fixed log tail" \
   perl -pi -e 's/Some\(offset\) if offset <= len/Some(offset) if false \&\& offset <= len/' \
-  crates/copperpour-core/src/autorouting/freerouting/mcp.rs
+  crates/copperpour-routing/src/autorouting/freerouting/mcp.rs
 ```
 
 It prints `== <label>: N failed` and the failing tests, then restores the tree. It
