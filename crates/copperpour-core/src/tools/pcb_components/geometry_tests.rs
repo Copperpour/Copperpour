@@ -234,6 +234,200 @@ mod board_footprint_graphics_tests {
         }
     }
 
+    /// A KiCad holding U1 at (10, 20) mm turned 90 degrees, with one silkscreen
+    /// triangle in the absolute board coordinates KiCad sends it in: the
+    /// footprint-local points (2, 0), (2, 1) and (3, 0).
+    fn kicad_holding_turned_u1(board: &std::path::Path) -> crate::test_support::MockIpcServer {
+        let shape = copperpour_ipc::builders::board_polygon(
+            "F.SilkS",
+            0.12,
+            true,
+            &[vec![(10.0, 18.0), (11.0, 18.0), (10.0, 17.0)]],
+        );
+        let footprint = kiapi::board::types::FootprintInstance {
+            position: Some(copperpour_ipc::builders::vec2(10.0, 20.0)),
+            orientation: Some(kiapi::common::types::Angle {
+                value_degrees: 90.0,
+            }),
+            reference_field: Some(kiapi::board::types::Field {
+                text: Some(kiapi::board::types::BoardText {
+                    text: Some(kiapi::common::types::Text {
+                        text: "U1".to_string(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            definition: Some(kiapi::board::types::Footprint {
+                items: vec![pack_any(&shape, "kiapi.board.types.BoardGraphicShape")],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        crate::tools::pcb_board::board_mock::spawn_kicad_holding_board(board, move |command| {
+            command.type_url.ends_with("GetItems").then(|| {
+                pack_any(
+                    &kiapi::common::commands::GetItemsResponse {
+                        header: None,
+                        status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                        items: vec![pack_any(&footprint, "kiapi.board.types.FootprintInstance")],
+                    },
+                    "kiapi.common.commands.GetItemsResponse",
+                )
+            })
+        })
+    }
+
+    /// Call `list_board_footprint_graphics` for U1 through the served
+    /// `tools/call` boundary, issue capture on in a store of its own, and
+    /// return the reply body and how many issue reports it captured.
+    async fn list_u1_graphics(
+        ipc_address: &str,
+        arguments: serde_json::Value,
+    ) -> (serde_json::Value, usize) {
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            ipc_address: ipc_address.to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, _sent) = crate::test_support::isolated_issue_reporter(&handler);
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "list_board_footprint_graphics", "arguments": arguments}
+            }))
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        #[cfg(feature = "issue-reporting")]
+        let captured = reporter.list_pending().len();
+        #[cfg(not(feature = "issue-reporting"))]
+        let captured = 0;
+        (
+            serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap(),
+            captured,
+        )
+    }
+
+    /// `coordinates: "board"` lists a turned footprint's graphic where it
+    /// stands on the board, as KiCad holds it; the default, and `footprint`
+    /// named, still list it in the footprint's own frame.
+    #[tokio::test]
+    async fn board_coordinates_list_the_points_as_kicad_holds_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("graphic.kicad_pcb");
+        // A bare board KiCad never writes: it only names the board KiCad holds.
+        std::fs::write(&board, "(kicad_pcb\n  (version 20260206)\n)\n").unwrap();
+        let server = kicad_holding_turned_u1(&board);
+
+        let points = |body: &serde_json::Value| -> Vec<(f64, f64)> {
+            body["graphics"][0]["points"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{body:#}"))
+                .iter()
+                .map(|p| (p["x"].as_f64().unwrap(), p["y"].as_f64().unwrap()))
+                .collect()
+        };
+        let close = |got: Vec<(f64, f64)>, want: [(f64, f64); 3]| {
+            assert_eq!(got.len(), 3, "{got:?}");
+            for ((gx, gy), (wx, wy)) in got.into_iter().zip(want) {
+                assert!(
+                    (gx - wx).abs() < 1e-6 && (gy - wy).abs() < 1e-6,
+                    "{gx} {gy}"
+                );
+            }
+        };
+
+        let (on_board, _) = list_u1_graphics(
+            server.address(),
+            json!({ "board": board, "reference": "U1", "coordinates": "board" }),
+        )
+        .await;
+        assert_eq!(on_board["coordinates"], "board", "{on_board:#}");
+        close(
+            points(&on_board),
+            [(10.0, 18.0), (11.0, 18.0), (10.0, 17.0)],
+        );
+
+        let (local, _) = list_u1_graphics(
+            server.address(),
+            json!({ "board": board, "reference": "U1" }),
+        )
+        .await;
+        assert_eq!(local["coordinates"], "footprint", "{local:#}");
+        close(points(&local), [(2.0, 0.0), (2.0, 1.0), (3.0, 0.0)]);
+
+        let (named, _) = list_u1_graphics(
+            server.address(),
+            json!({ "board": board, "reference": "U1", "coordinates": "footprint" }),
+        )
+        .await;
+        assert_eq!(named["coordinates"], "footprint", "{named:#}");
+        close(points(&named), [(2.0, 0.0), (2.0, 1.0), (3.0, 0.0)]);
+    }
+
+    /// An unknown `coordinates` is the caller's mistake: it is refused as an
+    /// `invalid_argument` on that field before KiCad is asked anything, and
+    /// captures no issue report; the handler refuses one as well when it is
+    /// called past the schema.
+    #[tokio::test]
+    async fn an_unknown_coordinates_value_is_refused_before_kicad_is_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("graphic.kicad_pcb");
+        // A bare board KiCad never writes: it only names the board KiCad holds.
+        std::fs::write(&board, "(kicad_pcb\n  (version 20260206)\n)\n").unwrap();
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = asked.clone();
+        let server = crate::test_support::MockIpcServer::spawn("graphics-coordinates", move |_| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            kiapi::common::ApiResponse {
+                status: Some(kiapi::common::ApiResponseStatus {
+                    status: kiapi::common::ApiStatusCode::AsNotReady as i32,
+                    error_message: "KiCad is not ready".to_string(),
+                }),
+                header: None,
+                message: None,
+            }
+        });
+
+        let (body, captured) = list_u1_graphics(
+            server.address(),
+            json!({ "board": board, "reference": "U1", "coordinates": "absolute" }),
+        )
+        .await;
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body:#}");
+        assert_eq!(body["error"]["field"], "coordinates", "{body:#}");
+        assert!(body.to_string().contains("is not one of"), "{body:#}");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(captured, 0, "{body:#}");
+
+        let ctx = ToolContext::new(
+            crate::tools::ServerConfig {
+                ipc_address: server.address().to_string(),
+                ..Default::default()
+            },
+            std::sync::Arc::new(crate::router::ToolRouter::new()),
+        );
+        let result = handle_list_board_footprint_graphics(
+            &json!({ "board": board, "reference": "U1", "coordinates": 5 }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let body: serde_json::Value = match &result.content[0] {
+            crate::mcp::protocol::ToolContent::Text { text } => serde_json::from_str(text).unwrap(),
+            other => panic!("expected text content, got {other:?}"),
+        };
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body:#}");
+        assert_eq!(body["error"]["field"], "coordinates", "{body:#}");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
     const GRAPHIC: &str = "5c0f5c5e-6f7e-4f3a-9d43-1289aa000001";
 
     /// A KiCad holding U1, placed at (10, 20) mm with a three-point silkscreen

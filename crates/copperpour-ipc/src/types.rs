@@ -781,7 +781,8 @@ pub enum IpcFootprintFieldOutcome {
 /// courtyard artwork, not a pad.
 ///
 /// `points` are footprint-local millimetres, matching what the `.kicad_mod`
-/// shows, even though KiCad carries them in absolute board coordinates.
+/// shows, even though KiCad carries them in absolute board coordinates, unless
+/// the listing asked for board coordinates.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IpcFootprintGraphic {
     pub uuid: String,

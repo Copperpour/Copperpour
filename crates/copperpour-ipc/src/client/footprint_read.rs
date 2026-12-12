@@ -506,8 +506,14 @@ impl KiCadIpcClient {
     ///
     /// Points come back in footprint-local millimetres — the coordinates the
     /// `.kicad_mod` shows — not the absolute board coordinates KiCad carries
-    /// them in over IPC. See `set_footprint_graphic_points` for why.
-    pub fn list_footprint_graphics(&self, reference: &str) -> Result<Vec<IpcFootprintGraphic>> {
+    /// them in over IPC. See `set_footprint_graphic_points` for why. With
+    /// `board_coordinates` they come back as KiCad sent them, in absolute
+    /// board millimetres, which is where the graphic stands on the board.
+    pub fn list_footprint_graphics(
+        &self,
+        reference: &str,
+        board_coordinates: bool,
+    ) -> Result<Vec<IpcFootprintGraphic>> {
         let (fp, _) = self.find_footprint_instance(reference)?;
         let (anchor, angle) = footprint_frame(&fp);
         let to_local = crate::transform::Xform::Rotate {
@@ -550,6 +556,12 @@ impl KiCadIpcClient {
                 points: geometry_points(geometry)
                     .into_iter()
                     .map(|(x, y)| {
+                        if board_coordinates {
+                            return IpcVector2 {
+                                x: nm_to_mm(x),
+                                y: nm_to_mm(y),
+                            };
+                        }
                         let (lx, ly) = to_local.point(x, y);
                         IpcVector2 {
                             x: nm_to_mm(lx - anchor.0),

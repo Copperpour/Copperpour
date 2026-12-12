@@ -434,10 +434,21 @@ pub(super) async fn handle_list_board_footprint_graphics(
         Err(e) => return Ok(e),
     };
     let layer_filter = args["layer"].as_str().map(|s| s.to_string());
+    let board_coordinates = match &args["coordinates"] {
+        serde_json::Value::Null => false,
+        serde_json::Value::String(frame) if frame == "footprint" => false,
+        serde_json::Value::String(frame) if frame == "board" => true,
+        other => {
+            return Ok(crate::tools::invalid_arg(
+                "coordinates",
+                &format!("must be footprint or board, got {other}"),
+            ))
+        }
+    };
 
     let ref_ipc = reference.clone();
-    let graphics: Vec<copperpour_ipc::types::IpcFootprintGraphic> =
-        ipc!(ctx, args, |c| c.list_footprint_graphics(&ref_ipc));
+    let graphics: Vec<copperpour_ipc::types::IpcFootprintGraphic> = ipc!(ctx, args, |c| c
+        .list_footprint_graphics(&ref_ipc, board_coordinates));
 
     let graphics: Vec<_> = graphics
         .into_iter()
@@ -447,6 +458,7 @@ pub(super) async fn handle_list_board_footprint_graphics(
     Ok(CallToolResult::json(&json!({
         "count": graphics.len(),
         "reference": reference,
+        "coordinates": if board_coordinates { "board" } else { "footprint" },
         "graphics": graphics,
     })))
 }
@@ -486,12 +498,14 @@ pub(super) async fn handle_edit_board_footprint_graphic(
         let kind = c.set_footprint_graphic_points(&ref_ipc, &uuid_ipc, &pts)?;
         // KiCad accepted the edit, so a failed readback must not read as
         // "nothing written": keep it apart from the errors above.
-        let stored = c.list_footprint_graphics(&ref_ipc).and_then(|graphics| {
-            graphics
-                .into_iter()
-                .find(|graphic| graphic.uuid == uuid_ipc)
-                .ok_or_else(|| anyhow::anyhow!("KiCad no longer lists the graphic"))
-        });
+        let stored = c
+            .list_footprint_graphics(&ref_ipc, false)
+            .and_then(|graphics| {
+                graphics
+                    .into_iter()
+                    .find(|graphic| graphic.uuid == uuid_ipc)
+                    .ok_or_else(|| anyhow::anyhow!("KiCad no longer lists the graphic"))
+            });
         Ok(Ok((kind, stored)))
     });
     let (kind, stored) = match edited {
