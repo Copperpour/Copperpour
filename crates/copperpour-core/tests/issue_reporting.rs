@@ -138,6 +138,15 @@ async fn add_layer_refusals_add_no_report() {
             "KiCad does not give User.1 the type 'signal'; it takes one of user, front, back. \
              Nothing was written.",
         ),
+        (
+            "In1.Cu",
+            None,
+            "layer_name",
+            "Adding In1.Cu would leave the board 3 copper layers (F.Cu, In1.Cu, B.Cu). KiCad \
+             loads only an even copper count, and saves an odd one into a file it cannot open \
+             again. Add In2.Cu with it in one call: layer_names [\"In1.Cu\",\"In2.Cu\"]. \
+             Nothing was written.",
+        ),
     ] {
         let mut arguments = json!({"board": board, "layer_name": layer_name});
         if let Some(layer_type) = layer_type {

@@ -27,7 +27,10 @@ fn cases(dir: &Path, board: &Path) -> Vec<(&'static str, serde_json::Value)> {
             "set_board_size",
             json!({"board": board, "width": 50.0, "height": 40.0}),
         ),
-        ("add_layer", json!({"board": board, "layer_name": "In1.Cu"})),
+        (
+            "add_layer",
+            json!({"board": board, "layer_names": ["In1.Cu", "In2.Cu"]}),
+        ),
         (
             "add_board_outline",
             json!({"board": board, "x1": 0.0, "y1": 0.0, "x2": 10.0, "y2": 10.0}),

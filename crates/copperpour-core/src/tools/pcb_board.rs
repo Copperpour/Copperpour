@@ -190,15 +190,20 @@ pub fn tools() -> Vec<ToolDef> {
             "add_layer",
             "Add a new inner copper or technical layer to the board layer stack, under the \
              id KiCad gives its name. Refuses a layer the board already has, and \
-             `Rescue`, which KiCad drops at its next save.",
+             `Rescue`, which KiCad drops at its next save. Inner copper comes in pairs: \
+             a call that would leave an odd copper count, which KiCad saves into a file it \
+             cannot open again, or inner copper other than In1.Cu..In<N-2>.Cu, is refused; \
+             add the pair in one call with layer_names. New copper goes into the leading \
+             copper run before B.Cu, where KiCad writes it.",
             json!({
                 "type": "object",
                 "properties": {
                     "board":       { "type": "string" },
-                    "layer_name":  { "type": "string", "description": "KiCAD layer name (e.g. 'In1.Cu')" },
-                    "layer_type":  { "type": "string", "description": "Copper: 'signal' (default), 'power', 'mixed', 'jumper'. User.1..User.45: 'user' (default), 'front', 'back'. Other layers: 'user'" }
+                    "layer_name":  { "type": "string", "description": "KiCAD layer name (e.g. 'User.1'). Give this or layer_names" },
+                    "layer_names": { "type": "array", "items": { "type": "string" }, "description": "Several KiCAD layer names, written in one write or not at all, e.g. ['In1.Cu', 'In2.Cu'] to go from two copper layers to four. Give this or layer_name" },
+                    "layer_type":  { "type": "string", "description": "Copper: 'signal' (default), 'power', 'mixed', 'jumper'. User.1..User.45: 'user' (default), 'front', 'back'. Other layers: 'user'. With layer_names it applies to each" }
                 },
-                "required": ["board", "layer_name"]
+                "required": ["board"]
             }),
             |args, ctx| async move { handle_add_layer(args, ctx).await }
         )

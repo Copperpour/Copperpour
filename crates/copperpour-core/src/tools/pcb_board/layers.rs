@@ -5,13 +5,15 @@ use super::write_gate::write_board_edits;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::board_source::{self, BoardSource};
-use crate::tools::{get_path, invalid_arg, require_str, ToolContext};
+use crate::tools::{get_path, invalid_arg, require_str, require_str_list, ToolContext};
 use copperpour_ipc::builders;
 use copperpour_sexp::{
+    layers::{is_copper_name, kicad_id, table_layers},
     parser::parse_sexp,
-    writer::{read_consistent, SexpEdit},
+    writer::{apply_edits, read_consistent, SexpEdit},
 };
 use serde_json::json;
+use std::collections::BTreeSet;
 
 enum SavedStackupError {
     Io(std::io::Error),
@@ -229,75 +231,39 @@ pub(super) async fn handle_get_layer_list(
     ))
 }
 
+/// One layer an `add_layer` call writes.
+struct NewLayer {
+    name: String,
+    id: i32,
+    layer_type: String,
+}
+
+impl NewLayer {
+    /// The table entry, as KiCad 10 writes it (`formatBoardLayers`).
+    fn entry(&self) -> String {
+        format!("({} \"{}\" {})", self.id, self.name, self.layer_type)
+    }
+
+    fn is_copper(&self) -> bool {
+        is_copper_name(&self.name)
+    }
+}
+
 pub(super) async fn handle_add_layer(
     args: &serde_json::Value,
     _ctx: &ToolContext,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
-    let layer_name = match require_str(args, "layer_name") {
-        Ok(v) => v.to_string(),
-        Err(e) => return Ok(e),
+    let (field, names) = match requested_layer_names(args) {
+        Ok(requested) => requested,
+        Err(refusal) => return Ok(refusal),
     };
-
-    // Fail closed on a name KiCad does not define. The layer set is closed, and
-    // a board carrying an unknown name does not open at all — so writing one
-    // returns success and hands back a file the user cannot load. Verified
-    // against KiCAD 10: `(53 "User.8" user)` loads, `(53 "TestLayer" user)` is
-    // refused with "Failed to load board". A canonical name has the id KiCad
-    // gives it, which is the one written.
-    let Some(new_id) = copperpour_sexp::layers::kicad_id(&layer_name) else {
-        return Ok(CallToolResult::error_kind(
-            ToolErrorKind::InvalidArgument {
-                field: "layer_name".to_string(),
-                reason: format!("'{layer_name}' is not a canonical KiCad layer name"),
-            },
-            format!(
-                "'{layer_name}' is not a KiCAD layer name, and a board containing one \
-                 cannot be opened. Names are fixed: F.Cu, B.Cu, In1.Cu..In30.Cu, \
-                 User.1..User.45, and the technical layers (Edge.Cuts, F.Mask, …). \
-                 To give a layer your own label, add the canonical layer and set its \
-                 user name — `(53 \"User.8\" user \"{layer_name}\")`."
-            ),
-        ));
-    };
-
-    // KiCad loads `Rescue` and drops it at the next save: `formatBoardLayers`
-    // writes the copper stack and `LSET::TechAndUserUIOrder()`, which lacks it.
-    if layer_name == "Rescue" {
-        return Ok(CallToolResult::error_kind(
-            ToolErrorKind::InvalidArgument {
-                field: "layer_name".to_string(),
-                reason: "KiCad does not keep the Rescue layer".to_string(),
-            },
-            "KiCad loads a board's Rescue layer but drops it at its next save. \
-             Nothing was written."
-                .to_string(),
-        ));
-    }
-
-    // The types KiCad 10 writes for the layer (`formatBoardLayers`): a copper
-    // type on copper, `user`, `front` or `back` on `User.<n>`, and `user` on
-    // the rest. The first is the default.
-    let layer_types: &[&str] = if copperpour_sexp::layers::is_copper_name(&layer_name) {
-        &["signal", "power", "mixed", "jumper"]
-    } else if layer_name.starts_with("User.") {
-        &["user", "front", "back"]
-    } else {
-        &["user"]
-    };
-    let layer_type = args["layer_type"].as_str().unwrap_or(layer_types[0]);
-    if !layer_types.contains(&layer_type) {
-        return Ok(CallToolResult::error_kind(
-            ToolErrorKind::InvalidArgument {
-                field: "layer_type".to_string(),
-                reason: format!("KiCad does not give {layer_name} the type '{layer_type}'"),
-            },
-            format!(
-                "KiCad does not give {layer_name} the type '{layer_type}'; it takes one of \
-                 {}. Nothing was written.",
-                layer_types.join(", ")
-            ),
-        ));
+    let mut new_layers = Vec::with_capacity(names.len());
+    for name in names {
+        match new_layer(args, field, name) {
+            Ok(layer) => new_layers.push(layer),
+            Err(refusal) => return Ok(refusal),
+        }
     }
 
     let content = read_consistent(&board_path)?;
@@ -347,39 +313,519 @@ pub(super) async fn handle_add_layer(
             ));
         }
     };
-    if copperpour_sexp::layers::layers(&tree)
+    let table = copperpour_sexp::layers::layers(&tree);
+    if let Some(present) = new_layers
         .iter()
-        .any(|layer| layer.name == layer_name)
+        .find(|new| table.iter().any(|layer| layer.name == new.name))
     {
+        let name = &present.name;
         return Ok(CallToolResult::error_kind(
             ToolErrorKind::InvalidArgument {
-                field: "layer_name".to_string(),
-                reason: format!("'{layer_name}' is already in the board's layer table"),
+                field: field.to_string(),
+                reason: format!("'{name}' is already in the board's layer table"),
             },
-            format!("'{layer_name}' is already in the board's layer table. Nothing was written."),
+            format!("'{name}' is already in the board's layer table. Nothing was written."),
         ));
     }
-    // Insert after the last entry rather than immediately before the close, so
-    // the newline and indent that already sit in front of `)` stay in front of
-    // it and the block keeps KiCad's own layout.
-    let insert_pos = content[..close].trim_end().len();
 
-    // Match whatever the file already indents entries with, rather than
-    // hardcoding spaces into a file that may be tab-indented.
-    let indent = entry_indent(&content, layers_pos).unwrap_or_else(|| "    ".to_string());
-    let new_layer = format!("\n{indent}({new_id} \"{layer_name}\" {layer_type})");
-    if let Some(conflict) = write_board_edits(
-        &board_path,
-        "add_layer",
-        content,
-        vec![SexpEdit::insert(insert_pos, new_layer)],
-    )? {
+    let edit = if new_layers.iter().any(NewLayer::is_copper) {
+        // A copper layer the table names twice is refused rather than moved.
+        // Past the copper run KiCad enables a repeated entry by name once more
+        // (`parseLayers`), but `copper_run_edit` would move both entries into
+        // the run, where KiCad counts each, so the count checked here would not
+        // be the count written. A repeat already in the run is counted there
+        // too, and KiCad saves the layer once, into a file with one copper
+        // layer fewer than it loaded.
+        if let Some(name) = repeated_copper_name(&table) {
+            let reason = format!("the (layers) table names '{name}' twice");
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::MalformedFile {
+                    path: board_path.display().to_string(),
+                    reason: reason.clone(),
+                },
+                format!(
+                    "{reason}; refusing to write. Remove the repeated entry from the board's \
+                     (layers) table, then add the layers again."
+                ),
+            ));
+        }
+        let layer_type = args["layer_type"].as_str();
+        if let Err(refusal) = check_copper_result(field, layer_type, &table, &new_layers) {
+            return Ok(refusal);
+        }
+        let edit = match copper_run_edit(&content, layers_pos, close, &new_layers) {
+            Ok(edit) => edit,
+            Err(reason) => {
+                return Ok(CallToolResult::error_kind(
+                    ToolErrorKind::MalformedFile {
+                        path: board_path.display().to_string(),
+                        reason: reason.clone(),
+                    },
+                    format!("{reason}; refusing to write"),
+                ))
+            }
+        };
+        // The checks above look at the table and the names asked for; this one
+        // looks at the text that would be written, the way KiCad reads it, so
+        // a gap between what was checked and what is written is refused here.
+        let added = new_layers
+            .iter()
+            .map(|layer| layer.name.as_str())
+            .collect::<Vec<_>>();
+        if let Err(reason) =
+            check_written_copper(&apply_edits(content.clone(), vec![edit.clone()]), &added)
+        {
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::PlanBlocked {
+                    operation: "add_layer".to_string(),
+                    reasons: vec![reason.clone()],
+                },
+                format!("{reason}. Nothing was written."),
+            ));
+        }
+        edit
+    } else {
+        // Insert after the last entry rather than immediately before the close, so
+        // the newline and indent that already sit in front of `)` stay in front of
+        // it and the block keeps KiCad's own layout.
+        let insert_pos = content[..close].trim_end().len();
+
+        // Match whatever the file already indents entries with, rather than
+        // hardcoding spaces into a file that may be tab-indented.
+        let indent = entry_indent(&content, layers_pos).unwrap_or_else(|| "    ".to_string());
+        let text = new_layers
+            .iter()
+            .map(|layer| format!("\n{indent}{}", layer.entry()))
+            .collect::<String>();
+        SexpEdit::insert(insert_pos, text)
+    };
+    if let Some(conflict) = write_board_edits(&board_path, "add_layer", content, vec![edit])? {
         return Ok(conflict);
     }
 
-    Ok(CallToolResult::json(&json!({
-        "added_layer": layer_name, "id": new_id, "type": layer_type
-    })))
+    Ok(if field == "layer_name" {
+        let layer = &new_layers[0];
+        CallToolResult::json(&json!({
+            "added_layer": layer.name, "id": layer.id, "type": layer.layer_type
+        }))
+    } else {
+        CallToolResult::json(&json!({
+            "added_layers": new_layers
+                .iter()
+                .map(|layer| json!({"name": layer.name, "id": layer.id, "type": layer.layer_type}))
+                .collect::<Vec<_>>()
+        }))
+    })
+}
+
+/// The argument naming the layers, and the names: `layer_name`, or every
+/// name of `layer_names`, never both.
+fn requested_layer_names(
+    args: &serde_json::Value,
+) -> Result<(&'static str, Vec<String>), CallToolResult> {
+    match (&args["layer_name"], &args["layer_names"]) {
+        (serde_json::Value::Null, serde_json::Value::Null) => Err(invalid_arg(
+            "layer_name",
+            "missing: give layer_name, or layer_names to add several layers in one write",
+        )),
+        (_, serde_json::Value::Null) => Ok((
+            "layer_name",
+            vec![require_str(args, "layer_name")?.to_string()],
+        )),
+        (serde_json::Value::Null, _) => {
+            let names = require_str_list(args, "layer_names")?;
+            if names.is_empty() {
+                return Err(invalid_arg("layer_names", "must name at least one layer"));
+            }
+            let mut seen = BTreeSet::new();
+            if let Some(twice) = names.iter().find(|name| !seen.insert(name.as_str())) {
+                return Err(invalid_arg(
+                    "layer_names",
+                    &format!("names '{twice}' twice"),
+                ));
+            }
+            Ok(("layer_names", names))
+        }
+        _ => Err(invalid_arg(
+            "layer_names",
+            "give layer_name or layer_names, not both",
+        )),
+    }
+}
+
+/// The entry for `name`, refused when KiCad would not keep it. `field` is the
+/// argument that named it.
+fn new_layer(
+    args: &serde_json::Value,
+    field: &str,
+    name: String,
+) -> Result<NewLayer, CallToolResult> {
+    // Fail closed on a name KiCad does not define. The layer set is closed, and
+    // a board carrying an unknown name does not open at all — so writing one
+    // returns success and hands back a file the user cannot load. Verified
+    // against KiCAD 10: `(53 "User.8" user)` loads, `(53 "TestLayer" user)` is
+    // refused with "Failed to load board". A canonical name has the id KiCad
+    // gives it, which is the one written.
+    let Some(id) = kicad_id(&name) else {
+        return Err(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: field.to_string(),
+                reason: format!("'{name}' is not a canonical KiCad layer name"),
+            },
+            format!(
+                "'{name}' is not a KiCAD layer name, and a board containing one \
+                 cannot be opened. Names are fixed: F.Cu, B.Cu, In1.Cu..In30.Cu, \
+                 User.1..User.45, and the technical layers (Edge.Cuts, F.Mask, …). \
+                 To give a layer your own label, add the canonical layer and set its \
+                 user name — `(53 \"User.8\" user \"{name}\")`."
+            ),
+        ));
+    };
+
+    // KiCad loads `Rescue` and drops it at the next save: `formatBoardLayers`
+    // writes the copper stack and `LSET::TechAndUserUIOrder()`, which lacks it.
+    if name == "Rescue" {
+        return Err(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: field.to_string(),
+                reason: "KiCad does not keep the Rescue layer".to_string(),
+            },
+            "KiCad loads a board's Rescue layer but drops it at its next save. \
+             Nothing was written."
+                .to_string(),
+        ));
+    }
+
+    // The types KiCad 10 writes for the layer (`formatBoardLayers`): a copper
+    // type on copper, `user`, `front` or `back` on `User.<n>`, and `user` on
+    // the rest. The first is the default.
+    let layer_types: &[&str] = if is_copper_name(&name) {
+        &["signal", "power", "mixed", "jumper"]
+    } else if name.starts_with("User.") {
+        &["user", "front", "back"]
+    } else {
+        &["user"]
+    };
+    let layer_type = args["layer_type"].as_str().unwrap_or(layer_types[0]);
+    if !layer_types.contains(&layer_type) {
+        return Err(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: "layer_type".to_string(),
+                reason: format!("KiCad does not give {name} the type '{layer_type}'"),
+            },
+            format!(
+                "KiCad does not give {name} the type '{layer_type}'; it takes one of \
+                 {}. Nothing was written.",
+                layer_types.join(", ")
+            ),
+        ));
+    }
+    Ok(NewLayer {
+        id,
+        layer_type: layer_type.to_string(),
+        name,
+    })
+}
+
+/// KiCad's front-to-back copper order (`LSET::CuStack`): `F.Cu`, `In1.Cu`
+/// upwards, then `B.Cu`, which has the id 2 between them.
+fn copper_order(name: &str) -> i32 {
+    match name {
+        "B.Cu" => i32::MAX,
+        _ => kicad_id(name).unwrap_or(i32::MAX - 1),
+    }
+}
+
+/// The copper run of a board `add_layer` is about to write, checked as KiCad
+/// 10.0.8 loads it. `parseLayers`
+/// (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp`) takes the
+/// leading entries of the layer table whose type `LAYER::ParseType`
+/// (`pcbnew/board.cpp`) knows - signal, power, mixed, jumper, auxiliary,
+/// front, back - as the copper run, whatever their names, and refuses an odd
+/// count or one under two; Board Setup keeps only `F.Cu`,
+/// `In1.Cu`..`In<N-2>.Cu` and `B.Cu` (see `check_copper_result`). So the run
+/// must be exactly the copper-named entries, each with a copper type, each
+/// layer once, in the order `formatBoardLayers` writes, the entry after it of
+/// a type KiCad does not count, and every layer the call adds must be in the
+/// table. Checked on the text, not on names gathered into a set, which would
+/// hide a repeated entry.
+pub(super) fn check_written_copper(content: &str, added: &[&str]) -> Result<(), String> {
+    const COPPER_TYPES: [&str; 4] = ["signal", "power", "mixed", "jumper"];
+    const RUN_TYPES: [&str; 7] = [
+        "signal",
+        "power",
+        "mixed",
+        "jumper",
+        "auxiliary",
+        "front",
+        "back",
+    ];
+    let tree = parse_sexp(content)
+        .map_err(|error| format!("the board add_layer would write does not parse: {error}"))?;
+    let table = copperpour_sexp::layers::layers(&tree);
+    if let Some(missing) = added
+        .iter()
+        .find(|name| !table.iter().any(|layer| layer.name == **name))
+    {
+        return Err(format!(
+            "add_layer would not write {missing} into the board's layer table"
+        ));
+    }
+    let names = table
+        .iter()
+        .map(|layer| layer.name.as_str())
+        .collect::<Vec<_>>();
+    let run = names
+        .iter()
+        .copied()
+        .take_while(|name| is_copper_name(name))
+        .collect::<Vec<_>>();
+    let listed = run.join(", ");
+    if let Some(layer) = table[..run.len()]
+        .iter()
+        .find(|layer| !COPPER_TYPES.contains(&layer.kind.as_str()))
+    {
+        return Err(format!(
+            "add_layer would write {} typed '{}' in the copper run ({listed}); KiCad ends the \
+             run there",
+            layer.name, layer.kind
+        ));
+    }
+    if let Some(next) = table
+        .get(run.len())
+        .filter(|layer| RUN_TYPES.contains(&layer.kind.as_str()))
+    {
+        return Err(format!(
+            "add_layer would write {} typed '{}' right after the copper run ({listed}); KiCad \
+             counts it in the run",
+            next.name, next.kind
+        ));
+    }
+    if let Some(stray) = names[run.len()..].iter().find(|name| is_copper_name(name)) {
+        return Err(format!(
+            "add_layer would write {stray} after the copper run ({listed}), where KiCad does \
+             not count it"
+        ));
+    }
+    if run.len() < 2 || run.len() % 2 == 1 {
+        return Err(format!(
+            "add_layer would write {} copper {} in the run ({listed}); KiCad loads only an even \
+             count of at least two",
+            run.len(),
+            if run.len() == 1 { "layer" } else { "layers" }
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    if let Some(repeated) = run.iter().find(|name| !seen.insert(**name)) {
+        return Err(format!(
+            "add_layer would write {repeated} twice in the copper run ({listed})"
+        ));
+    }
+    let inner = (1..=run.len() - 2).map(|k| format!("In{k}.Cu"));
+    let expected = std::iter::once("F.Cu".to_string())
+        .chain(inner)
+        .chain(std::iter::once("B.Cu".to_string()))
+        .collect::<Vec<_>>();
+    if run != expected.iter().map(String::as_str).collect::<Vec<_>>() {
+        return Err(format!(
+            "add_layer would write the copper run {listed}; KiCad writes {}",
+            expected.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// The first copper layer the table names more than once, if any.
+fn repeated_copper_name(table: &[copperpour_sexp::layers::Layer]) -> Option<&str> {
+    let mut seen = BTreeSet::new();
+    table
+        .iter()
+        .map(|layer| layer.name.as_str())
+        .filter(|name| is_copper_name(name))
+        .find(|name| !seen.insert(*name))
+}
+
+/// Refuse a call whose copper KiCad would not keep, before anything is written.
+///
+/// The count must be even. KiCad 10.0.8's `parseLayers`
+/// (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp`) counts the
+/// leading run of copper entries and refuses an odd one. An entry past that
+/// run is read by name and enabled, so a three-layer table loads once; KiCad
+/// then saves all three into the run (`formatBoardLayers`), a file it cannot
+/// load again: "3 is not a valid layer count" (#1426).
+///
+/// The inner copper must be `In1.Cu`..`In<N-2>.Cu`. KiCad sets the count from
+/// the enabled copper layers (`BOARD_DESIGN_SETTINGS::SetEnabledLayers`), but
+/// Board Setup re-enables `LSET::AllCuMask(count)`, which is exactly those,
+/// whenever it applies its layers (`PANEL_SETUP_LAYERS::SyncCopperLayers`,
+/// `pcbnew/dialogs/panel_setup_layers.cpp`). `In3.Cu` and `In4.Cu` on a board
+/// without `In1.Cu` and `In2.Cu` would be swapped for them there.
+///
+/// Both are checked on the table the call leaves, so a board an older
+/// `add_layer` left odd can be repaired by adding the layer it lacks. The
+/// call the odd-count refusal suggests repeats the caller's `layer_type`.
+fn check_copper_result(
+    field: &str,
+    layer_type: Option<&str>,
+    table: &[copperpour_sexp::layers::Layer],
+    new_layers: &[NewLayer],
+) -> Result<(), CallToolResult> {
+    let copper = table
+        .iter()
+        .map(|layer| layer.name.as_str())
+        .chain(new_layers.iter().map(|layer| layer.name.as_str()))
+        .filter(|name| is_copper_name(name))
+        .collect::<BTreeSet<_>>();
+    let mut ordered = copper.iter().copied().collect::<Vec<_>>();
+    ordered.sort_by_key(|name| copper_order(name));
+    let ordered = ordered.join(", ");
+    let added = new_layers
+        .iter()
+        .filter(|layer| layer.is_copper())
+        .map(|layer| layer.name.as_str())
+        .collect::<Vec<_>>()
+        .join(" and ");
+    let count = copper.len();
+
+    if count % 2 == 1 {
+        // The inner layers of the next even stack that the board lacks. With
+        // F.Cu, B.Cu and `count - 2` inner layers, exactly one is missing
+        // only when every inner layer is already on that stack.
+        let missing = (1..count)
+            .map(|k| format!("In{k}.Cu"))
+            .filter(|name| !copper.contains(name.as_str()))
+            .collect::<Vec<_>>();
+        let hint = match missing.as_slice() {
+            [partner] => {
+                let mut names = new_layers
+                    .iter()
+                    .map(|layer| layer.name.clone())
+                    .collect::<Vec<_>>();
+                names.push(partner.clone());
+                let layer_type = layer_type
+                    .map(|layer_type| format!(", layer_type {}", json!(layer_type)))
+                    .unwrap_or_default();
+                format!(
+                    " Add {partner} with it in one call: layer_names {}{layer_type}.",
+                    serde_json::to_string(&names).unwrap_or_default()
+                )
+            }
+            _ => String::new(),
+        };
+        return Err(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: field.to_string(),
+                reason: format!(
+                    "adding {added} would leave {count} copper layers ({ordered}); KiCad \
+                     needs an even count"
+                ),
+            },
+            format!(
+                "Adding {added} would leave the board {count} copper layers ({ordered}). \
+                 KiCad loads only an even copper count, and saves an odd one into a file \
+                 it cannot open again.{hint} Nothing was written."
+            ),
+        ));
+    }
+
+    if copperpour_sexp::layers::CopperStack::from_layer_names(copper.iter().copied()).is_err() {
+        return Err(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: field.to_string(),
+                reason: format!(
+                    "adding {added} would leave copper layers {ordered}, which are not \
+                     F.Cu, In1.Cu..In<N-2>.Cu and B.Cu"
+                ),
+            },
+            format!(
+                "Adding {added} would leave the copper layers {ordered}. KiCad's Board \
+                 Setup keeps only F.Cu, In1.Cu..In<N-2>.Cu and B.Cu enabled, so inner \
+                 copper must follow the board's last inner layer without a gap. Nothing \
+                 was written."
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The edit that writes the table's copper as one leading run in KiCad's
+/// front-to-back order, the existing entries verbatim and the new ones among
+/// them, followed by every other entry as it was and the new non-copper ones.
+///
+/// KiCad counts only that run (`parseLayers`) and writes copper there
+/// (`formatBoardLayers`, `pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp`).
+/// A copper entry an older `add_layer` appended after the technical layers
+/// moves into the run, so that a board it is repaired on has the count KiCad
+/// reads: inserting only the new layer before `B.Cu` would leave a run of
+/// three.
+fn copper_run_edit(
+    content: &str,
+    layers_pos: usize,
+    close: usize,
+    new_layers: &[NewLayer],
+) -> Result<SexpEdit, String> {
+    let body_start = layers_pos + "(layers".len();
+    // (whitespace before the entry, the entry, its layer name)
+    let mut entries = Vec::new();
+    let mut pos = body_start;
+    loop {
+        let rest = &content[pos..close];
+        let start = pos + (rest.len() - rest.trim_start().len());
+        if start == close {
+            break;
+        }
+        if !content[start..].starts_with('(') {
+            return Err(format!(
+                "the (layers) table holds something other than layer entries at byte {start}"
+            ));
+        }
+        let end = close_of_block(content, start)
+            .filter(|end| *end < close)
+            .ok_or_else(|| format!("unbalanced layer entry at byte {start}"))?
+            + 1;
+        let text = &content[start..end];
+        let name = parse_sexp(&format!("(layers {text})"))
+            .ok()
+            .and_then(|node| table_layers(&node).into_iter().next())
+            .map(|layer| layer.name)
+            .ok_or_else(|| format!("cannot read the layer entry {text}"))?;
+        entries.push((&content[pos..start], text, name));
+        pos = end;
+    }
+    let tail = &content[pos..close];
+    let separator = match entries.first() {
+        Some((whitespace, _, _)) if !whitespace.is_empty() => whitespace.to_string(),
+        _ => " ".to_string(),
+    };
+
+    let mut copper = entries
+        .iter()
+        .filter(|(_, _, name)| is_copper_name(name))
+        .map(|(_, text, name)| (name.clone(), text.to_string()))
+        .chain(
+            new_layers
+                .iter()
+                .filter(|layer| layer.is_copper())
+                .map(|layer| (layer.name.clone(), layer.entry())),
+        )
+        .collect::<Vec<_>>();
+    copper.sort_by_key(|(name, _)| copper_order(name));
+
+    let mut body = String::new();
+    for (_, text) in &copper {
+        body.push_str(&separator);
+        body.push_str(text);
+    }
+    for (whitespace, text, _) in entries.iter().filter(|(_, _, name)| !is_copper_name(name)) {
+        body.push_str(whitespace);
+        body.push_str(text);
+    }
+    for layer in new_layers.iter().filter(|layer| !layer.is_copper()) {
+        body.push_str(&separator);
+        body.push_str(&layer.entry());
+    }
+    body.push_str(tail);
+    Ok(SexpEdit::replace(body_start, close, body))
 }
 
 pub(super) async fn handle_set_active_layer(
