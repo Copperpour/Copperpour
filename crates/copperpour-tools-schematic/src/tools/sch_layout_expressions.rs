@@ -306,6 +306,29 @@ fn variant_views<'a>(
         .collect()
 }
 
+// An explicit expression can expand in the caller, while the placed
+// Value expands in the target. Only a literal can bridge those scopes.
+fn inherits_literal_value(
+    pair: Pair<'_>,
+    inputs: &[Inputs<'_>; 2],
+    target: &str,
+    field: &str,
+    variant: &str,
+    value: &str,
+) -> bool {
+    if field != "Value" || opaque_expression(value) {
+        return false;
+    }
+    pair.into_iter().zip(inputs).all(|(view, input)| {
+        // Don't infer which instance or competing variant supplies the fallback.
+        saved_root_reference(view.item, input.tree) == Some(target)
+            && instance_records(view.item).count() == 1
+            && instance_records(view.item)
+                .all(|(_, path)| variants(Some(path)).keys().all(|name| *name == variant))
+            && ordered_fields(view.item).any(|(name, placed, _)| (name, placed) == ("Value", value))
+    })
+}
+
 fn page_inputs<'a>(item: &'a SexpNode, tree: &'a SexpNode) -> Vec<&'a SexpNode> {
     if item.head() == Some("sheet") {
         instance_records(item)
@@ -456,6 +479,18 @@ impl<'a> Comparison<'a> {
                     let old_value = lookup(before, &variant_fields(was), &field);
                     let new_value = lookup(after, &variant_fields(now[&key]), &field);
                     if old_value != new_value {
+                        if old_value.xor(new_value).is_some_and(|value| {
+                            inherits_literal_value(
+                                pair,
+                                &self.inputs,
+                                target,
+                                &field,
+                                variant,
+                                value,
+                            )
+                        }) {
+                            continue;
+                        }
                         return Difference::Changed;
                     }
                     if let Some(value) = old_value {

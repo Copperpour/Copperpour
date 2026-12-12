@@ -33,6 +33,7 @@ independent KiCad export result.
 | Served edits to Footprint, Value, DNP, BOM inclusion, Datasheet, Description, MPN, Manufacturer, BOM Comments, and hiding or moving ordinary field text | [#822] reports the original KiCad 10.0.8 reproductions and layout control. Test values differ in some cases. |
 | Custom field update or removal; a custom `EXCLUDE_FROM_SIM` field; cleanup isolation | Served checks; [#822] documents custom field forwarding and the distinction from the native flag. |
 | `field_move_on_a_literal_variant_override_is_not_blocked` | Exact `variant-value` pair on KiCad 10.0.8. The edit changes only R1's saved Reference x coordinate from `40.132` to `40.64`. XML and both BOM modes were unchanged for default and `Lite`. |
+| `a_qualified_value_can_inherit_the_same_literal` | KiCad 10.0.9 exported `10k` for R2's `${R1:Value:Lite}` before and after removing R1's equal override. Default and `Lite` CSVs matched byte for byte; XML and S-expression netlists matched apart from source path and timestamp. Changing the inherited Value to `22k` exported `22k` in R2's BOM Comments in all six outputs. |
 | `changing_only_the_saved_instance_reference_keeps_identity_refusal` | Served-only edit to the instance record; [#822] supplies a separate native Reference rename control. |
 | Placed Reference change with and without a saved instance | [Paulius's second review] verified that KiCad 10.0.8 exports the saved instance reference and restores it on resave. The no-instance and repeated-reference refusals are separate served controls. |
 | `changing_a_variant_with_repeated_dnp_is_not_layout` | Served-only ambiguity control. No equality claim for competing flags. |
@@ -54,6 +55,14 @@ literal-variant pair uses these SHA-256 hashes:
 5787cf396a4ae81d8942c07ad0b65e7a014ce09394065de9a2c692ba0954249c  before/sparse.kicad_sch
 3ba595b421f0f29e5c33f7a892ca56f968b575d1ddcb99cf836063219f6a8da6  after/sparse.kicad_sch
 46823f1c871cce5ce82611a4397bb29d9f3e4da22d4e804934aaa600c15504a6  both/sparse.kicad_pro
+```
+
+The qualified Value test uses the same project and these captured sheets:
+
+```text
+9cc783cf225eefa827097d1f1e2412baef30cb29a8c218079fa2bd85ffea289a  equal-variant-override/before.kicad_sch
+b390d0763f8157b588865ecf17b1f02fae73c1fc4fcd9f4c7f19705f71135522  equal-variant-override/after.kicad_sch
+268d9e32494d4d6ea29ddd3669544702e83b711b22bdfcbe605ea1fb73f1ad57  changed-variant-override/after.kicad_sch
 ```
 
 ## Rule-area and Component Class cases
