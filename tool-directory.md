@@ -161,10 +161,10 @@ and Windows servers do not.
 
 | Tool | Description |
 |---|---|
-| `add_bus` | Add a bus segment. Geometrically a wire; KiCad treats it as a bus, carrying the members named by the bus label (`NAME[1..6]` or `{A B C}`). Wires join it only through a bus entry. A diagonal segment returns `invalid_argument`. |
-| `batch_add_bus` | Add multiple bus segments in one file read/write cycle. |
-| `add_bus_entry` | Add the 45° tick that connects a wire to a bus. Required — a wire and bus that merely touch are *not* connected. `x`/`y` are the wire-side end; `direction` picks which corner the tick runs to (`down_right` default, `down_left`, `up_right`, `up_left`). |
-| `connect_pins_to_bus` | Fan a set of pins onto a bus: wire stub + bus entry + member label per pin. Bus membership is by name, so the label is part of the connection, not decoration. Supply exactly one of `bus_y` or `bus_x`. An unparseable schematic returns `malformed_file`. |
+| `add_bus` | Add a bus segment. Geometrically a wire; KiCad treats it as a bus, carrying the members named by the bus label (`NAME[1..6]` or `{A B C}`). Wires join it only through a bus entry. A diagonal segment (both X and Y deltas > 0.01 mm) returns `invalid_argument` on `x2` (naming `x1`/`y1`/`x2`/`y2`); after argument validation, a schematic read that fails with not-found or invalid UTF-8 returns `file_not_found` or `malformed_file`. |
+| `batch_add_bus` | Add multiple bus segments in one file read/write cycle. After argument validation, a schematic read that fails with not-found or invalid UTF-8 returns `file_not_found` or `malformed_file`. |
+| `add_bus_entry` | Add the 45° tick that connects a wire to a bus. Required — a wire and bus that merely touch are *not* connected. `x`/`y` are the wire-side end; `direction` picks which corner the tick runs to (`down_right` default, `down_left`, `up_right`, `up_left`). After argument validation, a missing schematic is `file_not_found`, a directory given as the schematic is `invalid_argument`, and a non-UTF-8, unparseable or non-`kicad_sch` file is `malformed_file`, before writing. |
+| `connect_pins_to_bus` | Fan a set of pins onto a bus: wire stub + bus entry + member label per pin. Bus membership is by name, so the label is part of the connection, not decoration. Supply exactly one of `bus_y` or `bus_x` (after schema validation, both or neither returns `invalid_argument` on `bus_y`). After argument validation, a missing schematic is `file_not_found`, a directory given as the schematic is `invalid_argument`, and a non-UTF-8, unparseable or non-`kicad_sch` file is `malformed_file`, before writing. |
 
 ### `sch_analysis` · 15 tools
 **Purpose:** Net connectivity, pin queries, trace paths, and orphan detection.
