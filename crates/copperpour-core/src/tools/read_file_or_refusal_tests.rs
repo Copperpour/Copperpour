@@ -2,8 +2,9 @@
 //! [`super::read_optional_file_or_refusal`] and their migrated callers (#1127).
 
 use super::{
-    bound_parse_reason, read_file_or_refusal, read_optional_file_or_refusal,
-    sexp_read_refusal_in_chain, ServerConfig,
+    bound_parse_reason, classify_staged_optional_file_read, classify_staged_required_file_read,
+    lock_directory_refusal, lock_directory_unavailable_in, read_file_or_refusal,
+    read_optional_file_or_refusal, sexp_read_refusal_in_chain, ServerConfig,
 };
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
@@ -124,6 +125,93 @@ fn read_optional_file_or_refusal_returns_none_for_missing_and_malformed_for_inva
     let body = parse_body(&malformed);
     assert_eq!(body["error"]["kind"], "malformed_file");
     assert_eq!(body["error"]["path"], broken.display().to_string());
+}
+
+/// A `Lock`-stage `NotFound` (the lock directory could not be prepared)
+/// must never be classified as the document being missing: for an
+/// existing document that answered "file not found" about the document
+/// itself (#1395, review finding on PR #1453). Only `Document`-stage
+/// failures classify.
+#[test]
+fn staged_read_classifies_only_document_stage_failures() {
+    use copperpour_sexp::{DocumentReadError, SexpError};
+
+    let path = Path::new("/tmp/existing-board.kicad_pcb");
+    let lock_not_found = || {
+        DocumentReadError::Lock(SexpError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "lock state missing",
+        )))
+    };
+
+    let propagated = classify_staged_required_file_read(
+        Err(lock_not_found()),
+        path,
+        "Board file",
+        "Cannot read board",
+    )
+    .expect_err("a lock-stage failure propagates instead of classifying");
+    assert!(
+        lock_directory_unavailable_in(&propagated).is_none(),
+        "a bare lock I/O error is not a lock-directory failure: {propagated:?}"
+    );
+
+    let document_not_found = classify_staged_required_file_read(
+        Err(DocumentReadError::Document(SexpError::Io(
+            std::io::Error::new(std::io::ErrorKind::NotFound, "missing"),
+        ))),
+        path,
+        "Board file",
+        "Cannot read board",
+    )
+    .unwrap()
+    .unwrap_err();
+    let body = parse_body(&document_not_found);
+    assert_eq!(body["error"]["kind"], "file_not_found");
+    assert_eq!(body["error"]["path"], path.display().to_string());
+
+    let lock_unavailable = classify_staged_optional_file_read(
+        Err(DocumentReadError::Lock(
+            SexpError::LockDirectoryUnavailable {
+                lock_directory: PathBuf::from("/state/locks"),
+                reason: "File exists (os error 17)".to_string(),
+            },
+        )),
+        path,
+        "Cannot read board",
+    )
+    .expect_err("a lock-stage failure propagates instead of reading as absent");
+    let (lock_directory, reason) =
+        lock_directory_unavailable_in(&lock_unavailable).expect("the variant survives the chain");
+    assert_eq!(lock_directory, Path::new("/state/locks"));
+    assert_eq!(reason, "File exists (os error 17)");
+
+    let optional_lock =
+        classify_staged_optional_file_read(Err(lock_not_found()), path, "Cannot read board");
+    assert!(
+        optional_lock.is_err(),
+        "an optional read must not treat a lock failure as an absent file"
+    );
+}
+
+/// The `conflict` refusal dispatch builds for a lock-directory failure
+/// names the lock directory and the `COPPERPOUR_STATE_DIR` remedy, with
+/// the lock directory as the conflicting path (#1395).
+#[test]
+fn lock_directory_refusal_names_the_lock_directory_and_state_dir() {
+    let refusal = lock_directory_refusal(
+        Path::new("/state/locks"),
+        "File exists (os error 17)",
+        "edit_footprint_pad",
+    );
+    assert!(refusal.is_error);
+    let body = parse_body(&refusal);
+    assert_eq!(body["error"]["kind"], "conflict");
+    assert_eq!(body["error"]["paths"], json!(["/state/locks"]));
+    let message = body["message"].as_str().unwrap();
+    assert!(message.contains("/state/locks"), "{message}");
+    assert!(message.contains("COPPERPOUR_STATE_DIR"), "{message}");
+    assert!(message.contains("edit_footprint_pad"), "{message}");
 }
 
 #[test]
@@ -731,10 +819,12 @@ async fn placement_tools_refuse_unreadable_sheets_by_kind_via_served_dispatch() 
     }
 }
 
-/// A lock-stage failure must propagate (`handler_error`, captured), never
-/// be classified as a missing sheet. An unusable lock state root fails
-/// `create_dir_all` with ENOENT before the document is read, deterministically
-/// on Linux under `/proc`; a child process carries the env override so the
+/// A lock-stage failure must propagate out of the shared loader, never
+/// be classified as a missing sheet: dispatch types the unpreparable
+/// lock directory as a `conflict` naming it (#1395), with no issue
+/// report captured. An unusable lock state root fails `create_dir_all`
+/// with ENOENT before the document is read, deterministically on Linux
+/// under `/proc`; a child process carries the env override so the
 /// parallel suite never sees it. Both a placer and an analysis reader go
 /// through the one shared loader, so both are checked.
 #[cfg(target_os = "linux")]
@@ -785,15 +875,28 @@ async fn schematic_lock_failure_propagates_instead_of_file_not_found() {
         assert!(result.is_error, "{tool} should fail");
         let body = parse_body(&result);
         assert_eq!(
-            body["error"]["kind"], "handler_error",
+            body["error"]["kind"], "conflict",
             "{tool}: a lock-stage failure must propagate, not refuse as a \
              missing sheet: {body}"
+        );
+        assert_eq!(
+            body["error"]["paths"],
+            json!(["/proc/copperpour-no-such-state-dir/locks"]),
+            "{tool}: {body}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("COPPERPOUR_STATE_DIR"),
+            "{tool}: {body}"
         );
     }
     #[cfg(feature = "issue-reporting")]
     assert!(
-        !reporter.list_pending().is_empty(),
-        "a propagated lock failure is captured, unlike an expected refusal"
+        reporter.list_pending().is_empty(),
+        "the typed lock-directory refusal is expected, so nothing is captured: {:?}",
+        reporter.list_pending()
     );
     assert_eq!(std::fs::read(&sheet).unwrap(), fixture_bytes);
 }

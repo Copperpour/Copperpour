@@ -973,6 +973,20 @@ impl McpHandler {
                         crate::tools::transaction_conflict(&e).expect("guard matched");
                     classify_transaction_conflict(path, journal, kind, name)
                 }
+                // Copperpour's own lock directory could not be prepared
+                // (for example a regular file where the lock directory
+                // belongs, Windows error 183 in #1395): the lock state is
+                // the failed subject, so this is a `conflict` refusal
+                // naming it, whatever tool reached the lock first.
+                Err(e) if crate::tools::lock_directory_unavailable_in(&e).is_some() => {
+                    let (lock_directory, reason) =
+                        crate::tools::lock_directory_unavailable_in(&e).expect("guard matched");
+                    (
+                        crate::tools::lock_directory_refusal(lock_directory, reason, name),
+                        CallStatus::Error,
+                        Some("conflict".to_string()),
+                    )
+                }
                 Err(e) => {
                     if let Some(refusal) = e
                         .chain()

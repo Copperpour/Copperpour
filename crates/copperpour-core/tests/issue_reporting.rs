@@ -925,8 +925,10 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
     assert_eq!(body["error"]["field"], "schematic");
     assert!(handler.issue_reporter().list_pending().is_empty());
 
-    // The same directory must still give a reportable failure if opening the
-    // cooperative lock state fails before the document can be read.
+    // The same directory gives a typed `conflict` naming the lock
+    // directory if preparing the cooperative lock state fails before the
+    // document can be read (#1395): the lock state is the failed subject,
+    // and the refusal is expected, so nothing is captured.
     let locks = fixture.join("locks");
     fs::set_permissions(&locks, Permissions::from_mode(0o000)).unwrap();
     assert_eq!(
@@ -936,14 +938,20 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
     let (is_error, body) = call_tool(&handler, "list_schematic_wires", args).await;
     fs::set_permissions(&locks, Permissions::from_mode(0o700)).unwrap();
     assert!(is_error, "{body}");
-    assert_eq!(body["error"]["kind"], "handler_error", "lock: {body}");
-    let pending = handler.issue_reporter().list_pending();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].count, 1);
+    assert_eq!(body["error"]["kind"], "conflict", "lock: {body}");
     assert_eq!(
-        pending[0].payload.error_kind.as_deref(),
-        Some("handler_error")
+        body["error"]["paths"],
+        serde_json::json!([locks.display().to_string()]),
+        "lock: {body}"
     );
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("COPPERPOUR_STATE_DIR"),
+        "lock: {body}"
+    );
+    assert!(handler.issue_reporter().list_pending().is_empty());
 
     let (is_error, body) =
         call_tool(&handler, "list_schematic_wires", json!({"schematic": file})).await;
@@ -953,13 +961,15 @@ async fn schematic_analysis_permission_denied_distinguishes_document_and_lock() 
         "regular file: {body}"
     );
     let pending = handler.issue_reporter().list_pending();
-    assert_eq!(pending.iter().map(|report| report.count).sum::<u32>(), 2);
+    assert_eq!(pending.iter().map(|report| report.count).sum::<u32>(), 1);
     assert!(pending.iter().all(|report| {
         report.payload.tool.as_deref() == Some("list_schematic_wires")
             && report.payload.error_kind.as_deref() == Some("handler_error")
     }));
     assert!(events.lock().unwrap().is_empty());
-    println!("Verified directory refusal and captured both permission failures");
+    println!(
+        "Verified directory refusal, lock-directory conflict, and captured permission failure"
+    );
 }
 
 #[tokio::test]

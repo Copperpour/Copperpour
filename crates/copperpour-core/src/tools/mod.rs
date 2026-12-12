@@ -2172,6 +2172,45 @@ pub(crate) fn non_regular_write_refusal(
     ))
 }
 
+/// The lock directory a `LockDirectoryUnavailable` anywhere in `error`'s
+/// chain names, with its reason. The lock state is the failed subject, not
+/// the caller's document (#1395).
+pub(crate) fn lock_directory_unavailable_in(
+    error: &anyhow::Error,
+) -> Option<(&std::path::Path, &str)> {
+    for cause in error.chain() {
+        if let Some(copperpour_sexp::SexpError::LockDirectoryUnavailable {
+            lock_directory,
+            reason,
+        }) = cause.downcast_ref()
+        {
+            return Some((lock_directory, reason));
+        }
+    }
+    None
+}
+
+/// The `conflict` refusal for a tool whose saved-file step could not take
+/// Copperpour's document lock because the lock directory is unavailable.
+pub(crate) fn lock_directory_refusal(
+    lock_directory: &std::path::Path,
+    reason: &str,
+    operation: &str,
+) -> CallToolResult {
+    let shown = copperpour_sexp::paths::display_path(lock_directory);
+    CallToolResult::error_kind(
+        crate::mcp::error::ToolErrorKind::Conflict {
+            paths: vec![shown.clone()],
+        },
+        format!(
+            "{operation} failed before its saved-file step: Copperpour's document lock \
+             directory '{shown}' is unavailable ({reason}). Fix the lock directory — remove \
+             the file occupying it, or point COPPERPOUR_STATE_DIR at a writable directory — \
+             then retry."
+        ),
+    )
+}
+
 /// The `mutation_outcome_uncertain` result for a write `operation` that
 /// replaced `path` but could not read it back as written.
 pub(crate) fn readback_mismatch_result(path: &std::path::Path, operation: &str) -> CallToolResult {
@@ -2198,12 +2237,17 @@ fn malformed_file_refusal(
     )
 }
 
-/// Read a KiCad text file via [`copperpour_sexp::writer::read_consistent`],
-/// returning `Ok(Ok(None))` when the file does not exist and
+/// Read a KiCad text file via
+/// [`copperpour_sexp::writer::read_consistent_with_stage`], returning
+/// `Ok(Ok(None))` when the file does not exist and
 /// `Ok(Err(malformed_file))` when it holds non-UTF-8 bytes
 /// (`ErrorKind::InvalidData`).
 ///
-/// Other I/O or lock errors propagate as `Err` (`handler_error`).
+/// Only `Document`-stage failures are classified: a `Lock`-stage failure
+/// (the lock directory or lock file could not be prepared) propagates as
+/// `Err` instead of being mistaken for a missing document (#1395).
+/// Dispatch types `LockDirectoryUnavailable` as `conflict`; other lock
+/// errors reach dispatch as `handler_error`.
 ///
 /// Do **not** use this helper for post-write readback: a failure after
 /// replacement must return `mutation_outcome_uncertain`, not `file_not_found`
@@ -2212,11 +2256,26 @@ pub(crate) fn read_optional_file_or_refusal(
     path: &std::path::Path,
     malformed_action: &str,
 ) -> anyhow::Result<Result<Option<String>, CallToolResult>> {
-    classify_optional_file_read(
-        copperpour_sexp::writer::read_consistent(path),
+    classify_staged_optional_file_read(
+        copperpour_sexp::writer::read_consistent_with_stage(path),
         path,
         malformed_action,
     )
+}
+
+fn classify_staged_optional_file_read(
+    read: Result<String, copperpour_sexp::DocumentReadError>,
+    path: &std::path::Path,
+    malformed_action: &str,
+) -> anyhow::Result<Result<Option<String>, CallToolResult>> {
+    use copperpour_sexp::DocumentReadError;
+    match read {
+        Ok(text) => classify_optional_file_read(Ok(text), path, malformed_action),
+        Err(DocumentReadError::Lock(error)) => Err(error.into()),
+        Err(DocumentReadError::Document(error)) => {
+            classify_optional_file_read(Err(error), path, malformed_action)
+        }
+    }
 }
 
 fn classify_optional_file_read(
@@ -2244,11 +2303,14 @@ fn classify_optional_file_read(
     }
 }
 
-/// Read a required KiCad text file via [`copperpour_sexp::writer::read_consistent`],
-/// classifying missing files as `file_not_found` and non-UTF-8 files
+/// Read a required KiCad text file via
+/// [`copperpour_sexp::writer::read_consistent_with_stage`], classifying
+/// missing files as `file_not_found` and non-UTF-8 files
 /// (`ErrorKind::InvalidData`) as `malformed_file`.
 ///
-/// Other I/O or lock errors propagate as `Err` (`handler_error`).
+/// Only `Document`-stage failures are classified: a `Lock`-stage failure
+/// propagates as `Err` instead of being mistaken for a missing document
+/// (#1395), as in [`read_optional_file_or_refusal`].
 ///
 /// Do **not** use this helper for post-write readback: a failure after
 /// replacement must return `mutation_outcome_uncertain`, not `file_not_found`
@@ -2258,12 +2320,28 @@ pub(crate) fn read_file_or_refusal(
     label: &str,
     malformed_action: &str,
 ) -> anyhow::Result<Result<String, CallToolResult>> {
-    classify_required_file_read(
-        copperpour_sexp::writer::read_consistent(path),
+    classify_staged_required_file_read(
+        copperpour_sexp::writer::read_consistent_with_stage(path),
         path,
         label,
         malformed_action,
     )
+}
+
+fn classify_staged_required_file_read(
+    read: Result<String, copperpour_sexp::DocumentReadError>,
+    path: &std::path::Path,
+    label: &str,
+    malformed_action: &str,
+) -> anyhow::Result<Result<String, CallToolResult>> {
+    use copperpour_sexp::DocumentReadError;
+    match read {
+        Ok(text) => classify_required_file_read(Ok(text), path, label, malformed_action),
+        Err(DocumentReadError::Lock(error)) => Err(error.into()),
+        Err(DocumentReadError::Document(error)) => {
+            classify_required_file_read(Err(error), path, label, malformed_action)
+        }
+    }
 }
 
 fn classify_required_file_read(

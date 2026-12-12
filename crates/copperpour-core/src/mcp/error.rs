@@ -57,6 +57,10 @@ pub enum ToolErrorKind {
     FileNotFound { path: String, absolute_path: String },
     /// A mutation conflicts with filesystem state, or schematic ownership
     /// cannot be proven uniquely. Paths identify the conflicting evidence.
+    /// Also returned when Copperpour's own document lock directory cannot
+    /// be prepared — by read-only tools as well as mutations: `paths`
+    /// names the lock directory, and the remedy is to fix it or the
+    /// `COPPERPOUR_STATE_DIR` it lives under, not to reload (#1395).
     Conflict { paths: Vec<String> },
     /// The write target was not a regular file at the initial check.
     InvalidWriteTarget { path: String, reason: String },

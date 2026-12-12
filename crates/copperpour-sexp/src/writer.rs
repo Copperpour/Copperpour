@@ -734,25 +734,38 @@ fn document_lock_path_in(
 
 fn prepare_lock_directory(state_root: &Path) -> Result<PathBuf, SexpError> {
     let lock_directory = state_root.join("locks");
-    std::fs::create_dir_all(&lock_directory)?;
-    let lock_directory_metadata = std::fs::symlink_metadata(&lock_directory)?;
+    // Every failure to prepare the lock directory is a lock-state failure
+    // (#1395), never an error about the caller's document: a regular file
+    // at `locks` fails directory creation with `AlreadyExists`, and a
+    // state root that cannot be created fails with `NotFound` — neither
+    // may be classified as the document being missing.
+    let unavailable = |reason: String| SexpError::LockDirectoryUnavailable {
+        lock_directory: lock_directory.clone(),
+        reason,
+    };
+    std::fs::create_dir_all(&lock_directory).map_err(|error| unavailable(error.to_string()))?;
+    let lock_directory_metadata = std::fs::symlink_metadata(&lock_directory)
+        .map_err(|error| unavailable(error.to_string()))?;
     if !lock_directory_metadata.file_type().is_dir() {
-        return Err(SexpError::InvalidValue(format!(
-            "Copperpour lock state must be a real directory, not a symlink or file: {}",
-            lock_directory.display()
-        )));
+        return Err(unavailable(
+            "Copperpour lock state must be a real directory, not a symlink or file".to_string(),
+        ));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let directory = std::fs::File::open(&lock_directory)?;
-        if !directory.metadata()?.is_dir() {
-            return Err(SexpError::InvalidValue(format!(
-                "Copperpour lock state is not a directory: {}",
-                lock_directory.display()
-            )));
+        let directory =
+            std::fs::File::open(&lock_directory).map_err(|error| unavailable(error.to_string()))?;
+        if !directory
+            .metadata()
+            .map_err(|error| unavailable(error.to_string()))?
+            .is_dir()
+        {
+            return Err(unavailable("is not a directory".to_string()));
         }
-        directory.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+        directory
+            .set_permissions(std::fs::Permissions::from_mode(0o700))
+            .map_err(|error| unavailable(error.to_string()))?;
     }
 
     Ok(lock_directory)
@@ -1689,6 +1702,46 @@ mod atomic_write_tests {
             .unwrap()
             .next()
             .is_none());
+    }
+
+    /// A regular file where the lock directory belongs (#1395: Windows
+    /// error 183 from directory creation), and a state root that cannot
+    /// be created at all, are lock-state failures naming the lock
+    /// directory — never raw I/O errors about the caller's document.
+    #[test]
+    fn document_lock_refuses_an_unpreparable_lock_directory_as_lock_state() {
+        let project = tempfile::tempdir().unwrap();
+        let document = project.path().join("design.kicad_sch");
+
+        let state = tempfile::tempdir().unwrap();
+        let locks = state.path().join("locks");
+        std::fs::write(&locks, "not a directory").unwrap();
+        let error = document_lock_path_in(state.path(), &document).unwrap_err();
+        match &error {
+            crate::DocumentReadError::Lock(SexpError::LockDirectoryUnavailable {
+                lock_directory,
+                reason,
+            }) => {
+                assert_eq!(lock_directory, &locks);
+                assert!(!reason.is_empty(), "{error}");
+            }
+            other => panic!("expected a lock-directory failure, got {other:?}"),
+        }
+        assert!(
+            error.to_string().contains("Copperpour lock directory"),
+            "{error}"
+        );
+
+        let blocker = project.path().join("blocker");
+        std::fs::write(&blocker, "not a directory").unwrap();
+        let error = document_lock_path_in(&blocker.join("state"), &document).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                crate::DocumentReadError::Lock(SexpError::LockDirectoryUnavailable { .. })
+            ),
+            "expected a lock-directory failure, got {error:?}"
+        );
     }
 
     /// The precondition for the collision, stated without threads.
