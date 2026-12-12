@@ -44,8 +44,10 @@ pub(crate) async fn handle_add_schematic_component(
         Ok(unit) => unit.unwrap_or(1),
         Err(error) => return Ok(failed_component_placement(error, &sch_path)),
     };
-    let before = copperpour_sexp::read_consistent(&sch_path)?;
-    let mut sch = cse::Schematic::from_source(&sch_path, before.clone())?;
+    let (before, _tree, mut sch) = match crate::tools::load_schematic_or_refusal(&sch_path)? {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(failed_component_placement(refusal, &sch_path)),
+    };
 
     // KiCAD's netlister resolves instances against the ROOT sheet's uuid and
     // the project's name, and silently forms no wire-only nets for symbols
