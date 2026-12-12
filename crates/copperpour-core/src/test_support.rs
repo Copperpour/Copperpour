@@ -3,8 +3,8 @@
 //! core-only `isolated_issue_reporter` and full-catalogue `served_tool`.
 
 pub(crate) use copperpour_tool_api::test_support::{
-    arm_late_save_during_recovery, assert_recovery_targets, resolved_dir, spelled,
-    write_recovery_journal, MockIpcServer,
+    arm_late_save_during_recovery, assert_recovery_targets, resolved_dir, write_recovery_journal,
+    MockIpcServer,
 };
 
 #[cfg(feature = "issue-reporting")]

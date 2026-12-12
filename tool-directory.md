@@ -452,7 +452,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 
 ### `library` · 20 tools
 **Purpose:** Search, register, and author symbol and footprint libraries — create symbols and footprints, edit pads, graphics, metadata and 3D models.
-**Source:** [`crates/copperpour-core/src/tools/library.rs`](crates/copperpour-core/src/tools/library.rs)
+**Source:** [`crates/copperpour-tools-library/src/tools/library.rs`](crates/copperpour-tools-library/src/tools/library.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -481,7 +481,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 
 ### `library_maintenance` · 11 tools
 **Purpose:** Maintain library files as a whole: upgrade their file format with content checked, rename library symbols and footprints, change several pins of a library symbol in one write, remove one pin of a library symbol, edit a library symbol's graphics, and remove symbol or footprint library table entries.
-**Source:** [`crates/copperpour-core/src/tools/library_upgrade.rs`](crates/copperpour-core/src/tools/library_upgrade.rs), [`crates/copperpour-core/src/tools/library.rs`](crates/copperpour-core/src/tools/library.rs), [`crates/copperpour-core/src/tools/footprint_rename.rs`](crates/copperpour-core/src/tools/footprint_rename.rs), [`crates/copperpour-core/src/tools/symbol_rename.rs`](crates/copperpour-core/src/tools/symbol_rename.rs), [`crates/copperpour-core/src/tools/symbol_pins.rs`](crates/copperpour-core/src/tools/symbol_pins.rs), [`crates/copperpour-core/src/tools/symbol_graphics.rs`](crates/copperpour-core/src/tools/symbol_graphics.rs)
+**Source:** [`crates/copperpour-tools-library/src/tools/library_upgrade.rs`](crates/copperpour-tools-library/src/tools/library_upgrade.rs), [`crates/copperpour-tools-library/src/tools/library.rs`](crates/copperpour-tools-library/src/tools/library.rs), [`crates/copperpour-tools-library/src/tools/footprint_rename.rs`](crates/copperpour-tools-library/src/tools/footprint_rename.rs), [`crates/copperpour-tools-library/src/tools/symbol_rename.rs`](crates/copperpour-tools-library/src/tools/symbol_rename.rs), [`crates/copperpour-tools-library/src/tools/symbol_pins.rs`](crates/copperpour-tools-library/src/tools/symbol_pins.rs), [`crates/copperpour-tools-library/src/tools/symbol_graphics.rs`](crates/copperpour-tools-library/src/tools/symbol_graphics.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -501,7 +501,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 
 ### `model_3d` · 1 tool
 **Purpose:** Generate approximate package STEP geometry without an external CAD runtime.
-**Source:** [`crates/copperpour-core/src/tools/model_3d.rs`](crates/copperpour-core/src/tools/model_3d.rs)
+**Source:** [`crates/copperpour-tools-library/src/tools/model_3d.rs`](crates/copperpour-tools-library/src/tools/model_3d.rs)
 
 | Tool | Description |
 |------|-------------|

@@ -17,7 +17,6 @@ pub mod kicad_install {
     };
 }
 pub mod mcp;
-pub(crate) mod model_3d;
 pub(crate) mod native_specctra_bridge;
 pub use copperpour_tool_api::observability;
 pub use copperpour_tool_api::outcome;

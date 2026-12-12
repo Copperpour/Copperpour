@@ -3,47 +3,9 @@
 pub mod model_3d;
 pub mod tools;
 
-#[allow(unused_imports)]
-pub(crate) use copperpour_tool_api::{
-    app_dirs, config_resolution, design_hash, hex, hooks, kicad_install, mcp, observability,
-    outcome, progress, router,
-};
-
+pub(crate) use copperpour_tool_api::mcp;
 #[cfg(test)]
-pub(crate) mod test_support {
-    pub(crate) use copperpour_tool_api::test_support::*;
-
-    pub(crate) async fn served_tool(
-        tool: &str,
-        arguments: serde_json::Value,
-    ) -> (bool, serde_json::Value, usize) {
-        let handler = crate::test_handler(copperpour_tool_api::tools::ServerConfig {
-            ipc_address: "ipc:///nonexistent-copperpour-served-tool.sock".to_string(),
-            eager_toolsets: true,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-        let capture_sink = RecordingCaptureSink::install(&handler);
-        let result = handler
-            .handle_message(serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": { "name": tool, "arguments": arguments }
-            }))
-            .await
-            .unwrap()
-            .result
-            .expect("tools/call returned a JSON-RPC result");
-        let captured = capture_sink.captured().len();
-        let is_error = result["isError"].as_bool().unwrap_or(false);
-        let text = result["content"][0]["text"].as_str().unwrap_or_default();
-        let parsed = serde_json::from_str::<serde_json::Value>(text)
-            .unwrap_or_else(|_| serde_json::json!({ "text": text }));
-        (is_error, parsed, captured)
-    }
-}
+pub(crate) use copperpour_tool_api::{app_dirs, router};
 
 /// Define a tool whose handler is generic over the host's [`copperpour_tool_api::tools::ContextFlavor`].
 macro_rules! tool {
@@ -82,13 +44,78 @@ pub fn library_maintenance_tools<F: copperpour_tool_api::tools::ContextFlavor>(
 pub(crate) async fn test_handler(
     config: copperpour_tool_api::tools::ServerConfig,
 ) -> anyhow::Result<copperpour_tool_api::mcp::handler::McpHandler> {
-    copperpour_tool_api::mcp::handler::McpHandler::from_tools(
-        config,
+    use copperpour_tool_api::hooks::NoopServerHooks;
+    use copperpour_tool_api::mcp::handler::McpHandler;
+    use copperpour_tool_api::router::{DynamicCatalogue, ToolRouter, ToolsetMeta};
+    use copperpour_tool_api::tools::ToolContext;
+    use std::sync::Arc;
+
+    // With no starter kit, tests exercise explicit router loads or auto-loading.
+    let catalogue = Arc::new(DynamicCatalogue::from_toolsets(
         vec![
-            ("library", tools::library::tools()),
-            ("library_maintenance", library_maintenance_tools()),
-            ("model_3d", tools::model_3d::tools()),
+            (
+                ToolsetMeta {
+                    name: "library",
+                    description: "library",
+                    category: "library",
+                },
+                tools::library::tools(),
+            ),
+            (
+                ToolsetMeta {
+                    name: "library_maintenance",
+                    description: "library_maintenance",
+                    category: "library",
+                },
+                library_maintenance_tools(),
+            ),
+            (
+                ToolsetMeta {
+                    name: "model_3d",
+                    description: "model_3d",
+                    category: "library",
+                },
+                tools::model_3d::tools(),
+            ),
         ],
-    )
-    .await
+        Vec::new(),
+    )?);
+    let router = Arc::new(ToolRouter::from_catalogue(catalogue));
+    McpHandler::with_hooks(ToolContext::new(config, router), Arc::new(NoopServerHooks)).await
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    pub(crate) use copperpour_tool_api::test_support::*;
+
+    pub(crate) async fn served_tool(
+        tool: &str,
+        arguments: serde_json::Value,
+    ) -> (bool, serde_json::Value, usize) {
+        let handler = crate::test_handler(copperpour_tool_api::tools::ServerConfig {
+            ipc_address: "ipc:///nonexistent-copperpour-served-tool.sock".to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let capture_sink = RecordingCaptureSink::install(&handler);
+        let result = handler
+            .handle_message(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments }
+            }))
+            .await
+            .unwrap()
+            .result
+            .expect("tools/call returned a JSON-RPC result");
+        let captured = capture_sink.captured().len();
+        let is_error = result["isError"].as_bool().unwrap_or(false);
+        let text = result["content"][0]["text"].as_str().unwrap_or_default();
+        let parsed = serde_json::from_str::<serde_json::Value>(text)
+            .unwrap_or_else(|_| serde_json::json!({ "text": text }));
+        (is_error, parsed, captured)
+    }
 }

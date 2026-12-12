@@ -129,6 +129,21 @@ class MigrationNote(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn("handler.rs", found[0])
 
+    def test_area_tool_and_routing_crates_require_note(self):
+        for path in (
+            "M\tcrates/copperpour-tools-library/src/tools/library.rs",
+            "M\tcrates/copperpour-routing/src/specctra.rs",
+        ):
+            with self.subTest(path=path):
+                found = problems(self.BODY, [path])
+                self.assertEqual(len(found), 1)
+
+        files = [
+            "M\tcrates/copperpour-tools-library/src/tools/library/lib_table_tests.rs",
+            "M\tcrates/copperpour-routing/src/specctra/tests.rs",
+        ]
+        self.assertEqual(problems(self.BODY, files), [])
+
     def test_test_only_and_other_crates_need_no_note(self):
         files = [
             "M\tcrates/copperpour-core/src/tools/sch_components/native_dnp_tests.rs",

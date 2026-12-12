@@ -641,3 +641,263 @@ async fn bounded_drc_tools_refuse_invalid_limits_through_served_dispatch() {
         }
     }
 }
+
+/// Cross-area library + schematic integration test moved from
+/// `copperpour-tools-library::tools::library::symbol_tests` so library crate
+/// tests stay independent of schematic toolsets.
+#[tokio::test]
+async fn off_grid_symbol_pin_misses_grid_snapped_power_symbol_while_on_grid_connects() {
+    let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let serve = |name: &'static str, arguments: serde_json::Value| {
+        let handler = &handler;
+        async move {
+            let response = handler
+                .handle_message(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 43,
+                    "method": "tools/call",
+                    "params": {
+                        "name": name,
+                        "arguments": arguments
+                    }
+                }))
+                .await
+                .unwrap()
+                .result
+                .unwrap();
+            assert_ne!(response["isError"], true, "{name}: {response}");
+            serde_json::from_str::<serde_json::Value>(
+                response["content"][0]["text"].as_str().unwrap(),
+            )
+            .unwrap()
+        }
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let proj = dir.path().join("power_on_pin_kicad10.kicad_pro");
+    std::fs::write(&proj, "{}\n").unwrap();
+    let sch = dir.path().join("power_on_pin_kicad10.kicad_sch");
+    std::fs::write(
+        &sch,
+        include_str!("../tests/fixtures/power_on_pin_kicad10.kicad_sch"),
+    )
+    .unwrap();
+    let lib = dir.path().join("local.kicad_sym");
+
+    let on = serve(
+        "create_symbol",
+        serde_json::json!({
+            "library_path": lib,
+            "name": "OnGrid",
+            "reference_prefix": "U",
+            "pins": [
+                {"number": "1", "name": "GND", "type": "power_in", "x": -10.16, "y": 0.0, "angle": 0, "length": 2.54},
+                {"number": "2", "name": "OUT", "type": "output", "x": 10.16, "y": 0.0, "angle": 180, "length": 2.54}
+            ]
+        }),
+    )
+    .await;
+    assert!(on.get("warnings").is_none(), "on-grid must not warn: {on}");
+
+    let off = serve(
+        "create_symbol",
+        serde_json::json!({
+            "library_path": lib,
+            "name": "OffGrid",
+            "reference_prefix": "U",
+            "pins": [
+                {"number": "1", "name": "GND", "type": "power_in", "x": -10.34, "y": 0.0, "angle": 0, "length": 2.54},
+                {"number": "2", "name": "OUT", "type": "output", "x": 10.16, "y": 0.0, "angle": 180, "length": 2.54}
+            ]
+        }),
+    )
+    .await;
+    assert!(
+        off["warnings"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|s| s.as_str().unwrap_or("").contains("1.27"))),
+        "off-grid must warn: {off}"
+    );
+
+    serve(
+        "register_symbol_library",
+        serde_json::json!({
+            "nickname": "Local",
+            "library_path": lib,
+            "scope": "project",
+            "project": proj
+        }),
+    )
+    .await;
+
+    serve(
+        "batch_place_components",
+        serde_json::json!({
+            "schematic": sch,
+            "components": [
+                {"lib_id": "Local:OnGrid", "reference": "U10", "value": "OnGrid", "x": 203.2, "y": 101.6},
+                {"lib_id": "Local:OffGrid", "reference": "U11", "value": "OffGrid", "x": 254.0, "y": 101.6}
+            ]
+        }),
+    )
+    .await;
+
+    serve(
+        "add_power_symbol",
+        serde_json::json!({ "schematic": sch, "power_net": "GND", "x": 193.04, "y": 101.6 }),
+    )
+    .await;
+    serve(
+        "add_power_symbol",
+        serde_json::json!({ "schematic": sch, "power_net": "GND", "x": 243.66, "y": 101.6 }),
+    )
+    .await;
+
+    let u10_net = serve(
+        "get_pin_net_name",
+        serde_json::json!({ "schematic": sch, "reference": "U10", "pin_number": "1" }),
+    )
+    .await;
+    assert_eq!(
+        u10_net["net"],
+        serde_json::json!("GND"),
+        "on-grid U10.1 must connect: {u10_net}"
+    );
+
+    let u11_net = serve(
+        "get_pin_net_name",
+        serde_json::json!({ "schematic": sch, "reference": "U11", "pin_number": "1" }),
+    )
+    .await;
+    assert!(
+        u11_net["net"].is_null(),
+        "off-grid U11.1 must miss the grid-snapped GND symbol: {u11_net}"
+    );
+}
+
+/// Cross-area library + schematic integration test moved from
+/// `copperpour-tools-library::tools::symbol_fields::flags_tests`.
+#[tokio::test]
+async fn a_placed_derived_symbol_takes_the_attributes_get_symbol_info_reports() {
+    const LIBRARY: &str = include_str!("../tests/fixtures/symbol_flags_kicad10.kicad_sym");
+    let root_header = "\t(symbol \"1N4001\"\n\t\t(pin_numbers\n\t\t\t(hide yes)\n\t\t)\n\t\t(pin_names\n\t\t\t(hide yes)\n\t\t)\n\t\t(exclude_from_sim no)\n\t\t(in_bom yes)\n\t\t(on_board ";
+    let root_off_board = LIBRARY.replacen(
+        &format!("{root_header}yes)"),
+        &format!("{root_header}no)"),
+        1,
+    );
+    assert_ne!(root_off_board, LIBRARY, "1N4001's header not found");
+    let middle_hdr = "\t(symbol \"1N4933\"\n\t\t(extends \"1N4001\")\n";
+    let hand_edited_chain = root_off_board.replacen(
+        middle_hdr,
+        &format!(
+            "{middle_hdr}\t\t(exclude_from_sim yes)\n\t\t(in_bom no)\n\t\t(in_pos_files no)\n"
+        ),
+        1,
+    );
+    assert_ne!(
+        hand_edited_chain, root_off_board,
+        "1N4933's header not found"
+    );
+
+    let served_call = |name: &'static str, arguments: serde_json::Value| async move {
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            ipc_address: "ipc:///nonexistent-copperpour-test-1081.sock".to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let reply = handler
+            .handle_message(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1081,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": arguments }
+            }))
+            .await
+            .unwrap();
+        let result = reply.result.expect("tools/call returned a JSON-RPC result");
+        let is_error = result["isError"].as_bool().unwrap_or(false);
+        let text = result["content"][0]["text"].as_str().unwrap_or_default();
+        let parsed = serde_json::from_str::<serde_json::Value>(text)
+            .unwrap_or_else(|_| serde_json::json!({ "text": text }));
+        (is_error, parsed)
+    };
+
+    let off_board = serde_json::json!({ "exclude_from_sim": false, "in_bom": true, "on_board": false, "in_pos_files": true });
+    let defaults = serde_json::json!({ "exclude_from_sim": false, "in_bom": true, "on_board": true, "in_pos_files": true });
+    let middle = serde_json::json!({ "exclude_from_sim": true, "in_bom": false, "on_board": true, "in_pos_files": false });
+
+    for (content, symbol, expected) in [
+        (&root_off_board, "1N4933", &off_board),
+        (&root_off_board, "1N4934", &defaults),
+        (&hand_edited_chain, "1N4933", &off_board),
+        (&hand_edited_chain, "1N4934", &middle),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Flags.kicad_sym");
+        std::fs::write(&path, content).unwrap();
+        let (refused, info) = served_call(
+            "get_symbol_info",
+            serde_json::json!({ "library_path": path, "symbol_name": symbol }),
+        )
+        .await;
+        assert!(!refused, "{info}");
+        assert_eq!(&info["attributes"], expected, "{symbol}: {info}");
+
+        let sheet = dir.path().join("dnp_kicad10.kicad_sch");
+        std::fs::write(
+            &sheet,
+            include_str!("../tests/fixtures/dnp_kicad10.kicad_sch"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("sym-lib-table"),
+            "(sym_lib_table\n  (version 7)\n  (lib (name \"Flags\") (type \"KiCad\") (uri \"${KIPRJMOD}/Flags.kicad_sym\") (options \"\") (descr \"\"))\n)\n",
+        )
+        .unwrap();
+        let (refused, reply) = served_call(
+            "add_schematic_component",
+            serde_json::json!({
+                "schematic": sheet,
+                "lib_id": format!("Flags:{symbol}"),
+                "reference": "D90",
+                "x": 152.4,
+                "y": 152.4,
+            }),
+        )
+        .await;
+        assert!(!refused, "{reply}");
+        let tree = copperpour_sexp::parse_sexp(&std::fs::read_to_string(&sheet).unwrap()).unwrap();
+        let placed = tree
+            .children()
+            .unwrap()
+            .iter()
+            .find(|node| {
+                node.head() == Some("symbol")
+                    && node.find_str("lib_id") == Some(format!("Flags:{symbol}").as_str())
+            })
+            .expect("the placed symbol")
+            .clone();
+        let mut attributes = serde_json::Map::new();
+        for (flag, default) in copperpour_schematic_editor::library::SYMBOL_FLAGS {
+            let value = placed
+                .find(flag)
+                .and_then(|node| node.get(1))
+                .and_then(copperpour_sexp::SexpNode::as_str)
+                .map_or(default, |value| value == "yes");
+            attributes.insert(flag.to_string(), serde_json::json!(value));
+        }
+        assert_eq!(
+            &serde_json::Value::Object(attributes),
+            expected,
+            "{symbol} placed"
+        );
+    }
+}

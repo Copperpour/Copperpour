@@ -252,22 +252,7 @@ fn build_tools_for(name: &str) -> Option<Vec<ToolDef>> {
         "placement" => Some(placement::tools()),
         "pcb_export" => Some(pcb_export::tools()),
         "library" => Some(library::tools()),
-        "library_maintenance" => Some(
-            library_upgrade::tools()
-                .into_iter()
-                .chain(crate::tools::library::unregister_tools())
-                .chain([
-                    footprint_rename::tool(),
-                    symbol_rename::tool(),
-                    symbol_pins::batch_tool(),
-                    symbol_pins::delete_tool(),
-                    symbol_pins::add_tool(),
-                    symbol_graphics::tool(),
-                    symbol_derive::tool(),
-                    symbol_copy::tool(),
-                ])
-                .collect(),
-        ),
+        "library_maintenance" => Some(copperpour_tools_library::library_maintenance_tools()),
         "model_3d" => Some(model_3d::tools()),
         #[cfg(any(feature = "jlcpcb", feature = "freerouting"))]
         "integration" => Some(integration::tools()),

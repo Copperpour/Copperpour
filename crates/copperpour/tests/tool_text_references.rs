@@ -32,6 +32,7 @@ fn source_files() -> Vec<PathBuf> {
     let mut stack = vec![
         crates.join("copperpour-core/src"),
         crates.join("copperpour-tool-api/src"),
+        crates.join("copperpour-tools-library/src"),
     ];
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).unwrap().flatten() {

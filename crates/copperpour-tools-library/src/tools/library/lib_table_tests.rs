@@ -1082,9 +1082,11 @@ async fn bounded_catalogue_listing_is_served_with_full_count_and_sample() {
     let fixture = crate::test_support::core_fixture("symbol_fields_kicad10.kicad_sym");
     let names = ["FIELDS_BARE", "FIELDS_FULL"];
     handler
-        .handle_message(json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
-        "params":{"name":"load_toolset", "arguments":{"name":"library"}}}))
-        .await;
+        .context()
+        .router
+        .load("library")
+        .await
+        .expect("library registered");
     for (limit, shown) in [
         (json!(0), 0),
         (json!(1.0), 1),
