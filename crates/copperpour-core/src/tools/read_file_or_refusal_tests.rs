@@ -825,8 +825,9 @@ async fn placement_tools_refuse_unreadable_sheets_by_kind_via_served_dispatch() 
 /// report captured. An unusable lock state root fails `create_dir_all`
 /// with ENOENT before the document is read, deterministically on Linux
 /// under `/proc`; a child process carries the env override so the
-/// parallel suite never sees it. Both a placer and an analysis reader go
-/// through the one shared loader, so both are checked.
+/// parallel suite never sees it. A placer, an analysis reader, and a
+/// batch mutation reader go through the one shared loader, so all are
+/// checked.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn schematic_lock_failure_propagates_instead_of_file_not_found() {
@@ -870,6 +871,14 @@ async fn schematic_lock_failure_propagates_instead_of_file_not_found() {
             json!({"schematic": sch, "lib_id": "Device:R", "x": 100.0, "y": 100.0}),
         ),
         ("list_schematic_wires", json!({"schematic": sch})),
+        (
+            "batch_connect_to_net",
+            json!({
+                "schematic": sch,
+                "net": "N",
+                "pins": [{"reference": "U1", "pin_number": "1"}]
+            }),
+        ),
     ] {
         let result = call_tool(&handler, tool, args).await;
         assert!(result.is_error, "{tool} should fail");

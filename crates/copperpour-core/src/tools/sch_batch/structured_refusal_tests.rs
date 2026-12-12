@@ -97,3 +97,223 @@ async fn served_text_style_refusals_name_the_invalid_field_without_writing() {
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }
+
+/// Serve one `batch_connect_to_net` call and return its parsed body.
+async fn serve_batch_connect(
+    handler: &McpHandler,
+    schematic: &std::path::Path,
+    arguments: Value,
+) -> Value {
+    let mut arguments = arguments;
+    arguments["schematic"] = json!(schematic.display().to_string());
+    let response = handler
+        .handle_message(json!({
+            "jsonrpc": "2.0", "id": 1417, "method": "tools/call",
+            "params": { "name": "batch_connect_to_net", "arguments": arguments }
+        }))
+        .await
+        .expect("tools/call receives a response");
+    let result = response.result.expect("successful JSON-RPC response");
+    assert_eq!(result["isError"], true, "{result}");
+    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+async fn served_handler() -> McpHandler {
+    McpHandler::new(ServerConfig {
+        eager_toolsets: true,
+        ..ServerConfig::default()
+    })
+    .await
+    .unwrap()
+}
+
+fn copy_fixture(name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.kicad_sch");
+    std::fs::copy(src, &path).unwrap();
+    (dir, path)
+}
+
+/// #1417: a call whose every pin fails (no such component, no such pin)
+/// is a typed refusal naming the batch operation and each pin's reason,
+/// not the dispatch fallback `handler_error` a kindless `isError` gets.
+#[tokio::test]
+async fn batch_connect_to_net_with_no_resolvable_pin_is_plan_blocked() {
+    let handler = served_handler().await;
+    let (_dir, path) = copy_fixture("batch_connect_kicad10.kicad_sch");
+    let before = std::fs::read(&path).unwrap();
+    let body = serve_batch_connect(
+        &handler,
+        &path,
+        json!({
+            "net": "N", "pins": [
+                {"reference": "U9", "pin_number": "1"},
+                {"reference": "U1", "pin_number": "99"}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert_eq!(body["error"]["operation"], "batch_connect_to_net", "{body}");
+    assert_eq!(body["error"]["reasons"], body["errors"], "{body}");
+    assert_eq!(
+        body["message"],
+        json!("batch_connect_to_net connected no pin"),
+        "{body}"
+    );
+    assert_eq!(body["added"], json!([]), "{body}");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
+}
+
+/// #1417: every stub blocked is the same typed refusal, with one reason
+/// per pin (`#117`'s fixture), and writes nothing.
+#[tokio::test]
+async fn batch_connect_to_net_with_every_stub_blocked_is_plan_blocked() {
+    let handler = served_handler().await;
+    let (_dir, path) = copy_fixture("stub_obstacles_kicad10.kicad_sch");
+    let before = std::fs::read(&path).unwrap();
+    let body = serve_batch_connect(
+        &handler,
+        &path,
+        json!({
+            "net_name": "N2", "stub_length": 2.54, "direction": "down",
+            "pins": [
+                {"reference": "R1", "pin_number": "2"},
+                {"reference": "R5", "pin_number": "2"}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert_eq!(body["error"]["operation"], "batch_connect_to_net", "{body}");
+    assert_eq!(body["error"]["reasons"], body["errors"], "{body}");
+    assert_eq!(body["errors"].as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
+}
+
+/// #1417: a schematic that is not there is `file_not_found`, not
+/// `handler_error`.
+#[tokio::test]
+async fn batch_connect_to_net_missing_schematic_is_file_not_found() {
+    let handler = served_handler().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing.kicad_sch");
+    let body = serve_batch_connect(
+        &handler,
+        &path,
+        json!({"net": "N", "pins": [{"reference": "U1", "pin_number": "1"}]}),
+    )
+    .await;
+    assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+    assert_eq!(
+        body["error"]["path"],
+        json!(path.display().to_string()),
+        "{body}"
+    );
+    assert_eq!(
+        body["error"]["absolute_path"],
+        json!(path.display().to_string()),
+        "{body}"
+    );
+}
+
+/// #1417: a directory given as the schematic is `invalid_argument` naming
+/// the field (the `sch_analysis` carve-out), not `handler_error`.
+#[tokio::test]
+async fn batch_connect_to_net_directory_schematic_is_invalid_argument() {
+    let handler = served_handler().await;
+    let dir = tempfile::tempdir().unwrap();
+    let body = serve_batch_connect(
+        &handler,
+        dir.path(),
+        json!({"net": "N", "pins": [{"reference": "U1", "pin_number": "1"}]}),
+    )
+    .await;
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "schematic", "{body}");
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("got a directory"),
+        "{body}"
+    );
+}
+
+/// #1417: a board file passed as the schematic is `malformed_file`, not a
+/// misleading `plan_blocked` blaming the pins. The board is a committed
+/// KiCad file, copied to a schematic name.
+#[tokio::test]
+async fn batch_connect_to_net_non_schematic_file_is_malformed_file() {
+    let handler = served_handler().await;
+    let (_dir, path) = copy_fixture("inner_layer_flip_front.kicad_pcb");
+    let before = std::fs::read(&path).unwrap();
+    let body = serve_batch_connect(
+        &handler,
+        &path,
+        json!({"net": "N", "pins": [{"reference": "U1", "pin_number": "1"}]}),
+    )
+    .await;
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("expected a (kicad_sch ...) document"),
+        "{body}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
+}
+
+/// #1417: a truncated KiCad sheet (derived from the committed fixture)
+/// and a non-UTF-8 sheet are `malformed_file`, not `handler_error`, and
+/// neither is modified.
+#[tokio::test]
+async fn batch_connect_to_net_malformed_schematic_is_malformed_file() {
+    let handler = served_handler().await;
+    let (_dir, path) = copy_fixture("batch_connect_kicad10.kicad_sch");
+    let fixture = std::fs::read_to_string(&path).unwrap();
+
+    for (label, bytes, needle) in [
+        (
+            "truncated",
+            fixture
+                .chars()
+                .take(fixture.chars().count() / 2)
+                .collect::<String>()
+                .into_bytes(),
+            "Cannot parse schematic",
+        ),
+        (
+            "non-utf8",
+            {
+                let mut v = fixture.into_bytes();
+                v.extend_from_slice(&[0xff, 0xfe]);
+                v
+            },
+            "UTF-8",
+        ),
+    ] {
+        std::fs::write(&path, &bytes).unwrap();
+        let body = serve_batch_connect(
+            &handler,
+            &path,
+            json!({"net": "N", "pins": [{"reference": "U1", "pin_number": "5"}]}),
+        )
+        .await;
+        assert_eq!(body["error"]["kind"], "malformed_file", "{label}: {body}");
+        assert_eq!(
+            body["error"]["path"],
+            json!(path.display().to_string()),
+            "{label}: {body}"
+        );
+        assert!(
+            body["error"]["reason"].as_str().unwrap().contains(needle),
+            "{label}: {body}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{label}: modified");
+    }
+}

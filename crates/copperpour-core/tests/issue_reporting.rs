@@ -164,6 +164,61 @@ async fn add_layer_refusals_add_no_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+/// #1417: the typed `batch_connect_to_net` refusals are expected failures,
+/// so with capture active they file no report — the generic
+/// `handler_error` they replaced was captured as a bug.
+#[tokio::test]
+async fn batch_connect_to_net_refusals_add_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let sheet = dir.path().join("sheet.kicad_sch");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/batch_connect_kicad10.kicad_sch"),
+        &sheet,
+    )
+    .unwrap();
+    let before = std::fs::read(&sheet).unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "sch_batch"})).await;
+    assert!(!is_error, "{body}");
+
+    let pins = json!([{"reference": "U1", "pin_number": "1"}]);
+    for (schematic, pins, kind) in [
+        (
+            dir.path().join("missing.kicad_sch"),
+            pins.clone(),
+            "file_not_found",
+        ),
+        (
+            sheet.clone(),
+            json!([{"reference": "U9", "pin_number": "1"}]),
+            "plan_blocked",
+        ),
+        (dir.path().to_path_buf(), pins, "invalid_argument"),
+    ] {
+        let (is_error, body) = call_tool(
+            &handler,
+            "batch_connect_to_net",
+            json!({"schematic": schematic, "net": "N", "pins": pins}),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], kind, "{body}");
+        assert!(handler.issue_reporter().list_pending().is_empty(), "{body}");
+    }
+
+    assert_eq!(std::fs::read(&sheet).unwrap(), before);
+    assert!(events.lock().unwrap().is_empty());
+}
+
 async fn assert_collapsed_wire_refused(tool: &str, mut arguments: Value, field: &str) {
     let dir = tempfile::tempdir().unwrap();
     let schematic = dir.path().join("sheet.kicad_sch");
