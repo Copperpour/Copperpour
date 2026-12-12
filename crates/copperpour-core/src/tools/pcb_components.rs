@@ -54,7 +54,6 @@ pub(crate) use footprint_data::{
     extract_graphic_definitions_without_properties, extract_pad_definitions, normalize_root_angle,
     resolve_footprint_file, PreparedFootprintPlacement,
 };
-pub(crate) use query::{file_pad_drill, pad_info_from_sexp};
 
 use edit::handle_edit_component;
 use placement::{

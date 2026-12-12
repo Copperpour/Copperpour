@@ -4,7 +4,7 @@
 //! KiCad's layout pass, so `kicad-cli fp upgrade --force` gives the file back
 //! unchanged, UUIDs and the generator aside.
 
-use super::pcb_board_outline::mm_text;
+use crate::tools::mm_text;
 use copperpour_ipc::builders::mm_to_nm;
 use std::cmp::Ordering;
 

@@ -1108,8 +1108,6 @@ async fn bounded_catalogue_listing_is_served_with_full_count_and_sample() {
 #[test]
 fn bounded_tool_schemas_refuse_negative_limits_and_accept_integral_floats() {
     for (tool, args) in [
-        ("run_drc", json!({"board":"missing.kicad_pcb"})),
-        ("get_drc_violations", json!({"board":"missing.kicad_pcb"})),
         (
             "list_symbols_in_library",
             json!({"library_path":"missing.kicad_sym"}),
@@ -1117,12 +1115,7 @@ fn bounded_tool_schemas_refuse_negative_limits_and_accept_integral_floats() {
         ("search_symbols", json!({"query":"R"})),
         ("search_footprints", json!({"query":"R"})),
     ] {
-        let def = tools()
-            .into_iter()
-            .chain(super::super::verification::tools())
-            .chain(super::super::pcb_export::tools())
-            .find(|def| def.name == tool)
-            .unwrap();
+        let def = tools().into_iter().find(|def| def.name == tool).unwrap();
         for (limit, valid) in [
             (json!(-1), false),
             (json!(1.5), false),
@@ -1142,8 +1135,6 @@ async fn bounded_tools_refuse_invalid_limits_through_served_dispatch() {
     config.auto_load_toolsets = true;
     let handler = crate::mcp::handler::McpHandler::new(config).await.unwrap();
     for (tool, args) in [
-        ("run_drc", json!({"board":"missing.kicad_pcb"})),
-        ("get_drc_violations", json!({"board":"missing.kicad_pcb"})),
         (
             "list_symbols_in_library",
             json!({"library_path":"missing.kicad_sym"}),
@@ -2376,7 +2367,7 @@ mod symbol_source_tests {
         let proj = tempfile::tempdir().unwrap();
         let file = proj.path().join("parts.kicad_sym");
         std::fs::write(&file, "(kicad_symbol_lib)\n").unwrap();
-        let (_, child) = crate::tools::schematic_target_tests::native_deep_project(proj.path());
+        let (_, child) = copperpour_tool_api::test_support::native_deep_project(proj.path());
         std::fs::write(
             proj.path().join("sym-lib-table"),
             "(sym_lib_table\n  (version 7)\n  (lib (name \"MyLib\") (type \"KiCad\") (uri \"${KIPRJMOD}/parts.kicad_sym\") (options \"\") (descr \"\"))\n)\n",

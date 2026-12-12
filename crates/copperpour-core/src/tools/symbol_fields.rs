@@ -6,7 +6,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::footprint_metadata::{indent_before, quote_string};
 use crate::tools::library::skip_sexp_token;
-use crate::tools::sch_annotate::opt_string;
+use crate::tools::opt_string;
 use crate::tools::{invalid_arg, opt_str_list, ToolContext, ToolDef};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::writer::{

@@ -50,19 +50,7 @@ const OPERATION: &str = "annotate_schematic";
 
 /// An optional boolean argument: absent or `null` is `false`; anything else
 /// that is not a boolean is refused by name rather than read as a default.
-pub(crate) fn opt_bool(args: &Value, key: &str) -> Result<bool, CallToolResult> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Bool(value)) => Ok(*value),
-        Some(_) => Err(CallToolResult::error_kind(
-            ToolErrorKind::InvalidArgument {
-                field: key.to_string(),
-                reason: "must be a boolean".to_string(),
-            },
-            format!("Argument '{key}' must be a boolean"),
-        )),
-    }
-}
+pub(crate) use crate::tools::{opt_bool, opt_string};
 
 // ─── Model ────────────────────────────────────────────────────────────────────
 
@@ -1042,20 +1030,6 @@ pub(crate) struct AnnotateOptions {
     /// Project whose instance records are annotated; `None` resolves it from
     /// the schematic's owner (its `.kicad_pro`) or the only project named.
     pub project: Option<String>,
-}
-
-pub(crate) fn opt_string(args: &Value, key: &str) -> Result<Option<String>, CallToolResult> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.clone())),
-        Some(_) => Err(CallToolResult::error_kind(
-            ToolErrorKind::InvalidArgument {
-                field: key.to_string(),
-                reason: "must be a string".to_string(),
-            },
-            format!("Argument '{key}' must be a string"),
-        )),
-    }
 }
 
 /// The project whose instance records this call annotates: the explicit

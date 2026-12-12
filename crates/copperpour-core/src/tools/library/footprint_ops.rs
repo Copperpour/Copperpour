@@ -1917,7 +1917,7 @@ impl PadFabricationProperty {
 /// Whether a pad has a drilled round hole, KiCad's `PAD::HasDrilledHole`: a
 /// drill whose width equals its height.
 fn pad_has_round_hole(pad: &SexpNode) -> bool {
-    crate::tools::pcb_components::file_pad_drill(pad)
+    crate::tools::pad_primitives::file_pad_drill(pad)
         .and_then(|drill| drill.size)
         .is_some_and(|size| size.x > 0.0 && size.x == size.y)
 }

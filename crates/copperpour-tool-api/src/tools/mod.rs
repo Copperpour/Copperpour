@@ -2740,14 +2740,59 @@ pub fn opt_positive_f64(args: &Value, key: &str) -> Result<Option<f64>, CallTool
     }
 }
 
-/// Extract an optional boolean. Unlike `sch_annotate`'s `opt_bool`, omission
-/// is kept apart from `false`, and a present value that is not a boolean is
-/// refused rather than treated as omission.
+/// Extract an optional boolean. Unlike `opt_bool`, omission is kept apart from
+/// `false`, and a present value that is not a boolean is refused rather than
+/// treated as omission.
 pub fn opt_bool_flag(args: &Value, key: &str) -> Result<Option<bool>, CallToolResult> {
     match &args[key] {
         Value::Null => Ok(None),
         Value::Bool(value) => Ok(Some(*value)),
         _ => Err(invalid_arg(key, "must be a boolean")),
+    }
+}
+
+/// Extract an optional boolean that defaults to `false` when omitted or null.
+pub fn opt_bool(args: &Value, key: &str) -> Result<bool, CallToolResult> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::InvalidArgument {
+                field: key.to_string(),
+                reason: "must be a boolean".to_string(),
+            },
+            format!("Argument '{key}' must be a boolean"),
+        )),
+    }
+}
+
+/// Extract an optional string, returning `Ok(None)` when omitted or null and
+/// refusing non-string JSON values.
+pub fn opt_string(args: &Value, key: &str) -> Result<Option<String>, CallToolResult> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(CallToolResult::error_kind(
+            crate::mcp::error::ToolErrorKind::InvalidArgument {
+                field: key.to_string(),
+                reason: "must be a string".to_string(),
+            },
+            format!("Argument '{key}' must be a string"),
+        )),
+    }
+}
+
+/// Format an integer nanometre coordinate as KiCad's minimal millimetre text
+/// (no trailing fractional zeros or redundant decimal point).
+pub fn mm_text(nm: i64) -> String {
+    let sign = if nm < 0 { "-" } else { "" };
+    let (whole, fraction) = (nm.unsigned_abs() / 1_000_000, nm.unsigned_abs() % 1_000_000);
+    let fraction = format!("{fraction:06}");
+    let fraction = fraction.trim_end_matches('0');
+    if fraction.is_empty() {
+        format!("{sign}{whole}")
+    } else {
+        format!("{sign}{whole}.{fraction}")
     }
 }
 

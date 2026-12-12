@@ -120,7 +120,7 @@ fn source_of(args: &serde_json::Value, ctx: &ToolContext) -> Result<Source, Call
     // Checked here too, not only by the served schema: a malformed directory
     // must not fall back to the server's project, and a malformed selector
     // must not count as absent and leave the other source to be copied.
-    let read = |key| super::sch_annotate::opt_string(args, key);
+    let read = |key| crate::tools::opt_string(args, key);
     let project_dir = read("project_dir")?;
     let (lib_id, library, symbol) = (read("lib_id")?, read("library_path")?, read("symbol_name")?);
     match (lib_id.as_deref(), library.as_deref(), symbol.as_deref()) {

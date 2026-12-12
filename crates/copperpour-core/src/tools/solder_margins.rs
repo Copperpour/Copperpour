@@ -148,7 +148,7 @@ pub(super) fn requested(args: &serde_json::Value) -> Result<Vec<(Margin, Setting
                     }
                     let nm = nm as i64;
                     Setting::Set {
-                        text: super::pcb_board_outline::mm_text(nm),
+                        text: crate::tools::mm_text(nm),
                         value: nm_to_mm(nm),
                     }
                 }

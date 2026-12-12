@@ -571,3 +571,73 @@ async fn handler_new_does_not_write_user_calls_log() {
         "McpHandler::new should be in-memory only, got: {body}"
     );
 }
+
+#[test]
+fn bounded_drc_tool_schemas_refuse_negative_limits_and_accept_integral_floats() {
+    for (tool, args) in [
+        ("run_drc", serde_json::json!({"board": "missing.kicad_pcb"})),
+        (
+            "get_drc_violations",
+            serde_json::json!({"board": "missing.kicad_pcb"}),
+        ),
+    ] {
+        let def = crate::tools::verification::tools()
+            .into_iter()
+            .chain(crate::tools::pcb_export::tools())
+            .find(|def| def.name == tool)
+            .unwrap();
+        for (limit, valid) in [
+            (serde_json::json!(-1), false),
+            (serde_json::json!(1.5), false),
+            (serde_json::json!(0), true),
+            (serde_json::json!(1.0), true),
+        ] {
+            let mut args = args.clone();
+            args["limit"] = limit;
+            assert_eq!(def.input_validator.is_valid(&args), valid, "{tool}: {args}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn bounded_drc_tools_refuse_invalid_limits_through_served_dispatch() {
+    let config = crate::tools::ServerConfig {
+        auto_load_toolsets: true,
+        ..Default::default()
+    };
+    let handler = crate::mcp::handler::McpHandler::new(config).await.unwrap();
+    for (tool, args) in [
+        ("run_drc", serde_json::json!({"board": "missing.kicad_pcb"})),
+        (
+            "get_drc_violations",
+            serde_json::json!({"board": "missing.kicad_pcb"}),
+        ),
+    ] {
+        for limit in [
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("1"),
+            serde_json::json!(null),
+            serde_json::json!(true),
+        ] {
+            let mut args = args.clone();
+            args["limit"] = limit;
+            let response = handler
+                .handle_message(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": tool, "arguments": args}
+                }))
+                .await
+                .unwrap()
+                .result
+                .unwrap();
+            assert_eq!(response["isError"], true, "{tool}: {response}");
+            let body: serde_json::Value =
+                serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{tool}: {body}");
+            assert_eq!(body["error"]["field"], "limit", "{tool}: {body}");
+        }
+    }
+}

@@ -404,54 +404,7 @@ pub(crate) mod schematic_target_tests {
     use super::*;
     use std::path::{Path, PathBuf};
 
-    pub(crate) fn native_project(directory: &Path) -> (PathBuf, PathBuf) {
-        std::fs::create_dir_all(directory).unwrap();
-        for (name, bytes) in [
-            (
-                "complex_hierarchy.kicad_pro",
-                include_bytes!(
-                    "../../tests/fixtures/project_ownership/complex_hierarchy.kicad_pro"
-                )
-                .as_slice(),
-            ),
-            (
-                "complex_hierarchy.kicad_sch",
-                include_bytes!(
-                    "../../tests/fixtures/project_ownership/complex_hierarchy.kicad_sch"
-                )
-                .as_slice(),
-            ),
-            (
-                "ampli_ht.kicad_sch",
-                include_bytes!("../../tests/fixtures/project_ownership/ampli_ht.kicad_sch")
-                    .as_slice(),
-            ),
-        ] {
-            std::fs::write(directory.join(name), bytes).unwrap();
-        }
-        (
-            directory.join("complex_hierarchy.kicad_sch"),
-            directory.join("ampli_ht.kicad_sch"),
-        )
-    }
-
-    pub(crate) fn native_deep_project(directory: &Path) -> (PathBuf, PathBuf) {
-        let (root, child) = native_project(directory);
-        let nested = directory.join("sheets/deep/ampli_ht.kicad_sch");
-        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
-        std::fs::rename(child, &nested).unwrap();
-        let content = std::fs::read_to_string(&root).unwrap();
-        assert_eq!(content.matches("\"ampli_ht.kicad_sch\"").count(), 2);
-        std::fs::write(
-            &root,
-            content.replace(
-                "\"ampli_ht.kicad_sch\"",
-                "\"sheets/deep/ampli_ht.kicad_sch\"",
-            ),
-        )
-        .unwrap();
-        (root, nested)
-    }
+    pub(crate) use copperpour_tool_api::test_support::{native_deep_project, native_project};
 
     fn assert_conflict(result: &CallToolResult, directory: &Path, roots: &[PathBuf]) {
         assert!(result.is_error, "{result:?}");

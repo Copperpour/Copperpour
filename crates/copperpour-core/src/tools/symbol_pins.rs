@@ -11,7 +11,7 @@ use crate::tools::footprint_metadata::quote_string;
 use crate::tools::library::{
     off_grid_pin_coordinate_warning, skip_sexp_token, ALLOWED_PIN_ELECTRICAL_TYPES,
 };
-use crate::tools::sch_annotate::opt_string;
+use crate::tools::opt_string;
 use crate::tools::symbol_fields::{header, symbol_block, unusable, write_checked};
 use crate::tools::symbol_rename::symbols;
 use crate::tools::{invalid_arg, ToolContext, ToolDef};

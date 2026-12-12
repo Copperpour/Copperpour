@@ -621,7 +621,7 @@ pub(super) async fn handle_get_footprint_info(
                 )));
             };
             let rotation_deg = at.get_f64(3).unwrap_or(0.0);
-            let info = match crate::tools::pcb_components::pad_info_from_sexp(
+            let info = match crate::tools::pad_primitives::pad_info_from_sexp(
                 pad,
                 x,
                 y,
