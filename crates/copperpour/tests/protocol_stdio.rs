@@ -85,6 +85,16 @@ impl McpProcess {
     ) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_copperpour"));
         command.args(args);
+        // A Freerouting test supplies its own KiCad roots, not a subset of
+        // the developer's installed versions.
+        if env.iter().any(|(key, _)| key.ends_with("_3RD_PARTY")) {
+            for (key, _) in std::env::vars_os() {
+                let name = key.to_string_lossy().to_ascii_uppercase();
+                if name.starts_with("KICAD") && name.ends_with("_3RD_PARTY") {
+                    command.env_remove(key);
+                }
+            }
+        }
         for (key, value) in env {
             command.env(key, value);
         }
@@ -2567,6 +2577,19 @@ fn auto_updates_legacy_lowercase_hook_matcher_and_agent_tools_over_stdio() {
     );
 }
 
+// The missing-installation checks cannot redirect system-wide roots.
+#[cfg(any(feature = "freerouting", all(unix, feature = "jlcpcb")))]
+fn has_freerouting_system_directory() -> bool {
+    [
+        "/usr/local/lib/freerouting",
+        "/opt/freerouting",
+        #[cfg(target_os = "macos")]
+        "/Applications/freerouting.app/Contents/app",
+    ]
+    .iter()
+    .any(|path| std::path::Path::new(path).is_dir())
+}
+
 /// #787 over real stdio: with nothing to find, `check_freerouting` reports
 /// every location it searched, in the documented order, from the server's own
 /// environment. The environment is redirected so a Freerouting installed on
@@ -2574,10 +2597,16 @@ fn auto_updates_legacy_lowercase_hook_matcher_and_agent_tools_over_stdio() {
 #[test]
 #[cfg(feature = "freerouting")]
 fn check_freerouting_reports_every_location_it_searched_over_stdio() {
+    if has_freerouting_system_directory() {
+        eprintln!("Skipping missing JAR check: system Freerouting directory present");
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
+    let nightly = tmp.path().join("Documents/KiCad/10.99/3rdparty/plugins");
+    std::fs::create_dir_all(&nightly).unwrap();
     let bin = tmp.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let third_party: Vec<String> = ["3rd-10", "3rd-9", "3rd-8"]
+    let third_party: Vec<String> = ["3rd-11", "3rd-9", "3rd-8"]
         .iter()
         .map(|name| {
             let dir = tmp.path().join(name);
@@ -2593,7 +2622,7 @@ fn check_freerouting_reports_every_location_it_searched_over_stdio() {
         &[
             ("PATH", bin_s.as_str()),
             ("USERPROFILE", home_s.as_str()),
-            ("KICAD10_3RD_PARTY", third_party[0].as_str()),
+            ("KICAD11_3RD_PARTY", third_party[0].as_str()),
             ("KICAD9_3RD_PARTY", third_party[1].as_str()),
             ("KICAD8_3RD_PARTY", third_party[2].as_str()),
         ],
@@ -2616,12 +2645,20 @@ fn check_freerouting_reports_every_location_it_searched_over_stdio() {
         .collect();
     // `HOME` and `USERPROFILE` name the same directory here, so on Windows the
     // `Documents` plugin folders are reached twice and searched once.
-    let plugin_folders = 6;
+    let plugin_folders = 7;
     let mut expected = vec!["kicad_3rd_party_variable"; 3];
     expected.extend(vec!["kicad_plugin_folder"; plugin_folders]);
     expected.extend(["working_directory", "system_directory", "system_directory"]);
+    #[cfg(target_os = "macos")]
+    expected.push("system_directory");
     expected.push("path_directory");
     assert_eq!(kinds, expected, "{body}");
+    assert!(
+        searched.iter().any(|r| r["location_path"]
+            .as_str()
+            .is_some_and(|p| std::path::Path::new(p) == nightly)),
+        "{body}"
+    );
 
     for (root, dir) in searched[..3].iter().zip(&third_party) {
         assert_eq!(root["location_path"], json!(dir), "{root}");
@@ -2854,17 +2891,19 @@ fn a_relative_home_never_reaches_the_working_directory() {
         "{wire:#?}"
     );
 
-    let freerouting = McpProcess::tool_body(&p.call_tool("check_freerouting", json!({})));
-    assert_eq!(freerouting["engine_found"], false, "{freerouting}");
-    // The server reports its canonical working directory (/private/var on macOS).
-    let reported_home = std::path::Path::new(&canonical(tmp.path())).join("home");
-    let searched = freerouting["searched_locations"].as_array().unwrap();
-    assert!(
-        !searched.iter().any(|location| location["location_path"]
-            .as_str()
-            .is_some_and(|path| std::path::Path::new(path).starts_with(&reported_home))),
-        "a plugin folder below the relative home was searched: {searched:#?}"
-    );
+    if !has_freerouting_system_directory() {
+        let freerouting = McpProcess::tool_body(&p.call_tool("check_freerouting", json!({})));
+        assert_eq!(freerouting["engine_found"], false, "{freerouting}");
+        // The server reports its canonical working directory (/private/var on macOS).
+        let reported_home = std::path::Path::new(&canonical(tmp.path())).join("home");
+        let searched = freerouting["searched_locations"].as_array().unwrap();
+        assert!(
+            !searched.iter().any(|location| location["location_path"]
+                .as_str()
+                .is_some_and(|path| std::path::Path::new(path).starts_with(&reported_home))),
+            "a plugin folder below the relative home was searched: {searched:#?}"
+        );
+    }
 
     drop(p);
     assert_eq!(

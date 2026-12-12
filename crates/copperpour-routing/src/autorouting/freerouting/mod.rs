@@ -21,28 +21,45 @@ fn is_freerouting_jar(path: &Path) -> bool {
             .is_some_and(|name| name.to_ascii_lowercase().contains("freerouting"))
 }
 
-/// How a Freerouting JAR ranks among others in the same directory: the
-/// dotted version in its file name (`freerouting-2.6.0.jar` is 2.6.0), a
-/// release above a pre-release of the same version (`-SNAPSHOT`, `-beta`), and
-/// a name without a version below every versioned one.
-fn freerouting_jar_rank(path: &Path) -> (Vec<u64>, bool) {
-    let stem = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
+// The macOS package uses an unversioned main JAR. jpackage puts the
+// --app-version passed by Freerouting's release script in the launcher config.
+fn macos_bundle_version(path: &Path) -> Option<String> {
+    if !path.ends_with("freerouting.app/Contents/app/freerouting-executable.jar") {
+        return None;
+    }
+    let config = std::fs::read_to_string(path.with_file_name("freerouting.cfg")).ok()?;
+    config
+        .lines()
+        .find_map(|line| line.strip_prefix("java-options=-Djpackage.app-version="))
+        .map(String::from)
+}
+
+/// Freerouting introduced stdio MCP in 2.3.0. An unversioned executable
+/// might support it, so prefer that to a known pre-MCP release.
+fn freerouting_jar_rank(path: &Path) -> (bool, Vec<u64>, bool) {
+    let bundle_version = macos_bundle_version(path);
+    let stem = bundle_version
+        .as_deref()
+        .or_else(|| path.file_stem()?.to_str())
         .unwrap_or_default();
     let Some(start) = stem.find(|c: char| c.is_ascii_digit()) else {
-        return (Vec::new(), false);
+        return (true, Vec::new(), false);
     };
     let rest = &stem[start..];
     let end = rest
         .find(|c: char| !(c.is_ascii_digit() || c == '.'))
         .unwrap_or(rest.len());
-    let version = rest[..end]
+    let version: Vec<u64> = rest[..end]
         .split('.')
         .filter(|part| !part.is_empty())
         .map(|part| part.parse::<u64>().unwrap_or(u64::MAX))
         .collect();
-    (version, end == rest.len())
+    (version.as_slice() >= &[2, 3], version, end == rest.len())
+}
+
+fn best_jar(jars: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    // Keep the first search root (or first name) on equal versions.
+    jars.min_by_key(|path| std::cmp::Reverse(freerouting_jar_rank(path)))
 }
 
 fn find_freerouting_jar_below(root: &Path, remaining_depth: usize) -> Option<PathBuf> {
@@ -53,34 +70,16 @@ fn find_freerouting_jar_below(root: &Path, remaining_depth: usize) -> Option<Pat
         return None;
     }
 
-    let mut entries = std::fs::read_dir(root)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .collect::<Vec<_>>();
-    entries.sort();
+    let mut entries = std::fs::read_dir(root).ok()?.flatten().collect::<Vec<_>>();
+    entries.sort_by_cached_key(|entry| entry.file_name());
 
-    // Several JARs side by side (an upgrade dropped next to the old one) are
-    // ranked by the version in their file name, not by name order, which put
-    // 2.5.0 before 2.6.0 and would put 2.10.0 before 2.9.0.
-    entries
-        .iter()
-        .filter(|path| is_freerouting_jar(path))
-        .max_by(|a, b| {
-            freerouting_jar_rank(a)
-                .cmp(&freerouting_jar_rank(b))
-                .then_with(|| b.cmp(a))
-        })
-        .cloned()
-        .or_else(|| {
-            entries.into_iter().find_map(|path| {
-                let file_type = std::fs::symlink_metadata(&path).ok()?.file_type();
-                file_type
-                    .is_dir()
-                    .then(|| find_freerouting_jar_below(&path, remaining_depth - 1))
-                    .flatten()
-            })
-        })
+    best_jar(entries.into_iter().filter_map(|entry| {
+        let path = entry.path();
+        if entry.file_type().ok()?.is_dir() {
+            return find_freerouting_jar_below(&path, remaining_depth - 1);
+        }
+        is_freerouting_jar(&path).then_some(path)
+    }))
 }
 
 /// Where Freerouting discovery looks when the caller passes no `jar_path`, in
@@ -98,11 +97,7 @@ enum FreeroutingLocation {
     PathDirectory,
 }
 
-/// The variables naming a KiCad third-party directory, newest KiCad first.
-const FREEROUTING_THIRD_PARTY_VARIABLES: [&str; 3] =
-    ["KICAD10_3RD_PARTY", "KICAD9_3RD_PARTY", "KICAD8_3RD_PARTY"];
-
-/// The KiCad versions whose plugin folders are searched, newest first.
+/// Keep reporting these standard locations even before KiCad creates them.
 const FREEROUTING_KICAD_VERSIONS: [&str; 3] = ["10.0", "9.0", "8.0"];
 
 /// Plugin folders below a home directory: the variable naming the home, the
@@ -126,8 +121,11 @@ const FREEROUTING_PLUGIN_FOLDERS: [(&str, &str, bool); 3] = [
 const FREEROUTING_WORKING_DIRECTORY_JAR: &str = "freerouting.jar";
 
 /// System install directories.
-const FREEROUTING_SYSTEM_DIRECTORIES: [&str; 2] =
-    ["/usr/local/lib/freerouting", "/opt/freerouting"];
+fn system_directories(macos: bool) -> impl Iterator<Item = &'static str> {
+    ["/usr/local/lib/freerouting", "/opt/freerouting"]
+        .into_iter()
+        .chain(macos.then_some("/Applications/freerouting.app/Contents/app"))
+}
 
 /// The variable whose directories are searched last.
 const FREEROUTING_PATH_VARIABLE: &str = "PATH";
@@ -164,16 +162,11 @@ impl FreeroutingLocation {
 
     fn description(self) -> String {
         match self {
-            Self::KicadThirdPartyVariable => format!(
-                "the directories named by {}",
-                english_list(
-                    FREEROUTING_THIRD_PARTY_VARIABLES
-                        .iter()
-                        .map(|v| v.to_string())
-                )
-            ),
+            Self::KicadThirdPartyVariable => {
+                "every KICAD<N>_3RD_PARTY directory (N is a KiCad major version)".into()
+            }
             Self::KicadPluginFolder => format!(
-                "the KiCad {} plugin folders {}",
+                "KiCad plugin folders for {} and every other installed major.minor version: {}",
                 english_list(FREEROUTING_KICAD_VERSIONS.iter().map(|v| v.to_string())),
                 english_list(FREEROUTING_PLUGIN_FOLDERS.iter().map(
                     |(home, folder, windows_only)| {
@@ -190,7 +183,7 @@ impl FreeroutingLocation {
                 format!("{FREEROUTING_WORKING_DIRECTORY_JAR} in the server's working directory")
             }
             Self::SystemDirectory => {
-                english_list(FREEROUTING_SYSTEM_DIRECTORIES.iter().map(|d| d.to_string()))
+                english_list(system_directories(cfg!(target_os = "macos")).map(String::from))
             }
             Self::PathDirectory => format!("every directory on {FREEROUTING_PATH_VARIABLE}"),
         }
@@ -215,8 +208,10 @@ pub fn freerouting_jar_path_description() -> String {
         .join("; ");
     format!(
         "Path to a Freerouting JAR (optional). When omitted, Copperpour searches, in order: \
-         {locations}. When one directory holds several Freerouting JARs, the highest \
-         version in their file names is used. Relative paths are taken from the server's \
+         {locations}. Across all locations the highest version (file name or macOS \
+         launcher config) from 2.3.0 \
+         (stdio MCP) wins, then an unversioned JAR, then the newest older version. \
+         Relative paths are taken from the server's \
          working directory. \
          There is no configuration setting for it."
     )
@@ -246,20 +241,24 @@ impl FreeroutingSearchRoot {
 
 fn freerouting_search_roots() -> Vec<FreeroutingSearchRoot> {
     freerouting_search_roots_from(
+        std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()),
         // On Unix, `HOME` as everywhere else: the account's home when unset.
         |name| match name {
             "HOME" if cfg!(unix) => crate::app_dirs::home_dir().map(Into::into),
             _ => std::env::var_os(name),
         },
         &std::env::current_dir().unwrap_or_default(),
+        cfg!(target_os = "macos"),
     )
 }
 
 /// The search roots for a given environment, so a test can supply one without
 /// touching the process's own.
 fn freerouting_search_roots_from(
+    names: impl Iterator<Item = String>,
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
     working_directory: &Path,
+    macos: bool,
 ) -> Vec<FreeroutingSearchRoot> {
     let mut roots: Vec<FreeroutingSearchRoot> = Vec::new();
     let mut push = |location: FreeroutingLocation, path: PathBuf| {
@@ -281,8 +280,20 @@ fn freerouting_search_roots_from(
     };
     let below = |base: PathBuf, folder: &str| folder.split('/').fold(base, |p, part| p.join(part));
 
-    for variable in FREEROUTING_THIRD_PARTY_VARIABLES {
-        if let Some(path) = var(variable) {
+    let mut variables = names
+        .filter_map(|name| {
+            let key = if cfg!(windows) {
+                name.to_ascii_uppercase()
+            } else {
+                name.clone()
+            };
+            let major = key.strip_prefix("KICAD")?.strip_suffix("_3RD_PARTY")?;
+            Some((major.parse::<u32>().ok()?, name))
+        })
+        .collect::<Vec<_>>();
+    variables.sort_by(|a, b| b.cmp(a));
+    for (_, variable) in variables {
+        if let Some(path) = var(&variable) {
             push(
                 FreeroutingLocation::KicadThirdPartyVariable,
                 PathBuf::from(path),
@@ -303,14 +314,29 @@ fn freerouting_search_roots_from(
         else {
             continue;
         };
-        for version in FREEROUTING_KICAD_VERSIONS {
-            for (variable, folder, windows_only) in FREEROUTING_PLUGIN_FOLDERS {
-                if variable != home_variable || (windows_only && !cfg!(target_os = "windows")) {
-                    continue;
-                }
+        for (variable, folder, windows_only) in FREEROUTING_PLUGIN_FOLDERS {
+            if variable != home_variable || (windows_only && !cfg!(target_os = "windows")) {
+                continue;
+            }
+            let (base, suffix) = folder.split_once("<version>/").unwrap();
+            let base = below(home.clone(), base);
+            let installed = std::fs::read_dir(&base)
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+            let mut versions = installed
+                .chain(FREEROUTING_KICAD_VERSIONS.map(String::from))
+                .filter_map(|name| {
+                    let (major, minor) = name.split_once('.')?;
+                    Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?, name))
+                })
+                .collect::<Vec<_>>();
+            versions.sort_unstable();
+            versions.dedup();
+            for (_, _, version) in versions.into_iter().rev() {
                 push(
                     FreeroutingLocation::KicadPluginFolder,
-                    below(home.clone(), &folder.replace("<version>", version)),
+                    below(base.join(version), suffix),
                 );
             }
         }
@@ -320,7 +346,7 @@ fn freerouting_search_roots_from(
         FreeroutingLocation::WorkingDirectory,
         PathBuf::from(FREEROUTING_WORKING_DIRECTORY_JAR),
     );
-    for directory in FREEROUTING_SYSTEM_DIRECTORIES {
+    for directory in system_directories(macos) {
         push(
             FreeroutingLocation::SystemDirectory,
             PathBuf::from(directory),
@@ -345,6 +371,13 @@ enum FreeroutingJar {
 }
 
 fn resolve_freerouting_jar(args: &serde_json::Value) -> FreeroutingJar {
+    resolve_jar_from(args, freerouting_search_roots)
+}
+
+fn resolve_jar_from(
+    args: &serde_json::Value,
+    search: impl FnOnce() -> Vec<FreeroutingSearchRoot>,
+) -> FreeroutingJar {
     if let Some(path) = args["jar_path"].as_str() {
         let path = PathBuf::from(path);
         return if path.is_file() {
@@ -354,11 +387,12 @@ fn resolve_freerouting_jar(args: &serde_json::Value) -> FreeroutingJar {
         };
     }
 
-    let roots = freerouting_search_roots();
-    match roots
-        .iter()
-        .find_map(|root| find_freerouting_jar_below(&root.path, root.depth))
-    {
+    let roots = search();
+    match best_jar(
+        roots
+            .iter()
+            .filter_map(|root| find_freerouting_jar_below(&root.path, root.depth)),
+    ) {
         Some(jar) => FreeroutingJar::Found(jar),
         None => FreeroutingJar::NotFound(roots),
     }
@@ -1284,6 +1318,116 @@ mod freerouting_tests {
         ])
     }
 
+    fn test_roots(
+        env: &HashMap<&str, std::ffi::OsString>,
+        cwd: &Path,
+        macos: bool,
+    ) -> Vec<FreeroutingSearchRoot> {
+        freerouting_search_roots_from(
+            env.keys().map(|name| name.to_string()),
+            |name| env.get(name).cloned(),
+            cwd,
+            macos,
+        )
+    }
+
+    #[test]
+    fn discovery_compares_versions_across_roots_and_nested_plugin_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let env = HashMap::from([
+            ("HOME", home.as_os_str().to_owned()),
+            ("USERPROFILE", home.join("profile").into_os_string()),
+            (
+                if cfg!(windows) {
+                    "KiCad12_3rd_Party"
+                } else {
+                    "KICAD12_3RD_PARTY"
+                },
+                home.join("k12").into_os_string(),
+            ),
+            ("KICADX_3RD_PARTY", home.join("wrong").into_os_string()),
+            #[cfg(unix)]
+            ("KiCad12_3rd_Party", home.join("wrong").into_os_string()),
+        ]);
+        let install = |relative: &str| {
+            let jar = home.join(relative);
+            std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+            std::fs::write(&jar, b"fixture").unwrap();
+            jar
+        };
+        let old = install("k12/freerouting-2.2.4.jar");
+        install("wrong/freerouting-9.0.jar");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(home.join("wrong"), home.join("k12/link")).unwrap();
+        install("Documents/KiCad/backup/3rdparty/plugins/freerouting-8.0.jar");
+        install("Documents/KiCad/12.dev/3rdparty/plugins/freerouting-7.0.jar");
+        install("Documents/KiCad/dev.0/3rdparty/plugins/freerouting-6.0.jar");
+        // Only Documents is a USERPROFILE template, and only on Windows.
+        install("profile/.local/share/kicad/10.99/3rdparty/plugins/freerouting-8.0.jar");
+        #[cfg(not(windows))]
+        install("profile/Documents/KiCad/10.99/3rdparty/plugins/freerouting-7.0.jar");
+        let search = || {
+            let mut roots = test_roots(&env, home, false);
+            roots.retain(|root| root.path.starts_with(home));
+            roots
+        };
+        let found = || resolve_jar_from(&json!({}), search);
+        assert_eq!(found(), FreeroutingJar::Found(old.clone()));
+        let unknown = install("freerouting.jar");
+        assert_eq!(found(), FreeroutingJar::Found(unknown));
+        let first = install("Documents/KiCad/9.99/3rdparty/plugins/freerouting-2.3.0.jar");
+        assert_eq!(found(), FreeroutingJar::Found(first));
+        let nightly = install(".local/share/kicad/10.99/3rdparty/plugins/freerouting-2.4.1.jar");
+        assert_eq!(found(), FreeroutingJar::Found(nightly));
+        let nested = install("k12/plugins/lib/freerouting-2.5.0.jar");
+        assert_eq!(found(), FreeroutingJar::Found(nested));
+        let sibling = install("k12/plugins/other/freerouting-2.6.0.jar");
+        assert_eq!(found(), FreeroutingJar::Found(sibling));
+        assert_eq!(
+            resolve_jar_from(&json!({"jar_path": old}), search),
+            FreeroutingJar::Found(old)
+        );
+    }
+
+    #[test]
+    fn macos_bundle_competes_with_plugin_installs() {
+        let temp = tempfile::tempdir().unwrap();
+        let env = HashMap::from([("KICAD8_3RD_PARTY", temp.path().join("k8").into_os_string())]);
+        let bundle = Path::new("/Applications/freerouting.app/Contents/app");
+        let bundle = temp.path().join(bundle);
+        assert!(!test_roots(&env, temp.path(), false)
+            .iter()
+            .any(|r| r.path == bundle));
+        let mut roots = test_roots(&env, temp.path(), true);
+        roots.retain(|r| {
+            r.location == FreeroutingLocation::KicadThirdPartyVariable || r.path == bundle
+        });
+        let app = temp
+            .path()
+            .join("Applications/freerouting.app/Contents/app");
+        roots.iter_mut().find(|r| r.path == bundle).unwrap().path = app.clone();
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir(temp.path().join("k8")).unwrap();
+        std::fs::write(temp.path().join("k8/freerouting-2.0.1.jar"), b"fixture").unwrap();
+        let jar = app.join("freerouting-executable.jar");
+        std::fs::write(&jar, b"fixture").unwrap();
+        let found = || resolve_jar_from(&json!({}), || roots.clone());
+        assert_eq!(found(), FreeroutingJar::Found(jar.clone()));
+        std::fs::write(
+            app.join("freerouting.cfg"),
+            b"[JavaOptions]\njava-options=-Djpackage.app-version=2.4.1\n",
+        )
+        .unwrap();
+        // A different JAR beside the main one does not inherit the app version.
+        std::fs::write(app.join("freerouting-1.9.0-executable.jar"), b"fixture").unwrap();
+        std::fs::write(temp.path().join("k8/freerouting-2.3.0.jar"), b"fixture").unwrap();
+        assert_eq!(found(), FreeroutingJar::Found(jar));
+        let newer = temp.path().join("k8/freerouting-2.5.0.jar");
+        std::fs::write(&newer, b"fixture").unwrap();
+        assert_eq!(found(), FreeroutingJar::Found(newer));
+    }
+
     /// #787: the `jar_path` description is the documentation of the search.
     /// The search visits locations in the order the description lists them,
     /// visits every location it lists, and the description promises no
@@ -1292,8 +1436,7 @@ mod freerouting_tests {
     fn the_search_visits_the_documented_locations_in_the_documented_order() {
         let temp = tempfile::tempdir().unwrap();
         let env = every_location_environment(temp.path());
-        let roots =
-            freerouting_search_roots_from(|name| env.get(name).cloned(), &temp.path().join("cwd"));
+        let roots = test_roots(&env, &temp.path().join("cwd"), cfg!(target_os = "macos"));
 
         let visited: Vec<FreeroutingLocation> = roots.iter().map(|root| root.location).collect();
         assert!(
@@ -1345,7 +1488,7 @@ mod freerouting_tests {
         let temp = tempfile::tempdir().unwrap();
         let env = every_location_environment(temp.path());
         let cwd = temp.path().join("cwd");
-        let roots = freerouting_search_roots_from(|name| env.get(name).cloned(), &cwd);
+        let roots = test_roots(&env, &cwd, cfg!(target_os = "macos"));
         let searched = |path: PathBuf| roots.iter().any(|root| root.path == path);
         let description = freerouting_jar_path_description();
         let named = |text: &str| {
@@ -1355,8 +1498,8 @@ mod freerouting_tests {
             )
         };
 
-        for variable in FREEROUTING_THIRD_PARTY_VARIABLES {
-            named(variable);
+        named("KICAD<N>_3RD_PARTY");
+        for variable in ["KICAD10_3RD_PARTY", "KICAD9_3RD_PARTY", "KICAD8_3RD_PARTY"] {
             assert!(
                 searched(PathBuf::from(&env[variable])),
                 "{variable}: {roots:?}"
@@ -1380,7 +1523,7 @@ mod freerouting_tests {
         }
         named(FREEROUTING_WORKING_DIRECTORY_JAR);
         assert!(searched(cwd.join(FREEROUTING_WORKING_DIRECTORY_JAR)));
-        for directory in FREEROUTING_SYSTEM_DIRECTORIES {
+        for directory in system_directories(cfg!(target_os = "macos")) {
             named(directory);
             assert!(searched(cwd.join(directory)), "{directory}: {roots:?}");
         }
@@ -1444,7 +1587,7 @@ mod freerouting_tests {
                 std::env::join_paths([PathBuf::from("bin"), PathBuf::from(".")]).unwrap(),
             ),
         ]);
-        let roots = freerouting_search_roots_from(|name| env.get(name).cloned(), &cwd);
+        let roots = test_roots(&env, &cwd, false);
         for root in &roots {
             assert!(root.path.is_absolute(), "{root:?}");
         }
@@ -1846,7 +1989,7 @@ mod freerouting_tests {
             ("KICAD9_3RD_PARTY", shared.clone()),
             ("PATH", path),
         ]);
-        let roots = freerouting_search_roots_from(|name| env.get(name).cloned(), temp.path());
+        let roots = test_roots(&env, temp.path(), false);
 
         let mut paths: Vec<&PathBuf> = roots.iter().map(|root| &root.path).collect();
         let total = paths.len();
@@ -2464,7 +2607,7 @@ mod freerouting_tests {
     }
 
     #[test]
-    fn prefers_a_versioned_jar_and_breaks_ties_by_name() {
+    fn prefers_an_mcp_version_and_breaks_ties_by_name() {
         let temp = tempfile::tempdir().unwrap();
         for name in ["freerouting.jar", "freerouting-2.5.0.jar"] {
             std::fs::write(temp.path().join(name), b"fixture").unwrap();
