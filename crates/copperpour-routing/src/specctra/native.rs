@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufReader, Cursor};
 
 impl RoutingSnapshot {
-    pub(crate) fn adopt_native(&self, native_dsn: String) -> Result<ExportBundle> {
+    pub fn adopt_native(&self, native_dsn: String) -> Result<ExportBundle> {
         let identity = self.identity()?;
         let baseline = self.bundle(
             String::new(),
@@ -184,8 +184,8 @@ impl RoutingSnapshot {
 /// Compatibility test entry point for the existing Rust/native differential
 /// corpus. Production adopts against RoutingSnapshot::identity, without first
 /// generating a Rust DSN or checking its outline.
-#[cfg(test)]
-pub(crate) fn adopt_native_dsn(baseline: ExportBundle, native_dsn: String) -> Result<ExportBundle> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn adopt_native_dsn(baseline: ExportBundle, native_dsn: String) -> Result<ExportBundle> {
     let tree = parse_dsn_sexp(&baseline.dsn).context("parse Copperpour baseline DSN")?;
     adopt_native_with_identity(baseline, dsn_identity(&tree)?, native_dsn)
 }

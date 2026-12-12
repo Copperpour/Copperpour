@@ -26,19 +26,19 @@ const MAX_DSN_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Why no bridge is tried in a build without the `native-bridge` feature.
 #[cfg(not(feature = "native-bridge"))]
-pub(crate) const NOT_IN_THIS_BUILD: &str =
+pub const NOT_IN_THIS_BUILD: &str =
     "this build of Copperpour has no native Specctra bridge (built without the 'native-bridge' feature)";
 
 #[derive(Debug, Clone)]
 #[cfg_attr(not(feature = "native-bridge"), allow(dead_code))]
-pub(crate) struct NativeExport {
+pub struct NativeExport {
     pub dsn: String,
     pub plugin_pid: u32,
     pub protocol_version: u32,
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct NativeExportAttempt {
+pub struct NativeExportAttempt {
     pub export: Option<NativeExport>,
     pub diagnostics: Vec<String>,
 }
@@ -83,7 +83,7 @@ struct ExportResponse {
 }
 
 #[cfg(not(feature = "native-bridge"))]
-pub(crate) async fn try_export(_board: &Path) -> NativeExportAttempt {
+pub async fn try_export(_board: &Path) -> NativeExportAttempt {
     NativeExportAttempt {
         export: None,
         diagnostics: vec![NOT_IN_THIS_BUILD.to_owned()],
@@ -91,7 +91,7 @@ pub(crate) async fn try_export(_board: &Path) -> NativeExportAttempt {
 }
 
 #[cfg(feature = "native-bridge")]
-pub(crate) async fn try_export(board: &Path) -> NativeExportAttempt {
+pub async fn try_export(board: &Path) -> NativeExportAttempt {
     let mut attempt = NativeExportAttempt::default();
     let Some(root) = registration_root() else {
         attempt.diagnostics.push(
@@ -147,7 +147,7 @@ pub(crate) async fn try_export(board: &Path) -> NativeExportAttempt {
 }
 
 #[cfg(feature = "native-bridge")]
-pub(crate) fn registration_root() -> Option<PathBuf> {
+pub fn registration_root() -> Option<PathBuf> {
     if let Some(path) = crate::app_dirs::env_var("BRIDGE_DIR") {
         // Relative would mean this process's working directory, not KiCad's (#181).
         return Some(PathBuf::from(path)).filter(|path| path.is_absolute());

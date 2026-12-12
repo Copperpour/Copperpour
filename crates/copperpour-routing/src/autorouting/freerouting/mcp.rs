@@ -61,7 +61,7 @@ const REQUIRED_TOOLS: &[&str] = &[
 ];
 
 #[derive(Debug, Clone)]
-pub(crate) struct RouteSettings {
+pub struct RouteSettings {
     pub max_passes: Option<u32>,
     pub optimizer_enabled: Option<bool>,
     pub job_timeout_seconds: Option<u64>,
@@ -89,7 +89,7 @@ pub(crate) struct RouteSettings {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(crate) struct RouteEvidence {
+pub struct RouteEvidence {
     pub session_id: String,
     pub job_id: String,
     pub final_state: String,
@@ -189,7 +189,7 @@ pub(super) async fn probe_local(jar: &Path, java: &Path) -> BridgeProbe {
 /// Freerouting settings read from the KiCad project's design rules
 /// ([`project_route_rules`]), sent under `settings`. A project rule the JAR
 /// does not apply is reported, not refused: the caller did not ask for it.
-pub(crate) async fn route_local(
+pub async fn route_local(
     jar: &Path,
     dsn: &Path,
     ses_output: &Path,
@@ -1502,6 +1502,7 @@ impl LocalMcpClient {
             let Some(response) = json_rpc_message(&line) else {
                 if !line.trim().is_empty() {
                     tracing::debug!(
+                        target: "copperpour_core::autorouting::freerouting::mcp",
                         method,
                         line = %line,
                         "skipped a Freerouting MCP stdout line that is not a JSON-RPC message"
@@ -2772,7 +2773,7 @@ done"#,
             "ses_output_path".into(),
             json!(temp.join("board.ses").display().to_string()),
         );
-        let context = crate::tools::ToolContext::new(
+        let context = crate::tools::ToolContext::<crate::tools::Standalone>::new(
             crate::tools::ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -2782,7 +2783,7 @@ done"#,
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            std::sync::Arc::new(crate::router::ToolRouter::new()),
+            std::sync::Arc::new(crate::router::ToolRouter::<crate::tools::Standalone>::empty()),
         );
         let result = with_fake_java(
             temp,
@@ -4417,7 +4418,9 @@ done"#
     #[ignore = "requires Java and FREEROUTING_JAR"]
     async fn native_mcp_routes_the_export_fixture() {
         let jar = PathBuf::from(std::env::var_os("FREEROUTING_JAR").expect("set FREEROUTING_JAR"));
-        let source = include_str!("../../../tests/fixtures/specctra_two_resistors.kicad_pcb");
+        let source = include_str!(
+            "../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
+        );
         let temp = tempfile::tempdir().unwrap();
         let board = temp.path().join("board.kicad_pcb");
         let dsn = temp.path().join("board.dsn");
@@ -4455,7 +4458,9 @@ done"#
     #[ignore = "requires Java and FREEROUTING_JAR"]
     async fn overall_timeout_closes_child_and_removes_partial_output() {
         let jar = PathBuf::from(std::env::var_os("FREEROUTING_JAR").expect("set FREEROUTING_JAR"));
-        let source = include_str!("../../../tests/fixtures/specctra_two_resistors.kicad_pcb");
+        let source = include_str!(
+            "../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
+        );
         let temp = tempfile::tempdir().unwrap();
         let board = temp.path().join("board.kicad_pcb");
         let dsn = temp.path().join("board.dsn");
@@ -4508,7 +4513,9 @@ done"#
     #[ignore = "requires Java and FREEROUTING_JAR"]
     async fn cancelling_route_reaps_the_owned_child() {
         let jar = PathBuf::from(std::env::var_os("FREEROUTING_JAR").expect("set FREEROUTING_JAR"));
-        let source = include_str!("../../../tests/fixtures/specctra_two_resistors.kicad_pcb");
+        let source = include_str!(
+            "../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
+        );
         let temp = tempfile::tempdir().unwrap();
         let board = temp.path().join("board.kicad_pcb");
         let dsn = temp.path().join("board.dsn");

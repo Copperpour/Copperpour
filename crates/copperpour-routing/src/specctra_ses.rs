@@ -16,11 +16,11 @@ const UM_PER_MM: f64 = 1_000.0;
 /// Why the Specctra round trip refuses a project's custom rules, on export and
 /// on import. Freerouting routes only to what the DSN carries, whichever
 /// exporter wrote it.
-pub(crate) const CUSTOM_RULES_NOT_CARRIED: &str = "custom DRC rules are not carried to the \
+pub const CUSTOM_RULES_NOT_CARRIED: &str = "custom DRC rules are not carried to the \
      router, so Copperpour cannot vouch for routes against them";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct SesImportPlan {
+pub struct SesImportPlan {
     pub board_path: String,
     pub source_sha256: String,
     pub session_id: String,
@@ -36,7 +36,7 @@ pub(crate) struct SesImportPlan {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct SesTrack {
+pub struct SesTrack {
     pub net_name: String,
     pub layer: String,
     pub width_mm: f64,
@@ -47,7 +47,7 @@ pub(crate) struct SesTrack {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct SesArc {
+pub struct SesArc {
     pub net_name: String,
     pub layer: String,
     pub width_mm: f64,
@@ -60,7 +60,7 @@ pub(crate) struct SesArc {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct SesVia {
+pub struct SesVia {
     pub net_name: String,
     pub padstack_name: String,
     pub x_mm: f64,
@@ -202,7 +202,7 @@ struct ManifestPadstack {
     drill_um: Option<i64>,
 }
 
-pub(crate) fn parse_import_plan(
+pub fn parse_import_plan(
     board_path: &Path,
     board_source: &str,
     manifest_source: &str,
@@ -1491,7 +1491,9 @@ mod tests {
     }
 
     fn fixture() -> (tempfile::TempDir, std::path::PathBuf, String, String) {
-        let source = include_str!("../tests/fixtures/specctra_two_resistors.kicad_pcb").to_string();
+        let source =
+            include_str!("../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb")
+                .to_string();
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("board.kicad_pcb");
         std::fs::write(&board, &source).unwrap();
@@ -1561,7 +1563,8 @@ mod tests {
 
     /// KiCad's stock JST SH `1MP` connector, whose two `MP` pads are on GND
     /// (#338).
-    const DUPLICATE_MP: &str = include_str!("../tests/fixtures/specctra_duplicate_mp.kicad_pcb");
+    const DUPLICATE_MP: &str =
+        include_str!("../../copperpour-core/tests/fixtures/specctra_duplicate_mp.kicad_pcb");
 
     fn duplicate_fixture() -> (tempfile::TempDir, std::path::PathBuf, serde_json::Value) {
         let dir = tempfile::tempdir().unwrap();
@@ -1599,13 +1602,14 @@ mod tests {
     /// a back-side M3 mounting hole (H1, no pad). Board and project are
     /// written where the manifest names them; returns the export's manifest.
     fn holes_fixture() -> (tempfile::TempDir, std::path::PathBuf, String, String) {
-        let source = include_str!("../tests/fixtures/specctra_holes.kicad_pcb").to_string();
+        let source = include_str!("../../copperpour-core/tests/fixtures/specctra_holes.kicad_pcb")
+            .to_string();
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("board.kicad_pcb");
         std::fs::write(&board, &source).unwrap();
         std::fs::write(
             board.with_extension("kicad_pro"),
-            include_str!("../tests/fixtures/specctra_holes.kicad_pro"),
+            include_str!("../../copperpour-core/tests/fixtures/specctra_holes.kicad_pro"),
         )
         .unwrap();
         let export = export_dsn(&board, &source, &rules()).unwrap();
@@ -1743,7 +1747,8 @@ mod tests {
     /// missing or invented mapping is refused before anything is planned.
     /// KiCad's stock TO-252-2 on the front and TO-263-2 on the bottom, each
     /// with four unnumbered paste-aperture pads (#458).
-    const PASTE_PADS: &str = include_str!("../tests/fixtures/specctra_paste_pads.kicad_pcb");
+    const PASTE_PADS: &str =
+        include_str!("../../copperpour-core/tests/fixtures/specctra_paste_pads.kicad_pcb");
 
     fn paste_fixture() -> (tempfile::TempDir, std::path::PathBuf, serde_json::Value) {
         let dir = tempfile::tempdir().unwrap();
@@ -1957,7 +1962,9 @@ mod tests {
 
     #[test]
     fn freerouting_owned_ses_corpus_parses() {
-        let source = include_str!("../tests/fixtures/freerouting_issue368_no_gui_v2_3_0.ses");
+        let source = include_str!(
+            "../../copperpour-core/tests/fixtures/freerouting_issue368_no_gui_v2_3_0.ses"
+        );
         let root = parse_sexp(source).unwrap();
         require_head(&root, "session").unwrap();
         assert_eq!(
@@ -1981,9 +1988,10 @@ mod tests {
     /// (`specctra_negative_rotation.generate.py`), and Freerouting 2.3.0's
     /// session for its Rust export, which writes the angles in [0, 360).
     const NEGATIVE_ROTATION: &str =
-        include_str!("../tests/fixtures/specctra_negative_rotation.kicad_pcb");
-    const NEGATIVE_ROTATION_SES: &str =
-        include_str!("../tests/fixtures/specctra_negative_rotation.freerouting-2.3.0.ses");
+        include_str!("../../copperpour-core/tests/fixtures/specctra_negative_rotation.kicad_pcb");
+    const NEGATIVE_ROTATION_SES: &str = include_str!(
+        "../../copperpour-core/tests/fixtures/specctra_negative_rotation.freerouting-2.3.0.ses"
+    );
 
     fn negative_rotation_fixture() -> (tempfile::TempDir, std::path::PathBuf, String) {
         let dir = tempfile::tempdir().unwrap();
@@ -2145,7 +2153,8 @@ mod tests {
 
     #[test]
     fn ses_routes_violating_rule_area_keepouts_are_refused() {
-        let base_source = include_str!("../tests/fixtures/specctra_two_resistors.kicad_pcb");
+        let base_source =
+            include_str!("../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("board.kicad_pcb");
         // Keep-out on F.Cu across (103..107, 48..52): right in the path from

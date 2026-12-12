@@ -5,7 +5,7 @@
 //! the `integration` toolset (#209). Their handlers there delegate to
 //! [`check_freerouting`] and [`route_specctra_dsn`].
 
-pub(crate) mod mcp;
+pub mod mcp;
 
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tools::get_path;
@@ -209,7 +209,7 @@ fn english_list(items: impl Iterator<Item = String>) -> String {
     }
 }
 
-pub(crate) fn freerouting_jar_path_description() -> String {
+pub fn freerouting_jar_path_description() -> String {
     let locations = FreeroutingLocation::ALL
         .iter()
         .map(|location| location.description())
@@ -1054,9 +1054,24 @@ fn route_response(
     })
 }
 
-#[cfg(all(test, unix))]
+/// A JAR whose main class is built for Java 25 (class-file major 69), as
+/// Freerouting 2.5.0's is. Exposed under `test-support` for downstream
+/// pending-report deduplication tests.
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn test_java_25_jar(dir: &Path) -> PathBuf {
-    freerouting_tests::java_25_jar(dir)
+    use std::io::Write;
+    let jar = dir.join("freerouting-2.5.0.jar");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("META-INF/MANIFEST.MF", options).unwrap();
+    zip.write_all(b"Manifest-Version: 1.0\r\nMain-Class: app.freerouting.Freerouting\r\n")
+        .unwrap();
+    zip.start_file("app/freerouting/Freerouting.class", options)
+        .unwrap();
+    zip.write_all(&[0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 69])
+        .unwrap();
+    zip.finish().unwrap();
+    jar
 }
 
 #[cfg(test)]
@@ -1204,7 +1219,7 @@ mod freerouting_tests {
     }
 
     fn test_ctx() -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -1214,7 +1229,7 @@ mod freerouting_tests {
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            Arc::new(ToolRouter::new()),
+            Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
         )
     }
 
@@ -1463,7 +1478,7 @@ mod freerouting_tests {
     async fn served_check_freerouting_reports_a_jar_path_that_is_not_a_file() {
         let temp = tempfile::tempdir().unwrap();
         let missing = temp.path().join("missing.jar");
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
             ipc_address: String::new(),
@@ -1504,19 +1519,7 @@ mod freerouting_tests {
     /// Freerouting 2.5.0's is.
     #[cfg(unix)]
     pub(crate) fn java_25_jar(dir: &Path) -> PathBuf {
-        use std::io::Write;
-        let jar = dir.join("freerouting-2.5.0.jar");
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
-        let options = zip::write::SimpleFileOptions::default();
-        zip.start_file("META-INF/MANIFEST.MF", options).unwrap();
-        zip.write_all(b"Manifest-Version: 1.0\r\nMain-Class: app.freerouting.Freerouting\r\n")
-            .unwrap();
-        zip.start_file("app/freerouting/Freerouting.class", options)
-            .unwrap();
-        zip.write_all(&[0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 69])
-            .unwrap();
-        zip.finish().unwrap();
-        jar
+        super::test_java_25_jar(dir)
     }
 
     /// Runs `future` to completion on a runtime of its own, so a test can hold
@@ -1545,7 +1548,7 @@ mod freerouting_tests {
 
         let previous = std::env::var_os("JAVA_HOME");
         std::env::set_var("JAVA_HOME", temp.path().join("jdk"));
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
             ipc_address: String::new(),
@@ -1622,7 +1625,7 @@ mod freerouting_tests {
         let dsn = temp.path().join("board.dsn");
         std::fs::write(
             &dsn,
-            include_bytes!("../../../tests/fixtures/specctra_stock_roundrect.native-kicad-10.dsn"),
+            include_bytes!("../../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.native-kicad-10.dsn"),
         )
         .unwrap();
         let output_dir = temp.path().join("output");
@@ -1871,7 +1874,7 @@ mod freerouting_tests {
     /// served `tools/list`.
     #[tokio::test]
     async fn served_jar_path_descriptions_state_the_search() {
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
             ipc_address: String::new(),
@@ -1908,7 +1911,7 @@ mod freerouting_tests {
     async fn served_route_refuses_a_jar_path_that_is_not_a_file() {
         let temp = tempfile::tempdir().unwrap();
         let missing = temp.path().join("missing.jar");
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
             ipc_address: String::new(),
@@ -2101,7 +2104,7 @@ mod freerouting_tests {
     async fn served_route_in(dir: &Path, extra: serde_json::Value) -> serde_json::Value {
         let route = dir.join("route");
         std::fs::create_dir_all(&route).unwrap();
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
             ipc_address: String::new(),

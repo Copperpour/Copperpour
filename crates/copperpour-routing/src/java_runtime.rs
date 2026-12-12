@@ -23,12 +23,12 @@ const JAVA_BINARY: &str = if cfg!(windows) { "java.exe" } else { "java" };
 
 /// Serialises tests that set `JAVA_HOME` or `PATH`, or that resolve `java`
 /// through them: both are process-wide.
-#[cfg(test)]
-pub(crate) static JAVA_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(any(test, feature = "test-support"))]
+pub static JAVA_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The `java` to run: `JAVA_HOME`, then the PATH, then Homebrew's OpenJDK on
 /// macOS (ahead of the system stub). Falls back to a bare `java`.
-pub(crate) fn java_executable() -> PathBuf {
+pub fn java_executable() -> PathBuf {
     first_runnable(candidates(
         std::env::var_os("JAVA_HOME"),
         std::env::var_os("PATH"),
@@ -80,7 +80,7 @@ fn candidates(java_home: Option<OsString>, path: Option<OsString>, macos: bool) 
 
 /// The Java feature release the JAR's main class was compiled for, read from
 /// its class-file major version (Java N writes N + 44).
-pub(crate) fn required_java_release(jar: &Path) -> Option<u32> {
+pub fn required_java_release(jar: &Path) -> Option<u32> {
     let file = std::fs::File::open(jar).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
     let mut manifest = String::new();
@@ -112,7 +112,7 @@ fn class_file_release(header: &[u8; 8]) -> Option<u32> {
 
 /// The feature release from `java -version` output: `version "25.0.4.1"` is 25,
 /// the legacy `version "1.8.0_402"` is 8.
-pub(crate) fn java_release(version_output: &str) -> Option<u32> {
+pub fn java_release(version_output: &str) -> Option<u32> {
     // The launcher can print JAVA_TOOL_OPTIONS before its version banner.
     let quoted = version_output.lines().find_map(|line| {
         let version = line

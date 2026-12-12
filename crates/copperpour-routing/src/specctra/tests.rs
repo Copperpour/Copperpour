@@ -39,9 +39,10 @@ fn native_fixture_rules() -> IpcEffectiveRoutingRules {
 }
 
 const STOCK_ROUNDRECT: &str =
-    include_str!("../../tests/fixtures/specctra_stock_roundrect.kicad_pcb");
-const STOCK_ROUNDRECT_NATIVE: &str =
-    include_str!("../../tests/fixtures/specctra_stock_roundrect.native-kicad-10.dsn");
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.kicad_pcb");
+const STOCK_ROUNDRECT_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.native-kicad-10.dsn"
+);
 
 /// KiCad's default netclass, which every net of the stock fixture uses.
 fn stock_rules() -> IpcEffectiveRoutingRules {
@@ -180,9 +181,11 @@ fn native_kicad_roundrect_polygons_are_adopted() {
     );
 }
 
-const STOCK_HALF_UM: &str = include_str!("../../tests/fixtures/specctra_stock_half_um.kicad_pcb");
-const STOCK_HALF_UM_NATIVE: &str =
-    include_str!("../../tests/fixtures/specctra_stock_half_um.native-kicad-10.dsn");
+const STOCK_HALF_UM: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_stock_half_um.kicad_pcb");
+const STOCK_HALF_UM_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_stock_half_um.native-kicad-10.dsn"
+);
 
 #[test]
 fn stock_half_um_native_dsn_with_courtyards_is_adopted() {
@@ -200,9 +203,11 @@ fn stock_half_um_native_dsn_with_courtyards_is_adopted() {
 
 #[test]
 fn rotated_45_native_dsn_with_nanometre_pins_is_adopted() {
-    let source = include_str!("../../tests/fixtures/specctra_rotated_footprints_45.kicad_pcb");
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.kicad_pcb"
+    );
     let native =
-        include_str!("../../tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn");
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn");
     let baseline = native_baseline(source);
     assert!(baseline.dsn.contains("-499.999 0)"), "{}", baseline.dsn);
     let adopted = adopt_native_dsn(baseline, native.to_string()).unwrap();
@@ -269,22 +274,23 @@ fn freerouting_sessions_of_stock_roundrect_pads_pass_the_import_planner() {
     let rust = export_dsn(&board_path, STOCK_ROUNDRECT, &stock_rules()).unwrap();
     let native = adopt_native_dsn(rust.clone(), stock_roundrect_native()).unwrap();
     let mut legacy: serde_json::Value = serde_json::from_str(include_str!(
-        "../../tests/fixtures/specctra_stock_roundrect.konnect-manifest.json"
+        "../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.konnect-manifest.json"
     ))
     .unwrap();
     legacy["board_path"] = board_path.to_string_lossy().into();
     let legacy = legacy.to_string();
-    let current_ses =
-        include_str!("../../tests/fixtures/specctra_stock_roundrect.freerouting-2.3.0.ses");
+    let current_ses = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.freerouting-2.3.0.ses"
+    );
     let legacy_ses =
-        include_str!("../../tests/fixtures/specctra_stock_roundrect.konnect.freerouting-2.3.0.ses");
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.konnect.freerouting-2.3.0.ses");
     for (manifest, ses) in [
         (&rust.manifest, current_ses),
         (&legacy, legacy_ses),
         (
             &native.manifest,
             include_str!(
-                "../../tests/fixtures/specctra_stock_roundrect.native-kicad-10.freerouting-2.3.0.ses"
+                "../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.native-kicad-10.freerouting-2.3.0.ses"
             ),
         ),
     ] {
@@ -403,7 +409,8 @@ fn native_baseline(source: &str) -> ExportBundle {
 
 /// KiCad's stock JST SH `1MP` connector as J1: pad 1 on VCC, pad 2 and
 /// both `MP` pads on GND (#338). See its README.
-const DUPLICATE_MP: &str = include_str!("../../tests/fixtures/specctra_duplicate_mp.kicad_pcb");
+const DUPLICATE_MP: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_duplicate_mp.kicad_pcb");
 /// The two `MP` pads' UUIDs, in the order that names them `MP` and `MP@1`.
 const MP_UUIDS: [&str; 2] = [
     "550c489f-8422-4919-91a6-15d69b43a49a",
@@ -504,7 +511,7 @@ fn repeated_mp_pads_export_as_two_pins_on_their_net() {
     );
     // A number one pad has keeps its name: nothing changes there.
     let two = export_board(include_str!(
-        "../../tests/fixtures/specctra_two_resistors.kicad_pcb"
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
     ))
     .unwrap();
     assert!(
@@ -649,7 +656,9 @@ fn freerouting_routes_both_repeated_pads_and_the_planner_accepts_it() {
         &board,
         DUPLICATE_MP,
         &bundle.manifest,
-        include_str!("../../tests/fixtures/specctra_duplicate_mp.freerouting-2.3.0.ses"),
+        include_str!(
+            "../../../copperpour-core/tests/fixtures/specctra_duplicate_mp.freerouting-2.3.0.ses"
+        ),
     )
     .unwrap();
     let gnd_ends = plan
@@ -672,9 +681,10 @@ fn freerouting_routes_both_repeated_pads_and_the_planner_accepts_it() {
 /// KiCad's stock through-hole JST PH as J1, turned 90 degrees, whose pad
 /// 2 is oval, and R3 and R4 with oval SMD pads: tall, wide and
 /// equal-sided (#384). See its README.
-const OVAL_PADS: &str = include_str!("../../tests/fixtures/specctra_oval_pads.kicad_pcb");
+const OVAL_PADS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_oval_pads.kicad_pcb");
 const OVAL_PADS_NATIVE: &str =
-    include_str!("../../tests/fixtures/specctra_oval_pads.native-kicad-10.dsn");
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_oval_pads.native-kicad-10.dsn");
 
 /// An oval pad is the `path` KiCad's own exporter writes: the shorter
 /// side as its width, along the longer axis, on each copper layer.
@@ -802,8 +812,10 @@ fn a_half_micrometre_oval_spine_matches_kicads() {
         "{}",
         baseline.dsn
     );
-    let native =
-        include_str!("../../tests/fixtures/specctra_oval_pads_odd.native-kicad-10.dsn").to_string();
+    let native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_oval_pads_odd.native-kicad-10.dsn"
+    )
+    .to_string();
     assert!(native.contains("(path F.Cu 600  0 -150.5  0 150.5)"));
     let adopted = adopt_native_dsn(baseline, native).unwrap();
     assert!(adopted
@@ -824,7 +836,9 @@ fn freerouting_routes_to_oval_pads_and_the_planner_accepts_it() {
         &board,
         OVAL_PADS,
         &bundle.manifest,
-        include_str!("../../tests/fixtures/specctra_oval_pads.freerouting-2.3.0.ses"),
+        include_str!(
+            "../../../copperpour-core/tests/fixtures/specctra_oval_pads.freerouting-2.3.0.ses"
+        ),
     )
     .unwrap();
     let ends = |net: &str| {
@@ -856,11 +870,12 @@ fn freerouting_routes_to_oval_pads_and_the_planner_accepts_it() {
 /// holding J1's `MP` pads in the other order: it names the pad at +1.8 mm
 /// `MP`, and Copperpour's UUID order the one at -1.8 mm. Saved, that board is
 /// the fixture's text (#386). See the fixture's README.
-const DUPLICATE_MP_REORDERED_NATIVE: &str =
-    include_str!("../../tests/fixtures/specctra_duplicate_mp.native-kicad-10-reordered.dsn");
+const DUPLICATE_MP_REORDERED_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_duplicate_mp.native-kicad-10-reordered.dsn"
+);
 /// Freerouting 2.6.0's session for that native DSN.
 const DUPLICATE_MP_REORDERED_SES: &str = include_str!(
-    "../../tests/fixtures/specctra_duplicate_mp.native-kicad-10-reordered.freerouting-2.6.0.ses"
+    "../../../copperpour-core/tests/fixtures/specctra_duplicate_mp.native-kicad-10-reordered.freerouting-2.6.0.ses"
 );
 
 /// The `MP` board written to a temporary directory, and its export with
@@ -883,7 +898,9 @@ fn adopt_duplicate_mp(
 /// pin's pad UUID (#386).
 #[test]
 fn native_adoption_maps_repeated_pad_numbers_by_position() {
-    let native = include_str!("../../tests/fixtures/specctra_duplicate_mp.native-kicad-10.dsn");
+    let native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_duplicate_mp.native-kicad-10.dsn"
+    );
     assert!(native.contains("MP -1800 -1875)") && native.contains("MP@1 1800 -1875)"));
     let (_temp, _board, same) = adopt_duplicate_mp(DUPLICATE_MP, native);
     let same = same.unwrap();
@@ -950,9 +967,9 @@ fn native_adoption_maps_repeated_pad_numbers_by_position() {
 #[test]
 fn native_adoption_renames_repeated_pads_in_their_nets() {
     let (_temp, _board, adopted) = adopt_duplicate_mp(
-        include_str!("../../tests/fixtures/specctra_duplicate_mp_split_nets.kicad_pcb"),
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_duplicate_mp_split_nets.kicad_pcb"),
         include_str!(
-            "../../tests/fixtures/specctra_duplicate_mp_split_nets.native-kicad-10-reordered.dsn"
+            "../../../copperpour-core/tests/fixtures/specctra_duplicate_mp_split_nets.native-kicad-10-reordered.dsn"
         ),
     );
     let adopted = adopted.unwrap();
@@ -989,8 +1006,8 @@ fn native_adoption_renames_repeated_pads_in_their_nets() {
 fn native_adoption_refuses_unmatched_repeated_pads() {
     // KiCad 10.0.8's board and DSN with both `MP` pads at -1.8 mm.
     let (_temp, _board, adopted) = adopt_duplicate_mp(
-        include_str!("../../tests/fixtures/specctra_duplicate_mp_stacked.kicad_pcb"),
-        include_str!("../../tests/fixtures/specctra_duplicate_mp_stacked.native-kicad-10.dsn"),
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_duplicate_mp_stacked.kicad_pcb"),
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_duplicate_mp_stacked.native-kicad-10.dsn"),
     );
     let error = format!("{:#}", adopted.unwrap_err());
     assert!(
@@ -1064,7 +1081,8 @@ fn j1_manifest_pin<'a>(
 
 #[test]
 fn deterministic_export_round_trips_through_specctra_parser() {
-    let source = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
+    let source =
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
     let first = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
     let second = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
 
@@ -1087,7 +1105,9 @@ fn deterministic_export_round_trips_through_specctra_parser() {
 
 #[test]
 fn freerouting_owned_dsn_corpus_parses() {
-    let source = include_str!("../../tests/fixtures/freerouting_issue269_minimal_v2_3_0.dsn");
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/freerouting_issue269_minimal_v2_3_0.dsn"
+    );
     let mut tokenizer = ListTokenizer::new(BufReader::new(Cursor::new(source.as_bytes())));
     dsn::DsnFile::read_dsn(&mut tokenizer)
         .expect("Freerouting v2.3.0 corpus fixture must remain parseable");
@@ -1095,8 +1115,11 @@ fn freerouting_owned_dsn_corpus_parses() {
 
 #[test]
 fn native_kicad_dsn_rewrites_manifest_identifiers_without_changing_semantics() {
-    let source = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
-    let native = include_str!("../../tests/fixtures/specctra_two_resistors.native-kicad-10.dsn");
+    let source =
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+    let native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors.native-kicad-10.dsn"
+    );
     let baseline = native_baseline(source);
     let adopted = adopt_native_dsn(baseline, native.to_string()).unwrap();
     let manifest: serde_json::Value = serde_json::from_str(&adopted.manifest).unwrap();
@@ -1127,7 +1150,8 @@ fn native_kicad_dsn_rewrites_manifest_identifiers_without_changing_semantics() {
 #[ignore = "requires Java and FREEROUTING_JAR"]
 fn freerouting_accepts_exported_fixture() {
     let jar = std::env::var_os("FREEROUTING_JAR").expect("set FREEROUTING_JAR");
-    let source = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
+    let source =
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
     let temp = tempfile::tempdir().expect("tempdir");
     let board_path = temp.path().join("board.kicad_pcb");
     let dsn_path = temp.path().join("board.dsn");
@@ -1175,8 +1199,11 @@ fn freerouting_accepts_exported_fixture() {
 #[ignore = "requires Java and FREEROUTING_JAR"]
 fn freerouting_round_trips_native_kicad_export() {
     let jar = std::env::var_os("FREEROUTING_JAR").expect("set FREEROUTING_JAR");
-    let source = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
-    let native = include_str!("../../tests/fixtures/specctra_two_resistors.native-kicad-10.dsn");
+    let source =
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+    let native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors.native-kicad-10.dsn"
+    );
     let temp = tempfile::tempdir().expect("tempdir");
     let board_path = temp.path().join("board.kicad_pcb");
     let dsn_path = temp.path().join("board.dsn");
@@ -1216,7 +1243,8 @@ fn freerouting_round_trips_native_kicad_export() {
 /// is not greater than zero.
 #[test]
 fn zero_positive_rule_values_are_refused() {
-    let source = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
+    let source =
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
     for (field, label) in [
         ("track_width_mm", "track width"),
         ("via_diameter_mm", "via diameter"),
@@ -1242,7 +1270,8 @@ fn zero_positive_rule_values_are_refused() {
 
 #[test]
 fn incomplete_effective_rules_are_refused() {
-    let source = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
+    let source =
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
     let mut rules = rules();
     rules.get_mut("GND").unwrap().via_drill_mm = None;
     let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules)
@@ -1319,8 +1348,9 @@ fn rules_one_resolution_step_apart_stay_distinct() {
 
 /// KiCad 10.0.8's DSN of the two-resistor board with a 6 mil Default class
 /// on GND and an 8 mil `Power` class on VCC that share one via. See its README.
-const FRACTIONAL_RULES_NATIVE: &str =
-    include_str!("../../tests/fixtures/specctra_fractional_rules.native-kicad-10.dsn");
+const FRACTIONAL_RULES_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_fractional_rules.native-kicad-10.dsn"
+);
 
 /// The fixture's rules: 6 mil, with VCC's track width at 8 mil, 0.2032 mm.
 fn fractional_rules() -> IpcEffectiveRoutingRules {
@@ -1373,10 +1403,12 @@ fn native_fractional_rules_are_matched() {
 
 #[test]
 fn unlocked_routing_is_refused_before_export() {
-    let source = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb").replace(
-        "\n)",
-        "\n  (segment (start 1 1) (end 2 2) (width 0.2) (layer \"F.Cu\") (net 1))\n)",
-    );
+    let source =
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb")
+            .replace(
+                "\n)",
+                "\n  (segment (start 1 1) (end 2 2) (width 0.2) (layer \"F.Cu\") (net 1))\n)",
+            );
     let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules())
         .unwrap_err()
         .to_string();
@@ -1385,7 +1417,9 @@ fn unlocked_routing_is_refused_before_export() {
 
 #[test]
 fn locked_tracks_and_vias_are_exported_as_fixed_wiring() {
-    let source = include_str!("../../tests/fixtures/specctra_two_resistors_locked.kicad_pcb");
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.kicad_pcb"
+    );
     let export = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
     assert!(export.dsn.contains("(type fix)"));
     assert!(export.dsn.contains("(path F.Cu 250"));
@@ -1406,11 +1440,14 @@ fn locked_tracks_and_vias_are_exported_as_fixed_wiring() {
 
 #[test]
 fn freerouting_session_preserves_locked_routing_outside_the_import_plan() {
-    let source = include_str!("../../tests/fixtures/specctra_two_resistors_locked.kicad_pcb");
-    let native =
-        include_str!("../../tests/fixtures/specctra_two_resistors_locked.native-kicad-10.dsn");
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.kicad_pcb"
+    );
+    let native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.native-kicad-10.dsn"
+    );
     let ses =
-        include_str!("../../tests/fixtures/specctra_two_resistors_locked.freerouting-2.3.0.ses");
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked.freerouting-2.3.0.ses");
     let temp = tempfile::tempdir().unwrap();
     let board_path = temp.path().join("specctra_two_resistors_locked.kicad_pcb");
     std::fs::write(&board_path, source).unwrap();
@@ -1425,7 +1462,9 @@ fn freerouting_session_preserves_locked_routing_outside_the_import_plan() {
 
 #[test]
 fn locked_arcs_are_refused_instead_of_approximated() {
-    let source = include_str!("../../tests/fixtures/specctra_two_resistors_locked_arc.kicad_pcb");
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_two_resistors_locked_arc.kicad_pcb"
+    );
     let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules())
         .unwrap_err()
         .to_string();
@@ -1435,7 +1474,7 @@ fn locked_arcs_are_refused_instead_of_approximated() {
 
 #[test]
 fn branched_outline_is_refused() {
-    let source = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb")
+    let source = include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb")
         .replace(
             "\n)",
             "\n  (gr_line (start 80 30) (end 90 40) (stroke (width 0.05) (type default)) (layer \"Edge.Cuts\") (uuid \"branch\"))\n)",
@@ -1447,7 +1486,7 @@ fn branched_outline_is_refused() {
 }
 
 const ROUNDED_OUTLINE: &str =
-    include_str!("../../tests/fixtures/specctra_rounded_outline.kicad_pcb");
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_rounded_outline.kicad_pcb");
 
 fn point_segment_distance(point: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     let delta = (b.0 - a.0, b.1 - a.1);
@@ -1494,7 +1533,7 @@ fn exporter_accepts_rounded_outline_arcs_and_reports_tolerance() {
     let board_path = temp.path().join("rounded.kicad_pcb");
     std::fs::write(
         board_path.with_extension("kicad_pro"),
-        include_str!("../../tests/fixtures/specctra_rounded_outline.kicad_pro"),
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_rounded_outline.kicad_pro"),
     )
     .unwrap();
     let export = export_dsn(&board_path, ROUNDED_OUTLINE, &rules()).unwrap();
@@ -1503,7 +1542,9 @@ fn exporter_accepts_rounded_outline_arcs_and_reports_tolerance() {
         manifest["supported_profile"]["outline"],
         "one closed loop of Edge.Cuts lines and circular arcs, with arcs flattened within board max_error"
     );
-    let native = include_str!("../../tests/fixtures/specctra_rounded_outline.native-kicad-10.dsn");
+    let native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_rounded_outline.native-kicad-10.dsn"
+    );
     // Independent circles and counts from KiCad's native export, not the flattener.
     for points in [boundary_points(&export.dsn), boundary_points(native)] {
         assert_eq!(points.first(), points.last());
@@ -1562,13 +1603,16 @@ fn outline_arc_flattening_respects_tolerance_in_both_directions() {
     }
 }
 
-const D_OUTLINE: &str = include_str!("../../tests/fixtures/specctra_d_outline.kicad_pcb");
+const D_OUTLINE: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_d_outline.kicad_pcb");
 const D_OUTLINE_ARC: &str = "(gr_arc\n\t\t(start 90 25)\n\t\t(mid 115 50)\n\t\t(end 90 75)";
 
 #[test]
 fn exporter_accepts_a_two_edge_d_shaped_outline() {
     let export = export_dsn(Path::new("board.kicad_pcb"), D_OUTLINE, &rules()).unwrap();
-    let native = include_str!("../../tests/fixtures/specctra_d_outline.native-kicad-10.dsn");
+    let native = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_d_outline.native-kicad-10.dsn"
+    );
     // KiCad's native export splits the 25 mm half circle into 80 chords.
     // The Rust flattener keeps each chord within max_error minus the DSN
     // grid allowance, which needs 85 at this radius (the small corners of
@@ -1630,7 +1674,9 @@ fn board_without_edge_cuts_is_refused() {
 
 #[test]
 fn multiple_outline_loops_are_refused() {
-    let source = include_str!("../../tests/fixtures/specctra_multiple_outline_loops.kicad_pcb");
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_multiple_outline_loops.kicad_pcb"
+    );
     let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules())
         .unwrap_err()
         .to_string();
@@ -1643,7 +1689,7 @@ fn outline_arc_error_uses_project_max_error_when_available() {
     let board_path = temp.path().join("board.kicad_pcb");
     let tree = parse_sexp(ROUNDED_OUTLINE).unwrap();
     let mut project: serde_json::Value = serde_json::from_str(include_str!(
-        "../../tests/fixtures/specctra_rounded_outline.kicad_pro"
+        "../../../copperpour-core/tests/fixtures/specctra_rounded_outline.kicad_pro"
     ))
     .unwrap();
     project["board"]["design_settings"]["rules"]["max_error"] = serde_json::json!(0.01);
@@ -1679,65 +1725,36 @@ fn malformed_outline_project_is_refused() {
 
 #[test]
 fn nonzero_pad_shape_offset_is_refused() {
-    let source = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb").replacen(
-        "(size 0.6 0.5)",
-        "(size 0.6 0.5)\n\t\t\t(offset 0.1 0)",
-        1,
-    );
+    let source =
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb")
+            .replacen("(size 0.6 0.5)", "(size 0.6 0.5)\n\t\t\t(offset 0.1 0)", 1);
     let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules())
         .unwrap_err()
         .to_string();
     assert!(error.contains("shape offset"), "{error}");
 }
 
-const ROTATED: &str = include_str!("../../tests/fixtures/specctra_rotated_footprints.kicad_pcb");
-const ROTATED_NATIVE: &str =
-    include_str!("../../tests/fixtures/specctra_rotated_footprints.native-kicad-10.dsn");
+const ROTATED: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_rotated_footprints.kicad_pcb");
+const ROTATED_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_rotated_footprints.native-kicad-10.dsn"
+);
 
 /// Each placed pin's `(rotate ...)`, keyed by reference and pin number,
 /// with an absent rotate read as 0. Read straight off the S-expression so
 /// KiCad's sub-micrometre pin positions (#841) don't stop the comparison.
-pub(crate) fn pin_rotations(dsn: &str) -> BTreeMap<(String, String), String> {
-    let root = parse_dsn_sexp(dsn).unwrap();
-    let library = root.find("library").unwrap();
-    let mut rotations = BTreeMap::new();
-    for component in root.find("placement").unwrap().find_all("component") {
-        let image_name = component.get(1).and_then(SexpNode::as_str).unwrap();
-        let image = library
-            .find_all("image")
-            .into_iter()
-            .find(|image| image.get(1).and_then(SexpNode::as_str) == Some(image_name))
-            .unwrap();
-        for place in component.find_all("place") {
-            let reference = place.get(1).and_then(SexpNode::as_str).unwrap();
-            for pin in image.find_all("pin") {
-                let number = pin.children().unwrap()[2..]
-                    .iter()
-                    .find_map(SexpNode::as_str)
-                    .unwrap();
-                let rotate = pin
-                    .find("rotate")
-                    .and_then(|rotate| rotate.get(1))
-                    .and_then(SexpNode::as_str)
-                    .unwrap_or("0");
-                rotations.insert(
-                    (reference.to_string(), number.to_string()),
-                    rotate.to_string(),
-                );
-            }
-        }
-    }
-    rotations
-}
+pub(crate) use super::test_pin_rotations as pin_rotations;
 
 /// A pad's file angle includes its footprint's, and `(place ...)` turns
 /// the image again, so a pin's `(rotate ...)` must be the pad's angle
 /// within the footprint: what KiCad's own exporter writes (#840).
 #[test]
 fn rotated_footprint_pins_carry_the_rotation_kicad_writes() {
-    let source = include_str!("../../tests/fixtures/specctra_rotated_footprints_45.kicad_pcb");
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.kicad_pcb"
+    );
     let native =
-        include_str!("../../tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn");
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn");
     let baseline = native_baseline(source);
 
     let expected = [
@@ -1785,11 +1802,11 @@ fn per_layer_padstacks_are_refused() {
     for (mode, source) in [
         (
             "front_inner_back",
-            include_str!("../../tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb"),
+            include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb"),
         ),
         (
             "custom",
-            include_str!("../../tests/fixtures/specctra_padstack_custom.kicad_pcb"),
+            include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_custom.kicad_pcb"),
         ),
     ] {
         let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules())
@@ -1805,11 +1822,9 @@ fn per_layer_padstacks_are_refused() {
 /// KiCad always writes a mode; a block without one is refused all the same.
 #[test]
 fn padstack_without_a_mode_is_refused() {
-    let source = include_str!("../../tests/fixtures/specctra_padstack_custom.kicad_pcb").replacen(
-        "(mode custom)",
-        "",
-        1,
-    );
+    let source =
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_custom.kicad_pcb")
+            .replacen("(mode custom)", "", 1);
     let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules())
         .unwrap_err()
         .to_string();
@@ -1822,7 +1837,8 @@ fn padstack_without_a_mode_is_refused() {
 /// The same board with no padstack block, as KiCad saves a normal pad.
 #[test]
 fn stock_header_with_normal_pads_exports() {
-    let source = include_str!("../../tests/fixtures/specctra_padstack_normal.kicad_pcb");
+    let source =
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_normal.kicad_pcb");
     let export = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
     assert_eq!(export.pad_count, 4);
     assert!(
@@ -1837,7 +1853,9 @@ fn stock_header_with_normal_pads_exports() {
 /// 0.6 mm front (#842).
 #[test]
 fn locked_via_with_a_per_layer_padstack_is_refused() {
-    let source = include_str!("../../tests/fixtures/specctra_padstack_locked_via.kicad_pcb");
+    let source = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_padstack_locked_via.kicad_pcb"
+    );
     let error = export_dsn(Path::new("board.kicad_pcb"), source, &rules())
         .unwrap_err()
         .to_string();
@@ -1849,9 +1867,11 @@ fn locked_via_with_a_per_layer_padstack_is_refused() {
 
 /// KiCad 10's four-layer copy of the locked two-resistor board, with a
 /// stock through-hole header and a locked track on `In1.Cu`. See its README.
-const FOUR_LAYERS: &str = include_str!("../../tests/fixtures/specctra_four_layers.kicad_pcb");
-const FOUR_LAYERS_NATIVE_FILE: &str =
-    include_str!("../../tests/fixtures/specctra_four_layers.native-kicad-10.dsn");
+const FOUR_LAYERS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_four_layers.kicad_pcb");
+const FOUR_LAYERS_NATIVE_FILE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_four_layers.native-kicad-10.dsn"
+);
 
 fn four_layers_native() -> String {
     FOUR_LAYERS_NATIVE_FILE.to_string()
@@ -2081,7 +2101,7 @@ fn freerouting_routes_four_layers_and_the_planner_accepts_it() {
     let baseline = export_dsn(&board, FOUR_LAYERS, &native_fixture_rules()).unwrap();
     let adopted = adopt_native_dsn(baseline, four_layers_native()).unwrap();
     let ses = include_str!(
-        "../../tests/fixtures/specctra_four_layers.native-kicad-10.freerouting-2.3.0.ses"
+        "../../../copperpour-core/tests/fixtures/specctra_four_layers.native-kicad-10.freerouting-2.3.0.ses"
     );
     let plan = crate::specctra_ses::parse_import_plan(&board, FOUR_LAYERS, &adopted.manifest, ses)
         .unwrap();
@@ -2114,7 +2134,7 @@ fn manifest_layer_mappings_must_match_its_copper_layer_count() {
     std::fs::write(&board, FOUR_LAYERS).unwrap();
     let export = export_dsn(&board, FOUR_LAYERS, &native_fixture_rules()).unwrap();
     let ses = include_str!(
-        "../../tests/fixtures/specctra_four_layers.native-kicad-10.freerouting-2.3.0.ses"
+        "../../../copperpour-core/tests/fixtures/specctra_four_layers.native-kicad-10.freerouting-2.3.0.ses"
     );
     let adopted = adopt_native_dsn(export, four_layers_native()).unwrap();
     let mut manifest: serde_json::Value = serde_json::from_str(&adopted.manifest).unwrap();
@@ -2157,9 +2177,10 @@ fn manifest_layer_mappings_must_match_its_copper_layer_count() {
 /// Two stock pin headers whose pads share 1.7 mm copper but not a drill
 /// (1.0 and 0.8 mm). See its README.
 const PADSTACK_DRILLS: &str =
-    include_str!("../../tests/fixtures/specctra_padstack_drills.kicad_pcb");
-const PADSTACK_DRILLS_NATIVE_FILE: &str =
-    include_str!("../../tests/fixtures/specctra_padstack_drills.native-kicad-10.dsn");
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_drills.kicad_pcb");
+const PADSTACK_DRILLS_NATIVE_FILE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_padstack_drills.native-kicad-10.dsn"
+);
 
 fn padstack_drills_native() -> String {
     PADSTACK_DRILLS_NATIVE_FILE.to_string()
@@ -2218,7 +2239,9 @@ fn rust_export_keeps_drills_apart_and_its_session_imports() {
         .map(|padstack| padstack.name.as_str())
         .collect::<BTreeSet<_>>();
     assert_eq!(names.len(), manifest.padstacks.len());
-    let ses = include_str!("../../tests/fixtures/specctra_padstack_drills.freerouting-2.3.0.ses");
+    let ses = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_padstack_drills.freerouting-2.3.0.ses"
+    );
     let plan =
         crate::specctra_ses::parse_import_plan(&board, PADSTACK_DRILLS, &export.manifest, ses)
             .unwrap();
@@ -2227,11 +2250,13 @@ fn rust_export_keeps_drills_apart_and_its_session_imports() {
 
 /// The four-layer board with a GND plane on In1.Cu, a VCC plane on In2.Cu
 /// and a GND pour on F.Cu and B.Cu, filled by KiCad. See its README.
-const ZONES: &str = include_str!("../../tests/fixtures/specctra_zones.kicad_pcb");
+const ZONES: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_zones.kicad_pcb");
 const ZONES_NATIVE_FILE: &str =
-    include_str!("../../tests/fixtures/specctra_zones.native-kicad-10.dsn");
-const ZONES_SES: &str =
-    include_str!("../../tests/fixtures/specctra_zones.native-kicad-10.freerouting-2.3.0.ses");
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_zones.native-kicad-10.dsn");
+const ZONES_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_zones.native-kicad-10.freerouting-2.3.0.ses"
+);
 
 fn zones_native() -> String {
     ZONES_NATIVE_FILE.to_string()
@@ -2528,11 +2553,13 @@ fn power_layers_export_as_power_layers() {
     }
 }
 
-const BOTTOM_SIDE: &str = include_str!("../../tests/fixtures/specctra_bottom_side.kicad_pcb");
-const BOTTOM_SIDE_NATIVE_FILE: &str =
-    include_str!("../../tests/fixtures/specctra_bottom_side.native-kicad-10.dsn");
+const BOTTOM_SIDE: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_bottom_side.kicad_pcb");
+const BOTTOM_SIDE_NATIVE_FILE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_bottom_side.native-kicad-10.dsn"
+);
 const BOTTOM_SIDE_SES: &str =
-    include_str!("../../tests/fixtures/specctra_bottom_side.native-kicad-10.freerouting-2.3.0.ses");
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_bottom_side.native-kicad-10.freerouting-2.3.0.ses");
 
 fn bottom_side_native() -> String {
     BOTTOM_SIDE_NATIVE_FILE.to_string()
@@ -2834,11 +2861,12 @@ fn a_back_only_board_derives_the_back_profile_side() {
 /// KiCad's stock TO-252-2 as U1 on the front and TO-263-2 as U2 flipped
 /// to the bottom: each has four unnumbered paste-aperture pads over its
 /// tab (#458). See its README.
-const PASTE_PADS: &str = include_str!("../../tests/fixtures/specctra_paste_pads.kicad_pcb");
+const PASTE_PADS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_paste_pads.kicad_pcb");
 const PASTE_PADS_NATIVE_FILE: &str =
-    include_str!("../../tests/fixtures/specctra_paste_pads.native-kicad-10.dsn");
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_paste_pads.native-kicad-10.dsn");
 const PASTE_PADS_SES: &str =
-    include_str!("../../tests/fixtures/specctra_paste_pads.native-kicad-10.freerouting-2.5.0.ses");
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_paste_pads.native-kicad-10.freerouting-2.5.0.ses");
 
 fn paste_pads_native() -> String {
     PASTE_PADS_NATIVE_FILE.to_string()
@@ -2986,7 +3014,8 @@ fn a_drilled_pad_on_no_copper_layer_is_still_refused() {
     }
 }
 
-const TWO_RESISTORS: &str = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
+const TWO_RESISTORS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
 
 /// R1's last pad, after which the hole fixtures add theirs.
 const R1_LAST_PAD: &str = "(uuid \"80cbeaee-444b-4a13-95c2-2c277db1ac17\")\n\t\t)";
@@ -3107,12 +3136,10 @@ fn a_hole_that_is_not_a_plain_round_keepout_is_refused() {
     export_dsn(Path::new("board.kicad_pcb"), &unringed, &rules()).unwrap();
 }
 
-const HOLES_FIXTURE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/specctra_holes.kicad_pcb"
-);
-const HOLES: &str = include_str!("../../tests/fixtures/specctra_holes.kicad_pcb");
-const HOLES_NATIVE: &str = include_str!("../../tests/fixtures/specctra_holes.native-kicad-10.dsn");
+const HOLES: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_holes.kicad_pcb");
+const HOLES_NATIVE: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_holes.native-kicad-10.dsn");
 
 /// Each component's keep-out circles in a DSN as (diameter, x, y) in
 /// micrometres, sorted. KiCad's native DSN writes one circle per copper
@@ -3191,7 +3218,8 @@ fn hole_keepouts_match_kicads_own_export_of_a_kicad_saved_board() {
     assert_eq!(native["H1"], vec![(3800.0, 0.0, 0.0)], "oracle: {native:?}");
     assert!(!native.contains_key("R1"));
 
-    let export = export_dsn(Path::new(HOLES_FIXTURE), HOLES, &rules()).unwrap();
+    let holes_fixture = crate::test_support::core_fixture("specctra_holes.kicad_pcb");
+    let export = export_dsn(&holes_fixture, HOLES, &rules()).unwrap();
     assert_eq!(keepout_circles(&export.dsn), native);
 
     // The manifest records the drill at the same image positions, in nm.
@@ -3298,17 +3326,19 @@ fn a_pad_on_no_copper_layer_with_a_repeated_uuid_is_refused() {
         "{error}"
     );
 }
-const NATIVE_CIRCLE: &str = include_str!("../../tests/fixtures/specctra_native_circle.kicad_pcb");
-const NATIVE_CIRCLE_DSN: &str =
-    include_str!("../../tests/fixtures/specctra_native_circle.native-kicad-10.dsn");
+const NATIVE_CIRCLE: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_native_circle.kicad_pcb");
+const NATIVE_CIRCLE_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_native_circle.native-kicad-10.dsn"
+);
 const NATIVE_CIRCLE_SES: &str = include_str!(
-    "../../tests/fixtures/specctra_native_circle.native-kicad-10.freerouting-2.5.0.ses"
+    "../../../copperpour-core/tests/fixtures/specctra_native_circle.native-kicad-10.freerouting-2.5.0.ses"
 );
 
 #[test]
 fn native_profile_snapshot_identity_matches_existing_rust_semantics() {
     for source in [
-        include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"),
         ROUNDED_OUTLINE,
         D_OUTLINE,
         ROTATED,
@@ -3365,11 +3395,12 @@ fn native_profile_circle_is_adopted_without_running_rust_outline_and_its_session
     assert!(model.adopt_native(changed).is_err());
 }
 
-const RULE_AREAS: &str = include_str!("../../tests/fixtures/specctra_rule_areas.kicad_pcb");
+const RULE_AREAS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_rule_areas.kicad_pcb");
 const RULE_AREAS_NATIVE_FILE: &str =
-    include_str!("../../tests/fixtures/specctra_rule_areas.native-kicad-10.dsn");
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_rule_areas.native-kicad-10.dsn");
 const RULE_AREAS_SES: &str =
-    include_str!("../../tests/fixtures/specctra_rule_areas.native-kicad-10.freerouting-2.5.0.ses");
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_rule_areas.native-kicad-10.freerouting-2.5.0.ses");
 
 #[test]
 fn rule_areas_export_as_keepouts_on_each_layer_they_cover() {
@@ -3525,11 +3556,13 @@ fn freerouting_routes_around_rule_areas_and_the_planner_accepts_it() {
     assert!(error.contains(inventory), "{error}");
 }
 
-const FILL_ONLY: &str = include_str!("../../tests/fixtures/specctra_fill_only_rule_area.kicad_pcb");
-const FILL_ONLY_NATIVE_FILE: &str =
-    include_str!("../../tests/fixtures/specctra_fill_only_rule_area.native-kicad-10.dsn");
+const FILL_ONLY: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_fill_only_rule_area.kicad_pcb");
+const FILL_ONLY_NATIVE_FILE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_fill_only_rule_area.native-kicad-10.dsn"
+);
 const FILL_ONLY_SES: &str = include_str!(
-    "../../tests/fixtures/specctra_fill_only_rule_area.native-kicad-10.freerouting-master.ses"
+    "../../../copperpour-core/tests/fixtures/specctra_fill_only_rule_area.native-kicad-10.freerouting-master.ses"
 );
 
 fn fill_only_snapshot(board: &Path, source: &str) -> RoutingSnapshot {
@@ -3794,7 +3827,8 @@ fn rule_areas_that_keepouts_cannot_describe_are_refused() {
 #[test]
 fn an_smd_pad_on_the_far_side_is_carried_on_the_image_back_layer() {
     let base =
-        include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb").replace("\r\n", "\n");
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb")
+            .replace("\r\n", "\n");
     // R1's last pad, after which the anchor pad goes.
     let last_pad = "(uuid \"80cbeaee-444b-4a13-95c2-2c277db1ac17\")\n\t\t)";
     let anchor = "\n\t\t(pad \"3\" smd rect\n\t\t\t(at 0 0.8)\n\t\t\t(size 0.6 0.5)\n\t\t\t(layers \"B.Cu\")\n\t\t\t(net \"GND\")\n\t\t\t(uuid \"6b1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f\")\n\t\t)";
@@ -3862,9 +3896,11 @@ fn with_transform_placements(board: &str) -> String {
 /// A KiCad 10.99 board exports the DSN its `(at ...)` twin does, and KiCad 10's native DSN is adopted for it (#74).
 #[test]
 fn transform_placements_export_like_at_placements() {
-    let rotated_45 = include_str!("../../tests/fixtures/specctra_rotated_footprints_45.kicad_pcb");
+    let rotated_45 = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.kicad_pcb"
+    );
     let rotated_45_native =
-        include_str!("../../tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn");
+        include_str!("../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn");
     for (name, source, native) in [
         ("rotated", ROTATED, ROTATED_NATIVE),
         ("rotated_45", rotated_45, rotated_45_native),

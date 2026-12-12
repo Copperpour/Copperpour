@@ -10,14 +10,51 @@ mod native;
 mod outline;
 mod writer;
 
+/// Each placed pin's `(rotate ...)`, keyed by reference and pin number,
+/// with an absent rotate read as 0. Exposed under `test-support` for
+/// downstream `pcb_export` tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_pin_rotations(dsn: &str) -> BTreeMap<(String, String), String> {
+    let root = native::parse_dsn_sexp(dsn).unwrap();
+    let library = root.find("library").unwrap();
+    let mut rotations = BTreeMap::new();
+    for component in root.find("placement").unwrap().find_all("component") {
+        let image_name = component.get(1).and_then(SexpNode::as_str).unwrap();
+        let image = library
+            .find_all("image")
+            .into_iter()
+            .find(|image| image.get(1).and_then(SexpNode::as_str) == Some(image_name))
+            .unwrap();
+        for place in component.find_all("place") {
+            let reference = place.get(1).and_then(SexpNode::as_str).unwrap();
+            for pin in image.find_all("pin") {
+                let number = pin.children().unwrap()[2..]
+                    .iter()
+                    .find_map(SexpNode::as_str)
+                    .unwrap();
+                let rotate = pin
+                    .find("rotate")
+                    .and_then(|rotate| rotate.get(1))
+                    .and_then(SexpNode::as_str)
+                    .unwrap_or("0");
+                rotations.insert(
+                    (reference.to_string(), number.to_string()),
+                    rotate.to_string(),
+                );
+            }
+        }
+    }
+    rotations
+}
+
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub(crate) use board::{
+pub use board::{
     board_pin_identities, board_rule_area_inventory, board_zone_inventory, stack_layer_names,
 };
-#[cfg(test)]
-pub(crate) use native::adopt_native_dsn;
+#[cfg(any(test, feature = "test-support"))]
+pub use native::adopt_native_dsn;
 
 use board::{
     board_zones_and_rule_areas, copper_layers, footprints, locked_routing, power_layers,
@@ -46,7 +83,7 @@ const MAX_OUTLINE_ARC_SEGMENTS: usize = 1_000_000;
 const I64_UPPER_EXCLUSIVE: f64 = 9_223_372_036_854_775_808.0;
 
 #[derive(Debug, Clone)]
-pub(crate) struct ExportBundle {
+pub struct ExportBundle {
     pub dsn: String,
     pub manifest: String,
     pub source_sha256: String,
@@ -74,14 +111,14 @@ pub(crate) struct ExportBundle {
 
 /// A fill-only rule area the export left out of the DSN, and why (#81).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct NotExportedRuleArea {
+pub struct NotExportedRuleArea {
     pub label: String,
     pub layers: Vec<String>,
     pub reason: &'static str,
 }
 
 /// Why a fill-only rule area is not written to the DSN.
-pub(crate) const FILL_ONLY_REASON: &str = "allows tracks and vias: only copper fills, pads or footprints are restricted, which refill and DRC enforce after apply";
+pub const FILL_ONLY_REASON: &str = "allows tracks and vias: only copper fills, pads or footprints are restricted, which refill and DRC enforce after apply";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -226,7 +263,7 @@ struct CopperZoneModel {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum RuleAreaKind {
+pub enum RuleAreaKind {
     /// Forbids both tracks and vias (`keepout`).
     Keepout,
     /// Forbids tracks while allowing vias (`wire_keepout`).
@@ -239,11 +276,11 @@ pub(crate) enum RuleAreaKind {
 }
 
 impl RuleAreaKind {
-    pub(crate) fn keeps_out_tracks(self) -> bool {
+    pub fn keeps_out_tracks(self) -> bool {
         matches!(self, Self::Keepout | Self::WireKeepout)
     }
 
-    pub(crate) fn keeps_out_vias(self) -> bool {
+    pub fn keeps_out_vias(self) -> bool {
         matches!(self, Self::Keepout | Self::ViaKeepout)
     }
 
@@ -293,7 +330,7 @@ type NetClassNames = BTreeMap<String, String>;
 /// hash, `router_invariant_rules`.
 /// 8 adds `dsn_pin_names`: `kicad` when an adopted KiCad-native DSN named a
 /// repeated pad number's pins in its own order (#386).
-pub(crate) const MANIFEST_SCHEMA_VERSION: u32 = 8;
+pub const MANIFEST_SCHEMA_VERSION: u32 = 8;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Manifest {
@@ -325,7 +362,7 @@ struct Manifest {
 /// file does not record (#386).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum DsnPinNames {
+pub enum DsnPinNames {
     #[default]
     Copperpour,
     /// Matched to the physical pads by position when the native DSN was
@@ -342,7 +379,7 @@ impl DsnPinNames {
 /// How many copper zones of one net cover one copper layer.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ManifestZoneCount {
+pub struct ManifestZoneCount {
     pub layer: String,
     pub net: String,
     pub count: usize,
@@ -351,7 +388,7 @@ pub(crate) struct ManifestZoneCount {
 /// One DSN polygon vertex in micrometres (Specctra Y-up coordinates).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ManifestPointUm {
+pub struct ManifestPointUm {
     pub x_um: i64,
     pub y_um: i64,
 }
@@ -359,7 +396,7 @@ pub(crate) struct ManifestPointUm {
 /// One validated rule-area keep-out on the board, in canonical order (#81).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ManifestRuleArea {
+pub struct ManifestRuleArea {
     pub kind: RuleAreaKind,
     pub layers: Vec<String>,
     pub outline_um: Vec<ManifestPointUm>,
@@ -466,7 +503,7 @@ struct ManifestPadstack {
 /// One pad as the export names it, which the SES importer checks a
 /// manifest's pins against on the live board (#338).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct PinIdentity {
+pub struct PinIdentity {
     pub dsn_pin: String,
     pub pad_number: String,
     pub pad_uuid: String,
@@ -475,7 +512,7 @@ pub(crate) struct PinIdentity {
 
 /// A pad on no copper layer as the manifest records it (#458).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct NonCopperPadIdentity {
+pub struct NonCopperPadIdentity {
     pub pad_number: String,
     pub pad_uuid: String,
     pub layers: Vec<String>,
@@ -483,7 +520,7 @@ pub(crate) struct NonCopperPadIdentity {
 
 /// A non-plated hole as the manifest records it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct HoleIdentity {
+pub struct HoleIdentity {
     pub pad_number: String,
     pub pad_uuid: String,
     pub x_nm: i64,
@@ -494,7 +531,7 @@ pub(crate) struct HoleIdentity {
 /// A routed footprint of the live board: the side it sits on, its pins, its
 /// pads on no copper layer, and its non-plated holes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LiveFootprint {
+pub struct LiveFootprint {
     pub side: &'static str,
     pub pins: Vec<PinIdentity>,
     pub non_copper_pads: Vec<NonCopperPadIdentity>,
@@ -502,7 +539,7 @@ pub(crate) struct LiveFootprint {
 }
 
 /// Import-owned snapshot model. No Rust boundary is generated or substituted.
-pub(crate) struct RoutingSnapshot {
+pub struct RoutingSnapshot {
     board_path: std::path::PathBuf,
     tree: SexpNode,
     source_sha256: String,
@@ -519,7 +556,7 @@ pub(crate) struct RoutingSnapshot {
     rule_areas: Vec<RuleAreaModel>,
 }
 
-pub(crate) fn prepare_export(
+pub fn prepare_export(
     board_path: &Path,
     board_source: &str,
     effective_rules: &IpcEffectiveRoutingRules,
@@ -604,8 +641,8 @@ pub(crate) fn prepare_export(
     })
 }
 
-#[cfg(test)]
-pub(crate) fn export_dsn(
+#[cfg(any(test, feature = "test-support"))]
+pub fn export_dsn(
     board_path: &Path,
     board_source: &str,
     effective_rules: &IpcEffectiveRoutingRules,
@@ -614,7 +651,7 @@ pub(crate) fn export_dsn(
 }
 
 impl RoutingSnapshot {
-    pub(crate) fn export_rust(&self) -> Result<ExportBundle> {
+    pub fn export_rust(&self) -> Result<ExportBundle> {
         let outline = simple_closed_outline(
             &self.tree,
             outline_arc_error_um(&self.board_path, &self.tree)?,
