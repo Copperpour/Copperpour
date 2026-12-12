@@ -1,16 +1,19 @@
 //! Served checks of `query_pcb_items` against a KiCad double that answers
 //! with KiCad 10.0.8's own captures of `pcb_item_transform_kicad10.kicad_pcb`
-//! (`pcb_item_transform_kicad10/README.md`): its items, its groups, its
-//! enabled layers and KiCad's box of every item and group. The board text it
-//! serves is that file. Only an item a test adds, which KiCad never saw, has
-//! a box the test states.
+//! (`pcb_item_transform_kicad10/README.md`) or of `pcb_item_query_kicad10.kicad_pcb`
+//! (`pcb_item_query_kicad10/README.md`): its items, its groups, its enabled
+//! layers and KiCad's box of every item and group. The board text it serves
+//! is that file. Only an item a test adds, which KiCad never saw, has a box
+//! the test states.
 use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_refusing;
 use copperpour_ipc::builders::pack_any;
 use copperpour_ipc::proto::kiapi::common::commands;
-use copperpour_ipc::proto::kiapi::common::types::{ItemRequestStatus, Kiid, PolySet};
+use copperpour_ipc::proto::kiapi::common::types::{
+    Distance, GraphicBezierAttributes, ItemRequestStatus, Kiid, PolyLineNode, PolySet,
+};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
@@ -37,6 +40,41 @@ const ITEMS: [&[u8]; 8] = [
     capture!("zones.ipc.bin"),
 ];
 const GROUPS: &[u8] = capture!("groups.ipc.bin");
+macro_rules! query_capture {
+    ($file:literal) => {
+        include_bytes!(concat!(
+            "../../../copperpour-core/tests/fixtures/pcb_item_query_kicad10/",
+            $file
+        ))
+    };
+}
+
+/// The query board: a board's drawings, two points, a track and a group
+/// (`pcb_item_query_kicad10/README.md`).
+const QUERY_BOARD: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/pcb_item_query_kicad10/pcb_item_query_kicad10.kicad_pcb");
+const QUERY_ITEMS: [&[u8]; 4] = [
+    query_capture!("shapes.ipc.bin"),
+    query_capture!("points.ipc.bin"),
+    query_capture!("dimensions.ipc.bin"),
+    query_capture!("tracks.ipc.bin"),
+];
+const QUERY_GROUPS: &[u8] = query_capture!("groups.ipc.bin");
+const QUERY_BOXES: &[u8] = query_capture!("item_boxes.ipc.bin");
+const QUERY_LAYERS: &[u8] = query_capture!("enabled_layers.ipc.bin");
+// The query board's items, as its README names them.
+const Q_TRIANGLE: &str = "ac7cd94c-9bf5-4cc8-a6e9-e584330ce48d";
+const Q_CIRCLE: &str = "83b10aa2-695e-4862-850d-493c587604ea";
+const Q_PENTAGON: &str = "39d977b0-afac-4c92-aba0-ce72ea15bf9e";
+const Q_ROUNDED: &str = "bdf88496-ed7a-46f5-a47a-231ec6818064";
+const Q_HATCHED: &str = "32f629e0-1786-45cb-9c38-3485172735ff";
+const Q_ARC_POLYGON: &str = "c2c3ed17-916a-48fe-b3d5-c1da008b745e";
+const Q_COPPER_SEGMENT: &str = "8557baa1-fa97-4dd0-b8d3-f6975e5a1c73";
+const Q_DIMENSION: &str = "dcc38b4e-2f85-4448-85ea-779f105e573a";
+const Q_POINT_GROUPED: &str = "068fb9e8-ff9d-488c-ba79-fe23ff7d4c8f";
+const Q_POINT_ALONE: &str = "910ad21f-1851-459d-9d19-28d0d01e0ff7";
+const Q_TRACK: &str = "8c68083f-d9ab-466b-acae-fc2d81996dea";
+const Q_GROUP: &str = "35d68e18-d5d8-4773-a5a6-df1e546e5656";
 /// KiCad's `BBM_ITEM_ONLY` boxes of the board's 48 items and 9 groups.
 const ITEM_BOXES: &[u8] = capture!("item_boxes.ipc.bin");
 const ENABLED_LAYERS: &[u8] = capture!("enabled_layers.ipc.bin");
@@ -99,6 +137,40 @@ const GRAPHICAL_ZONE: &[u8] =
 /// beside it.
 const COPPER_ZONE_NO_NET: &[u8] =
     include_bytes!("../../../copperpour-core/tests/fixtures/zone_copper_no_net_kicad10.ipc.bin");
+/// The board's texts, text box and graphics, as its README names them.
+const TEXT_CENTRED: &str = "ed03cddb-89f0-4402-811c-c42daae39c81";
+const TEXT_LEFT_30: &str = "8b5fb671-6078-40a5-b32d-6e30ec908755";
+const TEXT_MULTILINE: &str = "5dd5020d-0e3f-4eee-b653-b4a96ad4df0b";
+const TEXT_MIRRORED: &str = "ac97b337-6da1-423a-833d-e225945853df";
+const TEXT_KNOCKOUT: &str = "1cd531d6-e328-4fe1-8b21-683d77109479";
+const TEXT_LOCKED: &str = "99c2fc57-728b-4c1e-8287-079820d10778";
+const TEXT_GROUPED: &str = "ee1d28ce-633e-48a3-9285-19d77b920bd3";
+/// The seven texts in UUID order.
+const TEXTS: [&str; 7] = [
+    TEXT_KNOCKOUT,
+    TEXT_MULTILINE,
+    TEXT_LEFT_30,
+    TEXT_LOCKED,
+    TEXT_MIRRORED,
+    TEXT_CENTRED,
+    TEXT_GROUPED,
+];
+const TEXT_BOX: &str = "cfce4625-a94f-4851-815a-d2560a456841";
+const GRAPHIC_SEGMENT: &str = "a2885af4-60b0-428a-b775-dcd5d61d0db1";
+const GRAPHIC_RECTANGLE: &str = "d003f2ea-312a-495a-8256-599856b55f28";
+const GRAPHIC_ROUNDED: &str = "dd96496c-36a3-4820-8819-83e89fc79a30";
+const GRAPHIC_ARC: &str = "4f146f35-72f6-49a9-8303-20960c6e1c8d";
+const GRAPHIC_CIRCLE: &str = "f613284e-1758-4747-bed4-ce99a6ceae58";
+const GRAPHIC_POLYGON: &str = "69015b8e-ce66-472b-ba64-c91ef1c7aa12";
+const GRAPHIC_BEZIER: &str = "aa1429b3-052e-409f-b745-5ff1f427ac56";
+const GRAPHIC_COPPER: &str = "68957760-5eb5-4c79-8fe1-b75b147d9f19";
+const GRAPHIC_LOCKED: &str = "d7a70902-c034-489b-8580-8b42c2d2ad40";
+const GRAPHIC_GROUPED: &str = "96f65347-cafb-4759-bf45-da9a15caf068";
+const EDGE_CUTS: &str = "fd4018b2-b1c6-46a8-a626-3e3ecfbd4e79";
+/// The layers both boards have enabled, in the order of KiCad's layer ids.
+const BOARD_LAYERS: &str = "F.Cu, B.Cu, B.Adhes, F.Adhes, B.Paste, F.Paste, B.SilkS, F.SilkS, \
+    B.Mask, F.Mask, Dwgs.User, Cmts.User, Eco1.User, Eco2.User, Edge.Cuts, Margin, B.CrtYd, \
+    F.CrtYd, B.Fab, F.Fab, User.1, User.2, User.3, User.4";
 /// The board's eight vias, in UUID order.
 const VIAS: [&str; 8] = [
     "396ccf33-8665-426c-aba1-4d97b1a40401",
@@ -118,6 +190,10 @@ const U1_BLOCK: [f64; 4] = [121.0, 87.5, 128.0, 92.0];
 struct Kicad {
     items: Vec<prost_types::Any>,
     groups: Vec<prost_types::Any>,
+    /// KiCad's `GetBoundingBox` of every item and group of the board, and its
+    /// `GetBoardEnabledLayers`, as captured.
+    captured_boxes: &'static [u8],
+    enabled_layers: &'static [u8],
     /// Boxes of the items a test adds, by KIID: x, y, width and height in mm.
     boxes: BTreeMap<String, [f64; 4]>,
     /// The board text each `SaveDocumentToString` answers with, in turn; the
@@ -125,6 +201,8 @@ struct Kicad {
     texts: Vec<String>,
     saves: usize,
     sent: Vec<String>,
+    /// The classes each `GetItems` asked for, in the order asked.
+    asked: Vec<Vec<i32>>,
 }
 
 impl Kicad {
@@ -133,10 +211,30 @@ impl Kicad {
         Self {
             items: ITEMS.iter().flat_map(|bytes| listed(bytes)).collect(),
             groups: listed(GROUPS),
+            captured_boxes: ITEM_BOXES,
+            enabled_layers: ENABLED_LAYERS,
             boxes: BTreeMap::new(),
             texts: vec![BOARD.to_string()],
             saves: 0,
             sent: Vec::new(),
+            asked: Vec::new(),
+        }
+    }
+
+    /// The query board: graphics of each fill, a dimension, points, a
+    /// group of a point and a track.
+    fn query_board() -> Self {
+        let listed = |bytes: &[u8]| commands::GetItemsResponse::decode(bytes).unwrap().items;
+        Self {
+            items: QUERY_ITEMS.iter().flat_map(|bytes| listed(bytes)).collect(),
+            groups: listed(QUERY_GROUPS),
+            captured_boxes: QUERY_BOXES,
+            enabled_layers: QUERY_LAYERS,
+            boxes: BTreeMap::new(),
+            texts: vec![QUERY_BOARD.to_string()],
+            saves: 0,
+            sent: Vec::new(),
+            asked: Vec::new(),
         }
     }
 }
@@ -151,6 +249,8 @@ fn class_of(any: &prost_types::Any) -> Kot {
         "kiapi.board.types.BoardTextBox" => Kot::KotPcbTextbox,
         "kiapi.board.types.BoardGraphicShape" => Kot::KotPcbShape,
         "kiapi.board.types.Zone" => Kot::KotPcbZone,
+        "kiapi.board.types.ReferencePoint" => Kot::KotPcbPoint,
+        "kiapi.board.types.Dimension" => Kot::KotPcbDimension,
         other => panic!("no class for {other}"),
     }
 }
@@ -179,6 +279,7 @@ fn answer(kicad: &mut Kicad, command: &prost_types::Any) -> Option<prost_types::
         }
         "GetItems" => {
             let request = commands::GetItems::decode(bytes).unwrap();
+            kicad.asked.push(request.types.clone());
             let mut items: Vec<_> = kicad
                 .items
                 .iter()
@@ -200,7 +301,7 @@ fn answer(kicad: &mut Kicad, command: &prost_types::Any) -> Option<prost_types::
         "GetBoundingBox" => {
             let request = commands::GetBoundingBox::decode(bytes).unwrap();
             assert_eq!(request.mode, commands::BoundingBoxMode::BbmItemOnly as i32);
-            let captured = commands::GetBoundingBoxResponse::decode(ITEM_BOXES).unwrap();
+            let captured = commands::GetBoundingBoxResponse::decode(kicad.captured_boxes).unwrap();
             let boxes = request
                 .items
                 .iter()
@@ -229,7 +330,7 @@ fn answer(kicad: &mut Kicad, command: &prost_types::Any) -> Option<prost_types::
         }
         "GetBoardEnabledLayers" => prost_types::Any {
             type_url: "type.googleapis.com/kiapi.board.commands.BoardEnabledLayersResponse".into(),
-            value: ENABLED_LAYERS.to_vec(),
+            value: kicad.enabled_layers.to_vec(),
         },
         _ => return None,
     })
@@ -253,7 +354,7 @@ impl Scene {
     async fn refusing(kicad: Kicad, refused: Vec<Kot>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pcb_item_transform_kicad10.kicad_pcb");
-        std::fs::write(&path, BOARD).unwrap();
+        std::fs::write(&path, &kicad.texts[0]).unwrap();
         let kicad = Arc::new(Mutex::new(kicad));
         let held = kicad.clone();
         let respond = move |command: &prost_types::Any| answer(&mut held.lock().unwrap(), command);
@@ -331,15 +432,16 @@ async fn a_block_is_one_read_of_its_footprints_vias_and_tracks() {
     assert_eq!(body["unavailable"], json!([]));
     assert_eq!(body["complete"], true);
     assert_eq!(body["source"], "ipc");
-    // One tool call reads the board text, the five kinds in one request,
-    // each of the other seven classes the bounds read lists, generators and
-    // groups, every box in one request, and the board text again: 13
-    // requests. The double refuses generators before they reach this record.
+    // One tool call reads the board text, the eight kinds in one request,
+    // each other class the block counts in a request of its own, generators,
+    // groups and points among them, every box in one request, and the
+    // board text again. The double refuses generators before they reach this
+    // record.
     let sent = scene.sent();
     let count = |name: &str| sent.iter().filter(|sent| *sent == name).count();
-    assert_eq!(sent.len(), 12, "{sent:?}");
+    assert_eq!(sent.len(), 10, "{sent:?}");
     assert_eq!(count("SaveDocumentToString"), 2, "{sent:?}");
-    assert_eq!(count("GetItems"), 9, "{sent:?}");
+    assert_eq!(count("GetItems"), 7, "{sent:?}");
     assert_eq!(count("GetBoundingBox"), 1, "{sent:?}");
     let bytes = serde_json::to_vec(&body).unwrap().len();
     eprintln!(
@@ -757,12 +859,13 @@ async fn a_via_matches_the_first_and_last_layer_of_its_drill_span() {
 }
 
 #[tokio::test]
-async fn a_layer_that_is_not_a_copper_layer_of_the_board_is_refused() {
+async fn a_layer_the_board_does_not_have_is_refused() {
     let scene = Scene::new(Kicad::board()).await;
-    // The board has two copper layers, F.Cu and B.Cu.
+    // The board has two copper layers and no User.5; a layer it has is
+    // accepted whatever its kind, and the message names every layer it has.
     for (layers, layer) in [
         (["F.Cu", "In1.Cu"], "In1.Cu"),
-        (["F.SilkS", "B.Cu"], "F.SilkS"),
+        (["F.SilkS", "User.5"], "User.5"),
     ] {
         let index = layers.iter().position(|named| *named == layer).unwrap();
         let (error, body) = scene
@@ -773,7 +876,7 @@ async fn a_layer_that_is_not_a_copper_layer_of_the_board_is_refused() {
         assert_eq!(body["error"]["field"], format!("layers[{index}]"), "{body}");
         assert!(
             body["message"].as_str().unwrap().contains(&format!(
-                "no copper layer {layer}: its copper layers are F.Cu, B.Cu"
+                "the board has no layer {layer}: its layers are {BOARD_LAYERS}"
             )),
             "{body}"
         );
@@ -791,6 +894,9 @@ async fn rows_come_footprints_by_reference_then_vias_tracks_arcs_and_zones() {
     assert_eq!(uuids(&body, "footprints"), [R1, R2, U1]);
     assert_eq!(uuids(&body, "vias"), VIAS);
     assert_eq!(uuids(&body, "arcs"), [ARC_200, ARC_90, ARC_135]);
+    assert_eq!(uuids(&body, "texts"), TEXTS);
+    assert_eq!(uuids(&body, "text_boxes"), [TEXT_BOX]);
+    assert_eq!(uuids(&body, "graphics").len(), 11);
     // Rule areas are zones, in the same order.
     assert_eq!(
         uuids(&body, "zones"),
@@ -809,7 +915,7 @@ async fn rows_come_footprints_by_reference_then_vias_tracks_arcs_and_zones() {
     assert_eq!(uuids(&body, "footprints"), [R1, R2, U1]);
     assert_eq!(uuids(&body, "vias"), VIAS[..1]);
     assert_eq!(uuids(&body, "tracks"), Vec::<String>::new());
-    assert_eq!((&body["shown"], &body["total"]), (&json!(4), &json!(29)));
+    assert_eq!((&body["shown"], &body["total"]), (&json!(4), &json!(48)));
     // The U1 block and arc_r2_90 and arc_r4.5_135, whole; a limit cuts the
     // arcs first.
     let block = region([121.0, 87.5, 149.5, 102.0]);
@@ -862,31 +968,6 @@ async fn a_cut_list_says_so_and_is_never_complete() {
     assert_eq!(body["not_covered"], json!({}));
     assert_eq!(body["truncated"], true);
     assert_eq!(body["complete"], false);
-}
-
-#[tokio::test]
-async fn other_items_are_counted_by_their_box_and_make_the_answer_incomplete() {
-    let scene = Scene::new(Kicad::board()).await;
-    // KiCad's box of text_centred, (85.92, 99.15) to (94.08, 100.85) mm, lies
-    // inside; text_left_30's reaches y 104.73 mm, and the Edge.Cuts
-    // rectangle's holds the whole board.
-    let texts = region([85.5, 99.0, 94.5, 101.0]);
-    let body = scene.query(json!({"region": texts})).await;
-    assert_eq!(body["not_covered"], json!({"text": 1}));
-    assert_eq!(body["complete"], false);
-    assert_eq!(body["total"], 0);
-    let body = scene
-        .query(json!({"region": texts, "match": "intersecting"}))
-        .await;
-    assert_eq!(body["not_covered"], json!({"shapes": 1, "text": 2}));
-    // Around the U1 block, the outline's box is counted only under
-    // intersecting.
-    let body = scene
-        .query(json!({"region": region(U1_BLOCK), "match": "intersecting"}))
-        .await;
-    assert_eq!(body["not_covered"], json!({"shapes": 1}));
-    assert_eq!(body["complete"], false);
-    assert_eq!(body["total"], 3);
 }
 
 #[tokio::test]
@@ -1016,13 +1097,18 @@ async fn refusals_add_no_issue_report() {
             Kicad::board(),
             json!({"region": region(U1_BLOCK), "layers": ["In1.Cu"]}),
             "invalid_argument",
-            "the board has no copper layer In1.Cu: its copper layers are F.Cu, B.Cu",
+            concat!(
+                "the board has no layer In1.Cu: its layers are F.Cu, B.Cu, B.Adhes, F.Adhes, ",
+                "B.Paste, F.Paste, B.SilkS, F.SilkS, B.Mask, F.Mask, Dwgs.User, Cmts.User, ",
+                "Eco1.User, Eco2.User, Edge.Cuts, Margin, B.CrtYd, F.CrtYd, B.Fab, F.Fab, ",
+                "User.1, User.2, User.3, User.4"
+            ),
         ),
         (
             Kicad::board(),
             json!({"region": region(U1_BLOCK), "kinds": ["pad"]}),
             "invalid_argument",
-            "\"pad\" is not one of \"footprint\", \"via\" or 3 other candidates",
+            "\"pad\" is not one of \"footprint\", \"via\" or 6 other candidates",
         ),
         (
             changing,
@@ -1048,7 +1134,7 @@ async fn the_same_query_gives_the_same_answer_and_only_reads() {
     let first = scene.query(args.clone()).await;
     let second = scene.query(args).await;
     assert_eq!(first, second);
-    assert_eq!(first["total"], 3 + 8 + 9 + 3 + 4 + 2);
+    assert_eq!(first["total"], 3 + 8 + 9 + 3 + 4 + 2 + 7 + 1 + 11);
     let sent = scene.sent();
     assert!(
         sent.iter().all(
@@ -2017,4 +2103,1165 @@ async fn geometry_gives_an_arc_node_as_start_mid_and_end() {
             "mid": {"x": 149.206777, "y": 106.086777},
             "end": {"x": 149.03, "y": 106.16}})
     );
+}
+
+/// Every UUID a body lists, across all its kinds.
+fn listed(body: &Value) -> Vec<String> {
+    let mut all = Vec::new();
+    for key in [
+        "footprints",
+        "vias",
+        "tracks",
+        "arcs",
+        "zones",
+        "texts",
+        "text_boxes",
+        "graphics",
+    ] {
+        all.extend(uuids(body, key));
+    }
+    all
+}
+
+/// Change the graphic `id` of the double's board, as KiCad never wrote it.
+fn change_graphic(kicad: &mut Kicad, id: &str, change: impl FnOnce(&mut BoardGraphicShape)) {
+    let at = kicad
+        .items
+        .iter()
+        .position(|any| {
+            any_type_name(any) == GRAPHIC
+                && BoardGraphicShape::decode(any.value.as_slice())
+                    .unwrap()
+                    .id
+                    .is_some_and(|held| held.value == id)
+        })
+        .unwrap();
+    let mut graphic = BoardGraphicShape::decode(kicad.items[at].value.as_slice()).unwrap();
+    change(&mut graphic);
+    kicad.items[at] = pack_any(&graphic, GRAPHIC);
+}
+
+/// A graphic query on the query board, intersecting.
+fn crossing(area: [f64; 4]) -> Value {
+    json!({"region": region(area), "kinds": ["graphic"], "match": "intersecting"})
+}
+
+#[tokio::test]
+async fn texts_are_listed_with_their_text_anchor_and_angle_and_their_lock() {
+    let scene = Scene::new(Kicad::board()).await;
+    let board = region([79.0, 79.0, 163.0, 143.0]);
+    let body = scene
+        .query(json!({"region": board, "kinds": ["text", "text_box"]}))
+        .await;
+    assert_eq!(uuids(&body, "texts"), TEXTS);
+    assert_eq!(uuids(&body, "text_boxes"), [TEXT_BOX]);
+    assert_eq!(
+        body["texts"][2],
+        json!({"uuid": TEXT_LEFT_30, "layer": "F.SilkS", "text": "LEFT 30", "x": 87.0,
+            "y": 104.0, "rotation": 30.0, "locked": false})
+    );
+    assert_eq!(body["texts"][1]["text"], "LINE 1\nLINE 2");
+    assert_eq!(body["texts"][3]["locked"], true);
+    assert_eq!(body["texts"][4]["layer"], "B.SilkS");
+    assert_eq!(
+        body["text_boxes"][0],
+        json!({"uuid": TEXT_BOX, "layer": "F.SilkS", "text": "TEXT BOX", "rotation": 0.0,
+            "top_left": {"x": 84.0, "y": 130.0}, "bottom_right": {"x": 94.0, "y": 134.0},
+            "locked": false})
+    );
+    assert_eq!(body["total"], 8);
+    assert_eq!(body["not_covered"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_text_is_held_by_kicads_box_of_it_turned_not_by_its_anchor() {
+    let scene = Scene::new(Kicad::board()).await;
+    let texts = |r: [f64; 4], matching: &str| json!({"region": region(r), "kinds": ["text"], "match": matching});
+    // text_left_30 is anchored at (87, 104) mm and turned 30°: KiCad's box
+    // of it spans (86.576, 99.560) to (93.841, 104.735) mm. A region about
+    // its anchor holds the anchor, not the box.
+    let anchor = [86.9, 103.9, 87.1, 104.1];
+    let body = scene.query(texts(anchor, "contained")).await;
+    assert_eq!(uuids(&body, "texts"), Vec::<String>::new());
+    assert_eq!(body["crossing_count"], 1);
+    let body = scene.query(texts(anchor, "intersecting")).await;
+    assert_eq!(uuids(&body, "texts"), [TEXT_LEFT_30]);
+    assert_eq!(body["texts"][0]["relation"], "crossing");
+    // A region in the box's corner far from the anchor meets the box only;
+    // an oblique text can be listed for it, as a footprint is.
+    let corner = [93.5, 104.4, 93.8, 104.7];
+    let body = scene.query(texts(corner, "intersecting")).await;
+    assert_eq!(uuids(&body, "texts"), [TEXT_LEFT_30]);
+    // A region holding the whole box holds the text.
+    let whole = [86.5, 99.5, 94.0, 104.8];
+    let body = scene.query(texts(whole, "contained")).await;
+    assert_eq!(uuids(&body, "texts"), [TEXT_LEFT_30]);
+    assert_eq!(body["texts"][0].get("relation"), None);
+}
+
+#[tokio::test]
+async fn a_segment_graphic_is_its_stroke_not_its_box() {
+    let scene = Scene::new(Kicad::board()).await;
+    let graphics = |r: [f64; 4], matching: &str| json!({"region": region(r), "kinds": ["graphic"], "match": matching});
+    // graphic_segment runs from (152, 85) to (156.5, 86.25) mm, 0.15 mm wide.
+    // KiCad's box of it reaches (151.925, 86.325) mm; a region in that
+    // corner, a millimetre from the segment, does not meet it.
+    let body = scene
+        .query(graphics([151.9, 86.0, 152.1, 86.4], "intersecting"))
+        .await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new());
+    // Held whole with its round ends.
+    let body = scene
+        .query(graphics([151.9, 84.9, 156.6, 86.4], "contained"))
+        .await;
+    assert_eq!(uuids(&body, "graphics"), [GRAPHIC_SEGMENT]);
+    let body = scene
+        .query(graphics([151.95, 84.9, 156.6, 86.4], "contained"))
+        .await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new());
+    assert_eq!(body["crossing_count"], 1);
+    assert_eq!(body["not_covered"], Value::Null);
+}
+
+#[tokio::test]
+async fn graphic_arcs_and_curves_are_their_stroke() {
+    let scene = Scene::new(Kicad::board()).await;
+    let graphics =
+        |r: [f64; 4]| json!({"region": region(r), "kinds": ["graphic"], "match": "intersecting"});
+    // graphic_arc runs from (152, 101) through (154, 100) to (156, 101) mm.
+    // A region between the arc and its chord lies inside KiCad's box of it
+    // and meets no stroke; one across the top of the arc meets it.
+    let body = scene.query(graphics([153.5, 100.5, 154.5, 101.0])).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new());
+    let body = scene.query(graphics([153.5, 99.5, 154.5, 100.05])).await;
+    assert_eq!(uuids(&body, "graphics"), [GRAPHIC_ARC]);
+    // graphic_bezier leaves (152, 117) by the controls (153, 114) and
+    // (156, 120) and reaches no further than y 116.14 mm and 117.87 mm. A
+    // region on its control point meets the control polygon, not the curve.
+    let body = scene.query(graphics([152.9, 113.5, 153.1, 114.2])).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new());
+    // A region below its first lobe lies inside KiCad's box of it.
+    let body = scene.query(graphics([153.0, 116.5, 153.4, 117.5])).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new());
+    // The curve passes (153.332, 116.244) mm.
+    let body = scene.query(graphics([153.0, 116.0, 153.4, 116.3])).await;
+    assert_eq!(uuids(&body, "graphics"), [GRAPHIC_BEZIER]);
+    // Whole, with its stroke.
+    let body = scene
+        .query(json!({"region": region([151.9, 116.0, 157.1, 118.0]), "kinds": ["graphic"]}))
+        .await;
+    assert_eq!(uuids(&body, "graphics"), [GRAPHIC_BEZIER]);
+}
+
+/// The board's curve flattens to many chords; this one, built here, to one,
+/// whose middle lies 99.75 nm off it: the chord widened by the chord error,
+/// 100 nm, covers the curve. A region whose edge lies 99 nm past the chord's
+/// stroke touches the curve's, 101 nm does not.
+#[tokio::test]
+async fn a_bezier_curve_is_its_chords_widened_by_the_chord_error() {
+    let mut kicad = Kicad::board();
+    change_graphic(&mut kicad, GRAPHIC_BEZIER, |graphic| {
+        let shape = graphic.shape.as_mut().unwrap();
+        let point = |x: i64, y: i64| Some(Vector2 { x_nm: x, y_nm: y });
+        shape.geometry = Some(Geometry::Bezier(GraphicBezierAttributes {
+            start: point(150_000_000, 50_000_000),
+            control1: point(150_333_333, 50_000_133),
+            control2: point(150_666_667, 50_000_133),
+            end: point(151_000_000, 50_000_000),
+        }));
+        let stroke = shape.attributes.as_mut().unwrap().stroke.as_mut().unwrap();
+        stroke.width = Some(Distance { value_nm: 150_000 });
+    });
+    let scene = Scene::new(kicad).await;
+    // The stroke's half width is 75 000 nm.
+    let past = |nm: f64| crossing([150.4, 50.075 + nm / 1e6, 150.6, 50.6]);
+    let body = scene.query(past(99.0)).await;
+    assert_eq!(uuids(&body, "graphics"), [GRAPHIC_BEZIER], "{body}");
+    let body = scene.query(past(101.0)).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new(), "{body}");
+}
+
+#[tokio::test]
+async fn an_unfilled_rectangle_is_its_outline_alone() {
+    let scene = Scene::new(Kicad::board()).await;
+    let graphics =
+        |r: [f64; 4]| json!({"region": region(r), "kinds": ["graphic"], "match": "intersecting"});
+    // graphic_rectangle spans (152, 89) to (158, 92) mm, 0.15 mm wide. A
+    // region wholly inside it meets nothing.
+    let body = scene.query(graphics([153.0, 90.0, 157.0, 91.0])).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new());
+    // Its top edge is at y 89 mm; its stroke reaches 88.925 mm.
+    let body = scene.query(graphics([153.0, 88.5, 157.0, 88.9])).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new());
+    let body = scene.query(graphics([153.0, 88.5, 157.0, 88.95])).await;
+    assert_eq!(uuids(&body, "graphics"), [GRAPHIC_RECTANGLE]);
+    assert_eq!(body["graphics"][0]["relation"], "crossing");
+    // graphic_rounded_rectangle spans (152, 94) to (158, 98) mm with 0.8 mm
+    // corners: a region in the corner a square outline would reach is clear
+    // of it; one across its left edge is not.
+    let body = scene.query(graphics([151.5, 93.5, 152.1, 94.1])).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new());
+    let body = scene.query(graphics([151.5, 95.0, 152.1, 95.5])).await;
+    assert_eq!(uuids(&body, "graphics"), [GRAPHIC_ROUNDED]);
+    // Held whole, by its outline and its stroke.
+    let body = scene
+        .query(json!({"region": region([151.9, 88.9, 158.1, 92.1]), "kinds": ["graphic"]}))
+        .await;
+    assert_eq!(uuids(&body, "graphics"), [GRAPHIC_RECTANGLE]);
+}
+
+#[tokio::test]
+async fn a_filled_circle_and_polygon_are_their_area() {
+    let scene = Scene::new(Kicad::board()).await;
+    let graphics =
+        |r: [f64; 4]| json!({"region": region(r), "kinds": ["graphic"], "match": "intersecting"});
+    // graphic_circle is filled, centre (154, 105) mm, radius 1.5 mm.
+    let body = scene.query(graphics([153.9, 104.9, 154.1, 105.1])).await;
+    assert_eq!(uuids(&body, "graphics"), [GRAPHIC_CIRCLE]);
+    assert_eq!(body["graphics"][0]["relation"], "crossing");
+    // graphic_polygon is filled, five corners from (152, 108) to (158, 113).
+    let body = scene.query(graphics([154.5, 109.5, 155.5, 110.5])).await;
+    assert_eq!(uuids(&body, "graphics"), [GRAPHIC_POLYGON]);
+    // Outside its slanted edge, in KiCad's box, it meets nothing.
+    let body = scene.query(graphics([157.8, 112.5, 158.0, 112.9])).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new());
+    let body = scene
+        .query(json!({"region": region([151.9, 107.9, 158.1, 113.1]), "kinds": ["graphic"]}))
+        .await;
+    assert_eq!(uuids(&body, "graphics"), [GRAPHIC_POLYGON]);
+}
+
+#[tokio::test]
+async fn an_unfilled_circle_and_polygon_are_their_outline_alone() {
+    let scene = Scene::new(Kicad::query_board()).await;
+    // The circle is centred (110, 100) mm, radius 5, 0.2 mm wide: a region in
+    // its hole meets nothing, one across its ring does, and one holding it
+    // all holds it.
+    let body = scene.query(crossing([109.0, 99.0, 111.0, 101.0])).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new());
+    let body = scene.query(crossing([109.5, 94.5, 110.5, 95.2])).await;
+    assert_eq!(uuids(&body, "graphics"), [Q_CIRCLE]);
+    assert_eq!(body["graphics"][0]["relation"], "crossing");
+    let body = scene
+        .query(json!({"region": region([104.8, 94.8, 115.2, 105.2]), "kinds": ["graphic"]}))
+        .await;
+    assert_eq!(uuids(&body, "graphics"), [Q_CIRCLE]);
+    // The pentagon, (120, 95) to (132, 100) to (125, 105) to (120, 102) mm:
+    // inside it nothing is met, across its top edge the outline is.
+    let body = scene.query(crossing([124.0, 98.0, 126.0, 100.0])).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new());
+    let body = scene.query(crossing([124.0, 94.5, 126.0, 95.5])).await;
+    assert_eq!(uuids(&body, "graphics"), [Q_PENTAGON]);
+}
+
+#[tokio::test]
+async fn a_filled_rounded_rectangle_is_its_area_with_round_corners() {
+    let scene = Scene::new(Kicad::query_board()).await;
+    // (140, 95) to (150, 105) mm, corners of 3 mm, filled: its area meets a
+    // region inside it; the square corner a plain rectangle would have lies
+    // 1.24 mm off the arc.
+    let body = scene.query(crossing([144.0, 99.0, 146.0, 101.0])).await;
+    assert_eq!(uuids(&body, "graphics"), [Q_ROUNDED]);
+    let body = scene.query(crossing([139.7, 94.7, 140.3, 95.3])).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new());
+    // The corner arc is flattened to chords within 100 nm of it, whose
+    // widening covers the arc: on the diagonal, where a chord's middle lies
+    // 98 nm inside it, a region whose corner is 50 nm inside the stroke
+    // touches the shape and one 50 nm outside it does not.
+    let diagonal = |from_centre_mm: f64| {
+        let reach = from_centre_mm / 2.0_f64.sqrt();
+        let (x, y) = (143.0 - reach, 98.0 - reach);
+        crossing([x - 1.0, y - 1.0, x, y])
+    };
+    let body = scene.query(diagonal(3.1 - 0.00005)).await;
+    assert_eq!(uuids(&body, "graphics"), [Q_ROUNDED], "{body}");
+    let body = scene.query(diagonal(3.1 + 0.00005)).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new(), "{body}");
+}
+
+#[tokio::test]
+async fn a_rounded_rectangles_radius_is_held_to_half_its_shorter_side() {
+    // KiCad holds the radius to half the shorter side (`SetCornerRadius`), so
+    // the 8 mm built here on this 10 mm square gives the circle of radius 5 mm.
+    let mut kicad = Kicad::query_board();
+    change_graphic(&mut kicad, Q_ROUNDED, |graphic| {
+        let Some(Geometry::Rectangle(rectangle)) =
+            graphic.shape.as_mut().unwrap().geometry.as_mut()
+        else {
+            panic!("not a rectangle")
+        };
+        rectangle.corner_radius = Some(Distance {
+            value_nm: 8_000_000,
+        });
+    });
+    let scene = Scene::new(kicad).await;
+    let body = scene.query(crossing([139.7, 94.7, 140.3, 95.3])).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new(), "{body}");
+    // The middle of its left side, where the circle touches the box.
+    let body = scene.query(crossing([139.8, 99.8, 140.0, 100.2])).await;
+    assert_eq!(uuids(&body, "graphics"), [Q_ROUNDED], "{body}");
+}
+
+#[tokio::test]
+async fn a_hatched_shape_counts_as_filled_though_the_api_sends_it_unfilled() {
+    let scene = Scene::new(Kicad::query_board()).await;
+    // The board text gives the rectangle `(fill hatch)`; KiCad sends it
+    // unfilled. Its own shape counts a hatch as solid, so a region inside
+    // meets it, where one inside the unfilled pentagon does not.
+    let rectangle = commands::GetItemsResponse::decode(QUERY_ITEMS[0])
+        .unwrap()
+        .items
+        .iter()
+        .map(|any| BoardGraphicShape::decode(any.value.as_slice()).unwrap())
+        .find(|graphic| graphic.id.as_ref().is_some_and(|id| id.value == Q_HATCHED))
+        .unwrap();
+    let fill = rectangle.shape.unwrap().attributes.unwrap().fill.unwrap();
+    assert_eq!(fill.fill_type, GraphicFillType::GftUnfilled as i32);
+    let body = scene.query(crossing([164.0, 99.0, 166.0, 101.0])).await;
+    assert_eq!(uuids(&body, "graphics"), [Q_HATCHED]);
+    let body = scene
+        .query(
+            json!({"region": region([159.0, 94.0, 171.0, 106.0]), "kinds": ["graphic"],
+            "geometry": true}),
+        )
+        .await;
+    assert_eq!(body["graphics"][0]["filled"], true, "{body}");
+    // The plain rectangle of the other board is unfilled, and says so.
+    let scene = Scene::new(Kicad::board()).await;
+    let body = scene
+        .query(
+            json!({"region": region([151.9, 88.9, 158.1, 92.1]), "kinds": ["graphic"],
+            "geometry": true}),
+        )
+        .await;
+    assert_eq!(body["graphics"][0]["filled"], false, "{body}");
+}
+
+/// A board text that does not parse cannot say which graphics are hatched,
+/// and a hatch missed would change the answer, so the graphic read fails.
+#[tokio::test]
+async fn a_board_text_that_does_not_parse_fails_a_graphic_read() {
+    let mut kicad = Kicad::board();
+    kicad.texts = vec!["(kicad_pcb (version".to_string()];
+    graphic_read_fails(kicad, "the board text could not be read").await;
+}
+
+#[tokio::test]
+async fn a_polygon_with_an_arc_node_is_read_along_its_arc() {
+    let scene = Scene::new(Kicad::query_board()).await;
+    // The polygon (180, 95), arc (185, 95) by (190, 100) to (185, 105),
+    // (180, 105) mm is unfilled. A region on the arc, 188.54 mm, 96.46 mm,
+    // meets it; read with the arc's middle as a corner the outline would pass
+    // 1.5 mm from there.
+    let body = scene.query(crossing([188.3, 96.2, 188.8, 96.7])).await;
+    assert_eq!(uuids(&body, "graphics"), [Q_ARC_POLYGON], "{body}");
+    // Inside its area, unfilled, it meets nothing.
+    let body = scene.query(crossing([186.0, 98.0, 187.0, 99.0])).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new(), "{body}");
+    // The arc is flattened to chords within 100 nm of it, and the ring that
+    // holds it widened by the same: at the apex, (190, 100) mm, a chord's
+    // middle lies 99 nm inside the arc, and a region 50 nm inside the
+    // stroke's edge, 0.1 mm past it, touches the shape; 50 nm outside it does
+    // not.
+    let apex = |past_mm: f64| crossing([190.1 + past_mm, 99.5, 191.0, 100.5]);
+    let body = scene.query(apex(-0.00005)).await;
+    assert_eq!(uuids(&body, "graphics"), [Q_ARC_POLYGON], "{body}");
+    let body = scene.query(apex(0.00005)).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new(), "{body}");
+    // The ring held an arc, so its straight sides are widened by the chord
+    // error too: a region 50 nm short of the stroke on the top side meets it,
+    // 150 nm short does not; the pentagon, whose ring held none, is met by
+    // neither.
+    let widths = scene
+        .query(
+            json!({"region": region([119.0, 94.0, 191.0, 106.0]), "kinds": ["graphic"],
+            "geometry": true}),
+        )
+        .await;
+    let width = |id: &str| {
+        let rows = widths["graphics"].as_array().unwrap();
+        rows.iter().find(|row| row["uuid"] == id).unwrap()["width"]
+            .as_f64()
+            .unwrap()
+    };
+    let short = |top: f64, width: f64, by_mm: f64| {
+        crossing([181.0, top - 2.0, 182.0, top - width / 2.0 - by_mm])
+    };
+    let arc_width = width(Q_ARC_POLYGON);
+    let body = scene.query(short(95.0, arc_width, 0.00005)).await;
+    assert_eq!(uuids(&body, "graphics"), [Q_ARC_POLYGON], "{body}");
+    let body = scene.query(short(95.0, arc_width, 0.00015)).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new(), "{body}");
+    let pentagon =
+        |by_mm: f64| crossing([123.0, 93.0, 124.0, 95.0 - width(Q_PENTAGON) / 2.0 - by_mm]);
+    let body = scene.query(pentagon(0.00005)).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new(), "{body}");
+    let body = scene.query(pentagon(-0.00005)).await;
+    assert_eq!(uuids(&body, "graphics"), [Q_PENTAGON], "{body}");
+}
+
+#[tokio::test]
+async fn nets_select_copper_graphics_by_layer_and_leave_everything_else_out() {
+    let scene = Scene::new(Kicad::board()).await;
+    let board = region([79.0, 79.0, 163.0, 143.0]);
+    let body = scene
+        .query(json!({"region": board, "nets": ["COPPER_GRAPHIC"]}))
+        .await;
+    assert_eq!(uuids(&body, "graphics"), [GRAPHIC_COPPER]);
+    assert_eq!(body["graphics"][0]["net"], "COPPER_GRAPHIC");
+    assert_eq!(body["graphics"][0]["layer"], "F.Cu");
+    assert_eq!(uuids(&body, "texts"), Vec::<String>::new());
+    assert_eq!(uuids(&body, "text_boxes"), Vec::<String>::new());
+    // Another net leaves the copper graphic and every silk one out.
+    let body = scene
+        .query(json!({"region": board, "nets": ["R1_PAD1"], "kinds": ["graphic", "text"]}))
+        .await;
+    assert_eq!(listed(&body), Vec::<String>::new());
+    // A graphic off copper has no net: no row carries one.
+    let body = scene
+        .query(json!({"region": board, "kinds": ["graphic"]}))
+        .await;
+    for row in body["graphics"].as_array().unwrap() {
+        let copper = row["layer"] == "F.Cu";
+        assert_eq!(row.get("net").is_some(), copper, "{row}");
+    }
+    // A reference names footprints only.
+    let body = scene
+        .query(json!({"region": board, "references": ["R2"]}))
+        .await;
+    assert_eq!(listed(&body), [R2]);
+}
+
+#[tokio::test]
+async fn a_copper_graphic_on_no_net_is_matched_by_the_empty_net() {
+    let scene = Scene::new(Kicad::query_board()).await;
+    let board = region([90.0, 80.0, 200.0, 150.0]);
+    // The segment on F.Cu has no net; every other graphic lies off copper.
+    let body = scene
+        .query(json!({"region": board, "kinds": ["graphic"], "nets": [""]}))
+        .await;
+    assert_eq!(uuids(&body, "graphics"), [Q_COPPER_SEGMENT]);
+    assert_eq!(body["graphics"][0]["net"], "");
+    let body = scene
+        .query(json!({"region": board, "kinds": ["graphic"], "nets": ["GND"]}))
+        .await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new());
+    // The track beside it is on no net either.
+    let body = scene.query(json!({"region": board, "nets": [""]})).await;
+    assert_eq!(listed(&body), [Q_TRACK, Q_COPPER_SEGMENT]);
+}
+
+#[tokio::test]
+async fn a_layer_the_board_has_selects_each_kind_by_its_own_layer() {
+    let scene = Scene::new(Kicad::board()).await;
+    let board = region([79.0, 79.0, 163.0, 143.0]);
+    // Silk graphics and texts only: a footprint is on F.Cu, a via spans the
+    // copper layers.
+    let body = scene
+        .query(json!({"region": board, "layers": ["F.SilkS"]}))
+        .await;
+    assert_eq!(
+        listed(&body),
+        [
+            TEXT_KNOCKOUT,
+            TEXT_MULTILINE,
+            TEXT_LEFT_30,
+            TEXT_LOCKED,
+            TEXT_CENTRED,
+            TEXT_GROUPED,
+            TEXT_BOX,
+            GRAPHIC_ARC,
+            GRAPHIC_POLYGON,
+            GRAPHIC_GROUPED,
+            GRAPHIC_SEGMENT,
+            GRAPHIC_BEZIER,
+            GRAPHIC_RECTANGLE,
+            GRAPHIC_LOCKED,
+            GRAPHIC_ROUNDED,
+            GRAPHIC_CIRCLE,
+        ]
+        .map(str::to_string)
+    );
+    let body = scene
+        .query(json!({"region": board, "layers": ["B.SilkS"]}))
+        .await;
+    assert_eq!(listed(&body), [TEXT_MIRRORED]);
+    // An Edge.Cuts graphic is listed like any other, by its layer.
+    let body = scene
+        .query(json!({"region": board, "layers": ["Edge.Cuts"]}))
+        .await;
+    assert_eq!(listed(&body), [EDGE_CUTS]);
+    // A copper layer still matches a copper graphic.
+    let body = scene
+        .query(json!({"region": board, "layers": ["F.Cu"], "kinds": ["graphic"]}))
+        .await;
+    assert_eq!(listed(&body), [GRAPHIC_COPPER]);
+}
+
+#[tokio::test]
+async fn layers_reach_a_graphical_zone_on_a_layer_that_is_not_copper() {
+    let mut kicad = Kicad::board();
+    kicad.items.extend(
+        commands::GetItemsResponse::decode(GRAPHICAL_ZONE)
+            .unwrap()
+            .items,
+    );
+    let scene = Scene::new(kicad).await;
+    let body = scene
+        .query(
+            json!({"region": region([79.0, 79.0, 163.0, 143.0]), "kinds": ["zone"],
+            "layers": ["F.SilkS"]}),
+        )
+        .await;
+    assert_eq!(
+        uuids(&body, "zones"),
+        ["6dfd90bb-41a5-402e-8389-0d1e1490fe66"]
+    );
+    assert_eq!(body["zones"][0]["kind"], "graphical");
+}
+
+#[tokio::test]
+async fn the_dimension_the_points_and_the_group_stay_counted_and_are_never_listed() {
+    let scene = Scene::new(Kicad::query_board()).await;
+    // Everything of the board lies in this region.
+    let body = scene
+        .query(json!({"region": region([90.0, 80.0, 200.0, 150.0])}))
+        .await;
+    assert_eq!(uuids(&body, "graphics").len(), 7, "{body}");
+    assert_eq!(uuids(&body, "tracks"), [Q_TRACK]);
+    assert_eq!(
+        body["not_covered"],
+        json!({"dimensions": 1, "groups": 1, "points": 2})
+    );
+    assert_eq!(body["complete"], false);
+    // A point and its group, a track crossing the region's edge: the point's
+    // box lies inside, the group's box meets it.
+    let near = region([109.0, 134.0, 111.0, 136.0]);
+    let body = scene.query(json!({"region": near})).await;
+    assert_eq!(body["not_covered"], json!({"groups": 1, "points": 1}));
+    assert_eq!(body["total"], 0);
+    assert_eq!(body["crossing_count"], 1);
+    let body = scene
+        .query(json!({"region": region([149.0, 134.0, 151.0, 136.0])}))
+        .await;
+    assert_eq!(body["not_covered"], json!({"points": 1}));
+    // The dimension's box, (99.9, 120.4) to (170.1, 141.1) mm, encloses this
+    // region, which none of its lines meet: under intersecting it is counted,
+    // under contained it is not.
+    let inside = region([120.0, 125.0, 130.0, 130.0]);
+    let body = scene
+        .query(json!({"region": inside, "match": "intersecting"}))
+        .await;
+    assert_eq!(body["not_covered"], json!({"dimensions": 1}));
+    assert_eq!(body["total"], 0);
+    let body = scene.query(json!({"region": inside})).await;
+    assert_eq!(body["not_covered"], json!({}));
+    // Naming the kinds counts nothing.
+    let body = scene
+        .query(json!({"region": near, "kinds": ["graphic", "track"]}))
+        .await;
+    assert_eq!(body["not_covered"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_kicad_that_will_not_list_points_leaves_them_unavailable() {
+    // A KiCad that declines the class.
+    let scene = Scene::refusing(
+        Kicad::query_board(),
+        vec![Kot::KotPcbGenerator, Kot::KotPcbPoint],
+    )
+    .await;
+    let body = scene
+        .query(json!({"region": region([90.0, 80.0, 200.0, 150.0])}))
+        .await;
+    let unavailable = body["unavailable"].as_array().unwrap();
+    assert_eq!(unavailable.len(), 1, "{body}");
+    assert_eq!(unavailable[0]["class"], "points");
+    assert_eq!(unavailable[0]["reason"], "refused");
+    assert_eq!(body["not_covered"], json!({"dimensions": 1, "groups": 1}));
+    assert_eq!(body["complete"], false);
+}
+
+#[tokio::test]
+async fn only_the_groups_stay_not_covered_where_texts_graphics_and_zones_are_listed() {
+    let scene = Scene::new(Kicad::board()).await;
+    // Everything on the board lies in this region, text, text box,
+    // graphics and zones included.
+    let body = scene
+        .query(json!({"region": region([79.0, 79.0, 163.0, 143.0])}))
+        .await;
+    assert_eq!(body["not_covered"], json!({"groups": 9}), "{body}");
+    assert_eq!(body["complete"], false);
+}
+
+#[tokio::test]
+async fn texts_then_text_boxes_then_graphics_by_uuid_and_a_limit_cuts_them_first() {
+    let scene = Scene::new(Kicad::board()).await;
+    let board = region([79.0, 79.0, 163.0, 143.0]);
+    let body = scene
+        .query(json!({"region": board, "kinds": ["graphic", "text", "text_box"]}))
+        .await;
+    // One tool call reads the board text, the three kinds in one request,
+    // every box in one request, and the board text again.
+    let sent = scene.sent();
+    assert_eq!(
+        sent,
+        [
+            "SaveDocumentToString",
+            "GetItems",
+            "GetBoundingBox",
+            "SaveDocumentToString"
+        ]
+    );
+    let bytes = serde_json::to_vec(&body).unwrap().len();
+    eprintln!(
+        "texts and graphics block: {} KiCad requests, {bytes} response bytes",
+        sent.len()
+    );
+    // The kinds are asked for in the order their lists come, whatever order
+    // the call names them in.
+    let asked = scene.kicad.lock().unwrap().asked[0].clone();
+    assert_eq!(
+        asked,
+        [Kot::KotPcbText, Kot::KotPcbTextbox, Kot::KotPcbShape].map(|kot| kot as i32)
+    );
+    assert_eq!(uuids(&body, "texts"), TEXTS);
+    assert_eq!(uuids(&body, "text_boxes"), [TEXT_BOX]);
+    assert_eq!(
+        uuids(&body, "graphics"),
+        [
+            GRAPHIC_ARC,
+            GRAPHIC_COPPER,
+            GRAPHIC_POLYGON,
+            GRAPHIC_GROUPED,
+            GRAPHIC_SEGMENT,
+            GRAPHIC_BEZIER,
+            GRAPHIC_RECTANGLE,
+            GRAPHIC_LOCKED,
+            GRAPHIC_ROUNDED,
+            GRAPHIC_CIRCLE,
+            EDGE_CUTS,
+        ]
+    );
+    // A limit of nine shows the seven texts and the text box, then one
+    // graphic.
+    let body = scene
+        .query(json!({"region": board, "kinds": ["graphic", "text", "text_box"], "limit": 9}))
+        .await;
+    assert_eq!(uuids(&body, "texts"), TEXTS);
+    assert_eq!(uuids(&body, "text_boxes"), [TEXT_BOX]);
+    assert_eq!(uuids(&body, "graphics"), [GRAPHIC_ARC]);
+    assert_eq!(
+        (&body["total"], &body["truncated"]),
+        (&json!(19), &json!(true))
+    );
+}
+
+#[tokio::test]
+async fn geometry_adds_each_text_and_graphic_shape() {
+    let scene = Scene::new(Kicad::board()).await;
+    let board = region([79.0, 79.0, 163.0, 143.0]);
+    let compact = scene
+        .query(json!({"region": board, "kinds": ["text", "text_box", "graphic"]}))
+        .await;
+    // A row names where an item lies; geometry adds its extent and strokes.
+    assert!(compact["graphics"][0].get("start").is_some());
+    for (key, field) in [
+        ("texts", "box"),
+        ("text_boxes", "box"),
+        ("graphics", "box"),
+        ("graphics", "width"),
+        ("graphics", "filled"),
+    ] {
+        assert!(compact[key][0].get(field).is_none(), "{key} {field}");
+    }
+    let body = scene
+        .query(json!({"region": board, "kinds": ["text", "text_box", "graphic"], "geometry": true}))
+        .await;
+    let text = &body["texts"][2];
+    assert_eq!(text["uuid"], TEXT_LEFT_30);
+    assert_eq!(
+        text["box"],
+        json!({"x_min": 86.575875, "y_min": 99.560394, "x_max": 93.841373, "y_max": 104.734606}),
+    );
+    assert_eq!(
+        body["text_boxes"][0]["box"],
+        json!({"x_min": 83.95, "y_min": 129.95, "x_max": 94.05, "y_max": 134.05})
+    );
+    let graphic = |id: &str| {
+        body["graphics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["uuid"] == id)
+            .unwrap()
+    };
+    let rectangle = graphic(GRAPHIC_RECTANGLE);
+    assert_eq!(
+        (&rectangle["top_left"], &rectangle["bottom_right"]),
+        (
+            &json!({"x": 152.0, "y": 89.0}),
+            &json!({"x": 158.0, "y": 92.0})
+        )
+    );
+    assert_eq!(
+        (&rectangle["width"], &rectangle["filled"]),
+        (&json!(0.15), &json!(false))
+    );
+    assert_eq!(graphic(GRAPHIC_ROUNDED)["corner_radius"], 0.8);
+    assert_eq!(graphic(GRAPHIC_CIRCLE)["filled"], true);
+    assert_eq!(
+        graphic(GRAPHIC_BEZIER)["control1"],
+        json!({"x": 153.0, "y": 114.0})
+    );
+    assert_eq!(graphic(GRAPHIC_ARC)["mid"], json!({"x": 154.0, "y": 100.0}));
+    assert_eq!(
+        graphic(GRAPHIC_CIRCLE)["radius_point"],
+        json!({"x": 155.5, "y": 105.0})
+    );
+    // A polygon's compact row counts its nodes; geometry gives them.
+    assert_eq!(graphic(GRAPHIC_POLYGON)["point_count"], 5);
+    let polygon = &graphic(GRAPHIC_POLYGON)["polygons"];
+    assert_eq!(polygon[0]["outline"].as_array().unwrap().len(), 5);
+    assert_eq!(polygon[0]["holes"], json!([]));
+    assert_eq!(
+        graphic(GRAPHIC_COPPER)["box"],
+        json!({"x_min": 151.85, "y_min": 121.85, "x_max": 157.15, "y_max": 123.15})
+    );
+    assert_eq!(graphic(GRAPHIC_COPPER)["width"], 0.3);
+}
+
+#[tokio::test]
+async fn geometry_gives_a_polygon_graphics_arc_node_as_start_mid_and_end() {
+    let scene = Scene::new(Kicad::query_board()).await;
+    let body = scene
+        .query(
+            json!({"region": region([179.0, 94.0, 191.0, 106.0]), "kinds": ["graphic"],
+            "geometry": true}),
+        )
+        .await;
+    let outline = &body["graphics"][0]["polygons"][0]["outline"];
+    assert_eq!(uuids(&body, "graphics"), [Q_ARC_POLYGON]);
+    assert_eq!(
+        outline,
+        &json!([
+            {"x": 180.0, "y": 95.0},
+            {"type": "arc", "start": {"x": 185.0, "y": 95.0}, "mid": {"x": 190.0, "y": 100.0},
+                "end": {"x": 185.0, "y": 105.0}},
+            {"x": 180.0, "y": 105.0}
+        ])
+    );
+    assert_eq!(body["graphics"][0]["point_count"], 3);
+}
+
+/// The graphic query of the whole board fails its read, and says why; the
+/// failure is captured once, the one report KiCad's answer earns.
+async fn graphic_read_fails(kicad: Kicad, says: &str) {
+    let scene = Scene::new(kicad).await;
+    let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+    let (error, body) = scene
+        .call(json!({"region": region([79.0, 79.0, 163.0, 143.0]), "kinds": ["graphic"]}))
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], READ_FAILURE, "{body}");
+    assert!(body["message"].as_str().unwrap().contains(says), "{body}");
+    assert_eq!(reporter.captured().len(), 1, "{body}");
+}
+
+#[tokio::test]
+async fn a_graphic_with_no_geometry_fails_the_call_instead_of_vanishing() {
+    // A shape KiCad could send without any geometry; no tool can write one.
+    let mut kicad = Kicad::board();
+    change_graphic(&mut kicad, GRAPHIC_SEGMENT, |g| {
+        g.shape.as_mut().unwrap().geometry = None;
+    });
+    graphic_read_fails(kicad, "no geometry").await;
+}
+
+/// A graphic without its shape, built here: KiCad never sends one.
+#[tokio::test]
+async fn a_graphic_with_no_shape_fails_the_call_instead_of_vanishing() {
+    let mut kicad = Kicad::board();
+    change_graphic(&mut kicad, GRAPHIC_SEGMENT, |g| g.shape = None);
+    graphic_read_fails(kicad, "no shape").await;
+}
+
+#[tokio::test]
+async fn a_polygon_with_no_rings_fails_the_call_like_one_with_no_geometry() {
+    // A polygon KiCad sends without a ring has nothing to hold or meet; no
+    // tool can write one.
+    let mut kicad = Kicad::board();
+    change_graphic(&mut kicad, GRAPHIC_POLYGON, |g| {
+        g.shape.as_mut().unwrap().geometry = Some(Geometry::Polygon(PolySet::default()));
+    });
+    graphic_read_fails(kicad, "no geometry").await;
+}
+
+/// A polygon outline with a node without geometry, or an arc node without its
+/// mid point, is not a ring the query can read; KiCad never sends one, so it
+/// is built here. The read fails through `ring_points` and names the graphic.
+#[tokio::test]
+async fn a_graphic_ring_that_cannot_be_read_fails_the_read() {
+    use copperpour_ipc::proto::kiapi::common::types::{ArcStartMidEnd, PolyLine, PolyLineNode};
+    let vertex = |x: f64, y: f64| PolyLineNode {
+        geometry: Some(NodeGeometry::Point(copperpour_ipc::builders::vec2(x, y))),
+    };
+    let blank = PolyLineNode { geometry: None };
+    let arc_without_mid = PolyLineNode {
+        geometry: Some(NodeGeometry::Arc(ArcStartMidEnd {
+            start: Some(copperpour_ipc::builders::vec2(143.0, 102.0)),
+            mid: None,
+            end: Some(copperpour_ipc::builders::vec2(145.0, 102.0)),
+        })),
+    };
+    for (broken, says) in [
+        (blank, "a node has no geometry"),
+        (
+            arc_without_mid,
+            "an arc node lacks a start, mid or end point",
+        ),
+    ] {
+        let mut kicad = Kicad::board();
+        change_graphic(&mut kicad, GRAPHIC_POLYGON, |g| {
+            g.shape.as_mut().unwrap().geometry = Some(Geometry::Polygon(PolySet {
+                polygons: vec![PolygonWithHoles {
+                    outline: Some(PolyLine {
+                        nodes: vec![vertex(140.0, 100.0), broken, vertex(150.0, 110.0)],
+                        closed: true,
+                    }),
+                    holes: Vec::new(),
+                }],
+            }));
+        });
+        let says = format!("graphic '{GRAPHIC_POLYGON}': {says}");
+        graphic_read_fails(kicad, &says).await;
+    }
+}
+
+/// Run only on a disposable copy of the fixture board open in pcbnew: it
+/// moves the texts, text box and graphics this query lists on the left and
+/// right of the board with `transform_pcb_items`, compares the moved items
+/// with pcbnew's own move in `oracle.json`, checks KiCad's own box of
+/// `text_left_30` against the box this query lists, takes the move back with
+/// one KiCad undo, checks the board text is as found, and never saves.
+/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_TRANSFORM_FIXTURE=... cargo test -p copperpour-tools-pcb
+/// --locked live_queried_texts_and_graphics_move_with_their_block -- --ignored --nocapture
+#[tokio::test]
+#[ignore = "requires a disposable copy of the kinds board open in pcbnew and its API socket"]
+async fn live_queried_texts_and_graphics_move_with_their_block() {
+    let path = std::path::PathBuf::from(
+        std::env::var("COPPERPOUR_LIVE_TRANSFORM_FIXTURE")
+            .expect("name a disposable copy of the kinds board, open in pcbnew"),
+    );
+    let address = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET");
+    let handler = crate::test_handler(crate::tools::ServerConfig {
+        ipc_address: address.clone(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    // The tool's answer, and whether it was an error.
+    let call = |name: &str, mut args: Value| {
+        args["board"] = json!(path);
+        let message = json!({"jsonrpc": "2.0", "id": 653, "method": "tools/call",
+            "params": {"name": name, "arguments": args}});
+        let handler = &handler;
+        async move {
+            let result = handler
+                .handle_message(message)
+                .await
+                .unwrap()
+                .result
+                .unwrap();
+            let text = result["content"][0]["text"].as_str().unwrap();
+            let body = serde_json::from_str(text).unwrap_or_else(|_| json!({"message": text}));
+            (result["isError"] == true, body)
+        }
+    };
+    let oracle: Value = serde_json::from_str(include_str!(
+        "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/oracle.json"
+    ))
+    .unwrap();
+    let nm = |mm: &Value| (mm.as_f64().unwrap() * 1e6).round() as i64;
+    // Each listed item as pcbnew holds it, in nm, by UUID: a text's anchor
+    // and angle, a text box's box, a graphic's defining points.
+    let held = |body: &Value| -> BTreeMap<String, Vec<i64>> {
+        let mut out = BTreeMap::new();
+        for row in body["texts"].as_array().unwrap() {
+            let angle = (row["rotation"].as_f64().unwrap() * 1e3).round() as i64;
+            out.insert(
+                row["uuid"].as_str().unwrap().into(),
+                vec![nm(&row["x"]), nm(&row["y"]), angle],
+            );
+        }
+        for row in body["text_boxes"].as_array().unwrap() {
+            let b = &row["box"];
+            let corners = ["x_min", "y_min", "x_max", "y_max"].map(|key| nm(&b[key]));
+            out.insert(row["uuid"].as_str().unwrap().into(), corners.to_vec());
+        }
+        for row in body["graphics"].as_array().unwrap() {
+            let points: Vec<&Value> = match row["polygons"].as_array() {
+                Some(polygons) => polygons[0]["outline"].as_array().unwrap().iter().collect(),
+                None => [
+                    "start",
+                    "control1",
+                    "control2",
+                    "mid",
+                    "top_left",
+                    "bottom_right",
+                    "center",
+                    "radius_point",
+                    "end",
+                ]
+                .iter()
+                .filter_map(|key| row.get(*key))
+                .collect(),
+            };
+            let flat = points.iter().flat_map(|p| [nm(&p["x"]), nm(&p["y"])]);
+            out.insert(row["uuid"].as_str().unwrap().into(), flat.collect());
+        }
+        out
+    };
+    let pcbnew = |case: &str, ids: &[String]| -> BTreeMap<String, Vec<i64>> {
+        ids.iter()
+            .map(|id| {
+                let item = &oracle["cases"][case][id];
+                let at = |p: &Value| [p[0].as_i64().unwrap(), p[1].as_i64().unwrap()];
+                let points: Vec<[i64; 2]> = item["points"]
+                    .as_array()
+                    .map(|points| points.iter().map(at).collect())
+                    .unwrap_or_default();
+                let held = match item["kind"].as_str().unwrap() {
+                    "text" => {
+                        let angle = (item["angle"].as_f64().unwrap() * 1e3).round() as i64;
+                        let [x, y] = at(&item["at"]);
+                        vec![x, y, angle]
+                    }
+                    // KiCad's box of the text box reaches half its 0.1 mm
+                    // border past its corners.
+                    "text_box" => {
+                        let xs = points.iter().map(|p| p[0]);
+                        let ys = points.iter().map(|p| p[1]);
+                        vec![
+                            xs.clone().min().unwrap() - 50_000,
+                            ys.clone().min().unwrap() - 50_000,
+                            xs.max().unwrap() + 50_000,
+                            ys.max().unwrap() + 50_000,
+                        ]
+                    }
+                    _ => points.iter().flatten().copied().collect(),
+                };
+                (id.clone(), held)
+            })
+            .collect()
+    };
+    // Five texts and seven graphics on the left and right of the board, and
+    // the text box below them; the locked and grouped ones and the Edge.Cuts
+    // outline lie outside.
+    let (x0, y0, x1, y1) = (83.0, 83.0, 159.0, 120.5);
+    let query = json!({"region": region([x0, y0, x1, y1]), "kinds": ["text", "graphic"],
+        "geometry": true});
+    let (error, found) = call("query_pcb_items", query.clone()).await;
+    assert!(!error, "{found}");
+    let (error, boxed) = call(
+        "query_pcb_items",
+        json!({"region": region([83.0, 129.0, 95.0, 135.0]), "kinds": ["text_box"],
+            "geometry": true}),
+    )
+    .await;
+    assert!(!error, "{boxed}");
+    assert_eq!(uuids(&found, "texts").len(), 5, "{found}");
+    assert_eq!(uuids(&found, "graphics").len(), 7, "{found}");
+    assert_eq!(uuids(&boxed, "text_boxes"), [TEXT_BOX]);
+    let mut all = found.clone();
+    all["text_boxes"] = boxed["text_boxes"].clone();
+    let ids: Vec<String> = held(&all).into_keys().collect();
+    assert_eq!(held(&all), pcbnew("held", &ids));
+    // KiCad's own box of the turned text is the box the query lists.
+    let live_box = &found["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["uuid"] == TEXT_LEFT_30)
+        .unwrap()["box"];
+    assert_eq!(
+        live_box,
+        &json!({"x_min": 86.575875, "y_min": 99.560394, "x_max": 93.841373, "y_max": 104.734606})
+    );
+    let (dx, dy) = (
+        nm_to_mm(oracle["offset_nm"][0].as_i64().unwrap()),
+        nm_to_mm(oracle["offset_nm"][1].as_i64().unwrap()),
+    );
+    let args = json!({"uuids": ids, "offset": {"x": dx, "y": dy}});
+    let (error, plan) = call("transform_pcb_items", args.clone()).await;
+    assert!(!error, "{plan}");
+    let mut apply = args;
+    apply["dry_run"] = json!(false);
+    apply["expected_plan_revision"] = plan["plan_revision"].clone();
+    let (error, applied) = call("transform_pcb_items", apply).await;
+    assert!(!error, "{applied}");
+    let again = |query: &Value, dx: f64, dy: f64| {
+        let mut moved = query.clone();
+        for (key, shift) in [("x_min", dx), ("x_max", dx), ("y_min", dy), ("y_max", dy)] {
+            moved["region"][key] = json!(moved["region"][key].as_f64().unwrap() + shift);
+        }
+        moved
+    };
+    let (_, moved) = call("query_pcb_items", again(&query, dx, dy)).await;
+    let box_query = json!({"region": region([83.0, 129.0, 95.0, 135.0]), "kinds": ["text_box"],
+        "geometry": true});
+    let (_, moved_box) = call("query_pcb_items", again(&box_query, dx, dy)).await;
+    KiCadIpcClient::new(address)
+        .run_action("common.Interactive.undo")
+        .unwrap();
+    let (error, undone) = call("query_pcb_items", query).await;
+    assert!(!error, "{undone}");
+    let mut moved = moved;
+    moved["text_boxes"] = moved_box["text_boxes"].clone();
+    assert_eq!(held(&moved), pcbnew("offset", &ids));
+    assert_eq!(undone["revision"], found["revision"]);
+}
+
+#[test]
+fn the_query_boards_capture_holds_each_item_its_readme_names() {
+    // KiCad's box of every item and group of the board, by KIID.
+    let boxes = commands::GetBoundingBoxResponse::decode(QUERY_BOXES).unwrap();
+    let mut held: Vec<_> = boxes.items.iter().map(|id| id.value.as_str()).collect();
+    held.sort_unstable();
+    let mut named = [
+        Q_TRIANGLE,
+        Q_CIRCLE,
+        Q_PENTAGON,
+        Q_ROUNDED,
+        Q_HATCHED,
+        Q_ARC_POLYGON,
+        Q_COPPER_SEGMENT,
+        Q_DIMENSION,
+        Q_POINT_GROUPED,
+        Q_POINT_ALONE,
+        Q_TRACK,
+        Q_GROUP,
+    ];
+    named.sort_unstable();
+    assert_eq!(held, named);
+}
+
+/// A filled polygon graphic of two outlines is the area of either: a region
+/// wholly inside the second, far from the first, meets it. An API client's
+/// create is the only source of one, since KiCad's editor splits outlines into
+/// a shape each (`pcbnew/tools/item_modification_routine.cpp:522-534`).
+#[tokio::test]
+async fn a_filled_polygon_of_two_outlines_meets_the_region_by_either() {
+    let mut kicad = Kicad::board();
+    let square = |x0: f64, y0: f64, x1: f64, y1: f64| PolygonWithHoles {
+        outline: Some(PolyLine {
+            nodes: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                .into_iter()
+                .map(|(x, y)| PolyLineNode {
+                    geometry: Some(NodeGeometry::Point(copperpour_ipc::builders::vec2(x, y))),
+                })
+                .collect(),
+            closed: true,
+        }),
+        holes: Vec::new(),
+    };
+    change_graphic(&mut kicad, GRAPHIC_POLYGON, |graphic| {
+        graphic.shape.as_mut().unwrap().geometry = Some(Geometry::Polygon(PolySet {
+            polygons: vec![
+                square(140.0, 100.0, 144.0, 104.0),
+                square(130.0, 100.0, 134.0, 104.0),
+            ],
+        }));
+    });
+    let scene = Scene::new(kicad).await;
+    for inside in [[141.0, 101.0, 143.0, 103.0], [131.0, 101.0, 133.0, 103.0]] {
+        let body = scene.query(crossing(inside)).await;
+        assert_eq!(uuids(&body, "graphics"), [GRAPHIC_POLYGON], "{inside:?}");
+    }
+    let body = scene.query(crossing([136.0, 101.0, 138.0, 103.0])).await;
+    assert_eq!(uuids(&body, "graphics"), Vec::<String>::new(), "{body}");
+}
+
+#[test]
+fn a_corner_radius_is_held_to_half_the_shorter_side() {
+    // KiCad holds a rounded rectangle's radius so its corners never overlap.
+    assert_eq!(held_corner_radius(0.8, 6.0, 4.0), 0.8);
+    assert_eq!(held_corner_radius(8.0, 10.0, 10.0), 5.0);
+    assert_eq!(held_corner_radius(8.0, 10.0, 4.0), 2.0);
+    assert_eq!(held_corner_radius(8.0, 4.0, 10.0), 2.0);
+    assert_eq!(held_corner_radius(0.0, 10.0, 4.0), 0.0);
+}
+
+/// The enabled layers the query board's capture serves are the layers
+/// `layers` takes.
+#[tokio::test]
+async fn layers_are_taken_from_the_enabled_layers_kicad_gave_for_the_query_board() {
+    let scene = Scene::new(Kicad::query_board()).await;
+    let board = region([90.0, 80.0, 200.0, 150.0]);
+    let body = scene
+        .query(json!({"region": board, "layers": ["User.2"]}))
+        .await;
+    assert_eq!(listed(&body), [Q_HATCHED]);
+    let body = scene
+        .query(json!({"region": board, "layers": ["F.Cu"]}))
+        .await;
+    assert_eq!(listed(&body), [Q_TRACK, Q_COPPER_SEGMENT]);
+    let (error, body) = scene
+        .call(json!({"region": board, "layers": ["User.2", "User.5"]}))
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["field"], "layers[1]", "{body}");
+    assert!(
+        body["message"].as_str().unwrap().contains(&format!(
+            "the board has no layer User.5: its layers are {BOARD_LAYERS}"
+        )),
+        "{body}"
+    );
+}
+
+/// The curve of the board's graphic_bezier, flattened for the query, lies
+/// within the chord error of its chords everywhere: a curve sampled densely
+/// has no sample further than [`ARC_CHORD_ERROR_NM`] from the nearest chord.
+#[test]
+fn a_flattened_bezier_curve_lies_within_the_chord_error_of_its_chords() {
+    let items = commands::GetItemsResponse::decode(ITEMS[6]).unwrap().items;
+    let curve = items
+        .iter()
+        .map(|any| BoardGraphicShape::decode(any.value.as_slice()).unwrap())
+        .find(|graphic| {
+            graphic
+                .id
+                .as_ref()
+                .is_some_and(|id| id.value == GRAPHIC_BEZIER)
+        })
+        .and_then(|graphic| graphic.shape)
+        .and_then(|shape| match shape.geometry {
+            Some(Geometry::Bezier(bezier)) => Some(bezier),
+            _ => None,
+        })
+        .unwrap();
+    let p = [curve.start, curve.control1, curve.control2, curve.end].map(xy);
+    let chords = flatten_bezier(p);
+    assert!(chords.len() > 2, "the board's curve is more than one chord");
+    let to_segment = |(x, y): Point, a: Point, b: Point| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let t = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        (x - (a.0 + t * dx)).hypot(y - (a.1 + t * dy))
+    };
+    let mut worst = 0.0_f64;
+    for step in 0..=20_000 {
+        let (t, u) = (f64::from(step) / 20_000.0, 1.0 - f64::from(step) / 20_000.0);
+        let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        let at = (
+            p.iter().zip(w).map(|(p, w)| p.0 * w).sum::<f64>(),
+            p.iter().zip(w).map(|(p, w)| p.1 * w).sum::<f64>(),
+        );
+        let nearest = chords
+            .windows(2)
+            .map(|pair| to_segment(at, pair[0], pair[1]))
+            .fold(f64::INFINITY, f64::min);
+        worst = worst.max(nearest);
+    }
+    assert!(worst <= ARC_CHORD_ERROR_NM, "{worst} nm off its chords");
 }

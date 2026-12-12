@@ -867,11 +867,12 @@ impl KiCadIpcClient {
     ///
     /// A class KiCad declines to list (`AS_BAD_REQUEST`) is named in
     /// `unavailable` with KiCad's answer instead of vanishing from the read.
-    /// KiCad 10.0.5 declines tables and generators; KiCad 10.0.7+ lists tables
-    /// as `kiapi.board.types.Table` and still declines generators. Generators
-    /// have no message in the bundled protocol yet, so a KiCad that lists them
-    /// is reported too, with how many it listed. Any other failure still fails
-    /// the read.
+    /// KiCad 10.0.5 declines tables, points and generators; KiCad 10.0.7+ lists
+    /// tables as `kiapi.board.types.Table` and points as
+    /// `kiapi.board.types.ReferencePoint`, and still declines generators.
+    /// Generators have no message in the bundled protocol yet, so a KiCad that
+    /// lists them is reported too, with how many it listed. Any other failure
+    /// still fails the read.
     ///
     /// KiCad 10.0.5 can list a KIID more than once (zones it generates on load
     /// share them). Each KIID is listed once, and the answer says how many
@@ -897,7 +898,7 @@ impl KiCadIpcClient {
         }
 
         // (GetItems class, the message KiCad answers with, the response key)
-        const CLASSES: [(Kind, &str, &str); 12] = [
+        const CLASSES: [(Kind, &str, &str); 13] = [
             (
                 Kind::KotPcbFootprint,
                 "kiapi.board.types.FootprintInstance",
@@ -930,6 +931,11 @@ impl KiCadIpcClient {
                 "reference_images",
             ),
             (Kind::KotPcbTable, "kiapi.board.types.Table", "tables"),
+            (
+                Kind::KotPcbPoint,
+                "kiapi.board.types.ReferencePoint",
+                "points",
+            ),
         ];
 
         // Classes the bundled protocol has no item message for. A generator's
@@ -980,6 +986,7 @@ impl KiCadIpcClient {
                         kiid::<board::ReferenceImage>(item, |m| m.id.as_ref())
                     }
                     Kind::KotPcbTable => kiid::<board::Table>(item, |m| m.id.as_ref()),
+                    Kind::KotPcbPoint => kiid::<board::ReferencePoint>(item, |m| m.id.as_ref()),
                     _ => unreachable!("unhandled board bounds class {kind:?}"),
                 }?;
                 if seen.insert(id.clone()) {
@@ -1018,10 +1025,10 @@ impl KiCadIpcClient {
     /// KiCad answers `GetBoundingBox` only for the KIIDs a request names: an
     /// empty list returns no boxes on every board (measured on KiCad 10.0.5),
     /// which is how this read used to report an empty board for all of them.
-    /// So every item is listed by [`Self::list_board_items_in`], and every
-    /// KIID is measured in one `BBM_ITEM_ONLY` request through
-    /// [`Self::get_item_boxes_in`], which requires exactly one box back for
-    /// each.
+    /// So every item but a point, which a board's extent does not count, is
+    /// listed by [`Self::list_board_items_in`], and every KIID is measured in
+    /// one `BBM_ITEM_ONLY` request through [`Self::get_item_boxes_in`], which
+    /// requires exactly one box back for each.
     ///
     /// `BBM_ITEM_ONLY` leaves a footprint's text out of its box: board extents
     /// mean board geometry, and footprint text can sit tens of millimetres off
@@ -1030,7 +1037,7 @@ impl KiCadIpcClient {
         &self,
         document: kiapi::common::types::DocumentSpecifier,
     ) -> Result<IpcBoardBounds> {
-        let listed = self.list_board_items_in(document.clone(), &[])?;
+        let listed = self.list_board_items_in(document.clone(), &["points"])?;
         let ids: Vec<String> = listed.ids.into_iter().map(|(_, id)| id).collect();
         let boxes = self.get_item_boxes_in(document, &ids)?;
         let mut extents: Option<IpcBoardExtents> = None;
