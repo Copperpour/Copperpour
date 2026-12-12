@@ -1153,7 +1153,20 @@ fn delete_item_rejection_preserves_the_failed_kiid_after_an_accepted_row() {
         });
         let mut requested = vec!["refused".into(), "accepted".into(), "indeterminate".into()];
         if short_reply {
-            requested.extend(["omitted-z".into(), "omitted-a".into()]);
+            // Six omitted IDs (#673): an unsorted `HashSet` iteration would
+            // land in sorted order only 1 time in 720, and the deterministic
+            // every-run guard is the `sorted_unreported_kiids` unit test.
+            requested.extend(
+                [
+                    "omitted-f",
+                    "omitted-c",
+                    "omitted-z",
+                    "omitted-a",
+                    "omitted-e",
+                    "omitted-b",
+                ]
+                .map(String::from),
+            );
         }
         let error = KiCadIpcClient::new(mock.url.clone())
             .delete_items_in(doc_for("test.kicad_pcb"), requested)
@@ -1161,7 +1174,7 @@ fn delete_item_rejection_preserves_the_failed_kiid_after_an_accepted_row() {
         if short_reply {
             assert!(error
                 .to_string()
-                .contains("3 deletion results for 5 requested"));
+                .contains("3 deletion results for 9 requested"));
         }
         let failure = IpcFailure::from_error(error);
         if let Some(expected) = expected {
@@ -1188,7 +1201,14 @@ fn delete_item_rejection_preserves_the_failed_kiid_after_an_accepted_row() {
             assert_eq!(
                 unreported_kiids,
                 if short_reply {
-                    &["omitted-a", "omitted-z"][..]
+                    &[
+                        "omitted-a",
+                        "omitted-b",
+                        "omitted-c",
+                        "omitted-e",
+                        "omitted-f",
+                        "omitted-z",
+                    ][..]
                 } else {
                     &[]
                 }
