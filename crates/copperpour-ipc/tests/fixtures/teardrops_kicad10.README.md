@@ -36,6 +36,35 @@ The VCC pads keep KiCad's defaults, which KiCad does not write, so the board has
 | Request | `GetItems` with `KOT_PCB_PAD` and `KOT_PCB_VIA` |
 | Size | 2058 bytes: six pads and one via |
 
+## The zone capture
+
+`teardrops_kicad10.zones.ipc.bin` is KiCad's `GetItemsResponse` (the file is its
+`Any.value`) for `GetItems` with `KOT_PCB_ZONE`: 8644 bytes, six zones.
+
+Made with KiCad 10.0.8 (`kicad-cli version` printed `10.0.8` in the same run), `pcbnew`
+under Xvfb with the API enabled, holding an unmodified copy of
+`teardrops_kicad10.kicad_pcb` (not refilled, not saved). The response's serialized bytes
+are written unchanged. The `parent` of every zone is
+`8205fe61-f262-4ab4-94a0-7c7413cbb648`, the board's own KIID for that session; KiCad gives
+a new one each time it opens the board.
+
+The six zones, in the order KiCad sent them. `type` is the `Zone.type` field KiCad sent;
+each has one outline polygon, no arcs, and is filled:
+
+| UUID | `type` | Layers | Net | Name | What it is |
+|---|---|---|---|---|---|
+| `a8135c36-58e8-43c0-8bbc-9eb844bba405` | 4 `ZT_TEARDROP` | F.Cu | GND | none | teardrop of the via |
+| `5b2d2d5a-9c45-4474-98af-80e5a4d9bcb5` | 4 `ZT_TEARDROP` | F.Cu | GND | none | teardrop of R1 pad 2 |
+| `df134d75-691d-4989-901c-d76ba96c9acd` | 1 `ZT_COPPER` | F.Cu, B.Cu | GND | `gnd_pour` | pour |
+| `5412f561-06a7-4579-a066-be39a282c75a` | 4 `ZT_TEARDROP` | In1.Cu | GND | none | teardrop of the via |
+| `23dd58c9-cac9-4c22-9308-cba8abec69d3` | 1 `ZT_COPPER` | In1.Cu | GND | `gnd_plane` | pour |
+| `aa5cbc9e-2755-49b9-b5bf-6e2d718a6385` | 1 `ZT_COPPER` | In2.Cu | VCC | `vcc_plane` | pour |
+
+The three teardrop zones are the ones built for the settings above. The board file writes
+no `(uuid)` for a teardrop zone, so their KIIDs are KiCad's for that session; the three
+pours' are the file's. Each teardrop lies at the via at (105, 50) mm or at R1 pad 2 at
+(100.5, 50) mm.
+
 ## Checked on 10.0.7
 
 The same live test, run the same way in `kicad/kicad:10.0.7`, passes. KiCad 10.0.7 saved a board byte-identical to this one, and its capture differs only in the via's `parent` KIID, which KiCad assigns per session. 10.0.7 is the first release that carries these settings over IPC.

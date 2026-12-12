@@ -1270,7 +1270,7 @@ impl Region {
 }
 
 /// One ring's points, arcs flattened.
-fn ring_points(
+pub(super) fn ring_points(
     polyline: &kiapi::common::types::PolyLine,
     flattened_arc: &mut bool,
 ) -> anyhow::Result<Vec<Point>> {

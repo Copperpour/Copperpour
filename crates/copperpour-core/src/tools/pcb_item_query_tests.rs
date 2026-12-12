@@ -10,7 +10,7 @@ use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_refusing;
 use copperpour_ipc::builders::pack_any;
 use copperpour_ipc::gen::kiapi::common::commands;
-use copperpour_ipc::gen::kiapi::common::types::{ItemRequestStatus, Kiid};
+use copperpour_ipc::gen::kiapi::common::types::{ItemRequestStatus, Kiid, PolySet};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
@@ -59,6 +59,44 @@ const FLAT_VIA: &str = "435ec50a-230b-4d28-a3b7-ef795459dbd2";
 const ARC_200: &str = "c8b9d2dd-6289-4df1-bab0-94a851fc7e92";
 const ARC_90: &str = "db3f64f1-8d48-495f-9f16-c9b22153f941";
 const ARC_135: &str = "e961c33a-c823-4d2a-84ca-1faa74f8f096";
+/// The board's four copper zones, in UUID order, and its two rule areas.
+/// zone_gnd is F.Cu, net GND, (112, 110) to (128, 124) mm with a cutout
+/// (118, 115) to (122, 119) mm; zone_two_layers is F.Cu and B.Cu; zone_locked
+/// is locked. Both rule areas are on F.Cu and B.Cu; the first, 7a19, is locked.
+const ZONE_TWO_LAYERS: &str = "3b6f0eec-80e9-4357-9923-b2ef6997b7e5";
+const ZONE_GND: &str = "4227b8fa-ac49-4681-beaa-830ab93169f6";
+const ZONE_LOCKED: &str = "450aa490-a376-42a6-9416-d6588e2e4a92";
+const ZONE_GROUPED: &str = "f97b6dd2-b590-43d7-a952-733d21736975";
+const RULE_AREA_LOCKED: &str = "7a19b987-636d-46ec-926d-1773cd7c7808";
+const RULE_AREA: &str = "ab6e0302-903f-4143-8626-12509431f43e";
+/// KiCad 10.0.8's answers for the teardrop board's zones (three teardrop
+/// zones and three pours) and its pads and via; see the README beside them.
+const TEARDROP_ZONES: &[u8] =
+    include_bytes!("../../../copperpour-ipc/tests/fixtures/teardrops_kicad10.zones.ipc.bin");
+const TEARDROP_COPPER: &[u8] =
+    include_bytes!("../../../copperpour-ipc/tests/fixtures/teardrops_kicad10.ipc.bin");
+/// KiCad 10.0.8's answer for the two zones of royalblue.kicad_pcb whose
+/// outlines are arcs; see the README beside it.
+const ARC_ZONES: &[u8] = include_bytes!("../../tests/fixtures/models-3d/royalblue.zones.ipc.bin");
+/// royalblue.kicad_pcb's zone 5735a8ec-4c09-4701-8363-571f8dfc4353, B.Cu: KiCad
+/// 10.0.8's message for an outline of eight arc nodes, quarter circles of 0.25
+/// mm radius that round its corners, six convex and two concave, with the
+/// straight edges between them implied, in a box (146.88, 99.16) to (150.18,
+/// 109.06) mm. Its corner at (150.18, 109.06) mm is the arc from (149.93,
+/// 109.06) through (150.106777, 108.986777) to (150.18, 108.81) mm about
+/// (149.93, 108.81) mm.
+const ARC_ZONE: &str = "5735a8ec-4c09-4701-8363-571f8dfc4353";
+/// The kind the served call returns for a read that fails.
+const READ_FAILURE: &str = "handler_error";
+/// KiCad 10.0.8's answer for a zone on F.SilkS: a zone on no copper layer is
+/// a graphical zone (`ZONE::Serialize`, `pcbnew/zone.cpp:262-265`), which
+/// `transform_pcb_items` moves. Its net is what KiCad sends, a net of no name;
+/// see the README beside it.
+const GRAPHICAL_ZONE: &[u8] = include_bytes!("../../tests/fixtures/zone_graphical_kicad10.ipc.bin");
+/// KiCad 10.0.8's answer for a copper zone on F.Cu on no net; see the README
+/// beside it.
+const COPPER_ZONE_NO_NET: &[u8] =
+    include_bytes!("../../tests/fixtures/zone_copper_no_net_kicad10.ipc.bin");
 /// The board's eight vias, in UUID order.
 const VIAS: [&str; 8] = [
     "396ccf33-8665-426c-aba1-4d97b1a40401",
@@ -291,15 +329,15 @@ async fn a_block_is_one_read_of_its_footprints_vias_and_tracks() {
     assert_eq!(body["unavailable"], json!([]));
     assert_eq!(body["complete"], true);
     assert_eq!(body["source"], "ipc");
-    // One tool call reads the board text, the four kinds in one request,
-    // each of the other eight classes the bounds read lists, generators and
-    // groups, every box in one request, and the board text again: 14
+    // One tool call reads the board text, the five kinds in one request,
+    // each of the other seven classes the bounds read lists, generators and
+    // groups, every box in one request, and the board text again: 13
     // requests. The double refuses generators before they reach this record.
     let sent = scene.sent();
     let count = |name: &str| sent.iter().filter(|sent| *sent == name).count();
-    assert_eq!(sent.len(), 13, "{sent:?}");
+    assert_eq!(sent.len(), 12, "{sent:?}");
     assert_eq!(count("SaveDocumentToString"), 2, "{sent:?}");
-    assert_eq!(count("GetItems"), 10, "{sent:?}");
+    assert_eq!(count("GetItems"), 9, "{sent:?}");
     assert_eq!(count("GetBoundingBox"), 1, "{sent:?}");
     let bytes = serde_json::to_vec(&body).unwrap().len();
     eprintln!(
@@ -741,7 +779,7 @@ async fn a_layer_that_is_not_a_copper_layer_of_the_board_is_refused() {
 }
 
 #[tokio::test]
-async fn rows_come_footprints_by_reference_then_vias_then_tracks_then_arcs() {
+async fn rows_come_footprints_by_reference_then_vias_tracks_arcs_and_zones() {
     let scene = Scene::new(Kicad::board()).await;
     let board = region([80.0, 80.0, 162.0, 142.0]);
     // U1's UUID comes before R2's; its reference after.
@@ -751,13 +789,25 @@ async fn rows_come_footprints_by_reference_then_vias_then_tracks_then_arcs() {
     assert_eq!(uuids(&body, "footprints"), [R1, R2, U1]);
     assert_eq!(uuids(&body, "vias"), VIAS);
     assert_eq!(uuids(&body, "arcs"), [ARC_200, ARC_90, ARC_135]);
+    // Rule areas are zones, in the same order.
+    assert_eq!(
+        uuids(&body, "zones"),
+        [
+            ZONE_TWO_LAYERS,
+            ZONE_GND,
+            ZONE_LOCKED,
+            RULE_AREA_LOCKED,
+            RULE_AREA,
+            ZONE_GROUPED
+        ]
+    );
     let body = scene
         .query(json!({"region": board, "match": "intersecting", "limit": 4}))
         .await;
     assert_eq!(uuids(&body, "footprints"), [R1, R2, U1]);
     assert_eq!(uuids(&body, "vias"), VIAS[..1]);
     assert_eq!(uuids(&body, "tracks"), Vec::<String>::new());
-    assert_eq!((&body["shown"], &body["total"]), (&json!(4), &json!(23)));
+    assert_eq!((&body["shown"], &body["total"]), (&json!(4), &json!(29)));
     // The U1 block and arc_r2_90 and arc_r4.5_135, whole; a limit cuts the
     // arcs first.
     let block = region([121.0, 87.5, 149.5, 102.0]);
@@ -968,6 +1018,12 @@ async fn refusals_add_no_issue_report() {
             "the board has no copper layer In1.Cu: its copper layers are F.Cu, B.Cu",
         ),
         (
+            Kicad::board(),
+            json!({"region": region(U1_BLOCK), "kinds": ["pad"]}),
+            "invalid_argument",
+            "\"pad\" is not one of \"footprint\", \"via\" or 3 other candidates",
+        ),
+        (
             changing,
             json!({"region": region(U1_BLOCK)}),
             "conflict",
@@ -992,7 +1048,7 @@ async fn the_same_query_gives_the_same_answer_and_only_reads() {
     let first = scene.query(args.clone()).await;
     let second = scene.query(args).await;
     assert_eq!(first, second);
-    assert_eq!(first["total"], 3 + 8 + 9 + 3);
+    assert_eq!(first["total"], 3 + 8 + 9 + 3 + 4 + 2);
     let sent = scene.sent();
     assert!(
         sent.iter().all(
@@ -1154,7 +1210,7 @@ fn the_handler_checks_the_argument_rules_the_schema_states() {
             "region.x_min",
         ),
         (json!({"region": at, "match": "near"}), "match"),
-        (json!({"region": at, "kinds": ["zone"]}), "kinds[0]"),
+        (json!({"region": at, "kinds": ["pad"]}), "kinds[0]"),
         (json!({"region": at, "kinds": "via"}), "kinds"),
         (json!({"region": at, "nets": [1]}), "nets[0]"),
         (json!({"region": at, "references": [null]}), "references[0]"),
@@ -1178,4 +1234,790 @@ fn the_handler_checks_the_argument_rules_the_schema_states() {
         let body: Value = serde_json::from_str(text).unwrap();
         assert_eq!(body["error"]["field"], field, "{args}: {body}");
     }
+}
+
+/// The zones of the transform board's capture, by UUID.
+fn zone(kicad: &Kicad, id: &str) -> Zone {
+    kicad
+        .items
+        .iter()
+        .filter(|any| any_type_name(any) == ZONE)
+        .map(|any| Zone::decode(any.value.as_slice()).unwrap())
+        .find(|zone| zone.id.as_ref().is_some_and(|zone| zone.value == id))
+        .unwrap_or_else(|| panic!("no zone {id}"))
+}
+
+/// Query zones only, of a region and a match.
+async fn zones_in(scene: &Scene, area: [f64; 4], matching: &str) -> Value {
+    scene
+        .query(json!({"region": region(area), "match": matching, "kinds": ["zone"]}))
+        .await
+}
+
+#[tokio::test]
+async fn zones_are_listed_by_uuid_with_their_kind_and_rows() {
+    let scene = Scene::new(Kicad::board()).await;
+    let body = scene
+        .query(json!({"region": region([110.0, 108.0, 148.0, 136.0]), "kinds": ["zone"]}))
+        .await;
+    assert_eq!(
+        uuids(&body, "zones"),
+        [
+            ZONE_TWO_LAYERS,
+            ZONE_GND,
+            ZONE_LOCKED,
+            RULE_AREA_LOCKED,
+            RULE_AREA,
+            ZONE_GROUPED
+        ]
+    );
+    assert_eq!(body["total"], 6);
+    assert_eq!(body["crossing_count"], 0);
+    assert_eq!(
+        body["zones"][1],
+        json!({"uuid": ZONE_GND, "kind": "copper", "name": "ZONE_GND", "net": "GND",
+            "layers": ["F.Cu"], "locked": false})
+    );
+    assert_eq!(body["zones"][0]["layers"], json!(["F.Cu", "B.Cu"]));
+    // KiCad's message carries no zone's lock; the board text does.
+    assert_eq!(body["zones"][2]["locked"], true);
+    assert_eq!(body["zones"][5]["locked"], false);
+    // A rule area is a zone of its own kind, and has no net.
+    assert_eq!(
+        body["zones"][4],
+        json!({"uuid": RULE_AREA, "kind": "rule_area", "name": "RULE_AREA",
+            "layers": ["F.Cu", "B.Cu"], "locked": false})
+    );
+    assert_eq!(body["zones"][3]["locked"], true);
+}
+
+#[tokio::test]
+async fn a_zone_is_its_outline_less_its_cutouts() {
+    let scene = Scene::new(Kicad::board()).await;
+    // zone_gnd: outline (112, 110) to (128, 124) mm, cutout (118, 115) to
+    // (122, 119) mm.
+    for (area, listed, why) in [
+        (
+            [119.0, 116.0, 121.0, 118.0],
+            false,
+            "wholly inside the cutout",
+        ),
+        (
+            [118.0, 116.0, 119.0, 118.0],
+            true,
+            "inside the cutout, touching its closing edge",
+        ),
+        (
+            [113.0, 116.0, 114.0, 117.0],
+            true,
+            "in the copper left of the cutout, clear of every edge",
+        ),
+        // The outline's closing edge, x = 112 mm from (112, 124) to (112, 110),
+        // crosses this region with no vertex in it. KiCad's chain joins the last
+        // vertex of the outline to the cutout's first, not to the outline's own
+        // first (`ZONE::HitTest`, `pcbnew/zone.cpp:860-874`), so it tests no
+        // closing edge and takes no zone for this region.
+        (
+            [111.0, 113.0, 113.0, 114.0],
+            true,
+            "across the outline's closing edge alone",
+        ),
+        // A straight edge of a ring with no arc is not widened.
+        (
+            [110.0, 115.0, 111.99995, 116.0],
+            false,
+            "50 nm outside a straight edge",
+        ),
+        (
+            [116.0, 114.0, 124.0, 120.0],
+            true,
+            "around the cutout, in the copper",
+        ),
+        ([126.0, 122.0, 130.0, 126.0], true, "across the outline"),
+        (
+            [128.0, 112.0, 130.0, 114.0],
+            true,
+            "touching the outline from outside",
+        ),
+        ([129.0, 100.0, 131.0, 101.0], false, "clear of it"),
+        ([111.0, 109.0, 129.0, 125.0], true, "around the whole zone"),
+    ] {
+        let body = zones_in(&scene, area, "intersecting").await;
+        let found = uuids(&body, "zones");
+        assert_eq!(
+            found.iter().any(|id| id == ZONE_GND),
+            listed,
+            "{why}: {body}"
+        );
+    }
+    // Inside is the whole outline in the region; each other meeting is a
+    // crossing, listed under intersecting only.
+    let body = zones_in(&scene, [110.0, 108.0, 130.0, 126.0], "intersecting").await;
+    assert_eq!(body["zones"][0]["relation"], "inside");
+    assert_eq!(body["crossing_count"], 0);
+    let body = zones_in(&scene, [110.0, 108.0, 130.0, 126.0], "contained").await;
+    assert_eq!(uuids(&body, "zones"), [ZONE_GND]);
+    let body = zones_in(&scene, [110.0, 108.0, 127.9, 126.0], "contained").await;
+    assert_eq!(uuids(&body, "zones"), Vec::<String>::new());
+    let body = zones_in(&scene, [126.0, 122.0, 130.0, 126.0], "intersecting").await;
+    assert_eq!(body["zones"][0]["relation"], "crossing");
+    assert_eq!(body["crossing_count"], 1);
+}
+
+/// A region wholly inside a zone's copper, clear of every edge. Under
+/// `contained` the pour is not inside it: it is not listed, and counts in
+/// `crossing_count`. KiCad's crossing selection (`ZONE::HitTest`,
+/// `pcbnew/zone.cpp:860-874`, at 10.0.8) walks a chain of vertices and tests
+/// each against the rectangle with the segment to the next, never the zone's
+/// interior, so it selects no zone for such a rectangle; the zone's area
+/// meets the region, so Copperpour lists it under `intersecting`.
+#[tokio::test]
+async fn a_region_wholly_inside_a_zones_copper_is_a_crossing_listed_only_when_intersecting() {
+    let scene = Scene::new(Kicad::board()).await;
+    let area = [113.0, 120.0, 115.0, 122.0];
+    let body = zones_in(&scene, area, "contained").await;
+    assert_eq!(uuids(&body, "zones"), Vec::<String>::new());
+    assert_eq!(body["total"], 0);
+    assert_eq!(body["crossing_count"], 1);
+    let body = zones_in(&scene, area, "intersecting").await;
+    assert_eq!(uuids(&body, "zones"), [ZONE_GND]);
+    assert_eq!(body["zones"][0]["relation"], "crossing");
+    assert_eq!(body["crossing_count"], 1);
+}
+
+#[tokio::test]
+async fn the_cached_fill_is_never_the_extent() {
+    let scene = Scene::new(Kicad::board()).await;
+    // zone_gnd's fill has a void of about 0.7 mm radius round zone_signal_via
+    // at (114, 112) mm. The outline has none there.
+    let body = scene
+        .query(json!({"region": region([113.8, 111.8, 114.2, 112.2]),
+            "match": "intersecting", "kinds": ["zone", "via"]}))
+        .await;
+    assert_eq!(uuids(&body, "zones"), [ZONE_GND]);
+    assert_eq!(
+        uuids(&body, "vias"),
+        ["396ccf33-8665-426c-aba1-4d97b1a40401"]
+    );
+}
+
+/// The zones of the whole board, with a filter.
+async fn filtered_zones(scene: &Scene, filter: Value) -> Value {
+    let mut args = json!({"region": region([80.0, 80.0, 162.0, 142.0]),
+        "kinds": ["zone"]});
+    for (key, value) in filter.as_object().unwrap() {
+        args[key] = value.clone();
+    }
+    scene.query(args).await
+}
+
+/// `nets` selects copper by its net, `""` for copper on none. A rule area and a
+/// graphical zone are not copper, so each is left out of every filter, though
+/// KiCad gives the captured graphical zone the unconnected net. The captured
+/// copper zone on no net is what `[""]` selects.
+#[tokio::test]
+async fn nets_match_a_copper_zones_net_and_leave_rule_areas_and_graphical_zones_out() {
+    let no_net = "6c1aa521-193e-40fe-925b-be5e40246a12";
+    let mut kicad = Kicad::board();
+    for capture in [GRAPHICAL_ZONE, COPPER_ZONE_NO_NET] {
+        kicad
+            .items
+            .extend(commands::GetItemsResponse::decode(capture).unwrap().items);
+    }
+    let scene = Scene::new(kicad).await;
+    let body = filtered_zones(&scene, json!({"nets": ["GND"]})).await;
+    assert_eq!(
+        uuids(&body, "zones"),
+        [ZONE_TWO_LAYERS, ZONE_GND, ZONE_LOCKED, ZONE_GROUPED]
+    );
+    let body = filtered_zones(&scene, json!({"nets": ["ZONE_SIGNAL"]})).await;
+    assert_eq!(body["total"], 0);
+    // The rule areas and the graphical zone are not matched by the empty name.
+    let body = filtered_zones(&scene, json!({"nets": [""]})).await;
+    assert_eq!(uuids(&body, "zones"), [no_net], "{body}");
+    assert_eq!(body["zones"][0]["net"], "");
+}
+
+#[tokio::test]
+async fn layers_match_any_layer_of_a_zone_or_rule_area() {
+    let scene = Scene::new(Kicad::board()).await;
+    let body = filtered_zones(&scene, json!({"layers": ["B.Cu"]})).await;
+    // A rule area on both copper layers matches each.
+    assert_eq!(
+        uuids(&body, "zones"),
+        [
+            ZONE_TWO_LAYERS,
+            ZONE_LOCKED,
+            RULE_AREA_LOCKED,
+            RULE_AREA,
+            ZONE_GROUPED
+        ]
+    );
+    let body = filtered_zones(&scene, json!({"layers": ["F.Cu"]})).await;
+    assert_eq!(
+        uuids(&body, "zones"),
+        [ZONE_TWO_LAYERS, ZONE_GND, RULE_AREA_LOCKED, RULE_AREA]
+    );
+}
+
+#[tokio::test]
+async fn references_leave_zones_and_rule_areas_out() {
+    let scene = Scene::new(Kicad::board()).await;
+    let body = filtered_zones(&scene, json!({"references": ["R1"]})).await;
+    assert_eq!(body["total"], 0);
+}
+
+#[tokio::test]
+async fn geometry_adds_the_polygons_as_kicad_sent_them() {
+    let scene = Scene::new(Kicad::board()).await;
+    let body = scene
+        .query(json!({"region": region([110.0, 108.0, 148.0, 136.0]), "kinds": ["zone"]}))
+        .await;
+    assert!(body["zones"][1].get("polygons").is_none(), "{body}");
+    let body = scene
+        .query(json!({"region": region([110.0, 108.0, 148.0, 136.0]),
+            "kinds": ["zone"], "geometry": true}))
+        .await;
+    let corners = |x0: f64, y0: f64, x1: f64, y1: f64| json!([{"x": x0, "y": y0}, {"x": x1, "y": y0}, {"x": x1, "y": y1}, {"x": x0, "y": y1}]);
+    assert_eq!(
+        body["zones"][1]["polygons"],
+        json!([{"outline": corners(112.0, 110.0, 128.0, 124.0),
+            "holes": [corners(118.0, 115.0, 122.0, 119.0)]}])
+    );
+    assert_eq!(
+        body["zones"][4]["polygons"],
+        json!([{"outline": corners(132.0, 110.0, 138.0, 116.0), "holes": []}])
+    );
+    // The outline is the geometry: no box beside it.
+    assert!(body["zones"][1].get("box").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn teardrop_zones_go_with_their_copper_and_are_never_listed_or_counted() {
+    // KiCad 10.0.8's answers for the teardrop board: three teardrop zones and
+    // three pours, and its via, which two of the teardrops are built on. Its
+    // pads belong to footprints this board does not hold.
+    let listed = |bytes: &[u8]| commands::GetItemsResponse::decode(bytes).unwrap().items;
+    let mut kicad = Kicad::board();
+    kicad.items.extend(listed(TEARDROP_ZONES));
+    kicad.items.extend(
+        listed(TEARDROP_COPPER)
+            .into_iter()
+            .filter(|any| any_type_name(any) == VIA),
+    );
+    let scene = Scene::new(kicad).await;
+    let body = scene
+        .query(json!({"region": region([104.0, 49.0, 106.0, 51.0]), "match": "intersecting"}))
+        .await;
+    assert_eq!(body["vias"].as_array().unwrap().len(), 1, "{body}");
+    // The two planes cover the via; none of the teardrop zones, which lie
+    // within it, is a row.
+    assert_eq!(
+        uuids(&body, "zones"),
+        [
+            "23dd58c9-cac9-4c22-9308-cba8abec69d3",
+            "aa5cbc9e-2755-49b9-b5bf-6e2d718a6385",
+        ]
+    );
+    assert_eq!(body["total"], 3);
+    assert_eq!(body["not_covered"], json!({}));
+    assert_eq!(body["complete"], true, "{body}");
+}
+
+/// KiCad 10.0.8 never sends a zone of a type but copper, graphical, rule area
+/// and teardrop (`ZONE::Serialize`, `pcbnew/zone.cpp:258-265`), so the test
+/// makes one by setting the type of a zone's message to unknown, and another
+/// to a number the enum lacks. The read fails, as `list_zones` does for
+/// them, filing one pending issue report that is sent to no one.
+#[tokio::test]
+async fn a_zone_of_a_type_kicad_never_sends_fails_the_read() {
+    let id = "00000000-0000-0000-0000-000000000653";
+    for (kind, says) in [
+        (ZoneType::ZtUnknown as i32, "unsupported KiCad type"),
+        (99, "unknown KiCad type 99"),
+    ] {
+        let mut kicad = Kicad::board();
+        let mut odd = zone(&kicad, ZONE_GND);
+        odd.id = Some(Kiid { value: id.into() });
+        odd.r#type = kind;
+        kicad.items.push(pack_any(&odd, ZONE));
+        let scene = Scene::new(kicad).await;
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&scene.handler);
+        let (error, body) = scene
+            .call(json!({"region": region([110.0, 108.0, 130.0, 126.0])}))
+            .await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], READ_FAILURE, "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains(id) && message.contains(says), "{body}");
+        #[cfg(feature = "issue-reporting")]
+        {
+            assert_eq!(reporter.list_pending().len(), 1, "{body}");
+            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0, "{body}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_graphical_zone_is_listed_as_a_zone_of_its_kind() {
+    let id = "6dfd90bb-41a5-402e-8389-0d1e1490fe66";
+    let mut kicad = Kicad::board();
+    kicad.items.extend(
+        commands::GetItemsResponse::decode(GRAPHICAL_ZONE)
+            .unwrap()
+            .items,
+    );
+    let scene = Scene::new(kicad).await;
+    let body = zones_in(&scene, [149.0, 99.0, 157.0, 105.0], "contained").await;
+    assert_eq!(uuids(&body, "zones"), [id]);
+    assert_eq!(body["zones"][0]["kind"], "graphical");
+    assert_eq!(body["zones"][0]["layers"], json!(["F.SilkS"]));
+    assert!(body["zones"][0].get("net").is_none(), "{body}");
+}
+
+/// A board file cannot hold a zone of two polygons: its writer prints the
+/// first, outline and holes, as `(polygon ...)` chains
+/// (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:3063-3073`) and its
+/// parser makes every later chain a hole
+/// (`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp:8435-8437`,
+/// `ZONE::AddPolygon`, `pcbnew/zone.cpp:1246-1257`). A live KiCad can send one after an API
+/// create (`UnpackPolySet`, `common/api/api_utils.cpp:201-217`; each polygon is
+/// a `PolygonWithHoles` of the message, `PackPolySet`, 177-198), so no capture
+/// holds it and the test gives zone_gnd's message two.
+#[tokio::test]
+async fn a_zone_of_two_outlines_meets_the_region_by_either() {
+    let mut kicad = Kicad::board();
+    let id = "00000000-0000-0000-0000-000000000654";
+    let mut two = zone(&kicad, ZONE_GND);
+    two.id = Some(Kiid { value: id.into() });
+    let square = |x0: f64, y0: f64, x1: f64, y1: f64| PolygonWithHoles {
+        outline: Some(PolyLine {
+            nodes: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                .into_iter()
+                .map(
+                    |(x, y)| copperpour_ipc::gen::kiapi::common::types::PolyLineNode {
+                        geometry: Some(NodeGeometry::Point(copperpour_ipc::builders::vec2(x, y))),
+                    },
+                )
+                .collect(),
+            closed: true,
+        }),
+        holes: Vec::new(),
+    };
+    two.outline = Some(PolySet {
+        polygons: vec![
+            square(150.0, 100.0, 154.0, 104.0),
+            square(158.0, 100.0, 162.0, 104.0),
+        ],
+    });
+    kicad.items.push(pack_any(&two, ZONE));
+    let scene = Scene::new(kicad).await;
+    let listed = |area: [f64; 4], matching: &str| {
+        let scene = &scene;
+        let matching = matching.to_string();
+        async move {
+            let body = zones_in(scene, area, &matching).await;
+            uuids(&body, "zones") == [id]
+        }
+    };
+    // Either polygon alone meets the region; the gap between them does not.
+    assert!(listed([149.0, 99.0, 155.0, 105.0], "intersecting").await);
+    assert!(listed([157.0, 99.0, 163.0, 105.0], "intersecting").await);
+    // Wholly inside the first polygon, clear of every edge.
+    assert!(listed([151.0, 101.0, 152.0, 102.0], "intersecting").await);
+    assert!(!listed([155.0, 99.0, 157.0, 105.0], "intersecting").await);
+    // Contained holds every outline.
+    assert!(!listed([157.0, 99.0, 163.0, 105.0], "contained").await);
+    assert!(listed([149.0, 99.0, 163.0, 105.0], "contained").await);
+}
+
+/// KiCad's message always has an outline (`ZONE::Serialize`); a zone without
+/// one, or whose polygon has no vertices, cannot be placed, so the read fails
+/// and names it.
+#[tokio::test]
+async fn a_zone_without_an_outline_fails_the_read() {
+    let empty = PolySet {
+        polygons: vec![PolygonWithHoles {
+            outline: Some(PolyLine {
+                nodes: Vec::new(),
+                closed: true,
+            }),
+            holes: Vec::new(),
+        }],
+    };
+    for (outline, id) in [
+        (None, "00000000-0000-0000-0000-000000000655"),
+        (Some(empty), "00000000-0000-0000-0000-000000000657"),
+    ] {
+        let mut kicad = Kicad::board();
+        let mut bare = zone(&kicad, ZONE_GND);
+        bare.id = Some(Kiid { value: id.into() });
+        bare.outline = outline;
+        kicad.items.push(pack_any(&bare, ZONE));
+        let scene = Scene::new(kicad).await;
+        let (error, body) = scene
+            .call(json!({"region": region([110.0, 108.0, 130.0, 126.0]), "kinds": ["zone"]}))
+            .await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], READ_FAILURE, "{body}");
+        assert!(body["message"].as_str().unwrap().contains(id), "{body}");
+        assert!(
+            body["message"].as_str().unwrap().contains("has no outline"),
+            "{body}"
+        );
+    }
+}
+
+/// A node with no geometry, or an arc node lacking a point, is not a ring
+/// the query can read: the read fails through `ring_points`, and names the zone.
+#[tokio::test]
+async fn a_zone_ring_that_cannot_be_read_fails_the_read() {
+    use copperpour_ipc::gen::kiapi::common::types::{ArcStartMidEnd, PolyLineNode};
+    let vertex = |x: f64, y: f64| PolyLineNode {
+        geometry: Some(NodeGeometry::Point(copperpour_ipc::builders::vec2(x, y))),
+    };
+    let blank = PolyLineNode { geometry: None };
+    let arc = |mid: bool| PolyLineNode {
+        geometry: Some(NodeGeometry::Arc(ArcStartMidEnd {
+            start: Some(copperpour_ipc::builders::vec2(113.0, 112.0)),
+            mid: mid.then(|| copperpour_ipc::builders::vec2(114.0, 111.0)),
+            end: Some(copperpour_ipc::builders::vec2(115.0, 112.0)),
+        })),
+    };
+    for (nodes, id, says) in [
+        (
+            vec![vertex(112.0, 110.0), blank, vertex(128.0, 124.0)],
+            "00000000-0000-0000-0000-000000000658",
+            "a node has no geometry",
+        ),
+        (
+            vec![vertex(112.0, 110.0), arc(false), vertex(128.0, 124.0)],
+            "00000000-0000-0000-0000-000000000659",
+            "an arc node lacks a start, mid or end point",
+        ),
+    ] {
+        let mut kicad = Kicad::board();
+        let mut broken = zone(&kicad, ZONE_GND);
+        broken.id = Some(Kiid { value: id.into() });
+        broken.outline = Some(PolySet {
+            polygons: vec![PolygonWithHoles {
+                outline: Some(PolyLine {
+                    nodes,
+                    closed: true,
+                }),
+                holes: Vec::new(),
+            }],
+        });
+        kicad.items.push(pack_any(&broken, ZONE));
+        let scene = Scene::new(kicad).await;
+        let (error, body) = scene
+            .call(json!({"region": region([110.0, 108.0, 130.0, 126.0]), "kinds": ["zone"]}))
+            .await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], READ_FAILURE, "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains(id) && message.contains(says), "{body}");
+    }
+}
+
+/// KiCad lists each zone once; a UUID twice fails the read, as for any item.
+#[tokio::test]
+async fn a_zone_uuid_listed_twice_fails_the_read() {
+    let mut kicad = Kicad::board();
+    let again = zone(&kicad, ZONE_GND);
+    kicad.items.push(pack_any(&again, ZONE));
+    let scene = Scene::new(kicad).await;
+    let (error, body) = scene
+        .call(json!({"region": region([110.0, 108.0, 130.0, 126.0]), "kinds": ["zone"]}))
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], READ_FAILURE, "{body}");
+    assert!(
+        body["message"].as_str().unwrap().contains("listed twice"),
+        "{body}"
+    );
+}
+
+/// A copper zone without a UUID: the read fails as it does for any item
+/// without one.
+#[tokio::test]
+async fn a_zone_without_a_uuid_fails_the_read() {
+    let mut kicad = Kicad::board();
+    let mut nameless = zone(&kicad, ZONE_GND);
+    nameless.id = None;
+    kicad.items.push(pack_any(&nameless, ZONE));
+    let scene = Scene::new(kicad).await;
+    let (error, body) = scene
+        .call(json!({"region": region([110.0, 108.0, 130.0, 126.0]), "kinds": ["zone"]}))
+        .await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], READ_FAILURE, "{body}");
+    assert!(
+        body["message"].as_str().unwrap().contains("without a UUID"),
+        "{body}"
+    );
+}
+
+/// A board text that does not parse cannot give a zone's lock: the rows are
+/// listed, each with a null lock, as for a zone the text lacks.
+#[tokio::test]
+async fn a_board_text_that_does_not_parse_gives_zones_a_null_lock() {
+    let mut kicad = Kicad::board();
+    kicad.texts = vec!["(kicad_pcb (version".to_string()];
+    let scene = Scene::new(kicad).await;
+    let body = zones_in(&scene, [110.0, 108.0, 130.0, 126.0], "contained").await;
+    let rows = body["zones"].as_array().unwrap();
+    assert!(!rows.is_empty(), "{body}");
+    assert!(rows.iter().all(|row| row["locked"].is_null()), "{body}");
+}
+
+/// The lock comes from the board text; a zone whose UUID that text does not
+/// hold has none to report. The test gives zone_gnd's message a UUID the
+/// fixture's text lacks. A live KiCad sends the items and the text from one
+/// board state, so this models the lookup finding nothing, not an unsaved zone.
+#[tokio::test]
+async fn a_zone_the_board_text_lacks_has_a_null_lock() {
+    let mut kicad = Kicad::board();
+    let id = "00000000-0000-0000-0000-000000000659";
+    let mut unsaved = zone(&kicad, ZONE_GND);
+    unsaved.id = Some(Kiid { value: id.into() });
+    kicad.items.push(pack_any(&unsaved, ZONE));
+    let scene = Scene::new(kicad).await;
+    let body = zones_in(&scene, [110.0, 108.0, 130.0, 126.0], "contained").await;
+    let row = body["zones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["uuid"] == id)
+        .unwrap();
+    assert!(row["locked"].is_null(), "{row}");
+}
+
+/// Run only on a disposable copy of the fixture board open in pcbnew: it
+/// moves the zones, rule areas and via this query lists in a block around
+/// zone_gnd and its cutout with `transform_pcb_items`, compares their outlines
+/// with pcbnew's own move in `oracle.json`, takes the move back with one KiCad
+/// undo, checks the board text is as found, and never saves.
+/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_TRANSFORM_FIXTURE=... cargo test -p copperpour-core
+/// --locked live_queried_zones_move_with_their_block -- --ignored --nocapture
+#[tokio::test]
+#[ignore = "requires a disposable copy of the kinds board open in pcbnew and its API socket"]
+async fn live_queried_zones_move_with_their_block() {
+    let path = std::path::PathBuf::from(
+        std::env::var("COPPERPOUR_LIVE_TRANSFORM_FIXTURE")
+            .expect("name a disposable copy of the kinds board, open in pcbnew"),
+    );
+    let address = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET");
+    let handler = McpHandler::new(crate::tools::ServerConfig {
+        ipc_address: address.clone(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    // The tool's answer, and whether it was an error.
+    let call = |name: &str, mut args: Value| {
+        args["board"] = json!(path);
+        let message = json!({"jsonrpc": "2.0", "id": 653, "method": "tools/call",
+            "params": {"name": name, "arguments": args}});
+        let handler = &handler;
+        async move {
+            let result = handler
+                .handle_message(message)
+                .await
+                .unwrap()
+                .result
+                .unwrap();
+            let text = result["content"][0]["text"].as_str().unwrap();
+            let body = serde_json::from_str(text).unwrap_or_else(|_| json!({"message": text}));
+            (result["isError"] == true, body)
+        }
+    };
+    let oracle: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/pcb_item_transform_kicad10/oracle.json"
+    ))
+    .unwrap();
+    // Each listed zone's outline and cutouts in nm, by UUID, in pcbnew's
+    // oracle form: the outline's points, and each cutout's.
+    let outlines = |body: &Value| -> BTreeMap<String, Value> {
+        let nm = |p: &Value| {
+            let at = |axis: &str| (p[axis].as_f64().unwrap() * 1e6).round() as i64;
+            json!([at("x"), at("y")])
+        };
+        let line = |line: &Value| Value::Array(line.as_array().unwrap().iter().map(nm).collect());
+        let mut out = BTreeMap::new();
+        for row in body["zones"].as_array().unwrap() {
+            let polygon = &row["polygons"][0];
+            out.insert(
+                row["uuid"].as_str().unwrap().to_string(),
+                json!({
+                    "outline": line(&polygon["outline"]),
+                    "holes": polygon["holes"].as_array().unwrap().iter().map(line).collect::<Vec<_>>(),
+                }),
+            );
+        }
+        out
+    };
+    let pcbnew = |case: &str, ids: &[String]| -> BTreeMap<String, Value> {
+        ids.iter()
+            .map(|id| {
+                let item = &oracle["cases"][case][id];
+                (
+                    id.clone(),
+                    json!({"outline": item["outline"], "holes": item["holes"]}),
+                )
+            })
+            .collect()
+    };
+    let [x0, y0, x1, y1] = [110.0, 108.0, 148.0, 126.0];
+    let asked = |area: [f64; 4]| json!({"region": region(area), "kinds": ["via", "zone"], "geometry": true});
+    let (error, found) = call("query_pcb_items", asked([x0, y0, x1, y1])).await;
+    assert!(!error, "{found}");
+    assert_eq!(
+        uuids(&found, "zones"),
+        [
+            ZONE_TWO_LAYERS,
+            ZONE_GND,
+            ZONE_LOCKED,
+            RULE_AREA_LOCKED,
+            RULE_AREA
+        ]
+    );
+    assert_eq!(
+        uuids(&found, "vias"),
+        ["396ccf33-8665-426c-aba1-4d97b1a40401"]
+    );
+    // The locked zone and rule area stay where they are: the query says so.
+    let mut ids = Vec::new();
+    for key in ["zones", "vias"] {
+        for row in found[key].as_array().unwrap() {
+            if row["locked"] == false {
+                ids.push(row["uuid"].as_str().unwrap().to_string());
+            }
+        }
+    }
+    assert_eq!(ids.len(), 4, "{found}");
+    let zone_ids: Vec<String> = ids
+        .iter()
+        .filter(|id| *id != "396ccf33-8665-426c-aba1-4d97b1a40401")
+        .cloned()
+        .collect();
+    let held = outlines(&found);
+    for id in &zone_ids {
+        assert_eq!(
+            held[id],
+            pcbnew("held", std::slice::from_ref(id))[id],
+            "{id}"
+        );
+    }
+    let (x, y) = (
+        oracle["offset_nm"][0].as_i64().unwrap(),
+        oracle["offset_nm"][1].as_i64().unwrap(),
+    );
+    let (dx, dy) = (nm_to_mm(x), nm_to_mm(y));
+    let args = json!({"uuids": ids, "offset": {"x": dx, "y": dy}});
+    let (error, plan) = call("transform_pcb_items", args.clone()).await;
+    assert!(!error, "{plan}");
+    let mut apply = args;
+    apply["dry_run"] = json!(false);
+    apply["expected_plan_revision"] = plan["plan_revision"].clone();
+    let (error, applied) = call("transform_pcb_items", apply).await;
+    assert!(!error, "{applied}");
+    let moved = call(
+        "query_pcb_items",
+        asked([x0 + dx, y0 + dy, x1 + dx, y1 + dy]),
+    )
+    .await;
+    KiCadIpcClient::new(address)
+        .run_action("common.Interactive.undo")
+        .unwrap();
+    let (error, undone) = call("query_pcb_items", asked([x0, y0, x1, y1])).await;
+    assert!(!error, "{undone}");
+    let (error, moved) = moved;
+    assert!(!error, "{moved}");
+    let after = outlines(&moved);
+    for id in &zone_ids {
+        assert_eq!(
+            after[id],
+            pcbnew("offset", std::slice::from_ref(id))[id],
+            "{id}"
+        );
+    }
+    assert_eq!(undone["revision"], found["revision"]);
+}
+
+#[tokio::test]
+async fn an_outline_arc_is_the_arc_widened_by_the_chord_error_not_its_box() {
+    let mut kicad = Kicad::board();
+    kicad
+        .items
+        .extend(commands::GetItemsResponse::decode(ARC_ZONES).unwrap().items);
+    let scene = Scene::new(kicad).await;
+    let listed = |area: [f64; 4]| {
+        let scene = &scene;
+        async move {
+            let body = zones_in(scene, area, "intersecting").await;
+            let found = uuids(&body, "zones");
+            found.contains(&ARC_ZONE.to_string())
+        }
+    };
+    // The region's corner lies 0.0407 mm outside the rounded corner: the
+    // zone's box, which KiCad's crossing selection tests first, meets this
+    // region; the zone does not.
+    assert!(!listed([150.15, 109.0, 150.3, 109.15]).await);
+    // This region's corner lies 0.03 mm inside the corner's copper.
+    assert!(listed([150.10, 108.95, 150.3, 109.2]).await);
+    // The mid of the corner's arc is a point of the chords; a corner of the
+    // region 50 nm outside the arc there meets the chords widened by their
+    // 100 nm chord error, one 150 nm outside does not.
+    assert!(listed([150.1068124, 108.9868124, 150.3, 109.2]).await);
+    assert!(!listed([150.106883, 108.986883, 150.3, 109.2]).await);
+    // A ring that held an arc widens its straight sides too: the left side,
+    // x = 146.88 mm, meets a region whose edge is 50 nm outside it, not one
+    // 150 nm outside.
+    assert!(listed([146.5, 107.0, 146.87995, 108.0]).await);
+    assert!(!listed([146.5, 107.0, 146.87985, 108.0]).await);
+    // The whole outline lies in a region 150 nm wider than the box on each
+    // side, not in one that is the box: the chords of its arcs are widened by
+    // the chord error, 100 nm, so KiCad's window selection, which tests the
+    // box, would list it for the second region and this does not.
+    let body = zones_in(
+        &scene,
+        [146.87985, 99.15985, 150.18015, 109.06015],
+        "contained",
+    )
+    .await;
+    assert_eq!(uuids(&body, "zones"), [ARC_ZONE]);
+    let body = zones_in(&scene, [146.88, 99.16, 150.18, 109.06], "contained").await;
+    assert_eq!(uuids(&body, "zones"), Vec::<String>::new());
+    // It crosses the region, as does the capture's other zone, which reaches
+    // into it.
+    assert_eq!(body["crossing_count"], 2);
+    // Wholly inside its copper, clear of every edge.
+    assert!(listed([147.9, 100.0, 148.1, 102.0]).await);
+}
+
+#[tokio::test]
+async fn geometry_gives_an_arc_node_as_start_mid_and_end() {
+    let mut kicad = Kicad::board();
+    kicad
+        .items
+        .extend(commands::GetItemsResponse::decode(ARC_ZONES).unwrap().items);
+    let scene = Scene::new(kicad).await;
+    let body = scene
+        .query(
+            json!({"region": region([146.0, 99.0, 151.0, 110.0]), "kinds": ["zone"],
+            "geometry": true}),
+        )
+        .await;
+    assert_eq!(uuids(&body, "zones"), [ARC_ZONE]);
+    let outline = &body["zones"][0]["polygons"][0]["outline"];
+    assert_eq!(outline.as_array().unwrap().len(), 8);
+    assert_eq!(
+        outline[0],
+        json!({"type": "arc", "start": {"x": 149.28, "y": 105.91},
+            "mid": {"x": 149.206777, "y": 106.086777},
+            "end": {"x": 149.03, "y": 106.16}})
+    );
 }
