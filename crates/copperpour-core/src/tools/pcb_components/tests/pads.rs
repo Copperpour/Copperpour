@@ -843,3 +843,323 @@ async fn live_pad_readers_refuse_incomplete_inventory_and_keep_missing_footprint
         );
     }
 }
+
+// ─── Scoping the pads: pad_numbers and nets ───────────────────────────────
+
+/// KiCad 10.0.7's own J1, `JST_SH_SM02B-SRSS-TB_1x02-1MP`: pad 1 on VCC, pad 2
+/// and two pads numbered `MP` on GND (`specctra_duplicate_mp.README.md`).
+fn j1_board() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/specctra_duplicate_mp.kicad_pcb")
+}
+
+/// J1 as KiCad holds it open: the fixture's pads, read live.
+fn live_j1() -> prost_types::Any {
+    live_footprint(
+        "J1",
+        vec![
+            live_pad("1", 105.0, 60.0, "VCC"),
+            live_pad("2", 106.0, 60.0, "GND"),
+            live_pad("MP", 104.0, 61.0, "GND"),
+            live_pad("MP", 107.0, 61.0, "GND"),
+        ],
+    )
+}
+
+/// A KiCad holding the fixture's board with J1 live, counting the item reads
+/// it answers.
+fn spawn_counting_kicad(
+    board: &Path,
+) -> (
+    crate::test_support::MockIpcServer,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use copperpour_ipc::gen::kiapi;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = asked.clone();
+    let kicad = crate::tools::pcb_board::board_mock::spawn_kicad_holding_board(board, move |c| {
+        c.type_url.ends_with("GetItems").then(|| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            copperpour_ipc::builders::pack_any(
+                &kiapi::common::commands::GetItemsResponse {
+                    header: None,
+                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                    items: vec![live_j1()],
+                },
+                "kiapi.common.commands.GetItemsResponse",
+            )
+        })
+    });
+    (kicad, asked)
+}
+
+async fn saved_j1_pads(scope: serde_json::Value) -> serde_json::Value {
+    let mut arguments = json!({ "board": j1_board(), "reference": "J1" });
+    for (key, value) in scope.as_object().unwrap() {
+        arguments[key] = value.clone();
+    }
+    let result = handle_get_component_pads(&arguments, &test_ctx())
+        .await
+        .unwrap();
+    assert!(!result.is_error, "{:?}", result.content);
+    parsed(&result)
+}
+
+fn numbers_of(body: &serde_json::Value) -> Vec<&str> {
+    body["pads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pad| pad["number"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn pad_numbers_list_only_those_pads_in_board_order() {
+    let body = saved_j1_pads(json!({ "pad_numbers": ["2", "1"] })).await;
+    assert_eq!(body["source"], "file");
+    assert_eq!(numbers_of(&body), ["1", "2"], "{body}");
+    assert_eq!(body["pad_count"], 2, "{body}");
+}
+
+#[tokio::test]
+async fn nets_list_only_the_pads_on_them() {
+    let body = saved_j1_pads(json!({ "nets": ["VCC"] })).await;
+    assert_eq!(numbers_of(&body), ["1"], "{body}");
+    assert_eq!(body["pad_count"], 1, "{body}");
+}
+
+/// The fixture's two `MP` pads are one number on two pads.
+#[tokio::test]
+async fn a_number_several_pads_share_lists_each_of_them() {
+    let body = saved_j1_pads(json!({ "pad_numbers": ["MP"] })).await;
+    assert_eq!(numbers_of(&body), ["MP", "MP"], "{body}");
+    assert_ne!(body["pads"][0]["uuid"], body["pads"][1]["uuid"], "{body}");
+    assert_eq!(body["pad_count"], 2, "{body}");
+}
+
+/// Of pads 1 and MP, only the two MP pads are on GND. Pad 1 is on VCC, so
+/// with GND it lists none.
+#[tokio::test]
+async fn given_both_a_pad_must_meet_both() {
+    let body = saved_j1_pads(json!({ "pad_numbers": ["1", "MP"], "nets": ["GND"] })).await;
+    assert_eq!(numbers_of(&body), ["MP", "MP"], "{body}");
+    assert_eq!(body["pad_count"], 2, "{body}");
+    let body = saved_j1_pads(json!({ "pad_numbers": ["1"], "nets": ["GND"] })).await;
+    assert_eq!(body["pads"], json!([]), "{body}");
+    assert_eq!(body["pad_count"], 0, "{body}");
+}
+
+/// A saved net node that cannot be read is null, and no listed net is null.
+#[tokio::test]
+async fn a_pad_whose_saved_net_is_null_is_on_no_listed_net() {
+    let tmp = tempfile::tempdir().unwrap();
+    let board = tmp.path().join("b.kicad_pcb");
+    std::fs::write(
+        &board,
+        "(kicad_pcb\n\
+         \t(footprint \"TestPad\"\n\
+         \t\t(at 100 100)\n\
+         \t\t(property \"Reference\" \"R1\")\n\
+         \t\t(pad \"1\" smd rect (at -1 0) (size 1 1) (net 1))\n\
+         \t\t(pad \"2\" smd rect (at 1 0) (size 1 1) (net \"GND\"))\n\
+         \t)\n\
+         )\n",
+    )
+    .unwrap();
+    let ask = |scope: serde_json::Value| {
+        let mut arguments = json!({ "board": board, "reference": "R1" });
+        for (key, value) in scope.as_object().unwrap() {
+            arguments[key] = value.clone();
+        }
+        async move {
+            let result = handle_get_component_pads(&arguments, &test_ctx())
+                .await
+                .unwrap();
+            assert!(!result.is_error, "{:?}", result.content);
+            parsed(&result)
+        }
+    };
+
+    let body = ask(json!({ "nets": ["GND"] })).await;
+    assert_eq!(numbers_of(&body), ["2"], "{body}");
+    let body = ask(json!({ "pad_numbers": ["1"] })).await;
+    assert_eq!(body["pads"][0]["net"], serde_json::Value::Null, "{body}");
+}
+
+#[tokio::test]
+async fn live_pads_are_listed_through_the_same_scope() {
+    let (kicad, _) = spawn_counting_kicad(&j1_board());
+    let result = handle_get_component_pads(
+        &json!({
+            "board": j1_board(), "reference": "J1",
+            "pad_numbers": ["1", "MP"], "nets": ["GND"]
+        }),
+        &ctx_talking_to(kicad.address().to_string()),
+    )
+    .await
+    .unwrap();
+    assert!(!result.is_error, "{:?}", result.content);
+    let body = parsed(&result);
+    assert_eq!(body["source"], "ipc");
+    assert_eq!(numbers_of(&body), ["MP", "MP"], "{body}");
+    assert_eq!(body["pad_count"], 2, "{body}");
+}
+
+/// A footprint KiCad holds with no pads lists none when nothing narrows it,
+/// and refuses a pad number or net, which no pad of it has.
+#[tokio::test]
+async fn a_scope_on_a_live_pad_less_footprint_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let board = tmp.path().join("b.kicad_pcb");
+    std::fs::write(&board, SAVED_BOARD_WITH_R1).unwrap();
+    let server = spawn_kicad_holding(&board, vec![live_footprint("LOGO1", vec![])]);
+    let result = handle_get_component_pads(
+        &json!({ "board": board, "reference": "LOGO1", "nets": ["GND"] }),
+        &ctx_talking_to(server.address().to_string()),
+    )
+    .await
+    .unwrap();
+    assert!(result.is_error, "{:?}", result.content);
+    let body = parsed(&result);
+    assert_eq!(body["error"]["field"], "nets", "{body}");
+    assert_eq!(
+        body["error"]["reason"], "no pad of LOGO1 is on: GND",
+        "{body}"
+    );
+}
+
+/// Served with issue reporting on, an isolated report store, capture active
+/// and automatic sending off, each refusal gives its kind, field and reason,
+/// adds no pending report and sends nothing. Only a number or a net no pad
+/// has needs the pads: a malformed option is refused before KiCad is asked.
+#[tokio::test]
+async fn refusals_name_their_field_and_add_no_report() {
+    use std::sync::atomic::Ordering;
+
+    let (kicad, asked) = spawn_counting_kicad(&j1_board());
+    let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        ipc_address: kicad.address().to_string(),
+        auto_load_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    #[cfg(feature = "issue-reporting")]
+    let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+
+    for (scope, field, reason, reads) in [
+        (
+            json!({ "pad_numbers": ["1", "9", "8"] }),
+            "pad_numbers",
+            "not on J1: 9, 8",
+            1,
+        ),
+        (
+            json!({ "nets": ["GND", "SDA"] }),
+            "nets",
+            "no pad of J1 is on: SDA",
+            1,
+        ),
+        (
+            json!({ "pad_numbers": [] }),
+            "pad_numbers",
+            "[] has less than 1 item",
+            0,
+        ),
+        (
+            json!({ "pad_numbers": ["1", "1"] }),
+            "pad_numbers",
+            "[\"1\",\"1\"] has non-unique elements",
+            0,
+        ),
+        (
+            json!({ "pad_numbers": [""] }),
+            "pad_numbers[0]",
+            "\"\" is shorter than 1 character",
+            0,
+        ),
+        (json!({ "nets": [] }), "nets", "[] has less than 1 item", 0),
+        (
+            json!({ "nets": ["GND", "GND"] }),
+            "nets",
+            "[\"GND\",\"GND\"] has non-unique elements",
+            0,
+        ),
+        (
+            json!({ "nets": [""] }),
+            "nets[0]",
+            "\"\" is shorter than 1 character",
+            0,
+        ),
+    ] {
+        let mut arguments = json!({ "board": j1_board(), "reference": "J1" });
+        for (key, value) in scope.as_object().unwrap() {
+            arguments[key] = value.clone();
+        }
+        let before = asked.load(Ordering::SeqCst);
+        let response = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "get_component_pads", "arguments": arguments }
+            }))
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(response["isError"], true, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], field, "{body}");
+        assert_eq!(body["error"]["reason"], reason, "{body}");
+        assert_eq!(asked.load(Ordering::SeqCst) - before, reads, "{body}");
+        #[cfg(feature = "issue-reporting")]
+        assert!(reporter.list_pending().is_empty(), "{body}");
+    }
+    #[cfg(feature = "issue-reporting")]
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+}
+
+/// Called directly, past the schema, a malformed option is refused, not
+/// taken as left out, before the board is read.
+#[tokio::test]
+async fn a_malformed_scope_is_refused_not_ignored() {
+    let (kicad, asked) = spawn_counting_kicad(&j1_board());
+    let ctx = ctx_talking_to(kicad.address().to_string());
+    for (option, value, reason) in [
+        ("pad_numbers", json!("1"), "expected an array of strings"),
+        ("pad_numbers", json!([1]), "every entry must be a string"),
+        ("pad_numbers", json!([]), "must not be empty"),
+        (
+            "pad_numbers",
+            json!([""]),
+            "every entry must be a non-empty string",
+        ),
+        (
+            "pad_numbers",
+            json!(["2", "1", "2"]),
+            "listed more than once: 2",
+        ),
+        ("nets", json!("GND"), "expected an array of strings"),
+        ("nets", json!([1]), "every entry must be a string"),
+        ("nets", json!([]), "must not be empty"),
+        (
+            "nets",
+            json!([""]),
+            "every entry must be a non-empty string",
+        ),
+        ("nets", json!(["GND", "GND"]), "listed more than once: GND"),
+    ] {
+        let mut arguments = json!({ "board": j1_board(), "reference": "J1" });
+        arguments[option] = value;
+        let res = handle_get_component_pads(&arguments, &ctx).await.unwrap();
+        assert!(res.is_error, "{option}");
+        let body = parsed(&res);
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], option, "{body}");
+        assert_eq!(body["error"]["reason"], reason, "{body}");
+    }
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
