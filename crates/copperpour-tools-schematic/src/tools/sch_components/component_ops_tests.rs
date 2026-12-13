@@ -22,11 +22,11 @@ mod edit_component_tests {
         let mut args = args;
         args["schematic"] = json!(f.path().to_str().unwrap());
 
-        let def = tools()
+        let def = tools::<crate::tools::Standalone>()
             .into_iter()
             .find(|t| t.name == "edit_schematic_component")
             .unwrap();
-        let ctx = Arc::new(ToolContext::new(
+        let ctx = Arc::new(ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -192,7 +192,10 @@ mod schematic_view_tests {
             auto_load_toolsets: false,
             eager_toolsets: false,
         };
-        let ctx = ToolContext::new(cfg, std::sync::Arc::new(crate::router::ToolRouter::empty()));
+        let ctx = ToolContext::<crate::tools::Standalone>::new(
+            cfg,
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
+        );
         let args = json!({ "schematic": sheet.display().to_string() });
 
         let first = handle_get_schematic_view(&args, &ctx).await.unwrap();
@@ -253,7 +256,8 @@ mod schematic_view_tests {
         std::fs::create_dir_all(&beta_dir).unwrap();
         let alpha = alpha_dir.join("power.kicad_sch");
         let beta = beta_dir.join("power.kicad_sch");
-        let fixture = include_str!("../../../../copperpour-core/tests/fixtures/single_pin_nets.kicad_sch");
+        let fixture =
+            include_str!("../../../../copperpour-core/tests/fixtures/single_pin_nets.kicad_sch");
         std::fs::write(&alpha, fixture).unwrap();
         std::fs::write(&beta, fixture).unwrap();
 
@@ -314,10 +318,11 @@ pub(super) mod component_delete_connectivity_tests {
     use crate::tools::ServerConfig;
     use std::sync::Arc;
 
-    const CONNECTIVITY: &str = include_str!("../../../../copperpour-core/tests/fixtures/junction_reconcile.kicad_sch");
+    const CONNECTIVITY: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/junction_reconcile.kicad_sch");
 
     fn context() -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -542,15 +547,18 @@ mod designator_in_use_tests {
     use crate::tools::ServerConfig;
     use std::path::Path;
 
-    const ECC83: &str = include_str!("../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
+    const ECC83: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
     const NESTED_PRO: &str =
         include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_pro");
     const NESTED_ROOT: &str =
         include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch");
-    const NESTED_BANK: &str =
-        include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch");
-    const NESTED_CELL: &str =
-        include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/cell.kicad_sch");
+    const NESTED_BANK: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"
+    );
+    const NESTED_CELL: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/cell.kicad_sch"
+    );
 
     /// Lay fixture files out in a fresh directory, as KiCad saved them.
     fn lay_out(files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -763,10 +771,12 @@ mod private_field_tests {
     use crate::tools::ServerConfig;
     use std::sync::Arc;
 
-    const SHEET: &str = include_str!("../../../../copperpour-core/tests/fixtures/component_fields_kicad10.kicad_sch");
+    const SHEET: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/component_fields_kicad10.kicad_sch"
+    );
 
     fn context() -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -1115,8 +1125,10 @@ mod editor_lock_refusal_tests {
     use crate::tools::ServerConfig;
     use serde_json::{json, Value};
 
-    const PLACED: &str = include_str!("../../../../copperpour-core/tests/fixtures/derived_lib_name.kicad_sch");
-    const UNANNOTATED: &str = include_str!("../../../../copperpour-core/tests/fixtures/annotate_duplicates.kicad_sch");
+    const PLACED: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/derived_lib_name.kicad_sch");
+    const UNANNOTATED: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/annotate_duplicates.kicad_sch");
 
     #[tokio::test]
     async fn served_placement_and_annotation_refuse_a_locked_schematic() {
@@ -1196,190 +1208,6 @@ mod editor_lock_refusal_tests {
     }
 }
 
-mod root_editor_lock_tests {
-    use crate::mcp::handler::McpHandler;
-    use crate::tools::ServerConfig;
-    use serde_json::{json, Value};
-
-    async fn call(handler: &McpHandler, name: &str, arguments: Value) -> Value {
-        let response = handler
-            .handle_message(json!({
-                "jsonrpc": "2.0", "id": 428, "method": "tools/call",
-                "params": { "name": name, "arguments": arguments }
-            }))
-            .await
-            .unwrap()
-            .result
-            .unwrap();
-        serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap()
-    }
-
-    /// Tools that report an `outcome` envelope with their refusal.
-    const OUTCOME_TOOLS: [&str; 3] = [
-        "add_schematic_component",
-        "batch_place_components",
-        "annotate_schematic",
-    ];
-
-    async fn root_lock_case(tool: &str, mut arguments: Value) {
-        let handler = crate::test_handler(ServerConfig {
-            eager_toolsets: true,
-            ..ServerConfig::default()
-        })
-        .await
-        .unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let fixtures = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core")).join("tests/fixtures");
-        let names = [
-            "nested_pages.kicad_pro",
-            "nested_pages.kicad_sch",
-            "bank.kicad_sch",
-            "cell.kicad_sch",
-        ];
-        for name in names {
-            std::fs::copy(
-                fixtures.join("annotate_nested_hierarchy").join(name),
-                directory.path().join(name),
-            )
-            .unwrap();
-        }
-        let child = directory.path().join("bank.kicad_sch");
-        // Use the existing KiCad-authored library, independent of installed libraries.
-        let library = fixtures.join("reference_prefix_kicad10/Device.kicad_sym");
-        std::fs::write(directory.path().join("sym-lib-table"), format!(
-            "(sym_lib_table (version 7) (lib (name \"Device\") (type \"KiCad\") (uri {}) (options \"\") (descr \"\")))",
-            crate::tools::library::quote_lib_table_string(&library.display().to_string())
-        )).unwrap();
-        // An unannotated part for annotation, and R99 for the tools that edit one.
-        // `bank` is placed twice, so annotation would also see R99 as a duplicate.
-        let parts: &[_] = if tool == "annotate_schematic" {
-            &[(200.66, None)]
-        } else {
-            &[(200.66, None), (226.06, Some("R99"))]
-        };
-        for &(x, reference) in parts {
-            let mut part = json!({ "schematic": child, "lib_id": "Device:R", "x": x, "y": 101.6 });
-            if let Some(reference) = reference {
-                part["reference"] = json!(reference);
-            }
-            let prepared = call(&handler, "add_schematic_component", part).await;
-            assert_eq!(prepared["outcome"]["status"], "complete", "{prepared}");
-        }
-        let before: Vec<_> = names
-            .iter()
-            .map(|name| std::fs::read(directory.path().join(name)).unwrap())
-            .collect();
-        let root = directory.path().join("nested_pages.kicad_sch");
-        let lock =
-            crate::test_support::resolved_dir(directory.path()).join("~nested_pages.kicad_sch.lck");
-        std::fs::write(&lock, r#"{"hostname":"x","username":"y"}"#).unwrap();
-        arguments["schematic"] = json!(child);
-        let refused = call(&handler, tool, arguments.clone()).await;
-        if tool == "delete_schematic_component" {
-            // Its document binding sees the root lock before the writer does.
-            assert_eq!(refused["error"]["kind"], "stale_target", "{refused}");
-            assert_eq!(refused["error"]["target"], json!(child), "{refused}");
-        } else {
-            assert_eq!(refused["error"]["kind"], "conflict", "{tool}: {refused}");
-            assert_eq!(refused["error"]["paths"], json!([root]), "{refused}");
-            let message = refused["message"].as_str().unwrap();
-            assert!(message.contains(&root.display().to_string()), "{refused}");
-        }
-        if OUTCOME_TOOLS.contains(&tool) {
-            let message = refused["message"].as_str().unwrap();
-            assert!(message.contains(&lock.display().to_string()), "{refused}");
-            assert_eq!(refused["outcome"]["status"], "failed", "{refused}");
-            assert_eq!(refused["outcome"]["completed"], 0, "{refused}");
-            assert_eq!(refused["outcome"]["retry"]["safe"], true, "{refused}");
-        }
-        for (name, expected) in names.iter().zip(&before) {
-            assert_eq!(
-                &std::fs::read(directory.path().join(name)).unwrap(),
-                expected,
-                "{tool}: {name}"
-            );
-        }
-        assert!(lock.exists());
-        if tool == "annotate_schematic" {
-            let mut dry = arguments.clone();
-            dry["dry_run"] = json!(true);
-            let planned = call(&handler, tool, dry).await;
-            assert_eq!(planned["outcome"]["status"], "complete", "{planned}");
-            assert_eq!(std::fs::read(&child).unwrap(), before[2]);
-        }
-        // The same request succeeds once Eeschema releases its root lock.
-        std::fs::remove_file(lock).unwrap();
-        let applied = call(&handler, tool, arguments).await;
-        assert!(applied.get("error").is_none(), "{tool}: {applied}");
-        assert_ne!(std::fs::read(&child).unwrap(), before[2], "{tool}");
-        for index in [0, 1, 3] {
-            assert_eq!(
-                std::fs::read(directory.path().join(names[index])).unwrap(),
-                before[index],
-                "{tool}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn root_lock_refuses_single_child_placement() {
-        root_lock_case(
-            "add_schematic_component",
-            json!({"lib_id":"Device:R", "x":251.46,"y":101.6,"reference":"R98"}),
-        )
-        .await;
-    }
-    #[tokio::test]
-    async fn root_lock_refuses_batch_child_placement() {
-        root_lock_case(
-            "batch_place_components",
-            json!({"components":[{"lib_id":"Device:R", "x":251.46,"y":101.6,"reference":"R98"}]}),
-        )
-        .await;
-    }
-    #[tokio::test]
-    async fn root_lock_refuses_child_template() {
-        root_lock_case("apply_template", json!({"template_id":"i2c_pullups"})).await;
-    }
-    #[tokio::test]
-    async fn root_lock_refuses_child_file_annotation() {
-        root_lock_case("annotate_schematic", json!({"schematic_scope":"file"})).await;
-    }
-
-    /// Every other sheet writer reaches the same check in the shared writer.
-    #[tokio::test]
-    async fn root_lock_refuses_other_child_writes() {
-        let cases = [
-            (
-                "add_wire",
-                json!({"x1": 100.33, "y1": 50.8, "x2": 120.65, "y2": 50.8}),
-            ),
-            ("add_junction", json!({"x": 100.33, "y": 50.8})),
-            ("add_no_connect", json!({"x": 100.33, "y": 50.8})),
-            (
-                "add_schematic_net_label",
-                json!({"net": "SIG", "x": 100.33, "y": 50.8}),
-            ),
-            (
-                "move_schematic_component",
-                json!({"reference": "R99", "x": 251.46, "y": 101.6}),
-            ),
-            (
-                "edit_schematic_component",
-                json!({"reference": "R99", "value": "10k"}),
-            ),
-            ("delete_schematic_component", json!({"reference": "R99"})),
-            (
-                "batch_edit_schematic_components",
-                json!({"edits":[{"reference":"R99", "field_placements":{"Value":{"x":238.76,"y":104.14}}}]}),
-            ),
-        ];
-        for (tool, arguments) in cases {
-            root_lock_case(tool, arguments).await;
-        }
-    }
-}
-
 mod structured_error_kind_tests {
     use crate::mcp::handler::McpHandler;
     use crate::tools::ServerConfig;
@@ -1416,14 +1244,16 @@ mod structured_error_kind_tests {
 
     fn ecc83_multiunit_source() -> String {
         std::fs::read_to_string(
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core")).join("tests/fixtures/ecc83_multiunit.kicad_sch"),
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
+                .join("tests/fixtures/ecc83_multiunit.kicad_sch"),
         )
         .unwrap()
     }
 
     fn setup_workspace_with_device_lib() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let fixtures = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core")).join("tests/fixtures");
+        let fixtures = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
+            .join("tests/fixtures");
         let library = fixtures.join("reference_prefix_kicad10/Device.kicad_sym");
         std::fs::write(
             dir.path().join("sym-lib-table"),

@@ -2280,8 +2280,9 @@ mod clearance_tests {
 
     const SOURCE: &str =
         include_str!("../../../copperpour-core/tests/fixtures/power_orientation_kicad10/power_orientation.kicad_sch");
-    const BODY_CROSSINGS: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/wire_through_symbol_kicad10.kicad_sch");
+    const BODY_CROSSINGS: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/wire_through_symbol_kicad10.kicad_sch"
+    );
     const R1_CROSSING_WIRE: &str = "7f228b0f-7e2f-4061-a35f-d496b115f231";
     const Y1_CROSSING_WIRE: &str = "c3143ef8-21cb-4f0b-a9c8-fe7b58052256";
 
@@ -2447,8 +2448,9 @@ mod clearance_tests {
 
     #[test]
     fn wire_field_crossings_report_only_changed_wires_or_symbols() {
-        const LANES: &str =
-            include_str!("../../../copperpour-core/tests/fixtures/direct_lanes_kicad10/direct_lanes.kicad_sch");
+        const LANES: &str = include_str!(
+            "../../../copperpour-core/tests/fixtures/direct_lanes_kicad10/direct_lanes.kicad_sch"
+        );
         let wire = "c9ac38c6-043c-4795-93f9-b053e790821e";
         let symbol = "2d93183c-1dda-4390-8f0b-b713d830dc03";
         let mut sch = cse::Schematic::from_source("direct_lanes.kicad_sch", LANES).unwrap();
@@ -2695,8 +2697,9 @@ mod clearance_tests {
 
     #[test]
     fn reordering_symbols_does_not_reintroduce_a_pin_contact() {
-        const CONTACT: &str =
-            include_str!("../../../copperpour-core/tests/fixtures/pin_contact_kicad10/pin_contact.kicad_sch");
+        const CONTACT: &str = include_str!(
+            "../../../copperpour-core/tests/fixtures/pin_contact_kicad10/pin_contact.kicad_sch"
+        );
         let before = parse_sexp(CONTACT).unwrap();
         let mut sch = cse::Schematic::from_source("pin_contact.kicad_sch", CONTACT).unwrap();
         // J1 follows R1 in the fixture; put it before R1 so the contact's
@@ -2806,11 +2809,11 @@ mod orphan_item_tests {
         file.flush().unwrap();
 
         args["schematic"] = json!(file.path().to_str().unwrap());
-        let definition = tools()
+        let definition = tools::<crate::tools::Standalone>()
             .into_iter()
             .find(|tool| tool.name == "find_orphan_items")
             .unwrap();
-        let context = ToolContext::new(
+        let context = ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -3007,7 +3010,9 @@ mod junction_tests {
     use super::tool_call_support::{call, call_at};
     use super::*;
 
-    const SCH: &str = include_str!("../../../copperpour-core/tests/fixtures/junction_on_no_wire_kicad10.kicad_sch");
+    const SCH: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/junction_on_no_wire_kicad10.kicad_sch"
+    );
 
     /// The five dots as Eeschema serialized them, read from the fixture text
     /// (see the README), not from this crate's parser.
@@ -3139,13 +3144,13 @@ mod tool_call_support {
         mut args: serde_json::Value,
     ) -> CallToolResult {
         args["schematic"] = json!(path.to_str().unwrap());
-        let def = tools()
+        let def = tools::<crate::tools::Standalone>()
             .into_iter()
-            .chain(crate::tools::sch_batch::tools())
-            .chain(crate::tools::sch_wiring::tools())
+            .chain(crate::tools::sch_batch::tools::<crate::tools::Standalone>())
+            .chain(crate::tools::sch_wiring::tools::<crate::tools::Standalone>())
             .find(|t| t.name == tool)
             .unwrap();
-        let ctx = ToolContext::new(
+        let ctx = ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -3298,7 +3303,8 @@ mod power_symbol_net_tests {
         let dir = tempfile::tempdir().unwrap();
         let requested = dir.path().join("rail.kicad_sch");
         let sibling = dir.path().join("amplifier.kicad_sch");
-        let amplifier = include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
+        let amplifier =
+            include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
         std::fs::write(&requested, SCH).unwrap();
         std::fs::write(&sibling, amplifier).unwrap();
         let body = served_refusal(
@@ -3376,12 +3382,14 @@ mod single_pin_net_tests {
     /// - `STUB` — a label on a wire that reaches no pin at all.
     /// - `GND` — the rail nine pins sit on, the control for a net that is
     ///   named by a power symbol and is not a defect.
-    const SCH: &str = include_str!("../../../copperpour-core/tests/fixtures/single_pin_nets.kicad_sch");
+    const SCH: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/single_pin_nets.kicad_sch");
 
     /// The child of that sheet: `SHEET_NET` continues here onto R10.2 through
     /// a hierarchical label, so each sheet on its own sees one pin of a net
     /// KiCad resolves to two.
-    const CHILD: &str = include_str!("../../../copperpour-core/tests/fixtures/single_pin_nets_child.kicad_sch");
+    const CHILD: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/single_pin_nets_child.kicad_sch");
 
     async fn nets_of(sch: &str) -> Vec<serde_json::Value> {
         call(sch, "find_single_pin_nets", json!({})).await["nets"]
@@ -3730,7 +3738,8 @@ mod multi_unit_tool_tests {
     use std::io::Write;
     use std::sync::Arc;
 
-    const ECC83: &str = include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
+    const ECC83: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
 
     async fn call_content(
         content: &str,
@@ -3742,11 +3751,11 @@ mod multi_unit_tool_tests {
         schematic.flush().unwrap();
 
         args["schematic"] = json!(schematic.path().to_str().unwrap());
-        let definition = tools()
+        let definition = tools::<crate::tools::Standalone>()
             .into_iter()
             .find(|tool_def| tool_def.name == tool)
             .unwrap();
-        let context = ToolContext::new(
+        let context = ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -3799,7 +3808,7 @@ mod multi_unit_tool_tests {
         }
         let root = dir.path().join("nested_pages.kicad_sch");
         let cell = dir.path().join("cell.kicad_sch");
-        let context = Arc::new(ToolContext::new(
+        let context = Arc::new(ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         ));
@@ -3903,8 +3912,10 @@ mod pin_net_name_tests {
     use super::tool_call_support::{call, call_at};
     use super::*;
 
-    const SCH: &str = include_str!("../../../copperpour-core/tests/fixtures/pin_net_names_kicad10.kicad_sch");
-    const CHILD: &str = include_str!("../../../copperpour-core/tests/fixtures/pin_net_names_sub_kicad10.kicad_sch");
+    const SCH: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/pin_net_names_kicad10.kicad_sch");
+    const CHILD: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/pin_net_names_sub_kicad10.kicad_sch");
 
     /// The `net` `get_component_nets` gives `REF.pin`.
     async fn net(sch: &str, pin: &str) -> Option<String> {
@@ -4038,7 +4049,8 @@ mod pin_net_name_tests {
     /// KiCad 10.0.6's netlist of each fixture names these nets.
     #[tokio::test]
     async fn an_older_file_reads_a_tilde_pin_name_as_none() {
-        let off_grid = include_str!("../../../copperpour-core/tests/fixtures/power_on_off_grid_pin.kicad_sch");
+        let off_grid =
+            include_str!("../../../copperpour-core/tests/fixtures/power_on_off_grid_pin.kicad_sch");
         for pin in ["L1.2", "RESR1.1"] {
             assert_eq!(
                 net(off_grid, pin).await.as_deref(),
@@ -4046,7 +4058,8 @@ mod pin_net_name_tests {
                 "{pin}"
             );
         }
-        let ecc83 = include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
+        let ecc83 =
+            include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
         for (pin, name) in [
             ("R1.1", "Net-(U1A-G)"),
             ("U1.7", "Net-(U1A-G)"),
@@ -4061,7 +4074,9 @@ mod pin_net_name_tests {
     /// name even alone: `hidden_power_pin/README.md`'s `HIDDEN` on U99.1.
     #[tokio::test]
     async fn a_hidden_power_pin_names_its_net() {
-        let sch = include_str!("../../../copperpour-core/tests/fixtures/hidden_power_pin/single_pin_nets.kicad_sch");
+        let sch = include_str!(
+            "../../../copperpour-core/tests/fixtures/hidden_power_pin/single_pin_nets.kicad_sch"
+        );
         assert_eq!(net(sch, "U99.1").await.as_deref(), Some("HIDDEN"));
         assert_eq!(net(sch, "U99.2").await, None);
     }
@@ -4076,7 +4091,8 @@ mod two_name_net_tests {
     use super::tool_call_support::{call, call_at, call_result, net_pins};
     use super::*;
 
-    const SCH: &str = include_str!("../../../copperpour-core/tests/fixtures/two_name_nets.kicad_sch");
+    const SCH: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/two_name_nets.kicad_sch");
 
     /// Every multi-name net on this sheet answers with the name KiCad prints,
     /// so the five `multiple_net_names` outcomes in the ERC report are all
@@ -4561,7 +4577,8 @@ mod trace_from_point_tests {
     use super::tool_call_support::{call, call_result};
     use super::*;
 
-    const SCH: &str = include_str!("../../../copperpour-core/tests/fixtures/trace_point_kicad10.kicad_sch");
+    const SCH: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/trace_point_kicad10.kicad_sch");
 
     async fn at(x: f64, y: f64) -> serde_json::Value {
         call(SCH, "trace_from_point", json!({ "x": x, "y": y })).await
@@ -4749,8 +4766,9 @@ mod unresolved_symbol_tests {
 
     /// KiCad 10.0.7's own save of a root sheet with R1, R2, C1, C2, F1 and two
     /// `+3V3` power symbols (`annotate_nested_hierarchy`, see its README).
-    const ROOT: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch");
+    const ROOT: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch"
+    );
 
     /// `ROOT` with its first `+3V3` power symbol's `lib_id` naming nothing in
     /// `lib_symbols`, written to a sheet of its own.
@@ -4899,10 +4917,13 @@ mod schematic_read_refusal_tests {
     use crate::tools::bound_parse_reason;
     use serde_json::json;
 
-    const ECC83_BYTES: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
-    const BOARD_BYTES: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/test.kicad_pcb");
-    const ROTATED_LABEL_BYTES: &[u8] =
-        include_bytes!("../../../copperpour-core/tests/fixtures/move_label_by_uuid_kicad10.kicad_sch");
+    const ECC83_BYTES: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
+    const BOARD_BYTES: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/test.kicad_pcb");
+    const ROTATED_LABEL_BYTES: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/move_label_by_uuid_kicad10.kicad_sch"
+    );
 
     fn all_analysis_calls(path: &std::path::Path) -> Vec<(&'static str, serde_json::Value)> {
         let p = path.display().to_string();

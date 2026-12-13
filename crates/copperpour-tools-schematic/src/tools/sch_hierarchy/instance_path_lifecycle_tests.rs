@@ -18,7 +18,8 @@ const DELETED_CHILD: &str = "8cfbc41c-1769-4f0e-a76a-3a88df1bb62b";
 const DELETED_LEAF: &str = "824b7475-7b88-4c1b-8c63-e9c488733098";
 
 pub(super) fn project() -> (TempDir, PathBuf) {
-    let source = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core")).join("tests/fixtures/sheet_instance_paths");
+    let source = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
+        .join("tests/fixtures/sheet_instance_paths");
     let tmp = TempDir::new().unwrap();
     for entry in std::fs::read_dir(&source).unwrap() {
         let entry = entry.unwrap();
@@ -455,8 +456,8 @@ async fn a_duplicate_is_keyed_to_its_own_sheet_only() {
 /// places `cell.kicad_sch` as east and west, so each bank symbol records
 /// two paths and each cell symbol four, under the project `nested_pages`.
 fn nested_project() -> (TempDir, PathBuf, PathBuf, PathBuf) {
-    let source =
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core")).join("tests/fixtures/annotate_nested_hierarchy");
+    let source = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
+        .join("tests/fixtures/annotate_nested_hierarchy");
     let tmp = TempDir::new().unwrap();
     for entry in std::fs::read_dir(&source).unwrap() {
         let entry = entry.unwrap();

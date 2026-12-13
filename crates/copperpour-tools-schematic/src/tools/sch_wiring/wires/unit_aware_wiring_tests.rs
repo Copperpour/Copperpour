@@ -10,7 +10,7 @@ use crate::tools::ServerConfig;
 use std::sync::Arc;
 
 fn test_ctx() -> ToolContext {
-    ToolContext::new(
+    ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
@@ -70,7 +70,9 @@ async fn connect_pins_writes_the_coordinates_kicad_writes() {
     let path = dir.path().join("written_coordinates_kicad10.kicad_sch");
     std::fs::write(
         &path,
-        include_str!("../../../../../copperpour-core/tests/fixtures/written_coordinates_kicad10.kicad_sch"),
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/written_coordinates_kicad10.kicad_sch"
+        ),
     )
     .unwrap();
     let result = handle_connect_pins(
@@ -291,7 +293,8 @@ async fn batch_add_wire_leaves_one_junction_per_t() {
 ///   (190.5,  140.0)   two wires merely crossing, no dot
 ///   (190.5,  200.66)  R3's pin mid-span but flagged no-connect, no dot
 ///   (260.35, 140.0)   a bus tee with its dot
-const RECONCILE_SCH: &str = include_str!("../../../../../copperpour-core/tests/fixtures/junction_reconcile.kicad_sch");
+const RECONCILE_SCH: &str =
+    include_str!("../../../../../copperpour-core/tests/fixtures/junction_reconcile.kicad_sch");
 
 fn dots(src: &str) -> Vec<(String, String)> {
     regex_lite_junctions(src)
@@ -635,7 +638,9 @@ fn written_coordinates_schematic() -> (tempfile::TempDir, std::path::PathBuf) {
     let path = dir.path().join("written_coordinates_kicad10.kicad_sch");
     std::fs::write(
         &path,
-        include_str!("../../../../../copperpour-core/tests/fixtures/written_coordinates_kicad10.kicad_sch"),
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/written_coordinates_kicad10.kicad_sch"
+        ),
     )
     .unwrap();
     (dir, path)
@@ -688,7 +693,7 @@ async fn a_negative_stub_length_is_refused() {
 
 #[test]
 fn schema_refuses_a_negative_stub() {
-    let def = tools()
+    let def = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|t| t.name == "connect_to_net")
         .unwrap();

@@ -7,10 +7,11 @@ use crate::tools::ServerConfig;
 use copperpour_sexp::SexpNode;
 use std::sync::Arc;
 
-const SHEET: &str = include_str!("../../../../copperpour-core/tests/fixtures/dnp_kicad10.kicad_sch");
+const SHEET: &str =
+    include_str!("../../../../copperpour-core/tests/fixtures/dnp_kicad10.kicad_sch");
 
 fn context() -> Arc<ToolContext> {
-    Arc::new(ToolContext::new(
+    Arc::new(ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
@@ -39,9 +40,9 @@ async fn call_direct(
     mut args: serde_json::Value,
 ) -> CallToolResult {
     args["schematic"] = json!(path.display().to_string());
-    let def = tools()
+    let def = tools::<crate::tools::Standalone>()
         .into_iter()
-        .chain(crate::tools::sch_batch::tools())
+        .chain(crate::tools::sch_batch::tools::<crate::tools::Standalone>())
         .find(|def| def.name == tool)
         .unwrap();
     (def.handler)(&args, context()).await.unwrap()
@@ -1364,8 +1365,9 @@ async fn kicads_bom_export_follows_in_bom() {
 
 /// Four symbols, each excluded from one thing, so every flag is read both
 /// ways and no two flags read alike across them. See its README.
-const EXCLUSIONS: &str =
-    include_str!("../../../../copperpour-core/tests/fixtures/placement_exclusions_kicad10.kicad_sym");
+const EXCLUSIONS: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/placement_exclusions_kicad10.kicad_sym"
+);
 const EXCLUSION_FLAGS: [&str; 4] = ["exclude_from_sim", "in_bom", "on_board", "in_pos_files"];
 const EXCLUDED_SYMBOLS: [&str; 4] = [
     "EXCLUDED_FROM_SIM",

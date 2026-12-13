@@ -1,23 +1,11 @@
 use super::*;
 use crate::router::ToolRouter;
+use crate::tools::batch_fixture::seeded_schematic;
 use crate::tools::{ServerConfig, ToolContext};
 use std::sync::Arc;
 
-/// A context whose `jlcpcb_db_path` setting names `db_path`, as a caller
-/// configures the catalog: the placement tools take no path argument.
-#[cfg(feature = "jlcpcb")]
-fn ctx_with_catalog(db_path: &std::path::Path) -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            jlcpcb_db_path: Some(db_path.to_path_buf()),
-            ..Default::default()
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
-
 fn test_ctx() -> ToolContext {
-    ToolContext::new(
+    ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
@@ -29,24 +17,6 @@ fn test_ctx() -> ToolContext {
         },
         Arc::new(ToolRouter::empty()),
     )
-}
-
-// Pre-seed lib_symbols so ensure_lib_symbol short-circuits without KiCad
-// (precedent: sch_components.rs add_schematic_component_hides_power_reference).
-const DEVICE_R: &str = "    (symbol \"Device:R\"\n      (property \"Reference\" \"R\" (at 0 0 0))\n      (property \"Value\" \"R\" (at 0 0 0))\n    )\n";
-const DEVICE_WITH_DEFAULTS: &str = "    (symbol \"Device:WITH_DEFAULTS\"\n      (property \"Reference\" \"U\" (at 0 0 0))\n      (property \"Value\" \"Library Default\" (at 0 0 0))\n      (property \"Footprint\" \"Package_DIP:DIP-8_W7.62mm\" (at 0 0 0) hide)\n    )\n";
-
-fn seeded_schematic() -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("place.kicad_sch");
-    std::fs::write(
-            &path,
-            format!(
-                "(kicad_sch\n  (version 20250610)\n  (generator \"konnect\")\n  (uuid \"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\")\n  (paper \"A4\")\n  (lib_symbols\n{DEVICE_R}{DEVICE_WITH_DEFAULTS}  )\n)\n"
-            ),
-        )
-        .unwrap();
-    (dir, path)
 }
 
 #[tokio::test]
@@ -112,43 +82,6 @@ async fn batch_place_components_carries_custom_fields_and_enriches_lcsc() {
     assert_eq!(r1.property("LCSC"), Some("C12345"));
     assert_eq!(r1.property("Manufacturer"), Some("Yageo"));
     assert_eq!(r1.property("Tolerance"), Some("1%"));
-}
-
-/// Each placed entry with an LCSC number carries the catalog's report;
-/// one without has none (#209).
-#[tokio::test]
-#[cfg(feature = "jlcpcb")]
-async fn batch_place_components_reports_the_catalog_per_entry() {
-    let (dir, path) = seeded_schematic();
-    let db_path = dir.path().join("jlcpcb.db");
-    std::fs::write(&db_path, "not a database").unwrap();
-    let result = handle_batch_place_components(
-            &json!({
-                "schematic": path.display().to_string(),
-                "components": [
-                    { "lib_id": "Device:R", "x": 100.0, "y": 100.0, "reference": "R1", "lcsc_id": "C12345" },
-                    { "lib_id": "Device:R", "x": 110.0, "y": 100.0, "reference": "R2" }
-                ]
-            }),
-            &ctx_with_catalog(&db_path),
-        )
-        .await
-        .unwrap();
-    assert!(!result.is_error, "{result:?}");
-    let body: serde_json::Value = match result.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => {
-            serde_json::from_str(text).unwrap()
-        }
-        other => panic!("expected text content, got {other:?}"),
-    };
-    let placed = body["placed"].as_array().expect("placed");
-    assert_eq!(placed.len(), 2, "{body}");
-    assert_eq!(placed[0]["lcsc_catalog"]["read"], false, "{body}");
-    assert!(placed[0]["lcsc_catalog"]["reason"]
-        .as_str()
-        .unwrap()
-        .starts_with("cannot read the catalog at "));
-    assert!(placed[1].get("lcsc_catalog").is_none(), "{body}");
 }
 
 /// An entry without `reference` keeps the stock library prefix (#669).

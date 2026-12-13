@@ -20,7 +20,10 @@ fn test_ctx() -> ToolContext {
         auto_load_toolsets: false,
         eager_toolsets: false,
     };
-    ToolContext::new(config, Arc::new(crate::router::ToolRouter::empty()))
+    ToolContext::<crate::tools::Standalone>::new(
+        config,
+        Arc::new(crate::router::ToolRouter::empty()),
+    )
 }
 
 fn blank_schematic(dir: &Path, name: &str) -> PathBuf {
@@ -167,7 +170,12 @@ fn result_json(result: &CallToolResult) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-async fn sheet_at(tmp: &TempDir, ctx: &ToolContext<impl crate::tools::ContextFlavor>, x: f64, y: f64) -> PathBuf {
+async fn sheet_at(
+    tmp: &TempDir,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    x: f64,
+    y: f64,
+) -> PathBuf {
     let root = blank_schematic(tmp.path(), "root.kicad_sch");
     let args = json!({
         "schematic": root.display().to_string(),
@@ -254,7 +262,8 @@ async fn direct_sheet_handlers_refuse_non_positive_sizes_without_writing() {
 /// field, `CH2` both fields, `CH3` and `CH4` hide none. Copied beside no
 /// project file.
 fn fields_fixture(tmp: &TempDir) -> (PathBuf, String) {
-    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core")).join("tests/fixtures/sheet_fields_kicad10");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
+        .join("tests/fixtures/sheet_fields_kicad10");
     for name in ["sheet_fields.kicad_sch", "channel.kicad_sch"] {
         std::fs::copy(dir.join(name), tmp.path().join(name)).unwrap();
     }
@@ -1409,7 +1418,10 @@ async fn add_sheet_pin_rejects_duplicate_name() {
 // and y = 100 (bottom).
 
 /// A sheet with the default box, plus the paths to work on it.
-async fn sheet_for_pins(tmp: &TempDir, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> PathBuf {
+async fn sheet_for_pins(
+    tmp: &TempDir,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> PathBuf {
     let root = blank_schematic(tmp.path(), "root.kicad_sch");
     handle_add_hierarchical_sheet(
             &json!({ "schematic": root.display().to_string(), "sheet_file": "a.kicad_sch", "sheet_name": "A" }),

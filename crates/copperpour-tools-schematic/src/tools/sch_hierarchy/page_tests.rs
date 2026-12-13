@@ -1,5 +1,6 @@
-use super::{tools, PAPER_SIZES};
+use super::tools;
 use crate::tools::ToolContext;
+use crate::tools::PAPER_SIZES;
 use serde_json::json;
 use std::io::Write;
 use std::sync::Arc;
@@ -8,7 +9,7 @@ async fn set_page(body: &str, size: &str, portrait: bool) -> String {
     let mut f = tempfile::NamedTempFile::with_suffix(".kicad_sch").unwrap();
     f.write_all(body.as_bytes()).unwrap();
     f.flush().unwrap();
-    let def = tools()
+    let def = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|t| t.name == "set_schematic_page")
         .unwrap();
@@ -21,7 +22,7 @@ async fn set_page(body: &str, size: &str, portrait: bool) -> String {
         auto_load_toolsets: false,
         eager_toolsets: false,
     };
-    let ctx = Arc::new(ToolContext::new(
+    let ctx = Arc::new(ToolContext::<crate::tools::Standalone>::new(
         cfg,
         Arc::new(crate::router::ToolRouter::empty()),
     ));

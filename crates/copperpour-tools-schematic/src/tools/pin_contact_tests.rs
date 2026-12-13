@@ -5,7 +5,9 @@ use crate::tools::ServerConfig;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-const SCH: &str = include_str!("../../../copperpour-core/tests/fixtures/pin_contact_kicad10/pin_contact.kicad_sch");
+const SCH: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/pin_contact_kicad10/pin_contact.kicad_sch"
+);
 const TOOL: &str = "find_pin_contacts";
 
 struct Sheet {
@@ -191,36 +193,6 @@ async fn pin_contacts_are_separate_from_overlaps_and_connectivity() {
 }
 
 #[tokio::test]
-async fn electrical_checks_keep_their_fixture_results() {
-    let sheet = Sheet::new(SCH).await;
-    let orphans = sheet.ok("find_orphan_items", json!({})).await;
-    let items = orphans["orphans"].as_array().unwrap();
-    assert_eq!(items.len(), 14);
-    assert!(items.iter().all(|item| item["type"] == "unconnected_pin"));
-    assert_eq!(
-        sheet.ok("validate_component_connections", json!({})).await["unconnected_count"],
-        14
-    );
-    assert_eq!(
-        sheet.ok("validate_wire_connections", json!({})).await["valid"],
-        true
-    );
-    let single = sheet.ok("find_single_pin_nets", json!({})).await;
-    let mut nets: Vec<_> = single["nets"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|n| n["net"].as_str().unwrap())
-        .collect();
-    nets.sort_unstable();
-    assert_eq!(nets, ["SIG_A", "SIG_B"]);
-    assert_eq!(
-        sheet.ok("audit_connections", json!({})).await["findings"],
-        json!([])
-    );
-}
-
-#[tokio::test]
 async fn reports_contacts_created_by_placement_and_move() {
     let sheet = Sheet::new(SCH).await;
     sheet
@@ -315,7 +287,8 @@ async fn named_pin_power_stubs_create_no_contacts_but_coordinates_still_can() {
 
 #[tokio::test]
 async fn counts_different_units_of_one_reference_as_distinct_symbols() {
-    const ECC83: &str = include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
+    const ECC83: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
     let source = ECC83.replace(
         "(at 157.48 107.95 0)\n\t\t(unit 2)",
         "(at 160.02 64.77 0)\n\t\t(unit 2)",
@@ -631,7 +604,7 @@ async fn invalid_min_wire_mm_is_refused_without_a_write() {
 fn minimum_is_checked_independently_by_schema_and_handler() {
     let file = tempfile::NamedTempFile::with_suffix(".kicad_sch").unwrap();
     std::fs::write(file.path(), SCH).unwrap();
-    let definition = super::definition();
+    let definition = super::definition::<crate::tools::Standalone>();
     for min in [json!(-0.5), json!("2.54")] {
         let args = json!({"schematic": file.path(), "min_wire_mm": min});
         assert!(!definition.input_validator.is_valid(&args), "{args}");

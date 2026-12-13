@@ -801,7 +801,7 @@ async fn handle_delete_schematic_text(
 mod tests {
     use super::*;
     use crate::mcp::error::extract_error_kind;
-    use crate::mcp::handler::McpHandler;
+
     use crate::mcp::protocol::ToolContent;
     use crate::tools::ServerConfig;
     use std::path::PathBuf;
@@ -1307,7 +1307,7 @@ mod tests {
     async fn a_move_or_resize_it_cannot_make_writes_nothing() {
         let (_dir, path) = sheet_with(&fixture(SHEET));
         let revision = revision_of(&path).await;
-        let context = ToolContext::new(
+        let context = ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -1381,7 +1381,7 @@ mod tests {
     async fn the_handlers_check_their_arguments_without_the_schema() {
         let (_dir, path) = sheet_with(&fixture(SHEET));
         let revision = revision_of(&path).await;
-        let context = ToolContext::new(
+        let context = ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );

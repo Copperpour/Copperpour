@@ -8,7 +8,7 @@ mod move_connected_tests {
                 "schematic": "unused.kicad_sch",
                 "reference": "R1", "x": 10.0, "y": 10.0
             }),
-            &crate::tools::ToolContext::new(
+            &crate::tools::ToolContext::<crate::tools::Standalone>::new(
                 crate::tools::ServerConfig {
                     kicad_cli: String::new(),
                     kicad_binary: String::new(),
@@ -43,7 +43,9 @@ mod no_connect_carry_tests {
 
     use super::super::component_ops_tests::component_delete_connectivity_tests::has_junction;
 
-    const CARRY: &str = include_str!("../../../../copperpour-core/tests/fixtures/no_connect_carry_kicad10.kicad_sch");
+    const CARRY: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/no_connect_carry_kicad10.kicad_sch"
+    );
 
     /// The marker KiCad wrote onto `R2` pin 1, and the one it wrote on nothing.
     const R2_MARKER: &str = "1a251b9a-30be-43fa-bf5f-04706ed82788";
@@ -51,7 +53,7 @@ mod no_connect_carry_tests {
     const STACKED_MARKER: &str = "3627efa6-e463-4121-ac35-b9056319db36";
 
     fn context() -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -393,13 +395,14 @@ mod rotate_field_text_tests {
     use crate::tools::ServerConfig;
     use std::sync::Arc;
 
-    const SHEET: &str = include_str!("../../../../copperpour-core/tests/fixtures/rotate_fields_kicad10.kicad_sch");
+    const SHEET: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/rotate_fields_kicad10.kicad_sch");
 
     /// How far below its unrotated twin each pre-rotated symbol sits.
     const TWIN_OFFSET_MM: f64 = 25.4;
 
     fn context() -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -622,11 +625,13 @@ mod mirror_field_text_tests {
     use super::super::*;
     use super::rotate_field_text_tests::{field_positions, to_nanometres};
 
-    const SHEET: &str = include_str!("../../../../copperpour-core/tests/fixtures/mirror_fields_kicad10.kicad_sch");
+    const SHEET: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/mirror_fields_kicad10.kicad_sch");
     /// Drawn in KiCad, not built by Copperpour: its mirrored connectors carry
     /// fields on the reflected library anchors, as eeschema wrote them.
-    const DEMO: &str =
-        include_str!("../../../../copperpour-core/tests/fixtures/project_ownership/complex_hierarchy.kicad_sch");
+    const DEMO: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/project_ownership/complex_hierarchy.kicad_sch"
+    );
 
     /// How far below each symbol its reflected twin sits.
     const TWIN_OFFSET_MM: f64 = 25.4;
@@ -822,7 +827,9 @@ mod rotate_junction_reconciliation_tests {
     use crate::tools::ServerConfig;
     use std::sync::Arc;
 
-    const SHEET: &str = include_str!("../../../../copperpour-core/tests/fixtures/rotate_junctions_kicad10.kicad_sch");
+    const SHEET: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/rotate_junctions_kicad10.kicad_sch"
+    );
 
     /// The dot `move_schematic_component` left under R1 pin 1, mid-span on the
     /// NETA wire.
@@ -833,7 +840,7 @@ mod rotate_junction_reconciliation_tests {
     const UNRELATED_DOT: (f64, f64) = (190.5, 88.9);
 
     fn context() -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -973,8 +980,9 @@ mod pin_location_mirror_tests {
     use crate::mcp::handler::McpHandler;
     use crate::tools::ServerConfig;
 
-    const SHEET: &str =
-        include_str!("../../../../copperpour-core/tests/fixtures/pin_location_mirror_kicad10.kicad_sch");
+    const SHEET: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/pin_location_mirror_kicad10.kicad_sch"
+    );
 
     struct Placement {
         unit: u64,
@@ -1153,11 +1161,12 @@ mod mirror_component_tests {
 
     /// KiCad-saved twins (#613): each symbol, and the same symbol placed with
     /// the target reflection 25.4mm below it.
-    const SHEET: &str = include_str!("../../../../copperpour-core/tests/fixtures/mirror_fields_kicad10.kicad_sch");
+    const SHEET: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/mirror_fields_kicad10.kicad_sch");
     const TWIN_OFFSET_MM: f64 = 25.4;
 
     fn context() -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -1400,7 +1409,9 @@ mod mirror_component_tests {
     async fn a_reflection_carries_the_marker_with_its_pin() {
         const R2_MARKER: &str = "1a251b9a-30be-43fa-bf5f-04706ed82788";
         let (_directory, path) = sheet(
-            include_str!("../../../../copperpour-core/tests/fixtures/no_connect_carry_kicad10.kicad_sch"),
+            include_str!(
+                "../../../../copperpour-core/tests/fixtures/no_connect_carry_kicad10.kicad_sch"
+            ),
             "carry.kicad_sch",
         );
         let before = std::fs::read_to_string(&path).unwrap();
@@ -1517,7 +1528,9 @@ mod mirror_component_tests {
     #[tokio::test]
     async fn a_pin_reflected_onto_a_wire_gains_a_junction() {
         let (_directory, path) = sheet(
-            include_str!("../../../../copperpour-core/tests/fixtures/mirror_junctions_kicad10.kicad_sch"),
+            include_str!(
+                "../../../../copperpour-core/tests/fixtures/mirror_junctions_kicad10.kicad_sch"
+            ),
             "junction.kicad_sch",
         );
         let before = std::fs::read_to_string(&path).unwrap();
@@ -1611,7 +1624,7 @@ mod mirror_component_tests {
 
     #[test]
     fn the_tool_is_registered_in_sch_components() {
-        assert!(tools()
+        assert!(tools::<crate::tools::Standalone>()
             .iter()
             .any(|tool| tool.name == "mirror_schematic_component"));
     }
@@ -1626,8 +1639,10 @@ mod orientation_normalization_tests {
     use crate::mcp::handler::McpHandler;
     use crate::tools::ServerConfig;
 
-    const ECC83_SHEET: &str = include_str!("../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
-    const POWER_SHEET: &str = include_str!("../../../../copperpour-core/tests/fixtures/power_rows_kicad10.kicad_sch");
+    const ECC83_SHEET: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
+    const POWER_SHEET: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/power_rows_kicad10.kicad_sch");
 
     /// Oracle measured via `kicad-cli sch upgrade --force` (KiCad 10.0.8) —
     /// restated as literals here rather than imported from `kicad_orientation`

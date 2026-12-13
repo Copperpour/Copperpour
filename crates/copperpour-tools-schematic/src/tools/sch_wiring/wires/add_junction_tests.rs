@@ -10,7 +10,8 @@ use std::time::{Duration, SystemTime};
 
 /// eeschema-saved; its T at (120.65, 170.18) already has its dot, and
 /// (190.5, 140.0) is a plain crossing with none (see `RECONCILE_SCH`).
-const SHEET: &str = include_str!("../../../../../copperpour-core/tests/fixtures/junction_reconcile.kicad_sch");
+const SHEET: &str =
+    include_str!("../../../../../copperpour-core/tests/fixtures/junction_reconcile.kicad_sch");
 /// An mtime no write can leave behind.
 fn aged() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1)
@@ -176,7 +177,7 @@ async fn batch_add_junction_handler_checks_every_position_first() {
         let (_d, path) = sheet();
         let result = handle_batch_add_junction(
             &json!({ "schematic": path.display().to_string(), "positions": positions }),
-            &crate::tools::ToolContext::new(
+            &crate::tools::ToolContext::<crate::tools::Standalone>::new(
                 ServerConfig::default(),
                 std::sync::Arc::new(crate::router::ToolRouter::empty()),
             ),

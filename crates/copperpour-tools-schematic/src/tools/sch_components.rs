@@ -33,10 +33,10 @@ use library_ops::{
     handle_add_component_annotation, handle_group_components, handle_replace_component,
     handle_reset_schematic_field_positions, handle_update_symbols_from_library,
 };
-pub(crate) use placement::{
-    handle_add_schematic_component, mirror_arg, place_one_component, ComponentPlacementExtras,
-    PlacementFields,
+pub use placement::{
+    handle_add_schematic_component, place_one_component, ComponentPlacementExtras,
 };
+pub(crate) use placement::{mirror_arg, PlacementFields};
 use properties::handle_edit_schematic_component;
 pub(crate) use properties::{
     dnp_property_refusal, field_placement_unit, is_dnp_property, plan_batch_field_placements,
@@ -137,9 +137,7 @@ pub(super) fn malformed_schematic_error(
     )
 }
 
-pub(crate) fn requested_schematic_scope(
-    args: &serde_json::Value,
-) -> Result<&'static str, CallToolResult> {
+pub fn requested_schematic_scope(args: &serde_json::Value) -> Result<&'static str, CallToolResult> {
     match args.get("schematic_scope") {
         None | Some(serde_json::Value::Null) => Ok("file"),
         Some(serde_json::Value::String(scope)) if scope == "file" => Ok("file"),

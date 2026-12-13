@@ -1861,7 +1861,7 @@ fn blocked(reasons: Vec<String>) -> CallToolResult {
 mod tests {
     use super::*;
     use crate::mcp::error::extract_error_kind;
-    use crate::mcp::handler::McpHandler;
+
     use crate::mcp::protocol::ToolContent;
     use crate::tools::ServerConfig;
 
@@ -2591,7 +2591,7 @@ mod tests {
     /// pin on both sides, so a join or a split shows in the pins. The tool's
     /// `merged` and `split` must say what KiCad's netlist shows.
     ///
-    ///     KICAD_CLI=/path/to/kicad-cli cargo test -p copperpour-core --lib \
+    ///     KICAD_CLI=/path/to/kicad-cli cargo test -p copperpour-tools-schematic --lib \
     ///         sch_label_rename::tests::live -- --ignored
     #[tokio::test]
     #[ignore = "needs a real kicad-cli"]

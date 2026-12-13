@@ -7,7 +7,7 @@ use crate::tools::ServerConfig;
 use std::sync::Arc;
 
 fn test_ctx() -> ToolContext {
-    ToolContext::new(
+    ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),

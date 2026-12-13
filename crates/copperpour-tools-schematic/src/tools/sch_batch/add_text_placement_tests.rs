@@ -12,7 +12,7 @@ async fn add_text_inner(text: &str, justify: Option<&str>) -> (String, CallToolR
     f.write_all(SCH.as_bytes()).unwrap();
     f.flush().unwrap();
 
-    let def = tools()
+    let def = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|t| t.name == "add_schematic_text")
         .unwrap();
@@ -26,7 +26,7 @@ async fn add_text_inner(text: &str, justify: Option<&str>) -> (String, CallToolR
         eager_toolsets: false,
     };
     let router = Arc::new(crate::router::ToolRouter::empty());
-    let ctx = Arc::new(ToolContext::new(cfg, router));
+    let ctx = Arc::new(ToolContext::<crate::tools::Standalone>::new(cfg, router));
     let mut args = json!({
         "schematic": f.path().to_str().unwrap(),
         "text": text, "x": 30.0, "y": 114.3
@@ -93,7 +93,7 @@ async fn add_text_formatted(text: &str, extra: serde_json::Value) -> (String, Ca
     f.write_all(SCH.as_bytes()).unwrap();
     f.flush().unwrap();
 
-    let def = tools()
+    let def = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|t| t.name == "add_schematic_text")
         .unwrap();
@@ -107,7 +107,7 @@ async fn add_text_formatted(text: &str, extra: serde_json::Value) -> (String, Ca
         eager_toolsets: false,
     };
     let router = Arc::new(crate::router::ToolRouter::empty());
-    let ctx = Arc::new(ToolContext::new(cfg, router));
+    let ctx = Arc::new(ToolContext::<crate::tools::Standalone>::new(cfg, router));
     let mut args = json!({
         "schematic": f.path().to_str().unwrap(),
         "text": text, "x": 30.0, "y": 114.3
@@ -265,7 +265,8 @@ fn justify_parsing_covers_the_shapes_kicad_writes() {
 }
 
 /// KiCad's own serialization, from `batch_connect_kicad10.README.md`.
-const KICAD_SHEET: &str = include_str!("../../../../copperpour-core/tests/fixtures/batch_connect_kicad10.kicad_sch");
+const KICAD_SHEET: &str =
+    include_str!("../../../../copperpour-core/tests/fixtures/batch_connect_kicad10.kicad_sch");
 
 /// #828 through the served dispatch. The coordinates are the float noise
 /// older responses reported (#747); KiCad 10.0.6 resaves them, and a

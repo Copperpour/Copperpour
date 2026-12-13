@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 copperpour-tool-api.workspace = true
 copperpour-tools-library.workspace = true
+copperpour-tools-schematic.workspace = true
 copperpour-routing.workspace = true
 copperpour-sexp.workspace = true
 copperpour-render.workspace = true
@@ -62,6 +63,7 @@ issue-reporting = ["dep:sentry", "dep:toml"]
 winreg.workspace = true
 
 [dev-dependencies]
+copperpour-tools-schematic = { workspace = true, features = ["test-support"] }
 copperpour-tool-api = { workspace = true, features = ["test-support"] }
 copperpour-tools-library = { workspace = true, features = ["test-support"] }
 copperpour-routing = { workspace = true, features = ["test-support"] }

@@ -1,11 +1,15 @@
 use super::{call_saved_sheet_tool, cse, served_overlaps};
 use serde_json::{json, Value};
 
-const BODY: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/field_placement_kicad10/field_placement.kicad_sch");
-const PIN: &str = include_str!("../../../copperpour-core/tests/fixtures/own_field_pin_kicad10.kicad_sch");
-const OP_AMP: &str = include_str!("../../../copperpour-core/tests/fixtures/component_fields_kicad10.kicad_sch");
-const OP_AMP_OVERLAP: &str = include_str!("../../../copperpour-core/tests/fixtures/own_field_body_kicad10.kicad_sch");
+const BODY: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/field_placement_kicad10/field_placement.kicad_sch"
+);
+const PIN: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/own_field_pin_kicad10.kicad_sch");
+const OP_AMP: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/component_fields_kicad10.kicad_sch");
+const OP_AMP_OVERLAP: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/own_field_body_kicad10.kicad_sch");
 const PIN_UUID: &str = "467d2d20-3cd8-487a-9ebc-67d7ba963002";
 const FIELD_ANCHOR: &str = "(at 76.84 54.34 0)";
 
@@ -337,7 +341,8 @@ async fn own_pin_stem_ends_at_the_decoration_for_base_and_alternate_styles() {
 
 #[tokio::test]
 async fn own_pin_uses_the_stem_of_the_selected_stock_gate_body_style() {
-    let source = include_str!("../../../copperpour-core/tests/fixtures/pin_net_names_kicad10.kicad_sch");
+    let source =
+        include_str!("../../../copperpour-core/tests/fixtures/pin_net_names_kicad10.kicad_sch");
     let at = "(at 241.3 158.75 0)";
     let uuid = "673a1d7d-8ca6-4c10-b190-c249ccde7483";
     let hits = |body: &Value| {

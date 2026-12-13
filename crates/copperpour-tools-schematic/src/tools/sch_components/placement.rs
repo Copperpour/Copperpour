@@ -13,7 +13,7 @@ use copperpour_schematic_editor as cse;
 use copperpour_sexp::geometry::snap_point;
 use serde_json::json;
 
-pub(crate) async fn handle_add_schematic_component(
+pub async fn handle_add_schematic_component(
     args: &serde_json::Value,
     _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
@@ -360,7 +360,7 @@ pub(crate) fn mirror_arg<'a>(
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ComponentPlacementExtras<'a> {
+pub struct ComponentPlacementExtras<'a> {
     pub lcsc_id: Option<&'a str>,
     pub fields: Option<&'a serde_json::Map<String, serde_json::Value>>,
     /// Where the LCSC number's MPN, manufacturer, datasheet and description
@@ -372,7 +372,7 @@ pub(crate) struct ComponentPlacementExtras<'a> {
 /// the unit, and adds the positioned instance. Does not write the file --
 /// callers own the read/write cycle (single-add and batch-add alike).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn place_one_component(
+pub fn place_one_component(
     sch: &mut cse::Schematic,
     instance_paths: &[String],
     project_name: &str,
@@ -710,8 +710,8 @@ impl PlacementFields {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct PlacedComponent {
-    pub(crate) uuid: String,
+pub struct PlacedComponent {
+    pub uuid: String,
     pub(crate) reference: String,
     pub(crate) requested_rotation: f64,
     pub(crate) fields: PlacementFields,

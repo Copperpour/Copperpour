@@ -66,7 +66,7 @@ const SCHEMATIC: &str = r#"(kicad_sch
 "#;
 
 fn context() -> ToolContext {
-    ToolContext::new(
+    ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
@@ -312,7 +312,9 @@ fn sheet_placed_twice() -> (tempfile::TempDir, std::path::PathBuf) {
     let path = directory.path().join("bank.kicad_sch");
     std::fs::write(
         &path,
-        include_str!("../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"
+        ),
     )
     .unwrap();
     (directory, path)
@@ -493,7 +495,8 @@ fn nested_pages_project() -> tempfile::TempDir {
 /// `create_symbol` made. The project table is read first, so the
 /// developer's installed libraries cannot answer.
 fn write_fixture_lib_table(directory: &std::path::Path) {
-    let fixtures = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core")).join("tests/fixtures");
+    let fixtures = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
+        .join("tests/fixtures");
     let lib = |name: &str, file: &str| {
         format!(
             "  (lib (name \"{name}\") (type \"KiCad\") (uri {}) (options \"\") (descr \"\"))\n",
@@ -864,7 +867,7 @@ async fn move_with_unit_moves_only_that_placement() {
         "fixture premise"
     );
     let before = std::fs::read_to_string(&path).unwrap();
-    let schema = tools()
+    let schema = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|tool| tool.name == "move_schematic_component")
         .unwrap()
@@ -2068,7 +2071,9 @@ fn fields_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     let path = directory.path().join("component_fields.kicad_sch");
     std::fs::write(
         &path,
-        include_str!("../../../../copperpour-core/tests/fixtures/component_fields_kicad10.kicad_sch"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/component_fields_kicad10.kicad_sch"
+        ),
     )
     .unwrap();
     (directory, path)
@@ -2096,8 +2101,9 @@ async fn remove_fields_deletes_a_field_from_every_unit() {
     // KiCad 10.0.6 resaves this output byte for byte (provenance in
     // component_fields_kicad10.removed.README.md): U1's three MPN blocks
     // go, R1's stays, and every other line is as eeschema wrote it.
-    let resaved =
-        include_str!("../../../../copperpour-core/tests/fixtures/component_fields_kicad10.removed.kicad_sch");
+    let resaved = include_str!(
+        "../../../../copperpour-core/tests/fixtures/component_fields_kicad10.removed.kicad_sch"
+    );
     assert_eq!(resaved.matches("(property \"MPN\"").count(), 1);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), resaved);
 }
@@ -2565,7 +2571,9 @@ async fn served_remove_fields_removes_refuses_and_stays_out_of_other_replies() {
     );
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
-        include_str!("../../../../copperpour-core/tests/fixtures/component_fields_kicad10.removed.kicad_sch")
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/component_fields_kicad10.removed.kicad_sch"
+        )
     );
 
     let (refused, edited) = call(json!({
@@ -2877,7 +2885,8 @@ async fn replace_rejects_an_ambiguous_unit_override_without_writing() {
 /// the existing copy uses KiCad's layout or the old Copperpour split header.
 #[tokio::test]
 async fn replace_by_one_symbol_keeps_one_embedded_copy() {
-    const SHEET: &str = include_str!("../../../../copperpour-core/tests/fixtures/trace_point_kicad10.kicad_sch");
+    const SHEET: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/trace_point_kicad10.kicad_sch");
     for new_lib_id in ["Fields:FIELDS_BARE", "Device:R"] {
         let directory = tempfile::tempdir().unwrap();
         write_fixture_lib_table(directory.path());

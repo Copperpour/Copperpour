@@ -73,6 +73,11 @@ pub struct McpHandler {
 }
 
 impl McpHandler {
+    #[cfg(test)]
+    pub(crate) fn into_shared(self) -> copperpour_tool_api::mcp::handler::McpHandler<ToolRouter> {
+        self.inner
+    }
+
     pub async fn new(config: ServerConfig) -> anyhow::Result<Self> {
         Self::new_with_config_resolution(
             config,

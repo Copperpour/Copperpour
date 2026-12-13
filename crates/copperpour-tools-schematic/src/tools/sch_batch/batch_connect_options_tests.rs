@@ -16,7 +16,10 @@ const PINS: [(&str, &str); 5] = [
 ];
 
 fn ctx() -> ToolContext {
-    ToolContext::new(ServerConfig::default(), Arc::new(ToolRouter::empty()))
+    ToolContext::<crate::tools::Standalone>::new(
+        ServerConfig::default(),
+        Arc::new(ToolRouter::empty()),
+    )
 }
 
 fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -148,7 +151,7 @@ async fn defaults_keep_the_legacy_output() {
 /// `connect_to_net` wrote.
 #[tokio::test]
 async fn explicit_options_draw_what_connect_to_net_draws() {
-    let single = crate::tools::sch_wiring::tools()
+    let single = crate::tools::sch_wiring::tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|t| t.name == "connect_to_net")
         .unwrap();
@@ -325,7 +328,7 @@ async fn net_is_an_alias_that_must_agree_with_net_name() {
 
 #[test]
 fn schema_refuses_a_negative_stub() {
-    let def = tools()
+    let def = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|t| t.name == "batch_connect_to_net")
         .unwrap();

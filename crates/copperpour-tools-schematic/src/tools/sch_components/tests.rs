@@ -13,21 +13,8 @@ use crate::tools::sch_hierarchy::handle_create_schematic;
 use crate::tools::ServerConfig;
 use std::sync::Arc;
 
-/// A context whose `jlcpcb_db_path` setting names `db_path`, as a caller
-/// configures the catalog: the placement tools take no path argument.
-#[cfg(feature = "jlcpcb")]
-fn ctx_with_catalog(db_path: &std::path::Path) -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            jlcpcb_db_path: Some(db_path.to_path_buf()),
-            ..Default::default()
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
-
 fn test_ctx() -> ToolContext {
-    ToolContext::new(
+    ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
@@ -1461,151 +1448,6 @@ async fn placement_carries_library_custom_fields_automatically() {
     );
 }
 
-/// `lcsc_id` fills fields from the catalog, so a build without it doesn't
-/// offer the argument, in either placement tool (#210).
-#[test]
-fn placement_offers_lcsc_id_only_with_the_catalog() {
-    for (toolset, name) in [
-        ("sch_components", "add_schematic_component"),
-        ("sch_batch", "batch_place_components"),
-    ] {
-        let tool = crate::router::registry::tools_for(toolset)
-            .unwrap()
-            .into_iter()
-            .find(|tool| tool.name == name)
-            .unwrap();
-        let schema = tool.input_schema.to_string();
-        assert_eq!(
-            schema.contains("\"lcsc_id\""),
-            cfg!(feature = "jlcpcb"),
-            "{name}"
-        );
-        assert!(schema.contains("\"fields\""), "{name}");
-    }
-}
-
-#[tokio::test]
-#[cfg(feature = "jlcpcb")]
-async fn placement_enriches_from_jlcpcb_db_using_lcsc_id() {
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("jlcpcb.db");
-    let conn = rusqlite::Connection::open(&db_path).unwrap();
-    conn.execute(
-            "CREATE TABLE components (LCSC TEXT, MFR_Part TEXT, Package TEXT, Manufacturer TEXT, Library_Type TEXT, Description TEXT, Datasheet TEXT, Price REAL, Stock INTEGER, Category TEXT)",
-            [],
-        ).unwrap();
-    conn.execute(
-            "INSERT INTO components VALUES ('C2856837', 'FPC-05FB-40PH20', '0.5mm', 'XUNPU', 'Extended', '0.5mm Pitch 40 Pin FPC Connector', 'https://example.com/fpc.pdf', 0.5, 100, 'Connectors')",
-            [],
-        ).unwrap();
-
-    let path = dir.path().join("enrich.kicad_sch");
-    std::fs::write(
-            &path,
-            "(kicad_sch\n  (version 20250610)\n  (generator \"konnect\")\n  (uuid \"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\")\n  (paper \"A4\")\n  (lib_symbols\n    (symbol \"Device:CONN\"\n      (property \"Reference\" \"J\" (at 0 0 0))\n      (property \"Value\" \"CONN\" (at 0 0 0))\n      (property \"Datasheet\" \"~\" (at 0 0 0))\n      (property \"Description\" \"\" (at 0 0 0))\n    )\n  )\n)\n",
-        )
-        .unwrap();
-
-    let result = handle_add_schematic_component(
-        &json!({
-            "schematic": path.display().to_string(),
-            "lib_id": "Device:CONN",
-            "reference": "J1",
-            "x": 100.0,
-            "y": 50.0,
-            "lcsc_id": "C2856837",
-        }),
-        &ctx_with_catalog(&db_path),
-    )
-    .await
-    .unwrap();
-    assert!(!result.is_error, "{result:?}");
-
-    let sch = cse::Schematic::load(&path).unwrap();
-    let field = |name: &str| {
-        sch.symbols
-            .iter()
-            .find(|s| s.reference() == Some("J1"))
-            .and_then(|s| s.properties.iter().find(|p| p.name == name))
-            .map(|p| p.value.as_str())
-    };
-    assert_eq!(field("LCSC"), Some("C2856837"));
-    assert_eq!(field("MPN"), Some("FPC-05FB-40PH20"));
-    assert_eq!(field("Manufacturer"), Some("XUNPU"));
-    assert_eq!(field("Datasheet"), Some("https://example.com/fpc.pdf"));
-
-    // The response says the catalog was read and had the part (#209).
-    let body: serde_json::Value = match result.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => {
-            serde_json::from_str(text).unwrap()
-        }
-        other => panic!("expected text content, got {other:?}"),
-    };
-    assert_eq!(body["lcsc_catalog"]["read"], true, "{body}");
-    assert_eq!(body["lcsc_catalog"]["part_found"], true, "{body}");
-    assert_eq!(body["lcsc_catalog"]["path"], json!(db_path), "{body}");
-    assert_eq!(
-        field("Description"),
-        Some("0.5mm Pitch 40 Pin FPC Connector")
-    );
-}
-
-/// A catalog that can't be read doesn't stop the placement, and the
-/// response says why the fields weren't filled, as every catalog tool
-/// reports it (#209). Before, the lookup failed silently.
-#[tokio::test]
-#[cfg(feature = "jlcpcb")]
-async fn placement_reports_an_unreadable_catalog() {
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("jlcpcb.db");
-    std::fs::write(&db_path, "not a database").unwrap();
-    let path = dir.path().join("unreadable.kicad_sch");
-    std::fs::write(
-            &path,
-            "(kicad_sch\n  (version 20250610)\n  (generator \"konnect\")\n  (uuid \"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\")\n  (paper \"A4\")\n  (lib_symbols\n    (symbol \"Device:CONN\"\n      (property \"Reference\" \"J\" (at 0 0 0))\n      (property \"Value\" \"CONN\" (at 0 0 0))\n    )\n  )\n)\n",
-        )
-        .unwrap();
-
-    let result = handle_add_schematic_component(
-        &json!({
-            "schematic": path.display().to_string(),
-            "lib_id": "Device:CONN",
-            "reference": "J1",
-            "x": 100.0,
-            "y": 50.0,
-            "lcsc_id": "C2856837",
-        }),
-        &ctx_with_catalog(&db_path),
-    )
-    .await
-    .unwrap();
-    assert!(!result.is_error, "{result:?}");
-    let body: serde_json::Value = match result.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => {
-            serde_json::from_str(text).unwrap()
-        }
-        other => panic!("expected text content, got {other:?}"),
-    };
-    let report = &body["lcsc_catalog"];
-    assert_eq!(report["read"], false, "{body}");
-    assert!(report.get("part_found").is_none(), "{body}");
-    assert!(
-        report["reason"]
-            .as_str()
-            .unwrap()
-            .starts_with("cannot read the catalog at "),
-        "{body}"
-    );
-    let sch = cse::Schematic::load(&path).unwrap();
-    let lcsc = sch
-        .symbols
-        .iter()
-        .find(|s| s.reference() == Some("J1"))
-        .and_then(|s| s.properties.iter().find(|p| p.name == "LCSC"))
-        .map(|p| p.value.clone());
-    assert_eq!(lcsc.as_deref(), Some("C2856837"));
-}
-
 #[tokio::test]
 async fn placement_explicit_fields_override_and_add() {
     let dir = tempfile::tempdir().unwrap();
@@ -2831,7 +2673,9 @@ fn stub_stock_capacitor(dir: &std::path::Path) -> &'static str {
 async fn issue_846_replace_prunes_only_the_last_use_of_an_embedded_definition() {
     let (dir, _env) = stub_symbol_dir();
     let path = dir.path().join("replace_embedded_kicad10.kicad_sch");
-    let sheet = include_str!("../../../../copperpour-core/tests/fixtures/replace_embedded_kicad10.kicad_sch");
+    let sheet = include_str!(
+        "../../../../copperpour-core/tests/fixtures/replace_embedded_kicad10.kicad_sch"
+    );
     let capacitor = stub_stock_capacitor(dir.path());
 
     let handler = crate::test_handler(ServerConfig {
@@ -2940,8 +2784,9 @@ async fn issue_846_replace_prunes_only_the_last_use_of_an_embedded_definition() 
     }
 }
 
-const REPLACE_SHEET_LOCAL: &str =
-    include_str!("../../../../copperpour-core/tests/fixtures/replace_sheet_local_kicad10.kicad_sch");
+const REPLACE_SHEET_LOCAL: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/replace_sheet_local_kicad10.kicad_sch"
+);
 
 async fn served_sheet_local_replacement(
     path: &std::path::Path,

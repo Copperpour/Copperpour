@@ -7,12 +7,16 @@ use std::path::PathBuf;
 
 const TOOL: &str = "check_placement";
 /// KiCad 10.0.8-resaved; every pin on the 1.27 mm grid (README beside it).
-const CROWDED: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/crowded/crowded.kicad_sch");
+const CROWDED: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/crowded/crowded.kicad_sch"
+);
 /// KiCad's own hv_converter demo; C4 pin 2 sits at (149.352, 84.328).
-const OFF_GRID_DEMO: &str = include_str!("../../../copperpour-core/tests/fixtures/power_on_off_grid_pin.kicad_sch");
-const PIN_CONTACT: &str = include_str!("../../../copperpour-core/tests/fixtures/symbol_pin_contact_kicad10.kicad_sch");
-const PIN_UNITS: &str = include_str!("../../../copperpour-core/tests/fixtures/power_on_pin_kicad10.kicad_sch");
+const OFF_GRID_DEMO: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/power_on_off_grid_pin.kicad_sch");
+const PIN_CONTACT: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/symbol_pin_contact_kicad10.kicad_sch");
+const PIN_UNITS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/power_on_pin_kicad10.kicad_sch");
 const R1: &str = "0e4b969c-bf56-4471-a20e-1f3b408347b2";
 const R3: &str = "31f08b8b-942d-4758-9b9b-d451a347415c";
 const R4_FIRST: &str = "0a77040c-0ea5-41d4-abeb-7d443553e1ac";

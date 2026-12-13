@@ -230,7 +230,7 @@ async fn create_schematic_beside_broken_project_root_reports_conflict_not_unlink
 
 #[test]
 fn create_schematic_description_mentions_linking_child_sheets() {
-    let def = tools()
+    let def = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|tool| tool.name == "create_schematic")
         .expect("create_schematic tool definition");

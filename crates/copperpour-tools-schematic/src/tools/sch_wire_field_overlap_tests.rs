@@ -1,10 +1,12 @@
 use super::{cse, legacy_overlaps, served_overlaps};
 use serde_json::{json, Value};
 
-const DIRECT_LANES: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/direct_lanes_kicad10/direct_lanes.kicad_sch");
-const FIELD_PLACEMENT: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/field_placement_kicad10/field_placement.kicad_sch");
+const DIRECT_LANES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/direct_lanes_kicad10/direct_lanes.kicad_sch"
+);
+const FIELD_PLACEMENT: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/field_placement_kicad10/field_placement.kicad_sch"
+);
 const POWER_TEXT: &str =
     include_str!("../../../copperpour-core/tests/fixtures/wire_over_power_text_kicad10.kicad_sch");
 

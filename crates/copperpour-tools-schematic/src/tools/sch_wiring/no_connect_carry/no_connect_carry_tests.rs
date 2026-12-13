@@ -4,7 +4,9 @@ use copperpour_sexp::{
     writer::{find_balanced_block, find_block_starts},
 };
 
-const CARRY: &str = include_str!("../../../../../copperpour-core/tests/fixtures/no_connect_carry_kicad10.kicad_sch");
+const CARRY: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/no_connect_carry_kicad10.kicad_sch"
+);
 
 /// The marker on `R2` pin 1, as KiCad wrote it into the fixture.
 const R2_MARKER: &str = "1a251b9a-30be-43fa-bf5f-04706ed82788";

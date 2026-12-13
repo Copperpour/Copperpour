@@ -99,4 +99,4 @@ fn ownership_report(
     }
 }
 
-pub(crate) use copperpour_tool_api::tools::title_block_args::{paper_dimensions, PAPER_SIZES};
+pub(crate) use copperpour_tool_api::tools::title_block_args::paper_dimensions;

@@ -11,7 +11,7 @@ use crate::tools::ServerConfig;
 use std::sync::Arc;
 
 fn test_ctx() -> ToolContext {
-    ToolContext::new(
+    ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
@@ -205,12 +205,9 @@ async fn add_net_label_refuses_another_shape() {
     ] {
         let (_d, path) = label_move_sheet();
         let args = shaped_label(&path, label_type, shape.clone());
-        let served = crate::test_support::served_call(
-            &handler,
-            "add_schematic_net_label",
-            args.clone(),
-        )
-        .await;
+        let served =
+            crate::test_support::served_call(&handler, "add_schematic_net_label", args.clone())
+                .await;
         let direct = handle_add_net_label(&args, &test_ctx()).await.unwrap();
         for result in [served, direct] {
             assert!(result.is_error, "{label_type} {shape}");
@@ -227,7 +224,7 @@ async fn add_net_label_refuses_another_shape() {
 /// refuses the others before the handler runs.
 #[test]
 fn add_net_label_advertises_its_shapes() {
-    let tool = tools()
+    let tool = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|t| t.name == "add_schematic_net_label")
         .unwrap();
@@ -571,8 +568,9 @@ const AT_LABEL: &str = "3031ddf4-4f23-44fc-bceb-58bba2ec8575";
 const PWR_LABEL: &str = "c6653f40-dca2-48f0-85fa-e9e371c6a1b0";
 const AT_WIRE: &str = "1f044f87-1a20-43d1-a365-bf361a33fb02";
 
-const MOVE_UUID_SHEET: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/move_label_by_uuid_kicad10.kicad_sch");
+const MOVE_UUID_SHEET: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/move_label_by_uuid_kicad10.kicad_sch"
+);
 const MOVE_INPUT: &str = "b731831b-6493-4eb9-8e60-2f1b77956bad";
 const MOVE_OUTPUT: &str = "14c0db89-d736-4b8a-a4d8-814f740c0e39";
 const MOVE_WIRE: &str = "41fce114-f799-42d8-9776-598e6fdd61dd";
@@ -1116,8 +1114,9 @@ async fn batch_rotate_labels_refuses_a_uuid_naming_a_label_twice() {
 
 /// The KiCad-saved sheet with a plain label `PWR` on the global label
 /// `PWR`'s anchor, and the plain label's uuid.
-const COINCIDENT: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/coincident_labels_kicad10.kicad_sch");
+const COINCIDENT: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/coincident_labels_kicad10.kicad_sch"
+);
 const PLAIN_PWR: &str = "0d4d3a43-7e99-4613-b6d3-aa71f4b45928";
 
 fn coincident_sheet() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -1189,7 +1188,9 @@ async fn move_labels_by_offset_writes_the_coordinates_kicad_writes() {
     let path = dir.path().join("written_coordinates_kicad10.kicad_sch");
     std::fs::write(
         &path,
-        include_str!("../../../../../copperpour-core/tests/fixtures/written_coordinates_kicad10.kicad_sch"),
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/written_coordinates_kicad10.kicad_sch"
+        ),
     )
     .unwrap();
     let result = handle_move_labels_by_offset(
@@ -1218,7 +1219,8 @@ async fn move_labels_by_offset_errors_on_unknown_net() {
     assert_eq!(before, std::fs::read_to_string(&path).unwrap());
 }
 
-const LABEL_MOVE: &str = include_str!("../../../../../copperpour-core/tests/fixtures/label_move_kicad10.kicad_sch");
+const LABEL_MOVE: &str =
+    include_str!("../../../../../copperpour-core/tests/fixtures/label_move_kicad10.kicad_sch");
 
 fn label_move_sheet() -> (tempfile::TempDir, std::path::PathBuf) {
     let (dir, path) = sch_with("");
@@ -1268,7 +1270,9 @@ async fn move_labels_by_offset_moves_a_global_labels_fields() {
     let after = move_label(&path, "PWR", 2.54, 0.0).await;
     assert_eq!(
         after,
-        include_str!("../../../../../copperpour-core/tests/fixtures/label_move_kicad10.moved.kicad_sch")
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/label_move_kicad10.moved.kicad_sch"
+        )
     );
 }
 
@@ -1321,102 +1325,19 @@ async fn move_labels_by_offset_through_the_served_dispatch() {
     }
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
-        include_str!("../../../../../copperpour-core/tests/fixtures/label_move_kicad10.moved.kicad_sch")
-    );
-}
-
-#[tokio::test]
-async fn move_labels_by_offset_accepts_both_spellings_of_an_escaped_name() {
-    let (_dir, path) = label_move_sheet();
-    let handler = handler().await;
-    let renamed = served_call(
-        &handler,
-        "rename_schematic_net_label",
-        json!({ "schematic": path, "net": "(at 1 2)", "new_name": "I2C/BUS", "scope": "sheet" }),
-    )
-    .await;
-    assert!(!renamed.is_error, "{}", text_of(&renamed));
-    let renamed = std::fs::read_to_string(&path).unwrap();
-
-    // Move lookup keeps the line breaks that the rename strips.
-    #[cfg(feature = "issue-reporting")]
-    let reporter =
-        crate::tools::pcb_routing_items::tests::isolated_reporter(&handler, path.parent().unwrap());
-    let refused = served_call(
-        &handler,
-        "move_labels_by_offset",
-        json!({ "schematic": path, "net": "I2C/\nBUS", "dx": 2.54, "dy": 0 }),
-    )
-    .await;
-    assert!(refused.is_error);
-    let body: serde_json::Value = serde_json::from_str(text_of(&refused)).unwrap();
-    assert_eq!(body["error"]["kind"], "stale_target", "{body}");
-    assert_eq!(
-        body["error"]["reason"],
-        "No label named 'I2C/\nBUS' in this schematic"
-    );
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), renamed);
-    #[cfg(feature = "issue-reporting")]
-    assert!(reporter.list_pending().is_empty());
-
-    let moved = served_call(
-        &handler,
-        "move_labels_by_offset",
-        json!({ "schematic": path, "net": "I2C/BUS", "dx": 2.54, "dy": 0 }),
-    )
-    .await;
-    assert!(!moved.is_error, "{}", text_of(&moved));
-    let body: serde_json::Value = serde_json::from_str(text_of(&moved)).unwrap();
-    assert_eq!(body["moved_labels"], 1);
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        LABEL_MOVE.replace(
-            "(label \"(at 1 2)\"\n\t\t(at 114.3 97.79 0)",
-            "(label \"I2C{slash}BUS\"\n\t\t(at 116.84 97.79 0)",
-        ),
-    );
-
-    // add_schematic_net_label saves a raw slash.
-    let added = served_call(
-        &handler,
-        "add_schematic_net_label",
-        json!({ "schematic": path, "net": "I2C/BUS", "x": 127.0, "y": 97.79 }),
-    )
-    .await;
-    assert!(!added.is_error, "{}", text_of(&added));
-    let added = std::fs::read_to_string(&path).unwrap();
-
-    for (net, escaped_x, raw_x) in [
-        ("I2C{slash}BUS", "119.38", "129.54"),
-        ("I2C/BUS", "121.92", "132.08"),
-    ] {
-        let moved = served_call(
-            &handler,
-            "move_labels_by_offset",
-            json!({ "schematic": path, "net": net, "dx": 2.54, "dy": 0 }),
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/label_move_kicad10.moved.kicad_sch"
         )
-        .await;
-        assert!(!moved.is_error, "{net}: {}", text_of(&moved));
-        let body: serde_json::Value = serde_json::from_str(text_of(&moved)).unwrap();
-        assert_eq!(body["moved_labels"], 2);
-        let expected = added
-            .replace(
-                "(label \"I2C{slash}BUS\"\n\t\t(at 116.84 97.79 0)",
-                &format!("(label \"I2C{{slash}}BUS\"\n\t\t(at {escaped_x} 97.79 0)"),
-            )
-            .replace(
-                "(label \"I2C/BUS\"\n\t\t(at 127 97.79 0)",
-                &format!("(label \"I2C/BUS\"\n\t\t(at {raw_x} 97.79 0)"),
-            );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
-    }
+    );
 }
 
 /// Readback refuses the file the text search used to write: the label
 /// renamed `(at 116.84 97.79 0)` and left at (114.3, 97.79) (#803).
 #[test]
 fn labels_landed_refuses_a_renamed_label() {
-    let moved = include_str!("../../../../../copperpour-core/tests/fixtures/label_move_kicad10.moved.kicad_sch");
+    let moved = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/label_move_kicad10.moved.kicad_sch"
+    );
     let target = [(116.84, 97.79)];
     assert!(labels_landed(moved, "(at 1 2)", &target));
 

@@ -41,7 +41,7 @@ mod power_driver_tests;
 
 /// Default tolerance in mm for proximity lookups, not electrical membership.
 /// `find_orphan_items` takes its own tolerance as an argument.
-pub(crate) const COINCIDENT_TOLERANCE: f64 = 0.01;
+pub const COINCIDENT_TOLERANCE: f64 = 0.01;
 
 // Less than one KiCad schematic internal unit (0.0001 mm).
 pub(super) const DRAWN_ATTACHMENT_TOLERANCE: f64 = 0.00001;
@@ -221,7 +221,7 @@ pub(super) fn schematic_mm((x, y): (i64, i64)) -> (f64, f64) {
 
 /// KiCad parses the placed origin and the library pin into integer schematic
 /// units before applying the symbol transform.
-pub(super) fn schematic_pin_endpoint(pin: &LibPin, mut transform: PinTransform) -> (f64, f64) {
+pub fn schematic_pin_endpoint(pin: &LibPin, mut transform: PinTransform) -> (f64, f64) {
     (transform.comp_x, transform.comp_y) =
         schematic_mm(schematic_point(transform.comp_x, transform.comp_y));
     // KiCad truncates the placed angle before selecting the orthogonal transform.
@@ -234,7 +234,7 @@ pub(super) fn saved_power_labels(tree: &SexpNode) -> Vec<Label> {
     copperpour_sexp::schematic::extract_power_symbol_labels_with(tree, schematic_pin_endpoint)
 }
 
-pub(super) fn saved_net_labels(tree: &SexpNode) -> Vec<Label> {
+pub fn saved_net_labels(tree: &SexpNode) -> Vec<Label> {
     let mut labels = copperpour_sexp::schematic::extract_labels(tree);
     labels.extend(saved_power_labels(tree));
     labels
@@ -378,7 +378,7 @@ fn names_ahead_of(a: &NetName, b: &NetName) -> bool {
 /// A net's identity: the union-find root every point on that net resolves to.
 ///
 /// Distinct from a net *name*, which a net may have several of or none at all.
-pub(crate) type NetRoot = (i64, i64);
+pub type NetRoot = (i64, i64);
 pub(super) type ScopedNetName = (String, u8);
 
 /// A graph of points joined into nets, and the name each net carries.
@@ -388,7 +388,7 @@ pub(super) type ScopedNetName = (String, u8);
 /// questions they actually ask — [`root_at`](Self::root_at) for a net's
 /// identity, [`name_of_root`](Self::name_of_root) for what it is called.
 #[derive(Clone)]
-pub(crate) struct NetGraph {
+pub struct NetGraph {
     point_key: fn(f64, f64) -> NetRoot,
     pin_endpoint: fn(&LibPin, PinTransform) -> (f64, f64),
     /// Every name at a point, not just the winning one. A rail label written
@@ -424,7 +424,7 @@ impl NetGraph {
         self
     }
 
-    pub(super) fn pin_position(&self, pin: &LibPin, transform: PinTransform) -> (f64, f64) {
+    pub fn pin_position(&self, pin: &LibPin, transform: PinTransform) -> (f64, f64) {
         (self.pin_endpoint)(pin, transform)
     }
 
@@ -486,7 +486,7 @@ impl NetGraph {
     /// This is the comparison a caller wants wherever it would otherwise
     /// compare net *names*: a net carrying two names has one root and would
     /// fail a name comparison against itself.
-    pub(crate) fn root_at(&mut self, x: f64, y: f64) -> NetRoot {
+    pub fn root_at(&mut self, x: f64, y: f64) -> NetRoot {
         self.find((self.point_key)(x, y))
     }
 
@@ -499,7 +499,7 @@ impl NetGraph {
     /// that was `HashMap` iteration order, so the name moved between runs of
     /// the same binary and the audits reported the losing name as a rail of its
     /// own.
-    pub(crate) fn name_of_root(&self, root: NetRoot) -> Option<String> {
+    pub fn name_of_root(&self, root: NetRoot) -> Option<String> {
         self.root_names.get(&root).map(|name| name.name.clone())
     }
 
@@ -507,7 +507,7 @@ impl NetGraph {
         self.root_names.get(&root).map(scoped_name)
     }
 
-    pub(super) fn primary_name_is_global(&self, root: NetRoot) -> bool {
+    pub fn primary_name_is_global(&self, root: NetRoot) -> bool {
         self.root_names.get(&root).is_some_and(|name| {
             matches!(
                 (name.kind, name.power_local),
@@ -541,7 +541,7 @@ impl NetGraph {
     /// asks. A rail whose winning name is the global label `SYS` is still the
     /// `+3V3` rail, and reading only the winner made it neither a rail to
     /// decouple nor a pull-up destination.
-    pub(crate) fn aliases_of_root(&self, root: NetRoot) -> BTreeSet<String> {
+    pub fn aliases_of_root(&self, root: NetRoot) -> BTreeSet<String> {
         self.root_aliases.get(&root).cloned().unwrap_or_default()
     }
 
@@ -606,7 +606,7 @@ impl NetGraph {
     /// [`name_of_root`](Self::name_of_root). For reporting a single point only:
     /// a caller asking whether two points are on one net wants their roots, not
     /// their names, since a net can carry more than one.
-    pub(crate) fn net_at(&mut self, x: f64, y: f64) -> Option<String> {
+    pub fn net_at(&mut self, x: f64, y: f64) -> Option<String> {
         let root = self.root_at(x, y);
         self.name_of_root(root)
     }
@@ -714,7 +714,7 @@ pub(crate) fn label_roots<'a>(
 ///
 /// This does not go through [`ConnectivityIndex`]: its proximity lookups
 /// would not distinguish a nearby pin from a coincident one.
-pub(crate) fn net_graph_for(tree: &SexpNode, wires: &[Wire], labels: &[Label]) -> NetGraph {
+pub fn net_graph_for(tree: &SexpNode, wires: &[Wire], labels: &[Label]) -> NetGraph {
     drawn_net_graph_for(tree, wires, labels).into_named_nets()
 }
 
@@ -1895,7 +1895,9 @@ mod agreement_tests {
 
     #[test]
     fn snapshot_preserves_hidden_power_join_and_name_scope() {
-        let source = include_str!("../../../copperpour-core/tests/fixtures/connector_hidden_power_kicad10.kicad_sch");
+        let source = include_str!(
+            "../../../copperpour-core/tests/fixtures/connector_hidden_power_kicad10.kicad_sch"
+        );
         let tree = copperpour_sexp::parse_sexp(source).unwrap();
         let mut graph = snapshot_net_graph(&tree, &extract_wires(&tree));
         let connector = graph.root_at(0.0, 0.0);
@@ -1922,7 +1924,9 @@ mod agreement_tests {
 
     #[test]
     fn snapshot_does_not_join_a_visible_power_input_by_name() {
-        let source = include_str!("../../../copperpour-core/tests/fixtures/connector_hidden_power_kicad10.kicad_sch");
+        let source = include_str!(
+            "../../../copperpour-core/tests/fixtures/connector_hidden_power_kicad10.kicad_sch"
+        );
         let visible = source.replacen(
             "(length 2.54)\n\t\t\t\t\t(hide yes)\n\t\t\t\t\t(name \"VCC\"",
             "(length 2.54)\n\t\t\t\t\t(name \"VCC\"",
@@ -1952,12 +1956,12 @@ mod agreement_tests {
         file.flush().unwrap();
         args["schematic"] = json!(file.path().to_str().unwrap());
 
-        let definition = crate::tools::sch_analysis::tools()
+        let definition = crate::tools::sch_analysis::tools::<crate::tools::Standalone>()
             .into_iter()
-            .chain(crate::tools::sch_batch::tools())
+            .chain(crate::tools::sch_batch::tools::<crate::tools::Standalone>())
             .find(|tool| tool.name == tool_name)
             .unwrap_or_else(|| panic!("no tool named {tool_name}"));
-        let context = ToolContext::new(
+        let context = ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -2092,7 +2096,9 @@ mod agreement_tests {
     /// README.
     #[tokio::test]
     async fn a_wire_ending_mid_span_without_a_junction_floats_for_every_tool() {
-        let sch = include_str!("../../../copperpour-core/tests/fixtures/route_obstacles_kicad10.kicad_sch");
+        let sch = include_str!(
+            "../../../copperpour-core/tests/fixtures/route_obstacles_kicad10.kicad_sch"
+        );
 
         let wires = call("validate_wire_connections", sch, json!({})).await;
         assert_eq!(
@@ -2140,7 +2146,9 @@ mod agreement_tests {
         let path = dir.path().join("wire_end_junctions_kicad10.kicad_sch");
         std::fs::write(
             &path,
-            include_str!("../../../copperpour-core/tests/fixtures/wire_end_junctions_kicad10.kicad_sch"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/wire_end_junctions_kicad10.kicad_sch"
+            ),
         )
         .unwrap();
         let handler = crate::test_handler(ServerConfig {
@@ -2237,7 +2245,9 @@ mod agreement_tests {
     /// bus label as dangling (only the deliberately pin-less scalar label).
     #[tokio::test]
     async fn kicad_saved_bus_fixture_agrees_across_internal_validators() {
-        let sch = include_str!("../../../copperpour-core/tests/fixtures/bus_connectivity_kicad10.kicad_sch");
+        let sch = include_str!(
+            "../../../copperpour-core/tests/fixtures/bus_connectivity_kicad10.kicad_sch"
+        );
 
         let orphans = call("find_orphan_items", sch, json!({})).await;
         assert_eq!(orphans["orphan_count"], 0, "{orphans}");

@@ -2,7 +2,7 @@
 //! edge, through the served dispatch. Every expected coordinate is the one
 //! KiCad 10.0.7 keeps when it resaves the tool's output (see the fixture's
 //! README), not one computed by the code under test.
-use crate::mcp::handler::McpHandler;
+
 use crate::test_support::{served_call, text_of};
 use crate::tools::ServerConfig;
 use copperpour_sexp::schematic::parse_at;
@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 
 /// eeschema-saved; sheet `child` at (50.8, 50.8), 81.28 × 50.8, with `R`,
 /// `L`, `T` and `B` on its right, left, top and bottom edges.
-const ROOT: &str =
-    include_str!("../../../../copperpour-core/tests/fixtures/sheet_pin_resize/sheet_pin_resize.kicad_sch");
-const CHILD: &str = include_str!("../../../../copperpour-core/tests/fixtures/sheet_pin_resize/child.kicad_sch");
+const ROOT: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/sheet_pin_resize/sheet_pin_resize.kicad_sch"
+);
+const CHILD: &str =
+    include_str!("../../../../copperpour-core/tests/fixtures/sheet_pin_resize/child.kicad_sch");
 
 fn sheet() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();

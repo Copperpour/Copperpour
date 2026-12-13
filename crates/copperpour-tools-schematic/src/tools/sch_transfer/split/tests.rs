@@ -69,8 +69,8 @@ async fn success(handler: &McpHandler, name: &str, args: &Value) -> Value {
 
 impl Fixture {
     async fn new(handler: &McpHandler, board: bool) -> Self {
-        let fixtures =
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core")).join("tests/fixtures/sheet_split_kicad10");
+        let fixtures = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
+            .join("tests/fixtures/sheet_split_kicad10");
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("split.kicad_sch");
         let child = dir.path().join("led.kicad_sch");

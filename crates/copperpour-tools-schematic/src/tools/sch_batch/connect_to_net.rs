@@ -39,7 +39,7 @@ fn batch_net_name(args: &serde_json::Value) -> Result<String, CallToolResult> {
     }
 }
 
-pub(crate) async fn handle_batch_connect_to_net(
+pub async fn handle_batch_connect_to_net(
     args: &serde_json::Value,
     _ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {

@@ -1,4 +1,4 @@
-//! `sch_export` toolset — export, netlist, ERC, connectivity fix, board sync.
+//! `sch_export` toolset — export, netlist, ERC, connectivity fix.
 //!
 //! All export operations delegate to `kicad-cli` via the `cli` module.
 //! `export_netlist_summary` and `fix_connectivity` operate directly on
@@ -28,7 +28,7 @@ use super::sch_connectivity::{net_graph_for, saved_net_labels};
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub(crate) fn schematic_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     vec![
         tool!(
             "export_schematic_svg",
@@ -195,13 +195,6 @@ pub(crate) fn schematic_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F
             |args, ctx| async move { handle_fix_connectivity(args, ctx).await }
         ),
     ]
-}
-
-/// The core catalogue also serves the cross-area PCB sync tool here.
-pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
-    let mut tools = schematic_tools();
-    tools.push(super::pcb_sync::tool());
-    tools
 }
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
@@ -1300,14 +1293,15 @@ mod netlist_summary_tests {
     /// R1 with pin 2 wired to a `power:GND` symbol, and pin 1 on a plain label.
     /// The rail is the case that used to disappear.
     const SCH: &str = include_str!("../../../copperpour-core/tests/fixtures/power_rail.kicad_sch");
-    const ECC83: &str = include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
+    const ECC83: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
 
     async fn summary(content: &str) -> serde_json::Value {
         let mut f = tempfile::NamedTempFile::with_suffix(".kicad_sch").unwrap();
         f.write_all(content.as_bytes()).unwrap();
         f.flush().unwrap();
 
-        let ctx = ToolContext::new(
+        let ctx = ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -1419,7 +1413,8 @@ mod multi_unit_connectivity_tests {
     use std::io::Write;
     use std::sync::Arc;
 
-    const ECC83: &str = include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
+    const ECC83: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
 
     #[tokio::test]
     async fn connectivity_fix_does_not_snap_to_a_pin_from_an_unplaced_unit() {
@@ -1448,11 +1443,11 @@ mod multi_unit_connectivity_tests {
         schematic.write_all(content.as_bytes()).unwrap();
         schematic.flush().unwrap();
 
-        let definition = tools()
+        let definition = tools::<crate::tools::Standalone>()
             .into_iter()
             .find(|tool_def| tool_def.name == "fix_connectivity")
             .unwrap();
-        let context = ToolContext::new(
+        let context = ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -1503,7 +1498,7 @@ mod connectivity_edit_tests {
         let mut file = tempfile::NamedTempFile::with_suffix(".kicad_sch").unwrap();
         file.write_all(content.as_bytes()).unwrap();
         file.flush().unwrap();
-        let context = ToolContext::new(
+        let context = ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -1772,7 +1767,7 @@ mod tests {
     use tempfile::TempDir;
 
     fn render_ctx() -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             crate::tools::ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         )
@@ -1791,15 +1786,6 @@ mod tests {
             panic!("expected text");
         };
         assert!(text.contains("width_px"), "{text}");
-    }
-
-    #[test]
-    fn render_and_baseline_tools_are_registered() {
-        let names: Vec<&str> = tools().iter().map(|t| t.name).collect();
-        assert!(names.contains(&"render_schematic_png"), "{names:?}");
-        assert!(names.contains(&"set_visual_baseline"), "{names:?}");
-        assert!(names.contains(&"compare_visual_baseline"), "{names:?}");
-        assert_eq!(names.len(), 11, "sch_export tool count");
     }
 
     #[tokio::test]
@@ -1915,7 +1901,7 @@ mod tests {
         root_with_child(tmp.path(), "proj.kicad_sch", "child.kicad_sch");
         let child = blank(tmp.path(), "child.kicad_sch");
 
-        let ctx = crate::tools::ToolContext::new(
+        let ctx = crate::tools::ToolContext::<crate::tools::Standalone>::new(
             crate::tools::ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -1970,9 +1956,8 @@ mod tests {
     #[test]
     fn sibling_project_does_not_bypass_erc_ownership_conflict() {
         let directory = TempDir::new().unwrap();
-        let (outer, _) = crate::tools::schematic_target_tests::native_project(directory.path());
-        let (inner, _) =
-            crate::tools::schematic_target_tests::native_project(&directory.path().join("nested"));
+        let (outer, _) = crate::test_support::native_project(directory.path());
+        let (inner, _) = crate::test_support::native_project(&directory.path().join("nested"));
         let content = std::fs::read_to_string(&outer).unwrap();
         std::fs::write(
             &outer,
@@ -2012,8 +1997,9 @@ mod tests {
 mod erc_response_tests {
     use super::*;
 
-    const AFFECTED_REPORT: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/erc_coordinate_scale_kicad10_0_6.json");
+    const AFFECTED_REPORT: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/erc_coordinate_scale_kicad10_0_6.json"
+    );
 
     /// KiCad 10.0.6's own ERC JSON for the `single_pin_nets` hierarchy, with
     /// the version it claims swapped so one fixture covers both sides of the
@@ -2098,7 +2084,7 @@ mod erc_response_tests {
             &format!("@echo off\r\n> \"%~4\" echo {report}\r\nexit /b 0\r\n"),
         );
 
-        let ctx = crate::tools::ToolContext::new(
+        let ctx = crate::tools::ToolContext::<crate::tools::Standalone>::new(
             crate::tools::ServerConfig {
                 kicad_cli: cli.to_str().unwrap().to_string(),
                 ..Default::default()
@@ -2187,10 +2173,11 @@ mod image_content_tests {
 #[cfg(test)]
 mod svg_output_filename_tests {
     use super::*;
-    use crate::mcp::handler::McpHandler;
+
     use crate::tools::ServerConfig;
 
-    const ROOT_SCH: &str = include_str!("../../../copperpour-core/tests/fixtures/single_pin_nets.kicad_sch");
+    const ROOT_SCH: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/single_pin_nets.kicad_sch");
 
     /// A fake `kicad-cli sch export svg` that writes what KiCad writes for a
     /// root sheet with one child named `Child`: `<stem>.svg` and
@@ -2300,7 +2287,9 @@ mod svg_output_filename_tests {
         let schematic = dir.join("text_overlap_kicad10.kicad_sch");
         std::fs::write(
             &schematic,
-            include_bytes!("../../../copperpour-core/tests/fixtures/text_overlap_kicad10.kicad_sch"),
+            include_bytes!(
+                "../../../copperpour-core/tests/fixtures/text_overlap_kicad10.kicad_sch"
+            ),
         )
         .unwrap();
         std::fs::write(

@@ -123,18 +123,16 @@ async fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{mcp::handler::McpHandler, tools::ServerConfig};
+    use crate::tools::ServerConfig;
 
     async fn assert_readability_route(name: &str) {
         let handler = crate::test_handler(ServerConfig::default()).await.unwrap();
-        request(
-            &handler,
-            "tools/call",
-            json!({
-                "name": "load_toolset", "arguments": {"name": "sch_analysis"}
-            }),
-        )
-        .await;
+        handler
+            .context()
+            .router
+            .load("sch_analysis")
+            .await
+            .expect("sch_analysis registered");
         let call = json!({"name": name, "arguments": {}});
         let result = request(&handler, "tools/call", call.clone()).await;
         assert_eq!(result["isError"], true);
@@ -142,14 +140,12 @@ mod tests {
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(body["error"]["kind"], "toolset_not_loaded", "{body}");
         assert_eq!(body["error"]["toolset"], "sch_readability", "{body}");
-        request(
-            &handler,
-            "tools/call",
-            json!({
-                "name": "load_toolset", "arguments": {"name": "sch_readability"}
-            }),
-        )
-        .await;
+        handler
+            .context()
+            .router
+            .load("sch_readability")
+            .await
+            .expect("sch_readability registered");
         let loaded = request(&handler, "tools/list", json!({})).await;
         assert!(loaded["tools"]
             .as_array()
@@ -160,9 +156,11 @@ mod tests {
 
     #[tokio::test]
     async fn overlap_recovery_names_the_new_toolset() {
-        assert!(crate::tools::sch_analysis::tools()
-            .iter()
-            .all(|tool| tool.name != "check_schematic_overlaps"));
+        assert!(
+            crate::tools::sch_analysis::tools::<crate::tools::Standalone>()
+                .iter()
+                .all(|tool| tool.name != "check_schematic_overlaps")
+        );
         assert_readability_route("check_schematic_overlaps").await;
     }
 
@@ -188,9 +186,11 @@ mod tests {
 
     #[tokio::test]
     async fn cleanup_belongs_to_readability() {
-        assert!(crate::tools::sch_analysis::tools()
-            .iter()
-            .all(|tool| tool.name != "plan_schematic_cleanup"));
+        assert!(
+            crate::tools::sch_analysis::tools::<crate::tools::Standalone>()
+                .iter()
+                .all(|tool| tool.name != "plan_schematic_cleanup")
+        );
         assert_readability_route("plan_schematic_cleanup").await;
     }
 
@@ -201,9 +201,11 @@ mod tests {
 
     #[tokio::test]
     async fn block_placement_belongs_only_to_readability() {
-        assert!(crate::tools::sch_analysis::tools()
-            .iter()
-            .all(|tool| tool.name != "preview_block_placement"));
+        assert!(
+            crate::tools::sch_analysis::tools::<crate::tools::Standalone>()
+                .iter()
+                .all(|tool| tool.name != "preview_block_placement")
+        );
         assert_readability_route("preview_block_placement").await;
     }
 
@@ -229,9 +231,11 @@ mod tests {
 
     #[tokio::test]
     async fn field_placement_belongs_to_readability() {
-        assert!(crate::tools::sch_components::tools()
-            .iter()
-            .all(|tool| tool.name != "autoplace_schematic_fields"));
+        assert!(
+            crate::tools::sch_components::tools::<crate::tools::Standalone>()
+                .iter()
+                .all(|tool| tool.name != "autoplace_schematic_fields")
+        );
         assert_readability_route("autoplace_schematic_fields").await;
     }
 }

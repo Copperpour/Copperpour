@@ -9,18 +9,23 @@ use std::path::PathBuf;
 #[path = "sch_cleanup_tests/native.rs"]
 mod native;
 
-const CROWDED: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/crowded/crowded.kicad_sch");
-pub(super) const CARRIED_NO_CONNECT: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/carried-no-connect.kicad_sch");
-pub(super) const REDUNDANT_POWER: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/redundant-power.kicad_sch");
+const CROWDED: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/crowded/crowded.kicad_sch"
+);
+pub(super) const CARRIED_NO_CONNECT: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/carried-no-connect.kicad_sch"
+);
+pub(super) const REDUNDANT_POWER: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/redundant-power.kicad_sch"
+);
 const CONSTRAINED: &str =
     include_str!("../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/constrained/constrained.kicad_sch");
-const SPARSE: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/sparse/sparse.kicad_sch");
-const FIELDS: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/field_placement_kicad10/field_placement.kicad_sch");
+const SPARSE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/region_cleanup_kicad10/sparse/sparse.kicad_sch"
+);
+const FIELDS: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/field_placement_kicad10/field_placement.kicad_sch"
+);
 const TOOL: &str = "plan_schematic_cleanup";
 
 struct Preview {

@@ -1,6 +1,6 @@
 use super::request;
 use crate::tools::sch_analysis::legacy_overlaps;
-use crate::{mcp::handler::McpHandler, tools::ServerConfig};
+use crate::tools::ServerConfig;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     schematic::{LabelKind, SymbolBounds},
@@ -36,13 +36,12 @@ async fn call_saved_sheet_tool(
     std::fs::write(&path, source).unwrap();
     arguments["schematic"] = json!(path);
     let handler = crate::test_handler(ServerConfig::default()).await.unwrap();
-    let loaded = request(
-        &handler,
-        "tools/call",
-        json!({"name": "load_toolset", "arguments": {"name": "sch_readability"}}),
-    )
-    .await;
-    assert_ne!(loaded["isError"], true, "{loaded}");
+    handler
+        .context()
+        .router
+        .load("sch_readability")
+        .await
+        .expect("sch_readability registered");
     let result = request(
         &handler,
         "tools/call",
@@ -209,8 +208,10 @@ mod placement_overlap_tests {
     /// `228.60000000000002`.
     #[tokio::test]
     async fn kicad_demo_overlap_reports_file_precision() {
-        let sheet = include_str!("../../../copperpour-core/tests/fixtures/multichannel_channel_strip.kicad_sch")
-            .replace("(at 208.28 67.31 0)", "(at 214.63 67.31 0)");
+        let sheet = include_str!(
+            "../../../copperpour-core/tests/fixtures/multichannel_channel_strip.kicad_sch"
+        )
+        .replace("(at 208.28 67.31 0)", "(at 214.63 67.31 0)");
         let result = overlaps(&sheet).await;
         let noisy = crate::tools::noisy_numbers(&result);
         assert!(noisy.is_empty(), "reported {noisy:?}");
@@ -254,8 +255,10 @@ mod text_overlap_tests {
     use copperpour_sexp::{parser::parse_sexp, schematic::parse_at};
     use std::collections::HashSet;
 
-    const SHEET: &str = include_str!("../../../copperpour-core/tests/fixtures/text_overlap_kicad10.kicad_sch");
-    const SVG: &str = include_str!("../../../copperpour-core/tests/fixtures/text_overlap_kicad10.svg");
+    const SHEET: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/text_overlap_kicad10.kicad_sch");
+    const SVG: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/text_overlap_kicad10.svg");
 
     /// One string as kicad-cli plots it: the ink of its drawn strokes, along
     /// the text and across it.
@@ -605,11 +608,14 @@ mod wire_label_overlap_tests {
     use super::*;
     use serde_json::Value;
 
-    const LABELS: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/wire_over_label_kicad10.kicad_sch");
-    const POWER: &[u8] =
-        include_bytes!("../../../copperpour-core/tests/fixtures/wire_over_power_text_kicad10.kicad_sch");
-    const VARIANTS: &[u8] =
-        include_bytes!("../../../copperpour-core/tests/fixtures/wire_label_variants_kicad10.kicad_sch");
+    const LABELS: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/wire_over_label_kicad10.kicad_sch");
+    const POWER: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/wire_over_power_text_kicad10.kicad_sch"
+    );
+    const VARIANTS: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/wire_label_variants_kicad10.kicad_sch"
+    );
 
     fn assert_crossing(
         finding: &Value,
@@ -901,8 +907,9 @@ mod wire_overlap_tests {
     //! its README names each case.
     use super::*;
 
-    const SHEET: &[u8] =
-        include_bytes!("../../../copperpour-core/tests/fixtures/wire_through_symbol_kicad10.kicad_sch");
+    const SHEET: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/wire_through_symbol_kicad10.kicad_sch"
+    );
 
     /// The wire through the crystal, the wire across `R1`, the wire from
     /// `X1`'s pin tip into its body and the wire from the `GND` symbol's tip into

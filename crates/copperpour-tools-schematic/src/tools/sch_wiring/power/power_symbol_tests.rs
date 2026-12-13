@@ -10,7 +10,7 @@ use crate::tools::ServerConfig;
 use std::sync::Arc;
 
 fn test_ctx() -> ToolContext {
-    ToolContext::new(
+    ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
@@ -274,7 +274,8 @@ async fn add_power_symbol_fills_a_freed_number_instead_of_duplicating() {
 
 /// KiCad's `ecc83-pp` demo as eeschema saved it. Its power symbols are
 /// numbered `#PWR01`-`#PWR04`, `#PWR06`, `#PWR08` and `#PWR09`.
-const ECC83: &str = include_str!("../../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
+const ECC83: &str =
+    include_str!("../../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
 
 /// A copy of the ecc83 sheet that can take a `power:GND` without a KiCad
 /// install. The sheet draws ground from its own `ecc83-pp:GND`, so that
@@ -466,10 +467,12 @@ const NESTED_PRO: &str =
     include_str!("../../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_pro");
 const NESTED_ROOT: &str =
     include_str!("../../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_sch");
-const NESTED_BANK: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch");
-const NESTED_CELL: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/cell.kicad_sch");
+const NESTED_BANK: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"
+);
+const NESTED_CELL: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/cell.kicad_sch"
+);
 
 /// The instance paths of `cell.kicad_sch` in page order: under `south`
 /// (page 2) `east` (3) and `west` (4), under `north` (page 10) `west` (11)

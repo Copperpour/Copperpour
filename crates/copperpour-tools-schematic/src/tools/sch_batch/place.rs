@@ -14,14 +14,14 @@ use serde_json::Value;
 
 /// Extract the message text out of a `CallToolResult` error, for folding a
 /// single-item handler's structured error into a batch tool's `errors` list.
-pub(crate) fn error_text(result: &CallToolResult) -> String {
+pub fn error_text(result: &CallToolResult) -> String {
     match result.content.first() {
         Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
         _ => "unknown error".to_string(),
     }
 }
 
-pub(super) async fn handle_batch_place_components(
+pub async fn handle_batch_place_components(
     args: &serde_json::Value,
     _ctx: &crate::tools::ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {

@@ -1,8 +1,9 @@
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
 use crate::tools::{
-    get_path, opt_str_list,
-    placement::ref_prefix,
+    get_path,
+    netclass_pattern::ref_prefix,
+    opt_str_list,
     sch_connectivity::{
         add_symbol_power_drivers, drawn_net_graph_for, label_roots, schematic_pin_endpoint,
         ConnectivityIndex, NamingPin, NetRoot, PinNetNames, SymbolPower, UnitNotation,

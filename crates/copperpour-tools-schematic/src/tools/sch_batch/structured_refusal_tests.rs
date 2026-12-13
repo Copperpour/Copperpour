@@ -19,11 +19,11 @@ fn assert_invalid_argument(text: &str, field: &str, reason: &str) {
 async fn required_batch_arrays_report_structured_errors_from_handlers() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("missing.kicad_sch");
-    let ctx = Arc::new(ToolContext::new(
+    let ctx = Arc::new(ToolContext::<crate::tools::Standalone>::new(
         ServerConfig::default(),
         Arc::new(crate::router::ToolRouter::empty()),
     ));
-    let definitions = tools();
+    let definitions = tools::<crate::tools::Standalone>();
     for (tool, field) in [
         ("batch_connect_to_net", "pins"),
         ("batch_place_components", "components"),
@@ -62,7 +62,9 @@ fn non_numeric_text_thickness_reports_a_structured_error() {
 async fn served_text_style_refusals_name_the_invalid_field_without_writing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sheet.kicad_sch");
-    let before = include_bytes!("../../../../copperpour-core/tests/fixtures/batch_connect_kicad10.kicad_sch");
+    let before = include_bytes!(
+        "../../../../copperpour-core/tests/fixtures/batch_connect_kicad10.kicad_sch"
+    );
     std::fs::write(&path, before).unwrap();
     let handler = crate::test_handler(ServerConfig {
         auto_load_toolsets: true,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::mcp::handler::McpHandler;
+
 use crate::tools::ServerConfig;
 use copperpour_sexp::parse_sexp;
 use copperpour_sexp::schematic::{extract_junctions, format_junction, format_wire, Wire};
@@ -2175,7 +2175,9 @@ async fn an_already_placed_block_still_checks_clearance() {
 #[tokio::test]
 async fn a_netclass_directive_on_a_rebuilt_island_refuses_without_touching_the_sheet() {
     let sheet = Sheet::fixture("opamp_stage");
-    let source = include_str!("../../../../copperpour-core/tests/fixtures/rigid_block_move_kicad10.kicad_sch");
+    let source = include_str!(
+        "../../../../copperpour-core/tests/fixtures/rigid_block_move_kicad10.kicad_sch"
+    );
     let existing = parse_sexp(source).unwrap();
     let mut directive = existing.find("netclass_flag").unwrap().clone();
     poses::set_at(&mut directive, (71.12, 127.0, 0.0)).unwrap();

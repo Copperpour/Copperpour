@@ -526,7 +526,7 @@ mod fault {
 mod tests {
     use super::*;
     use crate::mcp::error::extract_error_kind;
-    use crate::mcp::handler::McpHandler;
+
     use crate::mcp::protocol::ToolContent;
     use crate::tools::ServerConfig;
 
@@ -1189,7 +1189,7 @@ mod tests {
     async fn the_handler_checks_its_arguments_without_the_schema() {
         let (_dir, leaf) = case("dead");
         let before = read(&leaf);
-        let context = ToolContext::new(
+        let context = ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );

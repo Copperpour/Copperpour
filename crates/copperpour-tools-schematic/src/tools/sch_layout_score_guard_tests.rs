@@ -360,7 +360,10 @@ async fn a_non_string_schematic_argument_is_refused() {
 
 async fn assert_handler_refuses_path(args: &Value, inputs: &[&Sheet], field: &str) {
     let before = prepare_read_only_inputs(inputs);
-    let ctx = ToolContext::new(ServerConfig::default(), Arc::new(ToolRouter::empty()));
+    let ctx = ToolContext::<crate::tools::Standalone>::new(
+        ServerConfig::default(),
+        Arc::new(ToolRouter::empty()),
+    );
     let result = handle_compare_schematic_layout(args, &ctx).await;
     let after: Vec<_> = inputs.iter().map(|sheet| saved_input(sheet)).collect();
     assert_eq!(after, before);
@@ -406,7 +409,10 @@ async fn assert_handler_refuses_approvals(approvals: Value, reason: &str) {
     let baseline = Sheet::input(SPARSE);
     let sheet = baseline.fork();
     let before = prepare_read_only_inputs(&[&baseline, &sheet]);
-    let ctx = ToolContext::new(ServerConfig::default(), Arc::new(ToolRouter::empty()));
+    let ctx = ToolContext::<crate::tools::Standalone>::new(
+        ServerConfig::default(),
+        Arc::new(ToolRouter::empty()),
+    );
     let response = handle_compare_schematic_layout(
         &json!({
             "baseline": baseline.path,

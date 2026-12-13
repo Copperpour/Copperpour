@@ -643,9 +643,11 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     /// KiCad 10.0.6 resave; provenance and oracle in the fixture README.
-    const FIXTURE: &str = include_str!("../../../copperpour-core/tests/fixtures/rigid_block_move_kicad10.kicad_sch");
-    const CHILD: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/rigid_block_move_child_kicad10.kicad_sch");
+    const FIXTURE: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/rigid_block_move_kicad10.kicad_sch");
+    const CHILD: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/rigid_block_move_child_kicad10.kicad_sch"
+    );
     /// The closed block: R1, C1, R2, their GND symbol, wires, bus and labels.
     const BLOCK: [f64; 4] = [50.0, 40.0, 110.0, 92.0];
     const SHEET_PIN: &str = "sheet a9a16ec1-d102-41c0-b24c-f8bf2ba99f68 pin SP";
@@ -1266,7 +1268,7 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_include_is_an_argument_error() {
         let (_directory, path) = fixture();
-        let context = crate::tools::ToolContext::new(
+        let context = crate::tools::ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );

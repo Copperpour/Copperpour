@@ -1,77 +1,11 @@
 use super::{cleanup_net_graph, net_graph_for, snapshot_net_graph, NetGraph};
 use crate::mcp::handler::McpHandler;
+use crate::tools::power_witness::{rows, string_column, Witness};
 use crate::tools::ServerConfig;
 use copperpour_sexp::schematic::{extract_all_net_labels, extract_wires, read_schematic};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use std::fs;
-use std::path::{Path, PathBuf};
-
-struct Witness {
-    dir: tempfile::TempDir,
-    path: PathBuf,
-}
-
-impl Witness {
-    fn new(case: &str) -> Self {
-        let fixture = Path::new("power_driver_priority_kicad10")
-            .join(case)
-            .join("ERC_same_name_local_global_power_port.kicad_sch");
-        Self::from_fixture(&fixture)
-    }
-
-    fn from_fixture(fixture: &Path) -> Self {
-        let file = fixture.file_name().unwrap();
-        let fixture = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
-            .join("tests/fixtures")
-            .join(fixture);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(file);
-        fs::copy(&fixture, &path).unwrap();
-        let child = fixture.with_file_name("B.kicad_sch");
-        if child.is_file() {
-            fs::copy(child, dir.path().join("B.kicad_sch")).unwrap();
-        }
-        Self { dir, path }
-    }
-
-    fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
-        let mut files: Vec<_> = fs::read_dir(self.dir.path())
-            .unwrap()
-            .map(|entry| {
-                let entry = entry.unwrap();
-                (entry.file_name().into(), fs::read(entry.path()).unwrap())
-            })
-            .collect();
-        files.sort();
-        files
-    }
-
-    async fn call(&self, handler: &McpHandler, tool: &str, mut args: Value) -> (bool, Value) {
-        args["schematic"] = json!(self.path);
-        let reply = handler
-            .handle_message(json!({
-                "jsonrpc": "2.0", "method": "tools/call", "id": 823,
-                "params": { "name": tool, "arguments": args }
-            }))
-            .await
-            .unwrap()
-            .result
-            .unwrap();
-        let text = reply["content"][0]["text"].as_str().unwrap();
-        (
-            reply["isError"] == true,
-            serde_json::from_str(text).unwrap(),
-        )
-    }
-
-    async fn ok(&self, handler: &McpHandler, tool: &str, args: Value) -> Value {
-        let (error, body) = self.call(handler, tool, args).await;
-        assert!(!error, "{tool}: {body}");
-        body
-    }
-}
-
+use std::path::Path;
 async fn handler() -> McpHandler {
     crate::test_handler(ServerConfig {
         eager_toolsets: true,
@@ -83,19 +17,6 @@ async fn handler() -> McpHandler {
 
 fn scoped(name: &str, scope: u8) -> (String, u8) {
     (name.into(), scope)
-}
-
-fn rows(value: &Value) -> &[Value] {
-    value.as_array().unwrap()
-}
-
-fn string_column<'a>(value: &'a Value, key: &str) -> Vec<&'a str> {
-    let mut column: Vec<_> = rows(value)
-        .iter()
-        .map(|row| row[key].as_str().unwrap())
-        .collect();
-    column.sort_unstable();
-    column
 }
 
 #[tokio::test]
@@ -433,62 +354,6 @@ async fn readers_report_the_primary_name_without_losing_aliases_or_pin_membershi
 }
 
 #[tokio::test]
-async fn audits_use_the_primary_name_and_still_classify_the_ground_alias() {
-    let handler = handler().await;
-    let sheet = Witness::new("audits");
-    let original = sheet.files();
-    let decoupling = "Power pin 'VDD' on U1 has no decoupling capacitor (net: VCC)";
-    let connections = "Reset pin 'RESET' on U1 (net: VCC) has no pull-up resistor";
-    let power = "Power rail 'VCC' has no decoupling capacitors";
-    let test_point = "Power rail 'VCC' has no test point";
-    for (tool, expected) in [
-        ("audit_decoupling", vec![decoupling]),
-        ("audit_connections", vec![connections]),
-        ("audit_power_rails", vec![power, test_point]),
-    ] {
-        let body = sheet.ok(&handler, tool, json!({})).await;
-        assert_eq!(
-            string_column(&body["findings"], "issue"),
-            expected,
-            "{tool}: {body}"
-        );
-        if tool == "audit_power_rails" {
-            assert_eq!(body["power_nets"], json!(["VCC"]));
-            assert_eq!(string_column(&body["findings"], "rail"), ["VCC", "VCC"]);
-            assert!(rows(&body["findings"])
-                .iter()
-                .all(|f| f["global_rail"] == true));
-        }
-    }
-    let review = sheet
-        .ok(
-            &handler,
-            "run_design_review",
-            json!({"severity_filter": "info"}),
-        )
-        .await;
-    let mut issues: Vec<_> = rows(&review["design_review"]["findings"])
-        .iter()
-        .filter(|finding| {
-            matches!(
-                finding["category"].as_str(),
-                Some("decoupling" | "connection" | "power")
-            )
-        })
-        .map(|finding| finding["issue"].as_str().unwrap())
-        .collect();
-    issues.sort_unstable();
-    assert_eq!(issues, [decoupling, power, test_point, connections]);
-    let ground = Witness::new("before");
-    let files = ground.files();
-    let rails = ground.ok(&handler, "audit_power_rails", json!({})).await;
-    assert_eq!(rails["power_nets"], json!(["VCC"]));
-    assert_eq!(rails["findings"], json!([]), "{rails}");
-    assert_eq!(ground.files(), files);
-    assert_eq!(sheet.files(), original);
-}
-
-#[tokio::test]
 async fn wire_run_findings_name_the_same_mixed_rail_as_pin_queries() {
     let handler = handler().await;
     let sheet = Witness::new("before");
@@ -505,72 +370,6 @@ async fn wire_run_findings_name_the_same_mixed_rail_as_pin_queries() {
         ["VCC", "VCC"],
         "{body}"
     );
-    assert_eq!(sheet.files(), original);
-}
-
-#[tokio::test]
-async fn local_child_capacitor_does_not_decouple_the_global_root_rail() {
-    let handler = handler().await;
-    let sheet = Witness::new("hierarchy");
-    let original = sheet.files();
-    // KiCad exports root U1.1/U1.2 on VCC and child C1.1 on /B/VCC.
-    let hierarchy = sheet
-        .ok(
-            &handler,
-            "audit_power_rails",
-            json!({"schematic_scope": "hierarchy"}),
-        )
-        .await;
-    assert_eq!(hierarchy["status"], "complete");
-    assert_eq!(hierarchy["coverage"]["audited_sheet_instances"], 2);
-    let review = sheet
-        .ok(
-            &handler,
-            "run_design_review",
-            json!({"severity_filter": "info"}),
-        )
-        .await;
-    let review = &review["design_review"];
-    assert_eq!(review["audits"]["power_rails"]["completed"], 2);
-    for findings in [&hierarchy["findings"], &review["findings"]] {
-        let mut power: Vec<_> = rows(findings)
-            .iter()
-            .filter(|row| row["rail"].is_string())
-            .map(|row| {
-                (
-                    row["issue"].as_str().unwrap(),
-                    row["severity"].as_str().unwrap(),
-                    row["global_rail"].as_bool().unwrap(),
-                    Path::new(row["source"].as_str().unwrap())
-                        .file_name()
-                        .unwrap()
-                        .to_str()
-                        .unwrap(),
-                )
-            })
-            .collect();
-        power.sort_unstable();
-        let root = sheet.path.file_name().unwrap().to_str().unwrap();
-        assert_eq!(
-            power,
-            [
-                (
-                    "Power rail 'VCC' has no decoupling capacitors",
-                    "error",
-                    true,
-                    root
-                ),
-                (
-                    "Power rail 'VCC' has no test point",
-                    "info",
-                    false,
-                    "B.kicad_sch"
-                ),
-                ("Power rail 'VCC' has no test point", "info", true, root),
-            ],
-            "{findings}"
-        );
-    }
     assert_eq!(sheet.files(), original);
 }
 

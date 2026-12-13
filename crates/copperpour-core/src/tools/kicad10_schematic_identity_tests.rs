@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 const FIXTURE_DIR: &str = concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"),
+    env!("CARGO_MANIFEST_DIR"),
     "/../copperpour-sexp/tests/fixtures/placement"
 );
 const PROJECT: &str = "placement_fixture";
@@ -173,7 +173,7 @@ fn pcb(project: &Project, filename: &str) -> DocumentSpecifier {
 }
 
 async fn call(kicad: &MockIpcServer, tool: &str, arguments: Value) -> CallToolResult {
-    let handler = crate::test_handler(ServerConfig {
+    let handler = McpHandler::new(ServerConfig {
         ipc_address: kicad.address().to_string(),
         eager_toolsets: true,
         ..Default::default()

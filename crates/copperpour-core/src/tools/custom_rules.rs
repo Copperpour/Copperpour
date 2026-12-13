@@ -810,10 +810,10 @@ async fn kicad_verdict(
     Ok(Some(reason))
 }
 
+pub(crate) use copperpour_tool_api::tools::dru_rules::router_invariant_rules;
 #[cfg(test)]
-use copperpour_tool_api::tools::dru_rules::{check_expression, Quantity, Resolver};
-pub(crate) use copperpour_tool_api::tools::dru_rules::{
-    check_rule_independence, router_invariant_rules, RuleDependency,
+use copperpour_tool_api::tools::dru_rules::{
+    check_expression, check_rule_independence, Quantity, Resolver, RuleDependency,
 };
 use copperpour_tool_api::tools::dru_rules::{
     check_rules, is_space, lex, line_of, Checked, RuleSpan,

@@ -390,7 +390,6 @@ fn names_net(pattern: &str, net: &str) -> bool {
             .is_some_and(|(_, short)| wildcard_matches(pattern, short))
 }
 
-pub(in crate::tools) use copperpour_tool_api::tools::netclass_pattern::check_netclass_rename_pattern;
 use copperpour_tool_api::tools::netclass_pattern::NetclassPattern;
 
 /// The project's netclasses other than `Default`, each with its patterns,

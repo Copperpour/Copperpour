@@ -53,10 +53,10 @@ mod power_symbol_connection_tests;
 #[cfg(test)]
 mod structured_refusal_tests;
 
-pub(crate) use connect_to_net::handle_batch_connect_to_net;
+pub use connect_to_net::handle_batch_connect_to_net;
 #[cfg(test)]
 pub(crate) use edit::{observed_dnp, BATCH_WRITE_FAULT};
-pub(crate) use place::error_text;
+pub use place::error_text;
 pub(crate) use text::{escaped_text, schematic_text_color};
 
 use crate::tool;
@@ -71,7 +71,7 @@ use edit::handle_batch_edit;
 use layout::{
     handle_get_layout, handle_validate_component_connections, handle_validate_wire_connections,
 };
-use place::handle_batch_place_components;
+pub use place::handle_batch_place_components;
 use text::handle_add_schematic_text;
 
 #[cfg(test)]

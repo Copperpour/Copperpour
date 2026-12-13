@@ -546,10 +546,12 @@ mod tests {
     use copperpour_sexp::parse_sexp;
     use std::{fs, path::Path};
 
-    const FIXTURE: &[u8] =
-        include_bytes!("../../../copperpour-core/tests/fixtures/schematic_wire_runs_kicad10.kicad_sch");
-    const MIXED_POWER: &[u8] =
-        include_bytes!("../../../copperpour-core/tests/fixtures/schematic_wire_runs_mixed-power.kicad_sch");
+    const FIXTURE: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/schematic_wire_runs_kicad10.kicad_sch"
+    );
+    const MIXED_POWER: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/schematic_wire_runs_mixed-power.kicad_sch"
+    );
     const ADVICE_FIXTURE: &[u8] =
         include_bytes!("../../../copperpour-core/tests/fixtures/labels_vs_wires_kicad10/crossing/crossing.kicad_sch");
     const CROSSING_WIRE: &str = "0bb4199c-0170-4fa5-beb8-87ea04205c3a";
@@ -775,7 +777,9 @@ mod tests {
     async fn wire_runs_report_collinear_backtracking_without_bends() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("backtrack.kicad_sch");
-        let bytes = include_bytes!("../../../copperpour-core/tests/fixtures/schematic_wire_runs_backtrack.kicad_sch");
+        let bytes = include_bytes!(
+            "../../../copperpour-core/tests/fixtures/schematic_wire_runs_backtrack.kicad_sch"
+        );
         let (result, body) = call_on_fixture(&path, bytes, json!({}), false).await;
         assert_ne!(result["isError"], true, "{result}");
         assert_eq!(body["finding_count"], 1);
@@ -1027,9 +1031,12 @@ mod tests {
         let handler = crate::test_handler(super::super::ServerConfig::default())
             .await
             .unwrap();
-        let (loaded, body) =
-            served(&handler, "load_toolset", json!({"name": "sch_analysis"})).await;
-        assert_ne!(loaded["isError"], true, "{body}");
+        handler
+            .context()
+            .router
+            .load("sch_analysis")
+            .await
+            .expect("sch_analysis registered");
 
         for (reference, net, near_x, pin_x, wire) in [
             ("R1", "RAIL", 71.1201, 60.96, [60.96, 71.12]),

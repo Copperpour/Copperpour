@@ -2808,25 +2808,24 @@ fn netlist_partitions(tree: roxmltree::Node<'_, '_>) -> Result<(NetlistPartition
     Ok(((components, classes), names))
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, all(unix, feature = "test-support")))]
+pub mod test_support {
     use super::*;
-    use crate::mcp::protocol::ToolContent;
+    pub(super) const ROOT_UUID: &str = "a73252f6-017c-453c-8321-f1201f92efed";
+    pub(super) const SHEET_UUID: &str = "269824f1-3d6b-4e8b-ac46-c5f8ca062c27";
+    pub(super) const RESISTOR: &str = "8b9b7750-3421-4b18-92a3-4bddb63e9056";
+    pub(super) const NATIVE: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/component_fields_kicad10.kicad_sch");
 
-    const ROOT_UUID: &str = "a73252f6-017c-453c-8321-f1201f92efed";
-    const SHEET_UUID: &str = "269824f1-3d6b-4e8b-ac46-c5f8ca062c27";
-    const RESISTOR: &str = "8b9b7750-3421-4b18-92a3-4bddb63e9056";
-    const NATIVE: &str = include_str!("../../../copperpour-core/tests/fixtures/component_fields_kicad10.kicad_sch");
-
-    fn fixture() -> (tempfile::TempDir, Request) {
+    pub(super) fn fixture() -> (tempfile::TempDir, Request) {
         fixture_with_destination("logic.kicad_sch")
     }
 
-    fn fixture_with_destination(destination: &str) -> (tempfile::TempDir, Request) {
+    pub(super) fn fixture_with_destination(destination: &str) -> (tempfile::TempDir, Request) {
         fixture_with_sheet_settings(destination, false)
     }
 
-    fn fixture_with_sheet_settings(
+    pub(super) fn fixture_with_sheet_settings(
         destination: &str,
         destination_dnp: bool,
     ) -> (tempfile::TempDir, Request) {
@@ -2884,14 +2883,170 @@ mod tests {
         (dir, request)
     }
 
+    pub fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                files.extend(snapshot(&path));
+            } else if kind.is_symlink() {
+                // A link is recorded by its target, never followed.
+                let target = std::fs::read_link(&path).unwrap();
+                files.insert(path, target.into_os_string().into_encoded_bytes());
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                files.insert(path, bytes);
+            }
+        }
+        files
+    }
+
+    #[cfg(unix)]
+    #[derive(Clone, Copy, PartialEq)]
+    pub enum Served {
+        Apply,
+        Interrupt,
+        LateSave,
+        Pcb,
+        PcbInterrupt,
+        RulesWithoutPcb,
+        PcbPathsOnly,
+        SheetRules,
+        WrongPcbPad,
+        SplitDiffPair,
+    }
+
+    #[cfg(unix)]
+    pub(super) fn prepare_transfer(
+        mode: Served,
+        request: &Request,
+        control: &tempfile::TempDir,
+    ) -> (PathBuf, &'static str) {
+        let board = request.schematic.with_extension("kicad_pcb");
+        if matches!(
+            mode,
+            Served::Pcb
+                | Served::PcbInterrupt
+                | Served::PcbPathsOnly
+                | Served::SheetRules
+                | Served::WrongPcbPad
+                | Served::SplitDiffPair
+        ) {
+            let saved = include_str!(
+                "../../../copperpour-core/tests/fixtures/repeat_layout_routing_kicad10.kicad_pcb"
+            );
+            let tree = parse_sexp(saved).unwrap();
+            let first = copperpour_sexp::board::footprints(&tree)[0].clone();
+            let first_path = first.find_str("path").unwrap();
+            let mut edits = Vec::new();
+            for (start, end) in find_direct_child_blocks(saved, "kicad_pcb") {
+                let block = &saved[start..end];
+                let node = parse_sexp(block).unwrap();
+                if node.head() == Some("footprint") {
+                    let changed = if node.find_str("path") == Some(first_path) {
+                        block
+                            .replace(
+                                &format!("(path {})", quote(first_path)),
+                                &format!("(path \"/{RESISTOR}\")"),
+                            )
+                            .replace(
+                                "(property \"Reference\" \"R2\"",
+                                "(property \"Reference\" \"R1\"",
+                            )
+                    } else {
+                        block.replace("(net \"/Channel 1/MID\")", "(net \"\")")
+                    };
+                    edits.push(SexpEdit::replace(start, end, changed));
+                }
+            }
+            let mut saved = apply_edits(saved.to_owned(), edits);
+            if mode == Served::SplitDiffPair {
+                saved = saved.replace("/Channel 1/MID", "/Channel 1/USB_P");
+                let close = saved.rfind(')').unwrap();
+                saved.insert_str(close, "\n(segment (net \"/Channel 1/USB_N\"))\n");
+            }
+            std::fs::write(&board, saved).unwrap();
+            if mode == Served::Pcb {
+                std::fs::write(
+                    board.with_extension("kicad_dru"),
+                    "(version 1)\n# A.NetName in this comment is not a condition\n\
+                     (rule \"example\" (condition \"A.Type == 'Track'\") (constraint clearance (min 0.2mm)))\n",
+                )
+                .unwrap();
+            }
+        }
+        let rules = board.with_extension("kicad_dru");
+        if matches!(mode, Served::RulesWithoutPcb | Served::PcbPathsOnly) {
+            std::fs::write(
+                &rules,
+                "(version 1)\n(rule \"example\" (condition \"A.NetName == '/Channel 1/MID' && A.hasComponentClass('Static')\"))\n\
+                 (rule \"independent\" (constraint assertion \"A.Type == 'Track'\"))\n",
+            )
+            .unwrap();
+        }
+        // This mock checks dispatch/transaction/readback, NOT KiCad semantics.
+        let report = json!({"kicad_version":"10.0.7","sheets":[
+            {"uuid_path":request.source_sheet_instance,"violations":[]},
+            {"uuid_path":request.destination_sheet_instance,"violations":[]}
+        ]});
+        let netlist = format!(
+            r#"<export><design><sheet tstamps="/"><title_block><source>component_fields_kicad10.kicad_sch</source></title_block></sheet>
+                <sheet name="/Logic regulator/" tstamps="/{SHEET_UUID}/"><title_block><source>logic.kicad_sch</source></title_block></sheet></design>
+                <components><comp ref="R1"><tstamps>{RESISTOR}</tstamps><sheetpath names="/Logic regulator/" tstamps="/{SHEET_UUID}/"/><property name="Sheetfile" value="logic.kicad_sch"/></comp></components><nets><net name="$net" class="Default"><node ref="R1" pin="$pin"/></net></nets></export>"#
+        );
+        let old_net = match mode {
+            Served::PcbPathsOnly | Served::SheetRules => "/not-on-the-board",
+            Served::SplitDiffPair => "/Channel 1/USB_P",
+            _ => "/Channel 1/MID",
+        };
+        let pin = if mode == Served::WrongPcbPad {
+            "2"
+        } else {
+            "1"
+        };
+        let command = format!(
+            "#!/bin/sh\ntrigger=\"$(dirname \"$0\")/late-input\"\nif [ -f \"$trigger\" ]; then printf 'late input' > \"$(cat \"$trigger\")\" || exit 1; fi\nif [ \"$2\" = erc ]; then\ncat > \"$4\" <<'ERC'\n{report}\nERC\nelse\nnet='{old_net}'\npin='{pin}'\nsheet=/\nif grep -q '{RESISTOR}' \"$(dirname \"$8\")/logic.kicad_sch\"; then net='/Logic regulator/MID'; sheet='/{SHEET_UUID}/'; fi\nif [ \"$7\" = kicadsexpr ]; then\ncat > \"$5\" <<PCB\n(export (components (comp (ref \"R1\") (sheetpath (tstamps \"$sheet\")) (tstamps \"{RESISTOR}\"))) (nets (net (name \"$net\") (node (ref \"R1\") (pin \"$pin\")))))\nPCB\nelse\ncat > \"$5\" <<NETLIST\n{netlist}\nNETLIST\nfi\nfi\n"
+        );
+        let script =
+            cli::test_support::write_script(control.path(), "fake-transfer-cli", &command, "");
+
+        (script, old_net)
+    }
+    #[cfg(all(unix, feature = "test-support"))]
+    pub fn host_fixture(
+        control: Option<&tempfile::TempDir>,
+    ) -> (tempfile::TempDir, PathBuf, Value, Option<PathBuf>) {
+        let (dir, request) = fixture();
+        let script =
+            control.map(|control| prepare_transfer(Served::PcbInterrupt, &request, control).0);
+        let args = json!({"schematic":request.schematic,"source_sheet_instance":request.source_sheet_instance,
+            "destination_sheet_instance":request.destination_sheet_instance,"object_uuids":request.object_uuids,
+            "offset_x_mm":request.offset_x_mm,"offset_y_mm":request.offset_y_mm});
+        (
+            dir,
+            request.schematic.with_extension("kicad_pcb"),
+            args,
+            script,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp::protocol::ToolContent;
+
+    use super::test_support::*;
     const SECOND_ROOT: &str = "8e3b1c27-5d4a-4f60-a7c9-1e2d3c4b5a69";
     const FIRST_ROOT: &str = "b603aa20-aac9-4b43-91f9-885f100bae62";
     const ROOT_RESISTOR: &str = "75106e38-c2c4-464f-9641-606884966200";
 
     fn multi_root_fixture() -> (tempfile::TempDir, Request) {
         let dir = tempfile::tempdir().unwrap();
-        let fixtures =
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core")).join("tests/fixtures/top_level_sheets_kicad10");
+        let fixtures = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
+            .join("tests/fixtures/top_level_sheets_kicad10");
         for name in [
             "toplevel.kicad_pro",
             "toplevel.kicad_sch",
@@ -3064,26 +3219,6 @@ mod tests {
         }
     }
 
-    fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-        let mut files = BTreeMap::new();
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            let kind = entry.file_type().unwrap();
-            if kind.is_dir() {
-                files.extend(snapshot(&path));
-            } else if kind.is_symlink() {
-                // A link is recorded by its target, never followed.
-                let target = std::fs::read_link(&path).unwrap();
-                files.insert(path, target.into_os_string().into_encoded_bytes());
-            } else {
-                let bytes = std::fs::read(&path).unwrap();
-                files.insert(path, bytes);
-            }
-        }
-        files
-    }
-
     #[test]
     fn transfer_holds_changed_and_unchanged_inputs_in_one_transaction() {
         let (_dir, request) = multi_root_fixture();
@@ -3186,8 +3321,9 @@ mod tests {
     fn transfer_stages_project_relative_symbol_libraries() {
         let (dir, request) = fixture();
         let path = dir.path().canonicalize().unwrap().join("Device.kicad_sym");
-        let library =
-            include_str!("../../../copperpour-core/tests/fixtures/reference_prefix_kicad10/Device.kicad_sym");
+        let library = include_str!(
+            "../../../copperpour-core/tests/fixtures/reference_prefix_kicad10/Device.kicad_sym"
+        );
         std::fs::write(&path, library).unwrap();
         std::fs::write(dir.path().join("sym-lib-table"),
             r#"(sym_lib_table (version 7) (lib (name "Device") (type "KiCad") (uri "${KIPRJMOD}/Device.kicad_sym") (options "") (descr "")))"#).unwrap();
@@ -3265,7 +3401,9 @@ mod tests {
 
     #[test]
     fn transfer_refuses_netclass_directives_on_either_sheet() {
-        let fixture_text = include_str!("../../../copperpour-core/tests/fixtures/rigid_block_move_kicad10.kicad_sch");
+        let fixture_text = include_str!(
+            "../../../copperpour-core/tests/fixtures/rigid_block_move_kicad10.kicad_sch"
+        );
         let start = copperpour_sexp::writer::find_block_starts(fixture_text, "netclass_flag")[0];
         let (_, end) = find_balanced_block(fixture_text, start).unwrap();
         for (tag, in_source) in [
@@ -3310,7 +3448,8 @@ mod tests {
     #[tokio::test]
     async fn transfer_plans_footprint_paths_without_writing_the_board() {
         let (dir, request) = fixture();
-        let board = include_str!("../../../copperpour-core/tests/fixtures/drc_ownership_j1.kicad_pcb");
+        let board =
+            include_str!("../../../copperpour-core/tests/fixtures/drc_ownership_j1.kicad_pcb");
         let fixture_path = "/dc16e7b1-abe3-4faa-bfec-023e07549c11";
         assert!(board.contains(fixture_path));
         let board_path = request.schematic.with_extension("kicad_pcb");
@@ -3377,55 +3516,6 @@ mod tests {
         assert_eq!(plan.report["affected_files"].as_array().unwrap().len(), 2);
         let document = &plan.documents[plan.board.as_ref().unwrap()];
         assert_eq!(document.before, document.after);
-    }
-
-    /// The closed-board check's malformed-reply failure is served as the
-    /// reportable error it is, not folded into a plan refusal.
-    #[cfg(all(unix, feature = "issue-reporting"))]
-    #[tokio::test]
-    async fn transfer_reports_a_malformed_sibling_reply_and_writes_nothing() {
-        use crate::tools::multi_endpoint_discovery_tests::{call_served, SiblingRig};
-        let (dir, request) = fixture();
-        let board = request.schematic.with_extension("kicad_pcb");
-        std::fs::write(
-            &board,
-            include_str!("../../../copperpour-core/tests/fixtures/drc_ownership_j1.kicad_pcb"),
-        )
-        .unwrap();
-        let kicad = tempfile::tempdir().unwrap();
-        let mut rig = SiblingRig::new(kicad.path(), &board).await;
-        rig.answer_board_query(SiblingRig::GARBLED.to_vec());
-        let before = snapshot(dir.path());
-
-        let (is_error, body) = call_served(
-            &rig.handler,
-            1,
-            OPERATION,
-            json!({
-                "schematic": request.schematic,
-                "source_sheet_instance": request.source_sheet_instance,
-                "destination_sheet_instance": request.destination_sheet_instance,
-                "object_uuids": request.object_uuids,
-                "offset_x_mm": request.offset_x_mm,
-                "offset_y_mm": request.offset_y_mm
-            }),
-        )
-        .await;
-        assert!(is_error, "{body}");
-        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
-        assert!(
-            body["message"]
-                .as_str()
-                .unwrap()
-                .contains("No edits were sent"),
-            "{body}"
-        );
-        assert_eq!(body["outcome"]["status"], "failed", "{body}");
-        let pending = rig.reporter.list_pending();
-        assert_eq!(pending.len(), 1, "{body}");
-        assert_eq!(pending[0].payload.tool.as_deref(), Some(OPERATION));
-        rig.assert_no_edit_or_send();
-        assert_eq!(snapshot(dir.path()), before);
     }
 
     #[cfg(unix)]
@@ -3610,8 +3700,9 @@ mod tests {
     #[test]
     fn transfer_accepts_an_external_absolute_library_uri() {
         let external = tempfile::tempdir().unwrap();
-        let library =
-            include_str!("../../../copperpour-core/tests/fixtures/reference_prefix_kicad10/Device.kicad_sym");
+        let library = include_str!(
+            "../../../copperpour-core/tests/fixtures/reference_prefix_kicad10/Device.kicad_sym"
+        );
         let path = external.path().join("Device.kicad_sym");
         std::fs::write(&path, library).unwrap();
         let (dir, request) = fixture();
@@ -3647,8 +3738,9 @@ mod tests {
         let aliases = tempfile::tempdir().unwrap();
         let alias = aliases.path().join("project");
         std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
-        let library =
-            include_str!("../../../copperpour-core/tests/fixtures/reference_prefix_kicad10/Device.kicad_sym");
+        let library = include_str!(
+            "../../../copperpour-core/tests/fixtures/reference_prefix_kicad10/Device.kicad_sym"
+        );
         std::fs::write(dir.path().join("Device.kicad_sym"), library).unwrap();
         let uri = alias.join("Device.kicad_sym");
         std::fs::write(
@@ -3673,8 +3765,9 @@ mod tests {
     fn transfer_refuses_a_library_reached_through_a_project_link() {
         let (dir, request) = fixture();
         let shared = tempfile::tempdir().unwrap();
-        let library =
-            include_str!("../../../copperpour-core/tests/fixtures/reference_prefix_kicad10/Device.kicad_sym");
+        let library = include_str!(
+            "../../../copperpour-core/tests/fixtures/reference_prefix_kicad10/Device.kicad_sym"
+        );
         std::fs::write(shared.path().join("Device.kicad_sym"), library).unwrap();
         let project = dir.path().canonicalize().unwrap();
         std::os::unix::fs::symlink(shared.path(), project.join("vendor")).unwrap();
@@ -4404,28 +4497,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[derive(PartialEq)]
-    enum Served {
-        Apply,
-        Interrupt,
-        LateSave,
-        Pcb,
-        PcbInterrupt,
-        RulesWithoutPcb,
-        PcbPathsOnly,
-        SheetRules,
-        StaleSelection,
-        WrongPcbPad,
-        SplitDiffPair,
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn transfer_refuses_when_a_stale_selection_hides_another_editor() {
-        assert_served_transfer(Served::StaleSelection).await;
-    }
-
-    #[cfg(unix)]
     #[tokio::test]
     async fn transfer_refuses_wrong_pads_and_split_pairs_without_writing() {
         assert_served_transfer(Served::WrongPcbPad).await;
@@ -4437,92 +4508,8 @@ mod tests {
         let (dir, request) = fixture();
         let control = tempfile::tempdir().unwrap();
         let board = request.schematic.with_extension("kicad_pcb");
-        if matches!(
-            mode,
-            Served::Pcb
-                | Served::PcbInterrupt
-                | Served::PcbPathsOnly
-                | Served::SheetRules
-                | Served::StaleSelection
-                | Served::WrongPcbPad
-                | Served::SplitDiffPair
-        ) {
-            let saved =
-                include_str!("../../../copperpour-core/tests/fixtures/repeat_layout_routing_kicad10.kicad_pcb");
-            let tree = parse_sexp(saved).unwrap();
-            let first = copperpour_sexp::board::footprints(&tree)[0].clone();
-            let first_path = first.find_str("path").unwrap();
-            let mut edits = Vec::new();
-            for (start, end) in find_direct_child_blocks(saved, "kicad_pcb") {
-                let block = &saved[start..end];
-                let node = parse_sexp(block).unwrap();
-                if node.head() == Some("footprint") {
-                    let changed = if node.find_str("path") == Some(first_path) {
-                        block
-                            .replace(
-                                &format!("(path {})", quote(first_path)),
-                                &format!("(path \"/{RESISTOR}\")"),
-                            )
-                            .replace(
-                                "(property \"Reference\" \"R2\"",
-                                "(property \"Reference\" \"R1\"",
-                            )
-                    } else {
-                        block.replace("(net \"/Channel 1/MID\")", "(net \"\")")
-                    };
-                    edits.push(SexpEdit::replace(start, end, changed));
-                }
-            }
-            let mut saved = apply_edits(saved.to_owned(), edits);
-            if mode == Served::SplitDiffPair {
-                saved = saved.replace("/Channel 1/MID", "/Channel 1/USB_P");
-                let close = saved.rfind(')').unwrap();
-                saved.insert_str(close, "\n(segment (net \"/Channel 1/USB_N\"))\n");
-            }
-            std::fs::write(&board, saved).unwrap();
-            if mode == Served::Pcb {
-                std::fs::write(
-                    board.with_extension("kicad_dru"),
-                    "(version 1)\n# A.NetName in this comment is not a condition\n\
-                     (rule \"example\" (condition \"A.Type == 'Track'\") (constraint clearance (min 0.2mm)))\n",
-                )
-                .unwrap();
-            }
-        }
         let rules = board.with_extension("kicad_dru");
-        if matches!(mode, Served::RulesWithoutPcb | Served::PcbPathsOnly) {
-            std::fs::write(
-                &rules,
-                "(version 1)\n(rule \"example\" (condition \"A.NetName == '/Channel 1/MID' && A.hasComponentClass('Static')\"))\n\
-                 (rule \"independent\" (constraint assertion \"A.Type == 'Track'\"))\n",
-            )
-            .unwrap();
-        }
-        // This mock checks dispatch/transaction/readback, NOT KiCad semantics.
-        let report = json!({"kicad_version":"10.0.7","sheets":[
-            {"uuid_path":request.source_sheet_instance,"violations":[]},
-            {"uuid_path":request.destination_sheet_instance,"violations":[]}
-        ]});
-        let netlist = format!(
-            r#"<export><design><sheet tstamps="/"><title_block><source>component_fields_kicad10.kicad_sch</source></title_block></sheet>
-                <sheet name="/Logic regulator/" tstamps="/{SHEET_UUID}/"><title_block><source>logic.kicad_sch</source></title_block></sheet></design>
-                <components><comp ref="R1"><tstamps>{RESISTOR}</tstamps><sheetpath names="/Logic regulator/" tstamps="/{SHEET_UUID}/"/><property name="Sheetfile" value="logic.kicad_sch"/></comp></components><nets><net name="$net" class="Default"><node ref="R1" pin="$pin"/></net></nets></export>"#
-        );
-        let old_net = match mode {
-            Served::PcbPathsOnly | Served::SheetRules => "/not-on-the-board",
-            Served::SplitDiffPair => "/Channel 1/USB_P",
-            _ => "/Channel 1/MID",
-        };
-        let pin = if mode == Served::WrongPcbPad {
-            "2"
-        } else {
-            "1"
-        };
-        let command = format!(
-            "#!/bin/sh\ntrigger=\"$(dirname \"$0\")/late-input\"\nif [ -f \"$trigger\" ]; then printf 'late input' > \"$(cat \"$trigger\")\" || exit 1; fi\nif [ \"$2\" = erc ]; then\ncat > \"$4\" <<'ERC'\n{report}\nERC\nelse\nnet='{old_net}'\npin='{pin}'\nsheet=/\nif grep -q '{RESISTOR}' \"$(dirname \"$8\")/logic.kicad_sch\"; then net='/Logic regulator/MID'; sheet='/{SHEET_UUID}/'; fi\nif [ \"$7\" = kicadsexpr ]; then\ncat > \"$5\" <<PCB\n(export (components (comp (ref \"R1\") (sheetpath (tstamps \"$sheet\")) (tstamps \"{RESISTOR}\"))) (nets (net (name \"$net\") (node (ref \"R1\") (pin \"$pin\")))))\nPCB\nelse\ncat > \"$5\" <<NETLIST\n{netlist}\nNETLIST\nfi\nfi\n"
-        );
-        let script =
-            cli::test_support::write_script(control.path(), "fake-transfer-cli", &command, "");
+        let (script, old_net) = prepare_transfer(mode, &request, &control);
         let handler = crate::test_handler(super::super::ServerConfig {
             kicad_cli: script.to_str().unwrap().into(),
             ipc_address: String::new(),
@@ -4624,38 +4611,6 @@ mod tests {
                         .is_empty());
                     assert_eq!(kind(&response), "plan_blocked", "{response}");
                     assert!(response.to_string().contains(reason), "{response}");
-                }
-            }
-            return;
-        }
-        if mode == Served::StaleSelection {
-            assert!(!planned["pcb_path_mapping"].as_object().unwrap().is_empty());
-            assert_eq!(snapshot(dir.path()), before);
-            for holds_board in [false, true] {
-                for dry_run in [true, false] {
-                    // Use fresh discovery state: a dry-run refusal must not
-                    // prime the route or observation used by the apply case.
-                    let sockets = tempfile::tempdir().unwrap();
-                    let (handler, _sibling) = super::super::multi_endpoint_discovery_tests::transfer_with_stale_selection(
-                        sockets.path(), &board, holds_board, script.to_str().unwrap().into()
-                    ).await;
-                    let response = handler
-                        .handle_message(call(dry_run, (!dry_run).then_some(revision.as_str())))
-                        .await
-                        .unwrap()
-                        .result
-                        .unwrap();
-                    assert_eq!(snapshot(dir.path()), before, "{response}");
-                    assert!(copperpour_sexp::inspect_file_transactions(dir.path())
-                        .unwrap()
-                        .is_empty());
-                    assert_eq!(kind(&response), "plan_blocked", "{response}");
-                    assert!(
-                        response
-                            .to_string()
-                            .contains("Cannot prove that the project PCB is closed"),
-                        "{response}"
-                    );
                 }
             }
             return;

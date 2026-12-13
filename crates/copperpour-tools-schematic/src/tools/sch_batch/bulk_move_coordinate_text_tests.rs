@@ -2,7 +2,8 @@ use super::*;
 use crate::tools::{ServerConfig, ToolContext};
 use std::sync::Arc;
 
-const SCH: &str = include_str!("../../../../copperpour-core/tests/fixtures/single_pin_nets.kicad_sch");
+const SCH: &str =
+    include_str!("../../../../copperpour-core/tests/fixtures/single_pin_nets.kicad_sch");
 
 /// #744: the snapped grid point is written as KiCad writes it. 132 × 1.27
 /// is `167.64000000000001` in `f64`, 110 × 1.27 is exactly `139.7`, so
@@ -13,7 +14,7 @@ async fn bulk_move_writes_kicad_coordinate_text() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("move.kicad_sch");
     std::fs::write(&path, SCH).unwrap();
-    let context = ToolContext::new(
+    let context = ToolContext::<crate::tools::Standalone>::new(
         ServerConfig::default(),
         Arc::new(crate::router::ToolRouter::empty()),
     );

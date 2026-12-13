@@ -3,11 +3,13 @@ use crate::mcp::{error::extract_error_kind, protocol::ToolContent};
 use crate::tools::{ServerConfig, ToolContext};
 use std::sync::Arc;
 
-const CONNECTIVITY: &str = include_str!("../../../../copperpour-core/tests/fixtures/junction_reconcile.kicad_sch");
-const ECC83: &str = include_str!("../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
+const CONNECTIVITY: &str =
+    include_str!("../../../../copperpour-core/tests/fixtures/junction_reconcile.kicad_sch");
+const ECC83: &str =
+    include_str!("../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
 
 fn context() -> ToolContext {
-    ToolContext::new(
+    ToolContext::<crate::tools::Standalone>::new(
         ServerConfig::default(),
         Arc::new(crate::router::ToolRouter::empty()),
     )
@@ -245,7 +247,7 @@ async fn served_reference_only_uuids_refuse_with_the_hint() {
 
 #[test]
 fn batch_delete_description_names_both_selection_arguments() {
-    let tool = tools()
+    let tool = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|tool| tool.name == "batch_delete")
         .unwrap();

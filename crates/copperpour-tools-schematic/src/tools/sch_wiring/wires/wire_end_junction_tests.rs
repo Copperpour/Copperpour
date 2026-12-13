@@ -21,7 +21,9 @@ use std::sync::Arc;
 
 /// A KiCad-resaved sheet with no wires. See the fixture README for what
 /// sits at each of these points.
-const SHEET: &str = include_str!("../../../../../copperpour-core/tests/fixtures/wire_end_junctions_kicad10.kicad_sch");
+const SHEET: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/wire_end_junctions_kicad10.kicad_sch"
+);
 const PIN_1: (f64, f64) = (152.4, 97.79);
 /// `U1`'s output: pin 3 of both of its body styles.
 const GATE_OUT: (f64, f64) = (198.12, 101.6);
@@ -248,7 +250,10 @@ async fn connect_passthrough_dots_its_stub_through_the_served_dispatch() {
 /// `add_wire`, one wire per call.
 #[tokio::test]
 async fn add_wire_dots_three_exits() {
-    let ctx = ToolContext::new(ServerConfig::default(), Arc::new(ToolRouter::empty()));
+    let ctx = ToolContext::<crate::tools::Standalone>::new(
+        ServerConfig::default(),
+        Arc::new(ToolRouter::empty()),
+    );
     for (case, wires, expected) in cases() {
         let (_dir, path) = sheet();
         for w in wires {
@@ -456,7 +461,9 @@ fn dotted_sheet() -> (tempfile::TempDir, std::path::PathBuf) {
     let path = dir.path().join("wire_delete_dots_kicad10.kicad_sch");
     std::fs::write(
         &path,
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/wire_delete_dots_kicad10.kicad_sch"),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/wire_delete_dots_kicad10.kicad_sch"
+        ),
     )
     .unwrap();
     (dir, path)

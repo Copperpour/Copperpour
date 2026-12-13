@@ -469,11 +469,13 @@ mod tests {
 
     mod structured_refusals {
         use super::*;
-        use crate::mcp::{handler::McpHandler, protocol::ToolContent};
+        use crate::mcp::protocol::ToolContent;
         use crate::tools::ServerConfig;
         use serde_json::Value;
 
-        const SHEET: &str = include_str!("../../../copperpour-core/tests/fixtures/bus_connectivity_kicad10.kicad_sch");
+        const SHEET: &str = include_str!(
+            "../../../copperpour-core/tests/fixtures/bus_connectivity_kicad10.kicad_sch"
+        );
 
         fn assert_error(text: &str, expected: Value, case: &str) {
             let body: Value = serde_json::from_str(text)
@@ -485,7 +487,7 @@ mod tests {
         async fn direct_arguments_report_structured_refusals() {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("bus.kicad_sch");
-            let ctx = ToolContext::new(
+            let ctx = ToolContext::<crate::tools::Standalone>::new(
                 ServerConfig::default(),
                 std::sync::Arc::new(crate::router::ToolRouter::empty()),
             );
@@ -604,7 +606,7 @@ mod tests {
     async fn entry_response(path: &std::path::Path, x: f64, y: f64) -> serde_json::Value {
         let result = handle_add_bus_entry(
             &json!({ "schematic": path, "x": x, "y": y, "direction": "down_right" }),
-            &crate::tools::ToolContext::new(
+            &crate::tools::ToolContext::<crate::tools::Standalone>::new(
                 crate::tools::ServerConfig::default(),
                 std::sync::Arc::new(crate::router::ToolRouter::empty()),
             ),
@@ -704,7 +706,10 @@ mod tests {
 
     #[test]
     fn all_four_tools_are_registered() {
-        let names: Vec<_> = tools().iter().map(|t| t.name).collect();
+        let names: Vec<_> = tools::<crate::tools::Standalone>()
+            .iter()
+            .map(|t| t.name)
+            .collect();
         assert_eq!(
             names,
             vec![

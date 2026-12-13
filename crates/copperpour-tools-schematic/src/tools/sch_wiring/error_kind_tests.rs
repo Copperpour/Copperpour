@@ -473,7 +473,7 @@ async fn no_connect_refusals_are_typed() {
 async fn batch_add_no_connect_without_positions_is_invalid_argument() {
     let source = fixture("no_connect_carry_kicad10.kicad_sch");
     let (_dir, path) = sheet(&source);
-    let ctx = crate::tools::ToolContext::new(
+    let ctx = crate::tools::ToolContext::<crate::tools::Standalone>::new(
         ServerConfig::default(),
         std::sync::Arc::new(crate::router::ToolRouter::empty()),
     );

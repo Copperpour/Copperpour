@@ -32,7 +32,7 @@ These modules are common entry points for implementation changes.
 |---|---|
 | `copperpour-tool-api/src/tools/board_source.rs` and `live_board.rs` | Live and saved board provenance and editor authority |
 | `copperpour-tool-api/src/tools/cli.rs` | KiCad CLI checks and exports |
-| `copperpour-core/src/tools/sch_connectivity.rs` | Schematic net identity |
+| `copperpour-tools-schematic/src/tools/sch_connectivity.rs` | Schematic net identity |
 | `copperpour-core/src/tools/pcb_sync.rs` and `pcb_footprint_update.rs` | Pure plans and one-commit IPC apply |
 | `copperpour-sexp/src/geometry.rs` | Canonical schematic pin geometry |
 | `copperpour-sexp/src/writer.rs` and `transaction.rs` | Revision-checked writes and multi-file journals |

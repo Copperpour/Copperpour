@@ -1117,7 +1117,7 @@ async fn handle_list_schematic_shapes(
 mod tests {
     use super::*;
     use crate::mcp::error::extract_error_kind;
-    use crate::mcp::handler::McpHandler;
+
     use crate::mcp::protocol::ToolContent;
     use crate::tools::sch_texts::fault;
     use crate::tools::ServerConfig;
@@ -1685,7 +1685,7 @@ mod tests {
     async fn one_bad_shape_writes_none() {
         let (_dir, path) = sheet_with(&fixture(TEXTS));
         let good = requests()[0].1.clone();
-        let context = ToolContext::new(
+        let context = ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             Arc::new(crate::router::ToolRouter::empty()),
         );

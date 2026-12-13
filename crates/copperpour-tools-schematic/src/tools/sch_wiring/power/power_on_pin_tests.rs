@@ -10,8 +10,10 @@ use copperpour_schematic_editor as cse;
 use copperpour_sexp::parser::parse_sexp;
 use serde_json::json;
 
-const SHEET: &str = include_str!("../../../../../copperpour-core/tests/fixtures/power_on_pin_kicad10.kicad_sch");
-const DEMO: &str = include_str!("../../../../../copperpour-core/tests/fixtures/power_on_off_grid_pin.kicad_sch");
+const SHEET: &str =
+    include_str!("../../../../../copperpour-core/tests/fixtures/power_on_pin_kicad10.kicad_sch");
+const DEMO: &str =
+    include_str!("../../../../../copperpour-core/tests/fixtures/power_on_off_grid_pin.kicad_sch");
 
 /// Write `content` where its instance records expect it: the placement
 /// preflight holds them to the file's project name.
@@ -217,7 +219,7 @@ async fn a_malformed_selector_keeps_its_own_reason() {
             "schematic": path.display().to_string(),
             "power_net": "GND", "reference": "R1", "pin_number": 1
         }),
-        &crate::tools::ToolContext::new(
+        &crate::tools::ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         ),

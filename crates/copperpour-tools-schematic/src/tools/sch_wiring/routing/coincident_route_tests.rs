@@ -4,8 +4,9 @@ use copperpour_sexp::{parser::parse_sexp, schematic::extract_wires};
 use serde_json::json;
 use std::path::PathBuf;
 
-const SHEET: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/pin_contact_kicad10/pin_contact.kicad_sch");
+const SHEET: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/pin_contact_kicad10/pin_contact.kicad_sch"
+);
 
 async fn setup(source: &str) -> (McpHandler, tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -459,12 +460,15 @@ async fn connect_pins_refuses_a_pin_from_an_inactive_body_style() {
     assert_eq!(std::fs::read(&path).unwrap(), source.as_bytes());
 }
 
-const HIDDEN: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/hidden_pin_contact_kicad10.kicad_sch");
-const VISIBLE: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/visible_pin_contact_kicad10.kicad_sch");
-const ALTERNATE: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/alternate_pin_contact_kicad10.kicad_sch");
+const HIDDEN: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/hidden_pin_contact_kicad10.kicad_sch"
+);
+const VISIBLE: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/visible_pin_contact_kicad10.kicad_sch"
+);
+const ALTERNATE: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/alternate_pin_contact_kicad10.kicad_sch"
+);
 const UNPROVEN_CONTACT: &str = "the pin tips coincide, but contact cannot be confirmed \
                                 for an electrically unconnected or unresolved pin";
 

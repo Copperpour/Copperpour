@@ -5,7 +5,6 @@
 //! are what KiCad wrote and read back for the same edit; see
 //! `tests/fixtures/title_block_hierarchy/README.md`.
 
-use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::ServerConfig;
 use serde_json::{json, Value};

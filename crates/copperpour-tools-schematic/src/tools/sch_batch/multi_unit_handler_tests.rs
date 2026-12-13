@@ -4,7 +4,8 @@ use copperpour_sexp::schematic::{extract_symbol_instances, read_schematic, Symbo
 use std::io::Write;
 use std::sync::Arc;
 
-const ECC83: &str = include_str!("../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
+const ECC83: &str =
+    include_str!("../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
 
 fn fixture_file() -> tempfile::NamedTempFile {
     let mut schematic = tempfile::NamedTempFile::with_suffix(".kicad_sch").unwrap();
@@ -24,11 +25,11 @@ async fn call(
     mut args: serde_json::Value,
 ) -> serde_json::Value {
     args["schematic"] = json!(path.to_str().unwrap());
-    let definition = tools()
+    let definition = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|tool_def| tool_def.name == tool)
         .unwrap();
-    let context = ToolContext::new(
+    let context = ToolContext::<crate::tools::Standalone>::new(
         ServerConfig::default(),
         Arc::new(crate::router::ToolRouter::empty()),
     );
@@ -124,7 +125,9 @@ async fn batch_edit_updates_every_ecc83_unit() {
 #[tokio::test]
 async fn batch_edit_updates_an_existing_private_field_without_create_missing() {
     let schematic = fixture_file();
-    let fixture = include_str!("../../../../copperpour-core/tests/fixtures/component_fields_kicad10.kicad_sch");
+    let fixture = include_str!(
+        "../../../../copperpour-core/tests/fixtures/component_fields_kicad10.kicad_sch"
+    );
     let private = r#"(property private "MPN" "MPN-679-U1""#;
     let before = fixture
         .replace(r#"(property "MPN" "MPN-679-U1""#, private)

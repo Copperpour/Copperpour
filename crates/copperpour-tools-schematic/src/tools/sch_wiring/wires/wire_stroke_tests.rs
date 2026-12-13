@@ -10,7 +10,8 @@ const SHEET: &[u8] = include_bytes!(
 );
 /// KiCad 10.0.8's resave of `SHEET` after `add_wire` from (152.4, 101.6) to
 /// (165.1, 101.6); see `tests/fixtures/wire_stroke_kicad10.README.md`.
-const RESAVED: &str = include_str!("../../../../../copperpour-core/tests/fixtures/wire_stroke_kicad10.kicad_sch");
+const RESAVED: &str =
+    include_str!("../../../../../copperpour-core/tests/fixtures/wire_stroke_kicad10.kicad_sch");
 
 const STROKE: &str = "\t\t(stroke\n\t\t\t(width 0)\n\t\t\t(type default)\n\t\t)\n";
 

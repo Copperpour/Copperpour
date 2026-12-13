@@ -34,8 +34,8 @@ mod tests;
 pub(crate) use copperpour_tool_api::tools::saved_hierarchy::{
     load_saved_hierarchy, natural_compare, SavedHierarchy, SavedHierarchyError,
 };
-pub(crate) use create::{handle_create_schematic, paper_dimensions, PAPER_SIZES};
-pub(crate) use hierarchy_query::build_hierarchy_node;
+pub(crate) use create::{handle_create_schematic, paper_dimensions};
+pub use hierarchy_query::build_hierarchy_node;
 pub(super) use page::commit_sheets;
 #[cfg(test)]
 pub(super) use page::stale_sheet_refusal;

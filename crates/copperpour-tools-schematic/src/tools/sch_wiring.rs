@@ -22,7 +22,8 @@ pub(crate) mod test_support;
 mod wires;
 
 pub(super) use common::find_first_symbol_instance;
-pub(crate) use common::{insert_before_close, stale_item};
+pub use common::insert_before_close;
+pub(crate) use common::stale_item;
 pub(super) use connections::check_net_label_pin;
 pub(crate) use connections::{add_stub_label, add_stub_wire, clear_stub_direction};
 pub(crate) use labels::{handle_batch_add_schematic_net_label, LABEL_TYPES};

@@ -1,50 +1,5 @@
 use super::*;
 
-const PROJECT: &str = "layout_properties_kicad10/base/sparse.kicad_pro";
-
-fn snapshot(revision: &str) -> Sheet {
-    let mut sheet = Sheet::input(&format!(
-        "layout_project_variables_kicad10/{revision}/sparse.kicad_sch"
-    ));
-    // macOS can put temporary files below the /var symlink.
-    sheet.path = sheet.path.canonicalize().unwrap();
-    fs::copy(
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
-            .join("tests/fixtures")
-            .join(PROJECT),
-        sheet.path.with_extension("kicad_pro"),
-    )
-    .unwrap();
-    sheet
-}
-
-fn sibling(current: &Sheet, previous: &Sheet) -> PathBuf {
-    let backup = current.path.with_file_name("sparse-before.kicad_sch");
-    fs::copy(&previous.path, &backup).unwrap();
-    backup
-}
-
-async fn compare_backup(handler: &McpHandler, current: &Sheet, backup: &Path) -> Value {
-    let files = current.files();
-    let args = json!({"baseline": backup});
-    let result = ok(handler, current, TOOL, args.clone()).await;
-    assert_eq!(ok(handler, current, TOOL, args).await, result);
-    assert_eq!(current.files(), files);
-    result
-}
-
-fn assert_unproved_datasheet(result: &Value, sheet: &Sheet) {
-    assert_verdict(result, "blocked");
-    assert_eq!(
-        result["reasons"],
-        json!([format!(
-            "symbol {} (R1) cannot establish unchanged field \"Datasheet\": an unresolved expression has changed saved inputs",
-            symbol_uuid(sheet, "R1"),
-        )]),
-        "{result}"
-    );
-}
-
 #[test]
 fn a_renamed_backup_must_keep_its_sheet_uuid_and_instance_records() {
     let current = snapshot("candidate");
@@ -119,45 +74,6 @@ async fn identical_text_in_another_project_is_not_proven() {
         let result = compare(&handler, &before, &current, &[]).await;
         assert_unproved_datasheet(&result, &current);
     }
-}
-
-#[tokio::test]
-async fn overrides_require_the_same_proven_variable_context() {
-    let handler = handler().await;
-    let current = snapshot("candidate");
-    let other = snapshot("baseline");
-    let backup = sibling(&current, &other);
-    let fixtures = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
-        .join("tests/fixtures/layout_project_variables_kicad10");
-    let copy_project = |variant: &str, destination: PathBuf| {
-        fs::copy(fixtures.join(variant).join("sparse.kicad_pro"), destination).unwrap();
-    };
-    // The sidecar lists a separate root and owns neither compared sheet.
-    let project = other.path.with_extension("kicad_pro");
-    copy_project("override-b", project.clone());
-    let args = json!({"project": project, "new_name": "unrelated"});
-    let (error, result) = rpc(&handler, "rename_project", args).await;
-    assert!(!error, "{result}");
-    let root = "unrelated.kicad_sch";
-    fs::copy(
-        other.path.with_file_name(root),
-        current.path.with_file_name(root),
-    )
-    .unwrap();
-    fs::copy(
-        other.path.with_file_name("unrelated.kicad_pro"),
-        backup.with_extension("kicad_pro"),
-    )
-    .unwrap();
-
-    let owner = current.path.with_extension("kicad_pro");
-    assert_unproved_datasheet(&compare_backup(&handler, &current, &backup).await, &current);
-    copy_project("override-a", owner.clone());
-    assert_unproved_datasheet(&compare_backup(&handler, &current, &backup).await, &current);
-    copy_project("override-b", owner);
-    let result = compare_backup(&handler, &current, &backup).await;
-    assert_verdict(&result, "unchanged");
-    assert_eq!(result["reasons"], json!([]));
 }
 
 #[tokio::test]

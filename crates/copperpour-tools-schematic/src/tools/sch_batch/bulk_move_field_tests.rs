@@ -11,7 +11,7 @@ use crate::tools::{ServerConfig, ToolContext};
 use std::sync::Arc;
 
 fn test_ctx() -> ToolContext {
-    ToolContext::new(
+    ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
@@ -82,7 +82,8 @@ async fn bulk_move(dx: f64, dy: f64) -> String {
 /// (120.65, 139.7) and earns the dot there. Moving R1 away must strand it.
 #[tokio::test]
 async fn bulk_move_prunes_the_junction_its_pin_vacates() {
-    const SHEET: &str = include_str!("../../../../copperpour-core/tests/fixtures/junction_reconcile.kicad_sch");
+    const SHEET: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/junction_reconcile.kicad_sch");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("j.kicad_sch");
     std::fs::write(&path, SHEET).unwrap();

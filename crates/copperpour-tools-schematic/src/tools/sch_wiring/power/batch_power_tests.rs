@@ -8,7 +8,8 @@ use serde_json::json;
 
 use crate::tools::sch_wiring::test_support::{handler, pins, serve};
 
-const SHEET: &str = include_str!("../../../../../copperpour-core/tests/fixtures/power_rows_kicad10.kicad_sch");
+const SHEET: &str =
+    include_str!("../../../../../copperpour-core/tests/fixtures/power_rows_kicad10.kicad_sch");
 
 type Seg = ((f64, f64), (f64, f64));
 

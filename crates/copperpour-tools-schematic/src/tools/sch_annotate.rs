@@ -1225,7 +1225,7 @@ fn placements_on_other_sheets(
 /// which this annotator keeps a designator. The other sheets are read once, at
 /// the first numbered designator a call places, as `add_power_symbol` reads
 /// them for its numbers; a sheet no project owns is checked against itself.
-pub(crate) struct DesignatorsInUse {
+pub struct DesignatorsInUse {
     schematic: std::path::PathBuf,
     project: String,
     operation: &'static str,
@@ -1236,7 +1236,7 @@ pub(crate) struct DesignatorsInUse {
 }
 
 impl DesignatorsInUse {
-    pub(crate) fn new(
+    pub fn new(
         schematic: &Path,
         project: &str,
         operation: &'static str,
@@ -1361,7 +1361,7 @@ impl DesignatorsInUse {
 
     /// Name the sheet files whose designators could not be read, in
     /// `annotate_schematic`'s key, when there are any.
-    pub(crate) fn disclose(&self, reply: &mut Value) {
+    pub fn disclose(&self, reply: &mut Value) {
         if let Some((_, unreadable)) = &self.other_sheets {
             if !unreadable.is_empty() {
                 reply["other_sheets_unreadable"] = json!(unreadable);
@@ -2424,22 +2424,27 @@ mod tests {
     /// Built through Copperpour's tools, re-serialised by `kicad-cli sch upgrade`
     /// (eeschema, version 20260306): three `R1` (1k at x=101.6, 2k at
     /// x=50.8, 3k at x=127.0) and two `C?` (100n at x=139.7, 1u at x=63.5).
-    const BEFORE: &str = include_str!("../../../copperpour-core/tests/fixtures/annotate_duplicates.kicad_sch");
+    const BEFORE: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/annotate_duplicates.kicad_sch");
     /// The same file after eeschema 10.0.5 Tools → Annotate with its defaults
     /// (keep existing annotations, sort by X): `C1`/`C2` assigned, `R1`s
     /// untouched, two "Duplicate items R1" errors reported.
-    const KICAD_KEEP: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/annotate_duplicates.kicad_keep_existing.kicad_sch");
+    const KICAD_KEEP: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/annotate_duplicates.kicad_keep_existing.kicad_sch"
+    );
     /// The same file after eeschema's "Reset existing annotations": the
     /// leftmost `R1` (2k) kept its number, 1k became `R2`, 3k `R3`.
-    const KICAD_RESET: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/annotate_duplicates.kicad_reset.kicad_sch");
+    const KICAD_RESET: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/annotate_duplicates.kicad_reset.kicad_sch"
+    );
     /// eeschema-authored: U1 is three placed units of one dual triode.
-    const MULTI_UNIT: &str = include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
+    const MULTI_UNIT: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
     /// KiCad's `multichannel` demo child sheet, instantiated four times by
     /// its parent: every symbol carries four instance paths.
-    const REUSED_SHEET: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/multichannel_channel_strip.kicad_sch");
+    const REUSED_SHEET: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/multichannel_channel_strip.kicad_sch"
+    );
 
     const UUID_1K: &str = "3e7f8c3e-69e6-41ab-a78f-765980213126";
     const UUID_2K: &str = "837d10e6-224a-4c0b-975a-139efaa126f3";
@@ -3375,8 +3380,9 @@ mod tests {
 
     // ─── Hierarchy scope (#42) ─────────────────────────────────────────────
 
-    const NESTED_PRO: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_pro");
+    const NESTED_PRO: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/nested_pages.kicad_pro"
+    );
     /// The nested fixture: the root places `bank` twice (`north` page 10,
     /// `south` page 2), `bank` places `cell` twice (`east` page 3 and `west`
     /// page 4 under `south`, `west` 11 and `east` 12 under `north`).
@@ -4611,7 +4617,8 @@ mod tests {
         // The demo's R and IC designators reset (each IC a two-unit TL072):
         // annotated from the root they come back as eeschema left them, CH1
         // first and every IC's two units sharing one number per channel.
-        let root_source = include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_sch");
+        let root_source =
+            include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_sch");
         let (dir, root) = multichannel_project(
             |content| reset_designators(content, |prefix| prefix == "IC"),
             |content| reset_designators(content, |prefix| prefix == "R" || prefix == "IC"),
@@ -4632,7 +4639,8 @@ mod tests {
         // only its unit 2, unannotated on all four channels. eeschema would
         // pack a channel's unit 2 into the root's package; which one is not
         // reproduced, so the channels stay unannotated and say why.
-        let root_source = include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_sch");
+        let root_source =
+            include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_sch");
         let unit = |content: &str, unit: u32| {
             symbols_of(content)
                 .into_iter()

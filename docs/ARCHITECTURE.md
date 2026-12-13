@@ -37,7 +37,8 @@ read-only serving-build, installation, KiCad, and IPC evidence returned by
 `ToolContext`, `ServerConfig`, and argument, path, and library helpers. Core ties
 its context and tool definitions to its concrete router, so its public fields
 and `tool!` callbacks still use the original core types. Library handlers live
-in `crates/copperpour-tools-library/src/tools`. The remaining domain handlers
+in `crates/copperpour-tools-library/src/tools` and schematic handlers in
+`crates/copperpour-tools-schematic/src/tools`. The remaining domain handlers
 live in `crates/copperpour-core/src/tools`.
 
 Tool handlers in `src/tools` delegate vendor and external program logic to

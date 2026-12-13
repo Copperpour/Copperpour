@@ -4,11 +4,12 @@ use crate::router::ToolRouter;
 use crate::tools::{ServerConfig, ToolContext};
 use std::sync::Arc;
 
-const CARRY: &str = include_str!("../../../../copperpour-core/tests/fixtures/no_connect_carry_kicad10.kicad_sch");
+const CARRY: &str =
+    include_str!("../../../../copperpour-core/tests/fixtures/no_connect_carry_kicad10.kicad_sch");
 const R2_MARKER: &str = "1a251b9a-30be-43fa-bf5f-04706ed82788";
 
 fn test_ctx() -> ToolContext {
-    ToolContext::new(
+    ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),

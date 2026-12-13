@@ -30,7 +30,7 @@ pub(super) async fn handle_get_sheet_hierarchy(
     Ok(CallToolResult::json(&tree))
 }
 
-pub(crate) fn build_hierarchy_node(
+pub fn build_hierarchy_node(
     path: &Path,
     project_name: &str,
     depth: usize,

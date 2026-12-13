@@ -23,8 +23,8 @@ const LABELLED: &str = include_str!(
 );
 
 fn project() -> (tempfile::TempDir, PathBuf) {
-    let fixtures =
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core")).join("tests/fixtures/batch_net_labels_kicad10");
+    let fixtures = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
+        .join("tests/fixtures/batch_net_labels_kicad10");
     let dir = tempfile::tempdir().unwrap();
     for name in PROJECT {
         std::fs::copy(fixtures.join(name), dir.path().join(name)).unwrap();
@@ -45,7 +45,7 @@ async fn handler() -> McpHandler {
 async fn direct(arguments: Value) -> CallToolResult {
     handle_batch_add_schematic_net_label(
         &arguments,
-        &ToolContext::new(
+        &ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         ),

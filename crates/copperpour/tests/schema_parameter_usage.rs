@@ -17,6 +17,7 @@ fn handler_dirs() -> Vec<PathBuf> {
         "copperpour-core/src/tools",
         "copperpour-tool-api/src/tools",
         "copperpour-tools-library/src/tools",
+        "copperpour-tools-schematic/src/tools",
         "copperpour-routing/src/autorouting",
         "copperpour-core/src/fab",
         "copperpour-core/src/sourcing",

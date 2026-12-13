@@ -53,7 +53,6 @@
 
 mod courtyards;
 mod overview;
-pub(super) use overview::check_netclass_rename_pattern;
 mod plan_status;
 mod repeat_layout;
 #[cfg(test)]

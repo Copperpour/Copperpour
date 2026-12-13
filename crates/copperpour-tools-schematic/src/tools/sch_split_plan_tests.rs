@@ -12,7 +12,8 @@ const LED_BLOCK: [&str; 4] = ["R1", "R2", "D1", "Q1"];
 const WITH_C1: [&str; 5] = ["R1", "R2", "D1", "Q1", "C1"];
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {
-    let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core")).join("tests/fixtures/sheet_split_kicad10");
+    let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
+        .join("tests/fixtures/sheet_split_kicad10");
     let dir = tempfile::tempdir().unwrap();
     for file in ["split.kicad_sch", "split.kicad_pro"] {
         std::fs::copy(src.join("split").join(file), dir.path().join(file)).unwrap();
@@ -384,7 +385,8 @@ async fn split_plan_refuses_missing_or_stale_selector_and_power() {
 }
 
 fn copy_fixture(dir: &Path, name: &str) -> PathBuf {
-    let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core")).join("tests/fixtures");
+    let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
+        .join("tests/fixtures");
     let path = dir.join(Path::new(name).file_name().unwrap());
     std::fs::copy(src.join(name), &path).unwrap();
     path

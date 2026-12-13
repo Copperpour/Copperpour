@@ -10,7 +10,8 @@ use copperpour_sexp::writer::find_balanced_block;
 
 use super::common::{find_first_symbol_instance, insert_before_close};
 
-const SHEET: &str = include_str!("../../../../copperpour-core/tests/fixtures/power_rows_kicad10.kicad_sch");
+const SHEET: &str =
+    include_str!("../../../../copperpour-core/tests/fixtures/power_rows_kicad10.kicad_sch");
 
 /// The fixture's first symbol instance, found without the function under
 /// test: instances are the only one-tab `(symbol` lines whose next line is

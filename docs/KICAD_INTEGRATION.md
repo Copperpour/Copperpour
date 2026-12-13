@@ -5,7 +5,7 @@ path depends on the operation and whether KiCad currently owns the document.
 
 ## Schematic File Editing
 
-Schematic handlers under `crates/copperpour-core/src/tools/sch_*.rs` operate on
+Schematic handlers under `crates/copperpour-tools-schematic/src/tools/sch_*.rs` operate on
 saved `.kicad_sch` files through `copperpour-schematic-editor` and
 `copperpour-sexp`. These paths work without a running KiCad process and preserve
 the embedded library definitions, UUIDs, and instance information needed by

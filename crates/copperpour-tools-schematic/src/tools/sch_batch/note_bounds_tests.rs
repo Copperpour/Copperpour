@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::mcp::{handler::McpHandler, protocol::ToolContent};
+use crate::mcp::protocol::ToolContent;
 use crate::tools::{ServerConfig, ToolContext};
 
 fn fixture(name: &str) -> (tempfile::TempDir, PathBuf) {
@@ -339,7 +339,7 @@ async fn served_layout_refuses_string_and_null_include_notes() {
 
 #[test]
 fn layout_schema_refuses_string_and_null_include_notes() {
-    let tool = tools()
+    let tool = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|tool| tool.name == "get_schematic_layout")
         .unwrap();
@@ -357,7 +357,7 @@ fn layout_schema_refuses_string_and_null_include_notes() {
 async fn direct_layout_refuses_string_and_null_include_notes() {
     let (_dir, path) = fixture("schematic_texts_kicad10.kicad_sch");
     let before = fs::read(&path).unwrap();
-    let ctx = ToolContext::new(
+    let ctx = ToolContext::<crate::tools::Standalone>::new(
         Default::default(),
         std::sync::Arc::new(crate::router::ToolRouter::empty()),
     );

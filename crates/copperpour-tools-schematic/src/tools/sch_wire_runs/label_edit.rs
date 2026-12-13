@@ -1228,8 +1228,9 @@ mod tests {
     const ADJACENT: &[u8] = include_bytes!(
         "../../../../copperpour-core/tests/fixtures/labels_vs_wires_kicad10/adjacent/adjacent.kicad_sch"
     );
-    const NAMES: &[u8] =
-        include_bytes!("../../../../copperpour-core/tests/fixtures/labels_vs_wires_kicad10/names/names.kicad_sch");
+    const NAMES: &[u8] = include_bytes!(
+        "../../../../copperpour-core/tests/fixtures/labels_vs_wires_kicad10/names/names.kicad_sch"
+    );
 
     type ErcFindings = Vec<(String, String, Vec<(String, Option<String>)>)>;
 
@@ -1908,8 +1909,9 @@ mod tests {
 
     async fn alternate_case() -> (Sheet, Value) {
         // Same temporary derivative as the connector-pin-signals native oracle.
-        let fixture =
-            include_str!("../../../../copperpour-core/tests/fixtures/connector_pin_signals_kicad10.kicad_sch");
+        let fixture = include_str!(
+            "../../../../copperpour-core/tests/fixtures/connector_pin_signals_kicad10.kicad_sch"
+        );
         let old = "(pin \"4\"\n\t\t\t(uuid \"431beb79-2289-47fc-9e6e-d4c5dea03cee\")";
         let new = "(pin \"4\"\n\t\t\t(alternate \"TCK\")\n\t\t\t(uuid \"431beb79-2289-47fc-9e6e-d4c5dea03cee\")";
         assert_eq!(fixture.matches(old).count(), 1);
@@ -2504,7 +2506,9 @@ mod tests {
         .await;
         fs::write(
             sheet._dir.path().join("single_pin_nets_child.kicad_sch"),
-            include_bytes!("../../../../copperpour-core/tests/fixtures/single_pin_nets_child.kicad_sch"),
+            include_bytes!(
+                "../../../../copperpour-core/tests/fixtures/single_pin_nets_child.kicad_sch"
+            ),
         )
         .unwrap();
         let (result, body) = sheet

@@ -36,8 +36,8 @@ impl Project {
     /// listing `sheets` as its top-level sheets, or nothing when `None`.
     fn new(sheets: Option<Value>) -> Self {
         let (dir, env) = super::stock_reference_prefix_libraries();
-        let source =
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core")).join("tests/fixtures/top_level_sheets_kicad10");
+        let source = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
+            .join("tests/fixtures/top_level_sheets_kicad10");
         for name in [
             "toplevel.kicad_pro",
             "toplevel.kicad_sch",

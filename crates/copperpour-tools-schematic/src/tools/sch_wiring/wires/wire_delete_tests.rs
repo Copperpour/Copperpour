@@ -11,7 +11,7 @@ const WIRE_1: &str = "11111111-1111-1111-1111-111111111111";
 const WIRE_2: &str = "22222222-2222-2222-2222-222222222222";
 
 fn test_ctx() -> ToolContext {
-    ToolContext::new(
+    ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),

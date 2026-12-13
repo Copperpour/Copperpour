@@ -6,7 +6,8 @@ use std::sync::Arc;
 /// A `power:GND` symbol dropped straight onto R1's pin 2 — no wire between
 /// them, which is how KiCad itself draws a decoupling ground. Pin 1 is
 /// genuinely unconnected.
-const SCH: &str = include_str!("../../../../copperpour-core/tests/fixtures/power_symbol_on_pin.kicad_sch");
+const SCH: &str =
+    include_str!("../../../../copperpour-core/tests/fixtures/power_symbol_on_pin.kicad_sch");
 
 /// The regression: the graph knew only labels, so a pin whose entire
 /// connection is a power symbol was reported unconnected.
@@ -16,7 +17,7 @@ async fn a_pin_under_a_power_symbol_is_connected() {
     f.write_all(SCH.as_bytes()).unwrap();
     f.flush().unwrap();
 
-    let ctx = ToolContext::new(
+    let ctx = ToolContext::<crate::tools::Standalone>::new(
         ServerConfig::default(),
         Arc::new(crate::router::ToolRouter::empty()),
     );

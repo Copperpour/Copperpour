@@ -1,10 +1,7 @@
 use super::*;
 use crate::mcp::handler::McpHandler;
-use crate::tools::{
-    project_file_writer_tests::{body_of, served_call},
-    sch_analysis::legacy_overlaps,
-    ServerConfig,
-};
+use crate::test_support::{body_of, served_call};
+use crate::tools::{sch_analysis::legacy_overlaps, ServerConfig};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 const TOOL: &str = "check_schematic_page_fit";

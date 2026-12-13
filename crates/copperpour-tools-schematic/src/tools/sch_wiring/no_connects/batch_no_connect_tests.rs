@@ -11,7 +11,7 @@ async fn run(positions: serde_json::Value) -> (String, serde_json::Value) {
     let mut f = tempfile::NamedTempFile::with_suffix(".kicad_sch").unwrap();
     f.write_all(SCH.as_bytes()).unwrap();
     f.flush().unwrap();
-    let def = tools()
+    let def = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|t| t.name == "batch_add_no_connect")
         .unwrap();
@@ -24,7 +24,7 @@ async fn run(positions: serde_json::Value) -> (String, serde_json::Value) {
         auto_load_toolsets: false,
         eager_toolsets: false,
     };
-    let ctx = Arc::new(ToolContext::new(
+    let ctx = Arc::new(ToolContext::<crate::tools::Standalone>::new(
         cfg,
         Arc::new(crate::router::ToolRouter::empty()),
     ));

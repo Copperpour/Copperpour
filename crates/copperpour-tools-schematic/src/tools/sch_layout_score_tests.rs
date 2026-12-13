@@ -1,6 +1,7 @@
 use crate::mcp::handler::McpHandler;
+use crate::tools::layout_fixture::*;
 use crate::tools::ServerConfig;
-use copperpour_sexp::schematic::{extract_wires, read_schematic};
+use copperpour_sexp::schematic::extract_wires;
 use copperpour_sexp::SexpNode;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -15,7 +16,6 @@ mod library;
 const CROWDED: &str = "region_cleanup_kicad10/crowded/crowded.kicad_sch";
 const SPARSE: &str = "region_cleanup_kicad10/sparse/sparse.kicad_sch";
 const DIRECT_LANES: &str = "direct_lanes_kicad10/direct_lanes.kicad_sch";
-const TOOL: &str = "compare_schematic_layout";
 
 #[path = "sch_layout_area_style_tests.rs"]
 mod area_style;
@@ -50,56 +50,6 @@ async fn only_preview_comparison_excludes_mandatory_lead_length() {
     assert_eq!(preview, expected);
 }
 
-struct Sheet {
-    dir: tempfile::TempDir,
-    path: PathBuf,
-}
-
-impl Sheet {
-    fn input(relative: &str) -> Self {
-        Self::copy(
-            &Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
-                .join("tests/fixtures")
-                .join(relative),
-        )
-    }
-
-    fn copy(source: &Path) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(source.file_name().unwrap());
-        fs::copy(source, &path).unwrap();
-        let project = source.with_extension("kicad_pro");
-        if project.exists() {
-            fs::copy(project, path.with_extension("kicad_pro")).unwrap();
-        }
-        Self { dir, path }
-    }
-
-    fn fork(&self) -> Self {
-        Self::copy(&self.path)
-    }
-
-    fn bytes(&self) -> Vec<u8> {
-        fs::read(&self.path).unwrap()
-    }
-
-    fn tree(&self) -> SexpNode {
-        read_schematic(&self.path).unwrap().1
-    }
-
-    fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
-        let mut files: Vec<_> = fs::read_dir(self.dir.path())
-            .unwrap()
-            .map(|entry| {
-                let entry = entry.unwrap();
-                (entry.file_name().into(), fs::read(entry.path()).unwrap())
-            })
-            .collect();
-        files.sort();
-        files
-    }
-}
-
 async fn handler() -> McpHandler {
     crate::test_handler(ServerConfig {
         eager_toolsets: true,
@@ -107,34 +57,6 @@ async fn handler() -> McpHandler {
     })
     .await
     .unwrap()
-}
-
-async fn rpc(handler: &McpHandler, name: &str, arguments: Value) -> (bool, Value) {
-    let response = handler
-        .handle_message(json!({
-            "jsonrpc": "2.0", "id": 775, "method": "tools/call",
-            "params": { "name": name, "arguments": arguments }
-        }))
-        .await
-        .unwrap()
-        .result
-        .unwrap();
-    let text = response["content"][0]["text"].as_str().unwrap();
-    (
-        response["isError"] == true,
-        serde_json::from_str(text).unwrap_or_else(|_| json!(text)),
-    )
-}
-
-async fn call(handler: &McpHandler, sheet: &Sheet, name: &str, mut args: Value) -> (bool, Value) {
-    args["schematic"] = json!(sheet.path);
-    rpc(handler, name, args).await
-}
-
-async fn ok(handler: &McpHandler, sheet: &Sheet, name: &str, args: Value) -> Value {
-    let (error, body) = call(handler, sheet, name, args).await;
-    assert!(!error, "{name}: {body}");
-    body
 }
 
 async fn compare(handler: &McpHandler, was: &Sheet, now: &Sheet, removed: &[String]) -> Value {
@@ -176,10 +98,6 @@ async fn delete_junction_at(handler: &McpHandler, sheet: &Sheet, x: f64, y: f64)
 
 fn reasons(result: &Value) -> String {
     result["reasons"].to_string()
-}
-
-fn assert_verdict(result: &Value, expected: &str) {
-    assert_eq!(result["verdict"], expected, "{result}");
 }
 
 #[tokio::test]
@@ -644,16 +562,6 @@ async fn library_direction_rails_trade_wire_for_readability() {
     assert_eq!(result["delta"].get("wire_segments"), None);
     assert_eq!(result["score"]["wire_segments"], 8);
     assert_eq!(result["score"]["wire_length_mm"], 20.32);
-}
-
-fn symbol_uuid(sheet: &Sheet, reference: &str) -> String {
-    let tree = sheet.tree();
-    copperpour_sexp::schematic::extract_symbol_instances(&tree)
-        .into_iter()
-        .find(|inst| inst.reference == reference)
-        .unwrap()
-        .uuid
-        .unwrap()
 }
 
 #[tokio::test]
