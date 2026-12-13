@@ -702,11 +702,16 @@ async fn handle_list_toolboxes(ctx: &std::sync::Arc<ToolContext>) -> CallToolRes
 /// Returned with every load that adds tools. The server has sent
 /// `notifications/tools/list_changed`, but a client that caches its first
 /// `tools/list` never sees the new tools, and the server cannot tell (#50).
+/// The same-session route is `find_tools` + `call_tool` (both in every first
+/// listing; `call_tool` is read-only by default), and the restart that helps
+/// is the host process that owns the MCP connection, not a new chat (#855).
 const LOAD_TOOLSET_HINT: &str = "These tools are loaded on the server, which has sent \
-     notifications/tools/list_changed. If your client still rejects them as unknown \
-     (e.g. \"No such tool available\"), it caches its first tools/list: set \
-     \"eager_toolsets\": true in the server configuration and restart the client session. \
-     See docs/TROUBLESHOOTING.md, \"Tools don't appear after load_toolset\".";
+     notifications/tools/list_changed. If your client still rejects them as unknown, \
+     it caches its first tools/list: in this session use find_tools for the name and \
+     call_tool to run it (read-only tools only by default), or set \
+     \"eager_toolsets\": true in the server configuration and restart the process \
+     that owns the MCP connection. See docs/TROUBLESHOOTING.md, \
+     \"Which clients see a loaded toolset\".";
 
 async fn handle_load_toolset(args: &Value, ctx: &std::sync::Arc<ToolContext>) -> CallToolResult {
     match &args["name"] {
@@ -1618,10 +1623,18 @@ mod load_toolset_tests {
         assert!(added > 0);
         assert_eq!(body["tools"].as_array().unwrap().len() as u64, added);
         assert!(body.get("already_loaded").is_none(), "{body}");
-        assert!(
-            body["hint"].as_str().unwrap().contains("eager_toolsets"),
-            "{body}"
-        );
+        let hint = body["hint"].as_str().unwrap();
+        for expected in [
+            "eager_toolsets",
+            "find_tools",
+            "call_tool",
+            "read-only",
+            "restart the process that owns the MCP connection",
+            "Which clients see a loaded toolset",
+        ] {
+            assert!(hint.contains(expected), "{hint}");
+        }
+        assert!(!hint.contains("restart the client session"), "{hint}");
     }
 
     /// Reloading a loaded toolset by name says so and repeats no
@@ -1647,7 +1660,13 @@ mod load_toolset_tests {
         let body = load(&ctx, json!(["templates", "sch_wiring"])).await;
         assert_eq!(body["loaded"], json!(["templates", "sch_wiring"]));
         assert_eq!(body["already_loaded"], json!(["templates"]));
-        assert!(body["hint"].is_string(), "{body}");
+        let hint = body["hint"].as_str().expect("array load carries a hint");
+        assert!(hint.contains("call_tool"), "{hint}");
+        assert!(
+            hint.contains("restart the process that owns the MCP connection"),
+            "{hint}"
+        );
+        assert!(!hint.contains("restart the client session"), "{hint}");
 
         let wiring = registry::tools_for("sch_wiring").unwrap();
         let listed: Vec<&str> = body["tools"]

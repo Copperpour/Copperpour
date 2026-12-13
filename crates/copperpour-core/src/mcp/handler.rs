@@ -4445,6 +4445,14 @@ mod client_adaptation_tests {
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
         let hint = body["hint"].as_str().expect("load_toolset carries a hint");
         assert!(hint.contains("eager_toolsets"), "{hint}");
+        assert!(hint.contains("find_tools"), "{hint}");
+        assert!(hint.contains("call_tool"), "{hint}");
+        assert!(hint.contains("read-only"), "{hint}");
+        assert!(
+            hint.contains("restart the process that owns the MCP connection"),
+            "{hint}"
+        );
+        assert!(!hint.contains("restart the client session"), "{hint}");
         assert!(listed_tool_count(&handler).await > starter);
     }
 

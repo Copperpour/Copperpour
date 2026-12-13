@@ -784,7 +784,7 @@ call it. That is the symptom in
 [Konnect#169](https://github.com/mixelpixx/Konnect/issues/169) (Claude Desktop);
 the [client table](#which-clients-see-a-loaded-toolset) lists the others. The
 server cannot tell whether a client refreshed, so every `load_toolset` reply
-that adds tools carries a `hint` pointing here.
+that adds tools carries a `hint` pointing at that section.
 
 For clients that cache the initial list but do not also cap the number of
 callable tools, the fix is to make the *first* listing complete:
