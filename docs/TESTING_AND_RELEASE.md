@@ -93,8 +93,9 @@ PR CI runs on GitHub Actions ([GOVERNANCE.md](../GOVERNANCE.md#where-ci-runs)):
 `ci.yml` runs on every PR: the Rust workspace on Linux, formatting, clippy,
 documentation tests, plugin, Nix, licenses, PCM validation and the offline
 build; `windows.yml` and `macos.yml` run Check & Test on those systems.
-`e2e-kicad.yml` installs KiCad 10.0.8 on `windows-latest` and runs the
-real-KiCad job weekly and on demand. Its `live-ipc` job runs the ignored live
+`e2e-kicad.yml` checks for KiCad 10.0.9 on Windows, macOS, and Ubuntu
+before running tests weekly, on demand, and for releases.
+Its `live-ipc` job runs the ignored live
 IPC tests against a running PCB Editor on `ubuntu-24.04` through
 `scripts/live-ipc-tests.sh`, which also runs locally on a display of its own.
 Ask a maintainer to apply the
