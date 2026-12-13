@@ -161,6 +161,34 @@ impl Drop for Page {
     }
 }
 
+/// Advisory guidance lock that explicitly unlocks on drop so a sibling test
+/// thread's `fork()` cannot keep the lock held until `execve()`.
+struct HeldGuidanceLock(fs::File);
+
+impl HeldGuidanceLock {
+    fn acquire(path: &Path, create: bool) -> Self {
+        let file = fs::OpenOptions::new()
+            .create(create)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        <fs::File as fs4::FileExt>::try_lock(&file).unwrap();
+        Self(file)
+    }
+
+    fn try_clone(&self) -> fs::File {
+        self.0.try_clone().unwrap()
+    }
+}
+
+impl Drop for HeldGuidanceLock {
+    fn drop(&mut self) {
+        let _ = <fs::File as fs4::FileExt>::unlock(&self.0);
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn launch_automatic_settings(dir: &Path) -> Child {
     Command::new(env!("CARGO_BIN_EXE_copperpour"))
@@ -809,17 +837,15 @@ fn client_setup_checks_guidance_without_writing_and_preserves_local_edits() {
 
     // Hold the same lock as another Copperpour process would. The action
     // must return promptly and leave both guidance and ownership records intact.
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(home.join(".copperpour-guidance.lock"))
-        .unwrap();
-    <fs::File as fs4::FileExt>::try_lock(&lock).unwrap();
+    let lock = HeldGuidanceLock::acquire(&home.join(".copperpour-guidance.lock"), false);
     let (status, body) = page.request("POST", "/client-setup/codex/guidance", "");
     assert_eq!(status, 500, "{body}");
     assert!(body.contains("lock native guidance"), "{body}");
     assert_eq!(fs::read_to_string(&stale).unwrap(), old);
     assert_eq!(fs::read_to_string(&manifest).unwrap(), recorded);
+    // Keep a duplicate fd open across drop to verify unlock does not rely on
+    // closing the last open file description.
+    let _retained_fd = lock.try_clone();
     drop(lock);
 
     let invalid_state = Page::launch_with(
@@ -1281,14 +1307,7 @@ fn client_setup_and_portable_cli_share_the_antigravity_guidance_lock() {
     };
     let output = run("init");
     assert!(output.status.success(), "{output:?}");
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(home.join(".copperpour-guidance.lock"))
-        .unwrap();
-    <fs::File as fs4::FileExt>::try_lock(&lock).unwrap();
+    let lock = HeldGuidanceLock::acquire(&home.join(".copperpour-guidance.lock"), true);
     let root = home.join(".gemini/config/skills");
     let skill = root.join("copperpour/SKILL.md");
     let marker = root.join(".copperpour-skills.json");
@@ -1315,12 +1334,12 @@ fn client_setup_and_portable_cli_share_the_antigravity_guidance_lock() {
     }
     assert!(run("status").status.success());
 
+    // Simulate a sibling test thread's fork() retaining the open file
+    // description until execve().
+    let _retained_fd = lock.try_clone();
     drop(lock);
-    assert_eq!(
-        page.request("POST", "/client-setup/antigravity/guidance", "")
-            .0,
-        200
-    );
+    let (status, body) = page.request("POST", "/client-setup/antigravity/guidance", "");
+    assert_eq!(status, 200, "{body}");
     assert_eq!(fs::read(skill).unwrap(), bundled);
     assert!(run("uninstall").status.success());
 }
