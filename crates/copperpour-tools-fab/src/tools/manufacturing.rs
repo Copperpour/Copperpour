@@ -15,7 +15,7 @@ use super::{cli, pcb_export};
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools() -> Vec<ToolDef> {
+pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     vec![
         tool!(
             "export_manufacturing_package",
@@ -186,7 +186,7 @@ pub fn tools() -> Vec<ToolDef> {
 
 async fn handle_export_manufacturing_package(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     Ok(match build_package(args, ctx).await? {
         Ok(package) => package.into_result(),
@@ -259,7 +259,7 @@ const INCOMPLETE_PACKAGE: &str = "the package is incomplete: resolve its warning
 /// Writes the package `args` ask for: the body of `export_manufacturing_package`.
 pub(crate) async fn build_package(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<Result<PackageBuild, CallToolResult>> {
     let board = get_path(args, "board")?;
     let output_dir = get_path(args, "output_dir")?;
@@ -340,7 +340,7 @@ pub(crate) async fn build_package(
         board.clone()
     };
 
-    info!(
+    info!(target: "copperpour_core::tools::manufacturing",
         board = %board.display(),
         output_dir = %output_dir.display(),
         fab_house = %fab_house,
@@ -373,7 +373,7 @@ pub(crate) async fn build_package(
         Ok(gerber_files) => {
             gerbers_ok = true;
             board_files.extend(gerber_files.iter().cloned());
-            info!(files = gerber_files.len(), "[BETA] Gerber export succeeded");
+            info!(target: "copperpour_core::tools::manufacturing", files = gerber_files.len(), "[BETA] Gerber export succeeded");
             verified_paths.extend(gerber_files.iter().cloned());
             files_generated.push(json!({
                 "type": "gerber",
@@ -383,7 +383,7 @@ pub(crate) async fn build_package(
             }));
         }
         Err(e) => {
-            error!(error = %e, "[BETA] Gerber export failed");
+            error!(target: "copperpour_core::tools::manufacturing", error = %e, "[BETA] Gerber export failed");
             warnings.push(format!("Gerber export failed: {}", e));
         }
     }
@@ -397,7 +397,7 @@ pub(crate) async fn build_package(
     match cli::export_drill(cli_path, &export_board, &gerber_dir).await {
         Ok(drill_files) => {
             drill_ok = true;
-            info!(files = drill_files.len(), "[BETA] Drill export succeeded");
+            info!(target: "copperpour_core::tools::manufacturing", files = drill_files.len(), "[BETA] Drill export succeeded");
             board_files.extend(drill_files.iter().cloned());
             verified_paths.extend(drill_files.iter().cloned());
             for file in &drill_files {
@@ -408,7 +408,7 @@ pub(crate) async fn build_package(
             }
         }
         Err(e) => {
-            error!(error = %e, "[BETA] Drill export failed");
+            error!(target: "copperpour_core::tools::manufacturing", error = %e, "[BETA] Drill export failed");
             warnings.push(format!("Drill export failed: {e}"));
         }
     }
@@ -438,7 +438,7 @@ pub(crate) async fn build_package(
         match position_result {
             Ok(export) => {
                 positions_ok = true;
-                info!("[BETA] Position file export succeeded");
+                info!(target: "copperpour_core::tools::manufacturing", "[BETA] Position file export succeeded");
                 if let Some(export) = export {
                     cpl_designators = Some(export.designators.clone());
                     cpl_orientation_evidence = Some(export.orientation_evidence.clone());
@@ -476,7 +476,7 @@ pub(crate) async fn build_package(
                 }
             }
             Err(e) => {
-                error!(error = %e, "[BETA] Position file export failed");
+                error!(target: "copperpour_core::tools::manufacturing", error = %e, "[BETA] Position file export failed");
                 warnings.push(format!("Position file export failed: {e:#}"));
             }
         }
@@ -525,7 +525,7 @@ pub(crate) async fn build_package(
                         })),
                         Ok(None) => {}
                         Err(e) => {
-                            error!(error = %e, "[BETA] Hand-fitted BOM split failed");
+                            error!(target: "copperpour_core::tools::manufacturing", error = %e, "[BETA] Hand-fitted BOM split failed");
                             warnings.push(format!("Hand-fitted BOM split failed: {e:#}"));
                         }
                     }
@@ -534,7 +534,7 @@ pub(crate) async fn build_package(
                         .await?;
                     match parsed {
                         Ok(designators) => {
-                            info!("[BETA] BOM export succeeded");
+                            info!(target: "copperpour_core::tools::manufacturing", "[BETA] BOM export succeeded");
                             bom_designators = designators;
                             bom_written = Some(bom_path.clone());
                             verified_paths.push(bom_path.clone());
@@ -546,13 +546,13 @@ pub(crate) async fn build_package(
                             }));
                         }
                         Err(e) => {
-                            error!(error = %e, "[BETA] JLCPCB BOM validation failed");
+                            error!(target: "copperpour_core::tools::manufacturing", error = %e, "[BETA] JLCPCB BOM validation failed");
                             warnings.push(format!("JLCPCB BOM validation failed: {e:#}"));
                         }
                     }
                 }
                 Err(e) => {
-                    error!(error = %e, "[BETA] BOM export failed");
+                    error!(target: "copperpour_core::tools::manufacturing", error = %e, "[BETA] BOM export failed");
                     warnings.push(format!("BOM export failed: {}", e));
                 }
             }
@@ -617,7 +617,7 @@ pub(crate) async fn build_package(
         summary.push_str(&format!(" {note}."));
     }
 
-    info!(
+    info!(target: "copperpour_core::tools::manufacturing",
         complete = complete,
         files = all_files.len(),
         warnings = warnings.len(),
@@ -868,7 +868,7 @@ fn order_upload_failed(
 #[cfg(feature = "jlcpcb")]
 async fn handle_generate_jlcpcb_order_link(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     use crate::fab::jlcpcb::order;
     let board = get_path(args, "board")?;
@@ -909,7 +909,7 @@ async fn handle_generate_jlcpcb_order_link(
 #[cfg(feature = "jlcpcb")]
 async fn upload_order_package(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
     board: &std::path::Path,
     include_assembly: bool,
     skip_drc: bool,
@@ -1018,7 +1018,7 @@ async fn upload_order_package(
     let loopback = order_link_tests::ORDER_ENDPOINT.try_with(Clone::clone).ok();
     #[cfg(test)]
     let base = loopback.as_deref().unwrap_or(base);
-    info!(board = %board.display(), order_id = %order_id, "Uploading the JLCPCB order");
+    info!(target: "copperpour_core::tools::manufacturing", board = %board.display(), order_id = %order_id, "Uploading the JLCPCB order");
     let answer = match order::upload(base, &order_id, &boundary, body).await {
         Ok(answer) => answer,
         Err(error) => return Ok(order_upload_failed(base, &order_id, error)),
@@ -1241,7 +1241,7 @@ fn invalid_manufacturing_argument(field: &str, reason: impl Into<String>) -> Cal
 
 async fn handle_validate_for_manufacturing(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let fab_house = args["fab_house"].as_str().unwrap_or("jlcpcb");
@@ -1264,7 +1264,7 @@ async fn handle_validate_for_manufacturing(
         }
     }
 
-    info!(
+    info!(target: "copperpour_core::tools::manufacturing",
         board = %board.display(),
         fab_house = %fab_house,
         "[BETA] Running manufacturing validation"
@@ -1299,7 +1299,7 @@ async fn handle_validate_for_manufacturing(
     // the same function `get_board_info` uses (#461). Counting the substring
     // `signal)` missed every `power`/`mixed`/`jumper` copper layer.
     let copper_layers = copperpour_sexp::layers::copper_layer_count(&tree);
-    debug!(
+    debug!(target: "copperpour_core::tools::manufacturing",
         copper_layers = copper_layers,
         "[BETA] Detected copper layers"
     );
@@ -1411,7 +1411,7 @@ async fn handle_validate_for_manufacturing(
         "READY"
     };
 
-    info!(
+    info!(target: "copperpour_core::tools::manufacturing",
         verdict = verdict,
         issues = issues.len(),
         "[BETA] Manufacturing validation complete"
@@ -1556,13 +1556,13 @@ fn bom_footprints(
 
 async fn handle_estimate_cost(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let fab_house = args["fab_house"].as_str().unwrap_or("jlcpcb");
     let quantity = args["quantity"].as_u64().unwrap_or(5) as usize;
 
-    info!(
+    info!(target: "copperpour_core::tools::manufacturing",
         board = %board.display(),
         fab_house = %fab_house,
         quantity = quantity,
@@ -1723,7 +1723,7 @@ async fn handle_estimate_cost(
         fab_house.to_uppercase()
     ));
 
-    debug!(
+    debug!(target: "copperpour_core::tools::manufacturing",
         pcb_cost = pcb_cost,
         assembly_cost = assembly_cost,
         component_est = component_est,
@@ -1796,7 +1796,7 @@ mod order_link_tests {
                 kicad_cli: std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".into()),
                 ..Default::default()
             },
-            Arc::new(crate::router::ToolRouter::new()),
+            Arc::new(crate::router::ToolRouter::empty()),
         )
     }
 
@@ -1896,7 +1896,7 @@ mod order_link_tests {
         (base, count, last)
     }
 
-    const ORDER_BOARD: &str = include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb");
+    const ORDER_BOARD: &str = include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
 
     fn prepared_package() -> PackageBuild {
         PackageBuild {
@@ -1943,7 +1943,7 @@ mod order_link_tests {
         std::fs::write(&board, ORDER_BOARD).unwrap();
         let cli = cli::test_support::noop_cli(dir.path());
         let (base, count, _) = endpoint().await;
-        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        let handler = crate::test_handler(crate::tools::ServerConfig {
             kicad_cli: cli.display().to_string(),
             eager_toolsets: true,
             ..Default::default()
@@ -2251,7 +2251,7 @@ mod order_link_tests {
                 kicad_cli: fake_cli.to_string_lossy().into_owned(),
                 ..Default::default()
             },
-            Arc::new(crate::router::ToolRouter::new()),
+            Arc::new(crate::router::ToolRouter::empty()),
         );
         let result = upload_order_package(
             &json!({ "_order_base_url": base }),
@@ -2329,7 +2329,7 @@ mod order_link_tests {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("order.kicad_pcb");
         std::fs::write(&board, ORDER_BOARD).unwrap();
-        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        let handler = crate::test_handler(crate::tools::ServerConfig {
             kicad_cli: super::package_export_option_tests::board_files_cli(dir.path(), true)
                 .display()
                 .to_string(),
@@ -2511,7 +2511,7 @@ mod order_link_tests {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("order.kicad_pcb");
         std::fs::write(&board, ORDER_BOARD).unwrap();
-        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        let handler = crate::test_handler(crate::tools::ServerConfig {
             kicad_cli: super::package_export_option_tests::board_files_cli(dir.path(), true)
                 .display()
                 .to_string(),
@@ -2743,7 +2743,7 @@ mod order_link_tests {
                 ipc_address: var("KICAD_API_SOCKET"),
                 ..Default::default()
             },
-            Arc::new(crate::router::ToolRouter::new()),
+            Arc::new(crate::router::ToolRouter::empty()),
         );
         let mut args = json!({
             "board": var("COPPERPOUR_LIVE_ORDER_BOARD"),
@@ -2780,7 +2780,7 @@ mod order_link_tests {
         let board = dir.path().join("drc_ownership_j1.kicad_pcb");
         std::fs::write(
             &board,
-            include_str!("../../tests/fixtures/drc_ownership_j1.kicad_pcb"),
+            include_str!("../../../copperpour-core/tests/fixtures/drc_ownership_j1.kicad_pcb"),
         )
         .unwrap();
         let (base, count, _) = endpoint().await;
@@ -2839,7 +2839,7 @@ mod package_export_option_tests {
                 }),
                 &ToolContext::new(
                     crate::tools::ServerConfig::default(),
-                    std::sync::Arc::new(crate::router::ToolRouter::new()),
+                    std::sync::Arc::new(crate::router::ToolRouter::empty()),
                 ),
             )
             .await
@@ -2935,7 +2935,7 @@ mod package_export_option_tests {
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            std::sync::Arc::new(crate::router::ToolRouter::new()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
 
         let result = handle_export_manufacturing_package(
@@ -3011,7 +3011,7 @@ mod package_export_option_tests {
         let board = dir.path().join("order.kicad_pcb");
         std::fs::write(
             &board,
-            include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb"),
+            include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"),
         )
         .unwrap();
         let output = dir.path().join("package");
@@ -3021,7 +3021,7 @@ mod package_export_option_tests {
             eager_toolsets: true,
             ..Default::default()
         };
-        let handler = crate::mcp::handler::McpHandler::new(config.clone())
+        let handler = crate::test_handler(config.clone())
             .await
             .unwrap();
         #[cfg(feature = "issue-reporting")]
@@ -3064,7 +3064,7 @@ mod package_export_option_tests {
         // the keys, so read the handler's own text.
         let ctx = ToolContext::new(
             config,
-            std::sync::Arc::new(crate::router::ToolRouter::new()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
         let direct = handle_export_manufacturing_package(&args, &ctx)
             .await
@@ -3086,7 +3086,7 @@ mod package_export_option_tests {
         let board = dir.path().join("order.kicad_pcb");
         std::fs::write(
             &board,
-            include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb"),
+            include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"),
         )
         .unwrap();
         let ctx = ToolContext::new(
@@ -3094,7 +3094,7 @@ mod package_export_option_tests {
                 kicad_cli: board_files_cli(dir.path(), true).display().to_string(),
                 ..Default::default()
             },
-            std::sync::Arc::new(crate::router::ToolRouter::new()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
         let summary = |fab_house: &'static str| {
             let args = json!({
@@ -3173,7 +3173,7 @@ mod package_export_option_tests {
                         message: None,
                     }
                 });
-            let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            let handler = crate::test_handler(crate::tools::ServerConfig {
                 ipc_address: server.address().into(),
                 kicad_cli: cli.display().to_string(),
                 eager_toolsets: true,
@@ -3236,9 +3236,9 @@ mod package_export_option_tests {
     async fn jlcpcb_assembly_rejects_non_metric_positions_before_writing_output() {
         let dir = tempfile::tempdir().unwrap();
         let board = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/specctra_two_resistors_locked.kicad_pcb");
+            .join("../copperpour-core/tests/fixtures/specctra_two_resistors_locked.kicad_pcb");
         let output = dir.path().join("package");
-        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        let handler = crate::test_handler(crate::tools::ServerConfig {
             eager_toolsets: true,
             ..Default::default()
         })
@@ -3280,7 +3280,7 @@ mod package_export_option_tests {
     async fn jlcpcb_policy_is_rejected_when_the_export_cannot_apply_it() {
         let dir = tempfile::tempdir().unwrap();
         let board = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/specctra_two_resistors_locked.kicad_pcb");
+            .join("../copperpour-core/tests/fixtures/specctra_two_resistors_locked.kicad_pcb");
         let output = dir.path().join("package");
         let policy = dir.path().join("policy.json");
         std::fs::write(&policy, "{}").unwrap();
@@ -3294,7 +3294,7 @@ mod package_export_option_tests {
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            std::sync::Arc::new(crate::router::ToolRouter::new()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
 
         let result = handle_export_manufacturing_package(
@@ -3470,7 +3470,7 @@ mod net_track_count_tests {
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            std::sync::Arc::new(crate::router::ToolRouter::new()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         )
     }
 
@@ -3548,7 +3548,7 @@ mod readiness_evidence_tests {
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            std::sync::Arc::new(crate::router::ToolRouter::new()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         )
     }
 
@@ -3618,7 +3618,7 @@ mod readiness_evidence_tests {
         let project_path = board.with_extension("kicad_pro");
         std::fs::write(
             &board,
-            include_str!("../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"),
+            include_str!("../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"),
         )
         .unwrap();
         /// The `project_settings` source and the minimum track width issues.
@@ -3660,7 +3660,7 @@ mod readiness_evidence_tests {
         );
 
         let mut project: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
+            "../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
         ))
         .unwrap();
         std::fs::write(&project_path, project.to_string()).unwrap();
@@ -3709,7 +3709,7 @@ mod readiness_evidence_tests {
         let project_path = board.with_extension("kicad_pro");
         std::fs::write(
             &board,
-            include_str!("../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"),
+            include_str!("../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"),
         )
         .unwrap();
         let check = |fab_house: &'static str| {
@@ -3771,7 +3771,7 @@ mod readiness_evidence_tests {
 
         // When `.kicad_pro` passes the comparison (0.2mm >= 0.150mm), `summary` still names the generic profile.
         let mut project: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
+            "../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
         ))
         .unwrap();
         std::fs::write(&project_path, project.to_string()).unwrap();
@@ -3833,7 +3833,7 @@ mod bounded_issue_tests {
             let board = dir.path().join("board.kicad_pcb");
             std::fs::write(
                 &board,
-                include_str!("../../tests/fixtures/specctra_two_resistors.kicad_pcb"),
+                include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"),
             )
             .unwrap();
             let row = |n: usize| json!({"severity": "error", "type": "clearance", "description": format!("clearance {n}"), "items": []});
@@ -3856,7 +3856,7 @@ mod bounded_issue_tests {
                     "@echo off\r\nset prev=\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\nif \"%prev%\"==\"--output\" set out=%~1\r\nset prev=%~1\r\nshift\r\ngoto loop\r\n:done\r\ncopy /y \"{fixture_path}\" \"%out%\" >nul\r\nexit /b 0\r\n"
                 ),
             );
-            let handler = McpHandler::new(crate::tools::ServerConfig {
+            let handler = crate::test_handler(crate::tools::ServerConfig {
                 kicad_cli: cli.display().to_string(),
                 eager_toolsets: true,
                 ..Default::default()
@@ -4018,7 +4018,7 @@ mod bounded_issue_tests {
             &json!({ "board": served.board, "limit": 1.5 }),
             &ToolContext::new(
                 crate::tools::ServerConfig::default(),
-                std::sync::Arc::new(crate::router::ToolRouter::new()),
+                std::sync::Arc::new(crate::router::ToolRouter::empty()),
             ),
         )
         .await
@@ -4100,7 +4100,7 @@ mod copper_layer_count_tests {
     use serde_json::json;
 
     const SIX_LAYER: &str =
-        include_str!("../../tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb");
+        include_str!("../../../copperpour-core/tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb");
 
     /// Two copper layers, both `signal` — the control the old scan got right.
     const TWO_LAYER: &str = "(kicad_pcb\n\
@@ -4121,7 +4121,7 @@ mod copper_layer_count_tests {
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            std::sync::Arc::new(crate::router::ToolRouter::new()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         )
     }
 
@@ -4448,7 +4448,7 @@ mod estimate_cost_catalog_tests {
         });
         let ctx = ToolContext::new(
             config(db_path),
-            std::sync::Arc::new(crate::router::ToolRouter::new()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
         match handle_estimate_cost(&args, &ctx)
             .await
@@ -4631,7 +4631,7 @@ mod estimate_cost_catalog_tests {
     #[cfg(feature = "jlcpcb")]
     async fn served_estimate_prices_at_the_quantity_break() {
         let dir = tempfile::tempdir().unwrap();
-        let handler = crate::mcp::handler::McpHandler::new(config(&seed_catalog(dir.path())))
+        let handler = crate::test_handler(config(&seed_catalog(dir.path())))
             .await
             .unwrap();
         let response = handler
@@ -4677,7 +4677,7 @@ mod estimate_cost_catalog_tests {
         });
         let ctx = ToolContext::new(
             config(&seed_catalog(dir.path())),
-            std::sync::Arc::new(crate::router::ToolRouter::new()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
         let result = handle_estimate_cost(&args, &ctx).await.unwrap();
         let body: serde_json::Value = match result.content.first() {
@@ -4724,11 +4724,11 @@ mod board_outline_size_tests {
     use serde_json::json;
 
     const ROUNDED_KICAD_10: &str =
-        include_str!("../../tests/fixtures/board_outline_kicad10.kicad_pcb");
+        include_str!("../../../copperpour-core/tests/fixtures/board_outline_kicad10.kicad_pcb");
 
     /// A hand-written board with each item on one line, a 50 mm x 40 mm
     /// rectangle of four `gr_line`s: the case the text scan already got right.
-    const SINGLE_LINE: &str = include_str!("../../tests/fixtures/test.kicad_pcb");
+    const SINGLE_LINE: &str = include_str!("../../../copperpour-core/tests/fixtures/test.kicad_pcb");
 
     /// pcbnew 9's own save, the board the IPC tests drive.
     const RECT_KICAD_9: &str =

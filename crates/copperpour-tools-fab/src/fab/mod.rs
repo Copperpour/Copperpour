@@ -251,7 +251,7 @@ impl AssemblyFormat {
     /// binding carries the endpoint's specific answer.
     pub(crate) async fn capture(
         self,
-        ctx: &ToolContext,
+        ctx: &ToolContext<impl crate::tools::ContextFlavor>,
         board: &Path,
         include_assembly: bool,
     ) -> anyhow::Result<

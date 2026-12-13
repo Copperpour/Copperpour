@@ -984,9 +984,9 @@ mod jlcpcb_assembly_tests {
     /// `kicad-cli pcb export pos --format csv --units mm --side both`
     /// against the repository's real `pic_programmer.kicad_pcb` fixture.
     const KICAD_POSITIONS: &str =
-        include_str!("../../../tests/fixtures/positions_pic_programmer_kicad10.csv");
+        include_str!("../../../../copperpour-core/tests/fixtures/positions_pic_programmer_kicad10.csv");
     const ISSUE_518_POSITIONS: &str =
-        include_str!("../../../tests/fixtures/positions_jlcpcb_issue518_kicad10.csv");
+        include_str!("../../../../copperpour-core/tests/fixtures/positions_jlcpcb_issue518_kicad10.csv");
 
     fn built_in_policies() -> JlcpcbCorrectionPolicies {
         JlcpcbCorrectionPolicies {
@@ -1688,7 +1688,7 @@ mod jlcpcb_assembly_tests {
     async fn real_kicad_grouped_bom_enumerates_every_reference() {
         let cli_path = std::env::var("KICAD_CLI_PATH").unwrap_or_else(|_| "kicad-cli".into());
         let schematic = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/project_ownership/complex_hierarchy.kicad_sch");
+            .join("../copperpour-core/tests/fixtures/project_ownership/complex_hierarchy.kicad_sch");
         let dir = tempfile::tempdir().unwrap();
         let enumerated = dir.path().join("enumerated.csv");
         let ranged = dir.path().join("ranged.csv");

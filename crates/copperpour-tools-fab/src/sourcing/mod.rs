@@ -76,7 +76,7 @@ impl copperpour_tool_api::tools::lcsc_catalog::LcscCatalogProvider for LcscCatal
 }
 
 impl LcscCatalog {
-    pub(crate) fn resolve(args: &serde_json::Value, ctx: &ToolContext) -> Self {
+    pub(crate) fn resolve(args: &serde_json::Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> Self {
         #[cfg(feature = "jlcpcb")]
         let path = catalog::resolve_db_path(args, ctx);
         #[cfg(not(feature = "jlcpcb"))]
@@ -245,7 +245,7 @@ mod not_in_this_build_tests {
     async fn every_catalog_is_missing_from_the_build() {
         let ctx = ToolContext::new(
             crate::tools::ServerConfig::default(),
-            std::sync::Arc::new(crate::router::ToolRouter::new()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
         let catalog = LcscCatalog::resolve(&json!({}), &ctx);
         let lookup = catalog.part_info("C1");
