@@ -3017,6 +3017,148 @@ fn a_drilled_pad_on_no_copper_layer_is_still_refused() {
 const TWO_RESISTORS: &str =
     include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
 
+/// KiCad's stock TO-252-2 placed twice: U1 on the front (`TO-252-2`) and U2
+/// flipped to the bottom (`TO-252-2::1`), routed by Freerouting 2.6.0 (#462).
+const SAME_FOOTPRINT_BOTH_SIDES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.kicad_pcb"
+);
+const SAME_FOOTPRINT_BOTH_SIDES_NATIVE: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.native-kicad-10.dsn");
+const SAME_FOOTPRINT_BOTH_SIDES_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.native-kicad-10.freerouting-2.6.0.ses"
+);
+
+/// Freerouting 2.6.0 preserves KiCad's `TO-252-2` and `TO-252-2::1` images
+/// when the same footprint is placed on both sides, so the strict planner
+/// accepts the session (#462).
+#[test]
+fn same_footprint_on_both_sides_native_dsn_and_freerouting_2_6_session_round_trip() {
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp
+        .path()
+        .join("specctra_same_footprint_both_sides.kicad_pcb");
+    std::fs::write(&board, SAME_FOOTPRINT_BOTH_SIDES).unwrap();
+    let baseline = export_dsn(&board, SAME_FOOTPRINT_BOTH_SIDES, &native_fixture_rules()).unwrap();
+    let adopted = adopt_native_dsn(baseline, SAME_FOOTPRINT_BOTH_SIDES_NATIVE.to_string()).unwrap();
+
+    let manifest: serde_json::Value = serde_json::from_str(&adopted.manifest).unwrap();
+    let component = |reference: &str| {
+        manifest["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["reference"] == reference)
+            .unwrap()
+    };
+    assert_eq!(component("U1")["image_name"], "TO-252-2");
+    assert_eq!(component("U1")["side"], "front");
+    assert_eq!(component("U2")["image_name"], "TO-252-2::1");
+    assert_eq!(component("U2")["side"], "back");
+
+    let plan = crate::specctra_ses::parse_import_plan(
+        &board,
+        SAME_FOOTPRINT_BOTH_SIDES,
+        &adopted.manifest,
+        SAME_FOOTPRINT_BOTH_SIDES_SES,
+    )
+    .unwrap();
+    assert_eq!(plan.tracks.len(), 23);
+    assert_eq!(plan.vias.len(), 4);
+    assert!(plan.tracks.iter().any(|t| t.layer == "F.Cu"));
+    assert!(plan.tracks.iter().any(|t| t.layer == "B.Cu"));
+}
+
+/// A Freerouting 2.5.0-style session that collapses `TO-252-2::1` onto
+/// `TO-252-2` is still refused by the strict image check (#462).
+#[test]
+fn collapsed_second_image_session_is_still_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp
+        .path()
+        .join("specctra_same_footprint_both_sides.kicad_pcb");
+    std::fs::write(&board, SAME_FOOTPRINT_BOTH_SIDES).unwrap();
+    let baseline = export_dsn(&board, SAME_FOOTPRINT_BOTH_SIDES, &native_fixture_rules()).unwrap();
+    let adopted = adopt_native_dsn(baseline, SAME_FOOTPRINT_BOTH_SIDES_NATIVE.to_string()).unwrap();
+    let collapsed = super::test_collapse_second_to252_image(SAME_FOOTPRINT_BOTH_SIDES_SES);
+
+    let error = crate::specctra_ses::parse_import_plan(
+        &board,
+        SAME_FOOTPRINT_BOTH_SIDES,
+        &adopted.manifest,
+        &collapsed,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("SES image for 'U2' changed from 'TO-252-2::1' to 'TO-252-2'"),
+        "{error}"
+    );
+}
+
+/// Local end-to-end check driving `route_specctra_dsn` against a real
+/// Freerouting >= 2.6.0 JAR on the two-sided `TO-252-2` / `TO-252-2::1` native
+/// DSN, then passing its SES to `parse_import_plan` (#462). Kept out of
+/// `autorouting::freerouting` so the 2.5.0 matrix leg stays unaffected.
+#[cfg(feature = "freerouting")]
+#[tokio::test]
+#[ignore = "requires Java and FREEROUTING_JAR (>= 2.6.0); on macOS set FREEROUTING_LOG=~/Library/Logs/freerouting/freerouting.log"]
+async fn route_specctra_dsn_round_trips_same_footprint_on_both_sides() {
+    let jar = std::env::var_os("FREEROUTING_JAR").expect("set FREEROUTING_JAR");
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp
+        .path()
+        .join("specctra_same_footprint_both_sides.kicad_pcb");
+    let dsn = temp.path().join("board.dsn");
+    let ses = temp.path().join("board.ses");
+    std::fs::write(&board, SAME_FOOTPRINT_BOTH_SIDES).unwrap();
+    let baseline = export_dsn(&board, SAME_FOOTPRINT_BOTH_SIDES, &native_fixture_rules()).unwrap();
+    let adopted = adopt_native_dsn(baseline, SAME_FOOTPRINT_BOTH_SIDES_NATIVE.to_string()).unwrap();
+    std::fs::write(&dsn, &adopted.dsn).unwrap();
+
+    let handler = crate::test_handler(crate::tools::ServerConfig {
+        auto_load_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let response = handler
+        .handle_message(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 462,
+            "method": "tools/call",
+            "params": {
+                "name": "route_specctra_dsn",
+                "arguments": {
+                    "dsn_path": dsn,
+                    "ses_output_path": ses,
+                    "jar_path": jar.to_string_lossy(),
+                    "max_passes": 2,
+                    "optimizer_enabled": false
+                }
+            }
+        }))
+        .await
+        .unwrap();
+    assert!(response.error.is_none(), "{response:?}");
+    let result = response.result.unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_ne!(result["isError"], true, "{body}");
+    assert_eq!(body["success"], true, "{body}");
+    assert_eq!(body["unrouted_connections"], 0, "{body}");
+
+    let ses_text = std::fs::read_to_string(&ses).unwrap();
+    let plan = crate::specctra_ses::parse_import_plan(
+        &board,
+        SAME_FOOTPRINT_BOTH_SIDES,
+        &adopted.manifest,
+        &ses_text,
+    )
+    .unwrap();
+    assert!(!plan.tracks.is_empty());
+    assert!(!plan.vias.is_empty());
+}
+
 /// R1's last pad, after which the hole fixtures add theirs.
 const R1_LAST_PAD: &str = "(uuid \"80cbeaee-444b-4a13-95c2-2c277db1ac17\")\n\t\t)";
 

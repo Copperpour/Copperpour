@@ -72,3 +72,10 @@ jobs:
         run: >-
           cargo test -p copperpour-routing --locked --features freerouting --lib autorouting::freerouting
           -- --ignored --test-threads=1
+      # Freerouting 2.5.0 collapses the flipped `::1` image, which the planner refuses.
+      - name: Two-sided ::1 round trip (#462)
+        if: matrix.freerouting.version != '2.5.0'
+        run: >-
+          cargo test -p copperpour-routing --locked --features freerouting --lib
+          specctra::tests::route_specctra_dsn_round_trips_same_footprint_on_both_sides
+          -- --ignored --exact --test-threads=1

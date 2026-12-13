@@ -51,6 +51,20 @@ const RECT: &str =
 const RECT_DSN: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_two_resistors.native-kicad-10.dsn"
 );
+/// Two copies of stock TO-252-2 on front (`TO-252-2`) and back (`TO-252-2::1`),
+/// routed with Freerouting 2.6.0 (#462).
+const SAME_FP_BOTH_SIDES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.kicad_pcb"
+);
+const SAME_FP_BOTH_SIDES_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.native-kicad-10.dsn"
+);
+const SAME_FP_BOTH_SIDES_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.native-kicad-10.freerouting-2.6.0.ses"
+);
+const SAME_FP_BOTH_SIDES_APPLIED: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.native-kicad-10.applied.kicad_pcb"
+);
 /// A clearance rule binds tracks and vias, so the export refuses it.
 const BREAKABLE_RULES: &str = "(version 1)\n(rule \"wide\" (constraint clearance (min 0.3mm)))\n";
 /// JLCPCB's pad-only floors, which bind nothing a route creates.
@@ -770,6 +784,7 @@ async fn native_profile_invalid_mode_types_refuse_in_direct_and_served_calls() {
 /// A board, KiCad's native DSN of it, Freerouting's session for that DSN, and
 /// KiCad's own import of the session.
 struct ApplyCase {
+    name: &'static str,
     board: &'static str,
     dsn: &'static str,
     ses: &'static str,
@@ -778,6 +793,7 @@ struct ApplyCase {
 }
 
 const CIRCLE_CASE: ApplyCase = ApplyCase {
+    name: "circle",
     board: CIRCLE,
     dsn: CIRCLE_DSN,
     ses: SES,
@@ -788,6 +804,7 @@ const CIRCLE_CASE: ApplyCase = ApplyCase {
 /// The repeated-pad board, whose native pin names differ from Copperpour's
 /// (#386).
 const DUPLICATE_MP_CASE: ApplyCase = ApplyCase {
+    name: "repeated_pad",
     board: DUPLICATE_MP,
     dsn: DUPLICATE_MP_DSN,
     ses: DUPLICATE_MP_SES,
@@ -795,11 +812,20 @@ const DUPLICATE_MP_CASE: ApplyCase = ApplyCase {
     created: 12,
 };
 
-async fn apply_with_manifest(case: &ApplyCase, cli: Option<&str>) {
-    let temp = tempfile::tempdir().unwrap();
-    let board = temp.path().join("board.kicad_pcb");
-    std::fs::write(&board, case.board).unwrap();
-    let rules: copperpour_ipc::IpcEffectiveRoutingRules = ["GND", "VCC"]
+/// Same stock TO-252-2 on front (`TO-252-2`) and back (`TO-252-2::1`),
+/// routed by Freerouting 2.6.0 (#462).
+const SAME_FP_BOTH_SIDES_CASE: ApplyCase = ApplyCase {
+    name: "same_footprint_both_sides",
+    board: SAME_FP_BOTH_SIDES,
+    dsn: SAME_FP_BOTH_SIDES_DSN,
+    ses: SAME_FP_BOTH_SIDES_SES,
+    applied: SAME_FP_BOTH_SIDES_APPLIED,
+    created: 27,
+};
+
+/// KiCad's default netclass on `GND` and `VCC`, the nets of the native fixtures.
+fn gnd_vcc_rules() -> copperpour_ipc::IpcEffectiveRoutingRules {
+    ["GND", "VCC"]
         .into_iter()
         .map(|n| {
             (
@@ -814,7 +840,14 @@ async fn apply_with_manifest(case: &ApplyCase, cli: Option<&str>) {
                 },
             )
         })
-        .collect();
+        .collect()
+}
+
+async fn apply_with_manifest(case: &ApplyCase, cli: Option<&str>) {
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("board.kicad_pcb");
+    std::fs::write(&board, case.board).unwrap();
+    let rules = gnd_vcc_rules();
     let export = crate::specctra::prepare_export(&board, case.board, &rules)
         .unwrap()
         .adopt_native(case.dsn.into())
@@ -905,13 +938,13 @@ async fn apply_with_manifest(case: &ApplyCase, cli: Option<&str>) {
     // Compare the IPC-created geometry against KiCad's actual SES import, not
     // against the planner's own arithmetic. Native UUIDs/order need not agree.
     let tree = copperpour_sexp::parse_sexp(case.applied).unwrap();
-    let mut expected = tree
+    let mm_to_nm = |value: f64| (value * 1_000_000.0).round() as i64;
+    let mut expected_tracks = tree
         .find_all("segment")
         .into_iter()
         .map(|segment| {
-            let at = |tag: &str, index| {
-                (segment.find(tag).unwrap().get_f64(index).unwrap() * 1_000_000.0).round() as i64
-            };
+            let at =
+                |tag: &str, index| mm_to_nm(segment.find(tag).unwrap().get_f64(index).unwrap());
             let mut ends = [
                 (at("start", 1), at("start", 2)),
                 (at("end", 1), at("end", 2)),
@@ -925,19 +958,31 @@ async fn apply_with_manifest(case: &ApplyCase, cli: Option<&str>) {
             )
         })
         .collect::<Vec<_>>();
-    let mut actual = store
-        .lock()
-        .unwrap()
-        .items
-        .iter()
-        .map(|item| {
+    let mut expected_vias = tree
+        .find_all("via")
+        .into_iter()
+        .map(|via| {
+            let at = via.find("at").unwrap();
+            (
+                mm_to_nm(at.get_f64(1).unwrap()),
+                mm_to_nm(at.get_f64(2).unwrap()),
+                mm_to_nm(via.find("size").unwrap().get_f64(1).unwrap()),
+                mm_to_nm(via.find("drill").unwrap().get_f64(1).unwrap()),
+                via.find_str("net").unwrap().to_string(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut actual_tracks = Vec::new();
+    let mut actual_vias = Vec::new();
+    for item in &store.lock().unwrap().items {
+        if item.type_url.ends_with("kiapi.board.types.Track") {
             let track = kiapi::board::types::Track::decode(item.value.as_slice()).unwrap();
             let net = track.net.as_ref().unwrap().name.clone();
             let a = track.start.unwrap();
             let b = track.end.unwrap();
             let mut ends = [(a.x_nm, a.y_nm), (b.x_nm, b.y_nm)];
             ends.sort();
-            (
+            actual_tracks.push((
                 ends,
                 track.width.unwrap().value_nm,
                 copperpour_ipc::builders::layer_name(
@@ -946,15 +991,28 @@ async fn apply_with_manifest(case: &ApplyCase, cli: Option<&str>) {
                 .unwrap()
                 .to_string(),
                 net,
-            )
-        })
-        .collect::<Vec<_>>();
-    expected.sort();
-    actual.sort();
-    assert_eq!(actual, expected);
+            ));
+        } else if item.type_url.ends_with("kiapi.board.types.Via") {
+            let via = kiapi::board::types::Via::decode(item.value.as_slice()).unwrap();
+            let pos = via.position.unwrap();
+            let ps = via.pad_stack.unwrap();
+            let size_nm = ps.copper_layers[0].size.as_ref().unwrap().x_nm;
+            let drill_nm = ps.drill.as_ref().unwrap().diameter.as_ref().unwrap().x_nm;
+            let net = via.net.as_ref().unwrap().name.clone();
+            actual_vias.push((pos.x_nm, pos.y_nm, size_nm, drill_nm, net));
+        } else {
+            panic!("unexpected created item type: {}", item.type_url);
+        }
+    }
+    expected_tracks.sort();
+    actual_tracks.sort();
+    assert_eq!(actual_tracks, expected_tracks);
+    expected_vias.sort();
+    actual_vias.sort();
+    assert_eq!(actual_vias, expected_vias);
     if cli.is_some() {
         assert_eq!(body["drc"]["unconnected_items"], 0, "{body}");
-        eprintln!("NATIVE_CIRCLE_DRC: {}", body["drc"]);
+        eprintln!("NATIVE_DRC {}: {}", case.name, body["drc"]);
     }
 }
 
@@ -970,6 +1028,97 @@ async fn native_profile_repeated_pad_manifest_applies_its_native_session() {
     apply_with_manifest(&DUPLICATE_MP_CASE, None).await;
 }
 
+/// Freerouting 2.6.0's session for a board with the same footprint on both
+/// sides (`TO-252-2` and `TO-252-2::1`) applies through the served
+/// `apply_specctra_ses` handler and matches KiCad's own import (#462).
+#[tokio::test]
+async fn native_profile_same_footprint_both_sides_applies_its_native_session() {
+    apply_with_manifest(&SAME_FP_BOTH_SIDES_CASE, None).await;
+}
+
+/// A Freerouting 2.5.0-style session collapsing `TO-252-2::1` onto `TO-252-2`
+/// is refused by served `apply_specctra_ses` before opening a commit (#462).
+#[tokio::test]
+async fn native_profile_same_footprint_both_sides_refuses_collapsed_image_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("board.kicad_pcb");
+    std::fs::write(&board, SAME_FP_BOTH_SIDES).unwrap();
+    let rules = gnd_vcc_rules();
+    let export = crate::specctra::prepare_export(&board, SAME_FP_BOTH_SIDES, &rules)
+        .unwrap()
+        .adopt_native(SAME_FP_BOTH_SIDES_DSN.into())
+        .unwrap();
+    let manifest = temp.path().join("board.manifest.json");
+    let ses = temp.path().join("board.ses");
+    std::fs::write(&manifest, &export.manifest).unwrap();
+    let collapsed = crate::specctra::test_collapse_second_to252_image(SAME_FP_BOTH_SIDES_SES);
+    std::fs::write(&ses, collapsed).unwrap();
+
+    let fake = crate::tools::cli::test_support::write_script(
+        temp.path(),
+        "drc-stub",
+        "#!/bin/sh\nexit 0\n",
+        "@exit /b 0\r\n",
+    );
+    let store = Arc::new(Mutex::new(ItemStore::default()));
+    let commits = Arc::new(Mutex::new(Vec::new()));
+    let observed_commits = commits.clone();
+    let ipc = spawn_kicad_holding_items(
+        &board,
+        vec!["", "GND", "VCC"],
+        store.clone(),
+        |_| {},
+        move |command, _held| {
+            if command.type_url.ends_with("BeginCommit") || command.type_url.ends_with("EndCommit")
+            {
+                observed_commits
+                    .lock()
+                    .unwrap()
+                    .push(command.type_url.clone());
+            }
+            command.type_url.ends_with("SaveDocumentToString").then(|| {
+                pack_any(
+                    &kiapi::common::commands::SavedDocumentResponse {
+                        contents: SAME_FP_BOTH_SIDES.into(),
+                        document: None,
+                    },
+                    "kiapi.common.commands.SavedDocumentResponse",
+                )
+            })
+        },
+    );
+    let handler = crate::test_handler(ServerConfig {
+        ipc_address: ipc.address().into(),
+        kicad_cli: fake.to_string_lossy().into_owned(),
+        auto_load_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let candidate = temp.path().join("candidate.kicad_pcb");
+    let (error, body) = call(
+        &handler,
+        "apply_specctra_ses",
+        json!({
+            "board": board,
+            "ses_path": ses,
+            "manifest_path": manifest,
+            "candidate_output_path": candidate
+        }),
+    )
+    .await;
+    assert!(error, "{body}");
+    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    let reason = body["error"]["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("SES image for 'U2' changed from 'TO-252-2::1' to 'TO-252-2'"),
+        "{body}"
+    );
+    assert_eq!(store.lock().unwrap().creates, 0);
+    assert!(commits.lock().unwrap().is_empty());
+    assert!(!candidate.exists());
+}
+
 #[tokio::test]
 #[ignore = "native KiCad CLI smoke; requires kicad-cli"]
 async fn native_profile_circle_manifest_apply_with_native_drc() {
@@ -980,4 +1129,16 @@ async fn native_profile_circle_manifest_apply_with_native_drc() {
         .expect("native kicad-cli required");
     assert!(version.status.success());
     apply_with_manifest(&CIRCLE_CASE, Some(&cli)).await;
+}
+
+#[tokio::test]
+#[ignore = "native KiCad CLI smoke; requires kicad-cli"]
+async fn native_profile_same_footprint_both_sides_apply_with_native_drc() {
+    let cli = std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".into());
+    let version = std::process::Command::new(&cli)
+        .arg("version")
+        .output()
+        .expect("native kicad-cli required");
+    assert!(version.status.success());
+    apply_with_manifest(&SAME_FP_BOTH_SIDES_CASE, Some(&cli)).await;
 }
