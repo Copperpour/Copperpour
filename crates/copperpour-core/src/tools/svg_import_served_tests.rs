@@ -42,31 +42,30 @@ const CASES: [(&str, &str, [f64; 4]); 4] = [
     ),
 ];
 
-type Outlines = Arc<Mutex<Vec<Vec<(f64, f64)>>>>;
+/// Every `BoardGraphicShape` item sent to `CreateItems`, represented as its
+/// `PolySet` outlines in mm (each item should hold exactly one outline because
+/// KiCad's `PCB_SHAPE` drops any outline after the first).
+type RecordedShapes = Arc<Mutex<Vec<Vec<Vec<(f64, f64)>>>>>;
 
-async fn import(case: &str, svg: &str, kicad: Option<Outlines>) -> (Vec<Vec<(f64, f64)>>, String) {
-    let dir = tempfile::tempdir().unwrap();
-    let board = dir.path().join("board.kicad_pcb");
-    std::fs::copy(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb"),
-        &board,
-    )
-    .unwrap();
-    let svg_path = dir.path().join(format!("{case}.svg"));
-    std::fs::write(&svg_path, svg).unwrap();
-    let double = kicad
-        .clone()
-        .map(|outlines| kicad_recording(&board, outlines));
+/// The 3-polygon SVG from #988 (warning triangle + base bar + lightning bolt).
+const THREE_POLYGON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 88">
+  <polygon points="50,3 97,85 87,85 50,20 13,85 3,85" fill="#000"/>
+  <polygon points="3,85 97,85 92,76 8,76" fill="#000"/>
+  <polygon points="52,29 38,56 49,56 45,73 63,48 51,48 58,29" fill="#000"/>
+</svg>"##;
+
+async fn call_import_svg_logo(
+    board: &std::path::Path,
+    svg_path: &std::path::Path,
+    ipc_address: String,
+    width_mm: f64,
+    x: f64,
+    y: f64,
+) -> CallToolResult {
     let handler = McpHandler::new(ServerConfig {
         kicad_cli: String::new(),
         kicad_binary: String::new(),
-        // An endpoint nothing listens on: an empty address would read
-        // `KICAD_API_SOCKET` and could reach a real KiCad.
-        ipc_address: double.as_ref().map_or_else(
-            || format!("ipc://{}", dir.path().join("no-kicad-here.sock").display()),
-            |k| k.address().to_string(),
-        ),
+        ipc_address,
         project_dir: None,
         jlcpcb_db_path: None,
         auto_load_toolsets: true,
@@ -77,29 +76,70 @@ async fn import(case: &str, svg: &str, kicad: Option<Outlines>) -> (Vec<Vec<(f64
     let call = handler.handle_message(json!({
         "jsonrpc": "2.0", "id": 147, "method": "tools/call",
         "params": { "name": "import_svg_logo", "arguments": {
-            "board": board, "svg": svg_path, "width_mm": 20.0, "x": 40.0, "y": 40.0
+            "board": board, "svg": svg_path, "width_mm": width_mm, "x": x, "y": y
         } }
     }));
     let response = tokio::time::timeout(std::time::Duration::from_secs(60), call)
         .await
         .expect("tools/call answers within 60 s")
         .expect("tools/call receives a response");
-    let result: CallToolResult =
-        serde_json::from_value(response.result.expect("a result")).expect("an MCP result");
+    serde_json::from_value(response.result.expect("a result")).expect("an MCP result")
+}
+
+async fn import(
+    case: &str,
+    svg: &str,
+    kicad: Option<RecordedShapes>,
+) -> (Vec<Vec<(f64, f64)>>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb"),
+        &board,
+    )
+    .unwrap();
+    let svg_path = dir.path().join(format!("{case}.svg"));
+    std::fs::write(&svg_path, svg).unwrap();
+    let double = kicad.clone().map(|shapes| kicad_recording(&board, shapes));
+    let ipc_address = double.as_ref().map_or_else(
+        || format!("ipc://{}", dir.path().join("no-kicad-here.sock").display()),
+        |k| k.address().to_string(),
+    );
+    let result = call_import_svg_logo(&board, &svg_path, ipc_address, 20.0, 40.0, 40.0).await;
     assert!(!result.is_error, "{case}: {:?}", result.content);
-    let source = match result.content.first() {
+    let (source, polygon_count) = match result.content.first() {
         Some(crate::mcp::protocol::ToolContent::Text { text }) => {
-            serde_json::from_str::<serde_json::Value>(text).unwrap()["source"]
-                .as_str()
-                .unwrap()
-                .to_string()
+            let body = serde_json::from_str::<serde_json::Value>(text).unwrap();
+            (
+                body["source"].as_str().unwrap().to_string(),
+                body["polygon_count"].as_u64().unwrap() as usize,
+            )
         }
         other => panic!("{case}: expected text content, got {other:?}"),
     };
     let outlines = match kicad {
-        Some(outlines) => std::mem::take(&mut *outlines.lock().unwrap()),
+        Some(shapes) => {
+            let recorded = std::mem::take(&mut *shapes.lock().unwrap());
+            recorded
+                .into_iter()
+                .map(|mut polys| {
+                    assert_eq!(
+                        polys.len(),
+                        1,
+                        "{case}: each BoardGraphicShape must carry exactly one outline"
+                    );
+                    polys.remove(0)
+                })
+                .collect()
+        }
         None => saved_outlines(&std::fs::read_to_string(&board).unwrap()),
     };
+    assert_eq!(
+        polygon_count,
+        outlines.len(),
+        "{case}: polygon_count mismatch"
+    );
     (outlines, source)
 }
 
@@ -120,13 +160,41 @@ fn saved_outlines(board: &str) -> Vec<Vec<(f64, f64)>> {
         .collect()
 }
 
-/// A KiCad holding `board` that records the outlines of each polygon it is
-/// asked to create, in mm, and acknowledges the request.
+/// KiCad's answers to the commit bracket `run_commit` opens around the
+/// `CreateItems` batch: a commit id for `BeginCommit`, an empty ack for
+/// `EndCommit` (publish or drop). A double that records a drop reads the
+/// `EndCommit` action itself before delegating here.
+fn commit_answer(command: &prost_types::Any) -> Option<prost_types::Any> {
+    if command.type_url.ends_with("BeginCommit") {
+        return Some(copperpour_ipc::builders::pack_any(
+            &kiapi::common::commands::BeginCommitResponse {
+                id: Some(kiapi::common::types::Kiid {
+                    value: "mock-commit".to_string(),
+                }),
+            },
+            "kiapi.common.commands.BeginCommitResponse",
+        ));
+    }
+    if command.type_url.ends_with("EndCommit") {
+        return Some(copperpour_ipc::builders::pack_any(
+            &kiapi::common::commands::EndCommitResponse {},
+            "kiapi.common.commands.EndCommitResponse",
+        ));
+    }
+    None
+}
+
+/// A KiCad holding `board` that records the `PolySet` outlines of each
+/// `BoardGraphicShape` item it is asked to create, in mm, and acknowledges the
+/// request.
 fn kicad_recording(
     board: &std::path::Path,
-    outlines: Outlines,
+    shapes: RecordedShapes,
 ) -> crate::test_support::MockIpcServer {
     spawn_kicad_holding_board(board, move |command| {
+        if let Some(answer) = commit_answer(command) {
+            return Some(answer);
+        }
         if !command.type_url.ends_with("CreateItems") {
             return None;
         }
@@ -141,10 +209,10 @@ fn kicad_recording(
             else {
                 panic!("expected a polygon, got {:?}", shape.geometry)
             };
-            outlines
-                .lock()
-                .unwrap()
-                .extend(set.polygons.into_iter().map(|polygon| {
+            let item_outlines = set
+                .polygons
+                .into_iter()
+                .map(|polygon| {
                     polygon
                         .outline
                         .unwrap()
@@ -158,7 +226,9 @@ fn kicad_recording(
                             other => panic!("expected a point, got {other:?}"),
                         })
                         .collect()
-                }));
+                })
+                .collect();
+            shapes.lock().unwrap().push(item_outlines);
         }
         Some(copperpour_ipc::builders::pack_any(
             &kiapi::common::commands::CreateItemsResponse {
@@ -206,8 +276,165 @@ async fn the_saved_polygon_places_the_svg_viewport() {
 #[tokio::test]
 async fn kicad_is_sent_the_same_polygon_as_the_file() {
     for (case, svg, square) in CASES {
-        let (outlines, source) = import(case, svg, Some(Outlines::default())).await;
+        let (outlines, source) = import(case, svg, Some(RecordedShapes::default())).await;
         assert_eq!(source, "ipc", "{case}");
         assert_square(case, &outlines, square);
     }
+}
+
+/// #988: KiCad's `PCB_SHAPE` only keeps the first outline of a `PolySet`, so a
+/// multi-polygon SVG must be sent as one `BoardGraphicShape` item per polygon,
+/// matching the file fallback's one `gr_poly` per polygon.
+#[tokio::test]
+async fn multi_polygon_svg_sends_one_board_graphic_shape_per_polygon() {
+    let cases = [
+        ("three_polygons", THREE_POLYGON_SVG, 3usize),
+        (
+            "two_subpaths",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+                <path d="M0 0 H40 V40 H0 Z M60 60 H100 V100 H60 Z" fill="#000"/>
+            </svg>"##,
+            2usize,
+        ),
+    ];
+
+    for (case, svg, expected_count) in cases {
+        let (file_outlines, file_source) = import(case, svg, None).await;
+        assert_eq!(file_source, "file", "{case}");
+        assert_eq!(file_outlines.len(), expected_count, "{case}");
+
+        let shapes = RecordedShapes::default();
+        let (ipc_outlines, ipc_source) = import(case, svg, Some(shapes)).await;
+        assert_eq!(ipc_source, "ipc", "{case}");
+        assert_eq!(ipc_outlines.len(), expected_count, "{case}");
+
+        for (index, (got, want)) in ipc_outlines.iter().zip(&file_outlines).enumerate() {
+            assert_eq!(got.len(), want.len(), "{case} polygon {index}");
+            for (g, w) in got.iter().zip(want) {
+                assert!(
+                    (g.0 - w.0).abs() < 1e-4 && (g.1 - w.1).abs() < 1e-4,
+                    "{case} polygon {index}: ipc {g:?} != file {w:?}"
+                );
+            }
+        }
+    }
+}
+
+/// #988: When KiCad rejects a subsequent polygon in the `CreateItems` batch,
+/// `import_svg_logo` must return an error rather than claiming success, leave
+/// the saved board file untouched, and drop the whole commit so the accepted
+/// polygons do not stay on the live board.
+#[tokio::test]
+async fn multi_polygon_svg_partial_ipc_rejection_fails_without_touching_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb"),
+        &board,
+    )
+    .unwrap();
+    let before = std::fs::read(&board).unwrap();
+    let svg_path = dir.path().join("three_polygons.svg");
+    std::fs::write(&svg_path, THREE_POLYGON_SVG).unwrap();
+
+    let seen_items = Arc::new(Mutex::new(0usize));
+    let seen_items_double = Arc::clone(&seen_items);
+    let begun = Arc::new(Mutex::new(0usize));
+    let begun_double = Arc::clone(&begun);
+    let end_actions = Arc::new(Mutex::new(Vec::new()));
+    let end_actions_double = Arc::clone(&end_actions);
+    let double = spawn_kicad_holding_board(&board, move |command| {
+        if command.type_url.ends_with("EndCommit") {
+            let end = kiapi::common::commands::EndCommit::decode(command.value.as_slice()).unwrap();
+            end_actions_double.lock().unwrap().push(end.action);
+            return commit_answer(command);
+        }
+        if command.type_url.ends_with("BeginCommit") {
+            *begun_double.lock().unwrap() += 1;
+            return commit_answer(command);
+        }
+        if !command.type_url.ends_with("CreateItems") {
+            return None;
+        }
+        let request =
+            kiapi::common::commands::CreateItems::decode(command.value.as_slice()).unwrap();
+        *seen_items_double.lock().unwrap() = request.items.len();
+        let created_items = request
+            .items
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let (code, error_message, echoed) = if index == 1 {
+                    (
+                        kiapi::common::commands::ItemStatusCode::IscInvalidData as i32,
+                        "invalid polygon".to_string(),
+                        None,
+                    )
+                } else {
+                    (
+                        kiapi::common::commands::ItemStatusCode::IscOk as i32,
+                        String::new(),
+                        Some(item),
+                    )
+                };
+                kiapi::common::commands::ItemCreationResult {
+                    status: Some(kiapi::common::commands::ItemStatus {
+                        code,
+                        error_message,
+                    }),
+                    item: echoed,
+                }
+            })
+            .collect();
+        Some(copperpour_ipc::builders::pack_any(
+            &kiapi::common::commands::CreateItemsResponse {
+                header: None,
+                status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                created_items,
+            },
+            "kiapi.common.commands.CreateItemsResponse",
+        ))
+    });
+
+    let result = call_import_svg_logo(
+        &board,
+        &svg_path,
+        double.address().to_string(),
+        6.0,
+        98.0,
+        122.4,
+    )
+    .await;
+    assert_eq!(*seen_items.lock().unwrap(), 3);
+    assert_eq!(
+        *begun.lock().unwrap(),
+        1,
+        "the batch must run inside one commit"
+    );
+    assert_eq!(
+        *end_actions.lock().unwrap(),
+        vec![kiapi::common::commands::CommitAction::CmaDrop as i32],
+        "a rejected polygon must drop the whole batch, not commit the accepted ones"
+    );
+    assert!(
+        result.is_error,
+        "partial CreateItems rejection must fail: {:?}",
+        result.content
+    );
+    let payload = match result.content.first() {
+        Some(crate::mcp::protocol::ToolContent::Text { text }) => {
+            serde_json::from_str::<serde_json::Value>(text).unwrap()
+        }
+        other => panic!("expected text content, got {other:?}"),
+    };
+    assert_eq!(payload["error"]["kind"], "handler_error");
+    let reason = payload["error"]["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("KiCad created 2 of 3 requested items")
+            && reason.contains("invalid polygon")
+            && reason.contains("changes dropped"),
+        "unexpected error reason: {reason}"
+    );
+    assert_eq!(std::fs::read(&board).unwrap(), before);
 }

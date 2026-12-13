@@ -791,11 +791,15 @@ pub fn board_arc(
     )
 }
 
-/// Build a BoardGraphicShape polygon (or set of polygons) from closed point
-/// loops in mm — one `PolygonWithHoles` per outline, no holes. Used by
-/// `import_svg_logo` to place flattened SVG artwork as filled board graphics
-/// (stroke width 0) and by footprint placement for `fp_poly` outlines and
-/// non-cardinal-rotation rectangles, which keep their stroke width.
+/// Build a `BoardGraphicShape` polygon from closed point loops in mm — one
+/// `PolygonWithHoles` per outline, no holes. KiCad's `PCB_SHAPE` keeps only
+/// the first outline of a `PolySet`, so callers placing multiple separate
+/// polygons (such as `import_svg_logo`, #988) must build one
+/// `BoardGraphicShape` per polygon rather than passing all outlines in one
+/// call. Used by `import_svg_logo` to place flattened SVG artwork as filled
+/// board graphics (stroke width 0) and by footprint placement for `fp_poly`
+/// outlines and non-cardinal-rotation rectangles, which keep their stroke
+/// width.
 ///
 /// An outline whose last point repeats its first goes out open, so KiCad
 /// keeps that point, as it does when it loads the footprint from its file
