@@ -15,7 +15,7 @@ use super::footprints::{
 };
 use super::live_board::{
     board_footprint_from_instance, board_symbol_path, field_text, footprint_shapes,
-    not_carried_by_kiid, references_with_open_polygons, zone_net, NotCarried, ZoneNet,
+    not_carried_by_kiid, references_with_open_polygons, NotCarried,
 };
 use super::netlist::{apply_saved_symbol_flags, normalize_symbol_path, parse_exported_netlist};
 use super::plan::{
@@ -26,6 +26,7 @@ use super::plan::{
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::tools::library::PadFabricationProperty;
 use crate::tools::library_footprint::CarriedByKiCad;
+use crate::tools::pcb_footprint_update::{zone_net, ZoneNet};
 use crate::tools::ToolContext;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};

@@ -20,6 +20,9 @@ mod normalize;
 mod owned_groups;
 mod plan;
 mod readback;
+mod shared;
+
+pub(crate) use shared::{apply_library_fields, zone_net, zone_net_from_settings, ZoneNet};
 
 pub(crate) use apply::replace_footprint;
 pub(in crate::tools) use apply::transform_library_property;

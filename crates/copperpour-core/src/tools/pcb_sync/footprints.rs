@@ -11,6 +11,7 @@ use super::{
 };
 use crate::tools::library::PadFabricationProperty;
 use crate::tools::library_footprint::{carries_net_ties, CarriedByKiCad};
+use crate::tools::pcb_footprint_update::apply_library_fields;
 use anyhow::{bail, Context, Result};
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -319,66 +320,6 @@ fn apply_library_data(
     }));
     if let Ok(fields) = &part.library_fields {
         apply_library_fields(footprint, fields)?;
-    }
-    Ok(())
-}
-
-/// Give an added footprint its library's fields (#789):
-/// - Reference and Value with the library's layer, visibility, font and lock
-///   (their text is the schematic's, set by [`apply_footprint_fields`]);
-/// - Datasheet and Description where the library has them;
-/// - every custom property, such as `KiLib_Generator`.
-///
-/// They are placed with the library refresh's own transform, so both tools
-/// put a library field in the same place. The sync places on the front only.
-/// Live placement (`PreparedFootprintPlacement::ipc_item`) gives its parts the
-/// same fields.
-pub(in crate::tools) fn apply_library_fields(
-    footprint: &mut copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
-    fields: &crate::tools::library_footprint::LibraryProperties,
-) -> Result<()> {
-    let position = footprint
-        .position
-        .context("built footprint has no position")?;
-    let rotation = footprint
-        .orientation
-        .as_ref()
-        .map(|angle| angle.value_degrees)
-        .unwrap_or(0.0);
-    let place = |field: &copperpour_ipc::gen::kiapi::board::types::Field| {
-        crate::tools::pcb_footprint_update::transform_library_property(
-            field, &position, rotation, None,
-        )
-    };
-    let definition = footprint
-        .definition
-        .as_mut()
-        .context("built footprint has no definition")?;
-    if let Some(field) = &fields.reference {
-        let placed = place(field)?;
-        definition.reference_field = Some(placed.clone());
-        footprint.reference_field = Some(placed);
-    }
-    if let Some(field) = &fields.value {
-        let placed = place(field)?;
-        definition.value_field = Some(placed.clone());
-        footprint.value_field = Some(placed);
-    }
-    if let Some(field) = &fields.datasheet {
-        let placed = place(field)?;
-        definition.datasheet_field = Some(placed.clone());
-        footprint.datasheet_field = Some(placed);
-    }
-    if let Some(field) = &fields.description {
-        let placed = place(field)?;
-        definition.description_field = Some(placed.clone());
-        footprint.description_field = Some(placed);
-    }
-    for field in &fields.custom {
-        definition.items.push(copperpour_ipc::builders::pack_any(
-            &place(field)?,
-            "kiapi.board.types.Field",
-        ));
     }
     Ok(())
 }

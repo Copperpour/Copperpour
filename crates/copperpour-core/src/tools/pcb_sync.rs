@@ -10,9 +10,6 @@ mod chunk_tests;
 #[cfg(test)]
 mod tests;
 
-pub(super) use footprints::apply_library_fields;
-pub(crate) use live_board::{zone_net, ZoneNet};
-
 use crate::hex::encode_hex;
 use crate::mcp::handler::ToolFailureCapture;
 use crate::mcp::protocol::{CallToolResult, ToolContent};

@@ -319,14 +319,14 @@ pub(super) fn snapshot_routed_nets(
     // as in `update_pcb_from_schematic` (#779, #102).
     let mut unreadable_zone = false;
     for item in client.get_items_in(document.clone(), ObjectType::KotPcbZone)? {
-        match crate::tools::pcb_sync::zone_net(item.value.as_slice()) {
-            crate::tools::pcb_sync::ZoneNet::Copper(net) => {
+        match super::zone_net(item.value.as_slice()) {
+            super::ZoneNet::Copper(net) => {
                 if !net.name.is_empty() {
                     routed.insert(net.name);
                 }
             }
-            crate::tools::pcb_sync::ZoneNet::RuleArea => {}
-            crate::tools::pcb_sync::ZoneNet::Unreadable => unreadable_zone = true,
+            super::ZoneNet::RuleArea => {}
+            super::ZoneNet::Unreadable => unreadable_zone = true,
         }
     }
     if unreadable_zone {

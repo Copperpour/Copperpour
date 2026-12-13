@@ -1342,7 +1342,7 @@ impl PreparedFootprintPlacement {
 }
 
 /// Give a built footprint the library's fields, as the sync gives the
-/// footprints it adds (`pcb_sync::apply_library_fields`, #789): Reference and
+/// footprints it adds (`pcb_footprint_update::apply_library_fields`, #789): Reference and
 /// Value with the library's layer, visibility, font and keep-upright (#157),
 /// Datasheet and Description where the library has them, and every custom
 /// property, such as `KiLib_Generator`. They are placed with the library
@@ -1353,7 +1353,7 @@ pub(super) fn apply_library_properties(
     reference: &str,
     value: &str,
 ) -> anyhow::Result<()> {
-    crate::tools::pcb_sync::apply_library_fields(footprint, properties)?;
+    crate::tools::pcb_footprint_update::apply_library_fields(footprint, properties)?;
     let definition = footprint
         .definition
         .as_mut()
