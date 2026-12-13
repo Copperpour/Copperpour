@@ -36,16 +36,24 @@ read-only serving-build, installation, KiCad, and IPC evidence returned by
 `crates/copperpour-tool-api/src/tools/mod.rs` owns the shared `ToolDef`,
 `ToolContext`, `ServerConfig`, and argument, path, and library helpers. Core ties
 its context and tool definitions to its concrete router, so its public fields
-and `tool!` callbacks still use the original core types. Library, schematic,
-PCB and fab handlers live in
-`crates/copperpour-tools-{library,schematic,pcb,fab}/src/tools`. The remaining
-domain handlers live in `crates/copperpour-core/src/tools`.
+and `tool!` callbacks still use the original core types. The workspace-private
+crates under `crates/` compile the handlers by area:
+
+- `copperpour-tools-library` owns symbol, footprint and 3D model tools.
+- `copperpour-routing` owns route planning and external router integration.
+- `copperpour-tools-schematic` owns schematic editing, analysis and export.
+- `copperpour-tools-pcb` owns board editing, placement, routing tools,
+  verification and board export.
+- `copperpour-tools-fab` owns manufacturing, cost estimates and the parts catalog.
+- `copperpour-tools-design` combines these areas for projects, templates, design
+  review, editor navigation, configuration and integrations. Core registers its
+  `update_pcb_from_schematic` alongside the other `sch_export` tools.
 
 Tool handlers in `src/tools` delegate vendor and external program logic to
 domain modules.
 
-- `autorouting/freerouting`: Freerouting discovery, the Java checks and the
-  headless routing session, for the `integration` toolset's
+- `copperpour-routing/src/autorouting/freerouting`: Freerouting discovery, the
+  Java checks and the headless routing session, for the `integration` toolset's
   `check_freerouting` and `route_specctra_dsn`.
 - `copperpour-tools-fab/src/fab`: each fab house as a `FabProfile`, with its
   design-rule limits, price model and assembly format. `fab/jlcpcb` holds
@@ -54,7 +62,8 @@ domain modules.
   pricing. The `manufacturing` handlers read the profile instead of naming a fab
   house.
 - `copperpour-tools-fab/src/sourcing/catalog` builds the local JLCPCB
-  parts database from the feed and queries it. In core, `sourcing/lcsc_api` and
+  parts database from the feed and queries it. In `copperpour-tools-design`,
+  `sourcing/lcsc_api` and
   `sourcing/easyeda` reach the LCSC product API and the EasyEDA component API.
   `LcscCatalog` is the one way a tool reads the local catalog, so every tool
   finds it in the same place and reports a missing or unreadable one alike.
@@ -80,7 +89,7 @@ sheets, and related schematic concepts.
 request/reply transport, typed board operations, and the distinction among an
 unreachable transport, a requested board positively absent from KiCad's complete
 open-document set, an ambiguous document set, and a request KiCad rejected.
-Policy for when to use IPC belongs in the calling `copperpour-core` handler.
+Policy for when to use IPC belongs in the calling tool handler.
 
 ### Shared viewer engine
 

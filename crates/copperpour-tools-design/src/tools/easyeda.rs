@@ -1854,8 +1854,7 @@ mod tests {
         let mut config = test_ctx().config;
         config.auto_load_toolsets = true;
         let handler = crate::test_handler(config).await.unwrap();
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
         let response = handler
             .handle_message(json!({
                 "jsonrpc": "2.0",
@@ -1873,20 +1872,13 @@ mod tests {
             .await;
         let _ = std::fs::remove_file(&cache_file);
 
-        #[cfg(feature = "issue-reporting")]
-        {
-            let pending = reporter.list_pending();
-            if let Some(kind) = expected_pending_kind {
-                assert_eq!(pending.len(), 1);
-                assert_eq!(pending[0].count, 1);
-                assert_eq!(pending[0].payload.error_kind.as_deref(), Some(kind));
-            } else {
-                assert!(pending.is_empty());
-            }
-            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let captured = reporter.captured();
+        if let Some(kind) = expected_pending_kind {
+            assert_eq!(captured.len(), 1);
+            assert_eq!(captured[0].error_kind, kind);
+        } else {
+            assert!(captured.is_empty());
         }
-        #[cfg(not(feature = "issue-reporting"))]
-        let _ = expected_pending_kind;
 
         serde_json::from_value(response.unwrap().result.expect("a tool result")).unwrap()
     }

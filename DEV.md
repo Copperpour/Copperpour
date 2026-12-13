@@ -12,7 +12,7 @@ See [build requirements](#build-requirements) for Rust and Protobuf setup.
 ```bash
 cargo check --workspace --locked
 cargo test --workspace --locked --lib --tests
-cargo test --locked -p copperpour-core -p copperpour --no-default-features --lib --tests
+cargo test --locked -p copperpour-tool-api -p copperpour-tools-library -p copperpour-routing -p copperpour-tools-schematic -p copperpour-tools-pcb -p copperpour-tools-fab -p copperpour-tools-design -p copperpour-core -p copperpour --no-default-features --lib --tests
 cargo build --release --locked -p copperpour
 ```
 
@@ -33,7 +33,7 @@ These modules are common entry points for implementation changes.
 | `copperpour-tool-api/src/tools/board_source.rs` and `live_board.rs` | Live and saved board provenance and editor authority |
 | `copperpour-tool-api/src/tools/cli.rs` | KiCad CLI checks and exports |
 | `copperpour-tools-schematic/src/tools/sch_connectivity.rs` | Schematic net identity |
-| `copperpour-core/src/tools/pcb_sync.rs` and `copperpour-tools-pcb/src/tools/pcb_footprint_update.rs` | Pure plans and one-commit IPC apply |
+| `copperpour-tools-design/src/tools/pcb_sync.rs` and `copperpour-tools-pcb/src/tools/pcb_footprint_update.rs` | Pure plans and one-commit IPC apply |
 | `copperpour-sexp/src/geometry.rs` | Canonical schematic pin geometry |
 | `copperpour-sexp/src/writer.rs` and `transaction.rs` | Revision-checked writes and multi-file journals |
 | `copperpour-schematic-editor/src/sexp` | Indent-preserving schematic serialization |
@@ -309,7 +309,8 @@ Run all: `PROTOC=<path> cargo test --workspace --lib --tests`
 | Location | What |
 |----------|------|
 | `copperpour-sexp` unit | Parser, writer, geometry transforms |
-| `copperpour-core` unit | Router, starter kit, registry invariants, observability, error taxonomy, arg helpers |
+| `copperpour-core` unit | Router, starter kit, registry invariants, observability, error taxonomy, cross-area and full-catalogue checks |
+| Area crate unit (`copperpour-tools-*`, `copperpour-routing`) | Tool handlers served through the shared dispatcher |
 | `copperpour-core` integration | Fixtures: parse, edit, write, observability, structured errors |
 | `copperpour-schematic-editor` | Typed model + round-tripping |
 | `copperpour-ipc` unit | Protobuf builders, client messages, rigid-body child transform |

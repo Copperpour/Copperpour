@@ -539,3 +539,34 @@ mod save_reply_lost_tests {
         }
     }
 }
+
+/// #521: for an unset or bare-name `kicad_cli`, the viewer renders with the
+/// `kicad-cli` that `get_installation_info` reports.
+#[cfg(unix)]
+#[tokio::test]
+async fn viewer_cli_is_the_one_get_installation_info_reports() {
+    use copperpour_tools_design::tools::viewer_cli;
+    for configured in ["", "kicad-cli"] {
+        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+            kicad_cli: configured.into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let response = handler.handle_message(json!({"jsonrpc":"2.0", "id":521, "method":"tools/call", "params":{"name":"get_installation_info", "arguments":{}}})).await.unwrap();
+        let result = response.result.unwrap();
+        assert_ne!(result["isError"], true, "{result}");
+        let info: serde_json::Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        let reported = info["kicad"]["cli_path"].as_str().unwrap_or("kicad-cli");
+        assert_eq!(
+            viewer_cli(configured),
+            reported,
+            "kicad_cli = {configured:?}"
+        );
+    }
+    assert_eq!(
+        viewer_cli(" /nonexistent/kicad-cli "),
+        "/nonexistent/kicad-cli"
+    );
+}

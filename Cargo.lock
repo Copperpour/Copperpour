@@ -430,32 +430,26 @@ dependencies = [
  "copperpour-schematic-editor",
  "copperpour-sexp",
  "copperpour-tool-api",
+ "copperpour-tools-design",
  "copperpour-tools-fab",
  "copperpour-tools-library",
  "copperpour-tools-pcb",
  "copperpour-tools-schematic",
- "copperpour-viewer",
  "dirs",
  "jsonschema",
- "nng",
  "prost",
  "prost-types",
  "regex",
- "reqwest",
- "roxmltree 0.21.2",
  "rusqlite",
  "sentry",
  "serde",
  "serde_json",
- "sha2",
- "svgtypes",
  "tempfile",
  "thiserror",
  "tokio",
  "toml",
  "tracing",
  "uuid",
- "winreg",
 ]
 
 [[package]]
@@ -559,6 +553,36 @@ dependencies = [
  "tracing",
  "uuid",
  "winreg",
+]
+
+[[package]]
+name = "copperpour-tools-design"
+version = "0.20.0"
+dependencies = [
+ "anyhow",
+ "copperpour-ipc",
+ "copperpour-routing",
+ "copperpour-schematic-editor",
+ "copperpour-sexp",
+ "copperpour-tool-api",
+ "copperpour-tools-fab",
+ "copperpour-tools-library",
+ "copperpour-tools-pcb",
+ "copperpour-tools-schematic",
+ "copperpour-viewer",
+ "nng",
+ "prost",
+ "prost-types",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "svgtypes",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

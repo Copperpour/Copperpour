@@ -6,9 +6,8 @@ use super::*;
 /// readback of what the apply actually left behind.
 #[tokio::test]
 async fn issue_474_apply_preserves_every_board_only_object() {
-    use crate::router::ToolRouter;
     use crate::tools::cli::test_support::write_script;
-    use crate::tools::{ServerConfig, ToolContext};
+    use crate::tools::ServerConfig;
     use copperpour_ipc::gen::kiapi;
     use prost::Message;
     use std::sync::{Arc, Mutex};
@@ -32,12 +31,16 @@ async fn issue_474_apply_preserves_every_board_only_object() {
     let exported = directory.path().join("preserve.net");
     std::fs::write(
         &schematic,
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/structural_scans_kicad10.kicad_sch"),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/structural_scans_kicad10.kicad_sch"
+        ),
     )
     .unwrap();
     std::fs::write(
         &board,
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
+        ),
     )
     .unwrap();
     std::fs::write(
@@ -92,8 +95,9 @@ async fn issue_474_apply_preserves_every_board_only_object() {
     let zones_before = state.zones.lock().unwrap().clone();
     let responder_state = state.clone();
 
-    let server =
-        crate::tools::pcb_board::board_mock::spawn_kicad_holding_board(&board, move |command| {
+    let server = crate::tools::pcb_board::board_mock::spawn_kicad_holding_board(
+        &board,
+        move |command| {
             if command.type_url.ends_with("SaveDocumentToString") {
                 let request =
                     kiapi::common::commands::SaveDocumentToString::decode(command.value.as_slice())
@@ -219,26 +223,27 @@ async fn issue_474_apply_preserves_every_board_only_object() {
                 ));
             }
             None
-        });
+        },
+    );
 
-    let router = Arc::new(ToolRouter::empty());
+    let handler = crate::test_handler(ServerConfig {
+        kicad_cli: cli.to_string_lossy().to_string(),
+        kicad_binary: String::new(),
+        ipc_address: server.address().to_string(),
+        project_dir: None,
+        jlcpcb_db_path: None,
+        auto_load_toolsets: false,
+        eager_toolsets: false,
+    })
+    .await
+    .unwrap();
+    let context = handler.context().clone();
+    let router = &context.router;
     router.load("sch_export").await.expect("registered toolset");
     let tool = router
         .get_tool("update_pcb_from_schematic")
         .await
         .expect("registered sync tool");
-    let context = Arc::new(ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig {
-            kicad_cli: cli.to_string_lossy().to_string(),
-            kicad_binary: String::new(),
-            ipc_address: server.address().to_string(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        router,
-    ));
     let paths = serde_json::json!({
         "schematic": schematic.to_string_lossy(),
         "board": board.to_string_lossy(),

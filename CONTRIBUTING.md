@@ -140,7 +140,8 @@ The `PR shape` CI job checks the items marked **(CI)**.
    response or behavior) adds a [migration note](docs/api-migrations/README.md),
    or edits the existing note of an unreleased tool. When tool code changes
    with nothing a caller can see, the body says `API migration: none — <reason>`.
-   CI checks only tool code (`crates/copperpour-core/src/{tools,router,mcp}/`);
+   CI checks only tool code (`src/{tools,router,mcp}/` in `copperpour-core` and
+   `copperpour-tool-api`, and `src/` in the area crates);
    a change to CLI flags, environment variables, config keys or the plugin
    needs a note too, and review checks it.
 5. **Errors.** Expected refusals use a specific `ToolErrorKind` from

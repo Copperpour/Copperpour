@@ -20,7 +20,7 @@ Use the following commands for the Rust baseline.
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
-cargo test -p copperpour-core -p copperpour-tools-pcb --locked reliability_contract
+cargo test -p copperpour-core -p copperpour-tools-pcb -p copperpour-tools-design --locked reliability_contract
 cargo test --workspace --locked --lib --tests
 cargo test --workspace --locked --doc
 ```

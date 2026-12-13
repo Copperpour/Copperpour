@@ -12,18 +12,17 @@ copperpour-tools-library.workspace = true
 copperpour-tools-schematic.workspace = true
 copperpour-tools-pcb.workspace = true
 copperpour-tools-fab.workspace = true
+copperpour-tools-design.workspace = true
 copperpour-routing.workspace = true
 copperpour-sexp.workspace = true
 copperpour-ipc.workspace = true
 copperpour-schematic-editor.workspace = true
-copperpour-viewer.workspace = true
 
 prost-types.workspace = true
 prost.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
-roxmltree.workspace = true
 jsonschema.workspace = true
 tokio.workspace = true
 axum.workspace = true
@@ -31,13 +30,10 @@ anyhow.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
-sha2.workspace = true
-reqwest = { workspace = true, optional = true }
 sentry = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 dirs.workspace = true
 rusqlite = { workspace = true, optional = true }
-svgtypes = { workspace = true, optional = true }
 tempfile = "3"
 
 [features]
@@ -48,16 +44,13 @@ default = ["jlcpcb", "freerouting", "native-bridge", "issue-reporting"]
 # JLCPCB / LCSC parts catalog: the local cache, its download, the LCSC and
 # EasyEDA lookups, and the order upload (#208). JLCPCB fabrication and assembly
 # output don't need it.
-jlcpcb = ["dep:rusqlite", "dep:reqwest", "copperpour-tools-fab/jlcpcb", "dep:svgtypes"]
+jlcpcb = ["dep:rusqlite", "copperpour-tools-fab/jlcpcb", "copperpour-tools-design/jlcpcb"]
 # Freerouting discovery and headless routing: a Java subprocess, no network.
-freerouting = ["copperpour-routing/freerouting", "copperpour-tools-pcb/freerouting"]
+freerouting = ["copperpour-routing/freerouting", "copperpour-tools-pcb/freerouting", "copperpour-tools-design/freerouting"]
 # The KiCad plugin's native Specctra export bridge: HTTP to localhost only.
 native-bridge = ["copperpour-routing/native-bridge", "copperpour-tools-pcb/native-bridge"]
 # Agent issue reporting and opt-in crash/error capture to Sentry (#824).
 issue-reporting = ["dep:sentry", "dep:toml"]
-
-[target.'cfg(windows)'.dependencies]
-winreg.workspace = true
 
 [dev-dependencies]
 copperpour-tools-schematic = { workspace = true, features = ["test-support"] }
@@ -68,5 +61,3 @@ copperpour-tools-library = { workspace = true, features = ["test-support"] }
 copperpour-routing = { workspace = true, features = ["test-support"] }
 # A save between a write and its readback, for the readback-mismatch tests (#418).
 copperpour-sexp = { workspace = true, features = ["test-hooks"] }
-# The pcb_sync chunk tests spawn a mock KiCad NNG endpoint.
-nng.workspace = true

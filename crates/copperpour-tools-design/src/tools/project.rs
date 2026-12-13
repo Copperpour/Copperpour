@@ -904,7 +904,6 @@ mod tests {
     mod structured_refusals {
         use super::super::rename_hierarchy_tests::body;
         use super::*;
-        use crate::mcp::handler::McpHandler;
 
         async fn call(dir: &Path, name: &str, arguments: serde_json::Value) -> CallToolResult {
             let handler = crate::test_handler(ServerConfig {
@@ -962,8 +961,10 @@ mod tests {
             assert_eq!(error["reason"], "project path has no file stem");
         }
 
-        const PROJECT: &str = include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_pro");
-        const SCHEMATIC: &str = include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
+        const PROJECT: &str =
+            include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_pro");
+        const SCHEMATIC: &str =
+            include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
 
         #[tokio::test]
         async fn rename_collision_names_all_occupied_destinations() {
@@ -2628,12 +2629,15 @@ mod rename_hierarchy_tests {
 mod rename_revision_tests {
     use super::rename_hierarchy_tests::body;
     use super::*;
-    use crate::mcp::handler::McpHandler;
     use crate::tools::ServerConfig;
 
-    const ROOT: &str = include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_sch");
-    const CHILD: &str = include_str!("../../../copperpour-core/tests/fixtures/multichannel_channel_strip.kicad_sch");
-    const PRO: &str = include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_pro");
+    const ROOT: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_sch");
+    const CHILD: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/multichannel_channel_strip.kicad_sch"
+    );
+    const PRO: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_pro");
 
     fn project(dir: &Path) -> PathBuf {
         std::fs::write(dir.join("multichannel_mixer.kicad_sch"), ROOT).unwrap();
@@ -2833,7 +2837,7 @@ mod rename_revision_tests {
     }
 
     /// The project in `root/folder`, with its backups folder.
-    #[cfg(all(unix, feature = "issue-reporting"))]
+    #[cfg(unix)]
     fn project_in_own_directory(root: &Path, folder: &str) -> (PathBuf, PathBuf) {
         let dir = root.join(folder);
         std::fs::create_dir_all(dir.join("multichannel_mixer-backups")).unwrap();
@@ -2847,7 +2851,7 @@ mod rename_revision_tests {
 
     /// A rename served with a report store of its own; returns the result and
     /// the number of reports captured.
-    #[cfg(all(unix, feature = "issue-reporting"))]
+    #[cfg(unix)]
     async fn served_rename(pro: &Path, rename_directory: bool) -> (CallToolResult, usize) {
         let handler = crate::test_handler(ServerConfig {
             auto_load_toolsets: true,
@@ -2856,7 +2860,7 @@ mod rename_revision_tests {
         })
         .await
         .expect("handler builds");
-        let (_store, reporter, _sent) = crate::test_support::isolated_issue_reporter(&handler);
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
         let response = handler
             .handle_message(json!({
                 "jsonrpc": "2.0", "id": 1293, "method": "tools/call",
@@ -2868,11 +2872,11 @@ mod rename_revision_tests {
             .await
             .expect("tools/call receives a response");
         let result = serde_json::from_value(response.result.expect("a result")).unwrap();
-        (result, reporter.list_pending().len())
+        (result, reporter.captured().len())
     }
 
     /// Every path under `root`, with its contents or link target.
-    #[cfg(all(unix, feature = "issue-reporting"))]
+    #[cfg(unix)]
     fn tree(root: &Path) -> Vec<(PathBuf, String)> {
         let mut entries = Vec::new();
         let mut pending = vec![root.to_path_buf()];
@@ -2895,7 +2899,7 @@ mod rename_revision_tests {
     /// The backups folder and the directory are checked with the files: a
     /// link to nothing at either new name is refused before anything moves.
     /// The directory is checked only when it is to be renamed.
-    #[cfg(all(unix, feature = "issue-reporting"))]
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_occupied_folder_name_is_refused_before_anything_moves() {
         for (folder, rename_dir, dir_renamed) in [
@@ -2935,7 +2939,7 @@ mod rename_revision_tests {
     /// A folder rename that fails once the files have moved says what moved,
     /// which files were rewritten and which rename was not attempted, and
     /// stays reportable.
-    #[cfg(all(unix, feature = "issue-reporting"))]
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_folder_rename_failing_after_the_files_moved_reports_what_moved() {
         for backups_fail in [true, false] {

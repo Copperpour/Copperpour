@@ -10,7 +10,7 @@ See [build requirements](../DEV.md#build-requirements) for Protobuf setup.
 | MCP protocol, CLI, and asset contracts | `crates/copperpour/tests` and `crates/copperpour/src` unit tests |
 | Router and toolset invariants | `crates/copperpour-core/src/router` tests |
 | Dispatch and required-argument behavior | `crates/copperpour-core/src/mcp/handler.rs` tests |
-| Domain handlers and evidence rules | tests beside modules in `crates/copperpour-core/src/tools` |
+| Domain handlers and evidence rules | tests beside handlers in `crates/copperpour-tools-*`, plus full-catalogue tests in `crates/copperpour-core/src/tools` |
 | S-expression parsing and atomic writes | `crates/copperpour-sexp` tests |
 | Typed schematic model | `crates/copperpour-schematic-editor` tests |
 | IPC builders, transport, and client behavior | `crates/copperpour-ipc` tests |
@@ -45,7 +45,7 @@ tests should prove request construction and failure classification; an ignored
 live test or the end-to-end workflow should prove behavior that depends on a
 running editor.
 
-IPC doubles in `copperpour-core` must use the shared `test_support::MockIpcServer`.
+IPC doubles in core and the domain crates must use the shared `copperpour_tool_api::test_support::MockIpcServer`.
 The returned guard owns an already-listening, process-unique `inproc://`
 endpoint and joins its worker when dropped. Retain that guard for the whole
 test. Do not discover a free TCP port by binding it, dropping the listener, and
@@ -188,10 +188,10 @@ the toolbar action, and saved a change to the installed `settings.json`.
 
 ## Browser viewer
 
-Core tests for `open_schematic_viewer` exercise its served MCP schema,
+Design crate tests for `open_schematic_viewer` exercise its served MCP schema,
 canonical-root reuse, saved-data HTTP response and context teardown,
 plus opener success/failure/timeout and startup recovery. Run
-`cargo test -p copperpour-core --locked tools::viewer` and the workspace gates.
+`cargo test -p copperpour-tools-design --locked tools::viewer` and the workspace gates.
 Also check `--no-default-features`: this loopback service is available offline.
 
 Check browser launch and interaction on the affected desktop platforms.

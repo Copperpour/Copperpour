@@ -1064,7 +1064,7 @@ mod tests {
 
     #[test]
     fn public_tool_is_read_only_and_takes_no_required_arguments() {
-        let definitions = tools();
+        let definitions = tools::<crate::tools::Standalone>();
         assert_eq!(definitions.len(), 5);
         let state = definitions
             .iter()
@@ -1266,7 +1266,9 @@ mod tests {
         let board = temp.path().join("rev1.2.kicad_pcb");
         std::fs::write(
             &board,
-            include_bytes!("../../../copperpour-core/tests/fixtures/board_source_divergence_kicad10.kicad_pcb"),
+            include_bytes!(
+                "../../../copperpour-core/tests/fixtures/board_source_divergence_kicad10.kicad_pcb"
+            ),
         )
         .unwrap();
         let project_path = temp.path().display().to_string();

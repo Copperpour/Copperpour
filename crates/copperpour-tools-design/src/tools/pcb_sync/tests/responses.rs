@@ -1,10 +1,7 @@
 use super::*;
-#[cfg(feature = "issue-reporting")]
-use crate::issue_reporting::IssueReporter;
+use crate::test_support::RecordingCaptureSink;
 use copperpour_ipc::gen::kiapi::common::ApiStatusCode;
-#[cfg(feature = "issue-reporting")]
-use std::sync::atomic::{AtomicUsize, Ordering};
-#[cfg(feature = "issue-reporting")]
+use copperpour_tool_api::hooks::IssueReportingHook;
 use std::sync::Arc;
 
 /// #688 through the served boundary: a part the board lacks is staged
@@ -249,8 +246,7 @@ fn the_issues_853_additions() -> (SyncPlan, BTreeMap<String, PreparedFootprint>)
 #[tokio::test]
 async fn staging_past_the_coordinate_limit_is_refused_before_the_commit() {
     let served = ServedSync::holding_outline(Some((2_135.0, 0.0, 5.0, 5.0))).await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     let netlist = exported_netlist(&[("C1", STOCK_0603, &["1", "2"])]);
 
     let report = tempfile::tempdir().unwrap();
@@ -298,15 +294,13 @@ async fn staging_past_the_coordinate_limit_is_refused_before_the_commit() {
     assert_eq!(written, applied.1);
     assert_eq!(served.sent("BeginCommit"), 0);
     assert_eq!(served.sent("CreateItems"), 0);
-    #[cfg(feature = "issue-reporting")]
     {
-        assert!(reporter.list_pending().is_empty());
+        assert!(reporter.captured().is_empty());
         // Capture is on: an unexpected failure through the same handler is
         // queued.
         let (is_error, _) = served.dry_run_result("(export (version \"E\"))").await;
         assert!(is_error);
-        assert_eq!(reporter.list_pending().len(), 1);
-        assert_eq!(sent.load(Ordering::SeqCst), 0);
+        assert_eq!(reporter.captured().len(), 1);
     }
 }
 
@@ -380,8 +374,7 @@ async fn a_preflight_refusal_has_the_same_diagnostic_fields_through_the_served_d
 #[tokio::test]
 async fn sync_reports_create_rejection_after_acknowledged_drop() {
     let served = ServedSync::reading_back(Readback::RefuseCreation).await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     let netlist = exported_netlist(&[("C1", STOCK_0603, &["1", "2"])]);
     let before = std::fs::read(&served.board).unwrap();
     let plan = served.dry_run(&netlist).await;
@@ -396,8 +389,7 @@ async fn sync_reports_create_rejection_after_acknowledged_drop() {
         .await;
     assert!(is_error);
     assert_eq!(result["error"]["kind"], "handler_error");
-    #[cfg(feature = "issue-reporting")]
-    assert_queued_handler_error(&reporter, &sent);
+    assert_captured_handler_error(&reporter);
     let recovery = &result["recovery"];
     assert_eq!(recovery["cause"], "kicad_api_rejection", "{result}");
     assert_eq!(recovery["mutation_outcome"], "unknown");
@@ -420,8 +412,7 @@ async fn sync_reports_create_rejection_after_acknowledged_drop() {
 #[tokio::test]
 async fn sync_captures_a_create_item_rejection_when_drop_is_unconfirmed() {
     let served = ServedSync::reading_back(Readback::RefuseCreation).await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     let netlist = additions(1);
     let plan = served.dry_run(&netlist).await;
     *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::DropWrongReplyType);
@@ -442,8 +433,7 @@ async fn sync_captures_a_create_item_rejection_when_drop_is_unconfirmed() {
     assert_eq!(served.sent("CreateItems"), 1);
     assert_eq!(served.sent("UpdateItems"), 0);
     assert_eq!(served.sent("EndCommit"), 1);
-    #[cfg(feature = "issue-reporting")]
-    assert_queued_uncertainty(&reporter, &sent, &reply);
+    assert_captured_uncertainty(&reporter, &reply);
 }
 
 #[tokio::test]
@@ -549,8 +539,7 @@ async fn sync_distinguishes_an_invalid_recovery_snapshot_from_an_unknown_commit(
         (SyncReplyFault::PublishWrongReplyType, true, true),
     ] {
         let served = ServedSync::new().await;
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = isolated_sync_reporter(&served);
+        let reporter = isolated_sync_reporter(&served);
         let before = std::fs::read(&served.board).unwrap();
         let plan = served.dry_run(&netlist).await;
         assert_eq!(plan["status"], "ready");
@@ -563,13 +552,11 @@ async fn sync_distinguishes_an_invalid_recovery_snapshot_from_an_unknown_commit(
             .await;
 
         assert!(is_error, "{applied:#}");
-        #[cfg(feature = "issue-reporting")]
         {
             if began {
-                assert_queued_uncertainty(&reporter, &sent, &applied);
+                assert_captured_uncertainty(&reporter, &applied);
             } else {
-                assert!(reporter.list_pending().is_empty(), "{applied:#}");
-                assert_eq!(sent.load(Ordering::SeqCst), 0);
+                assert!(reporter.captured().is_empty(), "{applied:#}");
             }
         }
         assert_eq!(served.sent("BeginCommit"), usize::from(began));
@@ -611,48 +598,22 @@ async fn sync_distinguishes_an_invalid_recovery_snapshot_from_an_unknown_commit(
     }
 }
 
-#[cfg(feature = "issue-reporting")]
-fn isolated_sync_reporter(
-    served: &ServedSync,
-) -> (tempfile::TempDir, Arc<IssueReporter>, Arc<AtomicUsize>) {
-    crate::test_support::isolated_issue_reporter(&served.handler)
+fn isolated_sync_reporter(served: &ServedSync) -> Arc<RecordingCaptureSink> {
+    RecordingCaptureSink::install(&served.handler)
 }
 
-#[cfg(feature = "issue-reporting")]
-fn assert_queued_uncertainty(
-    reporter: &IssueReporter,
-    sent: &AtomicUsize,
-    reply: &serde_json::Value,
-) {
-    let reports = reporter.list_pending();
-    assert_eq!(reports.len(), 1, "expected one pending report: {reply:#}");
-    assert_eq!(reports[0].count, 1);
-    assert_eq!(
-        reports[0].payload.tool.as_deref(),
-        Some("update_pcb_from_schematic")
-    );
-    assert_eq!(
-        reports[0].payload.error_kind.as_deref(),
-        Some("ipc_outcome_unknown")
-    );
-    assert_eq!(reports[0].payload.category, "wrong_result");
-    assert_eq!(sent.load(Ordering::SeqCst), 0);
+fn assert_captured_uncertainty(reporter: &RecordingCaptureSink, reply: &serde_json::Value) {
+    let reports = reporter.captured();
+    assert_eq!(reports.len(), 1, "expected one capture: {reply:#}");
+    assert_eq!(reports[0].tool, "update_pcb_from_schematic");
+    assert_eq!(reports[0].error_kind, "ipc_outcome_unknown");
 }
 
-#[cfg(feature = "issue-reporting")]
-fn assert_queued_handler_error(reporter: &IssueReporter, sent: &AtomicUsize) {
-    let reports = reporter.list_pending();
+fn assert_captured_handler_error(reporter: &RecordingCaptureSink) {
+    let reports = reporter.captured();
     assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0].count, 1);
-    assert_eq!(
-        reports[0].payload.tool.as_deref(),
-        Some("update_pcb_from_schematic")
-    );
-    assert_eq!(
-        reports[0].payload.error_kind.as_deref(),
-        Some("handler_error")
-    );
-    assert_eq!(sent.load(Ordering::SeqCst), 0);
+    assert_eq!(reports[0].tool, "update_pcb_from_schematic");
+    assert_eq!(reports[0].error_kind, "handler_error");
 }
 
 #[tokio::test]
@@ -677,22 +638,18 @@ async fn sync_refuses_an_outcome_unknown_recovery_snapshot_before_begin() {
         (None, Some("(kicad_pcb (footprint"), "does not parse"),
     ] {
         let served = ServedSync::new().await;
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = isolated_sync_reporter(&served);
-        #[cfg(feature = "issue-reporting")]
+        let reporter = isolated_sync_reporter(&served);
         {
-            // Prove capture works in this store independently of notice delivery.
+            // Prove capture works in this sink independently of notice delivery.
             reporter.capture_tool_error(
+                served.handler.context(),
                 "capture_control",
                 "handler_error",
                 "synthetic positive control",
-                None,
-                None,
-                Vec::new(),
+                &[],
             );
-            let reports = reporter.list_pending();
+            let reports = reporter.captured();
             assert_eq!(reports.len(), 1);
-            assert_eq!(reports[0].count, 1);
         }
         let netlist = additions(1);
         let before = std::fs::read(&served.board).unwrap();
@@ -712,13 +669,10 @@ async fn sync_refuses_an_outcome_unknown_recovery_snapshot_before_begin() {
         assert!(is_error, "{refused:#}");
         assert_eq!(refused["status"], "conflict", "{refused:#}");
         assert_eq!(refused["outcome"]["status"], "failed");
-        #[cfg(feature = "issue-reporting")]
         {
-            let reports = reporter.list_pending();
+            let reports = reporter.captured();
             assert_eq!(reports.len(), 1, "the refusal added a report");
-            assert_eq!(reports[0].payload.tool.as_deref(), Some("capture_control"));
-            assert_eq!(reports[0].count, 1, "the refusal incremented a report");
-            assert_eq!(sent.load(Ordering::SeqCst), 0);
+            assert_eq!(reports[0].tool, "capture_control");
         }
         assert_eq!(refused["error"]["kind"], "plan_blocked");
         assert_eq!(refused["error"]["operation"], "update_pcb_from_schematic");
@@ -742,8 +696,7 @@ async fn sync_refuses_an_outcome_unknown_recovery_snapshot_before_begin() {
 #[tokio::test]
 async fn sync_keeps_a_command_level_begin_rejection_kindless() {
     let served = ServedSync::new().await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     let netlist = additions(1);
     let before = std::fs::read(&served.board).unwrap();
     let plan = served.dry_run(&netlist).await;
@@ -768,8 +721,7 @@ async fn sync_keeps_a_command_level_begin_rejection_kindless() {
     assert_eq!(served.sent("UpdateItems"), 0);
     assert_eq!(served.sent("EndCommit"), 0);
     assert_eq!(std::fs::read(&served.board).unwrap(), before);
-    #[cfg(feature = "issue-reporting")]
-    assert_queued_handler_error(&reporter, &sent);
+    assert_captured_handler_error(&reporter);
 }
 
 /// What the saved schematic or its netlist holds that the caller must fix
@@ -778,7 +730,8 @@ async fn sync_keeps_a_command_level_begin_rejection_kindless() {
 #[tokio::test]
 async fn sync_serves_a_design_refusal_with_its_kind_and_no_report() {
     let fixture = |name: &str| {
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../copperpour-core/tests/fixtures");
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../copperpour-core/tests/fixtures");
         std::fs::read(fixtures.join(name)).unwrap()
     };
     let hierarchy = fixture("pcb_sync_root_prefix_kicad10/root.kicad_sch");
@@ -877,16 +830,13 @@ async fn sync_serves_a_design_refusal_with_its_kind_and_no_report() {
     ];
     for (reason, setup, netlist, kind, named) in cases {
         let served = ServedSync::new().await;
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = isolated_sync_reporter(&served);
-        #[cfg(feature = "issue-reporting")]
+        let reporter = isolated_sync_reporter(&served);
         reporter.capture_tool_error(
+            served.handler.context(),
             "update_pcb_from_schematic",
             "handler_error",
             "synthetic positive control",
-            None,
-            None,
-            Vec::new(),
+            &[],
         );
         let dir = served.schematic.parent().unwrap().canonicalize().unwrap();
         setup(&served.schematic, &dir);
@@ -935,16 +885,10 @@ async fn sync_serves_a_design_refusal_with_its_kind_and_no_report() {
             }
         }
         assert!(served.commands.lock().unwrap().is_empty());
-        #[cfg(feature = "issue-reporting")]
         {
-            let reports = reporter.list_pending();
+            let reports = reporter.captured();
             assert_eq!(reports.len(), 1, "the refusal added a report: {refused:#}");
-            assert_eq!(
-                reports[0].payload.error_kind.as_deref(),
-                Some("handler_error")
-            );
-            assert_eq!(reports[0].count, 1, "the refusal incremented a report");
-            assert_eq!(sent.load(Ordering::SeqCst), 0);
+            assert_eq!(reports[0].error_kind, "handler_error");
         }
     }
 
@@ -972,8 +916,7 @@ async fn sync_serves_a_design_refusal_with_its_kind_and_no_report() {
     }
     for (setup, netlist, reason) in unexpected {
         let served = ServedSync::new().await;
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = isolated_sync_reporter(&served);
+        let reporter = isolated_sync_reporter(&served);
         setup(
             &served.schematic,
             &served.schematic.parent().unwrap().canonicalize().unwrap(),
@@ -984,16 +927,14 @@ async fn sync_serves_a_design_refusal_with_its_kind_and_no_report() {
         let message = failed["diagnostics"][0]["message"].as_str().unwrap();
         assert!(message.contains(reason), "{failed:#}");
         assert!(served.commands.lock().unwrap().is_empty());
-        #[cfg(feature = "issue-reporting")]
-        assert_queued_handler_error(&reporter, &sent);
+        assert_captured_handler_error(&reporter);
     }
 }
 
 #[tokio::test]
 async fn sync_inspects_a_started_batch_after_a_rejected_update() {
     let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     let netlist = r1_on_beside_c1(STOCK_0603);
     let before = std::fs::read(&served.board).unwrap();
     let plan = served.dry_run(&netlist).await;
@@ -1020,12 +961,11 @@ async fn sync_inspects_a_started_batch_after_a_rejected_update() {
     assert_eq!(applied["update_started"], true);
     assert_eq!(applied["outcome"]["retry"]["safe"], false);
     assert_eq!(applied["outcome"]["retry"]["scope"], "inspect_target");
-    #[cfg(feature = "issue-reporting")]
     {
-        assert_queued_uncertainty(&reporter, &sent, &applied);
-        assert!(!reporter.list_pending()[0]
-            .payload
-            .summary
+        assert_captured_uncertainty(&reporter, &applied);
+        // Dispatch supplies the diagnostic. Core fingerprints it before storage.
+        assert!(reporter.captured()[0]
+            .message
             .contains(UPDATE_REJECTION_DIAGNOSTIC));
     }
     let reason = applied["error"]["reason"].as_str().unwrap();
@@ -1091,8 +1031,7 @@ async fn sync_captures_started_update_rejections() {
         (reject_update(AsBusy, false), 0, r1_on(STOCK_0603)),
     ] {
         let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = isolated_sync_reporter(&served);
+        let reporter = isolated_sync_reporter(&served);
         let plan = served.dry_run(&netlist).await;
         assert_eq!(plan["status"], "ready", "{plan:#}");
         assert_eq!(plan["coverage"]["footprints_added"]["planned"], creates);
@@ -1116,16 +1055,14 @@ async fn sync_captures_started_update_rejections() {
         assert_eq!(reply["update_started"], true, "{fault:?}: {reply:#}");
         assert_eq!(reply["outcome"]["retry"]["safe"], false);
         assert_eq!(reply["outcome"]["retry"]["scope"], "inspect_target");
-        #[cfg(feature = "issue-reporting")]
-        assert_queued_uncertainty(&reporter, &sent, &reply);
+        assert_captured_uncertainty(&reporter, &reply);
     }
 }
 
 #[tokio::test]
 async fn sync_captures_a_copper_update_rejection_after_create() {
     let served = served_with_gnd_copper().await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     let netlist =
         r1_on_beside_c1("Resistor_SMD:R_0402").replace("(name \"GND\")", "(name \"NEW_NET\")");
     let (plan, acknowledged) = acknowledged_dry_run(&served, &netlist).await;
@@ -1146,8 +1083,7 @@ async fn sync_captures_a_copper_update_rejection_after_create() {
     assert!(reason.contains(UPDATE_REJECTION_DIAGNOSTIC), "{reply:#}");
     assert_eq!(served.sent("CreateItems"), 1);
     assert_eq!(served.sent("UpdateItems"), 2);
-    #[cfg(feature = "issue-reporting")]
-    assert_queued_uncertainty(&reporter, &sent, &reply);
+    assert_captured_uncertainty(&reporter, &reply);
 }
 
 #[tokio::test]
@@ -1156,8 +1092,7 @@ async fn sync_captures_started_create_and_delete_command_rejections() {
     let deleting = json!({"delete_footprints_without_symbols": true});
     for command in ["CreateItems", "DeleteItems"] {
         let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = isolated_sync_reporter(&served);
+        let reporter = isolated_sync_reporter(&served);
         let (_, plan) = served.sync(&netlist, deleting.clone()).await;
         assert_eq!(plan["status"], "ready", "{plan:#}");
         assert_eq!(plan["coverage"]["footprints_added"]["planned"], 1);
@@ -1189,8 +1124,7 @@ async fn sync_captures_started_create_and_delete_command_rejections() {
             usize::from(command == "DeleteItems")
         );
         assert_eq!(served.sent("EndCommit"), 1);
-        #[cfg(feature = "issue-reporting")]
-        assert_queued_uncertainty(&reporter, &sent, &reply);
+        assert_captured_uncertainty(&reporter, &reply);
     }
 }
 
@@ -1220,8 +1154,7 @@ async fn sync_refuses_an_unverified_preservation_snapshot_before_writing() {
         let netlist = r1_on(STOCK_0603);
         let plan = served.dry_run(&netlist).await;
         assert_eq!(plan["status"], "ready", "{plan:#}");
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = isolated_sync_reporter(&served);
+        let reporter = isolated_sync_reporter(&served);
         *served.reply_fault.lock().unwrap() = Some(fault);
         let (is_error, refused) = served
             .sync(
@@ -1245,16 +1178,14 @@ async fn sync_refuses_an_unverified_preservation_snapshot_before_writing() {
         assert_eq!(served.sent("BeginCommit"), 0);
         assert_eq!(served.sent("UpdateItems"), 0);
         assert_eq!(std::fs::read(&served.board).unwrap(), before);
-        #[cfg(feature = "issue-reporting")]
-        assert_queued_handler_error(&reporter, &sent);
+        assert_captured_handler_error(&reporter);
     }
 }
 
 #[tokio::test]
 async fn sync_reports_malformed_preservation_snapshot_text_before_writing() {
     let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     let before = std::fs::read(&served.board).unwrap();
     served.hold_board_text("(kicad_pcb (footprint");
     let (is_error, reply) = served.dry_run_result(&r1_on(STOCK_0603)).await;
@@ -1277,8 +1208,7 @@ async fn sync_reports_malformed_preservation_snapshot_text_before_writing() {
     assert_eq!(served.sent("BeginCommit"), 0);
     assert_eq!(served.sent("UpdateItems"), 0);
     assert_eq!(std::fs::read(&served.board).unwrap(), before);
-    #[cfg(feature = "issue-reporting")]
-    assert_queued_handler_error(&reporter, &sent);
+    assert_captured_handler_error(&reporter);
 }
 
 #[tokio::test]
@@ -1289,8 +1219,7 @@ async fn sync_reports_an_uncertain_board_snapshot_read_as_a_no_write_failure() {
 #[tokio::test]
 async fn sync_reports_an_uncertain_board_binding_read_as_a_no_write_failure() {
     let served = ServedSync::new().await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     *served.reply_fault.lock().unwrap() =
         Some(SyncReplyFault::CommandMissingStatus("GetOpenDocuments"));
     let (is_error, reply) = served.dry_run_result(&additions(1)).await;
@@ -1308,15 +1237,13 @@ async fn sync_reports_an_uncertain_board_binding_read_as_a_no_write_failure() {
     assert_eq!(served.sent("GetOpenDocuments"), 1);
     assert_eq!(served.sent("BeginCommit"), 0);
     assert_eq!(served.sent("CreateItems"), 0);
-    #[cfg(feature = "issue-reporting")]
-    assert_queued_handler_error(&reporter, &sent);
+    assert_captured_handler_error(&reporter);
 }
 
-#[cfg(feature = "issue-reporting")]
 #[tokio::test]
-async fn sync_deduplicates_distinct_planning_failures_separately() {
+async fn sync_preserves_distinct_planning_diagnostics_for_capture() {
     let served = ServedSync::new().await;
-    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     let netlist = additions(1);
     for command in ["GetNets", "GetOpenDocuments", "GetNets"] {
         *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::CommandMissingStatus(command));
@@ -1326,30 +1253,16 @@ async fn sync_deduplicates_distinct_planning_failures_separately() {
         assert!(reply.get("error").is_none(), "{reply:#}");
     }
 
-    let reports = reporter.list_pending();
-    assert_eq!(reports.len(), 2, "{reports:#?}");
-    let mut counts = reports
-        .iter()
-        .map(|report| report.count)
-        .collect::<Vec<_>>();
-    counts.sort_unstable();
-    assert_eq!(counts, [1, 2]);
+    let reports = reporter.captured();
+    assert_eq!(reports.len(), 3, "{reports:#?}");
+    assert_eq!(reports[0], reports[2]);
+    assert_ne!(reports[0], reports[1]);
     assert!(reports.iter().all(|report| {
-        report.payload.tool.as_deref() == Some("update_pcb_from_schematic")
-            && report.payload.error_kind.as_deref() == Some("handler_error")
+        report.tool == "update_pcb_from_schematic"
+            && report.error_kind == "handler_error"
+            && report.message != "tool returned an error"
     }));
-    // Neither served fingerprint should match dispatch's generic fallback.
-    reporter.capture_tool_error(
-        "update_pcb_from_schematic",
-        "handler_error",
-        "tool returned an error",
-        None,
-        None,
-        Vec::new(),
-    );
-    assert_eq!(reporter.list_pending().len(), 3);
     assert_eq!(served.sent("BeginCommit"), 0);
-    assert_eq!(sent.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -1371,13 +1284,11 @@ async fn a_point_the_item_read_does_not_list_is_refused_as_a_group_is() {
         ),
         (served_r1(OWNS_ALL_THREE, "1k").await, REFUSED_FOR),
     ] {
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, _sent) = isolated_sync_reporter(&served);
+        let reporter = isolated_sync_reporter(&served);
         let (is_error, plan) = served.dry_run_result(&r1_at_10k_without_units()).await;
         assert_refused(&plan, because);
         assert_eq!(served.sent("BeginCommit"), 0);
-        #[cfg(feature = "issue-reporting")]
-        assert!(reporter.list_pending().is_empty(), "{plan:#}");
+        assert!(reporter.captured().is_empty(), "{plan:#}");
         replies.push((
             is_error,
             plan["status"].clone(),
@@ -1394,8 +1305,7 @@ async fn a_point_the_item_read_does_not_list_is_refused_as_a_group_is() {
 #[tokio::test]
 async fn sync_reports_a_failed_version_read_for_a_point_as_a_no_write_failure() {
     let served = served_point_owner(7, true, "1k", "/Power/").await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::CommandMissingStatus("GetVersion"));
 
     let (is_error, reply) = served.dry_run_result(&r1_at_10k_without_units()).await;
@@ -1411,14 +1321,12 @@ async fn sync_reports_a_failed_version_read_for_a_point_as_a_no_write_failure() 
     );
     assert_eq!(served.sent("GetVersion"), 1);
     assert_eq!(served.sent("BeginCommit"), 0);
-    #[cfg(feature = "issue-reporting")]
-    assert_queued_handler_error(&reporter, &sent);
+    assert_captured_handler_error(&reporter);
 }
 
 async fn assert_no_write_planning_failure(command: &'static str) {
     let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     let before = std::fs::read(&served.board).unwrap();
     *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::CommandMissingStatus(command));
     let (is_error, reply) = served.dry_run_result(&r1_on(STOCK_0603)).await;
@@ -1441,15 +1349,13 @@ async fn assert_no_write_planning_failure(command: &'static str) {
     assert_eq!(served.sent("BeginCommit"), 0);
     assert_eq!(served.sent("UpdateItems"), 0);
     assert_eq!(std::fs::read(&served.board).unwrap(), before);
-    #[cfg(feature = "issue-reporting")]
-    assert_queued_handler_error(&reporter, &sent);
+    assert_captured_handler_error(&reporter);
 }
 
 #[tokio::test]
 async fn sync_captures_a_create_reply_without_a_payload() {
     let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     let netlist = r1_on_beside_c1(STOCK_0603);
     let plan = served.dry_run(&netlist).await;
     assert_eq!(plan["coverage"]["footprints_updated"]["planned"], 1);
@@ -1473,15 +1379,13 @@ async fn sync_captures_a_create_reply_without_a_payload() {
     assert_eq!(reply["outcome"]["retry"]["scope"], "inspect_target");
     assert_eq!(served.sent("CreateItems"), 1);
     assert_eq!(served.sent("UpdateItems"), 0);
-    #[cfg(feature = "issue-reporting")]
-    assert_queued_uncertainty(&reporter, &sent, &reply);
+    assert_captured_uncertainty(&reporter, &reply);
 }
 
-#[cfg(feature = "issue-reporting")]
 #[tokio::test]
 async fn sync_capture_policy_does_not_leak_into_the_next_tool_call() {
     let served = ServedSync::new().await;
-    let (_store, reporter, sent) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     let netlist = additions(1);
     let plan = served.dry_run(&netlist).await;
     *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::BeginWrongReplyType);
@@ -1491,7 +1395,7 @@ async fn sync_capture_policy_does_not_leak_into_the_next_tool_call() {
             json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
         )
         .await;
-    assert_queued_uncertainty(&reporter, &sent, &sync_reply);
+    assert_captured_uncertainty(&reporter, &sync_reply);
 
     let board_info = |board, source| {
         json!({
@@ -1512,7 +1416,7 @@ async fn sync_capture_policy_does_not_leak_into_the_next_tool_call() {
     let body: serde_json::Value =
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(body["error"]["kind"], "ipc_outcome_unknown");
-    assert_queued_uncertainty(&reporter, &sent, &sync_reply);
+    assert_captured_uncertainty(&reporter, &sync_reply);
 
     let absent = served.board.with_file_name("absent.kicad_pcb");
     let result = served
@@ -1526,12 +1430,11 @@ async fn sync_capture_policy_does_not_leak_into_the_next_tool_call() {
     let body: serde_json::Value =
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(body["error"]["kind"], "handler_error");
-    let reports = reporter.list_pending();
+    let reports = reporter.captured();
     assert_eq!(reports.len(), 2);
-    assert!(reports.iter().any(|report| report.count == 1
-        && report.payload.tool.as_deref() == Some("get_board_info")
-        && report.payload.error_kind.as_deref() == Some("handler_error")));
-    assert_eq!(sent.load(Ordering::SeqCst), 0);
+    assert!(reports
+        .iter()
+        .any(|report| report.tool == "get_board_info" && report.error_kind == "handler_error"));
 }
 
 #[tokio::test]
@@ -1762,8 +1665,7 @@ async fn reliability_contract_sync_preserves_bounded_and_full_apply_responses() 
 #[tokio::test]
 async fn an_output_over_the_board_a_schematic_or_a_file_is_refused_first() {
     let served = ServedSync::new().await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, _) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     // A root with one sheet, so a sheet below the root is a source too.
     std::fs::write(
         &served.schematic,
@@ -1775,7 +1677,9 @@ async fn an_output_over_the_board_a_schematic_or_a_file_is_refused_first() {
         .with_file_name("single_pin_nets_child.kicad_sch");
     std::fs::write(
         &sheet,
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/single_pin_nets_child.kicad_sch"),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/single_pin_nets_child.kicad_sch"
+        ),
     )
     .unwrap();
     let project = served.board.with_extension("kicad_pro");
@@ -1829,8 +1733,7 @@ async fn an_output_over_the_board_a_schematic_or_a_file_is_refused_first() {
     }
     assert!(served.commands.lock().unwrap().is_empty());
     assert_eq!(sources.map(|path| std::fs::read(path).unwrap()), before);
-    #[cfg(feature = "issue-reporting")]
-    assert!(reporter.list_pending().is_empty());
+    assert!(reporter.captured().is_empty());
 }
 
 /// A destination that cannot be inspected is an unexpected failure,
@@ -1839,8 +1742,7 @@ async fn an_output_over_the_board_a_schematic_or_a_file_is_refused_first() {
 #[tokio::test]
 async fn an_output_that_cannot_be_inspected_remains_reportable() {
     let served = ServedSync::new().await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, _) = isolated_sync_reporter(&served);
+    let reporter = isolated_sync_reporter(&served);
     let out = tempfile::tempdir().unwrap();
     // A link to itself cannot be resolved.
     let parent = out.path().join("loop");
@@ -1861,8 +1763,7 @@ async fn an_output_that_cannot_be_inspected_remains_reportable() {
     assert_eq!(failed["outcome"]["status"], "failed");
     assert_eq!(failed["outcome"]["completed"], 0);
     assert!(served.commands.lock().unwrap().is_empty());
-    #[cfg(feature = "issue-reporting")]
-    assert_eq!(reporter.list_pending().len(), 1);
+    assert_eq!(reporter.captured().len(), 1);
 }
 
 #[cfg(unix)]
@@ -1969,33 +1870,26 @@ async fn a_negative_limit_or_an_empty_output_is_refused_by_the_schema() {
     assert!(served.sent_footprints().is_empty());
 }
 
-/// A reporter in an isolated store with one synthetic report in it, so a
-/// refusal that files nothing is told apart from a store that captures
+/// A capture sink with one synthetic report in it, so a
+/// refusal that files nothing is told apart from a sink that captures
 /// nothing.
-#[cfg(feature = "issue-reporting")]
-fn capturing_sync_reporter(
-    served: &ServedSync,
-) -> (tempfile::TempDir, Arc<IssueReporter>, Arc<AtomicUsize>) {
-    let (store, reporter, sent) = isolated_sync_reporter(served);
+fn capturing_sync_reporter(served: &ServedSync) -> Arc<RecordingCaptureSink> {
+    let reporter = isolated_sync_reporter(served);
     reporter.capture_tool_error(
+        served.handler.context(),
         "capture_control",
         "handler_error",
         "synthetic positive control",
-        None,
-        None,
-        Vec::new(),
+        &[],
     );
-    assert_eq!(reporter.list_pending().len(), 1);
-    (store, reporter, sent)
+    assert_eq!(reporter.captured().len(), 1);
+    reporter
 }
 
-#[cfg(feature = "issue-reporting")]
-fn assert_no_new_report(reporter: &IssueReporter, sent: &AtomicUsize, reply: &serde_json::Value) {
-    let reports = reporter.list_pending();
+fn assert_no_new_report(reporter: &RecordingCaptureSink, reply: &serde_json::Value) {
+    let reports = reporter.captured();
     assert_eq!(reports.len(), 1, "the refusal added a report: {reply:#}");
-    assert_eq!(reports[0].payload.tool.as_deref(), Some("capture_control"));
-    assert_eq!(reports[0].count, 1, "the refusal incremented a report");
-    assert_eq!(sent.load(Ordering::SeqCst), 0);
+    assert_eq!(reports[0].tool, "capture_control");
 }
 
 /// KiCad answering that it cannot take requests before any edit is a
@@ -2039,8 +1933,7 @@ async fn sync_refuses_an_unready_kicad_before_any_edit_without_a_report() {
         } else {
             ServedSync::new().await
         };
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = capturing_sync_reporter(&served);
+        let reporter = capturing_sync_reporter(&served);
         let before = std::fs::read(&served.board).unwrap();
         let mut request = json!({});
         let netlist = if command == "GetConnectedItems" {
@@ -2092,8 +1985,7 @@ async fn sync_refuses_an_unready_kicad_before_any_edit_without_a_report() {
             assert_eq!(served.sent(edit), 0, "{command}: {edit}");
         }
         assert_eq!(std::fs::read(&served.board).unwrap(), before);
-        #[cfg(feature = "issue-reporting")]
-        assert_no_new_report(&reporter, &sent, &refused);
+        assert_no_new_report(&reporter, &refused);
         if apply {
             // Nothing was applied: the plan the caller holds is still current.
             *served.reply_fault.lock().unwrap() = None;
@@ -2111,8 +2003,7 @@ async fn sync_keeps_the_kind_of_a_board_gate_refusal_without_a_report() {
     let netlist = additions(1);
     for case in ["never reached", "another board", "lost"] {
         let served = ServedSync::new().await;
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = capturing_sync_reporter(&served);
+        let reporter = capturing_sync_reporter(&served);
         let mut request = json!({});
         let other = served.board.with_file_name("other.kicad_pcb");
         match case {
@@ -2169,7 +2060,6 @@ async fn sync_keeps_the_kind_of_a_board_gate_refusal_without_a_report() {
         if case == "another board" {
             assert_eq!(std::fs::read(&other).unwrap(), before);
         }
-        #[cfg(feature = "issue-reporting")]
-        assert_no_new_report(&reporter, &sent, &refused);
+        assert_no_new_report(&reporter, &refused);
     }
 }

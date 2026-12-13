@@ -205,7 +205,11 @@ impl StandaloneSchematicAudit {
         }
     }
 
-    async fn run_file(self, args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+    async fn run_file(
+        self,
+        args: &Value,
+        ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ) -> anyhow::Result<CallToolResult> {
         match self {
             Self::Decoupling => handle_audit_decoupling_file(args, ctx).await,
             Self::Connections => handle_audit_connections_file(args, ctx).await,
@@ -2271,7 +2275,7 @@ mod review_completion_tests {
             "audit_power_rails",
             "check_bom_health",
         ] {
-            let tool = tools()
+            let tool = tools::<crate::tools::Standalone>()
                 .into_iter()
                 .find(|tool| tool.name == name)
                 .expect("standalone audit must exist");
@@ -2627,7 +2631,9 @@ mod review_completion_tests {
         .unwrap();
         std::fs::write(
             &board,
-            include_str!("../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"
+            ),
         )
         .unwrap();
         let track_findings = |result: &Value| -> Vec<Value> {
@@ -2717,7 +2723,9 @@ mod review_completion_tests {
         let project_path = board.with_extension("kicad_pro");
         std::fs::write(
             &board,
-            include_str!("../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"),
+            include_str!(
+                "../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"
+            ),
         )
         .unwrap();
         let audit_for = |fab_house: &'static str| {
@@ -2822,7 +2830,7 @@ mod review_completion_tests {
     /// handler does not run, and must name the checks and limits it actually has.
     #[test]
     fn audit_manufacturing_description_matches_actual_checks() {
-        let def = tools()
+        let def = tools::<crate::tools::Standalone>()
             .into_iter()
             .find(|t| t.name == "audit_manufacturing")
             .expect("audit_manufacturing tool");
@@ -3304,7 +3312,8 @@ mod net_resolution_tests {
     /// The real KiCad fixture. Provenance, KiCad's own netlist and the ERC
     /// precedence statements are in `two_name_nets.README.md`; the assertions
     /// below are that table, not this crate's opinion of it.
-    const TWO_NAME_NETS: &str = include_str!("../../../copperpour-core/tests/fixtures/two_name_nets.kicad_sch");
+    const TWO_NAME_NETS: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/two_name_nets.kicad_sch");
 
     /// `U1.8` and the capacitors share the `+3V3` rail and no wire. KiCad nets
     /// them together (5 pins on `+3V3`), so the audit has to as well.

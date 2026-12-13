@@ -200,7 +200,10 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 
 /// [`resolve_db_path`], or the refusal to return when there is none.
 #[cfg(feature = "jlcpcb")]
-fn require_db_path(args: &serde_json::Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> Result<PathBuf, CallToolResult> {
+fn require_db_path(
+    args: &serde_json::Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> Result<PathBuf, CallToolResult> {
     super::require_user_path(
         resolve_db_path(args, ctx),
         "the JLCPCB database (set jlcpcb_db_path in the server config)",
@@ -240,7 +243,6 @@ fn catalog_result<T>(catalog: &LcscCatalog, lookup: Lookup<T>) -> Result<T, Call
 #[cfg(feature = "jlcpcb")]
 mod configured_db_path_tests {
     use super::*;
-    use crate::mcp::handler::McpHandler;
     use crate::tools::ServerConfig;
 
     #[tokio::test]
@@ -1634,7 +1636,10 @@ mod datasheet_enrichment_tests {
     use std::sync::Arc;
 
     fn test_ctx() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(ServerConfig::default(), Arc::new(ToolRouter::empty()))
+        ToolContext::<crate::tools::Standalone>::new(
+            ServerConfig::default(),
+            Arc::new(ToolRouter::empty()),
+        )
     }
 
     fn response_json(result: &CallToolResult) -> serde_json::Value {
@@ -3179,7 +3184,8 @@ mod suggest_alternatives_tests {
     /// Real rows of the Copperpour-built catalogue (`components` table), copied
     /// verbatim from a `download_jlcpcb_database` run on 2026-10-03. The
     /// README beside it records the source and how the rows were chosen.
-    const FIXTURE: &str = include_str!("../../../copperpour-core/tests/fixtures/jlcpcb/suggest_alternatives.tsv");
+    const FIXTURE: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/jlcpcb/suggest_alternatives.tsv");
 
     fn fixture_db() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();

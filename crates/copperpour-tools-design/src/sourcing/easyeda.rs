@@ -151,7 +151,8 @@ mod model_download_tests {
     #[tokio::test]
     async fn model_download_preserves_payloads_and_reports_endpoint_failure() {
         let obj = include_str!("../../../copperpour-core/tests/fixtures/easyeda-3d/placement.obj");
-        let step = include_bytes!("../../../copperpour-core/tests/fixtures/easyeda-3d/resistor.step");
+        let step =
+            include_bytes!("../../../copperpour-core/tests/fixtures/easyeda-3d/resistor.step");
         for step_status in [200, 404] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());

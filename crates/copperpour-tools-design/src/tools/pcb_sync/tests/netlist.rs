@@ -351,7 +351,8 @@ fn a_kicad_export_carries_the_symbol_fields_update_pcb_copies() {
 /// otherwise make every sync plan the same update again.
 #[test]
 fn a_repeated_field_keeps_its_first_place_and_its_last_value() {
-    let source = include_str!("../../../../../copperpour-core/tests/fixtures/symbol_fields_kicad10.net");
+    let source =
+        include_str!("../../../../../copperpour-core/tests/fixtures/symbol_fields_kicad10.net");
     let repeated = source.replacen(
         "(name \"Description\") \"Unpolarized capacitor\")",
         "(name \"Description\") \"Unpolarized capacitor\")\n\t\t\t\t(field\n\t\t\t\t\t(name \"LCSC\") \"C788009\")",
@@ -487,7 +488,9 @@ async fn root_prefixed_hierarchy_syncs_and_preserves_stored_paths_and_poses() {
                    x: f64,
                    y: f64,
                    angle: f64| {
-        let source = include_str!("../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+        let source = include_str!(
+            "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+        );
         let pads = crate::tools::pcb_components::extract_pad_definitions(source).unwrap();
         let graphics = crate::tools::pcb_components::extract_graphic_definitions(source).unwrap();
         let fields = crate::tools::pcb_components::extract_field_placement(source);
@@ -633,7 +636,9 @@ async fn root_prefixed_hierarchy_syncs_and_preserves_stored_paths_and_poses() {
     .unwrap();
     std::fs::write(
         &served.exported,
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/root.net"),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/root.net"
+        ),
     )
     .unwrap();
     let (is_error, plan) = served
@@ -768,7 +773,9 @@ async fn root_prefixed_hierarchy_syncs_and_preserves_stored_paths_and_poses() {
     .unwrap();
     std::fs::write(
         &follow_up_served.exported,
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/root.net"),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/root.net"
+        ),
     )
     .unwrap();
     let (noop_err, follow_up) = follow_up_served
@@ -795,7 +802,9 @@ async fn foreign_root_other_sheet_other_symbol_and_duplicate_aliases_refuse_befo
         "/c311205d-f32d-47da-97d6-904ff928174e/bc8b0001-33da-4719-a210-a76cec91947d";
 
     let make_fp = |kiid: &str, reference: &str, path: &str| {
-        let source = include_str!("../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+        let source = include_str!(
+            "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+        );
         let pads = crate::tools::pcb_components::extract_pad_definitions(source).unwrap();
         let graphics = crate::tools::pcb_components::extract_graphic_definitions(source).unwrap();
         let fields = crate::tools::pcb_components::extract_field_placement(source);

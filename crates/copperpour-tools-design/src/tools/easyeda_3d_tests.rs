@@ -4,7 +4,8 @@ use super::*;
 use crate::sourcing::easyeda::Easyeda3dAssets;
 
 const OBJ: &str = include_str!("../../../copperpour-core/tests/fixtures/easyeda-3d/placement.obj");
-const STEP: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/easyeda-3d/resistor.step");
+const STEP: &[u8] =
+    include_bytes!("../../../copperpour-core/tests/fixtures/easyeda-3d/resistor.step");
 const FOOTPRINT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../copperpour-core/tests/fixtures/easyeda-3d/SOT-23.kicad_mod"

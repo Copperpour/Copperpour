@@ -550,7 +550,9 @@ mod tests {
         let document_path = temp.path().join("rev1.2.kicad_sch");
         fs::write(
             &document_path,
-            include_bytes!("../../../copperpour-core/tests/fixtures/bus_connectivity_kicad10.kicad_sch"),
+            include_bytes!(
+                "../../../copperpour-core/tests/fixtures/bus_connectivity_kicad10.kicad_sch"
+            ),
         )
         .unwrap();
         let request = NavigationTargetRequest {

@@ -805,7 +805,10 @@ async fn handle_list_design_rules(
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-fn resolve_project_dir(args: &serde_json::Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<PathBuf> {
+fn resolve_project_dir(
+    args: &serde_json::Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<PathBuf> {
     if let Some(dir) = args["project_dir"].as_str() {
         return Ok(PathBuf::from(dir));
     }
