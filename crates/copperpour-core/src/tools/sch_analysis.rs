@@ -41,6 +41,14 @@ pub fn tools() -> Vec<ToolDef> {
             |args, ctx| async move { handle_list_wires(args, ctx).await }
         ),
         tool!(
+            "list_schematic_junctions",
+            "List all junction dots in a schematic with positions and UUIDs.",
+            json!({ "type": "object",
+                "properties": { "schematic": { "type": "string" } },
+                "required": ["schematic"] }),
+            |args, ctx| async move { handle_list_junctions(args, ctx).await }
+        ),
+        tool!(
             "list_schematic_nets",
             "List all distinct net names derived from net labels, global labels, and power symbols.",
             json!({ "type": "object",
@@ -150,8 +158,9 @@ pub fn tools() -> Vec<ToolDef> {
         ),
         tool!(
             "find_orphan_items",
-            "Find dangling wire ends, floating labels, and unconnected pin endpoints. \
-             Pins, sheet pins, junctions, and no-connect flags all count as connections.",
+            "Find dangling wire ends, floating labels, junction dots on no wire or bus, and \
+             unconnected pin endpoints. Pins, sheet pins, junctions, and no-connect flags all \
+             count as connections.",
             json!({ "type": "object",
                 "properties": {
                     "schematic": { "type": "string" },
@@ -237,6 +246,40 @@ async fn handle_list_wires(
         .collect();
     Ok(CallToolResult::json(
         &json!({ "count": items.len(), "wires": items }),
+    ))
+}
+
+/// Each junction dot's saved position and uuid, in file order.
+fn junction_items(tree: &SexpNode) -> Vec<(f64, f64, &str)> {
+    tree.find_all("junction")
+        .into_iter()
+        .filter_map(|node| {
+            let (x, y, _) = parse_at(node)?;
+            let uuid = node
+                .find("uuid")
+                .and_then(|u| u.get(1))
+                .and_then(SexpNode::as_str)
+                .unwrap_or("");
+            Some((x, y, uuid))
+        })
+        .collect()
+}
+
+async fn handle_list_junctions(
+    args: &serde_json::Value,
+    _ctx: &ToolContext,
+) -> anyhow::Result<CallToolResult> {
+    let sch_path = get_path(args, "schematic")?;
+    let tree = match read_schematic_or_refusal(&sch_path)? {
+        Ok(tree) => tree,
+        Err(refusal) => return Ok(refusal),
+    };
+    let items: Vec<serde_json::Value> = junction_items(&tree)
+        .into_iter()
+        .map(|(x, y, uuid)| json!({ "x": x, "y": y, "uuid": uuid }))
+        .collect();
+    Ok(CallToolResult::json(
+        &json!({ "count": items.len(), "junctions": items }),
     ))
 }
 
@@ -730,7 +773,26 @@ async fn handle_find_orphan_items(
     // them changes no coincidence answer below.
     let labels = extract_all_net_labels(&tree);
     let index = ConnectivityIndex::build(&tree, &wires, &buses, &labels, tolerance);
-    let all = orphan_findings(&index);
+    let mut all = orphan_findings(&index);
+    // A junction dot joins the wires or buses through its point; one on
+    // neither joins nothing, and KiCad's ERC does not report it. It is added
+    // here, not in `orphan_findings`, whose types the layout score counts.
+    // Every segment is measured, a diagonal's too, ends included: the index
+    // holds only horizontal and vertical ones.
+    let on_segment = |x: f64, y: f64| {
+        wires.iter().chain(&buses).any(|segment| {
+            let ends = ((segment.x1, segment.y1), (segment.x2, segment.y2));
+            copperpour_sexp::geometry::point_segment_distance((x, y), ends.0, ends.1) <= tolerance
+        })
+    };
+    all.extend(
+        junction_items(&tree)
+            .into_iter()
+            .filter(|&(x, y, _)| !on_segment(x, y))
+            .map(
+                |(x, y, uuid)| json!({ "type": "floating_junction", "x": x, "y": y, "uuid": uuid }),
+            ),
+    );
     Ok(CallToolResult::json(&json!({
         "orphan_count": all.len(),
         "orphans": all,
@@ -2941,6 +3003,114 @@ mod orphan_item_tests {
 }
 
 #[cfg(test)]
+mod junction_tests {
+    use super::tool_call_support::{call, call_at};
+    use super::*;
+
+    const SCH: &str = include_str!("../../tests/fixtures/junction_on_no_wire_kicad10.kicad_sch");
+
+    /// The five dots as Eeschema serialized them, read from the fixture text
+    /// (see the README), not from this crate's parser.
+    const WIRE_T: (f64, f64, &str) = (127.0, 76.2, "7b9a6872-3828-41c5-aebd-ff082a49146b");
+    const DIAGONAL_BUS_T: (f64, f64, &str) = (203.2, 152.4, "871fce95-3334-4a8a-a994-1a62423397c4");
+    const DIAGONAL_WIRE_T: (f64, f64, &str) =
+        (203.2, 114.3, "95e3761d-be22-48f8-b664-6261bd4743db");
+    const BUS_T: (f64, f64, &str) = (127.0, 127.0, "a6c685d1-54a0-4a0e-9366-1267754c43e1");
+    const ON_NOTHING: (f64, f64, &str) = (177.8, 76.2, "ae417ef6-ba9e-41ac-a1e8-e1fd639d52bd");
+
+    fn rows(items: &serde_json::Value) -> Vec<(f64, f64, &str)> {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|j| {
+                (
+                    j["x"].as_f64().unwrap(),
+                    j["y"].as_f64().unwrap(),
+                    j["uuid"].as_str().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn floating(body: &serde_json::Value) -> serde_json::Value {
+        body["orphans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| o["type"] == "floating_junction")
+            .cloned()
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn listed_junctions_carry_kicads_uuids() {
+        let body = call(SCH, "list_schematic_junctions", json!({})).await;
+        assert_eq!(body["count"], 5, "{body}");
+        assert_eq!(
+            rows(&body["junctions"]),
+            [WIRE_T, DIAGONAL_BUS_T, DIAGONAL_WIRE_T, BUS_T, ON_NOTHING],
+            "{body}"
+        );
+    }
+
+    /// The wire T's dot and the bus T's dot stand where KiCad joins their
+    /// segments; only the one on neither is reported.
+    #[tokio::test]
+    async fn a_junction_on_no_wire_or_bus_is_floating() {
+        let body = call(SCH, "find_orphan_items", json!({})).await;
+        assert_eq!(rows(&floating(&body)), [ON_NOTHING], "{body}");
+    }
+
+    /// A dot where a diagonal ends on another diagonal's middle is on both, a
+    /// wire's or a bus's; KiCad joins the two wires through it (see the
+    /// README's ERC), and neither dot is reported.
+    #[tokio::test]
+    async fn a_junction_on_a_diagonal_wire_or_bus_is_not_floating() {
+        let body = call(SCH, "find_orphan_items", json!({})).await;
+        let found = floating(&body);
+        let reported = rows(&found);
+        assert!(!reported.contains(&DIAGONAL_WIRE_T), "{body}");
+        assert!(!reported.contains(&DIAGONAL_BUS_T), "{body}");
+    }
+
+    /// The call's `tolerance` is the reach: the dot on nothing lies 25.4 mm
+    /// past the end of the wire from `(101.6, 76.2)` to `(152.4, 76.2)`.
+    #[tokio::test]
+    async fn a_junction_within_tolerance_of_a_wire_is_not_floating() {
+        let body = call(SCH, "find_orphan_items", json!({ "tolerance": 25.5 })).await;
+        assert_eq!(floating(&body), json!([]), "{body}");
+    }
+
+    /// The reported uuid is the one `batch_delete` takes: it removes that dot
+    /// and leaves the other four.
+    #[tokio::test]
+    async fn a_floating_junctions_uuid_feeds_batch_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("junction_on_no_wire_kicad10.kicad_sch");
+        std::fs::write(&path, SCH).unwrap();
+
+        let found = floating(&call_at(&path, "find_orphan_items", json!({})).await);
+        let uuid = found[0]["uuid"].clone();
+        let deleted = call_at(&path, "batch_delete", json!({ "uuids": [uuid] })).await;
+        assert_eq!(
+            deleted["deleted_item_uuids"],
+            json!([ON_NOTHING.2]),
+            "{deleted}"
+        );
+
+        let listed = call_at(&path, "list_schematic_junctions", json!({})).await;
+        assert_eq!(
+            rows(&listed["junctions"]),
+            [WIRE_T, DIAGONAL_BUS_T, DIAGONAL_WIRE_T, BUS_T],
+            "{listed}"
+        );
+        let after = call_at(&path, "find_orphan_items", json!({})).await;
+        assert_eq!(floating(&after), json!([]), "{after}");
+    }
+}
+
+#[cfg(test)]
 mod tool_call_support {
     use super::*;
     use crate::tools::ServerConfig;
@@ -4738,6 +4908,7 @@ mod schematic_read_refusal_tests {
         let p = path.display().to_string();
         vec![
             ("list_schematic_wires", json!({ "schematic": p })),
+            ("list_schematic_junctions", json!({ "schematic": p })),
             ("list_schematic_nets", json!({ "schematic": p })),
             ("list_schematic_labels", json!({ "schematic": p })),
             (

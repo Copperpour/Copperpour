@@ -88,6 +88,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "get_net_connectivity",
     "get_pin_connections",
     "get_pin_net_name",
+    "list_schematic_junctions",
     "list_schematic_labels",
     "list_schematic_nets",
     "list_schematic_wires",
