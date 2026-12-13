@@ -177,15 +177,25 @@ jobs:
           key: e2e-kicad-live-ipc
 
       # Pinned to the same 10.0.8 release as the Windows and macOS jobs above.
+      # The PPA serves only its newest release, so the pinned packages come
+      # from Launchpad's file store, checked against their SHA-256.
       - name: Install KiCAD 10.0.8
         run: |
           set -euo pipefail
           # Ubuntu's mirrors sometimes answer 503; retry each download.
           echo 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-retries
-          sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
+          base=https://launchpad.net/~kicad/+archive/ubuntu/kicad-10.0-releases/+files
+          mkdir -p /tmp/kicad-debs && cd /tmp/kicad-debs
+          curl -fsSL --retry 5 -o kicad.deb "$base/kicad_10.0.8~ubuntu24.04.1_amd64.deb"
+          curl -fsSL --retry 5 -o kicad-footprints.deb \
+            "$base/kicad-footprints_10.0.8~ubuntu24.04.1_all.deb"
+          sha256sum -c - <<'SUMS'
+          38721bf8c584e9191e4f2738a4a7204f0062e4cc2c47e17c7614384d55b87e48  kicad.deb
+          54e3b24353d5b1258e4682c022f642f3efbc8eee196a481d858673c980274b95  kicad-footprints.deb
+          SUMS
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends --fix-missing \
-            kicad=10.0.8~ubuntu24.04.1 kicad-footprints=10.0.8~ubuntu24.04.1 xvfb xauth
+            ./kicad.deb ./kicad-footprints.deb xvfb xauth
           echo "KICAD_CLI=$(command -v kicad-cli)" >> "$GITHUB_ENV"
           kicad-cli version
 
