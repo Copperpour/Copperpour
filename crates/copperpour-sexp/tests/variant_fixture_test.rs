@@ -71,24 +71,49 @@ fn goldens_pin_the_adjudicated_facts() {
     );
 }
 
+/// Locate kicad-cli as `e2e_kicad.rs` does: the `KICAD_CLI` override (the
+/// e2e-kicad workflow sets it), then `PATH`, then the platform defaults.
+fn find_kicad_cli() -> Option<String> {
+    if let Ok(path) = std::env::var("KICAD_CLI") {
+        if std::path::Path::new(&path).exists() {
+            return Some(path);
+        }
+    }
+    let name = if cfg!(windows) {
+        "kicad-cli.exe"
+    } else {
+        "kicad-cli"
+    };
+    if std::process::Command::new(name)
+        .arg("--version")
+        .output()
+        .is_ok()
+    {
+        return Some(name.to_string());
+    }
+    let candidates: &[&str] = if cfg!(windows) {
+        &[
+            r"C:\KiCad\10.0\bin\kicad-cli.exe",
+            r"C:\Program Files\KiCad\10.0\bin\kicad-cli.exe",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &["/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"]
+    } else {
+        &["/usr/bin/kicad-cli", "/usr/local/bin/kicad-cli"]
+    };
+    candidates
+        .iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .map(|path| path.to_string())
+}
+
 /// Live re-adjudication: kicad-cli must still honor the hand-authored clause.
-/// Skips silently when kicad-cli is absent (conformance-oracle pattern).
+/// Fails when kicad-cli is absent: being `#[ignore]`, it runs only when asked
+/// for, and a pass without kicad-cli would hide that nothing was checked.
 #[test]
 #[ignore = "requires an installed kicad-cli; run via e2e-kicad or locally"]
 fn kicad_cli_still_honors_the_variant_clause() {
-    let cli = ["C:/KiCad/10.0/bin/kicad-cli.exe", "kicad-cli"]
-        .iter()
-        .find(|c| {
-            std::process::Command::new(c)
-                .arg("--version")
-                .output()
-                .is_ok()
-        })
-        .copied();
-    let Some(cli) = cli else {
-        eprintln!("kicad-cli not found; skipping");
-        return;
-    };
+    let cli = find_kicad_cli().expect("kicad-cli not found: set KICAD_CLI or install KiCad");
 
     let dir = tempfile::tempdir().unwrap();
     for name in ["ecc83-pp.kicad_sch", "ecc83-pp.kicad_pro"] {
