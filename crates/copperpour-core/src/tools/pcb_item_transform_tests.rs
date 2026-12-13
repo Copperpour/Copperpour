@@ -6,14 +6,15 @@ use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::{
-    kicad_bounding_boxes, spawn_kicad_holding_board, spawn_kicad_holding_board_refusing,
+    kicad_bounding_boxes, spawn_kicad_holding_board_with_reply_override,
 };
 use copperpour_ipc::gen::kiapi::board::commands as board_commands;
 use copperpour_ipc::gen::kiapi::board::types::{BoardLayer, Field};
-use copperpour_ipc::gen::kiapi::common::commands;
 use copperpour_ipc::gen::kiapi::common::types::{
     graphic_shape::Geometry as Shape, poly_line_node::Geometry as Node, ItemRequestStatus,
+    KiCadVersion,
 };
+use copperpour_ipc::gen::kiapi::common::{self, commands};
 use copperpour_ipc::transform::{transform_polygon, Xform};
 use std::sync::Mutex;
 
@@ -356,6 +357,7 @@ struct Faults {
     restore_race: bool,
     /// `GetItems` of groups is refused.
     groups_unreadable: bool,
+    missing_group_payload: bool,
     /// A command left unanswered.
     mute: Option<&'static str>,
     /// `GetItemsById` answers this UUID with an empty message of this type,
@@ -364,8 +366,50 @@ struct Faults {
     foreign: Option<(&'static str, &'static str)>,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum VersionReply {
+    Version(u32, u32, u32),
+    Missing,
+    Refused,
+}
+
+impl VersionReply {
+    fn response(self) -> common::ApiResponse {
+        let version = match self {
+            Self::Version(major, minor, patch) => Some(KiCadVersion {
+                major,
+                minor,
+                patch,
+                full_version: format!("{major}.{minor}.{patch}"),
+            }),
+            Self::Missing => None,
+            Self::Refused => {
+                return common::ApiResponse {
+                    status: Some(common::ApiResponseStatus {
+                        status: common::ApiStatusCode::AsUnhandled as i32,
+                        error_message: "GetVersion unavailable".into(),
+                    }),
+                    ..Default::default()
+                };
+            }
+        };
+        common::ApiResponse {
+            status: Some(common::ApiResponseStatus {
+                status: common::ApiStatusCode::AsOk as i32,
+                ..Default::default()
+            }),
+            message: Some(pack_any(
+                &commands::GetVersionResponse { version },
+                "kiapi.common.commands.GetVersionResponse",
+            )),
+            ..Default::default()
+        }
+    }
+}
+
 struct State {
     capture: &'static Capture,
+    version: VersionReply,
     /// Every item, in KiCad's order.
     items: Vec<prost_types::Any>,
     groups: Vec<Group>,
@@ -396,6 +440,7 @@ impl State {
     fn of(capture: &'static Capture) -> Self {
         Self {
             capture,
+            version: VersionReply::Version(10, 0, 8),
             items: capture
                 .items
                 .iter()
@@ -736,6 +781,9 @@ fn answer(state: &mut State, command: &prost_types::Any) -> Option<prost_types::
                 .collect();
             if request.types.contains(&(Kot::KotPcbGroup as i32)) {
                 state.group_reads.push(state.updates);
+                if state.faults.missing_group_payload {
+                    return None;
+                }
                 items.extend(
                     state
                         .groups
@@ -1047,13 +1095,25 @@ impl Scene {
         std::fs::write(&path, state.capture.board).unwrap();
         let unreadable = state.faults.groups_unreadable;
         let state = std::sync::Arc::new(Mutex::new(state));
+        let version_state = state.clone();
         let held = state.clone();
-        let respond = move |command: &prost_types::Any| answer(&mut held.lock().unwrap(), command);
-        let server = if unreadable {
-            spawn_kicad_holding_board_refusing(&path, vec![Kot::KotPcbGroup], respond)
-        } else {
-            spawn_kicad_holding_board(&path, respond)
-        };
+        let server = spawn_kicad_holding_board_with_reply_override(
+            &path,
+            if unreadable {
+                vec![Kot::KotPcbGroup]
+            } else {
+                vec![]
+            },
+            move |command| {
+                if !any_is(command, "kiapi.common.commands.GetVersion") {
+                    return None;
+                }
+                let mut state = version_state.lock().unwrap();
+                state.sent.push("GetVersion".into());
+                Some(state.version.response())
+            },
+            move |command| answer(&mut held.lock().unwrap(), command),
+        );
         let handler = McpHandler::new(crate::tools::ServerConfig {
             ipc_address: server.address().into(),
             eager_toolsets: true,
@@ -2018,6 +2078,88 @@ async fn a_group_uuid_stands_for_its_members_through_its_inner_groups() {
 }
 
 #[tokio::test]
+async fn group_transforms_block_unsafe_or_unverified_kicad_versions() {
+    for (mut args, group_count) in [
+        (json!({"uuids": [G_OUTER]}), 2),
+        (
+            json!({"references": ["R2"], "uuids": [K_R2_TRACK, K_R2_VIA]}),
+            2,
+        ),
+        (json!({"uuids": [K_FLAT_VIA, K_FLAT_TRACK]}), 1),
+    ] {
+        let scene = Scene::new(State::of(&KINDS)).await;
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, sent_reports) =
+            crate::test_support::isolated_issue_reporter(&scene.handler);
+        #[cfg(feature = "issue-reporting")]
+        let pending = {
+            let _ = reporter.capture_tool_error(
+                TOOL,
+                "handler_error",
+                "previous test failure",
+                None,
+                None,
+                Vec::new(),
+            );
+            let pending = reporter.list_pending();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].count, 1);
+            pending
+        };
+        args["offset"] = json!({"x": 1, "y": 0});
+        let (error, plan) = scene.call(args.clone()).await;
+        assert!(!error, "{args}: {plan}");
+        assert_eq!(plan["group_count"], group_count, "{args}: {plan}");
+        let mut apply = args.clone();
+        apply["dry_run"] = json!(false);
+        apply["expected_plan_revision"] = json!(plan["plan_revision"].as_str().unwrap());
+
+        let affected = VersionReply::Version(10, 0, 9);
+        for (version, missing_groups, diagnostic) in [
+            (affected, false, "KiCad 10.0.9"),
+            (affected, true, "no GetItems response payload"),
+            (
+                VersionReply::Version(0, 0, 0),
+                false,
+                "verify the KiCad version",
+            ),
+            (VersionReply::Missing, false, "verify the KiCad version"),
+            (VersionReply::Refused, false, "verify the KiCad version"),
+        ] {
+            {
+                let mut state = scene.state.lock().unwrap();
+                state.version = version;
+                state.faults.missing_group_payload = missing_groups;
+            }
+            for request in [&args, &apply] {
+                let (error, result) = scene.call(request.clone()).await;
+                assert!(error, "{version:?} {request}: {result}");
+                assert_eq!(
+                    result["error"]["kind"], "plan_blocked",
+                    "{version:?} {request}: {result}"
+                );
+                assert!(
+                    result["message"].as_str().unwrap().contains(diagnostic),
+                    "{version:?} {request}: {result}"
+                );
+                scene.assert_no_writes();
+                #[cfg(feature = "issue-reporting")]
+                {
+                    assert_eq!(reporter.list_pending(), pending, "{result}");
+                    assert_eq!(sent_reports.load(std::sync::atomic::Ordering::SeqCst), 0);
+                }
+            }
+        }
+
+        scene.state.lock().unwrap().version = VersionReply::Version(10, 0, 10);
+        let (error, result) = scene.apply(args.clone()).await;
+        assert!(!error, "{args}: {result}");
+        assert_eq!(result["outcome"]["status"], "complete", "{args}: {result}");
+        assert_eq!(result["group_count"], group_count, "{args}: {result}");
+    }
+}
+
+#[tokio::test]
 async fn an_item_reached_by_its_uuid_and_through_its_group_is_one_target() {
     for uuids in [
         [G_FLAT_VIA_TRACK, K_FLAT_VIA],
@@ -2979,15 +3121,20 @@ async fn an_unselected_graphic_kicad_renets_is_found_in_the_board_text() {
 /// text or the zone would find vanished.
 #[tokio::test]
 async fn a_move_on_a_board_with_texts_and_zones_compares_its_copper_by_net() {
-    let scene = Scene::new(State::of(&KINDS)).await;
-    let (error, result) = scene
-        .apply(
-            json!({"uuids": [K_LONE_VIA, K_TEXT_CENTRED, K_ZONE_TWO_LAYERS],
-            "offset": {"x": 0.5, "y": 0}}),
-        )
-        .await;
-    assert!(!error, "{result}");
-    assert_eq!(result["outcome"]["status"], "complete", "{result}");
+    for version in [VersionReply::Version(10, 0, 9), VersionReply::Missing] {
+        let mut state = State::of(&KINDS);
+        state.version = version;
+        let scene = Scene::new(state).await;
+        let (error, result) = scene
+            .apply(
+                json!({"uuids": [K_LONE_VIA, K_TEXT_CENTRED, K_ZONE_TWO_LAYERS],
+                "offset": {"x": 0.5, "y": 0}}),
+            )
+            .await;
+        assert!(!error, "{version:?}: {result}");
+        assert_eq!(result["outcome"]["status"], "complete", "{result}");
+        assert_eq!(result["group_count"], 0, "{result}");
+    }
 }
 
 #[tokio::test]
@@ -4123,13 +4270,13 @@ struct Meter {
 }
 
 impl Meter {
-    async fn call(
+    async fn call_result(
         &mut self,
         handler: &McpHandler,
         path: &Path,
         name: &str,
         mut args: Value,
-    ) -> anyhow::Result<Value> {
+    ) -> anyhow::Result<(bool, Value)> {
         args["board"] = json!(path);
         let message = json!({"jsonrpc": "2.0", "id": 652, "method": "tools/call",
             "params": {"name": name, "arguments": args}});
@@ -4143,8 +4290,19 @@ impl Meter {
             .unwrap_or_default();
         let text = result["content"][0]["text"].as_str().unwrap_or_default();
         self.response_bytes += text.len();
-        anyhow::ensure!(result["isError"] != true, "{name}: {text}");
-        Ok(serde_json::from_str(text)?)
+        Ok((result["isError"] == true, serde_json::from_str(text)?))
+    }
+
+    async fn call(
+        &mut self,
+        handler: &McpHandler,
+        path: &Path,
+        name: &str,
+        args: Value,
+    ) -> anyhow::Result<Value> {
+        let (error, result) = self.call_result(handler, path, name, args).await?;
+        anyhow::ensure!(!error, "{name}: {result}");
+        Ok(result)
     }
 
     async fn plan_and_apply(
@@ -4466,6 +4624,25 @@ fn live_differences(
     Ok(out)
 }
 
+/// Sort without deduplicating: KiCad can list a damaged group more than once.
+fn live_select_all(
+    client: &KiCadIpcClient,
+    editor: &copperpour_ipc::IpcEditorDocument,
+) -> anyhow::Result<Vec<String>> {
+    use copperpour_ipc::IpcSelectionMutation;
+    client.mutate_selection(editor, IpcSelectionMutation::Clear, &[])?;
+    client.run_action("common.Interactive.selectAll")?;
+    let mut selected: Vec<String> = client
+        .observe_selection(editor)?
+        .selected_objects
+        .into_iter()
+        .map(|object| object.kiid)
+        .collect();
+    client.mutate_selection(editor, IpcSelectionMutation::Clear, &[])?;
+    selected.sort_unstable();
+    Ok(selected)
+}
+
 /// What pcbnew's select-all shows of the groups: each top-level group that
 /// is not locked must be listed once and none of its members on its own,
 /// and every group's member set read over the API must be as `groups` holds
@@ -4477,16 +4654,7 @@ fn live_group_problems(
     groups: &Groups,
     label: &str,
 ) -> anyhow::Result<Vec<String>> {
-    use copperpour_ipc::IpcSelectionMutation;
-    client.mutate_selection(editor, IpcSelectionMutation::Clear, &[])?;
-    client.run_action("common.Interactive.selectAll")?;
-    let selected: Vec<String> = client
-        .observe_selection(editor)?
-        .selected_objects
-        .into_iter()
-        .map(|object| object.kiid)
-        .collect();
-    client.mutate_selection(editor, IpcSelectionMutation::Clear, &[])?;
+    let selected = live_select_all(client, editor)?;
     let inner: HashSet<&str> = groups
         .values()
         .flat_map(|group| group.items.iter().map(|member| member.value.as_str()))
@@ -4517,15 +4685,17 @@ fn live_group_problems(
 }
 
 /// Run only on a disposable copy of `pcb_item_transform_kicad10.kicad_pcb`
-/// open in pcbnew, never a user's design: it turns every unlocked item by
-/// 45°, then by 90°, comparing each with pcbnew's own turn in `oracle.json`,
-/// takes each back with one KiCad undo, checks the groups after each step,
-/// and never saves.
+/// open in pcbnew, never a user's design. Check 45° and 90° turns against
+/// `oracle.json` and one KiCad undo each. On KiCad 10.0.9, verify that the
+/// mixed-group requests leave the board and selection unchanged, then turn
+/// the ungrouped items. Never saves.
 /// KICAD_API_SOCKET=... COPPERPOUR_LIVE_TRANSFORM_FIXTURE=... cargo test -p copperpour-core
 /// --locked live_transform_fixture_kinds_and_groups -- --ignored --nocapture
 #[tokio::test]
 #[ignore = "requires a disposable copy of the kinds board open in pcbnew and its API socket"]
 async fn live_transform_fixture_kinds_and_groups() {
+    use copperpour_ipc::IpcSelectionMutation;
+
     let path = std::path::PathBuf::from(
         std::env::var("COPPERPOUR_LIVE_TRANSFORM_FIXTURE")
             .expect("name a disposable copy of the kinds board, open in pcbnew"),
@@ -4540,9 +4710,11 @@ async fn live_transform_fixture_kinds_and_groups() {
     .unwrap();
     let client = KiCadIpcClient::new(address);
     let document = client.find_open_board(&path).unwrap();
-    let editor = client
-        .observe_editor_state()
-        .unwrap()
+    let state = client.observe_editor_state().unwrap();
+    let version = state.kicad_version;
+    let refuses_groups = (version.major, version.minor, version.patch) == (10, 0, 9);
+    let board_path = path.canonicalize().unwrap();
+    let editor = state
         .editors
         .into_iter()
         .filter(|editor| editor.editor == copperpour_ipc::IpcEditorKind::Pcb)
@@ -4550,7 +4722,9 @@ async fn live_transform_fixture_kinds_and_groups() {
         .find(|open| {
             open.document_path
                 .as_deref()
-                .is_some_and(|open| Path::new(open).file_name() == path.file_name())
+                .and_then(|open| Path::new(open).canonicalize().ok())
+                .as_ref()
+                == Some(&board_path)
         })
         .expect("the board's PCB editor");
     let oracle: Value = serde_json::from_str(ORACLE).unwrap();
@@ -4561,10 +4735,10 @@ async fn live_transform_fixture_kinds_and_groups() {
         oracle["centre_nm"][1].as_i64().unwrap(),
     );
     let mut problems = live_group_problems(&client, &document, &editor, &groups, "found").unwrap();
-    let mut summary = json!({"kicad": format!("{:?}", client.get_kicad_version().unwrap())});
-    for (case, degrees) in [("turn_45", 45.0), ("turn_90", 90.0)] {
+    let mut summary = json!({"kicad": format!("{version:?}")});
+    for (case, degrees, ungrouped_count) in [("turn_45", 45.0, 23), ("turn_90", 90.0, 25)] {
         let pcbnew = &oracle["cases"][case];
-        let ids: Vec<String> = pcbnew
+        let mut ids: Vec<String> = pcbnew
             .as_object()
             .unwrap()
             .keys()
@@ -4572,8 +4746,63 @@ async fn live_transform_fixture_kinds_and_groups() {
             .cloned()
             .collect();
         let mut meter = Meter::default();
-        let args = json!({"uuids": ids, "rotation": degrees,
+        let mut args = json!({"uuids": ids, "rotation": degrees,
             "origin": {"x": nm_to_mm(cx), "y": nm_to_mm(cy)}});
+        let full_count = ids.len();
+        if refuses_groups {
+            assert_eq!(groups.len(), 9);
+            assert_eq!(full_count, ungrouped_count + 17, "{case}");
+            let contents = snapshot(&client, &document).unwrap();
+            let all = live_select_all(&client, &editor).unwrap();
+            for dry_run in [true, false] {
+                let selection = client
+                    .mutate_selection(&editor, IpcSelectionMutation::Add, &[K_TEXT_CENTRED.into()])
+                    .unwrap()
+                    .after;
+                let mut refused_args = args.clone();
+                refused_args["dry_run"] = json!(dry_run);
+                if !dry_run {
+                    // This request cannot produce a plan revision on 10.0.9.
+                    refused_args["expected_plan_revision"] = json!("blocked-plan");
+                }
+                let (error, result) = meter
+                    .call_result(&handler, &path, TOOL, refused_args)
+                    .await
+                    .unwrap();
+                let label = format!("{case}, dry_run={dry_run}");
+                assert!(error, "{label}: {result}");
+                assert_eq!(result["error"]["kind"], "plan_blocked", "{label}: {result}");
+                let reasons = result["error"]["reasons"].as_array().unwrap();
+                assert!(
+                    reasons
+                        .iter()
+                        .any(|reason| reason.as_str().unwrap().contains("KiCad 10.0.9")),
+                    "{label}: {result}"
+                );
+                assert_eq!(
+                    client.observe_selection(&editor).unwrap(),
+                    selection,
+                    "{label}"
+                );
+                assert_eq!(live_select_all(&client, &editor).unwrap(), all, "{label}");
+                assert_eq!(read_groups(&client, &document).unwrap(), groups, "{label}");
+                assert!(
+                    read_board(&client, &document, &BOARD).unwrap() == found,
+                    "{label}: items changed"
+                );
+                assert!(
+                    snapshot(&client, &document).unwrap() == contents,
+                    "{label}: serialization changed"
+                );
+            }
+            let grouped: HashSet<_> = groups
+                .values()
+                .flat_map(|group| group.items.iter().map(|member| member.value.as_str()))
+                .collect();
+            ids.retain(|id| !grouped.contains(id.as_str()));
+            assert_eq!(ids.len(), ungrouped_count, "{case}");
+            args["uuids"] = json!(ids);
+        }
         let applied = meter.plan_and_apply(&handler, &path, TOOL, args).await;
         if let Err(error) = applied {
             problems.push(format!("{case}: {error:#}"));
@@ -4588,6 +4817,9 @@ async fn live_transform_fixture_kinds_and_groups() {
         summary[case] = json!({"items": ids.len(), "differences": moved.len(),
             "differences_after_undo": undone.len(), "group_problems": after.len() + back.len(),
             "calls": meter.report()});
+        if refuses_groups {
+            summary[case]["blocked_items"] = json!(full_count);
+        }
         problems.extend(moved.into_iter().chain(after).chain(undone).chain(back));
     }
     // Leave the board as it was found, whatever happened above.
