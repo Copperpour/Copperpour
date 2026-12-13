@@ -372,6 +372,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "set_footprint_graphics",
     "set_footprint_metadata",
     "set_footprint_models",
+    "set_footprint_rule_areas",
     "set_layer_constraints",
     "set_pad_net",
     "set_placed_footprint_models",

@@ -571,11 +571,12 @@ pub(super) async fn handle_get_footprint_info<F: crate::tools::ContextFlavor>(
         .iter()
         .filter(|node| node.head() == Some("pad"))
         .count();
-    let has_courtyard = footprint
-        .children()
-        .unwrap_or(&[])
-        .iter()
-        .any(|node| matches!(node.find_str("layer"), Some("B.CrtYd" | "F.CrtYd")));
+    let has_courtyard = footprint.children().unwrap_or(&[]).iter().any(|node| {
+        matches!(
+            node.head(),
+            Some("fp_line" | "fp_rect" | "fp_circle" | "fp_arc" | "fp_poly" | "fp_curve")
+        ) && matches!(node.find_str("layer"), Some("B.CrtYd" | "F.CrtYd"))
+    });
     let has_3d = footprint.find("model").is_some();
 
     let mut response = json!({
@@ -590,6 +591,7 @@ pub(super) async fn handle_get_footprint_info<F: crate::tools::ContextFlavor>(
             .collect::<Vec<_>>(),
         // Each field with what field_placements sets (#1080).
         "fields": crate::tools::footprint_field_placements::listed_fields(&content),
+        "rule_areas": crate::tools::footprint_rule_areas::inspect_rule_areas(&footprint),
         "path": path.to_str().unwrap_or("")
     });
     if args["include_pads"].as_bool().unwrap_or(false) {

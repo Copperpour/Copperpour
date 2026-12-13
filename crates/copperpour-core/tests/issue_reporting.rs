@@ -2345,3 +2345,70 @@ fn a_discarded_pending_report_stays_discarded_while_another_process_captures() {
     assert!(discarded.success() && done, "{discarded}");
     assert!(captured.success());
 }
+
+#[tokio::test]
+async fn set_footprint_rule_areas_refusals_add_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let footprint = dir.path().join("Part.kicad_mod");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    std::fs::copy(
+        fixtures.join("footprint_rule_areas_source_kicad10.kicad_mod"),
+        &footprint,
+    )
+    .unwrap();
+    let before = std::fs::read_to_string(&footprint).unwrap();
+    let bad_utf8 = dir.path().join("BadUtf8.kicad_mod");
+    std::fs::write(&bad_utf8, [0xff, 0xfe, 0x00, 0x28]).unwrap();
+    let missing = dir.path().join("Missing.kicad_mod");
+
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(
+        &handler,
+        "load_toolset",
+        json!({"name": "library_maintenance"}),
+    )
+    .await;
+    assert!(!is_error, "{body}");
+
+    for (args, expected_kind) in [
+        (
+            json!({
+                "footprint_path": footprint,
+                "mode": "append",
+                "rule_areas": [{"layers": ["NoSuchLayer"], "rect": {"x1": 0, "y1": 0, "x2": 1, "y2": 1}}]
+            }),
+            "invalid_argument",
+        ),
+        (
+            json!({ "footprint_path": missing, "mode": "delete" }),
+            "file_not_found",
+        ),
+        (
+            json!({ "footprint_path": bad_utf8, "mode": "delete" }),
+            "malformed_file",
+        ),
+        (
+            json!({ "footprint_path": footprint, "mode": "delete", "item_id": "missing-id" }),
+            "stale_target",
+        ),
+    ] {
+        let (is_error, body) = call_tool(&handler, "set_footprint_rule_areas", args).await;
+        assert!(is_error, "{expected_kind}: {body}");
+        assert_eq!(body["error"]["kind"], expected_kind, "{body}");
+        assert!(
+            handler.issue_reporter().list_pending().is_empty(),
+            "{expected_kind} must not capture a pending report"
+        );
+    }
+
+    assert_eq!(std::fs::read_to_string(&footprint).unwrap(), before);
+    assert!(events.lock().unwrap().is_empty());
+}
