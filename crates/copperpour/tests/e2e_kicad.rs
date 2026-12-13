@@ -13,6 +13,10 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+#[path = "../../test-support/isolated_copperpour_home.rs"]
+mod isolated_copperpour_home;
+use isolated_copperpour_home::isolate_copperpour_home;
+
 struct Mcp {
     child: Child,
     stdin: ChildStdin,
@@ -79,6 +83,8 @@ impl Mcp {
         if !env.iter().any(|(k, _)| *k == "COPPERPOUR_STATE_DIR") {
             cmd.env("COPPERPOUR_STATE_DIR", state_dir.path());
         }
+        // Before `env`, so a test's own `KICAD_CONFIG_HOME` still wins.
+        isolate_copperpour_home(&mut cmd, state_dir.path());
         for (key, value) in env {
             cmd.env(key, value);
         }
