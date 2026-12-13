@@ -19,7 +19,6 @@ use copperpour_schematic_editor as cse;
 use copperpour_sexp::geometry::round6;
 use copperpour_sexp::schematic::extract_labels;
 use copperpour_sexp::schematic::format_net_label;
-use copperpour_sexp::schematic::read_schematic;
 use copperpour_sexp::writer::write_atomic_if_unchanged;
 use serde_json::json;
 use std::collections::HashSet;
@@ -63,7 +62,16 @@ pub(crate) async fn handle_batch_connect_to_net(
     let is_splice = stub_length == 0.0 && label_type == "net_label";
     let is_legacy_placement = is_splice && direction == "auto";
 
-    let (content, tree) = read_schematic(&sch_path)?;
+    // A sheet that cannot be found or read is a typed refusal naming it,
+    // not the dispatch fallback `handler_error` an unclassified `?` gets
+    // (#1417), through the one shared staged loader
+    // (`load_schematic_tree_or_refusal`): a lock-stage failure propagates
+    // as `Err` there, never as a missing sheet, because the lock root can
+    // fail with ENOENT for a sheet that exists.
+    let (content, tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(pair) => pair,
+        Err(refusal) => return Ok(refusal),
+    };
     let placed_pins = PlacedPins::new(&tree);
     let mut sch = if is_splice {
         None
@@ -225,12 +233,21 @@ pub(crate) async fn handle_batch_connect_to_net(
         body["label_type"] = json!(label_type);
     }
     // As batch_connect_pins: a call that connected nothing failed (#117).
+    // The refusal carries its kind for every all-fail reason — stale or
+    // ambiguous pins, blocked anchors, blocked stubs — not only blocked
+    // anchors: a kindless `isError` reads back as `handler_error` (#1417).
+    // `errors` keeps one string per pin; `reasons` is the same list, so a
+    // caller branching on `error.kind` need not re-derive it.
     let is_error = added.is_empty() && !errors.is_empty();
-    if is_error && !blocked_anchors.is_empty() {
-        body["message"] = json!("batch_connect_to_net did not place a label");
+    if is_error {
+        body["message"] = json!(if blocked_anchors.is_empty() {
+            "batch_connect_to_net connected no pin"
+        } else {
+            "batch_connect_to_net did not place a label"
+        });
         body["error"] = json!(ToolErrorKind::PlanBlocked {
             operation: "batch_connect_to_net".into(),
-            reasons: blocked_anchors,
+            reasons: errors.clone(),
         });
     }
     let mut result = CallToolResult::json(&body);

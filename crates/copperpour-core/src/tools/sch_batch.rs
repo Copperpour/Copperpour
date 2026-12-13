@@ -112,7 +112,12 @@ pub fn tools() -> Vec<ToolDef> {
              at each pin endpoint with no wire. Pass stub_length, direction and label_type \
              for connect_to_net's placement, applied to every pin in the call. \
              Skips and reports a pin if KiCad would read the wire or label anchor away \
-             from its tip. Labels and wires are deduplicated at their saved positions. \
+             from its tip. If every pin fails, the call is refused as plan_blocked with \
+              one reason per pin and writes nothing; a missing schematic is \
+              file_not_found, a directory given as the schematic is \
+              invalid_argument, and a non-UTF-8, unparseable or \
+              non-`kicad_sch` file is malformed_file. \
+              Labels and wires are deduplicated at their saved positions. \
              Single file read → all edits → single file write. \
              Labels are sheet-local: a sheet instanced N times gets N independent nets. \
              Use add_power_symbol or a global_label for a rail shared by every instance, and \
