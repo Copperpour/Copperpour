@@ -405,12 +405,29 @@ pub fn tools() -> Vec<ToolDef> {
              'source', 'sources' and 'source_evidence' say which, so unsaved placements are visible without a save. \
              A pad's 'net' is its net name, \"\" if the pad carries no net \
              (unconnected), or — reading the file — null if the net node is present \
-             but unreadable; treat null as an error, not as an unconnected pad.",
+             but unreadable; treat null as an error, not as an unconnected pad. \
+             'pad_numbers' and 'nets' list only those pads, given both a pad must meet both, and \
+             a number or net no pad of the footprint has is refused; 'pad_count' counts the pads \
+             listed.",
             json!({
                 "type": "object",
                 "properties": {
                     "board":        { "type": "string" },
                     "reference":    { "type": "string" },
+                    "pad_numbers": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "description": "Only the pads with these numbers, e.g. [\"1\", \"2\"]. A number several pads share lists each of them."
+                    },
+                    "nets": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "description": "Only the pads on these nets, e.g. [\"GND\", \"VCC\"]"
+                    },
                     "board_source": crate::tools::board_source::board_source_schema()
                 },
                 "required": ["board", "reference"]

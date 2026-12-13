@@ -213,6 +213,86 @@ pub(crate) fn pad_info_from_sexp(
     })
 }
 
+/// A list of distinct non-empty strings the caller gave, or `None` when it is
+/// left out.
+fn opt_nonempty_str_list(
+    args: &serde_json::Value,
+    field: &str,
+) -> Result<Option<Vec<String>>, CallToolResult> {
+    let Some(listed) = opt_str_list(args, field)? else {
+        return Ok(None);
+    };
+    if listed.is_empty() {
+        return Err(invalid_arg(field, "must not be empty"));
+    }
+    if listed.iter().any(String::is_empty) {
+        return Err(invalid_arg(field, "every entry must be a non-empty string"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let repeated: std::collections::BTreeSet<&str> = listed
+        .iter()
+        .map(String::as_str)
+        .filter(|entry| !seen.insert(*entry))
+        .collect();
+    if !repeated.is_empty() {
+        let repeated: Vec<&str> = repeated.into_iter().collect();
+        return Err(invalid_arg(
+            field,
+            &format!("listed more than once: {}", repeated.join(", ")),
+        ));
+    }
+    Ok(Some(listed))
+}
+
+/// The pads of `reference` that `pad_numbers` and `nets` list, in the order
+/// they were read: a pad is kept when its number is listed and its net is
+/// listed, and a list left out lists every pad. A pad whose saved net is
+/// null is on no listed net. A listed number or net that no pad of the
+/// footprint has is refused.
+fn scope_pads(
+    pads: Vec<serde_json::Value>,
+    reference: &str,
+    pad_numbers: Option<&[String]>,
+    nets: Option<&[String]>,
+) -> Result<Vec<serde_json::Value>, CallToolResult> {
+    let absent = |listed: &[String], key: &str| -> Vec<String> {
+        listed
+            .iter()
+            .filter(|wanted| !pads.iter().any(|pad| pad[key].as_str() == Some(wanted)))
+            .cloned()
+            .collect()
+    };
+    if let Some(listed) = pad_numbers {
+        let absent = absent(listed, "number");
+        if !absent.is_empty() {
+            return Err(invalid_arg(
+                "pad_numbers",
+                &format!("not on {reference}: {}", absent.join(", ")),
+            ));
+        }
+    }
+    if let Some(listed) = nets {
+        let absent = absent(listed, "net");
+        if !absent.is_empty() {
+            return Err(invalid_arg(
+                "nets",
+                &format!("no pad of {reference} is on: {}", absent.join(", ")),
+            ));
+        }
+    }
+    let listed = |pad: &serde_json::Value, key: &str, wanted: Option<&[String]>| {
+        wanted.is_none_or(|wanted| {
+            pad[key]
+                .as_str()
+                .is_some_and(|held| wanted.iter().any(|wanted| wanted == held))
+        })
+    };
+    Ok(pads
+        .into_iter()
+        .filter(|pad| listed(pad, "number", pad_numbers) && listed(pad, "net", nets))
+        .collect())
+}
+
 pub(super) async fn handle_get_component_pads(
     args: &serde_json::Value,
     ctx: &ToolContext,
@@ -225,6 +305,15 @@ pub(super) async fn handle_get_component_pads(
     let reference = match require_str(args, "reference") {
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
+    };
+    // Refused before the board is read.
+    let pad_numbers = match opt_nonempty_str_list(args, "pad_numbers") {
+        Ok(pad_numbers) => pad_numbers,
+        Err(refusal) => return Ok(refusal),
+    };
+    let nets = match opt_nonempty_str_list(args, "nets") {
+        Ok(nets) => nets,
+        Err(refusal) => return Ok(refusal),
     };
 
     // The board open in KiCad first: a part placed but not yet saved has no
@@ -248,6 +337,11 @@ pub(super) async fn handle_get_component_pads(
                 .iter()
                 .map(|pad| serde_json::to_value(pad).expect("IpcPad is serializable"))
                 .collect();
+            let items = match scope_pads(items, &reference, pad_numbers.as_deref(), nets.as_deref())
+            {
+                Ok(items) => items,
+                Err(refusal) => return Ok(refusal),
+            };
             let mut body = json!({
                 "reference": reference,
                 "pad_count": items.len(),
@@ -284,6 +378,15 @@ pub(super) async fn handle_get_component_pads(
                          retry, and report this if it persists."
                     ),
                 ));
+            }
+            // Nothing to list: a pad number or net given is on no pad.
+            if let Err(refusal) = scope_pads(
+                Vec::new(),
+                &reference,
+                pad_numbers.as_deref(),
+                nets.as_deref(),
+            ) {
+                return Ok(refusal);
             }
             let mut body = json!({
                 "reference": reference,
@@ -431,6 +534,10 @@ pub(super) async fn handle_get_component_pads(
         value["net"] = net;
         pads.push(value);
     }
+    let pads = match scope_pads(pads, &reference, pad_numbers.as_deref(), nets.as_deref()) {
+        Ok(pads) => pads,
+        Err(refusal) => return Ok(refusal),
+    };
 
     let mut body = json!({
         "reference": reference,

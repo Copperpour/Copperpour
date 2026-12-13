@@ -63,14 +63,15 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_source::{self, BoardRead, BoardSource};
-use crate::tools::{get_path, opt_positive_f64, ToolContext, ToolDef};
+use crate::tools::sch_annotate::opt_string;
+use crate::tools::{get_path, invalid_arg, opt_positive_f64, opt_str_list, ToolContext, ToolDef};
 #[cfg(test)]
 use copperpour_sexp::board::board_outline_bbox;
 use copperpour_sexp::board::{
-    board_outline_shape, footprint_courtyards, footprint_outline, footprint_reference_str,
-    footprints, footprints_with_hole_on_outline, ContourRole, CourtyardSource, FootprintCourtyard,
-    FootprintOutline, OutlineOwner, OutlineShape, PcbConnectivityIndex, Side,
-    OUTLINE_CHAINING_EPSILON_MM,
+    board_outline_shape, footprint_courtyard, footprint_courtyards, footprint_outline,
+    footprint_reference_str, footprints, footprints_with_hole_on_outline, ContourRole,
+    CourtyardSource, FootprintCourtyard, FootprintOutline, OutlineOwner, OutlineShape,
+    PcbConnectivityIndex, Side, OUTLINE_CHAINING_EPSILON_MM,
 };
 use copperpour_sexp::geometry::round6;
 use copperpour_sexp::parser::SexpNode;
@@ -103,6 +104,11 @@ pub fn tools() -> Vec<ToolDef> {
          'center_edge_distance_mm'. A board with no Edge.Cuts of its own takes its outline \
          from footprints' Edge.Cuts as KiCad does ('outline_source': 'footprint'), and a \
          footprint with no electrical pads that is that outline is not scored as a part. \
+         'references' and 'sheet_name' (that sheet and those below it) score only the \
+         footprints they choose, a footprint meeting both when both are given, each against \
+         the whole board: an overlap counts when either part is chosen, and a chosen \
+         capacitor is judged against any IC. A reference not on the board, or a sheet no \
+         footprint is on, is refused. \
          Reads the exact board open in KiCad when reachable and falls back to the saved file \
          only when it can say why ('board_source' selects auto, live, or saved).",
             json!({
@@ -113,6 +119,18 @@ pub fn tools() -> Vec<ToolDef> {
                         "type": "array",
                         "items": { "type": "string", "minLength": 1 },
                         "description": "Footprint references intentionally mounted at the board edge whose courtyard overhangs the outline (for example a flush USB-C receptacle whose courtyard extends past Edge.Cuts). Parts with a drill hole on or crossing the outline (such as castellated half-holes) are recognized automatically without needing to be listed here; copper pads alone on the edge are not."
+                    },
+                    "references": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "description": "Only these footprints, e.g. [\"U1\", \"C3\"]. A reference several footprints share scores each of them."
+                    },
+                    "sheet_name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Only the footprints whose symbols are on this sheet or a sheet below it, by its path, e.g. \"/Channel 1/\""
                     },
                     "board_source": board_source::board_source_schema()
                 },
@@ -314,6 +332,44 @@ async fn handle_score_placement(
         Ok(refs) => refs,
         Err(refusal) => return Ok(refusal),
     };
+    let references = match opt_str_list(args, "references") {
+        Ok(Some(references)) if references.is_empty() => {
+            return Ok(invalid_arg("references", "must not be empty"))
+        }
+        Ok(Some(references)) if references.iter().any(String::is_empty) => {
+            return Ok(invalid_arg(
+                "references",
+                "every entry must be a non-empty string",
+            ))
+        }
+        Ok(references) => references,
+        Err(refusal) => return Ok(refusal),
+    };
+    if let Some(references) = &references {
+        let mut seen = BTreeSet::new();
+        let repeated: BTreeSet<&str> = references
+            .iter()
+            .map(String::as_str)
+            .filter(|reference| !seen.insert(*reference))
+            .collect();
+        if !repeated.is_empty() {
+            let repeated: Vec<&str> = repeated.into_iter().collect();
+            return Ok(invalid_arg(
+                "references",
+                &format!("listed more than once: {}", repeated.join(", ")),
+            ));
+        }
+    }
+    // KiCad ends every sheet path with `/`, so `/CH1` also finds `/CH1/`
+    // and below, but not `/CH10/`.
+    let sheet_name = match opt_string(args, "sheet_name") {
+        Ok(Some(sheet_name)) if sheet_name.is_empty() => {
+            return Ok(invalid_arg("sheet_name", "must not be empty"))
+        }
+        Ok(Some(sheet_name)) if !sheet_name.ends_with('/') => Some(format!("{sheet_name}/")),
+        Ok(sheet_name) => sheet_name,
+        Err(refusal) => return Ok(refusal),
+    };
 
     // The exact board open live in KiCad, when it is this one, is the truthful
     // source: a saved-file read here would silently score a stale snapshot
@@ -349,8 +405,50 @@ async fn handle_score_placement(
             ));
         }
     }
+    if let Some(references) = &references {
+        let board_references = footprint_references(&tree);
+        let missing: Vec<&str> = references
+            .iter()
+            .filter(|r| !board_references.contains(r.as_str()))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Ok(invalid_arg(
+                "references",
+                &format!("not on this board: {}", missing.join(", ")),
+            ));
+        }
+    }
+    let on_sheet = |fp: &SexpNode| match &sheet_name {
+        Some(sheet_name) => fp
+            .find_str("sheetname")
+            .is_some_and(|held| held.starts_with(sheet_name.as_str())),
+        None => true,
+    };
+    if let Some(sheet_name) = &sheet_name {
+        if !footprints(&tree).into_iter().any(on_sheet) {
+            return Ok(invalid_arg(
+                "sheet_name",
+                &format!("no footprint on this board is on {sheet_name} or a sheet below it"),
+            ));
+        }
+    }
+    // Whether 'references' and 'sheet_name' choose a footprint, both when both
+    // are given; with neither, every footprint is chosen.
+    let is_chosen = |fp: &SexpNode| {
+        references.as_ref().is_none_or(|references| {
+            footprint_reference_str(fp).is_some_and(|r| references.iter().any(|named| named == r))
+        }) && on_sheet(fp)
+    };
+    let chosen_references: Option<BTreeSet<&str>> = (references.is_some() || sheet_name.is_some())
+        .then(|| {
+            footprints(&tree)
+                .into_iter()
+                .filter(|fp| is_chosen(fp))
+                .filter_map(footprint_reference_str)
+                .collect()
+        });
 
-    let scan = footprint_courtyards(&tree);
     // A board that draws no Edge.Cuts of its own may carry its outline in a
     // footprint, as an imported mechanical footprint does (#27). It is read as
     // KiCad reads it, and a footprint with no electrical pads that is the
@@ -374,12 +472,23 @@ async fn handle_score_placement(
             .iter()
             .any(|owner| owner.reference == c.reference && owner.at == Some(c.at))
     };
-    let parts: Vec<FootprintCourtyard> = scan
-        .items
-        .iter()
-        .filter(|c| !is_carrier(c))
-        .cloned()
-        .collect();
+    // Each part beside whether its own footprint is chosen, read in one pass
+    // as `footprint_courtyards` reads them: a footprint that is not chosen is
+    // never taken for an equal one that is.
+    let mut parts: Vec<FootprintCourtyard> = Vec::new();
+    let mut selected: Vec<bool> = Vec::new();
+    let mut skipped = 0usize;
+    for fp in footprints(&tree) {
+        match footprint_courtyard(fp) {
+            None => skipped += 1,
+            Some(c) if is_carrier(&c) => {}
+            Some(c) => {
+                parts.push(c);
+                selected.push(is_chosen(fp));
+            }
+        }
+    }
+    let scored = selected.iter().filter(|&&s| s).count();
     // Containment evidence is authoritative only against a proven-rectangular
     // outline (#594): an `Unproven` shape (concave, notched, rounded,
     // rotated, or multi-boundary) still surfaces its bbox for advisory
@@ -400,8 +509,9 @@ async fn handle_score_placement(
     let mut overlap_refs: BTreeSet<String> = BTreeSet::new();
     let mut overlap_pairs = 0usize;
     for (i, a) in parts.iter().enumerate() {
-        for b in &parts[i + 1..] {
-            if a.bbox_source == CourtyardSource::AnchorOnly
+        for (j, b) in parts.iter().enumerate().skip(i + 1) {
+            if !(selected[i] || selected[j])
+                || a.bbox_source == CourtyardSource::AnchorOnly
                 || b.bbox_source == CourtyardSource::AnchorOnly
                 || a.layer_side != b.layer_side
             {
@@ -449,6 +559,9 @@ async fn handle_score_placement(
         let hole_on_outline = footprints_with_hole_on_outline(&tree, outline_bbox);
         let mut seen_explicit: BTreeSet<&str> = BTreeSet::new();
         for (idx, c) in parts.iter().enumerate() {
+            if !selected[idx] {
+                continue;
+            }
             let (x0, y0, x1, y1) = c.bbox;
             let overhangs = x0 < ox0 || y0 < oy0 || x1 > ox1 || y1 > oy1;
             let edge_distance = distance_bbox_to_outline_edge(c.bbox, outline_bbox);
@@ -525,7 +638,10 @@ async fn handle_score_placement(
             }
         }
         for reference in &explicit_edge_mounted {
-            if !seen_explicit.contains(reference.as_str()) {
+            let named = chosen_references
+                .as_ref()
+                .is_none_or(|chosen| chosen.contains(reference.as_str()));
+            if named && !seen_explicit.contains(reference.as_str()) {
                 edge_mounted_warnings.push(format!(
                     "{reference} was listed in edge_mounted, but it was not scored as a part \
                      (outline carrier or unreadable courtyard)."
@@ -546,7 +662,7 @@ async fn handle_score_placement(
             let Some(reference) = c.reference.as_deref() else {
                 continue;
             };
-            if ref_prefix(reference) != "J" {
+            if !selected[idx] || ref_prefix(reference) != "J" {
                 continue;
             }
             let edge_distance = distance_bbox_to_outline_edge(c.bbox, outline_bbox);
@@ -571,7 +687,7 @@ async fn handle_score_placement(
         interface_filter_caps,
         associations: decoupling_associations,
         unproven_caps: unproven_decoupling_caps,
-    } = decoupling_check(&parts, &index, &values);
+    } = decoupling_check(&parts, &index, &values, &selected);
 
     // ── Soft score (ported weight table — see the module docs) ──────────────
     let overlap_deduction = (overlap_pairs as i64 * OVERLAP_POINTS).min(OVERLAP_CAP);
@@ -650,7 +766,7 @@ async fn handle_score_placement(
         "outline_missing"
     } else if matches!(outline_shape, OutlineShape::Unproven { .. }) {
         "outline_unproven"
-    } else if parts.is_empty() {
+    } else if scored == 0 {
         "unscored"
     } else {
         "pass"
@@ -775,8 +891,8 @@ async fn handle_score_placement(
                 "limit_mm": f.limit_mm,
             }))
             .collect::<Vec<_>>(),
-        "footprints_scored": parts.len(),
-        "footprints_skipped": scan.skipped,
+        "footprints_scored": scored,
+        "footprints_skipped": skipped,
         "source": source,
     });
     board_source::provenance(&mut body, json!({ "placement": domain_source }), evidence);
@@ -2145,10 +2261,15 @@ struct InterfaceFilterCap {
 /// `uncoupled_caps` is intentionally untouched by the exemption: a cap that
 /// shares no net with any IC never reached the distance rule in the first
 /// place, and "nothing to decouple" stays the honest report for it.
+///
+/// Only the capacitors whose flag in `judged`, one per entry of `items`, is
+/// set are checked; the ICs and connectors they are checked against are all
+/// of `items`.
 fn decoupling_check(
     items: &[FootprintCourtyard],
     index: &PcbConnectivityIndex,
     values: &HashMap<String, String>,
+    judged: &[bool],
 ) -> DecouplingCheck {
     // Net set per reference, from the connectivity index — keyed by name, so
     // both file formats resolve identically.
@@ -2190,11 +2311,11 @@ fn decoupling_check(
     let mut interface_filters = Vec::new();
     let mut associations = Vec::new();
     let mut unproven = Vec::new();
-    for c in items {
+    for (c, &judged) in items.iter().zip(judged) {
         let Some(reference) = c.reference.as_deref() else {
             continue;
         };
-        if ref_prefix(reference) != "C" {
+        if ref_prefix(reference) != "C" || !judged {
             continue;
         }
         let Some(value) = values.get(reference) else {
@@ -5838,6 +5959,395 @@ mod tests {
             serde_json::from_str(bad_resp["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(bad_body["error"]["kind"], "invalid_argument", "{bad_body}");
         assert_eq!(bad_body["error"]["field"], "edge_mounted", "{bad_body}");
+    }
+
+    /// `score_placement` on `board` with `scope` (`references` and
+    /// `sheet_name`) added to its arguments.
+    async fn score_scoped(board: &std::path::Path, scope: serde_json::Value) -> serde_json::Value {
+        let mut arguments = json!({ "board": board });
+        for (key, value) in scope.as_object().unwrap() {
+            arguments[key] = value.clone();
+        }
+        let result = handle_score_placement(&arguments, &test_ctx())
+            .await
+            .unwrap();
+        assert!(!result.is_error, "score_placement errored: {result:?}");
+        text_of(&result).await
+    }
+
+    const REPEAT_LAYOUT_FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/repeat_layout_kicad10.kicad_pcb"
+    );
+
+    /// `references` on `FIXTURE` (whole board 70: C1 and C2 each past the
+    /// 2.5 mm limit from U1, 15 points apiece, and no other deduction).
+    /// Named alone, C1 is the only cap judged, still against U1, which is
+    /// not named: 100 − 15 = 85, one footprint scored. R1 and J1 are no
+    /// capacitors and J1 sits 3.23 mm from the left edge (limit 10 mm,
+    /// courtyard (3.229999, 18.23)..(14.39, 21.77) in the 60 × 45 outline),
+    /// so naming them scores 100.
+    #[tokio::test]
+    async fn references_score_only_the_named_footprints_against_the_whole_board() {
+        let board = std::path::Path::new(FIXTURE);
+        let body = score_scoped(board, json!({ "references": ["C1"] })).await;
+        assert_eq!(body["score"], 85, "{body}");
+        assert_eq!(body["footprints_scored"], 1, "{body}");
+        let deductions = body["deductions"].as_array().unwrap();
+        assert_eq!(deductions.len(), 1, "{body}");
+        assert_eq!(deductions[0]["kind"], "decoupling", "{body}");
+        assert_eq!(deductions[0]["points"], 15, "{body}");
+        assert_eq!(deductions[0]["references"], json!(["C1"]), "{body}");
+        let associations = body["decoupling_associations"].as_array().unwrap();
+        assert_eq!(associations.len(), 1, "{body}");
+        assert_eq!(associations[0]["reference"], "C1", "{body}");
+        assert_eq!(associations[0]["ic"], "U1", "{body}");
+
+        let body = score_scoped(board, json!({ "references": ["R1", "J1"] })).await;
+        assert_eq!(body["verdict"], "pass", "{body}");
+        assert_eq!(body["score"], 100, "{body}");
+        assert_eq!(body["footprints_scored"], 2, "{body}");
+        let connectors = body["connector_edges"].as_array().unwrap();
+        assert_eq!(connectors.len(), 1, "{body}");
+        assert_eq!(connectors[0]["reference"], "J1", "{body}");
+    }
+
+    /// On the overlap board of
+    /// `overlapping_courtyards_are_a_hard_fail_naming_the_pair` (C2 moved onto
+    /// C1: one overlap pair, both caps past the limit from U1), naming C1
+    /// alone still fails the pair it is in, and only C1's own decoupling
+    /// counts: 100 − 20 − 15 = 65. Naming R1, which overlaps nothing, passes
+    /// at 100 with one footprint scored.
+    #[tokio::test]
+    async fn a_pair_counts_when_either_part_is_named() {
+        let fixture = std::fs::read_to_string(FIXTURE).unwrap();
+        assert_eq!(fixture.matches("(at 30 15 90)").count(), 1);
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_variant(
+            &dir,
+            "overlap.kicad_pcb",
+            fixture.replace("(at 30 15 90)", "(at 20 15 90)"),
+        );
+
+        let body = score_scoped(&path, json!({ "references": ["C1"] })).await;
+        assert_eq!(body["verdict"], "hard_fail", "{body}");
+        assert_eq!(body["score"], 65, "{body}");
+        let failures = body["hard_failures"].as_array().unwrap();
+        assert_eq!(failures.len(), 1, "{body}");
+        assert_eq!(failures[0]["kind"], "courtyard_overlap", "{body}");
+        let mut pair: Vec<_> = failures[0]["references"].as_array().unwrap().clone();
+        pair.sort_by_key(|r| r.as_str().unwrap().to_owned());
+        assert_eq!(pair, [json!("C1"), json!("C2")], "{body}");
+
+        let body = score_scoped(&path, json!({ "references": ["R1"] })).await;
+        assert_eq!(body["verdict"], "pass", "{body}");
+        assert_eq!(body["score"], 100, "{body}");
+        assert_eq!(body["footprints_scored"], 1, "{body}");
+    }
+
+    /// `FIXTURE` with C1 moved to (200, 15), outside the 60 × 45 outline, and
+    /// J1 moved to (14, 30) (rotated 90°): its courtyard (12.23, 28.23)..
+    /// (23.39, 31.77) lies 12.23 mm from the nearest edge, over the 10 mm
+    /// limit. Naming R1, which is inside and no connector, finds neither:
+    /// 100. Naming C1 and J1 finds both and C1's decoupling (far from U1):
+    /// 100 − 20 (outside) − 15 (connector) − 15 (decoupling) = 50.
+    #[tokio::test]
+    async fn outline_and_connector_checks_cover_the_named_parts_only() {
+        let fixture = std::fs::read_to_string(FIXTURE).unwrap();
+        assert_eq!(fixture.matches("(at 20 15)").count(), 1);
+        assert_eq!(fixture.matches("(at 5 20 90)").count(), 1);
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_variant(
+            &dir,
+            "outside_and_far.kicad_pcb",
+            fixture
+                .replace("(at 20 15)", "(at 200 15)")
+                .replace("(at 5 20 90)", "(at 14 30 90)"),
+        );
+
+        let body = score_scoped(&path, json!({ "references": ["R1"] })).await;
+        assert_eq!(body["verdict"], "pass", "{body}");
+        assert_eq!(body["score"], 100, "{body}");
+        assert_eq!(body["connector_edges"], json!([]), "{body}");
+
+        let body = score_scoped(&path, json!({ "references": ["C1", "J1"] })).await;
+        assert_eq!(body["verdict"], "hard_fail", "{body}");
+        assert_eq!(body["score"], 50, "{body}");
+        assert_eq!(body["footprints_scored"], 2, "{body}");
+        let kinds: Vec<_> = body["deductions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| (d["kind"].as_str().unwrap(), d["references"].clone()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("outside_outline", json!(["C1"])),
+                ("connector_edge", json!(["J1"])),
+                ("decoupling", json!(["C1"])),
+            ],
+            "{body}"
+        );
+    }
+
+    /// In `edge_mounted_kicad10.kicad_pcb` (whole board 100 with J1 declared),
+    /// naming R1 alone, which lies wholly inside the outline, keeps R1's own
+    /// warning and reports nothing of J1, which is listed in `edge_mounted`
+    /// and flush with the outline but not named: no warning, no report.
+    #[tokio::test]
+    async fn an_edge_mounted_part_that_is_not_named_gets_no_warning() {
+        let body = score_scoped(
+            std::path::Path::new(EDGE_MOUNTED_FIXTURE),
+            json!({ "references": ["R1"], "edge_mounted": ["J1", "R1"] }),
+        )
+        .await;
+        assert_eq!(body["score"], 100, "{body}");
+        assert_eq!(body["footprints_scored"], 1, "{body}");
+        assert_eq!(body["edge_mounted"], json!([]), "{body}");
+        let warnings = body["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{body}");
+        assert!(
+            warnings[0]
+                .as_str()
+                .unwrap()
+                .starts_with("R1 was listed in edge_mounted, but its courtyard bbox lies wholly"),
+            "{body}"
+        );
+    }
+
+    /// `repeat_layout_kicad10.kicad_pcb`: R1, R2, R3 on `/Channel 1/`, R4 on
+    /// `/Channel 1/Stage/`, R13 on `/`, R14 on no sheet, the other eight on
+    /// Channels 2 and 3. `/Channel 1`, given without its closing `/`, scores
+    /// the footprints on that sheet and below it: R1 R2 R3 R4.
+    #[tokio::test]
+    async fn a_sheet_scores_its_footprints_and_those_below_it() {
+        let body = score_scoped(
+            std::path::Path::new(REPEAT_LAYOUT_FIXTURE),
+            json!({ "sheet_name": "/Channel 1" }),
+        )
+        .await;
+        assert_eq!(body["footprints_scored"], 4, "{body}");
+    }
+
+    /// With R13 moved by surgery onto `/Channel 10/`, a sheet whose name
+    /// `/Channel 1` begins, `/Channel 1` still scores its four footprints,
+    /// and `/Channel 10` scores R13 alone.
+    #[tokio::test]
+    async fn a_sheet_does_not_score_a_sheet_whose_name_it_begins() {
+        let fixture = std::fs::read_to_string(REPEAT_LAYOUT_FIXTURE).unwrap();
+        assert_eq!(fixture.matches("(sheetname \"/\")").count(), 1);
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_variant(
+            &dir,
+            "channel_10.kicad_pcb",
+            fixture.replace("(sheetname \"/\")", "(sheetname \"/Channel 10/\")"),
+        );
+        let body = score_scoped(&path, json!({ "sheet_name": "/Channel 1" })).await;
+        assert_eq!(body["footprints_scored"], 4, "{body}");
+        let body = score_scoped(&path, json!({ "sheet_name": "/Channel 10" })).await;
+        assert_eq!(body["footprints_scored"], 1, "{body}");
+    }
+
+    /// With R5 (on `/Channel 2/`) renamed R2 and moved by surgery onto R2 (on
+    /// `/Channel 1/`), the two footprints have equal courtyards but are on
+    /// different sheets. Each sheet still scores its own four footprints, all
+    /// outside the outline, and the other sheet's R2 adds no failure of its
+    /// own.
+    #[tokio::test]
+    async fn a_sheet_does_not_score_an_equal_footprint_on_another_sheet() {
+        let fixture = std::fs::read_to_string(REPEAT_LAYOUT_FIXTURE).unwrap();
+        assert_eq!(fixture.matches("(at 140 100 90)").count(), 1);
+        assert_eq!(fixture.matches("(property \"Reference\" \"R5\"").count(), 1);
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_variant(
+            &dir,
+            "equal_courtyards.kicad_pcb",
+            fixture
+                .replace("(at 140 100 90)", "(at 112 100 90)")
+                .replace(
+                    "(property \"Reference\" \"R5\"",
+                    "(property \"Reference\" \"R2\"",
+                ),
+        );
+        for (sheet_name, outside) in [
+            ("/Channel 1", ["R2", "R1", "R4", "R3"]),
+            ("/Channel 2", ["R6", "R2", "R8", "R7"]),
+        ] {
+            let body = score_scoped(&path, json!({ "sheet_name": sheet_name })).await;
+            assert_eq!(body["footprints_scored"], 4, "{sheet_name}: {body}");
+            let outside_outline = body["deductions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["kind"] == "outside_outline")
+                .map(|d| d["references"].clone());
+            assert_eq!(
+                outside_outline,
+                Some(json!(outside)),
+                "{sheet_name}: {body}"
+            );
+        }
+    }
+
+    /// Given both, a footprint must meet both: of R4 (on `/Channel 1/Stage/`)
+    /// and R13 (on `/`), only R4 is on `/Channel 1`. Of R13 alone, none is, so
+    /// nothing is scored and the verdict is `unscored`, not `pass`.
+    #[tokio::test]
+    async fn references_and_a_sheet_must_both_be_met() {
+        let board = std::path::Path::new(REPEAT_LAYOUT_FIXTURE);
+        let body = score_scoped(
+            board,
+            json!({ "references": ["R4", "R13"], "sheet_name": "/Channel 1" }),
+        )
+        .await;
+        assert_eq!(body["footprints_scored"], 1, "{body}");
+
+        let body = score_scoped(
+            board,
+            json!({ "references": ["R13"], "sheet_name": "/Channel 1" }),
+        )
+        .await;
+        assert_eq!(body["verdict"], "unscored", "{body}");
+        assert_eq!(body["footprints_scored"], 0, "{body}");
+    }
+
+    /// Called directly, past the schema, a malformed argument is refused on
+    /// its field, before the board is read: the board named here does not
+    /// exist, and the refusal is not a file error.
+    #[tokio::test]
+    async fn a_malformed_scope_is_refused_before_the_board_is_read() {
+        let mut unexpected: Vec<String> = Vec::new();
+        for (field, value, reason) in [
+            ("references", json!("R1"), "expected an array of strings"),
+            ("references", json!([1]), "every entry must be a string"),
+            ("references", json!([]), "must not be empty"),
+            (
+                "references",
+                json!([""]),
+                "every entry must be a non-empty string",
+            ),
+            (
+                "references",
+                json!(["R1", "R2", "R1"]),
+                "listed more than once: R1",
+            ),
+            ("sheet_name", json!(5), "must be a string"),
+            ("sheet_name", json!(""), "must not be empty"),
+        ] {
+            let mut arguments = json!({ "board": "/nonexistent/none.kicad_pcb" });
+            arguments[field] = value.clone();
+            let result = handle_score_placement(&arguments, &test_ctx())
+                .await
+                .unwrap();
+            let body = text_of(&result).await;
+            let refusal = json!({
+                "is_error": result.is_error,
+                "kind": body["error"]["kind"],
+                "field": body["error"]["field"],
+                "reason": body["error"]["reason"],
+            });
+            if refusal
+                != json!({
+                    "is_error": true,
+                    "kind": "invalid_argument",
+                    "field": field,
+                    "reason": reason,
+                })
+            {
+                unexpected.push(format!("{field} {value}: {refusal}"));
+            }
+        }
+        assert!(unexpected.is_empty(), "{unexpected:#?}");
+    }
+
+    /// Served with issue reporting on, an isolated report store, capture
+    /// active and automatic sending off, each refusal gives its kind, field
+    /// and reason, adds no pending report and sends nothing.
+    #[tokio::test]
+    async fn scope_refusals_name_their_field_and_add_no_report() {
+        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+            kicad_cli: String::new(),
+            kicad_binary: String::new(),
+            ipc_address: String::new(),
+            project_dir: None,
+            jlcpcb_db_path: None,
+            auto_load_toolsets: true,
+            eager_toolsets: false,
+        })
+        .await
+        .unwrap();
+        #[cfg(feature = "issue-reporting")]
+        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+
+        let mut unexpected: Vec<String> = Vec::new();
+        for (arguments, field, reason) in [
+            (
+                json!({ "references": ["R1", "R99"] }),
+                "references",
+                "not on this board: R99",
+            ),
+            (
+                json!({ "references": [] }),
+                "references",
+                "[] has less than 1 item",
+            ),
+            (
+                json!({ "references": ["R1", "R1"] }),
+                "references",
+                "[\"R1\",\"R1\"] has non-unique elements",
+            ),
+            (
+                json!({ "references": [""] }),
+                "references[0]",
+                "\"\" is shorter than 1 character",
+            ),
+            (
+                json!({ "sheet_name": "/Channel 9/" }),
+                "sheet_name",
+                "no footprint on this board is on /Channel 9/ or a sheet below it",
+            ),
+            (
+                json!({ "sheet_name": "" }),
+                "sheet_name",
+                "\"\" is shorter than 1 character",
+            ),
+        ] {
+            let mut arguments = arguments;
+            arguments["board"] = json!(FIXTURE);
+            let response = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": "score_placement", "arguments": arguments }
+                }))
+                .await
+                .unwrap()
+                .result
+                .unwrap();
+            let body: serde_json::Value =
+                serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+            let refusal = json!({
+                "is_error": response["isError"],
+                "kind": body["error"]["kind"],
+                "field": body["error"]["field"],
+                "reason": body["error"]["reason"],
+            });
+            if refusal
+                != json!({
+                    "is_error": true,
+                    "kind": "invalid_argument",
+                    "field": field,
+                    "reason": reason,
+                })
+            {
+                unexpected.push(format!("{field}: {refusal}"));
+            }
+            #[cfg(feature = "issue-reporting")]
+            assert!(reporter.list_pending().is_empty(), "{body}");
+        }
+        assert!(unexpected.is_empty(), "{unexpected:#?}");
+        #[cfg(feature = "issue-reporting")]
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     /// Sibling caller verification: `score_of_content` (shared by
