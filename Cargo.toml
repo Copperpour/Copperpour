@@ -104,6 +104,11 @@ copperpour-schematic-editor = { path = "crates/copperpour-schematic-editor" }
 copperpour-render = { path = "crates/copperpour-render" }
 copperpour-viewer = { path = "crates/copperpour-viewer" }
 
+# Symbols take ~10% of a compressed binary, and the merged PCM zip must stay
+# under the addon repository's size gate (#1475). Panics keep file:line.
+[profile.release]
+strip = "symbols"
+
 # Full debuginfo doubles the workspace test compile (221 s vs 109 s, #291).
 # Backtraces keep file:line; CARGO_PROFILE_DEV_DEBUG=true restores variables.
 [profile.dev]
