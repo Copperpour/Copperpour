@@ -1,7 +1,8 @@
 //! `replace_board_outline`: replace the board's own Edge.Cuts shapes with
-//! closed contours of lines and arcs (#47). Contours that do not close
-//! exactly, hold an item too small or too far out for KiCad, or cross are
-//! refused before anything is written.
+//! closed contours of lines and arcs (#47), or contours that footprints'
+//! Edge.Cuts lines and arcs close, as a card edge's do. Contours that do not
+//! close exactly, hold an item too small or too far out for KiCad, or cross
+//! are refused before anything is written.
 
 use crate::hex::encode_hex;
 use crate::mcp::error::ToolErrorKind;
@@ -16,6 +17,8 @@ use crate::tools::{get_path, ToolContext, ToolDef};
 use copperpour_ipc::builders::{self, mm_to_nm, nm_to_mm};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::transform::rotate_point;
+use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
 use copperpour_sexp::writer::{
     apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, read_consistent,
@@ -76,15 +79,18 @@ pub(crate) fn tool() -> ToolDef {
     tool!(
         "replace_board_outline",
         "Replace the board outline: delete every board-owned shape on Edge.Cuts and draw \
-         the closed contours given, made of lines and arcs. A dry run, the default, lists \
-         what would be deleted and returns a plan_revision; apply with dry_run=false and \
-         that plan_revision as expected_plan_revision. Before writing it refuses a contour \
-         that does not close exactly, a line or arc of 0.001 mm or less, and primitives \
-         that cross or touch other than at their shared joint. A contour inside an outline \
-         is a cut-out; 'contours' gives each contour's role. Edge.Cuts shapes owned by \
-         footprints are left alone and counted, not checked. One undoable commit on the \
-         board KiCad holds open, else the saved file; the outline is read back after the \
-         write.",
+         the contours given, made of lines and arcs. A contour closes by itself, or its \
+         end meets Edge.Cuts lines and arcs footprints own, as a card edge's, that lead to \
+         its start or to another contour's. A dry run, the default, lists what would be \
+         deleted and returns a plan_revision; apply with dry_run=false and that \
+         plan_revision as expected_plan_revision. Before writing it refuses a contour that \
+         does not close exactly, a line or arc of 0.001 mm or less, and primitives that \
+         cross or touch other than at their shared joint. A contour inside an outline is a \
+         cut-out; 'contours' gives each contour's role and the references of the \
+         footprints that close it. \
+         Edge.Cuts shapes owned by footprints are left alone and counted; those that close \
+         a contour are checked with it. One undoable commit on the board KiCad holds open, \
+         else the saved file; the outline is read back after the write.",
         json!({
             "type": "object",
             "properties": {
@@ -92,7 +98,7 @@ pub(crate) fn tool() -> ToolDef {
                 "contours": {
                     "type": "array",
                     "minItems": 1,
-                    "description": "Closed contours in mm, each an ordered list of lines and arcs: each primitive's end is the next one's start, and the last one's end the first one's start",
+                    "description": "Contours in mm, each an ordered list of lines and arcs: each primitive's end is the next one's start, and the last one's end the first one's start or the end of an Edge.Cuts line or arc a footprint owns",
                     "items": {
                         "type": "array",
                         "minItems": 1,
@@ -149,6 +155,41 @@ impl Primitive {
             Self::Line { end, .. } | Self::Arc { end, .. } => end,
         }
     }
+
+    /// The same primitive followed from its end to its start.
+    fn reversed(self) -> Self {
+        match self {
+            Self::Line { start, end } => Self::Line {
+                start: end,
+                end: start,
+            },
+            Self::Arc { start, mid, end } => Self::Arc {
+                start: end,
+                mid,
+                end: start,
+            },
+        }
+    }
+
+    /// The primitive with each of its points moved by `place`.
+    fn map(self, place: impl Fn(Point) -> Point) -> Self {
+        match self {
+            Self::Line { start, end } => Self::Line {
+                start: place(start),
+                end: place(end),
+            },
+            Self::Arc { start, mid, end } => Self::Arc {
+                start: place(start),
+                mid: place(mid),
+                end: place(end),
+            },
+        }
+    }
+}
+
+/// Whether a contour's last primitive ends where its first starts.
+fn closes(contour: &[Primitive]) -> bool {
+    contour.last().map(Primitive::end) == contour.first().map(Primitive::start)
 }
 
 /// Why the contours cannot be drawn, under the argument path that names the
@@ -313,12 +354,56 @@ impl Role {
     }
 }
 
-fn check_contours(contours: &[Vec<Primitive>]) -> Result<Vec<Role>, Fault> {
+/// What the checks find: the closed loops the contours make, and each
+/// contour's role and the footprints whose Edge.Cuts close it.
+#[derive(Debug)]
+struct Checked {
+    loops: Loops,
+    roles: Vec<Role>,
+    footprints: Vec<Vec<String>>,
+}
+
+/// The checks the contours alone allow, made before the board is read.
+fn check_primitives(contours: &[Vec<Primitive>]) -> Result<(), Fault> {
     check_sizes(contours)?;
-    check_joints(contours)?;
-    let chords = chords(contours);
-    check_crossings(contours, &chords)?;
-    Ok(roles(contours, &chords))
+    check_joints(contours)
+}
+
+/// The checks of the loops the contours make with the board's footprints'
+/// Edge.Cuts lines and arcs.
+fn check_contours(
+    contours: &[Vec<Primitive>],
+    edges: &[FootprintEdge],
+    curves: &[FootprintCurve],
+) -> Result<Checked, Fault> {
+    let loops = close_contours(contours, edges, curves)?;
+    check_footprint_sizes(&loops, edges)?;
+    let chords = chords(&loops.primitives);
+    check_crossings(&loops, &chords, edges)?;
+    let loop_roles = roles(&loops.primitives, &chords);
+    let mut roles = vec![Role::Outline; contours.len()];
+    let mut footprints = vec![Vec::new(); contours.len()];
+    for (pieces, role) in loops.pieces.iter().zip(loop_roles) {
+        let mut owners: Vec<String> = Vec::new();
+        for piece in pieces {
+            if let Piece::Footprint(k) = *piece {
+                if !owners.contains(&edges[k].reference) {
+                    owners.push(edges[k].reference.clone());
+                }
+            }
+        }
+        for piece in pieces {
+            if let Piece::Drawn(i, 0) = *piece {
+                roles[i] = role;
+                footprints[i] = owners.clone();
+            }
+        }
+    }
+    Ok(Checked {
+        loops,
+        roles,
+        footprints,
+    })
 }
 
 fn check_sizes(contours: &[Vec<Primitive>]) -> Result<(), Fault> {
@@ -381,33 +466,20 @@ fn check_sizes(contours: &[Vec<Primitive>]) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Each primitive ends exactly where the next one starts. KiCad would bridge
-/// a gap of up to 0.01 mm (`DEFAULT_CHAINING_EPSILON_MM`); this tool closes none.
-fn check_joints(contours: &[Vec<Primitive>]) -> Result<(), Fault> {
-    for (i, contour) in contours.iter().enumerate() {
-        for (j, primitive) in contour.iter().enumerate() {
-            let next = (j + 1) % contour.len();
-            let (end, start) = (primitive.end(), contour[next].start());
-            if end != start {
-                let reason = if next == 0 {
-                    format!(
-                        "the contour does not close: it ends at {} and starts at {}, {} mm apart",
-                        point_text(end),
-                        point_text(start),
-                        mm_text(kicad_length(end, start))
-                    )
-                } else {
-                    format!(
-                        "it starts at {}, {} mm from where {} ends at {}",
-                        point_text(start),
-                        mm_text(kicad_length(end, start)),
-                        primitive_field((i, j)),
-                        point_text(end)
-                    )
-                };
+/// The footprints' lines and arcs in the loops, held to the sizes a drawn one
+/// is before any arc is divided into chords: KiCad's DRC measures every
+/// Edge.Cuts shape, footprints' included (`TestBoardOutlinesGraphicItems`).
+fn check_footprint_sizes(loops: &Loops, edges: &[FootprintEdge]) -> Result<(), Fault> {
+    for piece in loops.pieces.iter().flatten() {
+        if let Piece::Footprint(k) = *piece {
+            if let Err(fault) = check_sizes(&[vec![edges[k].geometry]]) {
                 return Err(Fault::new(
-                    format!("{}.start", primitive_field((i, next))),
-                    reason,
+                    "contours",
+                    format!(
+                        "{} closes a contour, but {}",
+                        edge_name(&edges[k]),
+                        fault.reason
+                    ),
                 ));
             }
         }
@@ -415,12 +487,208 @@ fn check_joints(contours: &[Vec<Primitive>]) -> Result<(), Fault> {
     Ok(())
 }
 
+/// Each primitive ends exactly where the next one starts. KiCad would bridge
+/// a gap of up to 0.01 mm (`DEFAULT_CHAINING_EPSILON_MM`); this tool closes none.
+/// How a contour closes is [`close_contours`]'s.
+fn check_joints(contours: &[Vec<Primitive>]) -> Result<(), Fault> {
+    for (i, contour) in contours.iter().enumerate() {
+        for (j, pair) in contour.windows(2).enumerate() {
+            let (end, start) = (pair[0].end(), pair[1].start());
+            if end != start {
+                return Err(Fault::new(
+                    format!("{}.start", primitive_field((i, j + 1))),
+                    format!(
+                        "it starts at {}, {} mm from where {} ends at {}",
+                        point_text(start),
+                        mm_text(kicad_length(end, start)),
+                        primitive_field((i, j)),
+                        point_text(end)
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Where a primitive of a loop comes from: a contour's own, or a footprint's
+/// Edge.Cuts line or arc by its index among the board's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Piece {
+    Drawn(usize, usize),
+    Footprint(usize),
+}
+
+/// The closed loops the contours make, each primitive followed in the loop's
+/// direction, with where it comes from.
+#[derive(Debug, Default)]
+struct Loops {
+    primitives: Vec<Vec<Primitive>>,
+    pieces: Vec<Vec<Piece>>,
+}
+
+fn edge_name(edge: &FootprintEdge) -> String {
+    let kind = match edge.geometry {
+        Primitive::Line { .. } => "line",
+        Primitive::Arc { .. } => "arc",
+    };
+    format!("{}'s Edge.Cuts {kind} {}", edge.reference, edge.uuid)
+}
+
+fn piece_name(piece: Piece, edges: &[FootprintEdge]) -> String {
+    match piece {
+        Piece::Drawn(i, j) => primitive_field((i, j)),
+        Piece::Footprint(k) => edge_name(&edges[k]),
+    }
+}
+
+/// The loops the contours make. A contour that closes by itself is one. A
+/// contour that does not goes on from its end through footprints' Edge.Cuts
+/// lines and arcs, each starting exactly where the last ends, to its own start
+/// or to another such contour's, which goes on in turn, as KiCad chains a
+/// footprint's Edge.Cuts that do not close into the board outline
+/// (`BuildBoardPolygonOutlines`). At every point exactly one way may go on,
+/// and no footprint's Edge.Cuts curve may end there: KiCad chains a curve by
+/// its ends as it chains a line or arc, and this tool follows no curve.
+fn close_contours(
+    contours: &[Vec<Primitive>],
+    edges: &[FootprintEdge],
+    curves: &[FootprintCurve],
+) -> Result<Loops, Fault> {
+    let start = |i: usize| contours[i][0].start();
+    let end = |i: usize| contours[i][contours[i].len() - 1].end();
+    let mut loops = Loops::default();
+    let mut placed = vec![false; contours.len()];
+    let mut taken = vec![false; edges.len()];
+    for first in 0..contours.len() {
+        if placed[first] {
+            continue;
+        }
+        let (mut primitives, mut pieces) = (Vec::new(), Vec::new());
+        let mut current = first;
+        loop {
+            placed[current] = true;
+            primitives.extend(contours[current].iter().copied());
+            pieces.extend((0..contours[current].len()).map(|j| Piece::Drawn(current, j)));
+            if closes(&contours[current]) {
+                break;
+            }
+            let mut at = end(current);
+            let mut from_footprint = false;
+            let next = loop {
+                if let Some(curve) = curves.iter().find(|curve| curve.ends.contains(&at)) {
+                    return Err(Fault::new(
+                        format!("contours[{current}]"),
+                        format!(
+                            "on the way on from its end, {}'s Edge.Cuts curve {} ends at {}; \
+                             KiCad chains a curve there as it chains a line or arc, and this \
+                             tool follows only lines and arcs",
+                            curve.reference,
+                            curve.uuid,
+                            point_text(at)
+                        ),
+                    ));
+                }
+                let edge_ways: Vec<usize> = (0..edges.len())
+                    .filter(|&k| {
+                        !taken[k]
+                            && (edges[k].geometry.start() == at || edges[k].geometry.end() == at)
+                    })
+                    .collect();
+                // A contour goes on into footprints' Edge.Cuts first.
+                let contour_ways: Vec<usize> = (0..contours.len())
+                    .filter(|&k| from_footprint && !closes(&contours[k]) && start(k) == at)
+                    .collect();
+                match (edge_ways.as_slice(), contour_ways.as_slice()) {
+                    (&[k], []) => {
+                        taken[k] = true;
+                        let geometry = edges[k].geometry;
+                        let geometry = if geometry.start() == at {
+                            geometry
+                        } else {
+                            geometry.reversed()
+                        };
+                        at = geometry.end();
+                        primitives.push(geometry);
+                        pieces.push(Piece::Footprint(k));
+                        from_footprint = true;
+                    }
+                    ([], &[k]) => break k,
+                    ([], []) if !from_footprint => return Err(open_end(contours, edges, current)),
+                    ([], []) => {
+                        return Err(Fault::new(
+                            format!("contours[{current}]"),
+                            format!(
+                                "from its end, footprints' Edge.Cuts lead to {}, where no open \
+                                 contour starts and no other Edge.Cuts line or arc of a \
+                                 footprint ends",
+                                point_text(at)
+                            ),
+                        ))
+                    }
+                    _ => {
+                        let ways: Vec<String> = edge_ways
+                            .iter()
+                            .map(|&k| edge_name(&edges[k]))
+                            .chain(contour_ways.iter().map(|k| format!("contours[{k}]")))
+                            .collect();
+                        return Err(Fault::new(
+                            format!("contours[{current}]"),
+                            format!(
+                                "more than one way goes on from its end: {} all meet at {}",
+                                ways.join(", "),
+                                point_text(at)
+                            ),
+                        ));
+                    }
+                }
+            };
+            if next == first {
+                break;
+            }
+            current = next;
+        }
+        loops.primitives.push(primitives);
+        loops.pieces.push(pieces);
+    }
+    Ok(loops)
+}
+
+/// The refusal of a contour whose end no footprint's Edge.Cuts line or arc
+/// meets, naming the nearest end one has.
+fn open_end(contours: &[Vec<Primitive>], edges: &[FootprintEdge], i: usize) -> Fault {
+    let (end, start) = (
+        contours[i][contours[i].len() - 1].end(),
+        contours[i][0].start(),
+    );
+    let mut reason = format!(
+        "the contour does not close: it ends at {} and starts at {}, {} mm apart",
+        point_text(end),
+        point_text(start),
+        mm_text(kicad_length(end, start))
+    );
+    let nearest = edges
+        .iter()
+        .flat_map(|edge| [(edge, edge.geometry.start()), (edge, edge.geometry.end())])
+        .min_by_key(|&(_, point)| kicad_length(end, point));
+    if let Some((edge, point)) = nearest {
+        reason.push_str(&format!(
+            "; no Edge.Cuts line or arc of a footprint ends there, the nearest end being {} at \
+             {}, {} mm away",
+            edge_name(edge),
+            point_text(point),
+            mm_text(kicad_length(end, point))
+        ));
+    }
+    Fault::new(format!("{}.start", primitive_field((i, 0))), reason)
+}
+
 /// One straight piece of a primitive: a line, or a chord of an arc.
 #[derive(Debug, Clone, Copy)]
 struct Chord {
     a: Point,
     b: Point,
-    /// The contour and primitive it belongs to.
+    /// The loop and primitive it belongs to.
     at: (usize, usize),
 }
 
@@ -618,10 +886,10 @@ fn contact(c: &Chord, d: &Chord, joints: &[Point]) -> Option<Point> {
     Some(meeting_point((c.a, c.b), (d.a, d.b)))
 }
 
-/// No two primitives cross or touch, in one contour or across two, except
+/// No two primitives cross or touch, in one loop or across two, except
 /// neighbours at their shared joint. Arcs are followed by their chords, swept
 /// in x order as KiCad sweeps its own (`checkSelfIntersections`).
-fn check_crossings(contours: &[Vec<Primitive>], chords: &[Chord]) -> Result<(), Fault> {
+fn check_crossings(loops: &Loops, chords: &[Chord], edges: &[FootprintEdge]) -> Result<(), Fault> {
     let mut order: Vec<usize> = (0..chords.len()).collect();
     order.sort_by_key(|&k| chords[k].x_range().0);
     for (n, &k) in order.iter().enumerate() {
@@ -636,21 +904,23 @@ fn check_crossings(contours: &[Vec<Primitive>], chords: &[Chord]) -> Result<(), 
             if c.at == d.at || d_y.0 > c_y.1 || c_y.0 > d_y.1 {
                 continue;
             }
-            if let Some(point) = contact(c, d, &shared_joints(contours, c.at, d.at)) {
-                let (first, second) = if c.at < d.at {
-                    (c.at, d.at)
-                } else {
-                    (d.at, c.at)
-                };
-                return Err(Fault::new(
-                    primitive_field(first),
+            if let Some(point) = contact(c, d, &shared_joints(&loops.primitives, c.at, d.at)) {
+                let piece = |at: (usize, usize)| loops.pieces[at.0][at.1];
+                let (first, second) = (piece(c.at).min(piece(d.at)), piece(c.at).max(piece(d.at)));
+                let reason = |subject: &str| {
                     format!(
-                        "it crosses or touches {} at {}; contours may meet only where one \
+                        "{subject} crosses or touches {} at {}; contours may meet only where one \
                          primitive ends and the next starts",
-                        primitive_field(second),
+                        piece_name(second, edges),
                         point_text(point)
-                    ),
-                ));
+                    )
+                };
+                return Err(match first {
+                    Piece::Drawn(i, j) => Fault::new(primitive_field((i, j)), reason("it")),
+                    Piece::Footprint(_) => {
+                        Fault::new("contours", reason(&piece_name(first, edges)))
+                    }
+                });
             }
         }
     }
@@ -737,6 +1007,28 @@ struct EdgeCuts {
     /// Shapes footprints own on Edge.Cuts, which KiCad adds to the outline
     /// and this tool leaves alone.
     footprint_shapes: usize,
+    /// The lines and arcs among them, which may close a contour.
+    footprint_edges: Vec<FootprintEdge>,
+    /// The curves among them, which no contour's way on may meet.
+    footprint_curves: Vec<FootprintCurve>,
+}
+
+/// A line or an arc a footprint owns on Edge.Cuts, where KiCad places it on
+/// the board.
+#[derive(Debug, Clone)]
+struct FootprintEdge {
+    reference: String,
+    uuid: String,
+    geometry: Primitive,
+}
+
+/// The ends of a curve a footprint owns on Edge.Cuts, where KiCad places
+/// them on the board.
+#[derive(Debug, Clone)]
+struct FootprintCurve {
+    reference: String,
+    uuid: String,
+    ends: [Point; 2],
 }
 
 fn node_point(node: &SexpNode, tag: &str) -> Option<Point> {
@@ -746,11 +1038,11 @@ fn node_point(node: &SexpNode, tag: &str) -> Option<Point> {
 
 fn shape_geometry(node: &SexpNode) -> Option<Primitive> {
     match node.head()? {
-        "gr_line" => Some(Primitive::Line {
+        "gr_line" | "fp_line" => Some(Primitive::Line {
             start: node_point(node, "start")?,
             end: node_point(node, "end")?,
         }),
-        "gr_arc" => Some(Primitive::Arc {
+        "gr_arc" | "fp_arc" => Some(Primitive::Arc {
             start: node_point(node, "start")?,
             mid: node_point(node, "mid")?,
             end: node_point(node, "end")?,
@@ -763,11 +1055,56 @@ fn on_edge_cuts(node: &SexpNode) -> bool {
     node.find_str("layer") == Some(EDGE_CUTS)
 }
 
+/// Where KiCad places a footprint-local point when it reads the board: turned
+/// by the footprint's angle, then moved to its position (`parsePCB_SHAPE`).
+fn footprint_place(footprint: &SexpNode) -> Option<impl Fn(Point) -> Point> {
+    let at = footprint.find("at")?;
+    let (x, y) = (mm_to_nm(at.get_f64(1)?), mm_to_nm(at.get_f64(2)?));
+    let angle = at.get_f64(3).unwrap_or(0.0);
+    Some(move |(px, py): Point| {
+        let (px, py) = rotate_point(px, py, angle);
+        (px + x, py + y)
+    })
+}
+
+/// A footprint's Edge.Cuts line or arc where KiCad places it when it reads
+/// the board. `None` for another shape.
+fn footprint_edge(footprint: &SexpNode, shape: &SexpNode) -> Option<FootprintEdge> {
+    let geometry = shape_geometry(shape)?.map(footprint_place(footprint)?);
+    Some(FootprintEdge {
+        reference: footprint_reference(footprint).unwrap_or_default(),
+        uuid: shape.find_str("uuid").unwrap_or_default().to_string(),
+        geometry,
+    })
+}
+
+/// A footprint's Edge.Cuts curve by its ends, the first and last of its four
+/// `pts` (`parsePCB_SHAPE`), where KiCad places them. `None` for another
+/// shape.
+fn footprint_curve(footprint: &SexpNode, shape: &SexpNode) -> Option<FootprintCurve> {
+    if shape.head()? != "fp_curve" {
+        return None;
+    }
+    let pts = shape.find("pts")?.find_all("xy");
+    let &[start, _, _, end] = pts.as_slice() else {
+        return None;
+    };
+    let point = |xy: &SexpNode| Some((mm_to_nm(xy.get_f64(1)?), mm_to_nm(xy.get_f64(2)?)));
+    let place = footprint_place(footprint)?;
+    Some(FootprintCurve {
+        reference: footprint_reference(footprint).unwrap_or_default(),
+        uuid: shape.find_str("uuid").unwrap_or_default().to_string(),
+        ends: [place(point(start)?), place(point(end)?)],
+    })
+}
+
 /// The Edge.Cuts shapes of a board's text: the saved file, or the board KiCad
 /// holds, as KiCad serialises it.
 fn read_edge_cuts(content: &str) -> EdgeCuts {
     let mut shapes = Vec::new();
     let mut footprint_shapes = 0;
+    let mut footprint_edges = Vec::new();
+    let mut footprint_curves = Vec::new();
     for (start, end) in find_direct_child_blocks(content, "kicad_pcb") {
         let block = &content[start..end];
         if !block.contains(EDGE_CUTS) {
@@ -778,17 +1115,17 @@ fn read_edge_cuts(content: &str) -> EdgeCuts {
         };
         if tag == "footprint" {
             if let Ok(footprint) = parse_sexp(block) {
-                footprint_shapes += footprint
-                    .children()
-                    .unwrap_or_default()
-                    .iter()
-                    .filter(|child| {
-                        child
-                            .head()
-                            .is_some_and(|head| FOOTPRINT_SHAPE_TAGS.contains(&head))
-                            && on_edge_cuts(child)
-                    })
-                    .count();
+                for child in footprint.children().unwrap_or_default() {
+                    if child
+                        .head()
+                        .is_some_and(|head| FOOTPRINT_SHAPE_TAGS.contains(&head))
+                        && on_edge_cuts(child)
+                    {
+                        footprint_shapes += 1;
+                        footprint_edges.extend(footprint_edge(&footprint, child));
+                        footprint_curves.extend(footprint_curve(&footprint, child));
+                    }
+                }
             }
             continue;
         }
@@ -812,6 +1149,8 @@ fn read_edge_cuts(content: &str) -> EdgeCuts {
     EdgeCuts {
         shapes,
         footprint_shapes,
+        footprint_edges,
+        footprint_curves,
     }
 }
 
@@ -838,13 +1177,24 @@ fn plan_revision(
             digest.update(format!("{primitive:?}").as_bytes());
         }
     }
+    // A contour footprints close rests on their Edge.Cuts too.
+    if !contours.iter().all(|contour| closes(contour)) {
+        for edge in &existing.footprint_edges {
+            digest.update([2]);
+            digest.update(format!("{edge:?}").as_bytes());
+        }
+        for curve in &existing.footprint_curves {
+            digest.update([3]);
+            digest.update(format!("{curve:?}").as_bytes());
+        }
+    }
     Ok(format!("sha256:{}", encode_hex(&digest.finalize())))
 }
 
 /// The answer both paths give, before what applying adds to it.
 fn plan_body(
     contours: &[Vec<Primitive>],
-    roles: &[Role],
+    checked: &Checked,
     existing: &EdgeCuts,
     revision: &str,
     dry_run: bool,
@@ -855,17 +1205,24 @@ fn plan_body(
             .filter(|primitive| matches!(primitive, Primitive::Arc { .. }) == arcs)
             .count()
     };
-    let (x_min, y_min, x_max, y_max) = bounds(contours);
+    let (x_min, y_min, x_max, y_max) = bounds(&checked.loops.primitives);
     let round = |nm: f64| nm.round() / 1e6;
+    let rows = contours.iter().enumerate().map(|(i, contour)| {
+        let mut row = json!({
+            "role": checked.roles[i].as_str(),
+            "line_count": count(contour, false),
+            "arc_count": count(contour, true),
+        });
+        if !checked.footprints[i].is_empty() {
+            row["references"] = json!(checked.footprints[i]);
+        }
+        row
+    });
     let body = json!({
         "dry_run": dry_run,
         "plan_revision": revision,
         "contour_count": contours.len(),
-        "contours": contours.iter().zip(roles).map(|(contour, role)| json!({
-            "role": role.as_str(),
-            "line_count": count(contour, false),
-            "arc_count": count(contour, true),
-        })).collect::<Vec<_>>(),
+        "contours": rows.collect::<Vec<_>>(),
         "line_count": contours.iter().map(|contour| count(contour, false)).sum::<usize>(),
         "arc_count": contours.iter().map(|contour| count(contour, true)).sum::<usize>(),
         "x_min": round(x_min), "y_min": round(y_min),
@@ -1028,17 +1385,12 @@ async fn handle_replace_board_outline(
         Ok(contours) => contours,
         Err(fault) => return Ok(fault.into_result()),
     };
-    let roles = match check_contours(&contours) {
-        Ok(roles) => roles,
-        Err(fault) => return Ok(fault.into_result()),
-    };
+    if let Err(fault) = check_primitives(&contours) {
+        return Ok(fault.into_result());
+    }
 
-    let (live_path, live_contours, live_roles, live_expected) = (
-        board_path.clone(),
-        contours.clone(),
-        roles.clone(),
-        expected.clone(),
-    );
+    let (live_path, live_contours, live_expected) =
+        (board_path.clone(), contours.clone(), expected.clone());
     let attempt = attempt_ipc_write_in(
         ctx,
         &board_path,
@@ -1049,7 +1401,6 @@ async fn handle_replace_board_outline(
                 document,
                 &live_path,
                 &live_contours,
-                &live_roles,
                 live_expected.as_deref().filter(|_| !dry_run),
             )
         },
@@ -1061,7 +1412,6 @@ async fn handle_replace_board_outline(
         BoardWrite::File(reason) => replace_in_file(
             &board_path,
             &contours,
-            &roles,
             expected.as_deref().filter(|_| !dry_run),
             &reason,
         ),
@@ -1075,13 +1425,20 @@ fn replace_live(
     document: kiapi::common::types::DocumentSpecifier,
     board_path: &Path,
     contours: &[Vec<Primitive>],
-    roles: &[Role],
     expected: Option<&str>,
 ) -> anyhow::Result<CallToolResult> {
     let before = client.save_document_to_string_in(document.clone())?;
     let existing = read_edge_cuts(&before);
+    let checked = match check_contours(
+        contours,
+        &existing.footprint_edges,
+        &existing.footprint_curves,
+    ) {
+        Ok(checked) => checked,
+        Err(fault) => return Ok(fault.into_result()),
+    };
     let revision = plan_revision(board_path, "ipc", &before, &existing, contours)?;
-    let mut body = plan_body(contours, roles, &existing, &revision, expected.is_none());
+    let mut body = plan_body(contours, &checked, &existing, &revision, expected.is_none());
     body.insert("source".to_string(), json!("ipc"));
     let Some(expected) = expected else {
         return Ok(CallToolResult::json(&body));
@@ -1172,14 +1529,21 @@ fn replace_live(
 fn replace_in_file(
     board_path: &Path,
     contours: &[Vec<Primitive>],
-    roles: &[Role],
     expected: Option<&str>,
     reason: &NoLiveBoard,
 ) -> anyhow::Result<CallToolResult> {
     let content = read_consistent(board_path)?;
     let existing = read_edge_cuts(&content);
+    let checked = match check_contours(
+        contours,
+        &existing.footprint_edges,
+        &existing.footprint_curves,
+    ) {
+        Ok(checked) => checked,
+        Err(fault) => return Ok(fault.into_result()),
+    };
     let revision = plan_revision(board_path, "file", &content, &existing, contours)?;
-    let mut body = plan_body(contours, roles, &existing, &revision, expected.is_none());
+    let mut body = plan_body(contours, &checked, &existing, &revision, expected.is_none());
     body.insert("source".to_string(), json!("file"));
     body.insert("fallback_reason".to_string(), reason.evidence());
     let Some(expected) = expected else {
@@ -1297,7 +1661,14 @@ mod tests {
     }
 
     fn checked(contours: Value) -> Result<Vec<Role>, Fault> {
-        check_contours(&parse_contours(&contours)?)
+        closed_through(contours, &[]).map(|checked| checked.roles)
+    }
+
+    /// The checks of `contours` on a board whose footprints own `edges`.
+    fn closed_through(contours: Value, edges: &[FootprintEdge]) -> Result<Checked, Fault> {
+        let contours = parse_contours(&contours)?;
+        check_primitives(&contours)?;
+        check_contours(&contours, edges, &[])
     }
 
     fn refusal(contours: Value) -> Fault {
@@ -1365,6 +1736,247 @@ mod tests {
         ]]));
         assert_eq!(fault.field, "contours[0][0].start");
         assert!(fault.reason.contains("does not close"), "{}", fault.reason);
+    }
+
+    // ─── Closed through footprints ───────────────────────────────────────────
+
+    /// `reference`'s Edge.Cuts lines and arcs where KiCad places them, named
+    /// `<reference>-<index>`.
+    fn footprint(reference: &str, primitives: Value) -> Vec<FootprintEdge> {
+        let mut contours = parse_contours(&json!([primitives])).unwrap();
+        contours
+            .remove(0)
+            .into_iter()
+            .enumerate()
+            .map(|(k, geometry)| FootprintEdge {
+                reference: reference.to_string(),
+                uuid: format!("{reference}-{k}"),
+                geometry,
+            })
+            .collect()
+    }
+
+    /// A card edge: the tongue from x0 to x1 on the board edge y, `depth` deep,
+    /// its lines listed out of order and two of them drawn backwards.
+    fn tongue(reference: &str, x0: f64, x1: f64, y: f64, depth: f64) -> Vec<FootprintEdge> {
+        footprint(
+            reference,
+            json!([
+                line((x1, y + depth), (x0, y + depth)),
+                line((x0, y), (x0, y + depth)),
+                line((x1, y), (x1, y + depth))
+            ]),
+        )
+    }
+
+    /// The 100 x 50 board around a tongue from x 20 to 80 on its bottom edge,
+    /// drawn from the tongue's right end to its left.
+    fn around_a_tongue() -> Value {
+        json!([
+            line((80.0, 50.0), (100.0, 50.0)),
+            line((100.0, 50.0), (100.0, 0.0)),
+            line((100.0, 0.0), (0.0, 0.0)),
+            line((0.0, 0.0), (0.0, 50.0)),
+            line((0.0, 50.0), (20.0, 50.0))
+        ])
+    }
+
+    #[test]
+    fn a_contour_closes_through_a_footprints_edge_cuts() {
+        let edges = tongue("J1", 20.0, 80.0, 50.0, 5.0);
+        let checked = closed_through(json!([around_a_tongue()]), &edges).unwrap();
+        assert_eq!(checked.roles, [Role::Outline]);
+        assert_eq!(checked.footprints, [["J1"]]);
+        assert_eq!(
+            checked.loops.pieces[0][5..],
+            [
+                Piece::Footprint(1),
+                Piece::Footprint(0),
+                Piece::Footprint(2)
+            ]
+        );
+        assert_eq!(
+            bounds(&checked.loops.primitives),
+            (0.0, 0.0, 100_000_000.0, 55_000_000.0)
+        );
+    }
+
+    #[test]
+    fn contours_close_through_several_footprints_into_one_outline() {
+        let mut edges = tongue("J1", 20.0, 80.0, 50.0, 5.0);
+        edges.extend(tongue("J2", 30.0, 70.0, 0.0, -5.0));
+        let checked = closed_through(
+            json!([
+                [
+                    line((80.0, 50.0), (100.0, 50.0)),
+                    line((100.0, 50.0), (100.0, 0.0)),
+                    line((100.0, 0.0), (70.0, 0.0))
+                ],
+                circle(50.0, 25.0, 5.0),
+                [
+                    line((30.0, 0.0), (0.0, 0.0)),
+                    line((0.0, 0.0), (0.0, 50.0)),
+                    line((0.0, 50.0), (20.0, 50.0))
+                ]
+            ]),
+            &edges,
+        )
+        .unwrap();
+        assert_eq!(checked.roles, [Role::Outline, Role::Cutout, Role::Outline]);
+        assert_eq!(
+            checked.footprints,
+            [vec!["J2", "J1"], vec![], vec!["J2", "J1"]]
+        );
+        assert_eq!(checked.loops.primitives.len(), 2);
+    }
+
+    #[test]
+    fn an_end_off_a_footprints_edge_cuts_is_refused_naming_the_nearest() {
+        let mut contour = around_a_tongue();
+        contour[4] = line((0.0, 50.0), (20.000001, 50.0));
+        let fault = closed_through(json!([contour]), &tongue("J1", 20.0, 80.0, 50.0, 5.0))
+            .expect_err("a nanometre off is refused");
+        assert_eq!(fault.field, "contours[0][0].start");
+        assert!(
+            fault.reason.contains(
+                "the nearest end being J1's Edge.Cuts line J1-1 at (20, 50), 0.000001 mm away"
+            ),
+            "{}",
+            fault.reason
+        );
+    }
+
+    /// They lead to where only a contour that closes by itself starts.
+    #[test]
+    fn footprints_edge_cuts_leading_nowhere_are_refused() {
+        let mut edges = tongue("J1", 20.0, 80.0, 50.0, 5.0);
+        edges.pop();
+        let fault = closed_through(
+            json!([around_a_tongue(), rectangle(80.0, 55.0, 90.0, 60.0)]),
+            &edges,
+        )
+        .expect_err("a tongue missing its side closes nothing");
+        assert_eq!(fault.field, "contours[0]");
+        assert!(
+            fault.reason.contains("lead to (80, 55)"),
+            "{}",
+            fault.reason
+        );
+    }
+
+    #[test]
+    fn a_fork_in_the_way_on_is_refused() {
+        let mut edges = tongue("J1", 20.0, 80.0, 50.0, 5.0);
+        edges.extend(footprint("J3", json!([line((20.0, 50.0), (10.0, 55.0))])));
+        let fault = closed_through(json!([around_a_tongue()]), &edges)
+            .expect_err("two ways on are refused");
+        assert_eq!(fault.field, "contours[0]");
+        assert!(
+            fault.reason.contains(
+                "J1's Edge.Cuts line J1-1, J3's Edge.Cuts line J3-0 all meet at (20, 50)"
+            ),
+            "{}",
+            fault.reason
+        );
+    }
+
+    #[test]
+    fn footprints_edge_cuts_crossing_each_other_are_refused() {
+        let edges = footprint(
+            "J1",
+            json!([
+                line((20.0, 50.0), (80.0, 55.0)),
+                line((80.0, 55.0), (20.0, 55.0)),
+                line((20.0, 55.0), (80.0, 50.0))
+            ]),
+        );
+        let fault = closed_through(json!([around_a_tongue()]), &edges)
+            .expect_err("a crossed tongue is refused");
+        assert_eq!(fault.field, "contours");
+        assert!(
+            fault
+                .reason
+                .contains("J1's Edge.Cuts line J1-0 crosses or touches J1's Edge.Cuts line J1-2"),
+            "{}",
+            fault.reason
+        );
+    }
+
+    #[test]
+    fn contours_meeting_with_no_footprint_between_are_refused() {
+        let fault = refusal(json!([
+            [
+                line((0.0, 0.0), (10.0, 0.0)),
+                line((10.0, 0.0), (10.0, 10.0))
+            ],
+            [
+                line((10.0, 10.0), (0.0, 10.0)),
+                line((0.0, 10.0), (0.0, 0.0))
+            ]
+        ]));
+        assert_eq!(fault.field, "contours[0][0].start");
+        assert!(fault.reason.contains("does not close"), "{}", fault.reason);
+    }
+
+    #[test]
+    fn a_contour_crossing_the_footprint_edge_cuts_that_close_it_is_refused() {
+        let mut contour = around_a_tongue();
+        contour[4] = line((0.0, 50.0), (50.0, 60.0));
+        contour
+            .as_array_mut()
+            .unwrap()
+            .push(line((50.0, 60.0), (20.0, 50.0)));
+        let fault = closed_through(json!([contour]), &tongue("J1", 20.0, 80.0, 50.0, 5.0))
+            .expect_err("crossing the tongue is refused");
+        assert!(fault.field.starts_with("contours[0]["), "{}", fault.field);
+        assert!(
+            fault
+                .reason
+                .contains("crosses or touches J1's Edge.Cuts line"),
+            "{}",
+            fault.reason
+        );
+    }
+
+    /// A footprint's line or arc that closes a contour is held to the sizes a
+    /// drawn one is; one that closes none is not checked.
+    #[test]
+    fn footprints_edge_cuts_kicad_cannot_hold_are_refused_where_they_close_a_contour() {
+        let shallow = tongue("J1", 20.0, 80.0, 50.0, 0.001);
+        let fault = closed_through(json!([around_a_tongue()]), &shallow)
+            .expect_err("a side of 0.001 mm is refused");
+        assert_eq!(fault.field, "contours");
+        assert!(
+            fault.reason.contains(
+                "J1's Edge.Cuts line J1-1 closes a contour, but the line is 0.001 mm long"
+            ),
+            "{}",
+            fault.reason
+        );
+        assert!(closed_through(json!([rectangle(0.0, 0.0, 10.0, 10.0)]), &shallow).is_ok());
+
+        // As in `an_arc_whose_centre_kicad_cannot_hold_is_refused`: chords
+        // within 0.001 mm of it would never end.
+        let straight = footprint(
+            "J2",
+            json!([arc((0.0, 0.0), (50.0, 0.000001), (100.000001, 0.000002))]),
+        );
+        let fault = closed_through(
+            json!([[
+                line((100.000001, 0.000002), (100.0, 10.0)),
+                line((100.0, 10.0), (0.0, 0.0))
+            ]]),
+            &straight,
+        )
+        .expect_err("an arc whose centre KiCad cannot hold is refused");
+        assert_eq!(fault.field, "contours");
+        assert!(
+            fault
+                .reason
+                .contains("J2's Edge.Cuts arc J2-0 closes a contour, but the arc is so nearly"),
+            "{}",
+            fault.reason
+        );
     }
 
     #[test]
@@ -1596,6 +2208,42 @@ mod tests {
     /// with a slot on Edge.Cuts, and texts on F.SilkS and Edge.Cuts.
     const BOARD: &str = include_str!("../../tests/fixtures/board_outline_kicad10.kicad_pcb");
 
+    /// Boards KiCad 10.0.8 saved whose only Edge.Cuts are MECH1's, a footprint
+    /// at (100, 100) drawing an outline of 11 lines and 8 arcs and a cut-out
+    /// (issue #27). In `OPEN_OUTLINE` its outline lacks the right edge from
+    /// (170, 53) to (170, 147); `MECH1_ROTATED` turns it 30°, `MECH1_BACK`
+    /// flips it and turns it 150°.
+    const OPEN_OUTLINE: &str = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/footprint_outline_kicad10/open_outline.kicad_pcb"
+    );
+    const MECH1_ROTATED: &str = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/footprint_outline_kicad10/mech1_rotated.kicad_pcb"
+    );
+    const MECH1_BACK: &str = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/footprint_outline_kicad10/mech1_back.kicad_pcb"
+    );
+    /// CURVE1 alone at (100, 100): its Edge.Cuts are a 20 mm square whose left
+    /// side is a Bézier, from (90, 110) to (90, 90).
+    const CURVE_OUTLINE: &str = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/footprint_outline_kicad10/curve_outline.kicad_pcb"
+    );
+
+    /// The edge `OPEN_OUTLINE` lacks.
+    fn right_edge() -> Value {
+        json!([[line((170.0, 53.0), (170.0, 147.0))]])
+    }
+
+    /// `OPEN_OUTLINE` with MECH1 turned half a turn about (170, 100), the
+    /// middle of the edge it lacks, to (240, 100): its outline's ends swap
+    /// places, and it closes the same right edge around another shape. Only
+    /// the footprint's place changes: pcbnew 10.0.8 holding this text saves
+    /// MECH1's lines and arcs with the same points, in another order.
+    fn turned_open_outline() -> String {
+        let at = "\t\t(at 100 100)\n";
+        assert_eq!(OPEN_OUTLINE.matches(at).count(), 1);
+        OPEN_OUTLINE.replace(at, "\t\t(at 240 100 180)\n")
+    }
+
     /// The outline's four lines and four arcs in `BOARD`, in file order.
     const OUTLINE: [&str; 8] = [
         "80edbc7e-cfe2-4a25-8a20-50f6482b355a",
@@ -1773,6 +2421,178 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&board).unwrap(), BOARD);
     }
 
+    /// The boxes KiCad 10.0.8 gives MECH1's outline and its cut-out once it
+    /// has read each board (`footprint_outline_kicad10/README.md`, *Oracle*).
+    /// The outline is symmetric about MECH1's origin and the cut-out is not,
+    /// so the cut-out's box shows a flip read the wrong way round.
+    #[test]
+    fn footprint_edge_cuts_are_read_where_kicad_places_them() {
+        type Bounds = (f64, f64, f64, f64);
+        let mm = |(x0, y0, x1, y1): Bounds| (x0 / 1e6, y0 / 1e6, x1 / 1e6, y1 / 1e6);
+        let inside = |(x0, y0, x1, y1): Bounds, k: Bounds| {
+            x0 >= k.0 - 1e-6 && y0 >= k.1 - 1e-6 && x1 <= k.2 + 1e-6 && y1 <= k.3 + 1e-6
+        };
+        for (name, board, outline, cut_out) in [
+            (
+                "turned",
+                MECH1_ROTATED,
+                (15.476298, 22.796806, 184.523702, 177.203194),
+                (78.21171, 114.118624, 102.147274, 131.862137),
+            ),
+            (
+                "flipped and turned",
+                MECH1_BACK,
+                (15.476298, 22.796806, 184.523701, 177.203193),
+                (97.852725, 114.118624, 121.788291, 131.862136),
+            ),
+        ] {
+            let edges = read_edge_cuts(board).footprint_edges;
+            assert_eq!(edges.len(), 27, "{name}");
+            assert!(edges.iter().all(|edge| edge.reference == "MECH1"), "{name}");
+            let geometry: Vec<Primitive> = edges.iter().map(|edge| edge.geometry).collect();
+            let cut: Vec<Primitive> = geometry
+                .iter()
+                .copied()
+                .filter(|&primitive| inside(mm(bounds(&[vec![primitive]])), cut_out))
+                .collect();
+            assert_eq!(cut.len(), 8, "{name}: the cut-out's lines and arcs");
+            for (read, kicad) in [
+                (mm(bounds(&[geometry])), outline),
+                (mm(bounds(&[cut])), cut_out),
+            ] {
+                assert!(
+                    inside(read, kicad) && inside(kicad, read),
+                    "{name}: {read:?} for {kicad:?}"
+                );
+            }
+        }
+    }
+
+    /// CURVE1's lines lead from (90, 90) round to (90, 110), closing a contour
+    /// drawn on their left, and its Bézier ends on both points.
+    #[test]
+    fn a_footprints_edge_cuts_curve_on_the_way_on_is_refused() {
+        let footprints = read_edge_cuts(CURVE_OUTLINE);
+        let contours = parse_contours(&json!([[
+            line((90.0, 110.0), (60.0, 110.0)),
+            line((60.0, 110.0), (60.0, 90.0)),
+            line((60.0, 90.0), (90.0, 90.0))
+        ]]))
+        .unwrap();
+        let fault = check_contours(
+            &contours,
+            &footprints.footprint_edges,
+            &footprints.footprint_curves,
+        )
+        .expect_err("the curve meets the way on");
+        assert_eq!(fault.field, "contours[0]");
+        assert!(
+            fault.reason.contains(
+                "CURVE1's Edge.Cuts curve 5ce0a107-aac4-465e-9ad5-2dc21f53ecce ends at (90, 90)"
+            ),
+            "{}",
+            fault.reason
+        );
+    }
+
+    /// A plan footprints close goes stale when a curve of theirs moves, as
+    /// when a line or arc does.
+    #[test]
+    fn a_footprints_curve_is_in_an_open_contours_plan_revision() {
+        let (_dir, board) = board_file(CURVE_OUTLINE);
+        let moved = CURVE_OUTLINE.replace("(xy -10 10) (xy -15 5)", "(xy -10 11) (xy -15 5)");
+        assert_ne!(moved, CURVE_OUTLINE);
+        let open = parse_contours(&json!([[line((0.0, 0.0), (10.0, 0.0))]])).unwrap();
+        let revision =
+            |text: &str| plan_revision(&board, "file", text, &read_edge_cuts(text), &open).unwrap();
+        assert_ne!(revision(CURVE_OUTLINE), revision(&moved));
+    }
+
+    #[tokio::test]
+    async fn an_outline_a_footprint_closes_is_drawn_and_read_back() {
+        let (_dir, board) = board_file(OPEN_OUTLINE);
+        let ctx = file_ctx();
+        let plan = body(&call(json!({"board": board, "contours": right_edge()}), &ctx).await);
+        assert_eq!(
+            plan["contours"],
+            json!([{"role": "outline", "line_count": 1, "arc_count": 0, "references": ["MECH1"]}]),
+            "{plan}"
+        );
+        assert_eq!(
+            [
+                &plan["x_min"],
+                &plan["y_min"],
+                &plan["x_max"],
+                &plan["y_max"]
+            ],
+            [&json!(30.0), &json!(50.0), &json!(170.0), &json!(150.0)]
+        );
+        assert_eq!(plan["replaced_count"], 0);
+        assert_eq!(plan["footprint_edge_cuts_count"], 26);
+
+        let result = call(
+            json!({
+                "board": board,
+                "contours": right_edge(),
+                "dry_run": false,
+                "expected_plan_revision": plan["plan_revision"]
+            }),
+            &ctx,
+        )
+        .await;
+        assert!(!result.is_error, "{}", body(&result));
+        assert_eq!(body(&result)["readback_verified"], true);
+        let after = std::fs::read_to_string(&board).unwrap();
+        assert_eq!(read_edge_cuts(&after).shapes.len(), 1);
+        assert!(after.contains("(start 170 53)"), "{after}");
+    }
+
+    /// A plan for contours that close by themselves rests on no footprint's
+    /// Edge.Cuts.
+    #[tokio::test]
+    async fn a_footprint_turned_after_the_dry_run_leaves_a_closed_plan_standing() {
+        let (_dir, board) = board_file(OPEN_OUTLINE);
+        let ctx = file_ctx();
+        let contours = json!([rectangle(0.0, 0.0, 10.0, 10.0)]);
+        let plan = body(&call(json!({"board": board, "contours": contours}), &ctx).await);
+        std::fs::write(&board, turned_open_outline()).unwrap();
+        let result = call(
+            json!({
+                "board": board,
+                "contours": contours,
+                "dry_run": false,
+                "expected_plan_revision": plan["plan_revision"]
+            }),
+            &ctx,
+        )
+        .await;
+        assert!(!result.is_error, "{}", body(&result));
+    }
+
+    #[tokio::test]
+    async fn a_served_end_off_a_footprints_edge_cuts_is_refused_without_a_report() {
+        let (_dir, board) = board_file(OPEN_OUTLINE);
+        let (is_error, answer, captured) = crate::test_support::served_tool(
+            "replace_board_outline",
+            json!({
+                "board": board,
+                "contours": [[line((170.0, 53.0), (170.0, 147.000001))]]
+            }),
+        )
+        .await;
+        assert!(is_error, "{answer}");
+        assert_eq!(answer["error"]["kind"], "invalid_argument", "{answer}");
+        assert_eq!(answer["error"]["field"], "contours[0][0].start", "{answer}");
+        assert!(
+            answer
+                .to_string()
+                .contains("at (170, 147), 0.000001 mm away"),
+            "{answer}"
+        );
+        assert_eq!(captured, 0, "{answer}");
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), OPEN_OUTLINE);
+    }
+
     /// KiCad's DRC reads what the tool writes over `BOARD`'s outline as a
     /// valid outline, and KiCad's own load and save, which stores each arc as
     /// creating one over IPC does, keeps every primitive within the
@@ -1881,6 +2701,51 @@ mod tests {
                 );
             }
             assert_eq!(readback_mismatch(&drawn, &after), None, "{name}");
+        }
+    }
+
+    /// KiCad's DRC finds MECH1's outline open, and closed once the tool has
+    /// drawn the edge it lacks, with MECH1 as saved and turned half a turn.
+    ///
+    ///     KICAD_CLI=… cargo test -p copperpour-core --lib kicad_closes_the_outline -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "needs a real kicad-cli on PATH"]
+    async fn kicad_closes_the_outline_a_footprint_and_the_drawn_edge_make() {
+        let cli = std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".to_string());
+        let malformed = |board: std::path::PathBuf| {
+            let cli = cli.clone();
+            async move {
+                let report = crate::tools::cli::run_drc(&cli, &board, false)
+                    .await
+                    .expect("kicad-cli pcb drc");
+                report
+                    .all()
+                    .filter(|violation| violation.rule == "invalid_outline")
+                    .map(|violation| violation.description.clone())
+                    .collect::<Vec<String>>()
+            }
+        };
+        for (name, text) in [
+            ("as saved", OPEN_OUTLINE.to_string()),
+            ("turned", turned_open_outline()),
+        ] {
+            let (_dir, board) = board_file(&text);
+            assert!(!malformed(board.clone()).await.is_empty(), "{name}");
+            let ctx = file_ctx();
+            let plan = body(&call(json!({"board": board, "contours": right_edge()}), &ctx).await);
+            let applied = call(
+                json!({
+                    "board": board,
+                    "contours": right_edge(),
+                    "dry_run": false,
+                    "expected_plan_revision": plan["plan_revision"]
+                }),
+                &ctx,
+            )
+            .await;
+            assert!(!applied.is_error, "{name}: {}", body(&applied));
+            let left = malformed(board.clone()).await;
+            assert!(left.is_empty(), "{name}: {left:?}");
         }
     }
 
@@ -2025,9 +2890,13 @@ mod tests {
     }
 
     fn live(mid_shift: i64) -> Live {
+        live_holding(BOARD, mid_shift)
+    }
+
+    fn live_holding(text: &str, mid_shift: i64) -> Live {
         let (dir, board) = board_file("(kicad_pcb)\n");
         let held = Arc::new(Mutex::new(Held {
-            text: BOARD.to_string(),
+            text: text.to_string(),
             change: None,
         }));
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -2145,6 +3014,53 @@ mod tests {
             json!({
                 "board": live.board,
                 "contours": contours,
+                "dry_run": false,
+                "expected_plan_revision": plan["plan_revision"]
+            }),
+            &live.ctx,
+        )
+        .await;
+        assert!(result.is_error);
+        assert!(
+            body(&result).to_string().contains("stale"),
+            "{}",
+            body(&result)
+        );
+        let log = live.log.lock().unwrap();
+        assert!(
+            !log.iter().any(|command| command == "BeginCommit"),
+            "{log:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_footprint_turned_after_the_dry_run_makes_its_plan_stale() {
+        let live = live_holding(OPEN_OUTLINE, 0);
+        let plan = body(
+            &call(
+                json!({"board": live.board, "contours": right_edge()}),
+                &live.ctx,
+            )
+            .await,
+        );
+        assert_eq!(
+            plan["contours"][0]["references"],
+            json!(["MECH1"]),
+            "{plan}"
+        );
+        live.held.lock().unwrap().text = turned_open_outline();
+        let turned = body(
+            &call(
+                json!({"board": live.board, "contours": right_edge()}),
+                &live.ctx,
+            )
+            .await,
+        );
+        assert_eq!(turned["x_max"], 310.0, "MECH1 now closes it on the right");
+        let result = call(
+            json!({
+                "board": live.board,
+                "contours": right_edge(),
                 "dry_run": false,
                 "expected_plan_revision": plan["plan_revision"]
             }),
