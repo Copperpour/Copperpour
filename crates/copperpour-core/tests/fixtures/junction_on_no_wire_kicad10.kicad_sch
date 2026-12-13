@@ -1,0 +1,138 @@
+(kicad_sch
+	(version 20260306)
+	(generator "eeschema")
+	(generator_version "10.0")
+	(uuid "6e483577-ec01-40ce-94db-2344c64158ee")
+	(paper "A4")
+	(lib_symbols)
+	(junction
+		(at 127 76.2)
+		(diameter 0)
+		(color 0 0 0 0)
+		(uuid "7b9a6872-3828-41c5-aebd-ff082a49146b")
+	)
+	(junction
+		(at 203.2 152.4)
+		(diameter 0)
+		(color 0 0 0 0)
+		(uuid "871fce95-3334-4a8a-a994-1a62423397c4")
+	)
+	(junction
+		(at 203.2 114.3)
+		(diameter 0)
+		(color 0 0 0 0)
+		(uuid "95e3761d-be22-48f8-b664-6261bd4743db")
+	)
+	(junction
+		(at 127 127)
+		(diameter 0)
+		(color 0 0 0 0)
+		(uuid "a6c685d1-54a0-4a0e-9366-1267754c43e1")
+	)
+	(junction
+		(at 177.8 76.2)
+		(diameter 0)
+		(color 0 0 0 0)
+		(uuid "ae417ef6-ba9e-41ac-a1e8-e1fd639d52bd")
+	)
+	(wire
+		(pts
+			(xy 127 76.2) (xy 127 101.6)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "3633f823-247e-4ebf-88bb-11203f728e07")
+	)
+	(bus
+		(pts
+			(xy 101.6 127) (xy 152.4 127)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "378954db-961f-457d-acc7-c77a891e23f8")
+	)
+	(bus
+		(pts
+			(xy 215.9 139.7) (xy 203.2 152.4)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "4903219f-d3ec-4cd8-9102-853451501e93")
+	)
+	(bus
+		(pts
+			(xy 127 127) (xy 127 152.4)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "ae521cdf-114b-427c-93db-2defd324ca21")
+	)
+	(wire
+		(pts
+			(xy 190.5 101.6) (xy 215.9 127)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "b989f0f8-a5d4-4339-b29b-054aef314df8")
+	)
+	(bus
+		(pts
+			(xy 190.5 139.7) (xy 215.9 165.1)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "dbb0798a-d429-4438-b2a1-b63894d2cc97")
+	)
+	(wire
+		(pts
+			(xy 101.6 76.2) (xy 152.4 76.2)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "dc58dbdd-8b51-448a-b01f-f2269f4ce23b")
+	)
+	(wire
+		(pts
+			(xy 215.9 101.6) (xy 203.2 114.3)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "fd540b28-9447-42f4-ab5b-9f13bea98d4e")
+	)
+	(label "AAA"
+		(at 190.5 101.6 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "095c5d48-00df-4766-8395-bb42a6a40f2e")
+	)
+	(label "BBB"
+		(at 215.9 101.6 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "09e56606-4ab5-4b27-a9af-b3074ca96f69")
+	)
+)
