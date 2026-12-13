@@ -1,25 +1,19 @@
-//! Component sourcing (#209): the LCSC catalog, kept locally as the JLCPCB
-//! parts database and online as the LCSC product API, and the EasyEDA API
-//! that serves the same parts' symbols and footprints.
+//! Local parts catalogue for placement and manufacturing.
 //!
 //! [`LcscCatalog`] is the one way the tools read the local catalog, so they
 //! agree on where it is and on how a missing or unreadable one is reported.
 //!
-//! The catalog, the LCSC API and EasyEDA come with the `jlcpcb` feature
+//! The catalog comes with the `jlcpcb` feature
 //! (#210). Without it [`LcscCatalog`] stays, and reports every catalog as
 //! missing from the build, so placement and `estimate_cost` work unchanged.
 
 #[cfg(feature = "jlcpcb")]
-pub(crate) mod catalog;
-#[cfg(feature = "jlcpcb")]
-pub(crate) mod easyeda;
-#[cfg(feature = "jlcpcb")]
-pub(crate) mod lcsc_api;
+pub mod catalog;
 mod parts;
 #[cfg(feature = "jlcpcb")]
-pub(crate) mod retry;
+pub mod retry;
 
-pub(crate) use parts::{CatalogPrices, JlcpchPartInfo};
+pub use parts::{CatalogPrices, JlcpchPartInfo};
 
 use crate::tools::ToolContext;
 use serde_json::json;
@@ -27,12 +21,12 @@ use std::path::{Path, PathBuf};
 
 /// Why no catalog is read in a build without the `jlcpcb` feature.
 #[cfg(not(feature = "jlcpcb"))]
-pub(crate) use copperpour_tool_api::tools::lcsc_catalog::LCSC_NOT_IN_THIS_BUILD as NOT_IN_THIS_BUILD;
+pub use copperpour_tool_api::tools::lcsc_catalog::LCSC_NOT_IN_THIS_BUILD as NOT_IN_THIS_BUILD;
 
 /// The local catalog a tool call reads: the `db_path` argument, else the
 /// `jlcpcb_db_path` setting, else the default path.
 #[derive(Debug, Clone)]
-pub(crate) struct LcscCatalog {
+pub struct LcscCatalog {
     path: Option<PathBuf>,
     /// The caller named the path with `db_path`.
     #[cfg(feature = "jlcpcb")]
@@ -43,7 +37,7 @@ pub(crate) struct LcscCatalog {
 #[derive(Debug)]
 // Without the catalog every lookup is `Missing` (#210).
 #[cfg_attr(not(feature = "jlcpcb"), allow(dead_code))]
-pub(crate) enum Lookup<T> {
+pub enum Lookup<T> {
     Read(T),
     /// No catalog to read: no path, or no file at it. The catalog is
     /// optional, so this is not an error.
@@ -76,7 +70,10 @@ impl copperpour_tool_api::tools::lcsc_catalog::LcscCatalogProvider for LcscCatal
 }
 
 impl LcscCatalog {
-    pub(crate) fn resolve(args: &serde_json::Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> Self {
+    pub fn resolve(
+        args: &serde_json::Value,
+        ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ) -> Self {
         #[cfg(feature = "jlcpcb")]
         let path = catalog::resolve_db_path(args, ctx);
         #[cfg(not(feature = "jlcpcb"))]
@@ -91,7 +88,7 @@ impl LcscCatalog {
         }
     }
 
-    pub(crate) fn path(&self) -> Option<&Path> {
+    pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
@@ -99,13 +96,13 @@ impl LcscCatalog {
     /// a missing or unreadable catalog the caller named, rather than carry on
     /// without it.
     #[cfg(feature = "jlcpcb")]
-    pub(crate) fn is_explicit(&self) -> bool {
+    pub fn is_explicit(&self) -> bool {
         self.explicit
     }
 
     /// The catalog's path when there is a file at it, or why there isn't.
     #[cfg(feature = "jlcpcb")]
-    pub(crate) fn available_path(&self) -> Result<PathBuf, String> {
+    pub fn available_path(&self) -> Result<PathBuf, String> {
         self.available().map(Path::to_path_buf)
     }
 
@@ -132,10 +129,7 @@ impl LcscCatalog {
 
     /// Runs `query` against the catalog, here.
     #[cfg(feature = "jlcpcb")]
-    pub(crate) fn read_blocking<T>(
-        &self,
-        query: impl FnOnce(&Path) -> anyhow::Result<T>,
-    ) -> Lookup<T> {
+    pub fn read_blocking<T>(&self, query: impl FnOnce(&Path) -> anyhow::Result<T>) -> Lookup<T> {
         match self.available() {
             Err(reason) => Lookup::Missing(reason),
             Ok(path) => match query(path) {
@@ -147,7 +141,7 @@ impl LcscCatalog {
 
     /// Runs `query` against the catalog, on a blocking thread.
     #[cfg(feature = "jlcpcb")]
-    pub(crate) async fn read<T: Send + 'static>(
+    pub async fn read<T: Send + 'static>(
         &self,
         query: impl FnOnce(&Path) -> anyhow::Result<T> + Send + 'static,
     ) -> Lookup<T> {
@@ -166,7 +160,7 @@ impl LcscCatalog {
     }
 
     /// The part with this LCSC number, for filling a placed symbol's fields.
-    pub(crate) fn part_info(&self, lcsc_id: &str) -> Lookup<Option<JlcpchPartInfo>> {
+    pub fn part_info(&self, lcsc_id: &str) -> Lookup<Option<JlcpchPartInfo>> {
         #[cfg(feature = "jlcpcb")]
         return self.read_blocking(|path| catalog::query_part_info(path, lcsc_id));
         #[cfg(not(feature = "jlcpcb"))]
@@ -178,7 +172,7 @@ impl LcscCatalog {
 
     /// One part's datasheet, by LCSC number or else MPN.
     #[cfg(feature = "jlcpcb")]
-    pub(crate) async fn datasheet(
+    pub async fn datasheet(
         &self,
         lcsc_id: Option<&str>,
         mpn: Option<&str>,
@@ -190,14 +184,14 @@ impl LcscCatalog {
 
     /// Datasheets of several parts, by LCSC number.
     #[cfg(feature = "jlcpcb")]
-    pub(crate) async fn datasheets(&self, lcsc_ids: &[String]) -> Lookup<catalog::CatalogRead> {
+    pub async fn datasheets(&self, lcsc_ids: &[String]) -> Lookup<catalog::CatalogRead> {
         let ids = lcsc_ids.to_vec();
         self.read(move |path| catalog::query_catalog_datasheets(path, &ids))
             .await
     }
 
     /// Prices, price breaks and library types of several parts.
-    pub(crate) async fn prices(&self, lcsc_ids: &[String]) -> Lookup<CatalogPrices> {
+    pub async fn prices(&self, lcsc_ids: &[String]) -> Lookup<CatalogPrices> {
         #[cfg(feature = "jlcpcb")]
         {
             let ids = lcsc_ids.to_vec();
@@ -214,7 +208,7 @@ impl LcscCatalog {
 
 impl<T> Lookup<T> {
     /// Why the catalog wasn't read, or `None` when it was.
-    pub(crate) fn reason(&self) -> Option<&str> {
+    pub fn reason(&self) -> Option<&str> {
         match self {
             Self::Read(_) => None,
             Self::Missing(reason) | Self::Unreadable(reason) => Some(reason),
@@ -223,7 +217,7 @@ impl<T> Lookup<T> {
 
     /// The report the tools give of it: `{ read, path, reason }`, with `path`
     /// when there is one and `reason` when the catalog wasn't read.
-    pub(crate) fn report(&self, catalog: &LcscCatalog) -> serde_json::Value {
+    pub fn report(&self, catalog: &LcscCatalog) -> serde_json::Value {
         let mut report = json!({ "read": matches!(self, Self::Read(_)) });
         if let Some(path) = catalog.path() {
             report["path"] = json!(path);
@@ -243,7 +237,7 @@ mod not_in_this_build_tests {
     /// why no catalog was read, and no path: none is looked for.
     #[tokio::test]
     async fn every_catalog_is_missing_from_the_build() {
-        let ctx = ToolContext::new(
+        let ctx = ToolContext::<crate::tools::Standalone>::new(
             crate::tools::ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );

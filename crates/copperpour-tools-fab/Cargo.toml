@@ -1,0 +1,36 @@
+[package]
+name = "copperpour-tools-fab"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+copperpour-tool-api.workspace = true
+copperpour-tools-pcb.workspace = true
+copperpour-ipc.workspace = true
+copperpour-sexp.workspace = true
+anyhow.workspace = true
+csv.workspace = true
+prost.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+reqwest = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
+zip = { workspace = true, optional = true }
+
+[features]
+default = []
+jlcpcb = ["dep:rusqlite", "dep:reqwest", "dep:zip"]
+test-support = ["copperpour-tool-api/test-support"]
+
+[dev-dependencies]
+copperpour-tool-api = { workspace = true, features = ["test-support"] }
+copperpour-sexp = { workspace = true, features = ["test-hooks"] }

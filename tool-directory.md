@@ -511,7 +511,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 
 ### `integration` · 11 tools
 **Purpose:** JLCPCB parts database, local Freerouting MCP routing, datasheet URLs.
-**Source:** [`crates/copperpour-core/src/tools/integration.rs`](crates/copperpour-core/src/tools/integration.rs); the catalog and the LCSC and EasyEDA APIs in [`crates/copperpour-core/src/sourcing/`](crates/copperpour-core/src/sourcing/); the Freerouting code in [`crates/copperpour-routing/src/autorouting/freerouting/`](crates/copperpour-routing/src/autorouting/freerouting/)
+**Source:** [`crates/copperpour-core/src/tools/integration.rs`](crates/copperpour-core/src/tools/integration.rs); the [local catalog](crates/copperpour-tools-fab/src/sourcing/) and the LCSC and EasyEDA APIs in [`crates/copperpour-core/src/sourcing/`](crates/copperpour-core/src/sourcing/); the Freerouting code in [`crates/copperpour-routing/src/autorouting/freerouting/`](crates/copperpour-routing/src/autorouting/freerouting/)
 
 | Tool | Description |
 |------|-------------|
@@ -620,7 +620,7 @@ the router or relying on the KiCad ActionPlugin workflow.
 
 ### `manufacturing` · 4 tools
 **Purpose:** Design-to-fab pipeline: export Gerber+BOM+positions package, validate for fab house, estimate cost.
-**Source:** [`crates/copperpour-core/src/tools/manufacturing.rs`](crates/copperpour-core/src/tools/manufacturing.rs); fab house profiles and JLCPCB assembly in [`crates/copperpour-core/src/fab/`](crates/copperpour-core/src/fab/)
+**Source:** [`crates/copperpour-tools-fab/src/tools/manufacturing.rs`](crates/copperpour-tools-fab/src/tools/manufacturing.rs); fab house profiles and JLCPCB assembly in [`crates/copperpour-tools-fab/src/fab/`](crates/copperpour-tools-fab/src/fab/)
 
 | Tool | Description |
 |------|-------------|

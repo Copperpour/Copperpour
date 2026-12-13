@@ -1003,3 +1003,89 @@ fn served_route_specctra_dsn_refuses_missing_or_old_java_dedup() {
     assert_eq!(total_captured, 3);
     assert_eq!(sent, 0);
 }
+
+/// A repeated upload failure joins its pending report although the transport
+/// or EasyEDA text differs; a different failure keeps its own report. Kept in
+/// `copperpour-core` because the pending-report store lives here.
+#[cfg(all(feature = "jlcpcb", feature = "issue-reporting"))]
+#[tokio::test]
+async fn a_repeated_upload_failure_joins_its_report_whatever_its_text() {
+    use copperpour_tools_fab::order_test_support::{
+        board_files_cli, endpoint_responding, ORDER_BOARD, ORDER_ENDPOINT,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("order.kicad_pcb");
+    std::fs::write(&board, ORDER_BOARD).unwrap();
+    let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        kicad_cli: board_files_cli(dir.path(), true).display().to_string(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let (_store, reporter, _sent) = crate::test_support::isolated_issue_reporter(&handler);
+    let answer = |status: &str, length: usize, body: &str| {
+        Some(format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+        ))
+    };
+    let (handler, board) = (&handler, &board);
+    let order = |response| async move {
+        let (base, _, _) = endpoint_responding(response).await;
+        let response = ORDER_ENDPOINT
+            .scope(
+                base,
+                handler.handle_message(serde_json::json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {
+                        "name": "generate_jlcpcb_order_link",
+                        "arguments": { "board": board, "include_assembly": false, "skip_drc": true }
+                    }
+                })),
+            )
+            .await
+            .unwrap();
+        let result = response.result.unwrap();
+        let failure: serde_json::Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            failure["error"]["kind"], "mutation_outcome_uncertain",
+            "{failure}"
+        );
+        failure
+    };
+    let pairs = [
+        // The response is lost: closed before it, or bytes no HTTP
+        // client accepts.
+        (None, Some("garbled\r\n\r\n".to_owned()), "uncertain"),
+        (
+            answer("500 Internal Server Error", 1, "a"),
+            answer("503 Service Unavailable", 1, "b"),
+            "sent",
+        ),
+        (
+            answer("200 OK", 100, "{"),
+            answer("500 Internal Server Error", 100, "{"),
+            "sent",
+        ),
+        (answer("200 OK", 1, "a"), answer("200 OK", 2, "{}"), "sent"),
+    ];
+    for (first, second, outcome) in pairs {
+        let first = order(first).await;
+        let second = order(second).await;
+        assert_ne!(first["reason"], second["reason"]);
+        for failure in [first, second] {
+            assert_eq!(failure["upload_outcome"], outcome, "{failure}");
+        }
+        let reports = reporter.list_pending();
+        assert!(
+            reports.iter().all(|report| report.count == 2),
+            "{reports:#?}"
+        );
+    }
+    // A rejected request is neither the server failing nor a redirect.
+    order(answer("400 Bad Request", 1, "a")).await;
+    assert_eq!(reporter.list_pending().len(), 5);
+    order(answer("302 Found", 1, "a")).await;
+    assert_eq!(reporter.list_pending().len(), 6);
+}

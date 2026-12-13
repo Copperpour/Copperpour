@@ -23,15 +23,15 @@ pub(crate) struct BomFootprint {
 
 /// What `validate_for_manufacturing` and `estimate_cost` know about a fab house.
 #[derive(Debug)]
-pub(crate) struct FabProfile {
+pub struct FabProfile {
     /// The `fab_house` value that selects this profile.
     pub id: &'static str,
     /// The narrowest trace the fab house builds, in mm.
     pub min_trace_mm: f64,
     /// How `estimate_cost` prices an order.
-    pub cost_model: &'static CostModel,
+    pub(crate) cost_model: &'static CostModel,
     /// What `export_manufacturing_package` writes for assembly.
-    pub assembly: AssemblyFormat,
+    pub(crate) assembly: AssemblyFormat,
 }
 
 /// A rough price model for `estimate_cost`.
@@ -189,7 +189,7 @@ const GENERIC: FabProfile = FabProfile {
 
 /// The profile for a `fab_house` value in any case, such as "JLCPCB", or the
 /// generic one.
-pub(crate) fn profile(fab_house: &str) -> &'static FabProfile {
+pub fn profile(fab_house: &str) -> &'static FabProfile {
     PROFILES
         .iter()
         .find(|profile| profile.id.eq_ignore_ascii_case(fab_house))
@@ -199,7 +199,7 @@ pub(crate) fn profile(fab_house: &str) -> &'static FabProfile {
 impl FabProfile {
     /// The note for a response that names `fab_house` but used the generic
     /// profile, or `None` for a profile of its own.
-    pub(crate) fn generic_note(&self, fab_house: &str) -> Option<String> {
+    pub fn generic_note(&self, fab_house: &str) -> Option<String> {
         (self.id == GENERIC.id).then(|| {
             let named: Vec<&str> = PROFILES.iter().map(|profile| profile.id).collect();
             format!(

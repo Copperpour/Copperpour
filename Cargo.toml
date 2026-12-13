@@ -7,6 +7,7 @@ members = [
     "crates/copperpour-tools-library",
     "crates/copperpour-tools-schematic",
     "crates/copperpour-tools-pcb",
+    "crates/copperpour-tools-fab",
     "crates/copperpour-routing",
     "crates/copperpour-sexp",
     "crates/copperpour-ipc",
@@ -109,6 +110,7 @@ copperpour-tool-api = { path = "crates/copperpour-tool-api" }
 copperpour-tools-library = { path = "crates/copperpour-tools-library" }
 copperpour-tools-schematic = { path = "crates/copperpour-tools-schematic" }
 copperpour-tools-pcb = { path = "crates/copperpour-tools-pcb", default-features = false }
+copperpour-tools-fab = { path = "crates/copperpour-tools-fab", default-features = false }
 copperpour-routing = { path = "crates/copperpour-routing", default-features = false }
 copperpour-schematic-editor = { path = "crates/copperpour-schematic-editor" }
 copperpour-render = { path = "crates/copperpour-render" }

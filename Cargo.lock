@@ -430,11 +430,11 @@ dependencies = [
  "copperpour-schematic-editor",
  "copperpour-sexp",
  "copperpour-tool-api",
+ "copperpour-tools-fab",
  "copperpour-tools-library",
  "copperpour-tools-pcb",
  "copperpour-tools-schematic",
  "copperpour-viewer",
- "csv",
  "dirs",
  "jsonschema",
  "nng",
@@ -456,7 +456,6 @@ dependencies = [
  "tracing",
  "uuid",
  "winreg",
- "zip",
 ]
 
 [[package]]
@@ -560,6 +559,29 @@ dependencies = [
  "tracing",
  "uuid",
  "winreg",
+]
+
+[[package]]
+name = "copperpour-tools-fab"
+version = "0.20.0"
+dependencies = [
+ "anyhow",
+ "copperpour-ipc",
+ "copperpour-sexp",
+ "copperpour-tool-api",
+ "copperpour-tools-pcb",
+ "csv",
+ "prost",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+ "zip",
 ]
 
 [[package]]

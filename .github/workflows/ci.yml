@@ -133,9 +133,9 @@ jobs:
       - name: Build
         run: cargo build -p copperpour --locked --no-default-features
       - name: Clippy
-        run: cargo clippy -p copperpour-tool-api -p copperpour-tools-library -p copperpour-routing -p copperpour-tools-schematic -p copperpour-tools-pcb -p copperpour-core -p copperpour --locked --no-default-features --all-targets -- -D warnings
+        run: cargo clippy -p copperpour-tool-api -p copperpour-tools-library -p copperpour-routing -p copperpour-tools-schematic -p copperpour-tools-pcb -p copperpour-tools-fab -p copperpour-core -p copperpour --locked --no-default-features --all-targets -- -D warnings
       - name: Test (unit + integration)
-        run: cargo test -p copperpour-tool-api -p copperpour-tools-library -p copperpour-routing -p copperpour-tools-schematic -p copperpour-tools-pcb -p copperpour-core -p copperpour --locked --no-default-features --lib --tests
+        run: cargo test -p copperpour-tool-api -p copperpour-tools-library -p copperpour-routing -p copperpour-tools-schematic -p copperpour-tools-pcb -p copperpour-tools-fab -p copperpour-core -p copperpour --locked --no-default-features --lib --tests
       # hyper stays: axum serves the HTTP transport with it, inbound only.
       - name: No HTTP client, catalog or archive crate in the dependency tree
         run: |

@@ -26,7 +26,7 @@ pub(crate) fn backoff_delay(attempt: u32) -> std::time::Duration {
 
 /// GET `url` with retry/backoff for transient failures (network-level errors,
 /// 429, and 5xx). Returns the last response/error once attempts are exhausted.
-pub(crate) async fn get_with_backoff(
+pub async fn get_with_backoff(
     client: &reqwest::Client,
     url: &str,
 ) -> anyhow::Result<reqwest::Response> {

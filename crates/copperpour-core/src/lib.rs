@@ -5,7 +5,7 @@ pub use copperpour_tool_api::config_resolution;
 #[cfg(test)]
 mod core_contract_tests;
 pub use copperpour_tool_api::design_hash;
-pub(crate) mod fab;
+pub(crate) use copperpour_tools_fab::fab;
 pub mod guidance;
 pub(crate) use copperpour_tool_api::hex;
 pub mod issue_reporting;

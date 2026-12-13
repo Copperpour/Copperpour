@@ -39,7 +39,7 @@ pub(crate) use copperpour_tools_library::tools::{footprint_graphics, footprint_m
 #[cfg(any(feature = "jlcpcb", feature = "freerouting"))]
 pub mod integration;
 #[cfg(feature = "jlcpcb")]
-pub(crate) mod lcsc_packages;
+pub(crate) use copperpour_tools_fab::tools::lcsc_packages;
 pub mod library {
     #[cfg(test)]
     mod footprint_host_tests;
@@ -49,7 +49,11 @@ pub mod library {
         copperpour_tools_library::tools::library::tools()
     }
 }
-pub mod manufacturing;
+pub mod manufacturing {
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_fab::tools::manufacturing::tools()
+    }
+}
 pub mod model_3d {
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_library::tools::model_3d::tools()
@@ -97,9 +101,6 @@ pub mod pcb_copper {
     }
 }
 pub mod pcb_export {
-    pub(crate) use copperpour_tools_pcb::tools::pcb_export::{
-        optional_string_array, standard_gerber_layers, validate_position_values,
-    };
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_pcb::tools::pcb_export::tools()
     }

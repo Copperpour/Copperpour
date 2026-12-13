@@ -32,7 +32,7 @@ To reproduce: open a disposable copy of the board, enable IPC, set
 `COPPERPOUR_MIDPOINT_BOARD` to that copy's absolute path and run:
 
 ```text
-cargo test -p copperpour-core --locked --lib live_native_midpoint_acceptance -- --ignored --nocapture
+cargo test -p copperpour-tools-fab --locked --lib live_native_midpoint_acceptance -- --ignored --nocapture
 ```
 
 The acceptance test reads the live board and exports through real `kicad-cli`.
