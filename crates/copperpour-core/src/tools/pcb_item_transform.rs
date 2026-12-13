@@ -80,7 +80,8 @@ pub(crate) fn tool() -> ToolDef {
         "transform_pcb_items",
         "Move or turn footprints, vias, straight and arc tracks, board texts, text boxes, \
          graphics, zones and rule areas as one rigid block in one KiCad commit and undo step; a \
-         group's UUID moves the whole group (KiCad 10.0.7 or newer). Footprints by references, \
+         group's UUID moves the whole group (KiCad 10.0.7 or newer). Grouped targets are refused \
+         on KiCad 10.0.9 or if the editor version is unknown. Footprints by references, \
          any of these by uuids; offset {x,y} mm, or rotation degrees (counterclockwise) about \
          origin {x,y}. Text boxes and rounded rectangles turn by multiples of 90° only. Nothing \
          is rerouted: unselected copper ending on a selected via, track or arc end, or pad is \
@@ -888,10 +889,14 @@ fn resolve(
 ) -> anyhow::Result<Resolved> {
     let mut targets = Items::new();
     let mut reasons = Vec::new();
-    let groups = read_groups(client, document).unwrap_or_else(|error| {
-        reasons.push(format!("group membership could not be read: {error:#}"));
-        Groups::new()
-    });
+    // A missing payload cannot establish that the targets are ungrouped.
+    let groups = client
+        .get_items_of_types_verified_in(document.clone(), &[Kot::KotPcbGroup])
+        .and_then(decode_groups)
+        .unwrap_or_else(|error| {
+            reasons.push(format!("group membership could not be read: {error:#}"));
+            Groups::new()
+        });
     let mut by_reference = HashSet::new();
     for reference in &request.references {
         match holders(board, reference)[..] {
@@ -1055,8 +1060,12 @@ pub(super) fn read_groups(
     client: &KiCadIpcClient,
     document: &DocumentSpecifier,
 ) -> anyhow::Result<Groups> {
+    decode_groups(client.get_items_of_types_in(document.clone(), &[Kot::KotPcbGroup])?)
+}
+
+fn decode_groups(items: Vec<prost_types::Any>) -> anyhow::Result<Groups> {
     let mut groups = Groups::new();
-    for any in client.get_items_of_types_in(document.clone(), &[Kot::KotPcbGroup])? {
+    for any in items {
         anyhow::ensure!(
             any_is(&any, GROUP),
             "KiCad listed a {} as a group",
@@ -1968,6 +1977,22 @@ fn apply(
         touched,
         grouped,
     } = resolve(client, document, &contents, request, &board)?;
+    // KiCad 10.0.9 can lose group links on undo. Even a flat group can
+    // select as separate items after a dropped commit (#1472).
+    if !touched.is_empty() {
+        match client.get_kicad_version() {
+            Ok(v) if (v.major, v.minor, v.patch) == (10, 0, 9) => reasons.push(
+                "KiCad 10.0.9 can break groups on undo or rollback; select only ungrouped items"
+                    .into(),
+            ),
+            Ok(v) if v.major != 0 => {}
+            _ => reasons.push(
+                "cannot verify the KiCad version for grouped items; check the editor connection \
+                 or select only ungrouped items"
+                    .into(),
+            ),
+        }
+    }
     let planned = plan(&before, request.transform, &mut reasons);
     // Every reason about the targets comes before a destination out of range.
     if !reasons.is_empty() {
