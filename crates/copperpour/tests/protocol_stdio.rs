@@ -34,9 +34,11 @@ impl McpProcess {
 
     /// Spawn with the process working directory set to `dir`, so
     /// the config search's first path (`copperpour.toml` in cwd) picks up
-    /// a test config file placed there.
+    /// a test config file placed there. The home is redirected there too, as
+    /// in `spawn`: the server's startup guidance check would otherwise update
+    /// the skills installed in the developer's own home (#1483).
     fn spawn_in_dir(dir: Option<&std::path::Path>) -> Self {
-        Self::spawn_configured(dir, false)
+        Self::spawn_configured(dir, true)
     }
 
     /// Spawn with the working directory set to `dir` and, when `isolate_home`,
@@ -1928,6 +1930,22 @@ fn a_legacy_guidance_marker_is_reported_on_the_first_start_only() {
             ".guidance-checked-codex",
             ".installed"
         ]
+    );
+}
+
+/// `spawn_in_dir` serves from the test's home, so the server reads the
+/// guidance marker planted there. From the developer's home, its startup
+/// check would update the skills installed in it (#1483).
+#[test]
+fn spawn_in_dir_reads_guidance_from_the_test_home() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join(".copperpour")).unwrap();
+    std::fs::write(tmp.path().join(".copperpour/.installed"), "0.2.2").unwrap();
+    let mut p = McpProcess::spawn_in_dir(Some(tmp.path()));
+    let body = McpProcess::tool_body(&p.call_tool("get_installation_info", json!({})));
+    assert_eq!(
+        body["guidance"]["claude"]["marker"]["version"], "0.2.2",
+        "{body:#}"
     );
 }
 

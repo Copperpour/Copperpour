@@ -13,6 +13,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
+#[path = "../../test-support/isolated_copperpour_home.rs"]
+mod isolated_copperpour_home;
+use isolated_copperpour_home::isolate_copperpour_home;
+
 /// `COPPERPOUR_<name>`.
 fn test_env(name: &str) -> Option<String> {
     copperpour_core::app_dirs::env_var(name).and_then(|value| value.into_string().ok())
@@ -37,7 +41,9 @@ impl McpProcess {
         .unwrap();
         let state_dir = tempfile::tempdir().unwrap();
         let (_, config_path) = config.keep().unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_copperpour"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_copperpour"));
+        isolate_copperpour_home(&mut command, state_dir.path());
+        let mut child = command
             .arg("--config")
             .arg(config_path)
             .env("COPPERPOUR_STATE_DIR", state_dir.path())
