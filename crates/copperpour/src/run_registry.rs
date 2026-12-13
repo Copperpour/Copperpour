@@ -319,6 +319,16 @@ fn register(dir: &Path, transport: &str) -> RunGuard {
 mod tests {
     use super::*;
 
+    /// Advisory lock guard that unlocks explicitly on drop so a concurrent
+    /// test thread's `fork()` cannot keep the lock held until `execve()`.
+    struct HeldLock(File);
+
+    impl Drop for HeldLock {
+        fn drop(&mut self) {
+            let _ = <File as FileExt>::unlock(&self.0);
+        }
+    }
+
     /// Take and hold a real exclusive lock, the way a running server does.
     ///
     /// The tests below never fabricate a PID. A record naming a PID nobody is
@@ -326,7 +336,7 @@ mod tests {
     /// the PID — it tries the lock. A synthetic record would exercise the
     /// directory walk and stop there, and would still pass against a sweep
     /// that deleted everything unconditionally.
-    fn hold(path: &Path) -> File {
+    fn hold(path: &Path) -> HeldLock {
         let file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -335,7 +345,7 @@ mod tests {
             .open(path)
             .expect("open lock");
         <File as FileExt>::try_lock(&file).expect("lock must be free");
-        file
+        HeldLock(file)
     }
 
     /// A `<pid>.lock` plus its `<pid>.json`, as `register` leaves them.
@@ -352,7 +362,22 @@ mod tests {
         let (lock, body) = pair(dir.path(), 4242);
         // Locked and then released — exactly the state a killed server leaves,
         // since the OS drops its locks whether or not it exited cleanly.
-        drop(hold(&lock));
+        let held = hold(&lock);
+        let retained_fd = held.0.try_clone().unwrap();
+        drop(held);
+        // Confirm the lock is already released even while a duplicate fd
+        // (such as a concurrent fork() before execve()) is still open, then
+        // close both handles before sweep() unlinks the lock file.
+        let probe = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock)
+            .unwrap();
+        <File as FileExt>::try_lock(&probe)
+            .expect("explicit unlock must release lock even with a duplicate fd");
+        let _ = <File as FileExt>::unlock(&probe);
+        drop(probe);
+        drop(retained_fd);
 
         sweep(dir.path());
 
