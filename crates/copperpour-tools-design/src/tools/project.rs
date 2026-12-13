@@ -21,7 +21,7 @@ use copperpour_sexp::{
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-pub fn tools() -> Vec<ToolDef> {
+pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     vec![
         tool!(
             "create_project",
@@ -247,7 +247,7 @@ fn create_project_files(
 
 async fn handle_create_project(
     args: &serde_json::Value,
-    _ctx: &ToolContext,
+    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "path")?;
     let name = match require_str(args, "name") {
@@ -342,7 +342,7 @@ fn requested_board_path(
 
 async fn handle_open_project(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let requested = match requested_board_path(args) {
         Ok(requested) => requested,
@@ -455,7 +455,7 @@ fn unanswered_message(ping: &copperpour_ipc::PingOutcome) -> &'static str {
 
 async fn handle_save_project(
     _args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let ipc = ctx.ipc_endpoint().client();
     tokio::task::spawn_blocking(move || {
@@ -529,7 +529,7 @@ async fn handle_save_project(
 
 async fn handle_get_project_info(
     args: &serde_json::Value,
-    _ctx: &ToolContext,
+    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "path")?;
     if path.to_str().is_some_and(|path| path.contains('\0')) {
@@ -700,7 +700,7 @@ async fn read_generator_version(path: &Path) -> Option<String> {
 
 async fn handle_snapshot_project(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let schematic = get_path(args, "schematic")?;
     let output_dir = get_path(args, "output_dir")?;
@@ -752,7 +752,7 @@ async fn handle_snapshot_project(
 
 async fn handle_open_viewer(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let open_browser = match args.get("open_browser") {
@@ -887,7 +887,7 @@ mod tests {
     use std::sync::Arc;
 
     fn test_ctx() -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -897,7 +897,7 @@ mod tests {
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            Arc::new(ToolRouter::new()),
+            Arc::new(ToolRouter::empty()),
         )
     }
 
@@ -907,7 +907,7 @@ mod tests {
         use crate::mcp::handler::McpHandler;
 
         async fn call(dir: &Path, name: &str, arguments: serde_json::Value) -> CallToolResult {
-            let handler = McpHandler::new(ServerConfig {
+            let handler = crate::test_handler(ServerConfig {
                 kicad_cli: dir.join("absent-kicad-cli").display().to_string(),
                 kicad_binary: String::new(),
                 ipc_address: String::new(),
@@ -962,8 +962,8 @@ mod tests {
             assert_eq!(error["reason"], "project path has no file stem");
         }
 
-        const PROJECT: &str = include_str!("../../tests/fixtures/multichannel_mixer.kicad_pro");
-        const SCHEMATIC: &str = include_str!("../../tests/fixtures/ecc83_multiunit.kicad_sch");
+        const PROJECT: &str = include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_pro");
+        const SCHEMATIC: &str = include_str!("../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
 
         #[tokio::test]
         async fn rename_collision_names_all_occupied_destinations() {
@@ -1432,7 +1432,7 @@ mod tests {
         )
         .unwrap();
 
-        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        let handler = crate::test_handler(crate::tools::ServerConfig {
             auto_load_toolsets: true,
             eager_toolsets: true,
             ..Default::default()
@@ -1559,7 +1559,7 @@ mod tests {
             r#"{"version":1,"id":"stuck","entries":[{"path":"notes.txt","expected":"A","replacement":"B"}]}"#,
         )
         .unwrap();
-        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        let handler = crate::test_handler(crate::tools::ServerConfig {
             auto_load_toolsets: true,
             eager_toolsets: true,
             ..Default::default()
@@ -1752,7 +1752,7 @@ mod tests {
         /// KiCad's own project file (meta version 3), the committed fixture the
         /// malformed variants below are derived from.
         const KICAD_PROJECT_FIXTURE: &str =
-            include_str!("../../tests/fixtures/multichannel_mixer.kicad_pro");
+            include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_pro");
         let dir = tempfile::tempdir().expect("tempdir");
         let ctx = test_ctx();
         let pro = dir.path().join("multichannel_mixer.kicad_pro");
@@ -1779,7 +1779,7 @@ mod tests {
         let board = dir.path().join("voice.kicad_pcb");
         std::fs::write(&schematic, "placeholder").unwrap();
         std::fs::write(&board, "placeholder").unwrap();
-        let ctx = ToolContext::new(
+        let ctx = ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: cli.display().to_string(),
                 kicad_binary: String::new(),
@@ -1789,7 +1789,7 @@ mod tests {
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            Arc::new(ToolRouter::new()),
+            Arc::new(ToolRouter::empty()),
         );
 
         let error = handle_snapshot_project(
@@ -2129,7 +2129,7 @@ fn rename_rewrite_failed(
 
 async fn handle_rename_project(
     args: &serde_json::Value,
-    _ctx: &ToolContext,
+    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let pro_path = get_path(args, "project")?;
     let new_name = match require_str(args, "new_name") {
@@ -2499,7 +2499,7 @@ mod rename_hierarchy_tests {
     use std::sync::Arc;
 
     fn test_ctx() -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -2509,7 +2509,7 @@ mod rename_hierarchy_tests {
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            Arc::new(ToolRouter::new()),
+            Arc::new(ToolRouter::empty()),
         )
     }
 
@@ -2631,9 +2631,9 @@ mod rename_revision_tests {
     use crate::mcp::handler::McpHandler;
     use crate::tools::ServerConfig;
 
-    const ROOT: &str = include_str!("../../tests/fixtures/multichannel_mixer.kicad_sch");
-    const CHILD: &str = include_str!("../../tests/fixtures/multichannel_channel_strip.kicad_sch");
-    const PRO: &str = include_str!("../../tests/fixtures/multichannel_mixer.kicad_pro");
+    const ROOT: &str = include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_sch");
+    const CHILD: &str = include_str!("../../../copperpour-core/tests/fixtures/multichannel_channel_strip.kicad_sch");
+    const PRO: &str = include_str!("../../../copperpour-core/tests/fixtures/multichannel_mixer.kicad_pro");
 
     fn project(dir: &Path) -> PathBuf {
         std::fs::write(dir.join("multichannel_mixer.kicad_sch"), ROOT).unwrap();
@@ -2644,7 +2644,7 @@ mod rename_revision_tests {
     }
 
     async fn rename(pro: &Path) -> CallToolResult {
-        let handler = McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
             ipc_address: String::new(),
@@ -2849,7 +2849,7 @@ mod rename_revision_tests {
     /// the number of reports captured.
     #[cfg(all(unix, feature = "issue-reporting"))]
     async fn served_rename(pro: &Path, rename_directory: bool) -> (CallToolResult, usize) {
-        let handler = McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             auto_load_toolsets: true,
             eager_toolsets: true,
             ..Default::default()

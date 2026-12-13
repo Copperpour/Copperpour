@@ -56,7 +56,7 @@ const ONE_RESISTOR: &str = r#"
 /// key, has a no-connect flag. Provenance in
 /// `tests/fixtures/pcb_sync_multi_unit_keyed_kicad10/README.md`.
 const MULTI_UNIT_KEYED: &str =
-    include_str!("../../../tests/fixtures/pcb_sync_multi_unit_keyed_kicad10/kk_sync.net");
+    include_str!("../../../../copperpour-core/tests/fixtures/pcb_sync_multi_unit_keyed_kicad10/kk_sync.net");
 
 fn exported<'a>(design: &'a ExportedDesign, reference: &str) -> &'a DesignComponent {
     design
@@ -69,13 +69,13 @@ fn exported<'a>(design: &'a ExportedDesign, reference: &str) -> &'a DesignCompon
 /// Real `kicad-cli sch export netlist` output: one sheet file placed
 /// twice, as `CH1` and `CH2`, with a capacitor on it, and a capacitor on
 /// the root. Provenance in `tests/fixtures/sheet_fields_kicad10.README.md`.
-const SHEET_FIELDS: &str = include_str!("../../../tests/fixtures/sheet_fields_kicad10.net");
+const SHEET_FIELDS: &str = include_str!("../../../../copperpour-core/tests/fixtures/sheet_fields_kicad10.net");
 
 /// Real `kicad-cli sch export netlist` output: an LM358 placed as its
 /// three units, and a resistor. Provenance in
 /// `tests/fixtures/pcb_sync_symbol_units_kicad10.README.md`.
 const SYMBOL_UNITS: &str =
-    include_str!("../../../tests/fixtures/pcb_sync_symbol_units_kicad10.net");
+    include_str!("../../../../copperpour-core/tests/fixtures/pcb_sync_symbol_units_kicad10.net");
 
 fn unit(name: &str, pin_numbers: &[&str]) -> SymbolUnit {
     SymbolUnit {
@@ -95,7 +95,7 @@ fn pad_pin(pin_function: &str, pin_type: &str) -> PadPin {
 /// assigned, so the export carries no `(footprint …)` node for it and
 /// still nets its pin 1 to `C1`. Provenance in
 /// `tests/fixtures/unassigned_footprint.README.md`.
-const UNASSIGNED: &str = include_str!("../../../tests/fixtures/unassigned_footprint.net");
+const UNASSIGNED: &str = include_str!("../../../../copperpour-core/tests/fixtures/unassigned_footprint.net");
 
 fn symbol_field(name: &str, value: &str) -> SymbolField {
     SymbolField {
@@ -372,7 +372,7 @@ fn child_types(item: &prost_types::Any) -> BTreeMap<String, usize> {
 /// Datasheet and Description empty, hidden on F.Fab, and no custom field.
 fn captured_r1() -> copperpour_ipc::gen::kiapi::board::types::FootprintInstance {
     copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
-        include_bytes!("../../../tests/fixtures/issue_474_r1.ipc.bin").as_slice(),
+        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_474_r1.ipc.bin").as_slice(),
     )
     .expect("the checked-in KiCad IPC capture must decode")
 }
@@ -595,7 +595,7 @@ fn r1_without_a_symbol(reason: WithoutSymbolReason, locked: bool) -> FootprintWi
 /// test `kicad_reports_an_empty_sheet_path_for_a_board_only_footprint`;
 /// provenance is in the fixture's README.
 const BOARD_ONLY_CAPTURE: &[u8] =
-    include_bytes!("../../../tests/fixtures/board_only_footprint.ipc.bin");
+    include_bytes!("../../../../copperpour-core/tests/fixtures/board_only_footprint.ipc.bin");
 
 /// The captured footprint, with only its identity fields varied.
 ///
@@ -632,7 +632,7 @@ fn board_only_instance(
 /// test `kicad_reports_the_same_reference_for_two_board_only_footprints`;
 /// provenance is in the fixture's README.
 const SHARED_REFERENCE_CAPTURE: &[u8] =
-    include_bytes!("../../../tests/fixtures/board_only_shared_reference.ipc.bin");
+    include_bytes!("../../../../copperpour-core/tests/fixtures/board_only_shared_reference.ipc.bin");
 
 /// One of that board's two `REF**` footprints, with only its KIID varied.
 ///
@@ -775,7 +775,7 @@ fn note_codes(plan: &SyncPlan) -> Vec<(&str, Option<&str>)> {
 fn schematic_backed_resistor() -> prost_types::Any {
     use copperpour_ipc::gen::kiapi;
     use prost::Message;
-    const CAPTURE: &[u8] = include_bytes!("../../../tests/fixtures/issue_474_r1.ipc.bin");
+    const CAPTURE: &[u8] = include_bytes!("../../../../copperpour-core/tests/fixtures/issue_474_r1.ipc.bin");
     let mut footprint = kiapi::board::types::FootprintInstance::decode(CAPTURE)
         .expect("the checked-in KiCad IPC capture must decode");
     footprint.symbol_path = Some(kiapi::common::types::SheetPath {
@@ -794,8 +794,8 @@ fn schematic_backed_resistor() -> prost_types::Any {
 }
 
 /// KiCad's captured `GND` copper pour and a rule area (`issue_474_ipc.README.md`).
-const GND_POUR: &[u8] = include_bytes!("../../../tests/fixtures/issue_474_copper_zone_0.ipc.bin");
-const RULE_AREA: &[u8] = include_bytes!("../../../tests/fixtures/issue_474_zone_0.ipc.bin");
+const GND_POUR: &[u8] = include_bytes!("../../../../copperpour-core/tests/fixtures/issue_474_copper_zone_0.ipc.bin");
+const RULE_AREA: &[u8] = include_bytes!("../../../../copperpour-core/tests/fixtures/issue_474_zone_0.ipc.bin");
 
 /// A zone as KiCad lists it: `bytes` is the `Zone` message.
 fn zone_item(bytes: &[u8]) -> prost_types::Any {
@@ -856,25 +856,25 @@ fn project_with_stock_footprints() -> (tempfile::TempDir, PathBuf) {
     let board = temp.path().join("carrier.kicad_pcb");
     std::fs::write(
         &board,
-        include_bytes!("../../../tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        include_bytes!("../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"),
     )
     .unwrap();
     let stock: [(&str, &[u8]); 4] = [
         (
             TEXAS_VQFN,
-            include_bytes!("../../../tests/fixtures/custom_pads_texas_rje0020a_kicad10.kicad_mod"),
+            include_bytes!("../../../../copperpour-core/tests/fixtures/custom_pads_texas_rje0020a_kicad10.kicad_mod"),
         ),
         (
             GENERIC_VQFN,
-            include_bytes!("../../../tests/fixtures/custom_pads_vqfn20_kicad10.kicad_mod"),
+            include_bytes!("../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_kicad10.kicad_mod"),
         ),
         (
             STOCK_0603,
-            include_bytes!("../../../tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"),
+            include_bytes!("../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"),
         ),
         (
             THERMAL_DFN,
-            include_bytes!("../../../tests/fixtures/issue_283_dfn14_thermalvias_kicad10.kicad_mod"),
+            include_bytes!("../../../../copperpour-core/tests/fixtures/issue_283_dfn14_thermalvias_kicad10.kicad_mod"),
         ),
     ];
     let convexhull = |source: &[u8]| {
@@ -895,7 +895,7 @@ fn project_with_stock_footprints() -> (tempfile::TempDir, PathBuf) {
         .collect();
     stock.push((
         PLACEABLE_VQFN,
-        include_bytes!("../../../tests/fixtures/custom_pads_vqfn20_kicad10.kicad_mod").to_vec(),
+        include_bytes!("../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_kicad10.kicad_mod").to_vec(),
     ));
     for (footprint_id, source) in stock {
         let (library, name) = footprint_id.split_once(':').unwrap();
@@ -1280,7 +1280,7 @@ impl ServedSync {
         let held_nets = held.nets;
         let board_text = std::sync::Arc::new(std::sync::Mutex::new(
             String::from_utf8_lossy(include_bytes!(
-                "../../../tests/fixtures/specctra_two_resistors.kicad_pcb"
+                "../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
             ))
             .into_owned(),
         ));
@@ -1303,7 +1303,7 @@ impl ServedSync {
         let schematic = temp.path().join("carrier.kicad_sch");
         std::fs::write(
             &schematic,
-            include_bytes!("../../../tests/fixtures/structural_scans_kicad10.kicad_sch"),
+            include_bytes!("../../../../copperpour-core/tests/fixtures/structural_scans_kicad10.kicad_sch"),
         )
         .unwrap();
         let exported = temp.path().join("carrier.net");
@@ -2026,7 +2026,7 @@ impl ServedSync {
                 None
             },
         );
-        let handler = crate::mcp::handler::McpHandler::new(crate::tools::ServerConfig {
+        let handler = crate::test_handler(crate::tools::ServerConfig {
             kicad_cli: cli.to_string_lossy().to_string(),
             kicad_binary: String::new(),
             ipc_address: kicad.address().to_string(),
@@ -2871,7 +2871,7 @@ fn excluding_r3(served: &ServedSync) -> String {
 fn via_on(kiid: &str, net: &str) -> prost_types::Any {
     use copperpour_ipc::gen::kiapi;
     let listed = kiapi::common::commands::GetItemsResponse::decode(
-        include_bytes!("../../../tests/fixtures/issue_96_vias.ipc.bin").as_slice(),
+        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_96_vias.ipc.bin").as_slice(),
     )
     .expect("the captured vias decode")
     .items;
@@ -3019,7 +3019,7 @@ fn pad_properties_of(
 /// none of them, and a board-level group holds both.
 /// Provenance in `tests/fixtures/footprint_children_kicad10.README.md`.
 const FOOTPRINT_CHILDREN: &str =
-    include_str!("../../../tests/fixtures/footprint_children_kicad10.kicad_pcb");
+    include_str!("../../../../copperpour-core/tests/fixtures/footprint_children_kicad10.kicad_pcb");
 const OWNS_ALL_THREE: &str = "c7901245-d0c4-476f-8215-85f1183d04de";
 const OWNS_NONE: &str = "20a44d6b-d6bb-4ec1-ac0c-f1d3d7e20db2";
 /// KiCad 10.0.8, as the mock reports, carries U1's point (#1195).
@@ -3038,7 +3038,7 @@ fn captured_resistor(
     use copperpour_ipc::gen::kiapi;
 
     let mut footprint = kiapi::board::types::FootprintInstance::decode(
-        include_bytes!("../../../tests/fixtures/issue_474_r1.ipc.bin").as_slice(),
+        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_474_r1.ipc.bin").as_slice(),
     )
     .unwrap();
     footprint.id = Some(kiapi::common::types::Kiid {
@@ -3207,7 +3207,7 @@ fn r1_at_10k_without_units() -> String {
 
 /// A board KiCad 10.0.8 wrote, where U2, the stock DIP-8, owns a point and
 /// no group or variant. Provenance in `tests/fixtures/issue_240_ipc.README.md`.
-const POINT_OWNER_BOARD: &str = include_str!("../../../tests/fixtures/issue_240.kicad_pcb");
+const POINT_OWNER_BOARD: &str = include_str!("../../../../copperpour-core/tests/fixtures/issue_240.kicad_pcb");
 const OWNS_A_POINT: &str = "83a1c1ab-7932-487b-8ebc-9a7a98d9cd20";
 
 /// U2's point, as KiCad 10.0.8's item read of the same board lists it.
@@ -3215,7 +3215,7 @@ fn owned_point() -> prost_types::Any {
     use copperpour_ipc::gen::kiapi;
 
     let listed = kiapi::common::commands::GetItemsResponse::decode(
-        include_bytes!("../../../tests/fixtures/issue_240_footprints.ipc.bin").as_slice(),
+        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_240_footprints.ipc.bin").as_slice(),
     )
     .unwrap();
     let points = listed
@@ -3317,7 +3317,7 @@ fn additions(count: usize) -> String {
 
 /// KiCad 10.0.8's stock three-pad net tie (`net_tie_kicad10.README.md`).
 const NET_TIE_3_THT_SOURCE: &str =
-    include_str!("../../../tests/fixtures/net_tie_3_tht_pad0.3mm_kicad10.kicad_mod");
+    include_str!("../../../../copperpour-core/tests/fixtures/net_tie_3_tht_pad0.3mm_kicad10.kicad_mod");
 const NET_TIE_3_THT: &str = "NetTie:NetTie-3_THT_Pad0.3mm";
 
 fn kicad_10_0(patch: u32) -> copperpour_ipc::IpcKiCadVersion {

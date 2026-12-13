@@ -197,7 +197,7 @@ fn a_large_import_is_staged_in_range_without_overlaps() {
 #[test]
 fn a_custom_pad_reaching_past_the_drawings_is_in_the_box() {
     let part = prepare_footprint_source(include_str!(
-        "../../../../tests/fixtures/custom_pads_sfh2201_kicad10.kicad_mod"
+        "../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_kicad10.kicad_mod"
     ))
     .unwrap();
 
@@ -230,7 +230,7 @@ fn staging_runs_columns_to_the_limit_before_refusing() {
 /// #1199's import: 853 stock 0603s, the 0603 prepared from KiCad's own file.
 fn the_issues_853_additions() -> (SyncPlan, BTreeMap<String, PreparedFootprint>) {
     let part = prepare_footprint_source(include_str!(
-        "../../../../tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+        "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
     ))
     .unwrap();
     let plan = plan_adding(
@@ -778,7 +778,7 @@ async fn sync_keeps_a_command_level_begin_rejection_kindless() {
 #[tokio::test]
 async fn sync_serves_a_design_refusal_with_its_kind_and_no_report() {
     let fixture = |name: &str| {
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../copperpour-core/tests/fixtures");
         std::fs::read(fixtures.join(name)).unwrap()
     };
     let hierarchy = fixture("pcb_sync_root_prefix_kicad10/root.kicad_sch");
@@ -1767,7 +1767,7 @@ async fn an_output_over_the_board_a_schematic_or_a_file_is_refused_first() {
     // A root with one sheet, so a sheet below the root is a source too.
     std::fs::write(
         &served.schematic,
-        include_bytes!("../../../../tests/fixtures/single_pin_nets.kicad_sch"),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/single_pin_nets.kicad_sch"),
     )
     .unwrap();
     let sheet = served
@@ -1775,7 +1775,7 @@ async fn an_output_over_the_board_a_schematic_or_a_file_is_refused_first() {
         .with_file_name("single_pin_nets_child.kicad_sch");
     std::fs::write(
         &sheet,
-        include_bytes!("../../../../tests/fixtures/single_pin_nets_child.kicad_sch"),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/single_pin_nets_child.kicad_sch"),
     )
     .unwrap();
     let project = served.board.with_extension("kicad_pro");

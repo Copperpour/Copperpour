@@ -313,7 +313,7 @@ fn a_component_without_a_footprint_is_reported_not_fatal() {
 #[test]
 fn a_kicad_export_carries_the_symbol_fields_update_pcb_copies() {
     let design = parse_exported_netlist(include_str!(
-        "../../../../tests/fixtures/symbol_fields_kicad10.net"
+        "../../../../../copperpour-core/tests/fixtures/symbol_fields_kicad10.net"
     ))
     .expect("a real export parses");
 
@@ -351,7 +351,7 @@ fn a_kicad_export_carries_the_symbol_fields_update_pcb_copies() {
 /// otherwise make every sync plan the same update again.
 #[test]
 fn a_repeated_field_keeps_its_first_place_and_its_last_value() {
-    let source = include_str!("../../../../tests/fixtures/symbol_fields_kicad10.net");
+    let source = include_str!("../../../../../copperpour-core/tests/fixtures/symbol_fields_kicad10.net");
     let repeated = source.replacen(
         "(name \"Description\") \"Unpolarized capacitor\")",
         "(name \"Description\") \"Unpolarized capacitor\")\n\t\t\t\t(field\n\t\t\t\t\t(name \"LCSC\") \"C788009\")",
@@ -487,7 +487,7 @@ async fn root_prefixed_hierarchy_syncs_and_preserves_stored_paths_and_poses() {
                    x: f64,
                    y: f64,
                    angle: f64| {
-        let source = include_str!("../../../../tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+        let source = include_str!("../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
         let pads = crate::tools::pcb_components::extract_pad_definitions(source).unwrap();
         let graphics = crate::tools::pcb_components::extract_graphic_definitions(source).unwrap();
         let fields = crate::tools::pcb_components::extract_field_placement(source);
@@ -613,27 +613,27 @@ async fn root_prefixed_hierarchy_syncs_and_preserves_stored_paths_and_poses() {
     let root_sch = dir.join("root.kicad_sch");
     std::fs::write(
         dir.join("root.kicad_pro"),
-        include_bytes!("../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/root.kicad_pro"),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/root.kicad_pro"),
     )
     .unwrap();
     std::fs::write(
         &root_sch,
-        include_bytes!("../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/root.kicad_sch"),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/root.kicad_sch"),
     )
     .unwrap();
     std::fs::write(
         dir.join("stage.kicad_sch"),
-        include_bytes!("../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/stage.kicad_sch"),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/stage.kicad_sch"),
     )
     .unwrap();
     std::fs::write(
         dir.join("leaf.kicad_sch"),
-        include_bytes!("../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/leaf.kicad_sch"),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/leaf.kicad_sch"),
     )
     .unwrap();
     std::fs::write(
         &served.exported,
-        include_bytes!("../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/root.net"),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/root.net"),
     )
     .unwrap();
     let (is_error, plan) = served
@@ -748,27 +748,27 @@ async fn root_prefixed_hierarchy_syncs_and_preserves_stored_paths_and_poses() {
     let follow_root = follow_dir.join("root.kicad_sch");
     std::fs::write(
         follow_dir.join("root.kicad_pro"),
-        include_bytes!("../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/root.kicad_pro"),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/root.kicad_pro"),
     )
     .unwrap();
     std::fs::write(
         &follow_root,
-        include_bytes!("../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/root.kicad_sch"),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/root.kicad_sch"),
     )
     .unwrap();
     std::fs::write(
         follow_dir.join("stage.kicad_sch"),
-        include_bytes!("../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/stage.kicad_sch"),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/stage.kicad_sch"),
     )
     .unwrap();
     std::fs::write(
         follow_dir.join("leaf.kicad_sch"),
-        include_bytes!("../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/leaf.kicad_sch"),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/leaf.kicad_sch"),
     )
     .unwrap();
     std::fs::write(
         &follow_up_served.exported,
-        include_bytes!("../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/root.net"),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/root.net"),
     )
     .unwrap();
     let (noop_err, follow_up) = follow_up_served
@@ -795,7 +795,7 @@ async fn foreign_root_other_sheet_other_symbol_and_duplicate_aliases_refuse_befo
         "/c311205d-f32d-47da-97d6-904ff928174e/bc8b0001-33da-4719-a210-a76cec91947d";
 
     let make_fp = |kiid: &str, reference: &str, path: &str| {
-        let source = include_str!("../../../../tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+        let source = include_str!("../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
         let pads = crate::tools::pcb_components::extract_pad_definitions(source).unwrap();
         let graphics = crate::tools::pcb_components::extract_graphic_definitions(source).unwrap();
         let fields = crate::tools::pcb_components::extract_field_placement(source);
@@ -870,34 +870,34 @@ async fn foreign_root_other_sheet_other_symbol_and_duplicate_aliases_refuse_befo
         std::fs::write(
             dir.join("root.kicad_pro"),
             include_bytes!(
-                "../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/root.kicad_pro"
+                "../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/root.kicad_pro"
             ),
         )
         .unwrap();
         std::fs::write(
             &root_sch,
             include_bytes!(
-                "../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/root.kicad_sch"
+                "../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/root.kicad_sch"
             ),
         )
         .unwrap();
         std::fs::write(
             dir.join("stage.kicad_sch"),
             include_bytes!(
-                "../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/stage.kicad_sch"
+                "../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/stage.kicad_sch"
             ),
         )
         .unwrap();
         std::fs::write(
             dir.join("leaf.kicad_sch"),
             include_bytes!(
-                "../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/leaf.kicad_sch"
+                "../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/leaf.kicad_sch"
             ),
         )
         .unwrap();
         std::fs::write(
             &served.exported,
-            include_bytes!("../../../../tests/fixtures/pcb_sync_root_prefix_kicad10/root.net"),
+            include_bytes!("../../../../../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10/root.net"),
         )
         .unwrap();
 
@@ -1030,7 +1030,7 @@ fn rooted_skipped_and_renamed_unassigned_footprints_match_by_normalized_path() {
 #[test]
 fn excluded_symbols_with_foreign_instances_resolve_to_this_hierarchy() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/pcb_sync_foreign_instances_kicad10");
+        .join("../copperpour-core/tests/fixtures/pcb_sync_foreign_instances_kicad10");
     let root = fixture.join("project.kicad_sch");
     let netlist = std::fs::read_to_string(fixture.join("project.net")).unwrap();
 
@@ -1099,7 +1099,7 @@ fn excluded_symbols_with_foreign_instances_resolve_to_this_hierarchy() {
 #[test]
 fn saved_symbol_flags_prefer_matching_project_and_ignore_foreign_ref_collisions() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/pcb_sync_foreign_instances_kicad10");
+        .join("../copperpour-core/tests/fixtures/pcb_sync_foreign_instances_kicad10");
     let root_src = std::fs::read_to_string(fixture.join("project.kicad_sch")).unwrap();
     let sub_src = std::fs::read_to_string(fixture.join("sub.kicad_sch")).unwrap();
     let netlist = std::fs::read_to_string(fixture.join("project.net")).unwrap();
@@ -1161,7 +1161,7 @@ fn saved_symbol_flags_prefer_matching_project_and_ignore_foreign_ref_collisions(
 #[test]
 fn reused_child_sheet_resolves_both_placements_with_foreign_instances_first() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/pcb_sync_root_prefix_kicad10");
+        .join("../copperpour-core/tests/fixtures/pcb_sync_root_prefix_kicad10");
     let dir = tempfile::tempdir().unwrap();
     for file in ["root.kicad_pro", "root.kicad_sch", "leaf.kicad_sch"] {
         std::fs::copy(fixture.join(file), dir.path().join(file)).unwrap();

@@ -50,7 +50,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-pub(crate) fn tool() -> crate::tools::ToolDef {
+pub fn tool<F: crate::tools::ContextFlavor>() -> crate::tools::ToolDef<F> {
     crate::tool!(
             "update_pcb_from_schematic",
             "Plan saved schematic hierarchy changes or apply them to the live PCB in one \
@@ -866,7 +866,7 @@ struct PreparedFootprint {
 
 pub(crate) async fn handle_update_pcb_from_schematic(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> Result<CallToolResult> {
     let schematic = crate::tools::get_path(args, "schematic")?;
     let board = crate::tools::get_path(args, "board")?;

@@ -216,15 +216,15 @@ async fn load_all_templates() -> Vec<serde_json::Value> {
                     match tokio::fs::read_to_string(&path).await {
                         Ok(content) => match serde_json::from_str::<serde_json::Value>(&content) {
                             Ok(tmpl) => {
-                                debug!(path = %path.display(), "Loaded user template");
+                                debug!(target: "copperpour_core::tools::templates", path = %path.display(), "Loaded user template");
                                 templates.push(tmpl);
                             }
                             Err(e) => {
-                                warn!(path = %path.display(), error = %e, "Failed to parse user template")
+                                warn!(target: "copperpour_core::tools::templates", path = %path.display(), error = %e, "Failed to parse user template")
                             }
                         },
                         Err(e) => {
-                            warn!(path = %path.display(), error = %e, "Failed to read user template")
+                            warn!(target: "copperpour_core::tools::templates", path = %path.display(), error = %e, "Failed to read user template")
                         }
                     }
                 }
@@ -237,7 +237,7 @@ async fn load_all_templates() -> Vec<serde_json::Value> {
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools() -> Vec<ToolDef> {
+pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     vec![
         tool!(
             "search_templates",
@@ -319,7 +319,7 @@ pub fn tools() -> Vec<ToolDef> {
 
 async fn handle_search_templates(
     args: &serde_json::Value,
-    _ctx: &ToolContext,
+    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let query = match require_str(args, "query") {
         Ok(v) => v.to_lowercase(),
@@ -327,7 +327,7 @@ async fn handle_search_templates(
     };
     let category_filter = args["category"].as_str().map(|s| s.to_lowercase());
 
-    info!(query = %query, category = ?category_filter, "Searching templates");
+    info!(target: "copperpour_core::tools::templates", query = %query, category = ?category_filter, "Searching templates");
 
     let templates = load_all_templates().await;
     let mut results = Vec::new();
@@ -369,7 +369,7 @@ async fn handle_search_templates(
         }
     }
 
-    debug!(query = %query, results = results.len(), "Template search complete");
+    debug!(target: "copperpour_core::tools::templates", query = %query, results = results.len(), "Template search complete");
 
     Ok(CallToolResult::text(
         serde_json::to_string(&json!({
@@ -383,14 +383,14 @@ async fn handle_search_templates(
 
 async fn handle_get_template(
     args: &serde_json::Value,
-    _ctx: &ToolContext,
+    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let template_id = match require_str(args, "template_id") {
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
 
-    info!(template_id = %template_id, "Loading template");
+    info!(target: "copperpour_core::tools::templates", template_id = %template_id, "Loading template");
 
     let templates = load_all_templates().await;
     let tmpl = templates
@@ -400,7 +400,7 @@ async fn handle_get_template(
     match tmpl {
         Some(t) => Ok(CallToolResult::text(serde_json::to_string(t).unwrap())),
         None => {
-            warn!(template_id = %template_id, "Template not found");
+            warn!(target: "copperpour_core::tools::templates", template_id = %template_id, "Template not found");
             Ok(template_not_found(&template_id))
         }
     }
@@ -459,7 +459,7 @@ fn template_document_not_found(path: &Path) -> ToolErrorKind {
 
 async fn handle_apply_template(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let template_id = match require_str(args, "template_id") {
@@ -487,7 +487,7 @@ async fn handle_apply_template(
         }
     }
 
-    info!(
+    info!(target: "copperpour_core::tools::templates",
         template_id = %template_id,
         schematic = %sch_path.display(),
         position = ?(base_x, base_y),
@@ -502,7 +502,7 @@ async fn handle_apply_template(
     {
         Some(t) => t.clone(),
         None => {
-            warn!(template_id = %template_id, "Template not found for apply");
+            warn!(target: "copperpour_core::tools::templates", template_id = %template_id, "Template not found for apply");
             return Ok(template_not_found(&template_id));
         }
     };
@@ -641,7 +641,7 @@ async fn handle_apply_template(
                 "notes": notes
             }));
 
-            debug!(reference = %reference, lib_id = %lib_id, value = %value, "Placed template component");
+            debug!(target: "copperpour_core::tools::templates", reference = %reference, lib_id = %lib_id, value = %value, "Placed template component");
         }
     }
 
@@ -693,7 +693,7 @@ async fn handle_apply_template(
         placed["y"] = json!(y);
     }
 
-    info!(
+    info!(target: "copperpour_core::tools::templates",
         template_id = %template_id,
         components_placed = placed.len(),
         "Template applied successfully"
@@ -864,7 +864,7 @@ async fn wire_template_connections(
     net_mappings: &std::collections::HashMap<String, String>,
     ref_start: usize,
     existing_nets: &std::collections::HashSet<String>,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<TemplateWiring> {
     use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -1185,7 +1185,7 @@ fn verify_template_wiring(
 
 async fn handle_list_categories(
     _args: &serde_json::Value,
-    _ctx: &ToolContext,
+    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let templates = load_all_templates().await;
     let mut categories: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -1259,7 +1259,7 @@ mod tests {
         std::fs::write(
             &path,
             include_str!(
-                "../../tests/fixtures/label_attachment_kicad10/exact/opamp_stage.kicad_sch"
+                "../../../copperpour-core/tests/fixtures/label_attachment_kicad10/exact/opamp_stage.kicad_sch"
             ),
         )
         .unwrap();
@@ -1267,7 +1267,7 @@ mod tests {
         std::fs::write(
             &path,
             include_str!(
-                "../../tests/fixtures/label_attachment_kicad10/offset/opamp_stage.kicad_sch"
+                "../../../copperpour-core/tests/fixtures/label_attachment_kicad10/offset/opamp_stage.kicad_sch"
             ),
         )
         .unwrap();
@@ -1310,7 +1310,7 @@ mod tests {
     }
 
     fn test_ctx() -> Arc<ToolContext> {
-        Arc::new(ToolContext::new(
+        Arc::new(ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -1320,7 +1320,7 @@ mod tests {
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            Arc::new(ToolRouter::new()),
+            Arc::new(ToolRouter::empty()),
         ))
     }
 
@@ -1352,7 +1352,7 @@ mod tests {
         std::fs::copy(
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/tests/fixtures/derived_lib_name.kicad_sch"
+                "/../copperpour-core/tests/fixtures/derived_lib_name.kicad_sch"
             ),
             &schematic,
         )
@@ -1431,7 +1431,7 @@ mod tests {
         assert_ne!(malformed, source);
         std::fs::write(&schematic, malformed).unwrap();
         let before = project_snapshot(dir.path());
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             eager_toolsets: true,
             ..Default::default()
         })
@@ -1491,7 +1491,7 @@ mod tests {
         assert_ne!(malformed, source);
         std::fs::write(&schematic, malformed).unwrap();
         let before = project_snapshot(dir.path());
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             eager_toolsets: true,
             ..Default::default()
         })
@@ -1555,7 +1555,7 @@ mod tests {
             .push(json!({"lib_id": lib_id, "ref_prefix": "U"}));
         std::fs::write(&template_path, serde_json::to_vec(&template).unwrap()).unwrap();
 
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             eager_toolsets: true,
             ..Default::default()
         })
@@ -1719,7 +1719,7 @@ mod tests {
         }
         let (dir, schematic) = template_fixture();
         let before = project_snapshot(dir.path());
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             eager_toolsets: true,
             ..Default::default()
         })
@@ -1753,7 +1753,7 @@ mod tests {
             return;
         }
         let (dir, schematic) = template_fixture();
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             eager_toolsets: true,
             ..Default::default()
         })
@@ -1852,7 +1852,7 @@ mod tests {
         };
         std::fs::remove_file(&lock).unwrap();
         std::fs::create_dir(&lock).unwrap();
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             eager_toolsets: true,
             ..Default::default()
         })
@@ -1905,7 +1905,7 @@ mod tests {
             matches!(&load_error, SchematicError::Io(error) if error.kind() == ErrorKind::PermissionDenied),
             "{load_error}"
         );
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             eager_toolsets: true,
             ..Default::default()
         })
@@ -1939,7 +1939,7 @@ mod tests {
         ] {
             std::fs::copy(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/fixtures")
+                    .join("../copperpour-core/tests/fixtures")
                     .join(source),
                 dir.path().join(destination),
             )
@@ -2029,7 +2029,7 @@ mod tests {
         let schematic = dir.path().join("power_rows_kicad10.kicad_sch");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/power_rows_kicad10.kicad_sch"),
+                .join("../copperpour-core/tests/fixtures/power_rows_kicad10.kicad_sch"),
             &schematic,
         )
         .unwrap();
@@ -2369,7 +2369,7 @@ mod tests {
         .unwrap();
         let ctx = test_ctx();
 
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             eager_toolsets: true,
             ..Default::default()
         })

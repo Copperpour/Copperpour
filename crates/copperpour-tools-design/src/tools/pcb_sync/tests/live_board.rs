@@ -32,12 +32,12 @@ async fn issue_474_apply_preserves_every_board_only_object() {
     let exported = directory.path().join("preserve.net");
     std::fs::write(
         &schematic,
-        include_bytes!("../../../../tests/fixtures/structural_scans_kicad10.kicad_sch"),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/structural_scans_kicad10.kicad_sch"),
     )
     .unwrap();
     std::fs::write(
         &board,
-        include_bytes!("../../../../tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"),
     )
     .unwrap();
     std::fs::write(
@@ -102,7 +102,7 @@ async fn issue_474_apply_preserves_every_board_only_object() {
                     &kiapi::common::commands::SavedDocumentResponse {
                         document: request.document,
                         contents: include_str!(
-                            "../../../../tests/fixtures/specctra_two_resistors.kicad_pcb"
+                            "../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
                         )
                         .into(),
                     },
@@ -221,13 +221,13 @@ async fn issue_474_apply_preserves_every_board_only_object() {
             None
         });
 
-    let router = Arc::new(ToolRouter::new());
+    let router = Arc::new(ToolRouter::empty());
     router.load("sch_export").await.expect("registered toolset");
     let tool = router
         .get_tool("update_pcb_from_schematic")
         .await
         .expect("registered sync tool");
-    let context = Arc::new(ToolContext::new(
+    let context = Arc::new(ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: cli.to_string_lossy().to_string(),
             kicad_binary: String::new(),
@@ -770,7 +770,7 @@ async fn excluded_symbols_with_foreign_instances_label_linked_footprints_as_excl
 
     let served = ServedSync::holding(held).await;
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/pcb_sync_foreign_instances_kicad10");
+        .join("../copperpour-core/tests/fixtures/pcb_sync_foreign_instances_kicad10");
     let dir = served.schematic.parent().unwrap();
     let project_sch = dir.join("project.kicad_sch");
     std::fs::copy(

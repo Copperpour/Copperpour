@@ -32,7 +32,7 @@ use tracing::info;
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools() -> Vec<ToolDef> {
+pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     vec![
         tool!(
             "audit_decoupling",
@@ -205,7 +205,7 @@ impl StandaloneSchematicAudit {
         }
     }
 
-    async fn run_file(self, args: &Value, ctx: &ToolContext) -> anyhow::Result<CallToolResult> {
+    async fn run_file(self, args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
         match self {
             Self::Decoupling => handle_audit_decoupling_file(args, ctx).await,
             Self::Connections => handle_audit_connections_file(args, ctx).await,
@@ -217,28 +217,28 @@ impl StandaloneSchematicAudit {
 
 async fn handle_audit_decoupling(
     args: &Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     handle_scoped_schematic_audit(StandaloneSchematicAudit::Decoupling, args, ctx).await
 }
 
 async fn handle_audit_connections(
     args: &Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     handle_scoped_schematic_audit(StandaloneSchematicAudit::Connections, args, ctx).await
 }
 
 async fn handle_audit_power_rails(
     args: &Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     handle_scoped_schematic_audit(StandaloneSchematicAudit::PowerRails, args, ctx).await
 }
 
 async fn handle_check_bom_health(
     args: &Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     handle_scoped_schematic_audit(StandaloneSchematicAudit::BomHealth, args, ctx).await
 }
@@ -247,10 +247,10 @@ async fn handle_check_bom_health(
 
 async fn handle_audit_decoupling_file(
     args: &serde_json::Value,
-    _ctx: &ToolContext,
+    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    info!(schematic = %sch_path.display(), "[BETA] Running decoupling audit");
+    info!(target: "copperpour_core::tools::design_review", schematic = %sch_path.display(), "[BETA] Running decoupling audit");
     let (_, tree) = read_schematic(&sch_path)?;
 
     let placed = placed_pins_by_reference(&tree);
@@ -363,10 +363,10 @@ async fn handle_audit_decoupling_file(
 
 async fn handle_audit_connections_file(
     args: &serde_json::Value,
-    _ctx: &ToolContext,
+    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    info!(schematic = %sch_path.display(), "[BETA] Running connection audit");
+    info!(target: "copperpour_core::tools::design_review", schematic = %sch_path.display(), "[BETA] Running connection audit");
     let (_, tree) = read_schematic(&sch_path)?;
 
     let placed = placed_pins_by_reference(&tree);
@@ -455,10 +455,10 @@ async fn handle_audit_connections_file(
 
 async fn handle_audit_power_rails_file(
     args: &serde_json::Value,
-    _ctx: &ToolContext,
+    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    info!(schematic = %sch_path.display(), "[BETA] Running power rail audit");
+    info!(target: "copperpour_core::tools::design_review", schematic = %sch_path.display(), "[BETA] Running power rail audit");
     let (_, tree) = read_schematic(&sch_path)?;
 
     let placed = placed_pins_by_reference(&tree);
@@ -645,11 +645,11 @@ fn pool_global_rail_findings(findings: Vec<Value>, bodies: &[(String, Value)]) -
 
 async fn handle_audit_manufacturing(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let fab_house = args["fab_house"].as_str().unwrap_or("jlcpcb");
-    info!(board = %board_path.display(), fab_house = %fab_house, "[BETA] Running DFM audit");
+    info!(target: "copperpour_core::tools::design_review", board = %board_path.display(), fab_house = %fab_house, "[BETA] Running DFM audit");
 
     let content = tokio::fs::read_to_string(&board_path).await?;
     let tree = parse_sexp(&content)?;
@@ -1075,7 +1075,7 @@ fn sum_sheet_metric(sheet_results: &[Value], key: &str) -> u64 {
 async fn handle_scoped_schematic_audit(
     audit: StandaloneSchematicAudit,
     args: &Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let schematic_scope = match crate::tools::sch_components::requested_schematic_scope(args) {
         Ok(scope) => scope,
@@ -1227,9 +1227,9 @@ async fn handle_scoped_schematic_audit(
 
 async fn handle_run_design_review(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
-    info!("[BETA] Running full design review");
+    info!(target: "copperpour_core::tools::design_review", "[BETA] Running full design review");
     let severity_filter = args["severity_filter"].as_str().unwrap_or("warning");
     let min_rank = match severity_filter {
         "error" => 2,
@@ -1572,10 +1572,10 @@ async fn handle_run_design_review(
 
 async fn handle_check_bom_health_file(
     args: &serde_json::Value,
-    _ctx: &ToolContext,
+    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
-    info!(schematic = %sch_path.display(), "[BETA] Running BOM health check");
+    info!(target: "copperpour_core::tools::design_review", schematic = %sch_path.display(), "[BETA] Running BOM health check");
 
     let sch = cse::Schematic::load(&sch_path)
         .map_err(|e| anyhow::anyhow!("Failed to load schematic: {e}"))?;
@@ -2026,9 +2026,9 @@ fn extract_findings(result: &CallToolResult) -> Result<Vec<Value>, String> {
 /// read a schematic off disk.
 #[cfg(test)]
 fn test_ctx() -> ToolContext {
-    ToolContext::new(
+    ToolContext::<crate::tools::Standalone>::new(
         crate::tools::ServerConfig::default(),
-        std::sync::Arc::new(crate::router::ToolRouter::new()),
+        std::sync::Arc::new(crate::router::ToolRouter::empty()),
     )
 }
 
@@ -2627,7 +2627,7 @@ mod review_completion_tests {
         .unwrap();
         std::fs::write(
             &board,
-            include_str!("../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"),
+            include_str!("../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"),
         )
         .unwrap();
         let track_findings = |result: &Value| -> Vec<Value> {
@@ -2668,7 +2668,7 @@ mod review_completion_tests {
         );
 
         let mut project: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
+            "../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
         ))
         .unwrap();
         std::fs::write(&project_path, project.to_string()).unwrap();
@@ -2717,7 +2717,7 @@ mod review_completion_tests {
         let project_path = board.with_extension("kicad_pro");
         std::fs::write(
             &board,
-            include_str!("../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"),
+            include_str!("../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"),
         )
         .unwrap();
         let audit_for = |fab_house: &'static str| {
@@ -2766,7 +2766,7 @@ mod review_completion_tests {
 
         // When `.kicad_pro` passes the comparison (0.2mm >= 0.150mm), `summary` still names the generic profile.
         let mut project: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
+            "../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pro"
         ))
         .unwrap();
         std::fs::write(&project_path, project.to_string()).unwrap();
@@ -3173,7 +3173,7 @@ mod net_resolution_tests {
     #[tokio::test]
     async fn supply_pins_are_chosen_by_electrical_type() {
         let file = sheet(include_str!(
-            "../../tests/fixtures/decoupling_pin_types_kicad10.kicad_sch"
+            "../../../copperpour-core/tests/fixtures/decoupling_pin_types_kicad10.kicad_sch"
         ));
         let body = audit_json(
             handle_audit_decoupling(
@@ -3304,7 +3304,7 @@ mod net_resolution_tests {
     /// The real KiCad fixture. Provenance, KiCad's own netlist and the ERC
     /// precedence statements are in `two_name_nets.README.md`; the assertions
     /// below are that table, not this crate's opinion of it.
-    const TWO_NAME_NETS: &str = include_str!("../../tests/fixtures/two_name_nets.kicad_sch");
+    const TWO_NAME_NETS: &str = include_str!("../../../copperpour-core/tests/fixtures/two_name_nets.kicad_sch");
 
     /// `U1.8` and the capacitors share the `+3V3` rail and no wire. KiCad nets
     /// them together (5 pins on `+3V3`), so the audit has to as well.
@@ -3691,7 +3691,7 @@ mod net_resolution_tests {
     #[test]
     fn each_placed_ecc83_unit_walks_only_its_own_pins() {
         let tree = copperpour_sexp::parser::parse_sexp(include_str!(
-            "../../tests/fixtures/ecc83_multiunit.kicad_sch"
+            "../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch"
         ))
         .unwrap();
 

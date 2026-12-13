@@ -20,7 +20,7 @@ use super::navigation_target::{
     resolve_navigation_target, NavigationTargetErrorKind, NavigationTargetRequest,
 };
 
-pub fn tools() -> Vec<ToolDef> {
+pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     vec![
         tool!(
             "get_editor_state",
@@ -115,7 +115,7 @@ pub fn tools() -> Vec<ToolDef> {
 
 async fn handle_get_editor_state(
     _args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let endpoint = ctx.ipc_endpoint();
     if let Some(reason) = endpoint.unavailable_reason() {
@@ -290,7 +290,7 @@ fn sheet_instance_path(
 
 async fn handle_get_editor_selection(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let target = match parse_selection_target(args) {
         Ok(target) => target,
@@ -420,7 +420,7 @@ fn selection_error_result(error: anyhow::Error) -> CallToolResult {
 
 async fn handle_resolve_navigation_target(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let request = match parse_navigation_target_request(args) {
         Ok(request) => request,
@@ -538,7 +538,7 @@ struct SelectionMutationRequest {
 
 async fn handle_mutate_editor_selection(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let request = match parse_selection_mutation_request(args) {
         Ok(request) => request,
@@ -698,7 +698,7 @@ fn selection_mutation_error_result(error: anyhow::Error) -> CallToolResult {
 
 async fn handle_resolve_cross_probe_target(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let request = match parse_cross_probe_request(args) {
         Ok(request) => request,
@@ -844,12 +844,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     fn context(ipc_address: &str) -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 ipc_address: ipc_address.to_string(),
                 ..Default::default()
             },
-            Arc::new(ToolRouter::new()),
+            Arc::new(ToolRouter::empty()),
         )
     }
 
@@ -1266,7 +1266,7 @@ mod tests {
         let board = temp.path().join("rev1.2.kicad_pcb");
         std::fs::write(
             &board,
-            include_bytes!("../../tests/fixtures/board_source_divergence_kicad10.kicad_pcb"),
+            include_bytes!("../../../copperpour-core/tests/fixtures/board_source_divergence_kicad10.kicad_pcb"),
         )
         .unwrap();
         let project_path = temp.path().display().to_string();

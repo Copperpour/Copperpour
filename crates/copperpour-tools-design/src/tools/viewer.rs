@@ -128,7 +128,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root.kicad_sch");
         std::fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/derived_lib_name.kicad_sch"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../copperpour-core/tests/fixtures/derived_lib_name.kicad_sch"),
             &root,
         )
         .unwrap();
@@ -146,7 +146,7 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>saved
         handler_with_kicad(cli, String::new()).await
     }
     async fn handler_with_kicad(cli: String, kicad_binary: String) -> McpHandler {
-        McpHandler::new(ServerConfig {
+        crate::test_handler(ServerConfig {
             kicad_cli: cli,
             kicad_binary,
             ipc_address: String::new(),

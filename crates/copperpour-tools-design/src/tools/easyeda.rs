@@ -535,7 +535,7 @@ fn import_plan_blocked(reason: String) -> CallToolResult {
 /// Handler for the `import_jlcpcb_part` tool.
 pub(crate) async fn handle_import_jlcpcb_part(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     handle_import_jlcpcb_part_with_fetch(args, ctx, |uuid| async move {
         fetch_easyeda_3d_assets(&uuid).await
@@ -545,7 +545,7 @@ pub(crate) async fn handle_import_jlcpcb_part(
 
 async fn handle_import_jlcpcb_part_with_fetch<F, Fut>(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
     fetch_model: F,
 ) -> anyhow::Result<CallToolResult>
 where
@@ -1678,7 +1678,7 @@ mod tests {
     /// own directory, so a catalog lookup never touches the user's default
     /// `~/.copperpour` catalog.
     pub(super) fn test_ctx() -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -1688,7 +1688,7 @@ mod tests {
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            Arc::new(ToolRouter::new()),
+            Arc::new(ToolRouter::empty()),
         )
     }
 
@@ -1853,7 +1853,7 @@ mod tests {
 
         let mut config = test_ctx().config;
         config.auto_load_toolsets = true;
-        let handler = crate::mcp::handler::McpHandler::new(config).await.unwrap();
+        let handler = crate::test_handler(config).await.unwrap();
         #[cfg(feature = "issue-reporting")]
         let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
         let response = handler
@@ -1913,7 +1913,7 @@ mod tests {
         let saved = copperpour_sexp::parse_sexp(&std::fs::read_to_string(path).unwrap()).unwrap();
         // KiCad 10.0.8's resave of this import (see the fixture's README).
         let kicad = copperpour_sexp::parse_sexp(include_str!(
-            "../../tests/fixtures/easyeda_mapped_graphics_kicad10.kicad_mod"
+            "../../../copperpour-core/tests/fixtures/easyeda_mapped_graphics_kicad10.kicad_mod"
         ))
         .unwrap();
         assert_eq!(footprint_geometry(&saved), footprint_geometry(&kicad));
@@ -2289,15 +2289,15 @@ mod tests {
         for (lcsc_id, fixture, expected_vertices, kicad) in [
             (
                 "C9999989",
-                include_str!("../../tests/fixtures/easyeda-c2834716-holes.json"),
+                include_str!("../../../copperpour-core/tests/fixtures/easyeda-c2834716-holes.json"),
                 [(-11.0, 2.5), (-11.0, -2.5), (11.0, -2.5), (11.0, 2.5)],
-                include_str!("../../tests/fixtures/easyeda_body_c2834716_kicad10.kicad_mod"),
+                include_str!("../../../copperpour-core/tests/fixtures/easyeda_body_c2834716_kicad10.kicad_mod"),
             ),
             (
                 "C9999985",
-                include_str!("../../tests/fixtures/easyeda-c6186-body.json"),
+                include_str!("../../../copperpour-core/tests/fixtures/easyeda-c6186-body.json"),
                 [(-1.85, 3.25), (-1.85, -3.25), (1.65, -3.25), (1.65, 3.25)],
-                include_str!("../../tests/fixtures/easyeda_body_c6186_kicad10.kicad_mod"),
+                include_str!("../../../copperpour-core/tests/fixtures/easyeda_body_c6186_kicad10.kicad_mod"),
             ),
         ] {
             let source: serde_json::Value = serde_json::from_str(fixture).unwrap();
@@ -2551,7 +2551,7 @@ mod tests {
         }
 
         let artwork: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/easyeda-lead-marking-artwork.json"
+            "../../../copperpour-core/tests/fixtures/easyeda-lead-marking-artwork.json"
         ))
         .unwrap();
         // The fixtures are keyed by the source part. Each import is cached
@@ -2570,7 +2570,7 @@ mod tests {
             (
                 "C2834716",
                 "C9999984",
-                include_str!("../../tests/fixtures/easyeda-c2834716-holes.json"),
+                include_str!("../../../copperpour-core/tests/fixtures/easyeda-c2834716-holes.json"),
                 20,
                 [
                     (-9.249, -4.0),
@@ -2580,17 +2580,17 @@ mod tests {
                 ],
                 (11.0, 4.0),
                 0,
-                include_str!("../../tests/fixtures/easyeda_artwork_c2834716_kicad10.kicad_mod"),
+                include_str!("../../../copperpour-core/tests/fixtures/easyeda_artwork_c2834716_kicad10.kicad_mod"),
             ),
             (
                 "C6186",
                 "C9999983",
-                include_str!("../../tests/fixtures/easyeda-c6186-body.json"),
+                include_str!("../../../copperpour-core/tests/fixtures/easyeda-c6186-body.json"),
                 4,
                 [(2.65, -1.925), (2.65, -2.675), (3.4, -2.675), (3.4, -1.925)],
                 (3.4, 3.25),
                 4,
-                include_str!("../../tests/fixtures/easyeda_artwork_c6186_kicad10.kicad_mod"),
+                include_str!("../../../copperpour-core/tests/fixtures/easyeda_artwork_c6186_kicad10.kicad_mod"),
             ),
         ] {
             let source: serde_json::Value = serde_json::from_str(fixture).unwrap();
@@ -2956,7 +2956,7 @@ mod tests {
 
     fn holes_fixture() -> serde_json::Value {
         serde_json::from_str(include_str!(
-            "../../tests/fixtures/easyeda-c2834716-holes.json"
+            "../../../copperpour-core/tests/fixtures/easyeda-c2834716-holes.json"
         ))
         .unwrap()
     }
