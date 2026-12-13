@@ -174,7 +174,10 @@ fn bbox_json((x_min, y_min, x_max, y_max): (f64, f64, f64, f64)) -> serde_json::
 mod tests {
     use super::*;
 
-    const FIXTURE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core/tests/fixtures");
+    const FIXTURE_DIR: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../copperpour-core/tests/fixtures"
+    );
 
     fn report(fixture: &str, references: &[&str]) -> serde_json::Value {
         let text = std::fs::read_to_string(format!("{FIXTURE_DIR}/{fixture}")).unwrap();

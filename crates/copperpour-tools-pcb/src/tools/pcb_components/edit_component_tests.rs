@@ -5,11 +5,12 @@ use super::*;
 use copperpour_ipc::gen::kiapi;
 use std::sync::{Arc, Mutex};
 
-const C_0603: &[u8] = include_bytes!("../../../../copperpour-core/tests/fixtures/c_0603_loaded_front_0.ipc.bin");
+const C_0603: &[u8] =
+    include_bytes!("../../../../copperpour-core/tests/fixtures/c_0603_loaded_front_0.ipc.bin");
 
 #[test]
 fn edit_component_describes_the_unit_mapping_risk() {
-    let tool = tools()
+    let tool = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|tool| tool.name == "edit_component")
         .unwrap();
@@ -1218,7 +1219,10 @@ use super::tests::{SHARED_FIRST_UUID, SHARED_SECOND_UUID};
 /// it, with only its KIID varied (see the capture's README).
 fn ref_star(kiid: &str) -> kiapi::board::types::FootprintInstance {
     let mut footprint = kiapi::board::types::FootprintInstance::decode(
-        include_bytes!("../../../../copperpour-core/tests/fixtures/board_only_shared_reference.ipc.bin").as_slice(),
+        include_bytes!(
+            "../../../../copperpour-core/tests/fixtures/board_only_shared_reference.ipc.bin"
+        )
+        .as_slice(),
     )
     .unwrap();
     footprint.id = Some(kiapi::common::types::Kiid {

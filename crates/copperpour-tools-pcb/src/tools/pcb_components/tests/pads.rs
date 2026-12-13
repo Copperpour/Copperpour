@@ -455,8 +455,8 @@ async fn saved_back_side_footprint_keeps_board_space_rotation_and_back_layers() 
 
 #[tokio::test]
 async fn kicad_authored_board_reports_the_saved_effective_pad_rotation() {
-    let board =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../copperpour-core/tests/fixtures/drc_ownership_j1.kicad_pcb");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../copperpour-core/tests/fixtures/drc_ownership_j1.kicad_pcb");
 
     let result = handle_get_component_pads(
         &json!({ "board": board.to_string_lossy(), "reference": "J1" }),
@@ -849,7 +849,8 @@ async fn live_pad_readers_refuse_incomplete_inventory_and_keep_missing_footprint
 /// KiCad 10.0.7's own J1, `JST_SH_SM02B-SRSS-TB_1x02-1MP`: pad 1 on VCC, pad 2
 /// and two pads numbered `MP` on GND (`specctra_duplicate_mp.README.md`).
 fn j1_board() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../copperpour-core/tests/fixtures/specctra_duplicate_mp.kicad_pcb")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../copperpour-core/tests/fixtures/specctra_duplicate_mp.kicad_pcb")
 }
 
 /// J1 as KiCad holds it open: the fixture's pads, read live.
@@ -1030,9 +1031,8 @@ async fn a_scope_on_a_live_pad_less_footprint_is_refused() {
     );
 }
 
-/// Served with issue reporting on, an isolated report store, capture active
-/// and automatic sending off, each refusal gives its kind, field and reason,
-/// adds no pending report and sends nothing. Only a number or a net no pad
+/// Each served refusal names its kind, field and reason without triggering
+/// issue capture. Only a number or a net no pad
 /// has needs the pads: a malformed option is refused before KiCad is asked.
 #[tokio::test]
 async fn refusals_name_their_field_and_add_no_report() {
@@ -1046,8 +1046,7 @@ async fn refusals_name_their_field_and_add_no_report() {
     })
     .await
     .unwrap();
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+    let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
 
     for (scope, field, reason, reads) in [
         (
@@ -1115,11 +1114,8 @@ async fn refusals_name_their_field_and_add_no_report() {
         assert_eq!(body["error"]["field"], field, "{body}");
         assert_eq!(body["error"]["reason"], reason, "{body}");
         assert_eq!(asked.load(Ordering::SeqCst) - before, reads, "{body}");
-        #[cfg(feature = "issue-reporting")]
-        assert!(reporter.list_pending().is_empty(), "{body}");
+        assert!(reporter.captured().is_empty(), "{body}");
     }
-    #[cfg(feature = "issue-reporting")]
-    assert_eq!(sent.load(Ordering::SeqCst), 0);
 }
 
 /// Called directly, past the schema, a malformed option is refused, not

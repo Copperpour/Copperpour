@@ -47,7 +47,7 @@ footprint's `symbol_path` carries its KIIDs, none for R14, and an empty
 `path_human_readable`. It holds no file path.
 
 `get_component_list`'s tests serve its footprints
-(`crates/copperpour-core/src/tools/pcb_components/tests/component_list.rs`).
+(`crates/copperpour-tools-pcb/src/tools/pcb_components/tests/component_list.rs`).
 
 ## The expected poses
 

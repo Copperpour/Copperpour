@@ -329,7 +329,7 @@ fn plan_revision_tracks_selected_board_library_and_filter_inputs_only() {
 
 #[test]
 fn tool_schema_defaults_to_dry_run_and_requires_only_the_board() {
-    let definition = tool();
+    let definition = tool::<crate::tools::Standalone>();
 
     assert_eq!(definition.name, "update_footprints_from_library");
     assert_eq!(
@@ -350,8 +350,9 @@ fn tool_schema_defaults_to_dry_run_and_requires_only_the_board() {
     );
 }
 
-const C_0603_LIBRARY: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+const C_0603_LIBRARY: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+);
 
 #[test]
 fn angles_fold_into_one_turn() {

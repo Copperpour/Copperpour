@@ -62,7 +62,9 @@ async fn served_delete_trace(
 ) -> (serde_json::Value, bool) {
     let dir = tempfile::tempdir().unwrap();
     let board = dir.path().join("target.kicad_pcb");
-    let original = include_bytes!("../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+    let original = include_bytes!(
+        "../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
+    );
     std::fs::write(&board, original).unwrap();
     let deleted = Arc::new(Mutex::new(false));
     let deleted_in_mock = deleted.clone();

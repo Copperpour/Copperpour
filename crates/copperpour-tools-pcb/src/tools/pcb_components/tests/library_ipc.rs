@@ -162,7 +162,9 @@ fn reference_substitution_targets_the_reference_property_only() {
 /// KiCad 10's own `Capacitor_SMD:C_0603_1608Metric`, byte for byte: a
 /// mounting attribute, description, keywords and a 3D model — everything
 /// `place_component` used to drop on the way to the board.
-const C_0603: &str = include_str!("../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+const C_0603: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+);
 
 /// The same footprint with a non-trivial model transform, to prove the
 /// transform is carried rather than defaulted.
@@ -318,8 +320,12 @@ fn the_ipc_item_carries_the_reference_and_value_kicad_places() {
             .clone()
     };
     for capture in [
-        &include_bytes!("../../../../../copperpour-core/tests/fixtures/c_0603_loaded_front_0.ipc.bin")[..],
-        &include_bytes!("../../../../../copperpour-core/tests/fixtures/c_0603_loaded_front_180.ipc.bin")[..],
+        &include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/c_0603_loaded_front_0.ipc.bin"
+        )[..],
+        &include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/c_0603_loaded_front_180.ipc.bin"
+        )[..],
     ] {
         let kicad = board::FootprintInstance::decode(capture).unwrap();
         let (reference, value) = (text_of(&kicad.reference_field), text_of(&kicad.value_field));
@@ -390,8 +396,12 @@ fn the_ipc_item_carries_the_custom_properties_kicad_places() {
             .collect::<Vec<_>>()
     };
     for capture in [
-        &include_bytes!("../../../../../copperpour-core/tests/fixtures/c_0603_loaded_front_0.ipc.bin")[..],
-        &include_bytes!("../../../../../copperpour-core/tests/fixtures/c_0603_loaded_front_180.ipc.bin")[..],
+        &include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/c_0603_loaded_front_0.ipc.bin"
+        )[..],
+        &include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/c_0603_loaded_front_180.ipc.bin"
+        )[..],
     ] {
         let kicad = board::FootprintInstance::decode(capture).unwrap();
         let position = kicad.position.unwrap();
@@ -515,8 +525,9 @@ fn the_ipc_item_carries_the_librarys_datasheet() {
 fn the_ipc_item_carries_custom_pads_as_kicad_places_them() {
     use copperpour_ipc::gen::kiapi::board::types as board;
     const VQFN: &str = "VQFN-20-1EP_3x3mm_P0.45mm_EP1.55x1.55mm";
-    const VQFN_SOURCE: &str =
-        include_str!("../../../../../copperpour-core/tests/fixtures/pad_primitives_vqfn20_kicad10.kicad_mod");
+    const VQFN_SOURCE: &str = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/pad_primitives_vqfn20_kicad10.kicad_mod"
+    );
     let pads = |footprint: &board::FootprintInstance| {
         footprint
             .definition
@@ -791,8 +802,10 @@ fn the_ipc_item_carries_pad_solder_margins_as_kicad_places_them() {
 /// library (#679).
 #[test]
 fn a_convexhull_custom_pad_is_refused_with_the_pad_named() {
-    let source = include_str!("../../../../../copperpour-core/tests/fixtures/pad_primitives_vqfn20_kicad10.kicad_mod")
-        .replace("(clearance outline)", "(clearance convexhull)");
+    let source = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/pad_primitives_vqfn20_kicad10.kicad_mod"
+    )
+    .replace("(clearance outline)", "(clearance convexhull)");
     let error = extract_pad_definitions(&source).unwrap_err().to_string();
     assert!(
         error.contains("custom pad '1'") && error.contains("convexhull"),
@@ -1167,7 +1180,7 @@ fn a_pre_6_0_module_footprint_is_recognised() {
 }
 
 /// Live: needs `kicad-cli` on PATH. Run with
-/// `cargo test -p copperpour-core -- --ignored legacy_footprint_is_upgraded_by_kicad_cli`.
+/// `cargo test -p copperpour-tools-pcb -- --ignored legacy_footprint_is_upgraded_by_kicad_cli`.
 #[tokio::test]
 #[ignore = "needs kicad-cli on PATH"]
 async fn legacy_footprint_is_upgraded_by_kicad_cli() {

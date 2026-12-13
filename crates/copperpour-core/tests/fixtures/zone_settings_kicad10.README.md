@@ -41,6 +41,6 @@ path.
 
 ## Tests using this fixture
 
-`crates/copperpour-core/src/tools/pcb_board_zones.rs`:
+`crates/copperpour-tools-pcb/src/tools/pcb_board_zones.rs`:
 `the_live_and_saved_readings_of_a_board_agree_on_each_zone` and
 `kicad_keeps_each_zone_setting_add_zone_writes`.

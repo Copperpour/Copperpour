@@ -70,7 +70,9 @@ fn stock_kicad_generator_property_is_preserved_as_a_typed_field() {
     // Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod. This is the stock
     // footprint that exposed #373; keeping its real generator-authored
     // shape prevents a synthetic fixture from agreeing with this parser.
-    let source = include_str!("../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+    let source = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+    );
     let library = parse_library_footprint("Capacitor_SMD:C_0603_1608Metric", source)
         .expect("the stock KiCad generator footprint must parse losslessly");
 

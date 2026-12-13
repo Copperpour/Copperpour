@@ -204,7 +204,9 @@ async fn c2_pad_metadata_refuses_unsupported_drill_before_ipc_write() {
 fn c2_pad_metadata_preserves_clearance_presence_and_annular_modes() {
     use kiapi::board::types::UnconnectedLayerRemoval;
 
-    let source = include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_pad_clearance.kicad_mod");
+    let source = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/issue_85_pad_clearance.kicad_mod"
+    );
     let zero = source.replace("(clearance 0.35)", "(clearance 0)");
     for (source, expected) in [
         (zero.clone(), Some(0)),
@@ -220,7 +222,9 @@ fn c2_pad_metadata_preserves_clearance_presence_and_annular_modes() {
         );
     }
 
-    let source = include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_pad_annular.kicad_mod");
+    let source = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/issue_85_pad_annular.kicad_mod"
+    );
     for (clauses, expected) in [
         (
             "(remove_unused_layers yes)",
@@ -251,8 +255,10 @@ fn c2_pad_metadata_preserves_clearance_presence_and_annular_modes() {
 
 #[test]
 fn c2_pad_metadata_refuses_annular_removal_for_surface_mount() {
-    let source = include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_pad_clearance.kicad_mod")
-        .replace("(clearance 0.35)", "(clearance 0.35) (keep_end_layers yes)");
+    let source = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/issue_85_pad_clearance.kicad_mod"
+    )
+    .replace("(clearance 0.35)", "(clearance 0.35) (keep_end_layers yes)");
     let error = parse_library_footprint("Test:Fiducial", &source).unwrap_err();
     assert!(format!("{error:#}").contains("non-plated-through-hole pad"));
     let root = copperpour_sexp::parse_sexp(&source).unwrap();
@@ -266,8 +272,10 @@ fn c2_pad_metadata_refuses_annular_removal_for_surface_mount() {
 
 #[test]
 fn c2_pad_metadata_ignores_drill_size_on_offset_smd_pads() {
-    let source = include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_pad_offset_smd.kicad_mod")
-        .replacen("(drill", "(drill oval 0.75 1", 1);
+    let source = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/issue_85_pad_offset_smd.kicad_mod"
+    )
+    .replacen("(drill", "(drill oval 0.75 1", 1);
     let library = parse_library_footprint("Test:Offset", &source).unwrap();
     let pad = &library.pads[0];
     assert_eq!(pad.metadata.offset, builders::vec2(0.0, 0.266));
@@ -279,7 +287,9 @@ fn c2_pad_metadata_ignores_drill_size_on_offset_smd_pads() {
 /// is set alone here.
 #[test]
 fn c2_pad_metadata_mirrors_each_chamfered_corner() {
-    let source = include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_pad_chamfer.kicad_mod");
+    let source = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/issue_85_pad_chamfer.kicad_mod"
+    );
     let mut pad = parse_library_footprint("Test:Chamfer", source)
         .unwrap()
         .pads[0]
@@ -346,49 +356,65 @@ fn c2_pad_metadata_rejects_malformed_native_clauses() {
             "duplicate drill",
         ),
         (
-            include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_pad_trapezoid.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/issue_85_pad_trapezoid.kicad_mod"
+            ),
             "(rect_delta 1 0)",
             "(rect_delta 1 1)",
             "one nonzero axis",
         ),
         (
-            include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_pad_chamfer.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/issue_85_pad_chamfer.kicad_mod"
+            ),
             "(chamfer bottom_right)",
             "(chamfer bottom_right future)",
             "unknown corner",
         ),
         (
-            include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_pad_chamfer.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/issue_85_pad_chamfer.kicad_mod"
+            ),
             "(chamfer_ratio 0.3)",
             "(chamfer_ratio NaN)",
             "one finite number",
         ),
         (
-            include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_pad_chamfer.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/issue_85_pad_chamfer.kicad_mod"
+            ),
             "(chamfer_ratio 0.3)",
             "(chamfer_ratio 0.7)",
             "'chamfer_ratio' must be between 0 and 0.5",
         ),
         (
-            include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_pad_chamfer.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/issue_85_pad_chamfer.kicad_mod"
+            ),
             "(roundrect_rratio 0.02)",
             "(roundrect_rratio 0.7)",
             "'roundrect_rratio' must be between 0 and 0.5",
         ),
         (
-            include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_pad_chamfer.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/issue_85_pad_chamfer.kicad_mod"
+            ),
             "(roundrect_rratio 0.02)",
             "(roundrect_rratio 0) (roundrect_rratio 0.02)",
             "exactly one 'roundrect_rratio'",
         ),
         (
-            include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_pad_clearance.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/issue_85_pad_clearance.kicad_mod"
+            ),
             "(clearance 0.35)",
             "(clearance 0.35) (clearance 0.1)",
             "duplicate pad clause",
         ),
         (
-            include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_pad_annular.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/issue_85_pad_annular.kicad_mod"
+            ),
             "(keep_end_layers yes)",
             "(keep_end_layers maybe)",
             "must be 'yes' or 'no'",

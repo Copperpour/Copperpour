@@ -77,7 +77,8 @@ const TEARDROP_COPPER: &[u8] =
     include_bytes!("../../../copperpour-ipc/tests/fixtures/teardrops_kicad10.ipc.bin");
 /// KiCad 10.0.8's answer for the two zones of royalblue.kicad_pcb whose
 /// outlines are arcs; see the README beside it.
-const ARC_ZONES: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/models-3d/royalblue.zones.ipc.bin");
+const ARC_ZONES: &[u8] =
+    include_bytes!("../../../copperpour-core/tests/fixtures/models-3d/royalblue.zones.ipc.bin");
 /// royalblue.kicad_pcb's zone 5735a8ec-4c09-4701-8363-571f8dfc4353, B.Cu: KiCad
 /// 10.0.8's message for an outline of eight arc nodes, quarter circles of 0.25
 /// mm radius that round its corners, six convex and two concave, with the
@@ -92,7 +93,8 @@ const READ_FAILURE: &str = "handler_error";
 /// a graphical zone (`ZONE::Serialize`, `pcbnew/zone.cpp:262-265`), which
 /// `transform_pcb_items` moves. Its net is what KiCad sends, a net of no name;
 /// see the README beside it.
-const GRAPHICAL_ZONE: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/zone_graphical_kicad10.ipc.bin");
+const GRAPHICAL_ZONE: &[u8] =
+    include_bytes!("../../../copperpour-core/tests/fixtures/zone_graphical_kicad10.ipc.bin");
 /// KiCad 10.0.8's answer for a copper zone on F.Cu on no net; see the README
 /// beside it.
 const COPPER_ZONE_NO_NET: &[u8] =
@@ -506,7 +508,7 @@ async fn an_arc_is_its_copper_not_its_three_points_or_kicads_box() {
 /// with `transform_pcb_items`, compares the moved items with pcbnew's own
 /// move in `oracle.json`, takes the move back with one KiCad undo, checks the
 /// board text is as found, and never saves.
-/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_TRANSFORM_FIXTURE=... cargo test -p copperpour-core
+/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_TRANSFORM_FIXTURE=... cargo test -p copperpour-tools-pcb
 /// --locked live_queried_arcs_move_with_their_block -- --ignored --nocapture
 #[tokio::test]
 #[ignore = "requires a disposable copy of the kinds board open in pcbnew and its API socket"]
@@ -996,10 +998,9 @@ async fn a_board_that_changes_while_it_is_read_is_refused() {
     );
 }
 
-/// Each refusal, served with capture on and an isolated report store, keeps
+/// Each refusal, served with a recording capture hook, keeps
 /// its kind and adds no report: an argument refused before KiCad is asked, a
 /// layer the board does not have, and a board that changes while it is read.
-#[cfg(feature = "issue-reporting")]
 #[tokio::test]
 async fn refusals_add_no_issue_report() {
     let mut changing = Kicad::board();
@@ -1031,13 +1032,12 @@ async fn refusals_add_no_issue_report() {
         ),
     ] {
         let scene = Scene::new(kicad).await;
-        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&scene.handler);
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
         let (error, body) = scene.call(args).await;
         assert!(error, "{body}");
         assert_eq!(body["error"]["kind"], kind, "{body}");
         assert!(body["message"].as_str().unwrap().contains(says), "{body}");
-        assert!(reporter.list_pending().is_empty(), "{body}");
-        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0, "{body}");
+        assert!(reporter.captured().is_empty(), "{body}");
     }
 }
 
@@ -1528,7 +1528,7 @@ async fn teardrop_zones_go_with_their_copper_and_are_never_listed_or_counted() {
 /// and teardrop (`ZONE::Serialize`, `pcbnew/zone.cpp:258-265`), so the test
 /// makes one by setting the type of a zone's message to unknown, and another
 /// to a number the enum lacks. The read fails, as `list_zones` does for
-/// them, filing one pending issue report that is sent to no one.
+/// them, triggering issue capture once.
 #[tokio::test]
 async fn a_zone_of_a_type_kicad_never_sends_fails_the_read() {
     let id = "00000000-0000-0000-0000-000000000653";
@@ -1542,8 +1542,7 @@ async fn a_zone_of_a_type_kicad_never_sends_fails_the_read() {
         odd.r#type = kind;
         kicad.items.push(pack_any(&odd, ZONE));
         let scene = Scene::new(kicad).await;
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&scene.handler);
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
         let (error, body) = scene
             .call(json!({"region": region([110.0, 108.0, 130.0, 126.0])}))
             .await;
@@ -1551,10 +1550,8 @@ async fn a_zone_of_a_type_kicad_never_sends_fails_the_read() {
         assert_eq!(body["error"]["kind"], READ_FAILURE, "{body}");
         let message = body["message"].as_str().unwrap();
         assert!(message.contains(id) && message.contains(says), "{body}");
-        #[cfg(feature = "issue-reporting")]
         {
-            assert_eq!(reporter.list_pending().len(), 1, "{body}");
-            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0, "{body}");
+            assert_eq!(reporter.captured().len(), 1, "{body}");
         }
     }
 }
@@ -1799,7 +1796,7 @@ async fn a_zone_the_board_text_lacks_has_a_null_lock() {
 /// zone_gnd and its cutout with `transform_pcb_items`, compares their outlines
 /// with pcbnew's own move in `oracle.json`, takes the move back with one KiCad
 /// undo, checks the board text is as found, and never saves.
-/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_TRANSFORM_FIXTURE=... cargo test -p copperpour-core
+/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_TRANSFORM_FIXTURE=... cargo test -p copperpour-tools-pcb
 /// --locked live_queried_zones_move_with_their_block -- --ignored --nocapture
 #[tokio::test]
 #[ignore = "requires a disposable copy of the kinds board open in pcbnew and its API socket"]

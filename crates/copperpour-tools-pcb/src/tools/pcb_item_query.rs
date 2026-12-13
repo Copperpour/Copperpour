@@ -543,7 +543,10 @@ fn parse(args: &Value) -> Refusal<Query> {
     })
 }
 
-async fn handle_query_pcb_items(args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+async fn handle_query_pcb_items(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "board")?;
     let query = match parse(args) {
         Ok(query) => query,

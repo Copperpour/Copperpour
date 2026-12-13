@@ -53,20 +53,24 @@ const SOLDER_MARGIN_CAPTURES: [(&str, &[u8]); 10] = [
 /// library changes KiCad wrote from #667's (`solder_margins_kicad10.README.md`):
 /// pad 9's mask margin, the footprint's own mask margin, and a clearance
 /// or zone connection of the footprint's own.
-const SOLDER_MARGINS_NONE: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/solder_margins_none_kicad10.kicad_mod");
+const SOLDER_MARGINS_NONE: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/solder_margins_none_kicad10.kicad_mod"
+);
 
-const SOLDER_MARGINS_EP_CHANGED: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/solder_margins_ep_changed_kicad10.kicad_mod");
+const SOLDER_MARGINS_EP_CHANGED: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/solder_margins_ep_changed_kicad10.kicad_mod"
+);
 
 const SOLDER_MARGINS_FOOTPRINT_CHANGED: &str =
     include_str!("../../../../../copperpour-core/tests/fixtures/solder_margins_footprint_changed_kicad10.kicad_mod");
 
-const SOLDER_MARGINS_CLEARANCE: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/solder_margins_clearance_kicad10.kicad_mod");
+const SOLDER_MARGINS_CLEARANCE: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/solder_margins_clearance_kicad10.kicad_mod"
+);
 
-const SOLDER_MARGINS_ZONE_CONNECT: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/solder_margins_zone_connect_kicad10.kicad_mod");
+const SOLDER_MARGINS_ZONE_CONNECT: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/solder_margins_zone_connect_kicad10.kicad_mod"
+);
 
 fn solder_margin_capture(reference: &str) -> kiapi::board::types::FootprintInstance {
     let (_, bytes) = SOLDER_MARGIN_CAPTURES
@@ -146,7 +150,10 @@ async fn solder_margin_served_dry_run(
     // The mock answers a 2-layer stack, as KiCad did for this board. Its
     // answer listed the #283 board's layers.
     let enabled_layers = kiapi::board::commands::BoardEnabledLayersResponse::decode(
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_283_enabled_layers.ipc.bin").as_slice(),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/issue_283_enabled_layers.ipc.bin"
+        )
+        .as_slice(),
     )
     .unwrap();
     assert_eq!(enabled_layers.copper_layer_count, 2);

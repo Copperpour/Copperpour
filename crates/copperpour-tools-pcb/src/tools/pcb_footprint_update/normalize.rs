@@ -341,9 +341,7 @@ fn reload_graphic_points(geometry: &mut Geometry, origin: Vector2, angle: Angle)
 
 /// The footprint's rule areas as [`normalized_items`] gives them, without
 /// any copper zone it holds.
-pub(crate) fn normalized_rule_areas(
-    definition: &kiapi::board::types::Footprint,
-) -> Result<Vec<Vec<u8>>> {
+pub fn normalized_rule_areas(definition: &kiapi::board::types::Footprint) -> Result<Vec<Vec<u8>>> {
     let mut zones = normalized_items(definition, "Zone")?;
     zones.retain(|zone| {
         kiapi::board::types::Zone::decode(zone.as_slice())

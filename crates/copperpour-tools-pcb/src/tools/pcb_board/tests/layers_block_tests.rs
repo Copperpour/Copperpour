@@ -94,7 +94,8 @@ fn layers_canonical_names_match_kicads_own_enum() {
 /// writes it (`add_layer_kicad10.README.md`).
 #[tokio::test]
 async fn add_layer_writes_the_ids_and_types_kicad_writes() {
-    let kicad = include_str!("../../../../../copperpour-core/tests/fixtures/add_layer_kicad10.kicad_pcb");
+    let kicad =
+        include_str!("../../../../../copperpour-core/tests/fixtures/add_layer_kicad10.kicad_pcb");
     let table = |content: &str| {
         copperpour_sexp::layers::layers(&parse_sexp(content).unwrap())
             .into_iter()
@@ -112,7 +113,9 @@ async fn add_layer_writes_the_ids_and_types_kicad_writes() {
     let board = dir.path().join("board.kicad_pcb");
     std::fs::write(
         &board,
-        include_str!("../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"),
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
+        ),
     )
     .unwrap();
     let handler = crate::test_handler(crate::tools::ServerConfig {

@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 
 fn fixture_board() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../copperpour-core/tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb")
+        .join("tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb")
 }
 
 fn fixture_schematic() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ecc83_multiunit.kicad_sch")
 }
 
 #[cfg(feature = "issue-reporting")]
@@ -60,7 +60,7 @@ impl ReportGuard {
 }
 
 async fn offline_handler(dir: &Path) -> (McpHandler, ReportGuard) {
-    let handler = crate::test_handler(ServerConfig {
+    let handler = McpHandler::new(ServerConfig {
         kicad_cli: String::new(),
         kicad_binary: String::new(),
         ipc_address: format!("ipc://{}", dir.join("no-kicad-here.sock").display()),

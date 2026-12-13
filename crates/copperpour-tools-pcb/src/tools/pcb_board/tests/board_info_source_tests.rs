@@ -72,8 +72,9 @@ fn board_info_payload(
     }
 }
 
-const SAVED_BOARD: &[u8] =
-    include_bytes!("../../../../../copperpour-core/tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb");
+const SAVED_BOARD: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb"
+);
 
 async fn served_board_info(
     board: &Path,
@@ -207,7 +208,10 @@ async fn served_board_info_reads_saved_when_exact_board_is_not_open() {
     assert!(error, "{refused}");
 }
 
-async fn board_info(board: &std::path::Path, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> serde_json::Value {
+async fn board_info(
+    board: &std::path::Path,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> serde_json::Value {
     let result = handle_get_board_info(&json!({ "board": board.to_str().unwrap() }), ctx)
         .await
         .expect("handler should succeed");

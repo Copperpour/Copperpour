@@ -695,7 +695,7 @@ async fn reachable_rejection_prevents_placement_file_fallbacks() {
     let board = placed_fallback_fixture(tmp.path()).await;
     let before = std::fs::read_to_string(&board).unwrap();
     let server = spawn_rejecting_kicad();
-    let ctx = ToolContext::new(
+    let ctx = ToolContext::<crate::tools::Standalone>::new(
         crate::tools::ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
@@ -975,7 +975,7 @@ async fn a_reachable_kicad_that_rejects_never_touches_the_file() {
     let board_before = std::fs::read_to_string(&board).unwrap();
 
     let server = spawn_rejecting_kicad();
-    let ctx = ToolContext::new(
+    let ctx = ToolContext::<crate::tools::Standalone>::new(
         crate::tools::ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),

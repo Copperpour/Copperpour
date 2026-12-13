@@ -178,7 +178,9 @@ async fn a_placement_notes_a_polygon_that_repeats_its_first_point() {
         dir.path(),
         "Package_DFN_QFN",
         "PQFN-8-EP_6x5mm_P1.27mm_Generic",
-        include_str!("../../../../copperpour-core/tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod"
+        ),
     );
     let (is_error, text) = served(
         &board,
@@ -235,7 +237,9 @@ async fn a_duplicate_notes_a_polygon_that_repeats_its_first_point() {
         dir.path(),
         "Package_DFN_QFN",
         "PQFN-8-EP_6x5mm_P1.27mm_Generic",
-        include_str!("../../../../copperpour-core/tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod"
+        ),
     );
     let dir = tempfile::tempdir().unwrap();
     let r0805 = super::tests::fallback_fixture(dir.path());
@@ -300,7 +304,9 @@ async fn a_placement_keeps_a_custom_pad_polygons_repeated_point() {
         dir.path(),
         "Package_DFN_QFN",
         "Texas_RQM0029A_VQFN-29_4x4mm_P0.4mm",
-        include_str!("../../../../copperpour-core/tests/fixtures/pad_primitives_vqfn29_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/pad_primitives_vqfn29_kicad10.kicad_mod"
+        ),
     );
     let store = Arc::new(Mutex::new(ItemStore::default()));
     let (is_error, text) = served(
@@ -487,7 +493,8 @@ async fn place_component_carries_pad_properties_and_zone_settings_matching_kicad
     assert!(out.get("not_carried").is_none(), "{out}");
 
     let oracle = FootprintInstance::decode(
-        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u2.ipc.bin").as_slice(),
+        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u2.ipc.bin")
+            .as_slice(),
     )
     .unwrap();
     let placed = held_footprint(&store);
@@ -533,7 +540,8 @@ async fn place_component_carries_reference_point_matching_kicad_oracle() {
         include_str!("../../../../copperpour-core/tests/fixtures/issue_283_dip8_kicad10.kicad_mod"),
     );
     let oracle = FootprintInstance::decode(
-        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_283_u2.ipc.bin").as_slice(),
+        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_283_u2.ipc.bin")
+            .as_slice(),
     )
     .unwrap();
     let oracle_pos = oracle.position.unwrap();
@@ -740,7 +748,9 @@ async fn place_component_carries_the_footprints_own_zone_connection() {
         dir.path(),
         "Jumper",
         "Jumper",
-        include_str!("../../../../copperpour-core/tests/fixtures/solder_jumper_open_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/solder_jumper_open_kicad10.kicad_mod"
+        ),
     );
     let store = Arc::new(Mutex::new(ItemStore::default()));
     let (is_error, text) = served_with_version(
@@ -935,7 +945,9 @@ async fn a_footprint_without_solder_margins_is_placed_as_before() {
         dir.path(),
         "Margins",
         "Margins",
-        include_str!("../../../../copperpour-core/tests/fixtures/solder_margins_none_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/solder_margins_none_kicad10.kicad_mod"
+        ),
     );
     let store = Arc::new(Mutex::new(ItemStore::default()));
     let (is_error, text) = served_with_version(
@@ -1196,14 +1208,17 @@ async fn corrupted_footprint_kicad(
 
 #[tokio::test]
 async fn c2_pad_metadata_back_side_repair_refuses_before_mutation() {
-    let fixture = include_str!("../../../../copperpour-core/tests/fixtures/issue_85_pad_offset.kicad_mod");
+    let fixture =
+        include_str!("../../../../copperpour-core/tests/fixtures/issue_85_pad_offset.kicad_mod");
     for (capture, expected_status) in [
         (
-            include_bytes!("../../../../copperpour-core/tests/fixtures/issue_85_pad_Q1.ipc.bin").as_slice(),
+            include_bytes!("../../../../copperpour-core/tests/fixtures/issue_85_pad_Q1.ipc.bin")
+                .as_slice(),
             "ready",
         ),
         (
-            include_bytes!("../../../../copperpour-core/tests/fixtures/issue_85_pad_Q10.ipc.bin").as_slice(),
+            include_bytes!("../../../../copperpour-core/tests/fixtures/issue_85_pad_Q10.ipc.bin")
+                .as_slice(),
             "conflict",
         ),
     ] {
@@ -1334,7 +1349,9 @@ async fn repair_corrupted_footprints_carries_pad_solder_margins() {
     use copperpour_ipc::gen::kiapi::common::types::Kiid;
     use std::sync::{Arc, Mutex};
 
-    const PQFN8: &str = include_str!("../../../../copperpour-core/tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod");
+    const PQFN8: &str = include_str!(
+        "../../../../copperpour-core/tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod"
+    );
 
     /// The repair's dry run and, when it is ready, its apply, against
     /// `library`, on KiCad `version` holding its own U6 with the #244
@@ -1352,7 +1369,8 @@ async fn repair_corrupted_footprints_carries_pad_solder_margins() {
             library,
         );
         let mut corrupted = FootprintInstance::decode(
-            include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u6.ipc.bin").as_slice(),
+            include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u6.ipc.bin")
+                .as_slice(),
         )
         .unwrap();
         let definition = corrupted.definition.as_mut().unwrap();
@@ -1532,17 +1550,23 @@ async fn repair_corrupted_footprints_refuses_a_footprint_that_owns_a_group() {
 const NET_TIE_FOOTPRINTS: [(&str, &str, &[&str]); 3] = [
     (
         "NetTie-2_SMD_Pad0.5mm",
-        include_str!("../../../../copperpour-core/tests/fixtures/net_tie_2_smd_pad0.5mm_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/net_tie_2_smd_pad0.5mm_kicad10.kicad_mod"
+        ),
         &["1", "2"],
     ),
     (
         "NetTie-3_THT_Pad0.3mm",
-        include_str!("../../../../copperpour-core/tests/fixtures/net_tie_3_tht_pad0.3mm_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/net_tie_3_tht_pad0.3mm_kicad10.kicad_mod"
+        ),
         &["1", "2", "3"],
     ),
     (
         "NetTie-4_SMD_Pad0.5mm",
-        include_str!("../../../../copperpour-core/tests/fixtures/net_tie_4_smd_pad0.5mm_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../copperpour-core/tests/fixtures/net_tie_4_smd_pad0.5mm_kicad10.kicad_mod"
+        ),
         &["1", "2", "3", "4"],
     ),
 ];
@@ -1628,7 +1652,8 @@ async fn place_component_carries_the_net_tie_kicad_reports() {
     let out: Value = serde_json::from_str(&text).unwrap();
     assert!(out.get("not_carried").is_none(), "{out}");
     let oracle = FootprintInstance::decode(
-        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u8.ipc.bin").as_slice(),
+        include_bytes!("../../../../copperpour-core/tests/fixtures/issue_300_u8.ipc.bin")
+            .as_slice(),
     )
     .unwrap();
     let held = held_footprint(&store).definition.unwrap();

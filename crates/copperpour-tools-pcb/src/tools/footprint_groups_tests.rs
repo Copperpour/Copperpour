@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 
 /// A board KiCad 10.0.8 wrote: U1 owns a group, R1 is only a member of a
 /// board-level group, which is not ownership.
-const BOARD: &str = include_str!("../../../copperpour-core/tests/fixtures/footprint_children_kicad10.kicad_pcb");
+const BOARD: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/footprint_children_kicad10.kicad_pcb");
 
 /// U1's own group in [`BOARD`].
 const U1_GROUP: &str = "\t\t(group \"\"\n\t\t\t(uuid \"6b3f8f1e-e891-48a2-9dca-37c4a0d6ab82\")\n\t\t\t(members \"0b59daea-b25c-466e-a3c2-be0447f3dad9\" \"965d8d26-073b-410e-a23d-59d91417ce56\")\n\t\t)\n";

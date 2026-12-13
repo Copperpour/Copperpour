@@ -73,7 +73,7 @@ fn with_style_properties(mut schema: Value) -> Value {
     schema
 }
 
-pub(crate) fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     vec![
         tool!(
             "list_footprint_fields",
@@ -1037,7 +1037,10 @@ async fn handle_list_board_texts(
     })))
 }
 
-async fn handle_edit_board_text(args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+async fn handle_edit_board_text(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let uuid = match non_empty_str(args, "uuid") {
         Ok(uuid) => uuid.to_string(),
@@ -1357,7 +1360,7 @@ mod tests {
 
     #[test]
     fn every_tool_is_live_only_and_requires_what_its_handler_reads() {
-        let tools = tools();
+        let tools = tools::<crate::tools::Standalone>();
         for (name, required) in [
             ("list_footprint_fields", vec!["board"]),
             ("edit_footprint_field", vec!["board", "reference"]),
@@ -1381,7 +1384,7 @@ mod tests {
 
     #[test]
     fn edit_footprint_field_describes_the_unit_mapping_risk() {
-        let tool = tools()
+        let tool = tools::<crate::tools::Standalone>()
             .into_iter()
             .find(|tool| tool.name == "edit_footprint_field")
             .unwrap();

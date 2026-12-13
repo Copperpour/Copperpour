@@ -3,8 +3,9 @@ use super::*;
 // ─── #85: net-tie pad groups ────────────────────────────────────────────
 
 /// KiCad 10.0.8's stock three-pad net tie (`net_tie_kicad10.README.md`).
-const NET_TIE_3_THT: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/net_tie_3_tht_pad0.3mm_kicad10.kicad_mod");
+const NET_TIE_3_THT: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/net_tie_3_tht_pad0.3mm_kicad10.kicad_mod"
+);
 
 const NET_TIE_3_THT_ID: &str = "NetTie:NetTie-3_THT_Pad0.3mm";
 

@@ -158,7 +158,7 @@ pub(super) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly)
 }
 
-pub(super) fn delete_tool() -> ToolDef {
+pub(super) fn delete_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "delete_custom_rule",
         "Delete one named rule from the board's sibling .kicad_dru custom rules file, with \
@@ -181,7 +181,7 @@ pub(super) fn delete_tool() -> ToolDef {
     .with_board_access(crate::tools::BoardAccess::ClosedBoardOnly)
 }
 
-pub(super) fn list_tool() -> ToolDef {
+pub(super) fn list_tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "list_custom_rules",
         "List the rules in the board's sibling .kicad_dru custom rules file in file order, \
@@ -822,7 +822,6 @@ use copperpour_tool_api::tools::dru_rules::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::handler::McpHandler;
 
     #[test]
     fn rename_guard_reads_rule_conditions_not_comments_or_literals() {
@@ -1952,7 +1951,7 @@ mod tests {
     /// is written, an unknown one, which only KiCad can judge, is refused.
     ///
     ///     KICAD_CLI=/usr/bin/kicad-cli \
-    ///     cargo test -p copperpour-core --lib custom_rules::tests::live -- --ignored
+    ///     cargo test -p copperpour-tools-pcb --lib custom_rules::tests::live -- --ignored
     #[tokio::test]
     #[ignore = "needs a real kicad-cli"]
     async fn live_kicad_cli_judges_property_names() {
@@ -1978,7 +1977,7 @@ mod tests {
     /// Live, as above: kicad-cli loads a rule whose constraints take no value.
     ///
     ///     KICAD_CLI=/usr/bin/kicad-cli \
-    ///     cargo test -p copperpour-core --lib custom_rules::tests::live -- --ignored
+    ///     cargo test -p copperpour-tools-pcb --lib custom_rules::tests::live -- --ignored
     #[tokio::test]
     #[ignore = "needs a real kicad-cli"]
     async fn live_kicad_cli_loads_a_constraint_that_takes_no_value() {
@@ -2020,7 +2019,7 @@ mod tests {
     /// file it wrote passes `router_invariant_rules`.
     ///
     ///     KICAD_CLI=/usr/bin/kicad-cli \
-    ///     cargo test -p copperpour-core --lib custom_rules::tests::live -- --ignored
+    ///     cargo test -p copperpour-tools-pcb --lib custom_rules::tests::live -- --ignored
     #[tokio::test]
     #[ignore = "needs a real kicad-cli"]
     async fn live_kicad_cli_loads_the_pad_only_rules() {

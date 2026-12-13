@@ -1,5 +1,4 @@
-//! Re-exported from `copperpour-tool-api::test_support::board_mock` so every
-//! existing board test in `copperpour-core` keeps its path unchanged.
+//! Shared board doubles with a standalone PCB context.
 
 pub use copperpour_tool_api::test_support::board_mock::*;
 

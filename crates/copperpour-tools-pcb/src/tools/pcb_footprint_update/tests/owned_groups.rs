@@ -1,7 +1,8 @@
 use super::*;
 
-const NATIVE_CHILDREN: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/footprint_children_kicad10.kicad_pcb");
+const NATIVE_CHILDREN: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/footprint_children_kicad10.kicad_pcb"
+);
 
 const GROUPED_U1: &str = "c7901245-d0c4-476f-8215-85f1183d04de";
 

@@ -12,8 +12,9 @@ use std::sync::Arc;
 /// `repeat_layout_kicad10.kicad_pcb` (`repeat_layout_kicad10.README.md`):
 /// three channel sheets, each with a stage sheet below it, R13 on the root
 /// sheet and R14 with no symbol.
-const FOOTPRINTS: &[u8] =
-    include_bytes!("../../../../../copperpour-core/tests/fixtures/repeat_layout_kicad10.footprints.ipc.bin");
+const FOOTPRINTS: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/repeat_layout_kicad10.footprints.ipc.bin"
+);
 
 /// A Copperpour served against a KiCad that holds a board with the captured
 /// footprints and `extra`, counting the footprint reads it answers.
@@ -193,15 +194,13 @@ async fn references_narrow_the_list_and_with_a_sheet_both_apply() {
     assert_eq!(references_of(&body), ["R4"], "{body}");
 }
 
-/// Served with issue reporting on, an isolated report store, capture active
-/// and automatic sending off, each refusal gives its kind, field and reason,
-/// adds no pending report and sends nothing. Only a reference or a sheet
+/// Each served refusal names its kind, field and reason without triggering
+/// issue capture. Only a reference or a sheet
 /// needs the board's footprints.
 #[tokio::test]
 async fn refusals_name_their_field_and_add_no_report() {
     let served = Served::new().await;
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&served.handler);
+    let reporter = crate::test_support::RecordingCaptureSink::install(&served.handler);
 
     for (arguments, field, reason, reads) in [
         (
@@ -248,11 +247,8 @@ async fn refusals_name_their_field_and_add_no_report() {
         assert_eq!(body["error"]["field"], field, "{body}");
         assert_eq!(body["error"]["reason"], reason, "{body}");
         assert_eq!(served.reads() - before, reads, "{body}");
-        #[cfg(feature = "issue-reporting")]
-        assert!(reporter.list_pending().is_empty(), "{body}");
+        assert!(reporter.captured().is_empty(), "{body}");
     }
-    #[cfg(feature = "issue-reporting")]
-    assert_eq!(sent.load(Ordering::SeqCst), 0);
     assert_eq!(std::fs::read_to_string(&served.board).unwrap(), EMPTY_BOARD);
 }
 

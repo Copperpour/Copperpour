@@ -26,13 +26,16 @@ mod zones;
 pub(in crate::tools) use common::block_origin;
 pub(crate) use common::block_tag;
 pub(in crate::tools) use graphics::{format_gr_arc, format_gr_line, graphic_json, graphic_kind};
-pub(crate) use info::unavailable_item_class;
+pub use info::unavailable_item_class;
 pub(in crate::tools) use layers::copper_layer_arg;
+pub use write_gate::{
+    attempt_ipc_write, attempt_ipc_write_naming, preflight_refusal_kind,
+    refuse_if_board_open_in_kicad, unready, write_project_if_unchanged, BoardWrite,
+    UNREADY_STATUSES,
+};
 pub(crate) use write_gate::{
-    attempt_ipc_write, attempt_ipc_write_in, attempt_ipc_write_naming, preflight_refusal_kind,
-    preflight_refusal_result, refuse_if_board_open_in_kicad, refuse_if_project_locked_by_kicad,
-    unready, write_board_edits, write_project_if_unchanged, BoardWrite, NoLiveBoard,
-    FILE_ONLY_EDIT_WARNING, UNREADY_STATUSES,
+    attempt_ipc_write_in, preflight_refusal_result, refuse_if_project_locked_by_kicad,
+    write_board_edits, NoLiveBoard, FILE_ONLY_EDIT_WARNING,
 };
 pub(crate) use zones::{
     add_zone_impl, zone_schema, IslandRemoval, PadConnection, MAX_MIN_ISLAND_AREA_MM2,

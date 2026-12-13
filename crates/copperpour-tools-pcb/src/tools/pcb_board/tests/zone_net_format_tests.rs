@@ -283,7 +283,7 @@ async fn a_spoke_left_out_is_at_least_the_minimum_width() {
 }
 
 /// Served, both zone tools refuse the new arguments by name, at the schema
-/// gate or in the handler, write nothing, and add no pending report.
+/// gate or in the handler, write nothing, and do not trigger issue capture.
 #[tokio::test]
 async fn the_thermal_and_island_refusals_are_served_by_both_zone_tools() {
     let handler = crate::test_handler(ServerConfig {
@@ -292,29 +292,7 @@ async fn the_thermal_and_island_refusals_are_served_by_both_zone_tools() {
     })
     .await
     .expect("handler builds");
-    #[cfg(feature = "issue-reporting")]
-    let reports = tempfile::tempdir().unwrap();
-    #[cfg(feature = "issue-reporting")]
-    let reporter = {
-        use crate::issue_reporting::{IssueReporter, IssueReportingConfig};
-        let reporter = std::sync::Arc::new(IssueReporter::with_overrides(
-            IssueReportingConfig {
-                enabled: true,
-                capture: true,
-                automatic: false,
-            },
-            None,
-            Some(reports.path().join("pending-reports")),
-            None,
-            None,
-            "stdio".into(),
-            None,
-        ));
-        handler.set_issue_reporter(reporter.clone());
-        let config = reporter.effective_config();
-        assert!(config.enabled && config.capture && !config.automatic);
-        reporter
-    };
+    let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
     for tool in ["add_zone", "add_copper_pour"] {
         for (extra, field) in [
             (json!({ "thermal_gap": 0 }), "thermal_gap"),
@@ -363,8 +341,7 @@ async fn the_thermal_and_island_refusals_are_served_by_both_zone_tools() {
                 KICAD_10,
                 "{tool} {extra}"
             );
-            #[cfg(feature = "issue-reporting")]
-            assert!(reporter.list_pending().is_empty(), "{tool} {extra}");
+            assert!(reporter.captured().is_empty(), "{tool} {extra}");
         }
     }
 }

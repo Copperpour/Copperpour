@@ -9,9 +9,11 @@ use kiapi::common::types::StrokeLineStyle;
 
 const CLEARANCE_MOD: &str =
     include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_c3_clearance.kicad_mod");
-const DASH_MOD: &str = include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_c3_dash.kicad_mod");
-const PRIVATE_LAYERS_MOD: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_c3_private_layers.kicad_mod");
+const DASH_MOD: &str =
+    include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_c3_dash.kicad_mod");
+const PRIVATE_LAYERS_MOD: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/issue_85_c3_private_layers.kicad_mod"
+);
 const VARIANTS_MOD: &str =
     include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_c3_variants.kicad_mod");
 

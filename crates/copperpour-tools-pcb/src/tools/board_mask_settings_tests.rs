@@ -5,9 +5,12 @@ use crate::tools::pcb_board::board_mock::{ctx_talking_to, spawn_kicad_holding_bo
 use std::path::PathBuf;
 
 /// pcbnew-saved: expansion 0.05, minimum web 0.1, bridges allowed.
-const SET: &str = include_str!("../../../copperpour-core/tests/fixtures/solder_mask_settings_kicad10.kicad_pcb");
+const SET: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/solder_mask_settings_kicad10.kicad_pcb");
 /// pcbnew-saved: expansion 0, minimum web 0 (left out), bridges not allowed.
-const ZERO: &str = include_str!("../../../copperpour-core/tests/fixtures/solder_mask_settings_zero_kicad10.kicad_pcb");
+const ZERO: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/solder_mask_settings_zero_kicad10.kicad_pcb"
+);
 
 fn board_from(text: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -85,7 +88,10 @@ async fn set(args: Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -
 }
 
 /// Dry run, then apply with its revision.
-async fn apply(mut args: Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> (Value, CallToolResult) {
+async fn apply(
+    mut args: Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> (Value, CallToolResult) {
     let plan = body(&set(args.clone(), ctx).await);
     args["dry_run"] = json!(false);
     args["expected_plan_revision"] = plan["plan_revision"].clone();
@@ -820,7 +826,7 @@ async fn a_board_held_open_in_kicad_is_refused() {
 
 #[test]
 fn a_misspelt_argument_is_refused_by_the_served_schema() {
-    let tool = set_tool();
+    let tool = set_tool::<crate::tools::Standalone>();
     assert!(tool
         .input_validator
         .is_valid(&json!({"board": "b.kicad_pcb", "expansion_mm": 0})));
@@ -833,7 +839,7 @@ fn a_misspelt_argument_is_refused_by_the_served_schema() {
 /// board keeps the three values and writes them as they were written,
 /// including where the nodes were missing and the board has a stackup.
 ///
-///     KICAD_CLI=… cargo test -p copperpour-core --lib board_mask_settings -- --ignored
+///     KICAD_CLI=… cargo test -p copperpour-tools-pcb --lib board_mask_settings -- --ignored
 #[tokio::test]
 #[ignore = "needs a real kicad-cli"]
 async fn live_kicad_keeps_the_written_values() {

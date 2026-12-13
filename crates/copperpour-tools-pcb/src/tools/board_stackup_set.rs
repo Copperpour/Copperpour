@@ -1172,7 +1172,7 @@ fn entry_differences(ours: &Entry, theirs: &Entry, out: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::handler::McpHandler;
+
     use crate::tools::write_hook;
     use crate::tools::ServerConfig;
     use copperpour_sexp::writer::find_block_with_leading_whitespace;
@@ -2026,7 +2026,7 @@ mod tests {
     /// load and save of the result keeps its stackup and thickness byte for
     /// byte.
     ///
-    ///     KICAD_CLI=… cargo test -p copperpour-core --lib board_stackup_set::tests::live -- --ignored
+    ///     KICAD_CLI=… cargo test -p copperpour-tools-pcb --lib board_stackup_set::tests::live -- --ignored
     #[tokio::test]
     #[ignore = "needs a real kicad-cli"]
     async fn live_kicad_saves_the_written_stack_unchanged() {

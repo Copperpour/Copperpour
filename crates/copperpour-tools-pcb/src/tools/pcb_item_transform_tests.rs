@@ -46,16 +46,22 @@ static ISSUE_96: Capture = Capture {
         include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_arcs.ipc.bin"),
     ],
     groups: None,
-    enabled_layers: include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_enabled_layers.ipc.bin"),
+    enabled_layers: include_bytes!(
+        "../../../copperpour-core/tests/fixtures/issue_96_enabled_layers.ipc.bin"
+    ),
     presence: include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_presence.ipc.bin"),
     outlines: [
         (
             BoardLayer::BlFCu,
-            include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_polygons_before_F_Cu.ipc.bin"),
+            include_bytes!(
+                "../../../copperpour-core/tests/fixtures/issue_96_polygons_before_F_Cu.ipc.bin"
+            ),
         ),
         (
             BoardLayer::BlBCu,
-            include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_polygons_before_B_Cu.ipc.bin"),
+            include_bytes!(
+                "../../../copperpour-core/tests/fixtures/issue_96_polygons_before_B_Cu.ipc.bin"
+            ),
         ),
     ],
     boxes: None,
@@ -72,16 +78,22 @@ static ISSUE_240: Capture = Capture {
         include_bytes!("../../../copperpour-core/tests/fixtures/issue_240_arcs.ipc.bin"),
     ],
     groups: None,
-    enabled_layers: include_bytes!("../../../copperpour-core/tests/fixtures/issue_240_enabled_layers.ipc.bin"),
+    enabled_layers: include_bytes!(
+        "../../../copperpour-core/tests/fixtures/issue_240_enabled_layers.ipc.bin"
+    ),
     presence: include_bytes!("../../../copperpour-core/tests/fixtures/issue_240_presence.ipc.bin"),
     outlines: [
         (
             BoardLayer::BlFCu,
-            include_bytes!("../../../copperpour-core/tests/fixtures/issue_240_polygons_F_Cu.ipc.bin"),
+            include_bytes!(
+                "../../../copperpour-core/tests/fixtures/issue_240_polygons_F_Cu.ipc.bin"
+            ),
         ),
         (
             BoardLayer::BlBCu,
-            include_bytes!("../../../copperpour-core/tests/fixtures/issue_240_polygons_B_Cu.ipc.bin"),
+            include_bytes!(
+                "../../../copperpour-core/tests/fixtures/issue_240_polygons_B_Cu.ipc.bin"
+            ),
         ),
     ],
     boxes: None,
@@ -213,7 +225,8 @@ const PC_D1: &str = "00119a19-4627-4d61-a0fd-a512a2ba9c71";
 const PC_D2: &str = "74d90033-96df-44f0-8fd7-149325d5be94";
 
 /// pcbnew's own moves of every item of [`KINDS`].
-const ORACLE: &str = include_str!("../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/oracle.json");
+const ORACLE: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/oracle.json");
 
 // The kinds board's items, as its README names them.
 const K_R1: &str = "1246cf7f-374e-404f-934e-571386b0b1a4";
@@ -269,7 +282,8 @@ const K_LOCKED: [&str; 6] = [
 ];
 
 /// An arc track of the four-layer board (`issue_96_layers_ipc.README.md`).
-const LAYERS_ARCS: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_arcs.ipc.bin");
+const LAYERS_ARCS: &[u8] =
+    include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_arcs.ipc.bin");
 const LAYERS_ARC: &str = "37d64abc-9509-4951-b192-03a717da9b67";
 
 // The repro board's items, as KiCad names them.
@@ -4497,7 +4511,7 @@ async fn live_block(
 /// Run only on a disposable board open in pcbnew, never a user's design: it
 /// moves every unlocked, ungrouped footprint, via, track and arc and puts
 /// them back, and never saves.
-/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_TRANSFORM_BOARD=... cargo test -p copperpour-core
+/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_TRANSFORM_BOARD=... cargo test -p copperpour-tools-pcb
 /// --locked live_transform_block_and_benchmark -- --ignored --nocapture
 #[tokio::test]
 #[ignore = "requires an explicitly named disposable KiCad board and its API socket"]
@@ -4668,7 +4682,7 @@ fn live_group_problems(
 /// `oracle.json` and one KiCad undo each. On KiCad 10.0.9, verify that the
 /// mixed-group requests leave the board and selection unchanged, then turn
 /// the ungrouped items. Never saves.
-/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_TRANSFORM_FIXTURE=... cargo test -p copperpour-core
+/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_TRANSFORM_FIXTURE=... cargo test -p copperpour-tools-pcb
 /// --locked live_transform_fixture_kinds_and_groups -- --ignored --nocapture
 #[tokio::test]
 #[ignore = "requires a disposable copy of the kinds board open in pcbnew and its API socket"]

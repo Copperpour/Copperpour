@@ -519,7 +519,7 @@ async fn zero_offset_is_observed_without_an_undo_commit() {
 
 /// Run only on a disposable copy of a KiCad-authored fixture (for example
 /// copperpour-ipc/tests/fixtures/teardrops_kicad10.kicad_pcb), opened in pcbnew.
-/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_VIA_BOARD=... cargo test -p copperpour-core
+/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_VIA_BOARD=... cargo test -p copperpour-tools-pcb
 /// --locked live_via_positions_batch_and_benchmark -- --ignored --nocapture
 #[tokio::test]
 #[ignore = "requires an explicitly named disposable KiCad board and its API socket"]

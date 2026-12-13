@@ -1112,7 +1112,10 @@ fn uncertain(board_path: &Path, reason: String, kiids: &[String]) -> CallToolRes
 
 // ─── The handler ──────────────────────────────────────────────────────────────
 
-async fn handle_apply_copper(args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+async fn handle_apply_copper(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
     let board_path = get_path(args, "board")?;
     let dry_run = match &args["dry_run"] {
         Value::Null => true,
@@ -1383,16 +1386,20 @@ mod plan_tests {
     use super::*;
     use copperpour_ipc::IpcLayer;
 
-    const NETS: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_nets.ipc.bin");
+    const NETS: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_nets.ipc.bin");
     const ENABLED_LAYERS: &[u8] =
         include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_enabled_layers.ipc.bin");
-    const READ_BACK: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_readback.ipc.bin");
+    const READ_BACK: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_readback.ipc.bin");
     /// The four-layer board's layers and its two blind vias, F.Cu-In1.Cu at
     /// (146, 90) and In2.Cu-B.Cu at (140, 90), as KiCad 10.0.8 answered for
     /// them (`tests/fixtures/issue_96_layers_ipc.README.md`).
-    const FOUR_LAYERS: &[u8] =
-        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_enabled_layers.ipc.bin");
-    const BLIND_VIAS: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_vias.ipc.bin");
+    const FOUR_LAYERS: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/issue_96_layers_enabled_layers.ipc.bin"
+    );
+    const BLIND_VIAS: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_vias.ipc.bin");
 
     /// KiCad's net table, read as `get_nets_in` reads it.
     fn nets() -> Vec<IpcNet> {
@@ -2129,12 +2136,16 @@ mod served_tests {
     use std::collections::BTreeSet;
     use std::sync::{Arc, Mutex};
 
-    const NETS: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_nets.ipc.bin");
+    const NETS: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_nets.ipc.bin");
     const ENABLED_LAYERS: &[u8] =
         include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_enabled_layers.ipc.bin");
-    const CREATED: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_create_response.ipc.bin");
-    const READ_BACK: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_readback.ipc.bin");
-    const DELETED: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_delete_response.ipc.bin");
+    const CREATED: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_create_response.ipc.bin");
+    const READ_BACK: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_readback.ipc.bin");
+    const DELETED: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_95_delete_response.ipc.bin");
 
     // The KIIDs KiCad gave the recorded batch.
     const T1: &str = "a9120183-d94c-4e22-98e1-75ae01dacf05";

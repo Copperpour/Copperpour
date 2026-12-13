@@ -1896,7 +1896,10 @@ fn board_text_changes(
     Ok((ids, paths))
 }
 
-async fn handle_request(args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+async fn handle_request(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "board")?;
     let request = match parse(args) {
         Ok(value) => value,

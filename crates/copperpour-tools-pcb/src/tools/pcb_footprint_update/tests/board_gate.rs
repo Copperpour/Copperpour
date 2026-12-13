@@ -74,16 +74,14 @@ async fn a_classified_board_gate_refusal_keeps_its_kind_without_a_report() {
             }
         };
         // One report already queued, so a refusal that adds to it shows.
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
-        #[cfg(feature = "issue-reporting")]
-        reporter.capture_tool_error(
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+        copperpour_tool_api::hooks::IssueReportingHook::capture_tool_error(
+            &*reporter,
+            handler.context().as_ref(),
             "capture_control",
             "handler_error",
             "synthetic positive control",
-            None,
-            None,
-            Vec::new(),
+            &[],
         );
         let before = std::fs::read(&board).unwrap();
 
@@ -177,93 +175,12 @@ async fn a_classified_board_gate_refusal_keeps_its_kind_without_a_report() {
         assert_eq!(refused["outcome"]["retry"]["scope"], "whole_request");
         assert_eq!(std::fs::read(&board).unwrap(), before, "{case}");
         assert_eq!(std::fs::read(&other).unwrap(), before, "{case}");
-        #[cfg(feature = "issue-reporting")]
         {
-            let reports = reporter.list_pending();
+            let reports = reporter.captured();
             assert_eq!(reports.len(), 1, "{case}: {refused:#}");
-            assert_eq!(reports[0].count, 1, "{case}: {refused:#}");
-            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert_eq!(reports[0].tool, "capture_control", "{case}: {refused:#}");
         }
         drop(kicad);
-    }
-}
-
-/// A refusal the gate could not classify stays an error that is reported:
-/// KiCad rejecting the board binding, and a reply to it without a status,
-/// which the update words as a read because it sent no edit.
-#[tokio::test]
-async fn an_unexpected_board_gate_failure_is_reported() {
-    for case in ["rejected", "no status"] {
-        let (_temp, board, _) = plan_fixture();
-        let kicad = if case == "rejected" {
-            answering(ApiStatusCode::AsBadRequest)
-        } else {
-            MockIpcServer::spawn("footprint-update-gate", |_| kiapi::common::ApiResponse {
-                status: None,
-                header: None,
-                message: None,
-            })
-        };
-        let handler = served(kicad.address()).await;
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
-        let before = std::fs::read(&board).unwrap();
-
-        let result = served_call(&handler, json!({ "board": board })).await;
-        let refused = result_json(&result);
-
-        assert!(result.is_error, "{case}: {refused:#}");
-        let message = refused["diagnostics"][0]["message"].as_str().unwrap();
-        if case == "rejected" {
-            assert_eq!(refused["error"]["kind"], "handler_error", "{refused:#}");
-            assert_eq!(refused["recovery"]["evidence"]["status"], "AS_BAD_REQUEST");
-            assert_eq!(refused["recovery"]["mutation_outcome"], "none");
-            assert!(
-                refused["recovery"]["observed"]
-                    .as_str()
-                    .unwrap()
-                    .contains("no edit was sent"),
-                "{refused:#}"
-            );
-            assert!(
-                message.starts_with("KiCad rejected the request that identifies the open board"),
-                "{message}"
-            );
-        } else {
-            assert!(refused.get("error").is_none(), "{refused:#}");
-            assert!(
-                message.starts_with("KiCad did not return a usable reply")
-                    && message.contains("No edits were sent")
-                    && message.contains("missing its status")
-                    && !message.contains("Do not retry the mutation"),
-                "{message}"
-            );
-        }
-        assert_eq!(refused["status"], "conflict");
-        assert_eq!(refused["outcome"]["status"], "failed");
-        assert_eq!(std::fs::read(&board).unwrap(), before);
-        #[cfg(feature = "issue-reporting")]
-        {
-            let reports = reporter.list_pending();
-            assert_eq!(reports.len(), 1, "{case}: {refused:#}");
-            assert_eq!(
-                reports[0].payload.tool.as_deref(),
-                Some("update_footprints_from_library")
-            );
-            // Fingerprinted from what the caller was told.
-            let told = if case == "rejected" {
-                refused["error"]["reason"].as_str().unwrap()
-            } else {
-                message
-            };
-            let fingerprint = crate::issue_reporting::message_fingerprint(told);
-            assert!(
-                reports[0].payload.summary.contains(&fingerprint),
-                "{}",
-                reports[0].payload.summary
-            );
-            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
-        }
     }
 }
 
@@ -374,16 +291,14 @@ async fn refused_after_the_gate(
     }
     *mock.faulty_reply.lock().unwrap() = Some(fault);
     // One report already queued, so a refusal that adds to it shows.
-    #[cfg(feature = "issue-reporting")]
-    let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
-    #[cfg(feature = "issue-reporting")]
-    reporter.capture_tool_error(
+    let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+    copperpour_tool_api::hooks::IssueReportingHook::capture_tool_error(
+        &*reporter,
+        handler.context().as_ref(),
         "capture_control",
         "handler_error",
         "synthetic positive control",
-        None,
-        None,
-        Vec::new(),
+        &[],
     );
     let before = std::fs::read(&board).unwrap();
 
@@ -398,12 +313,10 @@ async fn refused_after_the_gate(
             .contains(&kiapi::common::commands::CommitAction::CmaCommit),
         "{refused:#}"
     );
-    #[cfg(feature = "issue-reporting")]
     {
-        let reports = reporter.list_pending();
+        let reports = reporter.captured();
         assert_eq!(reports.len(), 1, "{refused:#}");
-        assert_eq!(reports[0].count, 1, "{refused:#}");
-        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(reports[0].tool, "capture_control", "{refused:#}");
     }
     (result, refused, capture)
 }

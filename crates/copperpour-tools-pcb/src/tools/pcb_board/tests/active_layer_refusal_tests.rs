@@ -50,7 +50,7 @@ async fn set_active_layer_is_typed_unsupported_and_writes_nothing() {
 
 #[test]
 fn set_active_layer_catalogue_discloses_refusal_and_no_file_write_contract() {
-    let tool = tools()
+    let tool = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|tool| tool.name == "set_active_layer")
         .expect("registered tool");

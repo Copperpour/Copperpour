@@ -557,11 +557,10 @@ async fn a_lost_begin_commit_reply_is_uncertain_with_no_update_sent() {
 /// that the locked items are still on the board and locked. The output files
 /// are kept and their folder printed.
 /// KICAD_API_SOCKET=... COPPERPOUR_LIVE_ROUTING_BOARD=... [FREEROUTING_JAR=...]
-/// cargo test -p copperpour-core --locked live_routing_lock_round_trip -- --ignored --nocapture
+/// cargo test -p copperpour-tools-pcb --locked live_routing_lock_round_trip -- --ignored --nocapture
 #[tokio::test]
 #[ignore = "requires a running KiCad GUI with its IPC API enabled and a disposable board"]
 async fn live_routing_lock_round_trip() {
-    use crate::mcp::handler::McpHandler;
     let path = std::path::PathBuf::from(
         std::env::var("COPPERPOUR_LIVE_ROUTING_BOARD")
             .expect("name a disposable open board, never a user's design"),

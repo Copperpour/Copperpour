@@ -513,7 +513,7 @@ fn the_back_side_edit_flips_only_the_layer() {
 
 #[test]
 fn the_tool_prefers_the_live_board_and_requires_only_the_board() {
-    let tools = super::super::tools();
+    let tools = super::super::tools::<crate::tools::Standalone>();
     let def = tools
         .iter()
         .find(|tool| tool.name == OPERATION)

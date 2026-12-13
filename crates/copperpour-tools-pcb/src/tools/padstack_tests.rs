@@ -13,7 +13,8 @@ use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The stock 3-pin header with three front/inner/back pads, saved by KiCad.
-const SOURCE: &str = include_str!("../../../copperpour-core/tests/fixtures/padstacks_kicad10.kicad_mod");
+const SOURCE: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/padstacks_kicad10.kicad_mod");
 const LIBRARY_ID: &str = "padstacks:PinHeader_1x03_P2.54mm_Vertical";
 
 /// KiCad's report of the footprint it placed from [`SOURCE`] on a 4-layer
@@ -254,7 +255,8 @@ fn a_padstack_layer_angle_is_overwritten_as_kicad_overwrites_it() {
 /// zone settings, and custom-shaped copper.
 #[test]
 fn what_a_padstack_cannot_carry_is_refused() {
-    let custom_mode = include_str!("../../../copperpour-core/tests/fixtures/padstacks_custom_kicad10.kicad_mod");
+    let custom_mode =
+        include_str!("../../../copperpour-core/tests/fixtures/padstacks_custom_kicad10.kicad_mod");
     let layer_clearance = SOURCE.replace("(size 1.2 1.2)", "(size 1.2 1.2) (clearance 0.2)");
     let layer_zone = SOURCE.replace("(size 1.2 1.2)", "(size 1.2 1.2) (zone_connect 2)");
     let custom_layer = SOURCE

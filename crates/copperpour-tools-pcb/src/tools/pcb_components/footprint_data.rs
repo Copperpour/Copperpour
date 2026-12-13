@@ -30,7 +30,7 @@ pub(crate) fn resolve_footprint_source(lib_id: &str, board: &Path) -> anyhow::Re
 
 /// The resolution half of [`resolve_footprint_source`], for a caller that
 /// reports "does not resolve" and "cannot be read" as different failures.
-pub(crate) fn resolve_footprint_file(lib_id: &str, board_path: &Path) -> anyhow::Result<PathBuf> {
+pub fn resolve_footprint_file(lib_id: &str, board_path: &Path) -> anyhow::Result<PathBuf> {
     let (nickname, entry) = lib_id.split_once(':').ok_or_else(|| {
         anyhow::anyhow!("footprint must use Library:Footprint syntax, got '{lib_id}'")
     })?;
@@ -159,7 +159,7 @@ pub(super) fn prepare_footprint_source(
     Ok(prepared)
 }
 
-pub(crate) fn extract_pad_definitions(
+pub fn extract_pad_definitions(
     source: &str,
 ) -> anyhow::Result<Vec<copperpour_ipc::IpcPadDefinition>> {
     let footprint = copperpour_sexp::parse_sexp(source)?;
@@ -421,7 +421,7 @@ fn text_at(node: &copperpour_sexp::SexpNode, kind: &str) -> anyhow::Result<((f64
 /// Footprint-local Reference/Value text anchors from the library source, so
 /// placed parts keep the library's text layout (a synthesized offset put the
 /// Reference on the part's own silkscreen — silk_overlap in live DRC).
-pub(crate) fn extract_field_placement(source: &str) -> copperpour_ipc::IpcFieldPlacement {
+pub fn extract_field_placement(source: &str) -> copperpour_ipc::IpcFieldPlacement {
     let mut placement = copperpour_ipc::IpcFieldPlacement::default();
     let Ok(footprint) = copperpour_sexp::parse_sexp(source) else {
         return placement;
@@ -451,13 +451,13 @@ pub(crate) fn extract_field_placement(source: &str) -> copperpour_ipc::IpcFieldP
     placement
 }
 
-pub(crate) fn extract_graphic_definitions(
+pub fn extract_graphic_definitions(
     source: &str,
 ) -> anyhow::Result<Vec<copperpour_ipc::IpcGraphicDefinition>> {
     extract_graphic_definitions_with_properties(source, true)
 }
 
-pub(crate) fn extract_graphic_definitions_without_properties(
+pub fn extract_graphic_definitions_without_properties(
     source: &str,
 ) -> anyhow::Result<Vec<copperpour_ipc::IpcGraphicDefinition>> {
     extract_graphic_definitions_with_properties(source, false)

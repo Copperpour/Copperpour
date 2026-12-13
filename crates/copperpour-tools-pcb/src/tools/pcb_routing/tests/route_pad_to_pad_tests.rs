@@ -11,7 +11,8 @@ use prost::Message;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-const SAVED: &str = include_str!("../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+const SAVED: &str =
+    include_str!("../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
 
 /// Each board command the mock served, with the document it named.
 type Named = Arc<Mutex<Vec<(&'static str, Option<DocumentSpecifier>)>>>;

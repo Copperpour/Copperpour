@@ -450,7 +450,10 @@ fn apply(
     }
 }
 
-async fn handle_delete_routing(args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+async fn handle_delete_routing(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
     serve(args, ctx, parse, apply).await
 }
 

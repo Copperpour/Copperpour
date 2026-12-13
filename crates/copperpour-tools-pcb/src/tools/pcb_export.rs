@@ -26,7 +26,7 @@ fn invalid_export_argument(field: &str, reason: impl Into<String>) -> CallToolRe
     )
 }
 
-pub(crate) fn optional_string_array(
+pub fn optional_string_array(
     args: &serde_json::Value,
     field: &str,
 ) -> Result<Vec<String>, CallToolResult> {
@@ -120,7 +120,7 @@ enum SinglePagePlot {
 /// Default Gerber selection for a fabrication package: every enabled copper
 /// layer plus solder mask, silkscreen, and the board outline. It deliberately
 /// excludes drawings, comments, adhesive, courtyard, fab, and margin layers.
-pub(crate) fn standard_gerber_layers(board_source: &str) -> anyhow::Result<Vec<String>> {
+pub fn standard_gerber_layers(board_source: &str) -> anyhow::Result<Vec<String>> {
     let layers = declared_layers(board_source, |layer| {
         layer.is_copper()
             || matches!(
@@ -156,7 +156,7 @@ pub(crate) fn front_view_layers(board_source: &str) -> anyhow::Result<Vec<String
     Ok(layers)
 }
 
-pub(crate) fn validate_position_values(
+pub fn validate_position_values(
     format: &str,
     side: &str,
     units: &str,
@@ -1707,7 +1707,6 @@ mod new_export_format_tests {
     /// KiCad 10.0.8 exits 0 without writing a DXF for a copper layer the
     /// board does not enable (In1.Cu on a two-layer board): served as the
     /// caller's to correct, with no report queued.
-    #[cfg(feature = "issue-reporting")]
     #[tokio::test]
     async fn export_dxf_with_no_file_written_is_refused_without_a_report() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1721,7 +1720,7 @@ mod new_export_format_tests {
         })
         .await
         .unwrap();
-        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
 
         let response = handler
             .handle_message(json!({
@@ -1749,8 +1748,7 @@ mod new_export_format_tests {
              layers the board does not enable."
         );
         assert_eq!(std::fs::read_dir(&output_dir).unwrap().count(), 0);
-        assert!(reporter.list_pending().is_empty());
-        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(reporter.captured().is_empty());
     }
 
     #[tokio::test]
@@ -1866,7 +1864,7 @@ mod required_layers_tests {
     }
 
     fn schema_requires(tool_name: &str, key: &str) -> bool {
-        tools()
+        tools::<crate::tools::Standalone>()
             .into_iter()
             .find(|t| t.name == tool_name)
             .unwrap_or_else(|| panic!("{tool_name} is registered"))
@@ -1965,7 +1963,7 @@ mod fabrication_option_tests {
 
     #[test]
     fn public_schemas_describe_the_options_that_reach_kicad() {
-        let gerber = tools()
+        let gerber = tools::<crate::tools::Standalone>()
             .into_iter()
             .find(|tool| tool.name == "export_gerber")
             .unwrap();
@@ -1974,7 +1972,7 @@ mod fabrication_option_tests {
             .unwrap()
             .contains("auto-select"));
 
-        let position = tools()
+        let position = tools::<crate::tools::Standalone>()
             .into_iter()
             .find(|tool| tool.name == "export_position_file")
             .unwrap();
@@ -2031,7 +2029,7 @@ mod fabrication_option_tests {
 #[cfg(test)]
 mod default_plot_layers_tests {
     use super::*;
-    use crate::mcp::handler::McpHandler;
+
     use crate::tools::ServerConfig;
     use serde_json::{json, Value};
 
@@ -2042,7 +2040,9 @@ mod default_plot_layers_tests {
 
     #[test]
     fn the_default_is_the_front_view_of_a_kicad_board() {
-        let board = include_str!("../../../copperpour-core/tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb");
+        let board = include_str!(
+            "../../../copperpour-core/tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb"
+        );
         assert_eq!(front_view_layers(board).unwrap(), PROMISED);
     }
 
@@ -2133,7 +2133,7 @@ mod default_plot_layers_tests {
     async fn a_missing_board_is_named_when_the_default_is_read() {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("missing.kicad_pcb");
-        let ctx = ToolContext::new(
+        let ctx = ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -2158,7 +2158,7 @@ mod default_plot_layers_tests {
 /// stock footprints, every pad of which is a rounded rectangle (#790).
 #[cfg(test)]
 mod specctra_roundrect_served_tests {
-    use crate::mcp::handler::McpHandler;
+
     use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
     use crate::tools::ServerConfig;
     use copperpour_ipc::builders::pack_any;
@@ -2395,7 +2395,7 @@ mod specctra_roundrect_served_tests {
 /// footprints at 0°, 45° and 90°, one with pads turned inside it (#840).
 #[cfg(test)]
 mod specctra_rotation_served_tests {
-    use crate::mcp::handler::McpHandler;
+
     use crate::specctra::test_pin_rotations as pin_rotations;
     use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
     use crate::tools::ServerConfig;
@@ -2403,8 +2403,9 @@ mod specctra_rotation_served_tests {
     use copperpour_ipc::gen::kiapi;
     use serde_json::{json, Value};
 
-    const ROTATED: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.kicad_pcb");
+    const ROTATED: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.kicad_pcb"
+    );
     const ROTATED_NATIVE: &str =
         include_str!("../../../copperpour-core/tests/fixtures/specctra_rotated_footprints_45.native-kicad-10.dsn");
 
@@ -2616,15 +2617,16 @@ mod specctra_rotation_served_tests {
 /// has a per-layer padstack (#842).
 #[cfg(test)]
 mod specctra_padstack_served_tests {
-    use crate::mcp::handler::McpHandler;
+
     use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
     use crate::tools::ServerConfig;
     use copperpour_ipc::builders::{distance, net, pack_any, vec2};
     use copperpour_ipc::gen::kiapi;
     use serde_json::{json, Value};
 
-    const FRONT_INNER_BACK: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb");
+    const FRONT_INNER_BACK: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb"
+    );
 
     /// KiCad's default netclass: 0.2 mm track and clearance, 0.6/0.3 mm via.
     fn default_class() -> kiapi::common::project::NetClass {
@@ -2793,7 +2795,7 @@ mod specctra_padstack_served_tests {
         )
         .unwrap();
         let before = std::fs::read(&board).unwrap();
-        let ctx = ToolContext::new(
+        let ctx = ToolContext::<crate::tools::Standalone>::new(
             ServerConfig::default(),
             std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
@@ -2870,7 +2872,7 @@ mod native_specctra_order_tests;
 #[cfg(test)]
 mod netlist_export_tests {
     use super::*;
-    use crate::mcp::handler::McpHandler;
+
     use crate::tools::ServerConfig;
     use serde_json::{json, Value};
 

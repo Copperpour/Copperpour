@@ -331,7 +331,9 @@ pub(super) const C_0603_CAPTURES: [(&str, &[u8]); 6] = [
     ),
     (
         "loaded_front_180",
-        include_bytes!("../../../../copperpour-core/tests/fixtures/c_0603_loaded_front_180.ipc.bin"),
+        include_bytes!(
+            "../../../../copperpour-core/tests/fixtures/c_0603_loaded_front_180.ipc.bin"
+        ),
     ),
     (
         "loaded_back_90",
@@ -339,15 +341,21 @@ pub(super) const C_0603_CAPTURES: [(&str, &[u8]); 6] = [
     ),
     (
         "refreshed_front_0",
-        include_bytes!("../../../../copperpour-core/tests/fixtures/c_0603_refreshed_front_0.ipc.bin"),
+        include_bytes!(
+            "../../../../copperpour-core/tests/fixtures/c_0603_refreshed_front_0.ipc.bin"
+        ),
     ),
     (
         "refreshed_front_180",
-        include_bytes!("../../../../copperpour-core/tests/fixtures/c_0603_refreshed_front_180.ipc.bin"),
+        include_bytes!(
+            "../../../../copperpour-core/tests/fixtures/c_0603_refreshed_front_180.ipc.bin"
+        ),
     ),
     (
         "refreshed_back_90",
-        include_bytes!("../../../../copperpour-core/tests/fixtures/c_0603_refreshed_back_90.ipc.bin"),
+        include_bytes!(
+            "../../../../copperpour-core/tests/fixtures/c_0603_refreshed_back_90.ipc.bin"
+        ),
     ),
 ];
 
@@ -1077,8 +1085,9 @@ pub(super) async fn served_reset(
 /// KiCad 10.0.8's stock `Package_DFN_QFN.pretty/
 /// DFN-14-1EP_3x4.5mm_P0.65mm_EP1.65x4.25mm_ThermalVias.kicad_mod`,
 /// unchanged: `(property pad_prop_heatsink)` on its eight thermal-via pads.
-pub(super) const ISSUE_283_DFN14: &str =
-    include_str!("../../../../copperpour-core/tests/fixtures/issue_283_dfn14_thermalvias_kicad10.kicad_mod");
+pub(super) const ISSUE_283_DFN14: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/issue_283_dfn14_thermalvias_kicad10.kicad_mod"
+);
 
 pub(super) const ISSUE_283_DFN14_ID: &str =
     "Package_DFN_QFN:DFN-14-1EP_3x4.5mm_P0.65mm_EP1.65x4.25mm_ThermalVias";
@@ -1185,33 +1194,38 @@ pub(super) fn issue_283_refresh(
 /// KiCad 10.0.8's stock `MountingHole.pretty/
 /// MountingHole_2.2mm_M2_DIN965_Pad.kicad_mod`, unchanged:
 /// `(zone_connect 2)` on its one round plated pad.
-pub(super) const ISSUE_300_MOUNTING_HOLE: &str =
-    include_str!("../../../../copperpour-core/tests/fixtures/issue_300_mountinghole_m2_pad_kicad10.kicad_mod");
+pub(super) const ISSUE_300_MOUNTING_HOLE: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/issue_300_mountinghole_m2_pad_kicad10.kicad_mod"
+);
 
 /// KiCad 10.0.8's stock `Package_SON.pretty/
 /// WSON-6-1EP_2x2mm_P0.65mm_EP1x1.6mm_ThermalVias.kicad_mod`, unchanged:
 /// `(zone_connect 2)` on its two exposed-pad SMD parts, beside
 /// `(property pad_prop_heatsink)`.
-pub(super) const ISSUE_300_WSON6: &str =
-    include_str!("../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod");
+pub(super) const ISSUE_300_WSON6: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"
+);
 
 /// KiCad 10.0.8's stock `Button_Switch_THT.pretty/
 /// SW_TH_Tactile_Omron_B3F-100x.kicad_mod`, unchanged:
 /// `(thermal_bridge_angle 90)` on a round pad, which defaults to 45°.
-pub(super) const ISSUE_300_OMRON: &str =
-    include_str!("../../../../copperpour-core/tests/fixtures/issue_300_omron_b3f_100x_kicad10.kicad_mod");
+pub(super) const ISSUE_300_OMRON: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/issue_300_omron_b3f_100x_kicad10.kicad_mod"
+);
 
 /// KiCad 10.0.8's stock `Jumper.pretty/Jumper_Harwin_S1621_P10.9mm.kicad_mod`,
 /// unchanged: `(thermal_bridge_angle 45)` on its two rounded rectangles,
 /// which default to 90°.
-pub(super) const ISSUE_300_HARWIN: &str =
-    include_str!("../../../../copperpour-core/tests/fixtures/issue_300_harwin_s1621_kicad10.kicad_mod");
+pub(super) const ISSUE_300_HARWIN: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/issue_300_harwin_s1621_kicad10.kicad_mod"
+);
 
 /// KiCad 10.0.8's stock `Package_DFN_QFN.pretty/
 /// Texas_RGY_R-PVQFN-N20_EP2.05x3.05mm.kicad_mod`, unchanged:
 /// `(zone_connect 2)` and `(thermal_bridge_angle 45)` on its exposed pad.
-pub(super) const ISSUE_300_TEXAS_RGY: &str =
-    include_str!("../../../../copperpour-core/tests/fixtures/issue_300_texas_rgy_kicad10.kicad_mod");
+pub(super) const ISSUE_300_TEXAS_RGY: &str = include_str!(
+    "../../../../copperpour-core/tests/fixtures/issue_300_texas_rgy_kicad10.kicad_mod"
+);
 
 /// The footprints refresh reads whole (U1 to U5), then the three it reads
 /// only pad by pad here (U6 to U8), as (nickname, entry, source).

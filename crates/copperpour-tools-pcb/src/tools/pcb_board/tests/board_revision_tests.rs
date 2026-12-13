@@ -5,7 +5,8 @@ use crate::tools::ServerConfig;
 use std::sync::Arc;
 
 /// Saved by KiCad 10.0.5; see `specctra_two_resistors.README.md`.
-const BOARD: &str = include_str!("../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+const BOARD: &str =
+    include_str!("../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
 
 /// The save that lands between a fallback's read and its write: the
 /// page size KiCad's Page Settings dialog would change.

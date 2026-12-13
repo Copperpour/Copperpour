@@ -425,14 +425,13 @@ version = "0.20.0"
 dependencies = [
  "anyhow",
  "axum",
- "base64",
  "copperpour-ipc",
- "copperpour-render",
  "copperpour-routing",
  "copperpour-schematic-editor",
  "copperpour-sexp",
  "copperpour-tool-api",
  "copperpour-tools-library",
+ "copperpour-tools-pcb",
  "copperpour-tools-schematic",
  "copperpour-viewer",
  "csv",
@@ -455,7 +454,6 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
- "usvg",
  "uuid",
  "winreg",
  "zip",
@@ -582,6 +580,32 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "copperpour-tools-pcb"
+version = "0.20.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64",
+ "copperpour-ipc",
+ "copperpour-render",
+ "copperpour-routing",
+ "copperpour-sexp",
+ "copperpour-tool-api",
+ "copperpour-tools-library",
+ "copperpour-viewer",
+ "prost",
+ "prost-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "usvg",
  "uuid",
 ]
 

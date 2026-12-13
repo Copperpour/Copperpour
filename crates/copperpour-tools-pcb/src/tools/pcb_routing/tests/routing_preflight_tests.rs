@@ -656,7 +656,7 @@ async fn net_reader_apply_copper_requires_response_before_planning_or_creation()
 #[tokio::test]
 async fn routing_dimensions_are_refused_before_ipc_even_without_dispatch() {
     // An unusable address proves argument refusal happens before any IPC request.
-    let ctx = Arc::new(ToolContext::new(
+    let ctx = Arc::new(ToolContext::<crate::tools::Standalone>::new(
         crate::tools::ServerConfig::default(),
         Arc::new(crate::router::ToolRouter::empty()),
     ));
@@ -725,7 +725,10 @@ fn routing_dimensions_schema_and_rounding_boundaries() {
         "modify_trace",
         "route_differential_pair",
     ] {
-        let tool = tools().into_iter().find(|tool| tool.name == name).unwrap();
+        let tool = tools::<crate::tools::Standalone>()
+            .into_iter()
+            .find(|tool| tool.name == name)
+            .unwrap();
         assert_eq!(
             tool.input_schema["properties"]["width"]["exclusiveMinimum"], 0,
             "{name}"
@@ -865,7 +868,7 @@ async fn via_geometry_defaults_and_explicit_sizes_are_stored() {
 
 #[test]
 fn via_geometry_schema_advertises_positive_sizes_and_defaults() {
-    let definition = tools()
+    let definition = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|tool| tool.name == "add_via")
         .unwrap();

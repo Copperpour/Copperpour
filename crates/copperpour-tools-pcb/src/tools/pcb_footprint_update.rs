@@ -22,12 +22,12 @@ mod plan;
 mod readback;
 mod shared;
 
-pub(crate) use shared::{apply_library_fields, zone_net, zone_net_from_settings, ZoneNet};
+pub use shared::{apply_library_fields, zone_net, zone_net_from_settings, ZoneNet};
 
-pub(crate) use apply::replace_footprint;
+pub use apply::replace_footprint;
 pub(in crate::tools) use apply::transform_library_property;
-pub(crate) use library_footprint::ReplacementFootprint;
-pub(crate) use normalize::normalized_rule_areas;
+pub use library_footprint::ReplacementFootprint;
+pub use normalize::normalized_rule_areas;
 #[cfg(test)]
 pub(crate) use owned_groups::OwnedGroupReason;
 pub(crate) use owned_groups::{owned_group_reasons, refuse_owned_groups};
@@ -43,11 +43,11 @@ use owned_groups::owned_group_reasons_in;
 
 /// The code of the note a reply carries for footprints it sent with a polygon
 /// KiCad holds open until the board is saved and reopened (#949).
-pub(crate) const REOPEN_FOR_DRC: &str = "lib_footprint_mismatch_until_reopen";
+pub const REOPEN_FOR_DRC: &str = "lib_footprint_mismatch_until_reopen";
 
 /// That note's message, the same in every tool that sends library
 /// footprints: placement, this refresh and the sync's add and replace.
-pub(crate) fn reopen_for_drc_message(footprints: usize) -> String {
+pub fn reopen_for_drc_message(footprints: usize) -> String {
     let subject = if footprints == 1 {
         "The footprint this note names"
     } else {

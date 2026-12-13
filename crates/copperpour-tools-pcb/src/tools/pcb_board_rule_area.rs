@@ -41,7 +41,7 @@ pub(crate) const FREEROUTING_RULE_AREA_WARNING: &str =
      are left out of the DSN and enforced by refill and DRC after apply. export_specctra_dsn \
      refuses enabled placement, cutouts and arc edges.";
 
-pub(crate) fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
+pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     vec![tool(), super::pcb_fastener_keepouts::tool()]
 }
 
@@ -161,7 +161,10 @@ struct AppliedOutcome {
     diagnostic: Option<String>,
 }
 
-async fn handle_add_rule_area(args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+async fn handle_add_rule_area(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
     let board_path = match get_path(args, "board") {
         Ok(path) => path,
         Err(error) => {
@@ -1137,8 +1140,9 @@ mod tests {
         include_bytes!("../../../copperpour-core/tests/fixtures/issue_474_zone_0.ipc.bin");
     const REAL_COPPER_ZONE_IPC: &[u8] =
         include_bytes!("../../../copperpour-core/tests/fixtures/issue_474_copper_zone_0.ipc.bin");
-    const REAL_BOARD: &str =
-        include_str!("../../../copperpour-core/tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb");
+    const REAL_BOARD: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb"
+    );
 
     #[derive(Default)]
     struct MockBoardState {
@@ -1545,7 +1549,7 @@ mod tests {
 
     #[test]
     fn catalogue_discloses_live_only_and_freerouting_profile() {
-        let def = tool();
+        let def = tool::<crate::tools::Standalone>();
         assert_eq!(def.name, "add_rule_area");
         assert_eq!(def.board_access, BoardAccess::LiveOnly);
         assert!(def.description.contains("export_specctra_dsn"));

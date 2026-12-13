@@ -12,52 +12,70 @@ use copperpour_sexp::layers::CopperStack;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
 
-const LAYER_MARKER: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/rule_areas_layer_marker_kicad10.kicad_mod");
-const TOOLING_HOLE: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/rule_areas_tooling_hole_kicad10.kicad_mod");
+const LAYER_MARKER: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/rule_areas_layer_marker_kicad10.kicad_mod"
+);
+const TOOLING_HOLE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/rule_areas_tooling_hole_kicad10.kicad_mod"
+);
 const OSCILLATOR: &str =
     include_str!("../../../copperpour-core/tests/fixtures/rule_areas_oscillator_kicad10.kicad_mod");
-const TAG_CONNECT: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/rule_areas_tag_connect_kicad10.kicad_mod");
-const HIROSE: &str = include_str!("../../../copperpour-core/tests/fixtures/rule_areas_hirose_kicad10.kicad_mod");
+const TAG_CONNECT: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/rule_areas_tag_connect_kicad10.kicad_mod"
+);
+const HIROSE: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/rule_areas_hirose_kicad10.kicad_mod");
 
 /// KiCad's report of each stock footprint it placed on a 4-layer board, and
 /// the stock file it placed.
 const CAPTURES: [(&str, &[u8], &str); 8] = [
     (
         "MK1",
-        include_bytes!("../../../copperpour-core/tests/fixtures/rule_areas_layer_marker_front_0_ipc.bin"),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/rule_areas_layer_marker_front_0_ipc.bin"
+        ),
         LAYER_MARKER,
     ),
     (
         "MK2",
-        include_bytes!("../../../copperpour-core/tests/fixtures/rule_areas_layer_marker_back_90_ipc.bin"),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/rule_areas_layer_marker_back_90_ipc.bin"
+        ),
         LAYER_MARKER,
     ),
     (
         "H1",
-        include_bytes!("../../../copperpour-core/tests/fixtures/rule_areas_tooling_hole_front_90_ipc.bin"),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/rule_areas_tooling_hole_front_90_ipc.bin"
+        ),
         TOOLING_HOLE,
     ),
     (
         "H2",
-        include_bytes!("../../../copperpour-core/tests/fixtures/rule_areas_tooling_hole_back_0_ipc.bin"),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/rule_areas_tooling_hole_back_0_ipc.bin"
+        ),
         TOOLING_HOLE,
     ),
     (
         "Y1",
-        include_bytes!("../../../copperpour-core/tests/fixtures/rule_areas_oscillator_front_0_ipc.bin"),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/rule_areas_oscillator_front_0_ipc.bin"
+        ),
         OSCILLATOR,
     ),
     (
         "Y2",
-        include_bytes!("../../../copperpour-core/tests/fixtures/rule_areas_oscillator_back_90_ipc.bin"),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/rule_areas_oscillator_back_90_ipc.bin"
+        ),
         OSCILLATOR,
     ),
     (
         "J1",
-        include_bytes!("../../../copperpour-core/tests/fixtures/rule_areas_tag_connect_front_90_ipc.bin"),
+        include_bytes!(
+            "../../../copperpour-core/tests/fixtures/rule_areas_tag_connect_front_90_ipc.bin"
+        ),
         TAG_CONNECT,
     ),
     (

@@ -218,7 +218,10 @@ fn malformed_board(board: &Path, action: &str, reason: String) -> CallToolResult
     )
 }
 
-async fn handle_get(args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+async fn handle_get(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let text = match read_board(&board, READ_FAILED)? {
         Ok(text) => text,
@@ -460,7 +463,10 @@ fn written_mismatch(written: &str, target: MaskSettings) -> Option<String> {
     }
 }
 
-async fn handle_set(args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+async fn handle_set(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let dry_run = match opt_bool_flag(args, "dry_run") {
         Ok(value) => value.unwrap_or(true),

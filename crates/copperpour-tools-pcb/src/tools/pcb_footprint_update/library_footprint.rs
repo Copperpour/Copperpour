@@ -126,28 +126,28 @@ pub(super) fn parse_library_footprint(library_id: &str, source: &str) -> Result<
 /// another footprint. It is read with the refresh's lossless checks, so a
 /// footprint the refresh would refuse is refused for a replacement too.
 #[derive(Debug, Clone)]
-pub(crate) struct ReplacementFootprint(pub(super) LibraryFootprint);
+pub struct ReplacementFootprint(pub(super) LibraryFootprint);
 
 impl ReplacementFootprint {
-    pub(crate) fn parse(library_id: &str, source: &str) -> Result<Self> {
+    pub fn parse(library_id: &str, source: &str) -> Result<Self> {
         parse_library_footprint(library_id, source).map(Self)
     }
 
     /// The pad numbers the footprint has.
-    pub(crate) fn pad_numbers(&self) -> BTreeSet<String> {
+    pub fn pad_numbers(&self) -> BTreeSet<String> {
         self.0.pads.iter().map(|pad| pad.number.clone()).collect()
     }
 
     /// What the footprint has that KiCad's API carries only from 10.0.7, as
     /// the refresh refuses it on an older KiCad.
-    pub(crate) fn needs_kicad_10_0_7(&self) -> Option<&'static str> {
+    pub fn needs_kicad_10_0_7(&self) -> Option<&'static str> {
         self.0.needs_kicad_10_0_7()
     }
 
     /// Whether the footprint has net-tie pad groups, which KiCad's API
     /// carries only from 10.0.1, as the refresh refuses them on an older
     /// KiCad.
-    pub(crate) fn has_net_ties(&self) -> bool {
+    pub fn has_net_ties(&self) -> bool {
         !self.0.net_ties.is_empty()
     }
 }

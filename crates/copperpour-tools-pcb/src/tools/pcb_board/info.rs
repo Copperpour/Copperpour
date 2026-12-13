@@ -254,7 +254,7 @@ struct BoardExtentsCounts {
 
 /// One class a live read could not measure, with the evidence for it: KiCad's
 /// own refusal, or how many items it listed that this protocol cannot read.
-pub(crate) fn unavailable_item_class(
+pub fn unavailable_item_class(
     class: &copperpour_ipc::IpcUnavailableItemClass,
 ) -> serde_json::Value {
     match &class.reason {

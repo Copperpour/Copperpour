@@ -6,10 +6,11 @@
 //! generator's, not this module's.
 
 use super::*;
-use crate::mcp::handler::McpHandler;
+
 use crate::tools::ServerConfig;
 
-const FIXTURE: &str = include_str!("../../../copperpour-core/tests/fixtures/zone_stitching_kicad10.kicad_pcb");
+const FIXTURE: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/zone_stitching_kicad10.kicad_pcb");
 const NETCLASS_PROJECT: &str =
     include_str!("../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pro");
 
@@ -862,9 +863,8 @@ async fn a_net_class_whose_drill_is_not_smaller_than_its_via_blocks_the_plan() {
 }
 
 /// Every expected refusal through the served `tools/call`, each with its
-/// typed kind. With issue reporting built in, an isolated store with capture
-/// on (and sending off) first records one unexpected failure, so capture is
-/// shown to be live; no refusal then adds a report or counts against it.
+/// typed kind. An unexpected failure proves capture is live before the
+/// refusals run. No refusal adds a capture.
 #[tokio::test]
 async fn served_refusals_are_typed_and_add_no_issue_report() {
     let dir = tempfile::tempdir().unwrap();
@@ -875,25 +875,7 @@ async fn served_refusals_are_typed_and_add_no_issue_report() {
     })
     .await
     .unwrap();
-    #[cfg(feature = "issue-reporting")]
-    let reporter = {
-        use crate::issue_reporting::{IssueReporter, IssueReportingConfig};
-        let reporter = std::sync::Arc::new(IssueReporter::with_overrides(
-            IssueReportingConfig {
-                enabled: true,
-                capture: true,
-                automatic: false,
-            },
-            None,
-            Some(dir.path().join("pending-reports")),
-            None,
-            None,
-            "stdio".into(),
-            None,
-        ));
-        handler.set_issue_reporter(reporter.clone());
-        reporter
-    };
+    let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
     let call = |arguments: Value| {
         let handler = &handler;
         async move {
@@ -925,12 +907,11 @@ async fn served_refusals_are_typed_and_add_no_issue_report() {
     std::fs::create_dir(odd.with_extension("kicad_pro")).unwrap();
     let body = call(json!({ "board": odd, "board_source": "saved" })).await;
     assert_eq!(body["error"]["kind"], "handler_error", "{body:#}");
-    #[cfg(feature = "issue-reporting")]
     let captured = {
-        let pending = reporter.list_pending();
+        let pending = reporter.captured();
         assert_eq!(pending.len(), 1, "capture is not live");
-        assert_eq!(pending[0].count, 1);
-        pending[0].id.clone()
+        assert_eq!(pending[0].error_kind, "handler_error");
+        pending[0].clone()
     };
 
     let good = board_at("good", FIXTURE.as_bytes());
@@ -1082,12 +1063,10 @@ async fn served_refusals_are_typed_and_add_no_issue_report() {
         "{body:#}"
     );
 
-    #[cfg(feature = "issue-reporting")]
     {
-        let pending = reporter.list_pending();
+        let pending = reporter.captured();
         assert_eq!(pending.len(), 1, "a refusal added a report: {pending:#?}");
-        assert_eq!(pending[0].id, captured);
-        assert_eq!(pending[0].count, 1, "a refusal counted against the report");
+        assert_eq!(pending[0], captured);
     }
 }
 
@@ -1159,7 +1138,7 @@ async fn each_cut_off_piece_is_named_by_the_zone_it_was_poured_from() {
 /// item in any violation. With KiCad's defaults; with GND in a Power class
 /// of larger vias and clearance, planned from KiCad's refill under that
 /// class; and with MK1's rule area over U1's island. Run with
-///     KICAD_CLI=… cargo test -p copperpour-core --lib pcb_zone_stitching -- --include-ignored
+///     KICAD_CLI=… cargo test -p copperpour-tools-pcb --lib pcb_zone_stitching -- --include-ignored
 #[tokio::test]
 #[ignore = "needs a real kicad-cli"]
 async fn kicad_drc_agrees_before_and_after_the_plan() {
@@ -1922,7 +1901,9 @@ fn a_saved_pad_stack_has_a_land_per_layer() {
     // KiCad's own front/inner/back pad: J1 pad 1 at (100, 50), a 1.7 mm
     // square on F.Cu and a 2 mm circle on B.Cu
     // (`specctra_padstack_modes.README.md`).
-    let content = include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb");
+    let content = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb"
+    );
     let model = saved_model(content, "GND").unwrap();
     let entries: Vec<&Pad> = model
         .pads
@@ -2413,7 +2394,9 @@ fn custom_lands_of_one_pad_stay_separate_until_kicad_outlines_them() {
 #[test]
 fn a_via_has_its_own_diameter_on_each_layer() {
     // KiCad-saved: 0.6 mm on F.Cu and inner layers, 1 mm on B.Cu.
-    let text = include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_locked_via.kicad_pcb");
+    let text = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_padstack_locked_via.kicad_pcb"
+    );
     let model = saved_model(text, "GND").unwrap();
     let via = model
         .vias
@@ -3023,7 +3006,9 @@ fn a_saved_pad_of_no_size_is_skipped_not_a_panic() {
         assert_eq!(body["coverage"]["status"], "partial", "{size}: {body:#}");
     }
     // A pad stack entry of negative size skips its pad too.
-    let content = include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb");
+    let content = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb"
+    );
     let text = content.replacen(
         "(shape circle)\n\t\t\t\t\t(size 2 2)",
         "(shape oval)\n\t\t\t\t\t(size -2 2)",
@@ -3173,7 +3158,9 @@ fn a_saved_pad_offset_that_does_not_read_skips_the_pad() {
     assert_eq!(trapezoid("(rect_delta 0 0.2)").skipped.get("pad"), None);
     // A pad stack entry's offset or size that does not read skips the pad
     // too; it is not replaced by the pad's own.
-    let content = include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb");
+    let content = include_str!(
+        "../../../copperpour-core/tests/fixtures/specctra_padstack_front_inner_back.kicad_pcb"
+    );
     for (from, to) in [
         (
             "(shape circle)\n\t\t\t\t\t(size 2 2)",
@@ -3378,8 +3365,9 @@ fn copper_of_no_net_keeps_the_default_class_clearance() {
 
 /// The fixture with copper graphics and text that pcbnew added to the
 /// stitching board (its README).
-const COPPER_GRAPHICS: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/zone_stitching_copper_graphics_kicad10.kicad_pcb");
+const COPPER_GRAPHICS: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/zone_stitching_copper_graphics_kicad10.kicad_pcb"
+);
 
 #[test]
 fn copper_shapes_and_text_are_read_from_the_saved_board() {
@@ -3740,7 +3728,9 @@ fn a_kicad_saved_via_has_copper_where_kicad_flashes_it() {
     // unconnected layers, and pcbnew 10.0.8's `FlashLayer` for each layer
     // (the fixture's README).
     use Flash::{IfJoined, No, Yes};
-    let fixture = include_str!("../../../copperpour-core/tests/fixtures/zone_stitching_via_layers_kicad10.kicad_pcb");
+    let fixture = include_str!(
+        "../../../copperpour-core/tests/fixtures/zone_stitching_via_layers_kicad10.kicad_pcb"
+    );
     let model = saved_model(fixture, "GND").unwrap();
     assert_eq!(model.copper, ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]);
     let kicad: [(f64, [bool; 4], [Flash; 4]); 6] = [

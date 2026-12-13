@@ -206,7 +206,7 @@ mod board_footprint_graphics_tests {
     /// the defect #217 was about, one layer up.
     #[test]
     fn both_board_graphics_tools_are_registered_with_the_arguments_they_read() {
-        let tools = tools();
+        let tools = tools::<crate::tools::Standalone>();
         for (name, required) in [
             ("list_board_footprint_graphics", vec!["board", "reference"]),
             (
@@ -293,8 +293,7 @@ mod board_footprint_graphics_tests {
         })
         .await
         .unwrap();
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, _sent) = crate::test_support::isolated_issue_reporter(&handler);
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
         let response = handler
             .handle_message(json!({
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -304,10 +303,7 @@ mod board_footprint_graphics_tests {
             .unwrap()
             .result
             .unwrap();
-        #[cfg(feature = "issue-reporting")]
-        let captured = reporter.list_pending().len();
-        #[cfg(not(feature = "issue-reporting"))]
-        let captured = 0;
+        let captured = reporter.captured().len();
         (
             serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap(),
             captured,
@@ -406,7 +402,7 @@ mod board_footprint_graphics_tests {
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(captured, 0, "{body:#}");
 
-        let ctx = ToolContext::new(
+        let ctx = ToolContext::<crate::tools::Standalone>::new(
             crate::tools::ServerConfig {
                 ipc_address: server.address().to_string(),
                 ..Default::default()
@@ -558,8 +554,7 @@ mod board_footprint_graphics_tests {
         })
         .await
         .unwrap();
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, _) = crate::test_support::isolated_issue_reporter(&handler);
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
         let response = handler
             .handle_message(json!({
                 "jsonrpc": "2.0", "id": 1289, "method": "tools/call",
@@ -574,10 +569,7 @@ mod board_footprint_graphics_tests {
             .unwrap()
             .result
             .unwrap();
-        #[cfg(feature = "issue-reporting")]
-        let reports = reporter.list_pending().len();
-        #[cfg(not(feature = "issue-reporting"))]
-        let reports = 0;
+        let reports = reporter.captured().len();
         let body = serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
         (response["isError"] == json!(true), body, reports)
     }
@@ -614,7 +606,7 @@ mod board_footprint_graphics_tests {
     /// never a success, and stays reportable.
     #[tokio::test]
     async fn a_failed_readback_is_an_uncertain_outcome() {
-        let (is_error, body, _reports) = edit_triangle(as_kicad_keeps, true).await;
+        let (is_error, body, reports) = edit_triangle(as_kicad_keeps, true).await;
         assert!(is_error, "{body:#}");
         assert_eq!(
             body["error"]["kind"], "mutation_outcome_uncertain",
@@ -628,8 +620,7 @@ mod board_footprint_graphics_tests {
                 && message.contains("Call list_board_footprint_graphics before retrying."),
             "{body:#}"
         );
-        #[cfg(feature = "issue-reporting")]
-        assert_eq!(_reports, 1);
+        assert_eq!(reports, 1);
     }
 }
 

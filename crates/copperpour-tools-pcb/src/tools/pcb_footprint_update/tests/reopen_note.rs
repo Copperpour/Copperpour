@@ -1,7 +1,8 @@
 use super::*;
 
 const PQFN8_ID: &str = "Package_DFN_QFN:PQFN-8-EP_6x5mm_P1.27mm_Generic";
-const PQFN8: &str = include_str!("../../../../../copperpour-core/tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod");
+const PQFN8: &str =
+    include_str!("../../../../../copperpour-core/tests/fixtures/issue_300_pqfn8_kicad10.kicad_mod");
 
 /// #949: of the stock footprints KiCad 10.0.8 placed (`issue_300_ipc.README.md`),
 /// the three whose library `fp_poly` repeats its first point (the exposed-pad

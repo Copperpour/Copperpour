@@ -341,7 +341,7 @@ pub(super) async fn handle_set_board_page(
         None => {
             // Test seam: another program saving between the write and the
             // read-back.
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             crate::tools::write_hook::run(&board_path);
             match read_back_page(&board_path, &size, portrait) {
                 Ok(tree) => (tree, true),

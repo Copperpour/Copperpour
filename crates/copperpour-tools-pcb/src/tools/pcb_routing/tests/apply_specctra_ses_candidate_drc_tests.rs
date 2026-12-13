@@ -2,7 +2,7 @@
 //! another directory, and its DRC still runs under the source project's
 //! custom rules and netclasses.
 use super::*;
-use crate::mcp::handler::McpHandler;
+
 use crate::router::ToolRouter;
 use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
 use crate::tools::ServerConfig;
@@ -10,7 +10,8 @@ use copperpour_ipc::gen::kiapi;
 use copperpour_ipc::{IpcEffectiveRoutingRules, IpcRoutingRules};
 use std::sync::{Arc, Mutex};
 
-const SAVED: &str = include_str!("../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+const SAVED: &str =
+    include_str!("../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
 const RULES: &str = "(version 1)\n(rule \"mains\"\n\t(constraint clearance (min 40mm)))\n";
 const SES: &str = r#"(session board
   (base_design board)
@@ -767,9 +768,11 @@ async fn unconnected_item_is_not_clean_and_listed_in_findings() {
 /// manifest and the live board both count them (#430).
 #[tokio::test]
 async fn a_board_with_zones_is_told_to_refill_them() {
-    const ZONES: &str = include_str!("../../../../../copperpour-core/tests/fixtures/specctra_zones.kicad_pcb");
-    const NATIVE: &str =
-        include_str!("../../../../../copperpour-core/tests/fixtures/specctra_zones.native-kicad-10.dsn");
+    const ZONES: &str =
+        include_str!("../../../../../copperpour-core/tests/fixtures/specctra_zones.kicad_pcb");
+    const NATIVE: &str = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/specctra_zones.native-kicad-10.dsn"
+    );
     const ZONES_SES: &str = include_str!(
         "../../../../../copperpour-core/tests/fixtures/specctra_zones.native-kicad-10.freerouting-2.3.0.ses"
     );
@@ -809,7 +812,7 @@ async fn a_board_with_zones_is_told_to_refill_them() {
             })
         },
     );
-    let ctx = ToolContext::new(
+    let ctx = ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),

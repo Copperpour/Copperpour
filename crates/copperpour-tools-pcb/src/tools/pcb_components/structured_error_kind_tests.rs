@@ -347,7 +347,7 @@ async fn place_array_and_align_components_report_structured_error_kinds() {
     // Direct handler check for the in-handler non-string reference guard
     let direct = handle_align_components(
         &json!({ "board": board, "references": ["R1", 42], "axis": "x", "value": 10.0 }),
-        &crate::tools::ToolContext::new(
+        &crate::tools::ToolContext::<crate::tools::Standalone>::new(
             Default::default(),
             std::sync::Arc::new(crate::tools::ToolRouter::empty()),
         ),

@@ -112,7 +112,7 @@ async fn one_undo_restores_the_exact_pre_import_board_snapshot() {
     )
     .await
     .expect("route deterministic DSN through local Freerouting MCP");
-    let ctx = ToolContext::new(
+    let ctx = ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli,
             kicad_binary: String::new(),

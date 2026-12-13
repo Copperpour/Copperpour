@@ -441,7 +441,10 @@ async fn issue_300_served_dry_run(
     // The mock answers a 2-layer stack, as KiCad did for this board. Its
     // answer was byte for byte the #283 board's.
     let enabled_layers = kiapi::board::commands::BoardEnabledLayersResponse::decode(
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_283_enabled_layers.ipc.bin").as_slice(),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/issue_283_enabled_layers.ipc.bin"
+        )
+        .as_slice(),
     )
     .unwrap();
     assert_eq!(enabled_layers.copper_layer_count, 2);

@@ -8,7 +8,8 @@ use prost::Message;
 use std::sync::{Arc, Mutex};
 
 /// KiCad 10.0.6's own board with three rule areas (see its README).
-const RULE_AREAS: &str = include_str!("../../../copperpour-core/tests/fixtures/specctra_rule_areas.kicad_pcb");
+const RULE_AREAS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_rule_areas.kicad_pcb");
 /// A board in KiCad 8's format (20240108).
 const LEGACY: &str = include_str!("../../../copperpour-core/tests/fixtures/test.kicad_pcb");
 
@@ -46,7 +47,10 @@ fn request(board: &Path) -> Value {
     })
 }
 
-async fn apply(mut args: Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> (Value, CallToolResult) {
+async fn apply(
+    mut args: Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> (Value, CallToolResult) {
     let plan = body(&call(args.clone(), ctx).await);
     args["dry_run"] = json!(false);
     args["expected_plan_revision"] = plan["plan_revision"].clone();
@@ -349,7 +353,7 @@ async fn a_board_older_than_kicad_10_is_not_written() {
 
 #[test]
 fn a_misspelt_argument_is_refused_by_the_served_schema() {
-    let tool = tool();
+    let tool = tool::<crate::tools::Standalone>();
     let (_dir, board) = board_file(RULE_AREAS);
     let mut args = request(&board);
     assert!(tool.input_validator.is_valid(&args));

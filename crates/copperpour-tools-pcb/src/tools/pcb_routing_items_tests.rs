@@ -585,34 +585,6 @@ impl Scene {
     }
 }
 
-/// An issue reporter with capture on and automatic sending off, storing
-/// reports in `dir` only.
-#[cfg(feature = "issue-reporting")]
-pub(crate) fn isolated_reporter(
-    handler: &McpHandler,
-    dir: &Path,
-) -> Shared<crate::issue_reporting::IssueReporter> {
-    use crate::issue_reporting::{IssueReporter, IssueReportingConfig};
-    let reporter = Shared::new(IssueReporter::with_overrides(
-        IssueReportingConfig {
-            enabled: true,
-            capture: true,
-            automatic: false,
-        },
-        None,
-        Some(dir.join("pending-reports")),
-        None,
-        None,
-        "stdio".into(),
-        None,
-    ));
-    handler.set_issue_reporter(reporter.clone());
-    let config = reporter.effective_config();
-    assert!(config.enabled && config.capture && !config.automatic);
-    assert!(reporter.list_pending().is_empty());
-    reporter
-}
-
 /// A selection by UUID names every UUID that is not routing of the requested
 /// kinds, and a net selection keeps only that net.
 #[tokio::test]
@@ -889,16 +861,14 @@ async fn a_board_kicad_does_not_hold_is_refused() {
     assert_eq!(scene.writes(), (0, 0));
 }
 
-/// Expected refusals are typed and leave no pending issue report; an
+/// Expected refusals are typed and leave no issue capture; an
 /// unconfirmed write stays reportable.
-#[cfg(feature = "issue-reporting")]
 #[tokio::test]
 async fn refusals_are_not_reported_and_an_uncertain_write_is() {
     let mut state = fixture();
     state.ignore = true;
     let scene = Scene::new(state).await;
-    let dir = tempfile::tempdir().unwrap();
-    let reporter = isolated_reporter(&scene.handler, dir.path());
+    let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
     let refusals = [
         (
             "set_routing_lock",
@@ -934,7 +904,7 @@ async fn refusals_are_not_reported_and_an_uncertain_write_is() {
         assert!(error, "{args}: {body}");
         assert_eq!(body["error"]["kind"], kind, "{args}: {body}");
         assert!(!body["message"].as_str().unwrap().is_empty(), "{body}");
-        assert!(reporter.list_pending().is_empty(), "{tool} {args}");
+        assert!(reporter.captured().is_empty(), "{tool} {args}");
     }
 
     let (_, error, body) = scene
@@ -945,15 +915,8 @@ async fn refusals_are_not_reported_and_an_uncertain_write_is() {
         .await;
     assert!(error, "{body}");
     assert_eq!(body["error"]["kind"], "mutation_outcome_uncertain");
-    let captured = reporter.list_pending();
+    let captured = reporter.captured();
     assert_eq!(captured.len(), 1);
-    assert_eq!(captured[0].count, 1);
-    assert_eq!(
-        captured[0].payload.tool.as_deref(),
-        Some("set_routing_lock")
-    );
-    assert_eq!(
-        captured[0].payload.error_kind.as_deref(),
-        Some("mutation_outcome_uncertain")
-    );
+    assert_eq!(captured[0].tool, "set_routing_lock");
+    assert_eq!(captured[0].error_kind, "mutation_outcome_uncertain");
 }

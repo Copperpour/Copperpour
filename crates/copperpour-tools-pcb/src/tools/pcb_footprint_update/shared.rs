@@ -12,7 +12,7 @@ use prost::Message;
 /// put a library field in the same place. The sync places on the front only.
 /// Live placement (`PreparedFootprintPlacement::ipc_item`) gives its parts the
 /// same fields.
-pub(crate) fn apply_library_fields(
+pub fn apply_library_fields(
     footprint: &mut copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
     fields: &crate::tools::library_footprint::LibraryProperties,
 ) -> Result<()> {
@@ -64,18 +64,18 @@ pub(crate) fn apply_library_fields(
 /// empty for a zone on no net), a rule area nothing (#779). Shared with
 /// `update_footprints_from_library`'s routed-net snapshot (#102).
 #[derive(Debug, PartialEq)]
-pub(crate) enum ZoneNet {
+pub enum ZoneNet {
     Copper(copperpour_ipc::gen::kiapi::board::types::Net),
     RuleArea,
     Unreadable,
 }
 
-pub(crate) fn zone_net(bytes: &[u8]) -> ZoneNet {
+pub fn zone_net(bytes: &[u8]) -> ZoneNet {
     use copperpour_ipc::gen::kiapi::board::types::Zone;
     zone_net_from_settings(Zone::decode(bytes).ok().and_then(|zone| zone.settings))
 }
 
-pub(crate) fn zone_net_from_settings(
+pub fn zone_net_from_settings(
     settings: Option<copperpour_ipc::gen::kiapi::board::types::zone::Settings>,
 ) -> ZoneNet {
     use copperpour_ipc::gen::kiapi::board::types::zone::Settings;

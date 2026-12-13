@@ -24,7 +24,10 @@ const BOARD: &str = "(kicad_pcb\n\
     \t(zone (net 1) (layer \"F.Cu\") (uuid \"zone1\"))\n\
     )\n";
 
-async fn delete_graphics(ctx: &ToolContext<impl crate::tools::ContextFlavor>, args: serde_json::Value) -> (serde_json::Value, bool) {
+async fn delete_graphics(
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    args: serde_json::Value,
+) -> (serde_json::Value, bool) {
     let result = handle_delete_graphics(&args, ctx)
         .await
         .expect("handler should succeed");

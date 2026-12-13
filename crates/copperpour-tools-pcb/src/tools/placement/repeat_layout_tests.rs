@@ -25,7 +25,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const FIXTURE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core/tests/fixtures");
+const FIXTURE_DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../copperpour-core/tests/fixtures"
+);
 const BOARD: &str = "repeat_layout_kicad10.kicad_pcb";
 /// The same board with Channels 2 and 3 changed so that they no longer
 /// match Channel 1 (README).

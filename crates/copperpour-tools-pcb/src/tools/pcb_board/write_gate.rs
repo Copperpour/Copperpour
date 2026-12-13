@@ -10,7 +10,7 @@ use serde_json::json;
 use std::path::Path;
 
 /// What a board-mutating tool should do after its IPC attempt.
-pub(crate) enum BoardWrite<T = ()> {
+pub enum BoardWrite<T = ()> {
     /// KiCAD applied the change; report `"source": "ipc"`. Carries whatever the
     /// IPC call returned, for tools that echo it back — the placed footprint,
     /// for instance.
@@ -27,7 +27,7 @@ pub(crate) enum BoardWrite<T = ()> {
 
 /// Why no live KiCad took the write, for the callers that say so.
 #[derive(Debug)]
-pub(crate) enum NoLiveBoard {
+pub enum NoLiveBoard {
     /// The request never reached KiCad.
     Unreachable,
     /// KiCad answered and holds another project, or none. Carries that
@@ -37,7 +37,7 @@ pub(crate) enum NoLiveBoard {
 
 impl NoLiveBoard {
     /// The premise sentence an IPC-only tool leads its refusal with.
-    pub(crate) fn premise(&self) -> String {
+    pub fn premise(&self) -> String {
         match self {
             Self::Unreachable => "KiCad IPC is unreachable.".to_string(),
             Self::NotOpen(answer) => format!("KiCad is reachable but {answer}."),
@@ -95,7 +95,7 @@ impl NoLiveBoard {
 /// * A reachable KiCAD that does not hold this board is a third answer, not a
 ///   refusal: it has no unsaved state for a board it never opened, so the file
 ///   is authoritative and the edit proceeds there.
-pub(crate) async fn attempt_ipc_write<T, F>(
+pub async fn attempt_ipc_write<T, F>(
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
     board_path: &std::path::Path,
     what: &str,
@@ -147,7 +147,7 @@ where
 /// itself ([`copperpour_ipc::PreflightRefusal`]): `kind_of` gives that
 /// refusal the structured kind a client matches, naming the tool's own
 /// argument (#240).
-pub(crate) async fn attempt_ipc_write_naming<T, F, K>(
+pub async fn attempt_ipc_write_naming<T, F, K>(
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
     board_path: &std::path::Path,
     what: &str,
@@ -307,11 +307,11 @@ pub(crate) fn preflight_refusal_result(
 /// The statuses KiCad answers before it handles a command at all: `AS_BUSY`
 /// while a modal dialog, an interactive tool or a zone refill holds the
 /// editor, `AS_NOT_READY` while KiCad starts.
-pub(crate) const UNREADY_STATUSES: [&str; 2] = ["AS_BUSY", "AS_NOT_READY"];
+pub const UNREADY_STATUSES: [&str; 2] = ["AS_BUSY", "AS_NOT_READY"];
 
 /// Why KiCad cannot take requests, and what the caller does about it, for one
 /// of [`UNREADY_STATUSES`].
-pub(crate) fn unready(status: &str) -> (&'static str, &'static str) {
+pub fn unready(status: &str) -> (&'static str, &'static str) {
     if status == "AS_BUSY" {
         (
             "KiCad is busy",
@@ -330,7 +330,7 @@ pub(crate) fn unready(status: &str) -> (&'static str, &'static str) {
 /// `name` (`rotation` or `reference`) of the footprint `reference`, such as
 /// `placements[1].rotation`. A refusal with no argument at fault names the
 /// tool instead.
-pub(crate) fn preflight_refusal_kind(
+pub fn preflight_refusal_kind(
     tool: &str,
     refusal: &copperpour_ipc::PreflightRefusal,
     argument: impl Fn(&str, &str) -> String,
@@ -379,9 +379,9 @@ fn lost_board_refusal(
         })
 }
 
+pub use crate::tools::live_board::write_project_if_unchanged;
 pub(crate) use crate::tools::live_board::{
     board_lock_refusal, refuse_if_project_locked_by_kicad, unsafe_file_fallback,
-    write_project_if_unchanged,
 };
 #[cfg(test)]
 pub(super) use crate::tools::live_board::{board_lock_refusal_from, project_lock_refusal_from};
@@ -409,7 +409,7 @@ pub(crate) fn write_board_edits(
 /// a *different* board (or none) does not interfere with this file. An
 /// unreachable transport also proceeds after shared board-session evidence
 /// proves a clean close of this previously observed board.
-pub(crate) async fn refuse_if_board_open_in_kicad(
+pub async fn refuse_if_board_open_in_kicad(
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
     board_path: &std::path::Path,
     what: &str,

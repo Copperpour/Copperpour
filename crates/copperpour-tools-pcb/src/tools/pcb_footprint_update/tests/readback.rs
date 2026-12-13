@@ -1,40 +1,52 @@
 use super::*;
 
-const ISSUE_85_NET_TIE_2_MOD: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/net_tie_2_smd_pad0.5mm_kicad10.kicad_mod");
+const ISSUE_85_NET_TIE_2_MOD: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/net_tie_2_smd_pad0.5mm_kicad10.kicad_mod"
+);
 
-const ISSUE_85_LED_MOD: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_led_d5.0mm_kicad10.kicad_mod");
+const ISSUE_85_LED_MOD: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/issue_85_led_d5.0mm_kicad10.kicad_mod"
+);
 
-const ISSUE_85_SFH2201_MOD: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_kicad10.kicad_mod");
+const ISSUE_85_SFH2201_MOD: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_kicad10.kicad_mod"
+);
 
-const ISSUE_85_C_0603_MOD: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+const ISSUE_85_C_0603_MOD: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+);
 
-const ISSUE_85_BEFORE_NT1: &[u8] =
-    include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_85_parent_before_NT1.ipc.bin");
+const ISSUE_85_BEFORE_NT1: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/issue_85_parent_before_NT1.ipc.bin"
+);
 
-const ISSUE_85_AFTER_NT1: &[u8] =
-    include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_85_parent_after_NT1.ipc.bin");
+const ISSUE_85_AFTER_NT1: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/issue_85_parent_after_NT1.ipc.bin"
+);
 
-const ISSUE_85_BEFORE_D1: &[u8] =
-    include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_85_parent_before_D1.ipc.bin");
+const ISSUE_85_BEFORE_D1: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/issue_85_parent_before_D1.ipc.bin"
+);
 
-const ISSUE_85_AFTER_D1: &[u8] =
-    include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_85_parent_after_D1.ipc.bin");
+const ISSUE_85_AFTER_D1: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/issue_85_parent_after_D1.ipc.bin"
+);
 
-const ISSUE_85_BEFORE_Q1: &[u8] =
-    include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_85_parent_before_Q1.ipc.bin");
+const ISSUE_85_BEFORE_Q1: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/issue_85_parent_before_Q1.ipc.bin"
+);
 
-const ISSUE_85_AFTER_Q1: &[u8] =
-    include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_85_parent_after_Q1.ipc.bin");
+const ISSUE_85_AFTER_Q1: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/issue_85_parent_after_Q1.ipc.bin"
+);
 
-const ISSUE_85_BEFORE_C1: &[u8] =
-    include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_85_parent_before_C1.ipc.bin");
+const ISSUE_85_BEFORE_C1: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/issue_85_parent_before_C1.ipc.bin"
+);
 
-const ISSUE_85_AFTER_C1: &[u8] =
-    include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_85_parent_after_C1.ipc.bin");
+const ISSUE_85_AFTER_C1: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/issue_85_parent_after_C1.ipc.bin"
+);
 
 fn issue_85_project() -> (tempfile::TempDir, std::path::PathBuf) {
     let temp = tempfile::tempdir().unwrap();

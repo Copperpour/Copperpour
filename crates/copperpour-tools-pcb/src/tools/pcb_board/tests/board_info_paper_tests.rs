@@ -24,7 +24,10 @@ fn test_ctx() -> ToolContext {
 /// file-only reader kept reporting.
 const EMPTY_STUB: &str = "(kicad_pcb\n\t(version 20260206)\n\t(paper \"A3\")\n)\n";
 
-async fn board_info(board: &std::path::Path, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> serde_json::Value {
+async fn board_info(
+    board: &std::path::Path,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> serde_json::Value {
     let result = handle_get_board_info(&json!({ "board": board.to_str().unwrap() }), ctx)
         .await
         .expect("handler should succeed");

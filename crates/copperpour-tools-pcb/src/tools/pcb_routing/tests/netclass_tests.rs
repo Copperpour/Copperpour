@@ -494,7 +494,7 @@ async fn differential_pair_settings_out_of_bounds_are_refused_by_name() {
     let (_dir, board) = fixture(true);
     let pro = board.with_extension("kicad_pro");
     let before = std::fs::read_to_string(&pro).unwrap();
-    let def = tools()
+    let def = tools::<crate::tools::Standalone>()
         .into_iter()
         .find(|tool| tool.name == "create_netclass")
         .expect("create_netclass is registered");
@@ -556,12 +556,11 @@ async fn differential_pair_settings_out_of_bounds_are_refused_by_name() {
 /// Served and refused by name, naming the value the class would have
 /// held: an expected refusal, so no issue report, and the project file is
 /// left as it was.
-#[cfg(feature = "issue-reporting")]
 async fn assert_dimension_refused(board: &Path, args: serde_json::Value, field: &str, says: &str) {
     let pro = board.with_extension("kicad_pro");
     let before = std::fs::read_to_string(&pro).unwrap();
     let handler = served_handler().await;
-    let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+    let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
 
     let result = served(&handler, "create_netclass", board, args).await;
     assert!(result.is_error, "{}", text_of(&result));
@@ -569,12 +568,10 @@ async fn assert_dimension_refused(board: &Path, args: serde_json::Value, field: 
     assert_eq!(body["error"]["kind"], json!("invalid_argument"), "{body}");
     assert_eq!(body["error"]["field"], json!(field), "{body}");
     assert!(text_of(&result).contains(says), "{body}");
-    assert!(reporter.list_pending().is_empty());
-    assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(reporter.captured().is_empty());
     assert_eq!(std::fs::read_to_string(&pro).unwrap(), before);
 }
 
-#[cfg(feature = "issue-reporting")]
 #[tokio::test]
 async fn create_netclass_refuses_a_zero_track_width() {
     let (_dir, board) = fixture(true);
@@ -582,7 +579,6 @@ async fn create_netclass_refuses_a_zero_track_width() {
     assert_dimension_refused(&board, args, "trace_width", "track width of 0 mm").await;
 }
 
-#[cfg(feature = "issue-reporting")]
 #[tokio::test]
 async fn create_netclass_refuses_a_negative_clearance() {
     let (_dir, board) = fixture(true);
@@ -591,7 +587,6 @@ async fn create_netclass_refuses_a_negative_clearance() {
 }
 
 /// #1318's call: a drill alone, so a new class's 0.8 mm via applies.
-#[cfg(feature = "issue-reporting")]
 #[tokio::test]
 async fn create_netclass_refuses_a_drill_the_default_via_cannot_hold() {
     let (_dir, board) = fixture(true);
@@ -601,7 +596,6 @@ async fn create_netclass_refuses_a_drill_the_default_via_cannot_hold() {
 
 /// An update keeps the drill the class holds, so a via shrunk onto it is
 /// refused.
-#[cfg(feature = "issue-reporting")]
 #[tokio::test]
 async fn create_netclass_refuses_a_via_shrunk_onto_the_drill_it_keeps() {
     let (_dir, board) = fixture(true);
@@ -622,7 +616,6 @@ async fn create_netclass_refuses_a_via_shrunk_onto_the_drill_it_keeps() {
 
 /// A class saved without a via diameter takes the Default's. The drill is
 /// checked against it, and the inherited value stays out of the class.
-#[cfg(feature = "issue-reporting")]
 #[tokio::test]
 async fn create_netclass_checks_a_drill_against_the_inherited_via() {
     let (_dir, board) = fixture(true);
@@ -707,7 +700,8 @@ async fn a_malformed_project_file_is_refused_and_left_alone() {
 /// `Power` setting none.
 fn kicad_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../copperpour-core/tests/fixtures");
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../copperpour-core/tests/fixtures");
     for file in [
         "netclass_diff_pair_kicad10.kicad_pro",
         "netclass_diff_pair_kicad10.kicad_pcb",
@@ -1296,7 +1290,9 @@ async fn reading_without_a_project_file_refuses_with_the_reason() {
 async fn netclass_tools_report_missing_project_through_dispatch() {
     let dir = tempfile::tempdir().unwrap();
     let board = dir.path().join("demo.kicad_pcb");
-    let original = include_bytes!("../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+    let original = include_bytes!(
+        "../../../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
+    );
     std::fs::write(&board, original).unwrap();
     let project = board.with_extension("kicad_pro");
     let handler = served_handler().await;

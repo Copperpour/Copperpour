@@ -14,21 +14,26 @@ use std::sync::{
     Arc, Mutex,
 };
 
-const CIRCLE: &str = include_str!("../../../copperpour-core/tests/fixtures/specctra_native_circle.kicad_pcb");
-const CIRCLE_DSN: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/specctra_native_circle.native-kicad-10.dsn");
+const CIRCLE: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_native_circle.kicad_pcb");
+const CIRCLE_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_native_circle.native-kicad-10.dsn"
+);
 const SES: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_native_circle.native-kicad-10.freerouting-2.5.0.ses"
 );
-const APPLIED: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/specctra_native_circle.native-applied.kicad_pcb");
+const APPLIED: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_native_circle.native-applied.kicad_pcb"
+);
 /// KiCad's stock JST SH `1MP` connector, whose two pads share the number
 /// `MP` (#338), and KiCad's native DSN of it exported while KiCad held those
 /// pads in the order the saved file does not have: it names them unlike
 /// Copperpour's UUID order (#386).
-const DUPLICATE_MP: &str = include_str!("../../../copperpour-core/tests/fixtures/specctra_duplicate_mp.kicad_pcb");
-const DUPLICATE_MP_DSN: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/specctra_duplicate_mp.native-kicad-10-reordered.dsn");
+const DUPLICATE_MP: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_duplicate_mp.kicad_pcb");
+const DUPLICATE_MP_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_duplicate_mp.native-kicad-10-reordered.dsn"
+);
 const DUPLICATE_MP_SES: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_duplicate_mp.native-kicad-10-reordered.freerouting-2.6.0.ses"
 );
@@ -38,11 +43,14 @@ const DUPLICATE_MP_APPLIED: &str = include_str!(
 /// KiCad's board and native DSN with both `MP` pads at one position.
 const DUPLICATE_MP_STACKED: &str =
     include_str!("../../../copperpour-core/tests/fixtures/specctra_duplicate_mp_stacked.kicad_pcb");
-const DUPLICATE_MP_STACKED_DSN: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/specctra_duplicate_mp_stacked.native-kicad-10.dsn");
-const RECT: &str = include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
-const RECT_DSN: &str =
-    include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.native-kicad-10.dsn");
+const DUPLICATE_MP_STACKED_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_duplicate_mp_stacked.native-kicad-10.dsn"
+);
+const RECT: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb");
+const RECT_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_two_resistors.native-kicad-10.dsn"
+);
 /// A clearance rule binds tracks and vias, so the export refuses it.
 const BREAKABLE_RULES: &str = "(version 1)\n(rule \"wide\" (constraint clearance (min 0.3mm)))\n";
 /// JLCPCB's pad-only floors, which bind nothing a route creates.

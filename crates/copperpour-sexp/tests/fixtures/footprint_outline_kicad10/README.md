@@ -138,11 +138,11 @@ d889c7b7b493b4f4a78127e95295151a9251e984fcf3db19bbf60bf3340255db  rounded_rect.k
 `crates/copperpour-sexp/tests/board_fixtures.rs`: `footprint_outline` on each
 board against the tables above.
 
-`crates/copperpour-core/src/tools/pcb_board_outline.rs`: `replace_board_outline`
+`crates/copperpour-tools-pcb/src/tools/pcb_board_outline.rs`: `replace_board_outline`
 reads MECH1's Edge.Cuts in `mech1_rotated` and `mech1_back` against the contour table,
 draws the edge `open_outline` lacks, with MECH1 as saved and turned, and refuses a
 contour CURVE1's lines close in `curve_outline`, where its Bézier ends on their way.
 
-`crates/copperpour-core/src/tools/placement.rs`: `score_placement` on
+`crates/copperpour-tools-pcb/src/tools/placement.rs`: `score_placement` on
 `mech1`, `mech1_back`, `open_outline`, `slot_only`, `split_outline` and
 `card_edge`.

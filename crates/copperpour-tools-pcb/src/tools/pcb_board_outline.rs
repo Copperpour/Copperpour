@@ -45,7 +45,7 @@ const MIN_SIZE_NM: i64 = 1_000;
 
 /// KiCad's board reader clamps a coordinate beyond this (`INT_LIMIT` in
 /// `pcb_io_kicad_sexpr_parser.cpp`).
-pub(crate) const COORDINATE_LIMIT_NM: i64 = i32::MAX as i64 - 10;
+pub const COORDINATE_LIMIT_NM: i64 = i32::MAX as i64 - 10;
 
 /// The crossing check follows an arc by chords that stray no further than
 /// this from it: KiCad's smallest outline item.
@@ -302,7 +302,7 @@ pub(super) fn beyond_board_limit(mm: f64) -> String {
 }
 
 /// Millimetres as exact text, as KiCad writes a board unit.
-pub(super) use crate::tools::mm_text;
+pub use copperpour_tool_api::tools::mm_text;
 
 fn point_text((x, y): Point) -> String {
     format!("({}, {})", mm_text(x), mm_text(y))
@@ -2196,7 +2196,8 @@ mod tests {
 
     /// A board KiCad 10.0.6 made and saved: a rounded outline, a footprint
     /// with a slot on Edge.Cuts, and texts on F.SilkS and Edge.Cuts.
-    const BOARD: &str = include_str!("../../../copperpour-core/tests/fixtures/board_outline_kicad10.kicad_pcb");
+    const BOARD: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/board_outline_kicad10.kicad_pcb");
 
     /// Boards KiCad 10.0.8 saved whose only Edge.Cuts are MECH1's, a footprint
     /// at (100, 100) drawing an outline of 11 lines and 8 arcs and a cut-out
@@ -2277,7 +2278,10 @@ mod tests {
         }
     }
 
-    async fn call(args: Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> CallToolResult {
+    async fn call(
+        args: Value,
+        ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    ) -> CallToolResult {
         handle_replace_board_outline(&args, ctx).await.unwrap()
     }
 
@@ -2588,7 +2592,7 @@ mod tests {
     /// creating one over IPC does, keeps every primitive within the
     /// readback's tolerance.
     ///
-    ///     KICAD_CLI=… cargo test -p copperpour-core --lib kicad_reads_the_written -- --ignored --nocapture
+    ///     KICAD_CLI=… cargo test -p copperpour-tools-pcb --lib kicad_reads_the_written -- --ignored --nocapture
     #[tokio::test]
     #[ignore = "needs a real kicad-cli on PATH"]
     async fn kicad_reads_the_written_outlines_as_drawn() {
@@ -2697,7 +2701,7 @@ mod tests {
     /// KiCad's DRC finds MECH1's outline open, and closed once the tool has
     /// drawn the edge it lacks, with MECH1 as saved and turned half a turn.
     ///
-    ///     KICAD_CLI=… cargo test -p copperpour-core --lib kicad_closes_the_outline -- --ignored --nocapture
+    ///     KICAD_CLI=… cargo test -p copperpour-tools-pcb --lib kicad_closes_the_outline -- --ignored --nocapture
     #[tokio::test]
     #[ignore = "needs a real kicad-cli on PATH"]
     async fn kicad_closes_the_outline_a_footprint_and_the_drawn_edge_make() {

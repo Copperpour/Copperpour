@@ -121,7 +121,7 @@ response's display limit being spent on another rule's repeated findings.
 
 ## Evidence
 
-Unit tests in `tools::drc::tests` use the served `tools/call` dispatch, the shared
+Core's `tools::drc_host_tests` use the served `tools/call` dispatch, the shared
 lifecycle-owned NNG mock, native KiCad fixtures, and a CLI stand-in which copies
 the input it actually sees. They cover both DRC surfaces, exact two-board
 binding, busy completion, failed save, unproven persistence, file-only control,

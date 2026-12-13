@@ -3,10 +3,12 @@ use kiapi::board::types::{BoardGraphicShape, FootprintInstance};
 use kiapi::common::types::graphic_shape::Geometry;
 use serde_json::json;
 
-const DIODE_LIBRARY: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/issue_1001_d_smb_kicad10.kicad_mod");
-const CAPACITOR_LIBRARY: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+const DIODE_LIBRARY: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/issue_1001_d_smb_kicad10.kicad_mod"
+);
+const CAPACITOR_LIBRARY: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+);
 const DIODE_REOPENED: &[u8] =
     include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_1001_d1_reopened.ipc.bin");
 const CAPACITOR_REOPENED: &[u8] =
@@ -16,15 +18,17 @@ const DIODE_EDITED: &[u8] =
 
 const MOUNTING_HOLE_LIBRARY: &str =
     include_str!("../../../../../copperpour-core/tests/fixtures/issue_254_mountinghole_3.2mm_m3_kicad10.kicad_mod");
-const ATPAK_LIBRARY: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/issue_1001_atpak_2_kicad10.kicad_mod");
+const ATPAK_LIBRARY: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/issue_1001_atpak_2_kicad10.kicad_mod"
+);
 const MOUNTING_HOLE_REOPENED: &[u8] =
     include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_1001_h1_reopened.ipc.bin");
 const ATPAK_REOPENED: &[u8] =
     include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_1001_u1_reopened.ipc.bin");
 
-const BUZZER_LIBRARY: &str =
-    include_str!("../../../../../copperpour-core/tests/fixtures/issue_1001_tdk_buzzer_kicad10.kicad_mod");
+const BUZZER_LIBRARY: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/issue_1001_tdk_buzzer_kicad10.kicad_mod"
+);
 const BUZZER_REOPENED: &[u8] =
     include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_1001_bz3_reopened.ipc.bin");
 

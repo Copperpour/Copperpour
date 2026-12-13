@@ -378,7 +378,7 @@ fn project_rule_value(project: &serde_json::Value, key: &str) -> Option<f64> {
 /// The board's minimum track width in mm, from the sibling `.kicad_pro`: KiCad
 /// 10 keeps it there and writes no board-wide minimum into the `.kicad_pcb`.
 /// The error says why it could not be read.
-pub(super) fn project_min_track_width(board: &Path) -> Result<f64, String> {
+pub fn project_min_track_width(board: &Path) -> Result<f64, String> {
     let path = sibling_project_path(board);
     let text = std::fs::read_to_string(&path)
         .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
@@ -1388,7 +1388,7 @@ impl<'a> Looking<'a> {
     /// Every candidate detection chooses among, or the configured endpoint
     /// alone. KiCad binds its socket in its own temporary directory, so an
     /// editor started now can serve a configured endpoint only if it is that.
-    fn for_context(ctx: &'a ToolContext) -> Self {
+    fn for_context(ctx: &'a ToolContext<impl crate::tools::ContextFlavor>) -> Self {
         if ctx.rediscovers_ipc() {
             return Looking {
                 endpoints: Box::new(|| ctx.ipc_candidates()),
@@ -3066,7 +3066,7 @@ mod tests {
     /// not claim clearance again; this pins the wording, not just the code.
     #[test]
     fn check_clearance_schema_and_description_name_both_measurements() {
-        let tool = tools()
+        let tool = tools::<crate::tools::Standalone>()
             .into_iter()
             .find(|tool| tool.name == "check_clearance")
             .expect("check_clearance is registered");
@@ -3168,7 +3168,7 @@ mod required_coordinate_tests {
 /// its script, so these run on Unix only.
 #[cfg(all(test, unix))]
 mod kicad_launch_tests {
-    use crate::{mcp::handler::McpHandler, test_support::MockIpcServer, tools::ServerConfig};
+    use crate::{test_support::MockIpcServer, tools::ServerConfig};
     use copperpour_ipc::gen::kiapi;
     use serde_json::{json, Value};
     use std::time::{Duration, Instant};
@@ -3547,14 +3547,14 @@ mod open_board_tests {
     use super::{
         handle_open_board, look_for_board, open_board, EndpointSeen, Looking, OpenBoardCall,
     };
-    use crate::mcp::handler::McpHandler;
+
     use crate::router::ToolRouter;
+    use crate::test_support::write_executable_script;
     use crate::test_support::{resolved_dir, MockIpcServer};
     use crate::tools::pcb_board::board_mock::{
         board_document, spawn_kicad_holding_board, spawn_kicad_holding_board_refusing,
     };
     use crate::tools::{ServerConfig, ToolContext};
-    use crate::write_executable_script::write_executable_script;
     use copperpour_ipc::gen::kiapi;
     use serde_json::{json, Value};
     use std::path::{Path, PathBuf};
@@ -3618,7 +3618,11 @@ mod open_board_tests {
                 .unwrap_or(0)
         }
 
-        async fn open(&self, ctx: &ToolContext<impl crate::tools::ContextFlavor>, arguments: Value) -> (bool, String) {
+        async fn open(
+            &self,
+            ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+            arguments: Value,
+        ) -> (bool, String) {
             let mut args = json!({ "board": self.board });
             args.as_object_mut()
                 .unwrap()
@@ -4302,7 +4306,7 @@ mod open_board_tests {
             format!("ipc://{}", default.display()).replacen("/kicad/", "//kicad/", 1)
         };
         let configured = |address: &str| {
-            ToolContext::new(
+            ToolContext::<crate::tools::Standalone>::new(
                 ServerConfig {
                     ipc_address: address.to_string(),
                     ..ServerConfig::default()
@@ -4430,7 +4434,10 @@ mod open_board_tests {
             error: None,
         };
         let seen = [holder("ipc:///k/api.sock"), holder("ipc:///k/api-42.sock")];
-        let ctx = ToolContext::new(ServerConfig::default(), Arc::new(ToolRouter::empty()));
+        let ctx = ToolContext::<crate::tools::Standalone>::new(
+            ServerConfig::default(),
+            Arc::new(ToolRouter::empty()),
+        );
         ctx.enable_ipc_rediscovery();
         let answer = call(board, "/boards/a.kicad_pcb")
             .found(&ctx, &seen, true)

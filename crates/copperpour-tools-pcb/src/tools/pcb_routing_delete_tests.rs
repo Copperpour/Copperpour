@@ -68,7 +68,7 @@ async fn the_restore_plan_is_an_apply_copper_request() {
     assert!(!error, "{plan}");
     let mut restore = plan["restore_plan"].clone();
     restore["board"] = json!(scene.path);
-    let apply_copper = super::super::pcb_copper_apply::tool();
+    let apply_copper = super::super::pcb_copper_apply::tool::<crate::tools::Standalone>();
     let errors: Vec<_> = apply_copper
         .input_validator
         .iter_errors(&restore)
@@ -641,12 +641,11 @@ async fn items_still_present_after_the_commit_are_uncertain() {
 /// copperpour-ipc/tests/fixtures/teardrops_kicad10.kicad_pcb, whose GND
 /// routing (two tracks and a via) is saved locked. It deletes that routing,
 /// puts it back from the restore plan and locks it again:
-/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_ROUTING_BOARD=... cargo test -p copperpour-core
+/// KICAD_API_SOCKET=... COPPERPOUR_LIVE_ROUTING_BOARD=... cargo test -p copperpour-tools-pcb
 /// --locked live_routing_delete_and_restore -- --ignored --nocapture
 #[tokio::test]
 #[ignore = "requires a running KiCad GUI with its IPC API enabled and a disposable board"]
 async fn live_routing_delete_and_restore() {
-    use crate::mcp::handler::McpHandler;
     let path = std::path::PathBuf::from(
         std::env::var("COPPERPOUR_LIVE_ROUTING_BOARD")
             .expect("name a disposable open board, never a user's design"),

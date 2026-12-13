@@ -1673,7 +1673,8 @@ mod transform_evidence_tests {
 
     fn r1() -> kiapi::board::types::FootprintInstance {
         kiapi::common::commands::GetItemsResponse::decode(
-            include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_footprints.ipc.bin").as_slice(),
+            include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_footprints.ipc.bin")
+                .as_slice(),
         )
         .unwrap()
         .items
@@ -1721,7 +1722,10 @@ mod transform_evidence_tests {
     #[test]
     fn moved_outlines_match_kicads_own_at_the_planned_pose() {
         let before = PadShapeAsPolygonResponse::decode(
-            include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_polygons_before_F_Cu.ipc.bin").as_slice(),
+            include_bytes!(
+                "../../../copperpour-core/tests/fixtures/issue_96_polygons_before_F_Cu.ipc.bin"
+            )
+            .as_slice(),
         )
         .unwrap();
         let r1 = r1();
@@ -1763,7 +1767,10 @@ mod transform_evidence_tests {
     /// (110, 105) 90°, and two R4s.
     fn layers_footprints() -> Vec<kiapi::board::types::FootprintInstance> {
         kiapi::common::commands::GetItemsResponse::decode(
-            include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_layers_footprints.ipc.bin").as_slice(),
+            include_bytes!(
+                "../../../copperpour-core/tests/fixtures/issue_96_layers_footprints.ipc.bin"
+            )
+            .as_slice(),
         )
         .unwrap()
         .items
@@ -1895,17 +1902,24 @@ mod served_tests {
     use serde_json::{json, Value};
     use std::sync::{Arc, Mutex};
 
-    const FOOTPRINTS: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_footprints.ipc.bin");
-    const TRACKS: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_tracks.ipc.bin");
-    const VIAS: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_vias.ipc.bin");
-    const ARCS: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_arcs.ipc.bin");
+    const FOOTPRINTS: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_footprints.ipc.bin");
+    const TRACKS: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_tracks.ipc.bin");
+    const VIAS: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_vias.ipc.bin");
+    const ARCS: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_arcs.ipc.bin");
     const ENABLED_LAYERS: &[u8] =
         include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_enabled_layers.ipc.bin");
-    const PRESENCE: &[u8] = include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_presence.ipc.bin");
-    const OUTLINES_F_CU: &[u8] =
-        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_polygons_before_F_Cu.ipc.bin");
-    const OUTLINES_B_CU: &[u8] =
-        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_polygons_before_B_Cu.ipc.bin");
+    const PRESENCE: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_presence.ipc.bin");
+    const OUTLINES_F_CU: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/issue_96_polygons_before_F_Cu.ipc.bin"
+    );
+    const OUTLINES_B_CU: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/issue_96_polygons_before_B_Cu.ipc.bin"
+    );
     const BOARD: &str = include_str!("../../../copperpour-core/tests/fixtures/issue_96.kicad_pcb");
 
     // The repro board's copper, as KiCad names it.
@@ -2961,20 +2975,30 @@ mod served_tests {
     static ISSUE_240: Capture = Capture {
         board_name: "issue240.kicad_pcb",
         board: include_str!("../../../copperpour-core/tests/fixtures/issue_240.kicad_pcb"),
-        footprints: include_bytes!("../../../copperpour-core/tests/fixtures/issue_240_footprints.ipc.bin"),
+        footprints: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_240_footprints.ipc.bin"
+        ),
         tracks: include_bytes!("../../../copperpour-core/tests/fixtures/issue_240_tracks.ipc.bin"),
         vias: include_bytes!("../../../copperpour-core/tests/fixtures/issue_240_vias.ipc.bin"),
         arcs: include_bytes!("../../../copperpour-core/tests/fixtures/issue_240_arcs.ipc.bin"),
-        enabled_layers: include_bytes!("../../../copperpour-core/tests/fixtures/issue_240_enabled_layers.ipc.bin"),
-        presence: include_bytes!("../../../copperpour-core/tests/fixtures/issue_240_presence.ipc.bin"),
+        enabled_layers: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_240_enabled_layers.ipc.bin"
+        ),
+        presence: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_240_presence.ipc.bin"
+        ),
         outlines: &[
             (
                 BoardLayer::BlFCu,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_240_polygons_F_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_240_polygons_F_Cu.ipc.bin"
+                ),
             ),
             (
                 BoardLayer::BlBCu,
-                include_bytes!("../../../copperpour-core/tests/fixtures/issue_240_polygons_B_Cu.ipc.bin"),
+                include_bytes!(
+                    "../../../copperpour-core/tests/fixtures/issue_240_polygons_B_Cu.ipc.bin"
+                ),
             ),
         ],
     };

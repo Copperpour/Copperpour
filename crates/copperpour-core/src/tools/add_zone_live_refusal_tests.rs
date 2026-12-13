@@ -3,8 +3,7 @@
 //! but would not yet fill is reported as made; any other rejection stays
 //! reported.
 
-use super::board_mock::spawn_kicad_holding_board_with_reply_override;
-use super::mounting_hole_tests::blank_board;
+use super::pcb_board::board_mock::spawn_kicad_holding_board_with_reply_override;
 use crate::mcp::handler::McpHandler;
 use crate::tools::ServerConfig;
 use copperpour_ipc::gen::kiapi;
@@ -12,6 +11,16 @@ use copperpour_ipc::gen::kiapi::board::types::BoardLayer;
 use kiapi::common::ApiStatusCode;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
+
+fn blank_board(dir: &std::path::Path) -> std::path::PathBuf {
+    let board = dir.join("board.kicad_pcb");
+    std::fs::write(
+        &board,
+        "(kicad_pcb\n  (version 20250610)\n  (generator \"konnect\")\n  (paper \"A4\")\n  (net 0 \"\")\n)\n",
+    )
+    .unwrap();
+    board
+}
 
 /// A KiCad holding `board` with F.Cu and B.Cu and net GND, answering
 /// `refused` (`CreateItems` or `RefillZones`) with `status` unless it is
@@ -139,7 +148,7 @@ async fn busy_kicad_and_absent_layer_are_refused_without_a_report() {
         let before = std::fs::read(&board).unwrap();
         let created = Arc::new(Mutex::new(0));
         let server = kicad(&board, refused, status, created.clone());
-        let handler = crate::test_handler(ServerConfig {
+        let handler = McpHandler::new(ServerConfig {
             ipc_address: server.address().to_string(),
             auto_load_toolsets: true,
             ..Default::default()
@@ -244,7 +253,7 @@ async fn starting_kicad_stays_a_reported_handler_error() {
     let board = blank_board(dir.path());
     let before = std::fs::read(&board).unwrap();
     let server = crate::test_support::MockIpcServer::not_ready("add-zone-starting");
-    let handler = crate::test_handler(ServerConfig {
+    let handler = McpHandler::new(ServerConfig {
         ipc_address: server.address().to_string(),
         auto_load_toolsets: true,
         ..Default::default()

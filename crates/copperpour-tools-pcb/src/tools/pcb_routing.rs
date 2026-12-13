@@ -649,6 +649,6 @@ async fn handle_add_copper_pour(
 }
 
 #[cfg(test)]
-pub(super) const EXPECTED_ROUTING_REFILL_REMEDY: &str =
+pub const EXPECTED_ROUTING_REFILL_REMEDY: &str =
     "This tool does not refill zones. If the board has copper zones, refill them \
      (refill_zones, or run_drc with refill_zones and sync_live_board) before judging DRC.";

@@ -7,24 +7,42 @@ use super::*;
 /// and the fiducial's pad mask margin. The SFH2201 is the rect-anchored one.
 const CUSTOM_PAD_CAPTURES: [(&[u8], &str); 5] = [
     (
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_0_ipc.bin"),
-        include_str!("../../../../../copperpour-core/tests/fixtures/pad_primitives_vqfn20_kicad10.kicad_mod"),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_0_ipc.bin"
+        ),
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/pad_primitives_vqfn20_kicad10.kicad_mod"
+        ),
     ),
     (
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_90_ipc.bin"),
-        include_str!("../../../../../copperpour-core/tests/fixtures/pad_primitives_vqfn20_kicad10.kicad_mod"),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/custom_pads_vqfn20_90_ipc.bin"
+        ),
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/pad_primitives_vqfn20_kicad10.kicad_mod"
+        ),
     ),
     (
         include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pads_wuerth_ipc.bin"),
-        include_str!("../../../../../copperpour-core/tests/fixtures/pad_primitives_wuerth_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/pad_primitives_wuerth_kicad10.kicad_mod"
+        ),
     ),
     (
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_0_ipc.bin"),
-        include_str!("../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_kicad10.kicad_mod"),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_0_ipc.bin"
+        ),
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_kicad10.kicad_mod"
+        ),
     ),
     (
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_270_ipc.bin"),
-        include_str!("../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_kicad10.kicad_mod"),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_270_ipc.bin"
+        ),
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/custom_pads_sfh2201_kicad10.kicad_mod"
+        ),
     ),
 ];
 
@@ -161,8 +179,9 @@ fn the_refresh_refuses_a_convexhull_custom_pad_by_name() {
 
 /// U1 as KiCad 10.0.8 reported it after refresh applied it (#320).
 /// Provenance is in `issue_283_ipc.README.md`.
-const ISSUE_320_U1_AFTER_REFRESH: &[u8] =
-    include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_320_u1_after_refresh.ipc.bin");
+const ISSUE_320_U1_AFTER_REFRESH: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/issue_320_u1_after_refresh.ipc.bin"
+);
 
 /// The node count of each polygon outline in `instance`.
 fn outline_node_counts(instance: &kiapi::board::types::FootprintInstance) -> Vec<usize> {
@@ -377,7 +396,10 @@ async fn issue_283_served_dry_run(
 ) -> serde_json::Value {
     // The mock answers a 2-layer stack, as KiCad did for this board.
     let enabled_layers = kiapi::board::commands::BoardEnabledLayersResponse::decode(
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_283_enabled_layers.ipc.bin").as_slice(),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/issue_283_enabled_layers.ipc.bin"
+        )
+        .as_slice(),
     )
     .unwrap();
     assert_eq!(enabled_layers.copper_layer_count, 2);
@@ -521,12 +543,14 @@ async fn a_refresh_refuses_a_plan_revision_from_before_the_closing_point_counted
 /// KiCad 10.0.8's U1, the stock VQFN-29, from a board placed before #1216 and
 /// saved with its custom pad polygons at 156 of 157 points, as KiCad loads it
 /// (`custom_pad_vqfn29_ipc.README.md`).
-const VQFN29_156_POINTS: &[u8] =
-    include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pad_vqfn29_156_points_ipc.bin");
+const VQFN29_156_POINTS: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/custom_pad_vqfn29_156_points_ipc.bin"
+);
 
 /// The same U1 after this refresh replaced it, saved and reopened.
-const VQFN29_REFRESHED: &[u8] =
-    include_bytes!("../../../../../copperpour-core/tests/fixtures/custom_pad_vqfn29_refreshed_ipc.bin");
+const VQFN29_REFRESHED: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/custom_pad_vqfn29_refreshed_ipc.bin"
+);
 
 /// #1216: a custom pad polygon that repeats its first point plans no change
 /// in either form KiCad reports it with all 157 points: sent open, as the
@@ -539,8 +563,9 @@ const VQFN29_REFRESHED: &[u8] =
 #[test]
 fn a_custom_pad_polygon_matches_the_library_only_with_its_repeated_point() {
     const VQFN29_ID: &str = "Package_DFN_QFN:Texas_RQM0029A_VQFN-29_4x4mm_P0.4mm";
-    const VQFN29: &str =
-        include_str!("../../../../../copperpour-core/tests/fixtures/pad_primitives_vqfn29_kicad10.kicad_mod");
+    const VQFN29: &str = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/pad_primitives_vqfn29_kicad10.kicad_mod"
+    );
     // A placed footprint to refresh from the VQFN-29: KiCad's VQFN-20
     // capture under the VQFN-29's library id, so the update is the VQFN-29
     // as the refresh sends it.

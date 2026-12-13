@@ -18,7 +18,10 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-const FIXTURE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core/tests/fixtures");
+const FIXTURE_DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../copperpour-core/tests/fixtures"
+);
 
 /// The straight board: one segment (100.5, 50)→(105, 50) on GND and one via
 /// at (105, 50), both locked.
@@ -522,7 +525,7 @@ async fn the_handler_refuses_a_net_map_value_that_is_not_a_string() {
         .into_iter()
         .find(|t| t.name == "copy_routing_pattern")
         .expect("registered");
-    let ctx = std::sync::Arc::new(crate::tools::ToolContext::new(
+    let ctx = std::sync::Arc::new(crate::tools::ToolContext::<crate::tools::Standalone>::new(
         ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
@@ -532,7 +535,7 @@ async fn the_handler_refuses_a_net_map_value_that_is_not_a_string() {
             auto_load_toolsets: false,
             eager_toolsets: false,
         },
-        std::sync::Arc::new(crate::router::ToolRouter::new()),
+        std::sync::Arc::new(crate::router::ToolRouter::empty()),
     ));
     let mut arguments = issue_region();
     arguments["board"] = json!(board.path.to_string_lossy());

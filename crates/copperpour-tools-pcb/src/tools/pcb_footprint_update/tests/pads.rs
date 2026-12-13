@@ -491,8 +491,9 @@ fn a_rounded_rectangle_pad_whose_rounding_differs_does_not_match() {
 fn smd_pads_are_sent_with_the_drill_kicad_reports() {
     use kiapi::board::types::BoardLayer;
 
-    const C_0603: &str =
-        include_str!("../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+    const C_0603: &str = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+    );
     let library = [("Capacitor_SMD", "C_0603_1608Metric", C_0603)];
     for capture in ["loaded_front_0", "loaded_front_180", "loaded_back_90"] {
         let (current, built) = refresh_from_library(c_0603_capture(capture), &library);

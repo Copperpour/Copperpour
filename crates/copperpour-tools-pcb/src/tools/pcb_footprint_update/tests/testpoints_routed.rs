@@ -10,7 +10,10 @@ use super::*;
 async fn served_dry_run_plans_only_real_library_differences() {
     // The mock answers a 2-layer stack, as KiCad did for this board.
     let enabled_layers = kiapi::board::commands::BoardEnabledLayersResponse::decode(
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_254_enabled_layers.ipc.bin").as_slice(),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/issue_254_enabled_layers.ipc.bin"
+        )
+        .as_slice(),
     )
     .unwrap();
     assert_eq!(enabled_layers.copper_layer_count, 2);
@@ -60,11 +63,15 @@ async fn served_dry_run_plans_only_real_library_differences() {
 const TESTPOINT_CIRCLE_CAPTURES: [(&str, &[u8]); 2] = [
     (
         "TP1",
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/testpoint_circle_tp1.ipc.bin"),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/testpoint_circle_tp1.ipc.bin"
+        ),
     ),
     (
         "TP2",
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/testpoint_circle_tp2.ipc.bin"),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/testpoint_circle_tp2.ipc.bin"
+        ),
     ),
 ];
 
@@ -176,9 +183,11 @@ async fn apply_without_a_reviewed_revision_is_rejected_before_ipc() {
 #[test]
 fn a_pour_marks_only_its_own_net_as_routed() {
     use kiapi::common::types::KiCadObjectType as ObjectType;
-    const GND_POUR: &[u8] =
-        include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_474_copper_zone_0.ipc.bin");
-    const RULE_AREA: &[u8] = include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_474_zone_0.ipc.bin");
+    const GND_POUR: &[u8] = include_bytes!(
+        "../../../../../copperpour-core/tests/fixtures/issue_474_copper_zone_0.ipc.bin"
+    );
+    const RULE_AREA: &[u8] =
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_474_zone_0.ipc.bin");
     let zone = |bytes: &[u8]| prost_types::Any {
         type_url: "type.googleapis.com/kiapi.board.types.Zone".to_string(),
         value: bytes.to_vec(),

@@ -39,7 +39,7 @@ verified_trace_delete_round_trips_through_live_kicad|-p copperpour-ipc --test li
 adding_a_zone_creates_it_on_the_live_board|-p copperpour-ipc --test live_kicad_test|live_ipc.kicad_pcb|
 the_live_stackup_is_the_one_the_board_file_declares|-p copperpour-ipc --test live_kicad_test|four_layer_stackup_kicad10.kicad_pcb|
 native_teardrop_settings_reach_the_board_and_its_copper|-p copperpour-ipc --test live_teardrop_test|teardrops_kicad10.kicad_pcb|
-tools::pcb_teardrops::tests::live_teardrop_tools_change_settings_and_copper|-p copperpour-core --lib|teardrops_kicad10.kicad_pcb|
+tools::pcb_teardrops::tests::live_teardrop_tools_change_settings_and_copper|-p copperpour-tools-pcb --lib|teardrops_kicad10.kicad_pcb|
 place_component_loads_real_library_geometry|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 add_mounting_hole_round_trips_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 footprint_library_update_apply_then_dry_run_is_noop|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|PRO
@@ -50,10 +50,10 @@ board_extents_live_and_saved_agree_on_an_unedited_board|-p copperpour --test liv
 pcb_text_edits_round_trip_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 footprint_field_style_round_trips_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 footprint_field_layer_and_visibility_round_trip_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
-tools::pcb_item_transform::tests::live_transform_block_and_benchmark|-p copperpour-core --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
-tools::pcb_item_transform::tests::live_transform_fixture_kinds_and_groups|-p copperpour-core --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
-tools::pcb_item_query::tests::live_queried_arcs_move_with_their_block|-p copperpour-core --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
-tools::pcb_item_query::tests::live_queried_zones_move_with_their_block|-p copperpour-core --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
+tools::pcb_item_transform::tests::live_transform_block_and_benchmark|-p copperpour-tools-pcb --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
+tools::pcb_item_transform::tests::live_transform_fixture_kinds_and_groups|-p copperpour-tools-pcb --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
+tools::pcb_item_query::tests::live_queried_arcs_move_with_their_block|-p copperpour-tools-pcb --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
+tools::pcb_item_query::tests::live_queried_zones_move_with_their_block|-p copperpour-tools-pcb --lib|crates/copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb|
 "
 
 rm -rf "$OUT"; mkdir -p "$OUT"

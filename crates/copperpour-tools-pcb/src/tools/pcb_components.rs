@@ -50,9 +50,12 @@ pub(crate) use closed_board::{
     check_single_board_form, update_closed_board_footprints, ClosedBoardError,
 };
 pub(crate) use footprint_data::{
-    escape_sexp_string, extract_field_placement, extract_graphic_definitions,
-    extract_graphic_definitions_without_properties, extract_pad_definitions, normalize_root_angle,
-    resolve_footprint_file, PreparedFootprintPlacement,
+    escape_sexp_string, normalize_root_angle, PreparedFootprintPlacement,
+};
+pub use footprint_data::{
+    extract_field_placement, extract_graphic_definitions,
+    extract_graphic_definitions_without_properties, extract_pad_definitions,
+    resolve_footprint_file,
 };
 
 use edit::handle_edit_component;

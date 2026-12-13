@@ -416,7 +416,7 @@ fn quoted(names: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::handler::McpHandler;
+
     use crate::tools::ServerConfig;
 
     fn fixture(name: &str) -> std::path::PathBuf {
@@ -675,7 +675,7 @@ mod tests {
     /// as KiCad 10.0.8's DRC prints it.
     ///
     ///     KICAD_CLI=/usr/bin/kicad-cli \
-    ///     cargo test -p copperpour-core --lib net_lengths::tests::live -- --ignored
+    ///     cargo test -p copperpour-tools-pcb --lib net_lengths::tests::live -- --ignored
     #[tokio::test]
     #[ignore = "needs a real kicad-cli"]
     async fn live_kicad_cli_gives_each_nets_length() {

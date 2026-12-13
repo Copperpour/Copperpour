@@ -164,8 +164,7 @@ async fn query_traces_and_vias_type_busy_and_not_ready_without_issue_reports() {
             })
             .await
             .unwrap();
-            #[cfg(feature = "issue-reporting")]
-            let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+            let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
 
             let (is_error, body) = call_served(&handler, tool, json!({ "board": board })).await;
             assert!(is_error, "{tool}/{case}: expected error: {body}");
@@ -204,14 +203,12 @@ async fn query_traces_and_vias_type_busy_and_not_ready_without_issue_reports() {
                 body["recovery"]["retry_safe"], true,
                 "{tool}/{case}: {body}"
             );
-            #[cfg(feature = "issue-reporting")]
             {
                 assert!(
-                    reporter.list_pending().is_empty(),
+                    reporter.captured().is_empty(),
                     "{tool}/{case}: expected no issue report, got {:?}",
-                    reporter.list_pending()
+                    reporter.captured()
                 );
-                assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
             }
         }
     }
@@ -252,8 +249,7 @@ async fn query_traces_and_vias_keep_unexpected_rejections_as_reported_handler_er
         })
         .await
         .unwrap();
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, _sent) = crate::test_support::isolated_issue_reporter(&handler);
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
 
         let (is_error, body) = call_served(&handler, tool, json!({ "board": board })).await;
         assert!(is_error, "{tool}: expected error: {body}");
@@ -262,9 +258,8 @@ async fn query_traces_and_vias_keep_unexpected_rejections_as_reported_handler_er
             body["recovery"]["evidence"]["status"], "AS_BAD_REQUEST",
             "{tool}: {body}"
         );
-        #[cfg(feature = "issue-reporting")]
         assert_eq!(
-            reporter.list_pending().len(),
+            reporter.captured().len(),
             1,
             "{tool}: unexpected rejection must still be captured as an issue report"
         );

@@ -714,7 +714,10 @@ fn bound<T>(
 
 // ─── get_teardrop_settings ────────────────────────────────────────────────────
 
-async fn handle_get(args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+async fn handle_get(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let mut faults = Vec::new();
     let references = optional_strings(args, "references", &mut faults);
@@ -823,7 +826,10 @@ fn parse_set(args: &Value) -> Result<SetRequest, Vec<Fault>> {
     }
 }
 
-async fn handle_set(args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+async fn handle_set(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let request = match parse_set(args) {
         Ok(request) => request,
@@ -1979,7 +1985,7 @@ mod tests {
     /// The tools are served through the catalogue in the `pcb_copper` toolset.
     #[tokio::test]
     async fn the_tools_are_served_in_pcb_copper() {
-        let names: Vec<&str> = crate::tools::pcb_copper::tools()
+        let names: Vec<&str> = crate::tools::pcb_copper::tools::<crate::tools::Standalone>()
             .iter()
             .map(|tool| tool.name)
             .collect();

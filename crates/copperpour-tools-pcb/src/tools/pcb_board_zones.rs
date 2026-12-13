@@ -270,7 +270,10 @@ pub(crate) fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     ]
 }
 
-async fn handle_list_zones(args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+async fn handle_list_zones(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
     let board_path = match canonical_board(args) {
         Ok(path) => path,
         Err(result) => return Ok(result),
@@ -321,7 +324,10 @@ async fn handle_list_zones(args: &Value, ctx: &ToolContext<impl crate::tools::Co
     })))
 }
 
-async fn handle_delete_zone(args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+async fn handle_delete_zone(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
     let result = delete_zone(args, ctx).await?;
     if crate::outcome::status(&result).is_some() {
         return Ok(result);
@@ -357,7 +363,10 @@ async fn handle_delete_zone(args: &Value, ctx: &ToolContext<impl crate::tools::C
     ))
 }
 
-async fn delete_zone(args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+async fn delete_zone(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
     let board_path = match canonical_board(args) {
         Ok(path) => path,
         Err(result) => return Ok(result),
@@ -1355,11 +1364,17 @@ mod tests {
     fn real_ipc_zone_fixtures_distinguish_copper_and_netless_rule_areas() {
         let copper = prost_types::Any {
             type_url: "type.googleapis.com/kiapi.board.types.Zone".to_string(),
-            value: include_bytes!("../../../copperpour-core/tests/fixtures/issue_474_copper_zone_0.ipc.bin").to_vec(),
+            value: include_bytes!(
+                "../../../copperpour-core/tests/fixtures/issue_474_copper_zone_0.ipc.bin"
+            )
+            .to_vec(),
         };
         let keepout = prost_types::Any {
             type_url: "type.googleapis.com/kiapi.board.types.Zone".to_string(),
-            value: include_bytes!("../../../copperpour-core/tests/fixtures/issue_474_zone_0.ipc.bin").to_vec(),
+            value: include_bytes!(
+                "../../../copperpour-core/tests/fixtures/issue_474_zone_0.ipc.bin"
+            )
+            .to_vec(),
         };
         let zones = decode_ipc_zones(&[copper.clone(), keepout]).unwrap();
         assert_eq!(zones[0].kind, ZoneKind::Copper);
@@ -1387,8 +1402,11 @@ mod tests {
     fn ipc_inventory_rejects_invalid_identity_type_layers_and_settings() {
         use kiapi::board::types::{BoardLayer, ZoneType};
 
-        let copper_bytes = include_bytes!("../../../copperpour-core/tests/fixtures/issue_474_copper_zone_0.ipc.bin");
-        let rule_area_bytes = include_bytes!("../../../copperpour-core/tests/fixtures/issue_474_zone_0.ipc.bin");
+        let copper_bytes = include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_474_copper_zone_0.ipc.bin"
+        );
+        let rule_area_bytes =
+            include_bytes!("../../../copperpour-core/tests/fixtures/issue_474_zone_0.ipc.bin");
         let copper = fixture_ipc_zone(copper_bytes);
         let mut invalid_type = copper.clone();
         invalid_type.r#type = i32::MAX;
@@ -1619,8 +1637,10 @@ mod tests {
             type_url: "type.googleapis.com/kiapi.board.types.Zone".to_string(),
             value: {
                 let mut zone = kiapi::board::types::Zone::decode(
-                    include_bytes!("../../../copperpour-core/tests/fixtures/issue_474_copper_zone_0.ipc.bin")
-                        .as_slice(),
+                    include_bytes!(
+                        "../../../copperpour-core/tests/fixtures/issue_474_copper_zone_0.ipc.bin"
+                    )
+                    .as_slice(),
                 )
                 .unwrap();
                 zone.r#type = kiapi::board::types::ZoneType::ZtGraphical as i32;
@@ -1664,19 +1684,23 @@ mod tests {
     const TRANSFORM_BOARD: &str = include_str!(
         "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/pcb_item_transform_kicad10.kicad_pcb"
     );
-    const TRANSFORM_ZONES: &[u8] =
-        include_bytes!("../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/zones.ipc.bin");
+    const TRANSFORM_ZONES: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/pcb_item_transform_kicad10/zones.ipc.bin"
+    );
     /// `add_zone`'s zones with each setting, resaved by KiCad 10.0.8, and
     /// KiCad's IPC answer for them (`zone_settings_kicad10.README.md`).
     const SETTINGS_BOARD: &str =
         include_str!("../../../copperpour-core/tests/fixtures/zone_settings_kicad10.kicad_pcb");
-    const SETTINGS_ZONES: &[u8] =
-        include_bytes!("../../../copperpour-core/tests/fixtures/zone_settings_kicad10.zones.ipc.bin");
+    const SETTINGS_ZONES: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/zone_settings_kicad10.zones.ipc.bin"
+    );
     /// A plain zone, one with a hole and one with an arc, resaved by KiCad
     /// 10.0.8, and KiCad's IPC answer for them (`zone_outline_kicad10.README.md`).
-    const OUTLINE_BOARD: &str = include_str!("../../../copperpour-core/tests/fixtures/zone_outline_kicad10.kicad_pcb");
-    const OUTLINE_ZONES: &[u8] =
-        include_bytes!("../../../copperpour-core/tests/fixtures/zone_outline_kicad10.zones.ipc.bin");
+    const OUTLINE_BOARD: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/zone_outline_kicad10.kicad_pcb");
+    const OUTLINE_ZONES: &[u8] = include_bytes!(
+        "../../../copperpour-core/tests/fixtures/zone_outline_kicad10.zones.ipc.bin"
+    );
 
     fn row<'a>(listed: &'a Value, name: &str) -> &'a Value {
         listed["zones"]
@@ -1829,7 +1853,7 @@ mod tests {
     }
 
     /// A non-boolean `include_outline` is refused by name, by the handler and
-    /// served, and so is a misspelt one; neither adds a pending report.
+    /// served, and so is a misspelt one; neither triggers issue capture.
     #[tokio::test]
     async fn include_outline_must_be_a_boolean() {
         let (_dir, path) = path_with(OUTLINE_BOARD);
@@ -1853,8 +1877,7 @@ mod tests {
         })
         .await
         .expect("handler builds");
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
         for (key, value) in [
             ("include_outline", json!("yes")),
             ("include_outlines", json!(true)),
@@ -1874,10 +1897,8 @@ mod tests {
                 "{served}"
             );
         }
-        #[cfg(feature = "issue-reporting")]
         {
-            assert!(reporter.list_pending().is_empty());
-            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert!(reporter.captured().is_empty());
         }
     }
 
@@ -2621,7 +2642,10 @@ mod tests {
     fn declared_protobuf_type_url_is_part_of_zone_type_proof() {
         let item = prost_types::Any {
             type_url: "type.googleapis.com/kiapi.board.types.BoardText".to_string(),
-            value: include_bytes!("../../../copperpour-core/tests/fixtures/issue_474_copper_zone_0.ipc.bin").to_vec(),
+            value: include_bytes!(
+                "../../../copperpour-core/tests/fixtures/issue_474_copper_zone_0.ipc.bin"
+            )
+            .to_vec(),
         };
         let error = decode_ipc_zones(&[item])
             .expect_err("wrong Any type URL must not be decoded as a zone");

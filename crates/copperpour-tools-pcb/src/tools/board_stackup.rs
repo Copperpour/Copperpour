@@ -1056,7 +1056,7 @@ mod tests {
     /// level, so it is refused before dispatch.
     #[test]
     fn the_served_schema_refuses_a_field_it_does_not_compare() {
-        let def = tool();
+        let def = tool::<crate::tools::Standalone>();
         let call = |expected: Value| json!({ "board": "/b.kicad_pcb", "expected": expected });
         assert!(def.input_validator.is_valid(&call(json!({
             "board_thickness_mm": 0.7912,

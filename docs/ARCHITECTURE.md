@@ -36,10 +36,9 @@ read-only serving-build, installation, KiCad, and IPC evidence returned by
 `crates/copperpour-tool-api/src/tools/mod.rs` owns the shared `ToolDef`,
 `ToolContext`, `ServerConfig`, and argument, path, and library helpers. Core ties
 its context and tool definitions to its concrete router, so its public fields
-and `tool!` callbacks still use the original core types. Library handlers live
-in `crates/copperpour-tools-library/src/tools` and schematic handlers in
-`crates/copperpour-tools-schematic/src/tools`. The remaining domain handlers
-live in `crates/copperpour-core/src/tools`.
+and `tool!` callbacks still use the original core types. Library, schematic and
+PCB handlers live in `crates/copperpour-tools-{library,schematic,pcb}/src/tools`.
+The remaining domain handlers live in `crates/copperpour-core/src/tools`.
 
 Tool handlers in `src/tools` delegate vendor and external program logic to
 domain modules.
@@ -188,7 +187,7 @@ Board writes use three distinct patterns:
 1. Live IPC handlers call `KiCadIpcClient::ensure_board_is_active` in
    `copperpour-ipc/src/client/documents.rs` before changing the editor document.
 2. Hybrid handlers use `attempt_ipc_write` in
-   `copperpour-core/src/tools/pcb_board/write_gate.rs`. File fallback is
+   `copperpour-tools-pcb/src/tools/pcb_board/write_gate.rs`. File fallback is
    allowed only when the
    transport is unreachable or the requested board is positively absent from a
    complete, trustworthy set of open PCB document identities. Ambiguous document

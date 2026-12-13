@@ -312,7 +312,8 @@ const GRAPHIC_FOOTPRINT: &str = r#"(footprint "R_0402"
 #[test]
 fn stock_footprint_strokes_and_unlocked_text_are_read_as_kicad_saved_them() {
     use copperpour_ipc::{IpcGraphicDefinition as Graphic, IpcLineStyle};
-    let source = include_str!("../../../../copperpour-core/tests/fixtures/sd_card_device_kicad10.kicad_mod");
+    let source =
+        include_str!("../../../../copperpour-core/tests/fixtures/sd_card_device_kicad10.kicad_mod");
     let graphics = extract_graphic_definitions(source).unwrap();
 
     let count = |style| {

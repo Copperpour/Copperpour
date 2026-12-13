@@ -47,7 +47,7 @@ outlines, and no path.
 
 ## Tests using this fixture
 
-`crates/copperpour-core/src/tools/pcb_board_zones.rs`:
+`crates/copperpour-tools-pcb/src/tools/pcb_board_zones.rs`:
 `the_live_and_saved_readings_of_a_board_agree_on_each_zone`,
 `each_zone_gives_its_outline_on_request`, `several_outlines_come_back_as_polygons`,
 `an_outline_that_cannot_be_read_reads_null`, `a_zone_with_no_outline_lists_no_polygons`,

@@ -155,7 +155,7 @@ pub(super) struct FieldEffectsChange {
 ///
 /// The caller has checked that no pad carrying a net disappears; this
 /// refuses such a replacement as the refresh does.
-pub(crate) fn replace_footprint(
+pub fn replace_footprint(
     current: &kiapi::board::types::FootprintInstance,
     library: &ReplacementFootprint,
     copper_layers: u32,

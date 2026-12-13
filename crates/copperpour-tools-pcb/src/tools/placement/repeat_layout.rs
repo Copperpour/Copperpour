@@ -1600,7 +1600,10 @@ fn apply_live(
     Ok((applied, unconfirmed))
 }
 
-async fn handle_repeat_layout(args: &Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) -> anyhow::Result<CallToolResult> {
+async fn handle_repeat_layout(
+    args: &Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<CallToolResult> {
     let board = get_path(args, "board")?;
     let anchor = match require_str(args, "anchor_reference") {
         Ok(anchor) if !anchor.trim().is_empty() => anchor.to_string(),

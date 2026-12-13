@@ -2,9 +2,12 @@
 
 use super::*;
 
-const HIROSE: &str = include_str!("../../../../../copperpour-core/tests/fixtures/rule_areas_hirose_kicad10.kicad_mod");
-const HIROSE_J2: &[u8] =
-    include_bytes!("../../../../../copperpour-core/tests/fixtures/rule_areas_hirose_back_0_ipc.bin");
+const HIROSE: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/rule_areas_hirose_kicad10.kicad_mod"
+);
+const HIROSE_J2: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/rule_areas_hirose_back_0_ipc.bin"
+);
 
 /// A refresh that changes a rule area applies when KiCad keeps the update;
 /// when KiCad's readback does not hold the planned rule areas, the apply is

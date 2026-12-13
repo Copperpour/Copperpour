@@ -903,7 +903,10 @@ async fn handle_score_placement(
 /// Score arbitrary board CONTENT by round-tripping through the scoring
 /// handler on a temp file — one scoring implementation, zero drift between
 /// "the score tool" and "the score a placer reports".
-async fn score_of_content(ctx: &ToolContext<impl crate::tools::ContextFlavor>, content: &str) -> anyhow::Result<serde_json::Value> {
+async fn score_of_content(
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+    content: &str,
+) -> anyhow::Result<serde_json::Value> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("plan.kicad_pcb");
     std::fs::write(&path, content)?;
@@ -6255,9 +6258,8 @@ mod tests {
         assert!(unexpected.is_empty(), "{unexpected:#?}");
     }
 
-    /// Served with issue reporting on, an isolated report store, capture
-    /// active and automatic sending off, each refusal gives its kind, field
-    /// and reason, adds no pending report and sends nothing.
+    /// Each served refusal names its kind, field and reason without triggering
+    /// issue capture.
     #[tokio::test]
     async fn scope_refusals_name_their_field_and_add_no_report() {
         let handler = crate::test_handler(crate::tools::ServerConfig {
@@ -6271,8 +6273,7 @@ mod tests {
         })
         .await
         .unwrap();
-        #[cfg(feature = "issue-reporting")]
-        let (_store, reporter, sent) = crate::test_support::isolated_issue_reporter(&handler);
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
 
         let mut unexpected: Vec<String> = Vec::new();
         for (arguments, field, reason) in [
@@ -6336,12 +6337,9 @@ mod tests {
             {
                 unexpected.push(format!("{field}: {refusal}"));
             }
-            #[cfg(feature = "issue-reporting")]
-            assert!(reporter.list_pending().is_empty(), "{body}");
+            assert!(reporter.captured().is_empty(), "{body}");
         }
         assert!(unexpected.is_empty(), "{unexpected:#?}");
-        #[cfg(feature = "issue-reporting")]
-        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     /// Sibling caller verification: `score_of_content` (shared by
