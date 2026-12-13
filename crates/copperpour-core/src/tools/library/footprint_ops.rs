@@ -1302,7 +1302,27 @@ pub(super) async fn handle_edit_footprint_pad(
         }
     }
 
-    let content = read_consistent(&path)?;
+    // A directory (or other non-file) named as the footprint is the caller's
+    // wrong path, as the sibling footprint tools refuse it: named here rather
+    // than surfacing as a read failure (#1395). A metadata failure is left to
+    // the read below, which names a missing file `file_not_found` and
+    // non-UTF-8 bytes `malformed_file` instead of a generic `handler_error`.
+    if let Ok(metadata) = std::fs::metadata(&path) {
+        if !metadata.is_file() {
+            return Ok(invalid_library_argument(
+                "footprint_path",
+                "must name a regular file",
+            ));
+        }
+    }
+    let content = match crate::tools::read_file_or_refusal(
+        &path,
+        "Footprint file",
+        "Cannot read footprint file",
+    )? {
+        Ok(content) => content,
+        Err(refusal) => return Ok(refusal),
+    };
     let file_version = match parse_sexp(&content) {
         Ok(root) if root.head() == Some("footprint") => solder_margins::file_version(&root),
         Ok(root) => {

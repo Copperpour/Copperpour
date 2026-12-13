@@ -70,6 +70,23 @@ pub enum SexpError {
     #[error("write target is not a regular file: {path}")]
     NonRegularWriteTarget { path: PathBuf },
 
+    /// Copperpour's own document-lock directory could not be prepared, so
+    /// no document lock was taken and the read or write did not proceed.
+    ///
+    /// The directory lives under the state root (`COPPERPOUR_STATE_DIR`, or
+    /// the platform local-data directory). A regular file where the
+    /// directory belongs surfaces here rather than as a raw I/O error
+    /// (Windows `AlreadyExists` from directory creation, #1395): the lock
+    /// state is the failed subject, not the caller's document.
+    #[error(
+        "Copperpour lock directory {} is unavailable: {reason}",
+        crate::paths::display_path(.lock_directory)
+    )]
+    LockDirectoryUnavailable {
+        lock_directory: PathBuf,
+        reason: String,
+    },
+
     /// The write replaced the document, but a directory sync or readback
     /// could not establish the saved result.
     ///
