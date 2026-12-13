@@ -3,10 +3,11 @@
 //! Each toolset module exposes a `tools()` function returning its Vec<ToolDef>.
 //! This registry wires them together by name.
 
-use super::ToolsetMeta;
+use super::{ToolRouter, ToolsetMeta};
 use crate::tools::ToolDef;
+use copperpour_tool_api::router::{ToolCatalogue, ToolsetMeta as SharedMeta};
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 /// Toolsets auto-loaded when the server starts.
 ///
@@ -18,6 +19,33 @@ use std::sync::OnceLock;
 /// - `project` — needed to open / create / save any project
 /// - `config` — user preferences, design rules; call `load_user_config` at session start
 pub static STARTER_KIT: &[&str] = &["project", "config"];
+
+/// Supplies the shared router without changing the public metadata or tool types.
+pub(crate) struct CoreCatalogue;
+
+impl ToolCatalogue<ToolRouter> for CoreCatalogue {
+    fn all_toolsets(&self) -> &[SharedMeta] {
+        static METADATA: LazyLock<Vec<SharedMeta>> = LazyLock::new(|| {
+            ALL_TOOLSETS
+                .iter()
+                .map(|meta| SharedMeta {
+                    name: meta.name,
+                    description: meta.description,
+                    category: meta.category,
+                })
+                .collect()
+        });
+        &METADATA
+    }
+
+    fn starter_kit(&self) -> &[&'static str] {
+        STARTER_KIT
+    }
+
+    fn tools_for(&self, name: &str) -> Option<Vec<ToolDef>> {
+        tools_for(name)
+    }
+}
 
 pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     ToolsetMeta {

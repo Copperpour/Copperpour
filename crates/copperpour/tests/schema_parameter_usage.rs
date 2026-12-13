@@ -8,19 +8,21 @@ use copperpour_core::router::registry;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// The source directories that hold tool handlers: `tools/`, and the domain
-/// modules #209 moves handlers' code into: `autorouting/`, `fab/` and `sourcing/`. Each is read
-/// recursively.
+/// Scan the handler and helper directories recursively. Missing roots are errors.
 fn handler_dirs() -> Vec<PathBuf> {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(1)
-        .expect("crates directory above konnect")
-        .join("copperpour-core/src");
-    ["tools", "autorouting", "fab", "sourcing"]
-        .into_iter()
-        .map(|dir| src.join(dir))
-        .collect()
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace crates directory");
+    [
+        "copperpour-core/src/tools",
+        "copperpour-tool-api/src/tools",
+        "copperpour-core/src/autorouting",
+        "copperpour-core/src/fab",
+        "copperpour-core/src/sourcing",
+    ]
+    .into_iter()
+    .map(|dir| crates.join(dir))
+    .collect()
 }
 
 fn tool_sources() -> Vec<(PathBuf, String)> {

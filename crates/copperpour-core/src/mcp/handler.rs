@@ -1,259 +1,79 @@
-//! McpHandler — receives raw JSON messages from any transport and dispatches
-//! to the correct MCP method handler or tool executor.
+//! Full-catalogue MCP request handler facade for `copperpour-core`.
+//!
+//! Wraps the generic dispatch kernel in `copperpour_tool_api::mcp::handler::McpHandler`
+//! and wires in `copperpour-core`'s 27-toolset registry, embedded guidance,
+//! runtime diagnostics, stdio reload, and optional Sentry issue reporting.
 
-use super::error::{extract_error_kind, ToolErrorKind};
+#[cfg(test)]
+use copperpour_tool_api::mcp::error::extract_error_kind;
+#[cfg(test)]
+use copperpour_tool_api::mcp::handler::{
+    attach_guidance_notice, board_lock_reason, call_status, classify_transaction_conflict,
+    client_caches_tool_list, first_missing_required, kicad_editor_lock, schema_validation_error,
+    with_request_progress,
+};
+pub(crate) use copperpour_tool_api::mcp::handler::{editor_lock_result, ToolFailureCapture};
+
 use super::protocol::*;
-use super::server::McpServerState;
-use crate::observability::{new_call_id, unix_ms, CallObserver, CallRecord, CallStatus};
+use crate::observability::CallObserver;
+#[cfg(test)]
+use crate::observability::CallStatus;
+#[cfg(test)]
 use crate::outcome::OutcomeStatus;
-use crate::router::{call_tool_policy, meta_tools, ToolRouter};
+use crate::router::{meta_tools, ToolRouter};
+use crate::tools::{ServerConfig, ToolContext};
 use axum::response::sse::Event;
-use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use copperpour_tool_api::hooks::{BoxFuture, ServerHooks};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 use std::sync::Arc;
-use std::time::Instant;
-use tokio::sync::{mpsc, RwLock};
-use tracing::{debug, info, warn};
+use tokio::sync::mpsc;
 
-/// Clone-able handle to the MCP request handler.
-/// Multiple transports (STDIO + HTTP) share the same handler.
+struct CoreServerHooks;
+
+impl ServerHooks<ToolRouter> for CoreServerHooks {
+    fn session_instructions(&self, notice: Option<&str>) -> String {
+        crate::guidance::session_instructions(notice)
+    }
+
+    fn meta_tool_descriptions(&self, reload_enabled: bool) -> Vec<McpToolDescription> {
+        meta_tools::meta_tool_descriptions_for(reload_enabled)
+    }
+
+    fn handle_meta_tool<'a>(
+        &'a self,
+        name: &'a str,
+        args: &'a Value,
+        ctx: &'a Arc<crate::tools::ToolContext>,
+        reload: &'a meta_tools::ReloadControl,
+    ) -> BoxFuture<'a, Option<CallToolResult>> {
+        Box::pin(meta_tools::handle_meta_tool_with_reload(
+            name, args, ctx, reload,
+        ))
+    }
+
+    fn list_resources(&self, params: Option<&Value>) -> anyhow::Result<Value> {
+        Ok(crate::guidance::list_resources(params)?)
+    }
+
+    fn read_resource(&self, params: Option<&Value>) -> anyhow::Result<Value> {
+        Ok(crate::guidance::read_resource(params)?)
+    }
+
+    fn validate_resource_list_params(&self, params: Option<&Value>) -> anyhow::Result<()> {
+        Ok(crate::guidance::validate_list_params(params)?)
+    }
+}
+
+/// Clone-able handle to the full-catalogue Copperpour MCP request handler.
 #[derive(Clone)]
 pub struct McpHandler {
-    ctx: Arc<crate::tools::ToolContext>,
-    reload: meta_tools::ReloadControl,
-    sse_senders: Arc<RwLock<Vec<mpsc::Sender<Event>>>>,
-    /// Raw-JSON-line notification sinks for non-SSE transports (stdio). A
-    /// server-initiated notification (e.g. tools/list_changed) must reach the
-    /// active transport; SSE senders only cover HTTP, so stdio registers here
-    /// to receive the same notifications. Without this, notifications are
-    /// silently dropped on stdio — the cause of issue #19.
-    notif_sinks: Arc<RwLock<Vec<mpsc::Sender<String>>>>,
-    /// Sinks the transport writes as soon as they arrive, while a call is still
-    /// running (`notifications/progress`). `notif_sinks` is flushed by stdio
-    /// only after the response, which is right for tools/list_changed and
-    /// useless for progress.
-    immediate_sinks: Arc<std::sync::RwLock<Vec<mpsc::Sender<String>>>>,
-    observer: CallObserver,
-    /// Meta-tools bypass the domain router, so their advertised schemas are
-    /// compiled here once and enforced at the same dispatch boundary.
-    meta_tool_inputs: Arc<HashMap<String, MetaToolInput>>,
-    /// The operator's `call_tool_allow_writes`: whether `call_tool` may run
-    /// tools outside the reviewed read-only list. Set once at startup from
-    /// the server configuration; no request can change it.
-    call_tool_allow_writes: Arc<AtomicBool>,
-    /// One-shot guidance drift notice latched on the first non-`get_guidance`
-    /// tool call of this session (#722). Kept on non-`get_guidance` tool
-    /// results throughout that one drifted session so multi-step turns still
-    /// see it right before replying to the user, while `.guidance-checked-*`
-    /// silences later sessions.
-    session_guidance_notice: Arc<std::sync::OnceLock<Option<String>>>,
-}
-
-struct MetaToolInput {
-    schema: Value,
-    validator: Arc<jsonschema::Validator>,
-}
-
-#[derive(Debug)]
-struct MethodNotFoundError(String);
-
-impl std::fmt::Display for MethodNotFoundError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Method not found: {}", self.0)
-    }
-}
-
-impl std::error::Error for MethodNotFoundError {}
-
-/// MCP clients known to cache the first `tools/list` and ignore
-/// `notifications/tools/list_changed`. For these, any toolset loaded after the
-/// handshake is permanently uncallable (#134, #169, #459), so the whole
-/// catalogue is loaded before the first listing instead.
-///
-/// Names are matched case-insensitively as prefixes of `clientInfo.name`.
-/// `claude-ai` is what Claude Desktop sends, read from its own MCP log
-/// (`%APPDATA%/Claude/logs`) rather than assumed. Add a client here only with
-/// the same kind of evidence.
-///
-/// `local-agent-mode-` is the prefix Claude Desktop uses for a second
-/// connection it opens to every configured server, apparently for cloud agent
-/// sessions; the suffix is the server's key in `claude_desktop_config.json`
-/// (e.g. `local-agent-mode-konnect`), read from
-/// `~/.config/Claude/logs/mcp-server-<key>.log` on Linux. Through it, tools
-/// added by `load_toolset` were never called although the load succeeded,
-/// which points to the same cached first listing as `claude-ai`; that cause is
-/// inferred, not observed inside the app.
-const CLIENTS_THAT_CACHE_TOOL_LIST: &[&str] = &["claude-ai", "local-agent-mode-"];
-
-/// The meta-tool that runs another tool by name (see `dispatch_call_tool`).
-const CALL_TOOL: &str = "call_tool";
-
-/// Override the default capture policy for one served result.
-#[derive(Clone, Copy, Default)]
-pub(crate) enum ToolFailureCapture {
-    #[default]
-    Default,
-    /// Use the final diagnostic to fingerprint a kindless failure.
-    ReportDiagnostic,
-    ReportUncertain,
-    /// Fingerprint the failure by this text instead of a served message whose
-    /// details vary between repeats of the same failure.
-    #[cfg_attr(
-        not(all(feature = "jlcpcb", feature = "issue-reporting")),
-        allow(dead_code)
-    )]
-    ReportAs(&'static str),
-}
-
-impl ToolFailureCapture {
-    pub(crate) fn apply_to_current_call(self) {
-        #[cfg(feature = "issue-reporting")]
-        let _ = TOOL_FAILURE_CAPTURE.try_with(|capture| capture.set(self));
-    }
-
-    #[cfg(feature = "issue-reporting")]
-    fn allows(self, kind: &str) -> bool {
-        match self {
-            Self::Default | Self::ReportDiagnostic | Self::ReportAs(_) => {
-                matches!(kind, "handler_error" | "mutation_outcome_uncertain")
-            }
-            Self::ReportUncertain => kind == "ipc_outcome_unknown",
-        }
-    }
-}
-
-#[cfg(feature = "issue-reporting")]
-tokio::task_local! {
-    static TOOL_FAILURE_CAPTURE: std::cell::Cell<ToolFailureCapture>;
-}
-
-/// Attach a one-time installed-guidance drift notice to a tool call response
-/// (#722). JSON-object responses receive a top-level `guidance_notice` field so
-/// callers parsing `content[0].text` as JSON remain valid; non-object responses
-/// receive an additional text content block.
-fn attach_guidance_notice(result: &mut CallToolResult, notice: String) {
-    for content in &mut result.content {
-        if let ToolContent::Text { text } = content {
-            if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(text) {
-                map.entry("guidance_notice")
-                    .or_insert_with(|| Value::String(notice));
-                *text = Value::Object(map).to_string();
-                return;
-            }
-        }
-    }
-    result.content.push(ToolContent::Text { text: notice });
-}
-
-#[cfg(feature = "issue-reporting")]
-fn attach_pending_reports_notice(result: &mut CallToolResult, notice: Value) {
-    for content in &mut result.content {
-        if let ToolContent::Text { text } = content {
-            if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(text) {
-                map.entry("pending_reports").or_insert(notice);
-                *text = Value::Object(map).to_string();
-                return;
-            }
-        }
-    }
-    result.content.push(ToolContent::Text {
-        text: format!("pending_reports: {notice}"),
-    });
-}
-
-#[cfg(feature = "issue-reporting")]
-fn extract_result_message(result: &CallToolResult, capture: ToolFailureCapture) -> String {
-    if let ToolFailureCapture::ReportAs(message) = capture {
-        return message.to_string();
-    }
-    for content in &result.content {
-        if let ToolContent::Text { text } = content {
-            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) {
-                if let Some(msg) = map.get("message").and_then(Value::as_str) {
-                    return msg.to_string();
-                }
-                if let Some(err) = map.get("error").and_then(Value::as_object) {
-                    if let Some(reason) = err.get("reason").and_then(Value::as_str) {
-                        return reason.to_string();
-                    }
-                    if let Some(msg) = err.get("message").and_then(Value::as_str) {
-                        return msg.to_string();
-                    }
-                }
-                if matches!(capture, ToolFailureCapture::ReportDiagnostic) {
-                    if let Some(message) = map
-                        .get("diagnostics")
-                        .and_then(Value::as_array)
-                        .and_then(|diagnostics| diagnostics.last())
-                        .and_then(|diagnostic| diagnostic["message"].as_str())
-                    {
-                        return message.to_string();
-                    }
-                }
-                // Never dump an arbitrary JSON tool result into a report.
-                return "tool returned an error".to_string();
-            }
-            return text.clone();
-        }
-    }
-    String::new()
-}
-
-/// An `invalid_argument` refusal for `field`.
-fn invalid_argument(field: &str, reason: &str) -> (CallToolResult, CallStatus, Option<String>) {
-    (
-        CallToolResult::error_kind(
-            ToolErrorKind::InvalidArgument {
-                field: field.to_string(),
-                reason: reason.to_string(),
-            },
-            format!("Argument '{field}' is invalid: {reason}"),
-        ),
-        CallStatus::Error,
-        Some("invalid_argument".to_string()),
-    )
-}
-
-/// The refusal for a target `call_tool` may not run.
-fn tool_not_permitted(
-    target: &str,
-    refusal: call_tool_policy::Refusal,
-) -> (CallToolResult, CallStatus, Option<String>) {
-    let message = match refusal {
-        call_tool_policy::Refusal::WritesNotEnabled => format!(
-            "call_tool did not run '{target}': it is not on the list of read-only tools, \
-             and this server's call_tool_allow_writes is off. Call '{target}' directly under \
-             its own name (load_toolset its toolset first if it is not in your tool list). \
-             Only the server's operator can turn call_tool_allow_writes on, in the server \
-             configuration; no argument does."
-        ),
-        call_tool_policy::Refusal::Never => {
-            format!("call_tool never runs '{target}'. Call it directly under its own name.")
-        }
-    };
-    (
-        CallToolResult::error_kind(
-            ToolErrorKind::ToolNotPermitted {
-                tool: target.to_string(),
-                reason: refusal.code().to_string(),
-            },
-            message,
-        ),
-        CallStatus::Error,
-        Some("tool_not_permitted".to_string()),
-    )
-}
-
-pub(crate) fn client_caches_tool_list(client_name: &str) -> bool {
-    let name = client_name.trim().to_ascii_lowercase();
-    CLIENTS_THAT_CACHE_TOOL_LIST
-        .iter()
-        .any(|known| name.starts_with(known))
+    inner: copperpour_tool_api::mcp::handler::McpHandler<ToolRouter>,
 }
 
 impl McpHandler {
-    pub async fn new(config: crate::tools::ServerConfig) -> anyhow::Result<Self> {
+    pub async fn new(config: ServerConfig) -> anyhow::Result<Self> {
         Self::new_with_config_resolution(
             config,
             crate::config_resolution::ConfigResolution::unavailable(),
@@ -261,950 +81,151 @@ impl McpHandler {
         .await
     }
 
-    /// As `new`, but recording which configuration file configured this process
-    /// so `get_installation_info` can report it (#419). Keeps per-call logging
-    /// in-memory only; server entry points pass a disk log path through
-    /// [`Self::new_with_calls_log`].
+    /// Record the resolved configuration and keep call logging in memory.
     pub async fn new_with_config_resolution(
-        config: crate::tools::ServerConfig,
+        config: ServerConfig,
         config_resolution: crate::config_resolution::ConfigResolution,
     ) -> anyhow::Result<Self> {
         Self::new_with_calls_log(config, config_resolution, None).await
     }
 
-    /// As [`Self::new_with_config_resolution`], with an explicit JSONL call-log
-    /// path. Real server entry points (`main` and `ffi`) pass the resolved path
-    /// here so tests using `McpHandler::new` never write to the user's call log
-    /// (#1401).
+    /// As `new_with_config_resolution`, with a call-log path resolved by the server.
     pub async fn new_with_calls_log(
-        config: crate::tools::ServerConfig,
+        config: ServerConfig,
         config_resolution: crate::config_resolution::ConfigResolution,
         calls_log_path: Option<std::path::PathBuf>,
     ) -> anyhow::Result<Self> {
-        let router = Arc::new(ToolRouter::new());
-
-        // Load only the starter kit at startup so baseline `tools/list` stays small
-        // (~2K tokens, not ~23K). The LLM expands on demand via `load_toolset`.
-        //
-        // `eager_toolsets` opts out of that for clients that cache the initial
-        // tool list and ignore `notifications/tools/list_changed` — for those,
-        // a tool missing from the first listing is permanently uncallable
-        // (#134, #169). Costs ~25K tokens per listing, hence off by default.
-        if config.eager_toolsets {
-            router.load_all().await;
-        } else {
-            router.load_starter_kit().await;
-        }
-
-        let observer = CallObserver::new(calls_log_path);
-        let meta_tool_inputs = meta_tools::meta_tool_descriptions_for(cfg!(unix))
-            .into_iter()
-            .map(|tool| {
-                let validator =
-                    crate::tools::compile_input_validator(&tool.name, &tool.input_schema);
-                (
-                    tool.name,
-                    MetaToolInput {
-                        schema: tool.input_schema,
-                        validator,
-                    },
-                )
-            })
-            .collect();
-        let ctx = Arc::new(
-            crate::tools::ToolContext::new_with_observer(config, router, observer.clone())
-                .with_config_resolution(config_resolution),
-        );
-
-        Ok(McpHandler {
-            ctx,
-            reload: meta_tools::ReloadControl::default(),
-            sse_senders: Arc::new(RwLock::new(Vec::new())),
-            notif_sinks: Arc::new(RwLock::new(Vec::new())),
-            immediate_sinks: Arc::new(std::sync::RwLock::new(Vec::new())),
-            observer,
-            meta_tool_inputs: Arc::new(meta_tool_inputs),
-            call_tool_allow_writes: Arc::new(AtomicBool::new(false)),
-            session_guidance_notice: Arc::new(std::sync::OnceLock::new()),
-        })
+        let context = ToolContext::new_with_observer(
+            config,
+            Arc::new(ToolRouter::new()),
+            CallObserver::new(calls_log_path),
+        )
+        .with_config_resolution(config_resolution);
+        let inner = copperpour_tool_api::mcp::handler::McpHandler::with_hooks(
+            context,
+            Arc::new(CoreServerHooks),
+        )
+        .await?;
+        Ok(Self { inner })
     }
 
-    /// Schedule one read-only prerequisite assessment without delaying the
-    /// transport or MCP initialization. Both standalone and embedded servers
-    /// call this after applying their effective configuration.
     pub fn start_prerequisite_checks(
         &self,
         endpoint_source: &'static str,
         endpoint: crate::tools::IpcEndpoint,
     ) {
         crate::runtime_info::prerequisites::PrerequisiteHealth::start(
-            self.ctx.clone(),
+            self.inner.context().clone(),
             endpoint_source,
             endpoint,
         );
     }
 
-    /// Accessor for the `CallObserver` — used by meta-tools `get_recent_calls`
-    /// and `server_stats` that live on `ToolContext`.
     pub fn observer(&self) -> &CallObserver {
-        &self.observer
+        self.inner.observer()
     }
 
-    /// Enable the Unix-only in-place reload tool for the standalone executable
-    /// when its sole transport is stdio. Embedded, HTTP, and mixed transports
-    /// intentionally never call this, so they neither advertise nor dispatch
-    /// the operation.
     pub fn enable_stdio_reload(&self) {
-        #[cfg(unix)]
-        self.reload.enable();
+        self.inner.enable_stdio_reload();
     }
 
-    /// Let `initialize` and `get_installation_info` report installed guidance
-    /// drift. Only the standalone binary, which embeds the bundle, calls this;
-    /// a second call is ignored.
     pub fn set_guidance_probe(&self, probe: Arc<dyn crate::guidance::GuidanceProbe>) {
-        let _ = self.ctx.guidance.set(probe);
+        self.inner.set_guidance_probe(probe);
     }
 
-    /// Replace the issue reporter on this handler (used by server startup to
-    /// apply config + transport, and by tests to inject a mock transport/store).
     #[cfg(feature = "issue-reporting")]
     pub fn set_issue_reporter(&self, reporter: Arc<crate::issue_reporting::IssueReporter>) {
-        self.ctx.set_issue_reporter(reporter);
+        self.inner.context().set_issue_reporter(reporter);
     }
 
     #[cfg(feature = "issue-reporting")]
     pub fn issue_reporter(&self) -> Arc<crate::issue_reporting::IssueReporter> {
-        self.ctx.issue_reporter()
+        self.inner.context().issue_reporter()
     }
 
     pub fn selected_config_path(&self) -> Option<&std::path::Path> {
-        self.ctx.config_resolution.selected_path()
+        self.inner.selected_config_path()
     }
 
-    /// Let `call_tool` run every tool except the ones it never runs, not only
-    /// the reviewed read-only ones. The server entry points call this for the
-    /// operator's `call_tool_allow_writes = true`; nothing a client sends
-    /// reaches it. A client that has allowed `call_tool` then runs mutating
-    /// tools without the approval prompt each has under its own name.
     pub fn allow_call_tool_writes(&self) {
-        self.call_tool_allow_writes.store(true, Ordering::Relaxed);
+        self.inner.allow_call_tool_writes();
     }
 
-    /// Whether `call_tool` may run tools outside the read-only list.
     pub fn call_tool_writes_allowed(&self) -> bool {
-        self.call_tool_allow_writes.load(Ordering::Relaxed)
+        self.inner.call_tool_writes_allowed()
     }
 
     pub fn take_reload_request(&self) -> Option<meta_tools::ReloadPlan> {
-        self.reload.take()
+        self.inner.take_reload_request()
     }
 
     pub async fn register_sse_sender(&self, tx: mpsc::Sender<Event>) {
-        self.sse_senders.write().await.push(tx);
+        self.inner.register_sse_sender(tx).await;
     }
 
-    /// Register a raw-JSON-line notification sink (used by the stdio transport).
-    /// Each server-initiated notification is delivered here as a serialized
-    /// JSON-RPC string, which the transport writes to its output stream.
     pub async fn register_notification_sink(&self, tx: mpsc::Sender<String>) {
-        self.notif_sinks.write().await.push(tx);
+        self.inner.register_notification_sink(tx).await;
     }
 
-    /// Register a sink for notifications that must be written while the call
-    /// that emits them is still running (`notifications/progress`).
     pub fn register_immediate_sink(&self, tx: mpsc::Sender<String>) {
-        if let Ok(mut sinks) = self.immediate_sinks.write() {
-            sinks.push(tx);
-        }
+        self.inner.register_immediate_sink(tx);
     }
 
-    /// Run `call` inside the progress scope of `params`: with a valid
-    /// `_meta.progressToken`, what the tool reports reaches the immediate
-    /// sinks; without one, reports do nothing.
-    async fn in_progress_scope<F: std::future::Future>(
-        &self,
-        params: &CallToolParams,
-        call: F,
-    ) -> F::Output {
-        let reporter = self.progress_reporter(params);
-        if reporter.is_some() {
-            info!(tool = %params.name, "tool_call_progress_token");
-        }
-        crate::progress::scope(reporter, call).await
-    }
-
-    /// Progress channel for one `tools/call`, or `None` when the client sent no
-    /// `_meta.progressToken`. A call handled by [`Self::handle_message_with_progress`]
-    /// reports on its own channel only; any other call reports to the immediate
-    /// sinks (stdio). Progress never goes to the GET SSE streams: every client
-    /// shares them, and a client would see tokens it never sent. Delivery is
-    /// best effort: `try_send` never blocks the tool, and a full channel drops
-    /// that one update.
-    fn progress_reporter(
-        &self,
-        params: &CallToolParams,
-    ) -> Option<crate::progress::ProgressReporter> {
-        let token = params.progress_token()?.clone();
-        if let Ok(own) = REQUEST_PROGRESS.try_with(|tx| tx.clone()) {
-            return Some(crate::progress::ProgressReporter::new(token, move |json| {
-                let _ = own.try_send(json);
-            }));
-        }
-        let sinks = self.immediate_sinks.clone();
-        Some(crate::progress::ProgressReporter::new(token, move |json| {
-            if let Ok(sinks) = sinks.read() {
-                for tx in sinks.iter() {
-                    let _ = tx.try_send(json.clone());
-                }
-            }
-        }))
-    }
-
-    /// Like [`Self::handle_message`], but the progress this call reports goes
-    /// to `progress` and nowhere else. The HTTP transport uses it to answer a
-    /// `tools/call` that carries a progress token with an SSE stream of its own.
     pub async fn handle_message_with_progress(
         &self,
         msg: Value,
         progress: mpsc::Sender<String>,
     ) -> Option<JsonRpcResponse> {
-        with_request_progress(progress, self.handle_message(msg)).await
+        self.inner.handle_message_with_progress(msg, progress).await
     }
 
-    /// Process one JSON-RPC message and return an optional response.
-    /// Returns `None` for notifications (no response required).
     pub async fn handle_message(&self, msg: Value) -> Option<JsonRpcResponse> {
-        let Value::Object(mut msg) = msg else {
-            return None;
-        };
-        // Messages without a method include responses from the client.
-        let method = msg.remove("method")?;
-        // Member presence distinguishes a notification from a request with a null ID.
-        let id = msg.remove("id");
-        let version = msg.remove("jsonrpc").filter(|version| version == "2.0");
-        let envelope = match (version, method) {
-            (Some(Value::String(version)), Value::String(method)) => match id.as_ref() {
-                None | Some(Value::String(_) | Value::Number(_) | Value::Null) => {
-                    Ok((version, method))
-                }
-                _ => Err("id must be a string, number, or null"),
-            },
-            (Some(_), _) => Err("method must be a string"),
-            _ => Err("jsonrpc must be the string \"2.0\""),
-        };
-        let (jsonrpc, method) = match envelope {
-            Ok(fields) => fields,
-            Err(reason) => {
-                let Some(id) = id else {
-                    debug!(reason, "Ignoring invalid notification");
-                    return None;
-                };
-                let response_id = match id {
-                    Value::String(_) | Value::Number(_) => id,
-                    _ => Value::Null,
-                };
-                return Some(JsonRpcResponse::error(
-                    response_id,
-                    JsonRpcError {
-                        code: INVALID_REQUEST,
-                        message: format!("Invalid request: {reason}"),
-                        data: None,
-                    },
-                ));
-            }
-        };
-        let req = JsonRpcRequest {
-            jsonrpc,
-            id: id.clone().filter(|value| !value.is_null()),
-            method,
-            params: msg.remove("params").filter(|value| !value.is_null()),
-        };
-
-        let Some(id) = id else {
-            self.handle_notification(&req);
-            return None;
-        };
-
-        debug!("Handling method: {}", req.method);
-
-        let result = self.dispatch(&req).await;
-
-        match result {
-            Ok(val) => Some(JsonRpcResponse::success(id, val)),
-            Err(e) => {
-                let code = if let Some(error) =
-                    e.downcast_ref::<crate::guidance::ResourceRequestError>()
-                {
-                    error.code
-                } else if e.is::<MethodNotFoundError>() {
-                    METHOD_NOT_FOUND
-                } else {
-                    INTERNAL_ERROR
-                };
-                Some(JsonRpcResponse::error(
-                    id,
-                    JsonRpcError {
-                        code,
-                        message: e.to_string(),
-                        data: e
-                            .downcast_ref::<crate::guidance::ResourceRequestError>()
-                            .and_then(|error| error.data.clone()),
-                    },
-                ))
-            }
-        }
+        self.inner.handle_message(msg).await
     }
 
-    /// Process a JSON-RPC notification (no `"id"` member).
-    /// Request-only methods such as `tools/call` and `initialize` are ignored
-    /// rather than dispatched so they cannot trigger silent side effects.
-    fn handle_notification(&self, req: &JsonRpcRequest) {
-        match req.method.as_str() {
-            "notifications/initialized" => {
-                debug!("Handling notification: {}", req.method);
-            }
-            method => {
-                warn!("Ignoring unhandled notification: {}", method);
-            }
-        }
+    pub fn enable_ipc_rediscovery(&self) {
+        self.inner.enable_ipc_rediscovery();
     }
 
-    /// At `initialize`, look at who is on the other end. A client that caches
-    /// its first tool list gets the full catalogue loaded now, before the
-    /// `tools/list` that follows the handshake, because for it there is no
-    /// later. Every other client keeps the starter kit and the on-demand
-    /// loader.
-    ///
-    /// `eager_toolsets = true` still loads everything at startup for any
-    /// client; this only adds the automatic case. Loading is idempotent, so a
-    /// client that is both configured eager and detected here loads once.
-    async fn adapt_to_client(&self, params: Option<&Value>) {
-        let name = params
-            .and_then(|p| p.get("clientInfo"))
-            .and_then(|c| c.get("name"))
-            .and_then(|n| n.as_str())
-            .unwrap_or("");
-        tracing::info!(
-            "MCP client: {}",
-            if name.is_empty() { "(unnamed)" } else { name }
-        );
-        if client_caches_tool_list(name) {
-            tracing::info!(
-                "client caches its tool list; loading every toolset before the first tools/list"
-            );
-            self.ctx.router.load_all().await;
-        }
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_ipc_kicad_dir_for_test(&self, dir: std::path::PathBuf) {
+        self.inner.set_ipc_kicad_dir_for_test(dir);
     }
 
-    async fn dispatch(&self, req: &JsonRpcRequest) -> anyhow::Result<Value> {
-        match req.method.as_str() {
-            // ── Lifecycle ──────────────────────────────────────────────────
-            "initialize" => {
-                self.adapt_to_client(req.params.as_ref()).await;
-                let mut notices = Vec::new();
-                if let Some(guidance) = self
-                    .ctx
-                    .guidance
-                    .get()
-                    .and_then(|probe| probe.peek_notice())
-                {
-                    if !guidance.is_empty() {
-                        notices.push(guidance);
-                    }
-                }
-                #[cfg(feature = "issue-reporting")]
-                {
-                    let _ = self.ctx.issue_reporter().drain_pending_if_automatic();
-                }
-                let combined = if notices.is_empty() {
-                    None
-                } else {
-                    Some(notices.join("\n\n"))
-                };
-                let result = McpServerState::build_initialize_result(combined);
-                Ok(serde_json::to_value(result)?)
-            }
-            "ping" => Ok(json!({})),
-
-            // ── Tool listing ───────────────────────────────────────────────
-            "tools/list" => {
-                // Meta-tools (always visible) + all domain tools (pre-loaded at startup)
-                let mut tools = meta_tools::meta_tool_descriptions_for(self.reload.is_enabled());
-                for def in self.ctx.router.active_tools().await {
-                    tools.push(def.to_mcp_description());
-                }
-                let result = ListToolsResult {
-                    tools,
-                    next_cursor: None,
-                };
-                Ok(serde_json::to_value(result)?)
-            }
-
-            // ── Tool execution ─────────────────────────────────────────────
-            "tools/call" => {
-                let params: CallToolParams =
-                    serde_json::from_value(req.params.clone().unwrap_or(Value::Null))?;
-
-                let call_result = self
-                    .in_progress_scope(&params, self.execute_tool(&params))
-                    .await;
-                Ok(serde_json::to_value(call_result)?)
-            }
-
-            // Static embedded guidance only; resource reads never touch the filesystem.
-            "resources/list" => Ok(crate::guidance::list_resources(req.params.as_ref())?),
-            "resources/read" => Ok(crate::guidance::read_resource(req.params.as_ref())?),
-            "resources/templates/list" => {
-                crate::guidance::validate_list_params(req.params.as_ref())?;
-                Ok(json!({"resourceTemplates": []}))
-            }
-
-            // ── Unimplemented MCP methods ──────────────────────────────────
-            "prompts/list" => Ok(json!({ "prompts": [] })),
-
-            method => {
-                warn!("Unknown method: {}", method);
-                Err(anyhow::Error::new(MethodNotFoundError(method.to_string())))
-            }
-        }
+    #[cfg(all(test, unix))]
+    pub(crate) fn ipc_context_for_test(&self) -> &crate::tools::ToolContext {
+        self.inner.ipc_context_for_test()
     }
 
-    async fn execute_tool(&self, params: &CallToolParams) -> CallToolResult {
-        let args = params.arguments.clone().unwrap_or(json!({}));
-        let call_id = new_call_id();
-        let started = Instant::now();
-        let ts = unix_ms();
-
-        // A call through call_tool is recorded under the tool it ran, so the
-        // call log still says which tools were used.
-        let recorded_name = match args["name"].as_str() {
-            Some(target) if params.name == CALL_TOOL => target.to_string(),
-            _ => params.name.clone(),
-        };
-        // Pre-compute the owning toolset (if any) once for the call record.
-        let toolset = self
-            .ctx
-            .router
-            .find_toolset_for_tool(&recorded_name)
-            .map(str::to_string);
-
-        let args_bytes = serde_json::to_string(&args).map(|s| s.len()).unwrap_or(0);
-
-        info!(
-            call_id = %call_id,
-            tool = %params.name,
-            toolset = toolset.as_deref().unwrap_or("-"),
-            "tool_call_start"
-        );
-
-        let dispatch = self.dispatch_tool(&params.name, &args);
-        #[cfg(feature = "issue-reporting")]
-        let ((mut result, status, error_kind), capture) = TOOL_FAILURE_CAPTURE
-            .scope(std::cell::Cell::default(), async {
-                let result = dispatch.await;
-                (result, TOOL_FAILURE_CAPTURE.with(std::cell::Cell::get))
-            })
-            .await;
-        #[cfg(not(feature = "issue-reporting"))]
-        let (mut result, status, error_kind) = dispatch.await;
-        #[cfg(feature = "issue-reporting")]
-        if !matches!(
-            recorded_name.as_str(),
-            "report_issue" | "discard_pending_reports"
-        ) {
-            let mut pending_notice = None;
-            if let Some(kind) = error_kind.as_deref() {
-                if capture.allows(kind) {
-                    let (kicad_version, kicad_cli_version) =
-                        self.ctx.prerequisite_health.cached_kicad_versions();
-                    let recent_calls = self
-                        .observer
-                        .recent(20)
-                        .await
-                        .iter()
-                        .map(crate::issue_reporting::SanitizedCallRecord::from)
-                        .collect();
-                    let message = extract_result_message(&result, capture);
-                    pending_notice = self.ctx.issue_reporter().capture_tool_error(
-                        &recorded_name,
-                        kind,
-                        &message,
-                        kicad_version,
-                        kicad_cli_version,
-                        recent_calls,
-                    );
-                }
-            }
-            if pending_notice.is_none() {
-                pending_notice = self
-                    .ctx
-                    .issue_reporter()
-                    .take_pending_notice_for_tool_result();
-            }
-            if let Some(notice) = pending_notice {
-                attach_pending_reports_notice(&mut result, notice);
-            }
-        }
-        if recorded_name != "get_guidance" {
-            let notice = self
-                .session_guidance_notice
-                .get_or_init(|| {
-                    self.ctx
-                        .guidance
-                        .get()
-                        .and_then(|probe| probe.take_notice())
-                })
-                .clone();
-            if let Some(notice) = notice {
-                attach_guidance_notice(&mut result, notice);
-            }
-        }
-
-        let dur_ms = started.elapsed().as_millis() as u64;
-        let result_bytes = result_content_bytes(&result);
-
-        info!(
-            call_id = %call_id,
-            tool = %params.name,
-            status = %status.as_str(),
-            dur_ms = dur_ms,
-            "tool_call_end"
-        );
-
-        self.observer
-            .record(CallRecord {
-                call_id,
-                ts,
-                tool: recorded_name,
-                toolset,
-                dur_ms,
-                status,
-                error_kind,
-                args_bytes,
-                result_bytes,
-            })
-            .await;
-
-        result
-    }
-
-    /// Core dispatch: meta-tool → loaded domain tool → actionable error.
-    /// Returns the outcome triple so `execute_tool` can record it.
+    #[cfg(test)]
     async fn dispatch_tool(
         &self,
         name: &str,
         args: &Value,
     ) -> (CallToolResult, CallStatus, Option<String>) {
-        // Meta-tools always win.
-        if let Some(input) = self.meta_tool_inputs.get(name) {
-            if let Err(error) = input.validator.validate(args) {
-                return schema_argument_error(&input.schema, &error);
-            }
-        }
-        if name == CALL_TOOL {
-            return self.dispatch_call_tool(args).await;
-        }
-        if let Some(result) =
-            meta_tools::handle_meta_tool_with_reload(name, args, &self.ctx, &self.reload).await
-        {
-            if name == "load_toolset" || name == "unload_toolset" {
-                self.notify_tools_list_changed().await;
-            }
-            let status = call_status(&result);
-            return (result, status, None);
-        }
-
-        // Loaded domain tool? If not and auto-load is enabled (opt-in, off by
-        // default -- see `ServerConfig::auto_load_toolsets`), load its toolset
-        // and retry in the same call instead of erroring.
-        let mut tool_def = self.ctx.router.get_tool(name).await;
-        if tool_def.is_none() && self.ctx.config.auto_load_toolsets {
-            if let Some(toolset) = self.ctx.router.find_toolset_for_tool(name) {
-                self.ctx.router.load(toolset).await;
-                self.notify_tools_list_changed().await;
-                tool_def = self.ctx.router.get_tool(name).await;
-            }
-        }
-
-        if let Some(tool_def) = tool_def {
-            return self.run_tool_definition(name, &tool_def, args).await;
-        }
-
-        // Not loaded — try to give an actionable hint.
-        self.tool_not_loaded(name)
+        self.inner.dispatch_tool(name, args).await
     }
 
-    /// `call_tool`: run the named tool as `tools/call` would, but without
-    /// requiring its toolset to be loaded and without changing `tools/list`.
-    /// For clients that never see tools added after their first listing.
-    ///
-    /// A client approves tools by name, so its approval of `call_tool` says
-    /// nothing about the target. `call_tool_policy` therefore decides, by the
-    /// target's name and before anything of the target runs, whether this
-    /// server lets the gateway run it.
-    async fn dispatch_call_tool(
+    #[cfg(test)]
+    async fn execute_tool(&self, params: &CallToolParams) -> CallToolResult {
+        self.inner.execute_tool(params).await
+    }
+
+    #[cfg(test)]
+    async fn dispatch(&self, req: &JsonRpcRequest) -> anyhow::Result<Value> {
+        self.inner.dispatch(req).await
+    }
+
+    #[cfg(test)]
+    async fn in_progress_scope<F: std::future::Future>(
         &self,
-        args: &Value,
-    ) -> (CallToolResult, CallStatus, Option<String>) {
-        let Some(target) = args["name"].as_str() else {
-            return invalid_argument("name", "missing or not a string");
-        };
-        let target_args = match &args["arguments"] {
-            Value::Null => json!({}),
-            Value::Object(_) => args["arguments"].clone(),
-            _ => return invalid_argument("arguments", "not an object"),
-        };
-        let refusal = call_tool_policy::refusal(target, self.call_tool_writes_allowed());
-        // Before the lookup: `reload_server` is refused the same way on a
-        // server that does not have it.
-        if refusal == Some(call_tool_policy::Refusal::Never) {
-            return tool_not_permitted(target, call_tool_policy::Refusal::Never);
-        }
-        let is_meta_tool = self.meta_tool_inputs.contains_key(target);
-        if !is_meta_tool && self.ctx.router.find_toolset_for_tool(target).is_none() {
-            return self.tool_not_loaded(target);
-        }
-        if let Some(refusal) = refusal {
-            return tool_not_permitted(target, refusal);
-        }
-        if is_meta_tool {
-            return Box::pin(self.dispatch_tool(target, &target_args)).await;
-        }
-        let tool_def = match self.ctx.router.get_tool(target).await {
-            Some(def) => Some(def),
-            None => self.ctx.router.tool_definition(target),
-        };
-        match tool_def {
-            Some(def) => self.run_tool_definition(target, &def, &target_args).await,
-            None => self.tool_not_loaded(target),
-        }
-    }
-
-    /// Validate `args` against a domain tool and run it, mapping handler
-    /// errors to structured results.
-    async fn run_tool_definition(
-        &self,
-        name: &str,
-        tool_def: &crate::tools::ToolDef,
-        args: &Value,
-    ) -> (CallToolResult, CallStatus, Option<String>) {
-        {
-            // Treat a required null as missing. The schema validator below
-            // checks types and other declared constraints before dispatch.
-            if let Some(missing) = first_missing_required(&tool_def.input_schema, args) {
-                let reason = "missing".to_string();
-                return (
-                    CallToolResult::error_kind(
-                        ToolErrorKind::InvalidArgument {
-                            field: missing.clone(),
-                            reason: reason.clone(),
-                        },
-                        format!("Argument '{missing}' is invalid: {reason}"),
-                    ),
-                    CallStatus::Error,
-                    Some("invalid_argument".to_string()),
-                );
-            }
-            if let Err(error) = tool_def.input_validator.validate(args) {
-                return schema_argument_error(&tool_def.input_schema, &error);
-            }
-            return match (tool_def.handler)(args, self.ctx.clone()).await {
-                Ok(result) => {
-                    let status = call_status(&result);
-                    // Structured errors carry their own kind in the body; plain-text
-                    // errors fall back to "handler_error" via extract_error_kind.
-                    let error_kind = extract_error_kind(&result);
-                    (result, status, error_kind)
-                }
-                // A missing argument is the caller's mistake, not the tool
-                // failing, and the two call for different reactions: retry with
-                // the argument, versus conclude the operation is broken. The
-                // `require_*` helpers already draw that line; `get_path` could
-                // not, because returning a structured result would change 171
-                // call sites — so it carries the distinction in the error chain
-                // instead, and this is where it is read back out (#194).
-                Err(e) if crate::tools::MissingArgument::field_in(&e).is_some() => {
-                    let field = crate::tools::MissingArgument::field_in(&e)
-                        .expect("guard matched")
-                        .to_string();
-                    let reason = "missing or not a string".to_string();
-                    (
-                        CallToolResult::error_kind(
-                            ToolErrorKind::InvalidArgument {
-                                field: field.clone(),
-                                reason: reason.clone(),
-                            },
-                            format!("Argument '{field}' is invalid: {reason}"),
-                        ),
-                        CallStatus::Error,
-                        Some("invalid_argument".to_string()),
-                    )
-                }
-                // The write replaced the file, so whatever the handler made of
-                // the error, the caller must reload before retrying (#418).
-                Err(e) if crate::tools::readback_mismatch_path(&e).is_some() => {
-                    let path = crate::tools::readback_mismatch_path(&e).expect("guard matched");
-                    (
-                        crate::tools::readback_mismatch_result(path, name),
-                        CallStatus::Error,
-                        Some("mutation_outcome_uncertain".to_string()),
-                    )
-                }
-                Err(e) if kicad_editor_lock(&e).is_some() => {
-                    let lock = kicad_editor_lock(&e).expect("guard matched");
-                    let result = editor_lock_result(&lock, name);
-                    let kind = extract_error_kind(&result);
-                    (result, CallStatus::Error, kind)
-                }
-                // The file changed after the tool read it, and the writer
-                // refused before replacing it: a refusal, as a structured
-                // `conflict` from the tool would be.
-                Err(e) if crate::tools::revision_conflict_path(&e).is_some() => {
-                    let path = crate::tools::revision_conflict_path(&e).expect("guard matched");
-                    (
-                        crate::tools::revision_conflict_result(path, name),
-                        CallStatus::Error,
-                        Some("conflict".to_string()),
-                    )
-                }
-                Err(e) if crate::tools::transaction_conflict(&e).is_some() => {
-                    let (path, journal, kind) =
-                        crate::tools::transaction_conflict(&e).expect("guard matched");
-                    classify_transaction_conflict(path, journal, kind, name)
-                }
-                // Copperpour's own lock directory could not be prepared
-                // (for example a regular file where the lock directory
-                // belongs, Windows error 183 in #1395): the lock state is
-                // the failed subject, so this is a `conflict` refusal
-                // naming it, whatever tool reached the lock first.
-                Err(e) if crate::tools::lock_directory_unavailable_in(&e).is_some() => {
-                    let (lock_directory, reason) =
-                        crate::tools::lock_directory_unavailable_in(&e).expect("guard matched");
-                    (
-                        crate::tools::lock_directory_refusal(lock_directory, reason, name),
-                        CallStatus::Error,
-                        Some("conflict".to_string()),
-                    )
-                }
-                Err(e) => {
-                    if let Some(refusal) = e
-                        .chain()
-                        .find_map(|cause| crate::tools::non_regular_write_refusal(cause, name))
-                    {
-                        let kind = extract_error_kind(&refusal);
-                        return (refusal, CallStatus::Error, kind);
-                    }
-                    warn!(tool = %name, error = %e, "tool handler returned anyhow::Error");
-                    let kind = ToolErrorKind::HandlerError {
-                        reason: e.to_string(),
-                    };
-                    (
-                        CallToolResult::error_kind(kind, format!("Tool error: {}", e)),
-                        CallStatus::Error,
-                        Some("handler_error".to_string()),
-                    )
-                }
-            };
-        }
-    }
-
-    /// The refusal for a tool that is not loaded, or not known at all.
-    fn tool_not_loaded(&self, name: &str) -> (CallToolResult, CallStatus, Option<String>) {
-        match self.ctx.router.find_toolset_for_tool(name) {
-            Some(toolset) => {
-                let kind = ToolErrorKind::ToolsetNotLoaded {
-                    toolset: toolset.to_string(),
-                    tool: name.to_string(),
-                };
-                let msg = format!(
-                    "Tool '{}' is in toolset '{}' which is not currently loaded. \
-                     Call load_toolset('{}') first, then retry.",
-                    name, toolset, toolset
-                );
-                (
-                    CallToolResult::error_kind(kind, msg),
-                    CallStatus::NotFound,
-                    Some("toolset_not_loaded".to_string()),
-                )
-            }
-            None => {
-                let kind = ToolErrorKind::UnknownTool {
-                    tool: name.to_string(),
-                };
-                let msg = format!(
-                    "Tool '{}' not found. Use list_toolboxes() to see available toolsets.",
-                    name
-                );
-                (
-                    CallToolResult::error_kind(kind, msg),
-                    CallStatus::NotFound,
-                    Some("unknown_tool".to_string()),
-                )
-            }
-        }
-    }
-
-    /// Look for KiCad's socket again on each IPC call (#32). For an address
-    /// that was detected at startup, or not found at all.
-    pub fn enable_ipc_rediscovery(&self) {
-        self.ctx.enable_ipc_rediscovery();
-    }
-
-    #[cfg(all(test, unix))]
-    pub(crate) fn set_ipc_kicad_dir_for_test(&self, dir: std::path::PathBuf) {
-        self.ctx.set_ipc_kicad_dir_for_test(dir);
-    }
-
-    #[cfg(all(test, unix))]
-    pub(crate) fn ipc_context_for_test(&self) -> &crate::tools::ToolContext {
-        &self.ctx
-    }
-
-    async fn notify_tools_list_changed(&self) {
-        let notification = JsonRpcNotification::new(TOOLS_LIST_CHANGED, None);
-        let Ok(json) = serde_json::to_string(&notification) else {
-            return;
-        };
-
-        // HTTP/SSE clients: wrap the JSON in an SSE event. (Unchanged path.)
-        {
-            let event = Event::default().data(json.clone());
-            let mut senders = self.sse_senders.write().await;
-            senders.retain(|tx| tx.try_send(event.clone()).is_ok());
-        }
-
-        // stdio (and any other raw-line transport): deliver the JSON directly.
-        // try_send is non-blocking, so emitting a notification from inside
-        // request handling can never block on a full channel and deadlock the
-        // request that triggered it; a dropped sink is pruned like the SSE case.
-        {
-            let mut sinks = self.notif_sinks.write().await;
-            sinks.retain(|tx| tx.try_send(json.clone()).is_ok());
-        }
+        params: &CallToolParams,
+        call: F,
+    ) -> F::Output {
+        self.inner.in_progress_scope(params, call).await
     }
 }
 
-tokio::task_local! {
-    /// The progress channel of the request being handled, when its transport
-    /// gave it one (see `McpHandler::handle_message_with_progress`).
-    static REQUEST_PROGRESS: mpsc::Sender<String>;
-}
-
-async fn with_request_progress<F: std::future::Future>(
-    progress: mpsc::Sender<String>,
-    future: F,
-) -> F::Output {
-    REQUEST_PROGRESS.scope(progress, future).await
-}
-
-/// The `unsafe_file_fallback` reason for a board write KiCad's lock refused.
-fn board_lock_reason(lock: &crate::tools::LockedDocument<'_>) -> &'static str {
-    if lock.inspection_error.is_some() {
-        "kicad_lock_unreadable"
-    } else {
-        "kicad_lock_present"
-    }
-}
-
-/// The KiCad editor lock anywhere in `error`'s chain.
-fn kicad_editor_lock(error: &anyhow::Error) -> Option<crate::tools::LockedDocument<'_>> {
-    error.chain().find_map(crate::tools::kicad_editor_lock)
-}
-
-/// Keep the same editor-lock diagnostics when a tool attaches its own outcome.
-pub(crate) fn editor_lock_result(
-    lock: &crate::tools::LockedDocument<'_>,
-    operation: &str,
-) -> CallToolResult {
-    if lock
-        .path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("kicad_pcb"))
-    {
-        let path = lock.path.display().to_string();
-        let reason = board_lock_reason(lock).to_string();
-        CallToolResult::error_kind(
-            ToolErrorKind::UnsafeFileFallback {
-                path: path.clone(),
-                reason: reason.clone(),
-            },
-            format!(
-                "Board '{path}' cannot be replaced safely ({reason}): a KiCad editor lock appeared before the committed write, so saved-file authority cannot be proven. Copperpour did not modify it. Close or recover Pcbnew, reconcile any unsaved work, and save the authoritative state. Retry only after confirming that no KiCad process owns the board and the lock is gone."
-            ),
-        )
-    } else {
-        crate::tools::schematic_editor_lock_refusal(operation, lock)
-    }
-}
-
-/// Classify a durable multi-file transaction conflict that propagated out of a
-/// tool handler to dispatch.
-fn classify_transaction_conflict(
-    path: &std::path::Path,
-    journal: &std::path::Path,
-    kind: copperpour_sexp::TransactionConflictKind,
-    name: &str,
-) -> (CallToolResult, CallStatus, Option<String>) {
-    match kind {
-        copperpour_sexp::TransactionConflictKind::BeforeImage => (
-            crate::tools::revision_conflict_result(path, name),
-            CallStatus::Error,
-            Some("conflict".to_string()),
-        ),
-        copperpour_sexp::TransactionConflictKind::Recovery => (
-            crate::tools::stuck_transaction_journal_result(journal, path, name),
-            CallStatus::Error,
-            Some("conflict".to_string()),
-        ),
-        copperpour_sexp::TransactionConflictKind::AfterImage => (
-            crate::tools::transaction_after_image_result(journal, path, name),
-            CallStatus::Error,
-            Some("mutation_outcome_uncertain".to_string()),
-        ),
-    }
-}
-
-/// Sum of content bytes in a `CallToolResult` — used for observability size
-/// accounting. Images are counted by their (already-base64-encoded) data len,
-/// which matches what the client sees over the wire.
-/// The first name in a schema's `"required"` list that `args` does not carry,
-/// in the order the schema lists them.
-///
-/// A JSON `null` counts as absent: `{"query": null}` is a caller who has not
-/// supplied a query, and every `as_str()`/`as_array()` read would treat it the
-/// same way.
-fn first_missing_required(schema: &Value, args: &Value) -> Option<String> {
-    schema
-        .get("required")?
-        .as_array()?
-        .iter()
-        .filter_map(|v| v.as_str())
-        .find(|key| args.get(*key).map(Value::is_null).unwrap_or(true))
-        .map(str::to_string)
-}
-
-fn result_content_bytes(result: &CallToolResult) -> usize {
-    result
-        .content
-        .iter()
-        .map(|c| match c {
-            ToolContent::Text { text } => text.len(),
-            ToolContent::Image { data, .. } => data.len(),
-        })
-        .sum()
-}
-
-/// A missing *path* argument must reach the caller as `invalid_argument`
-/// naming the field, exactly as a missing string argument does.
-///
-/// These assertions live here rather than beside the tools because the
-/// distinction is made here: `get_path` returns an `anyhow::Error` (171 call
-/// sites depend on that shape), carrying `MissingArgument` for the dispatch to
-/// read back out. A test that calls a handler directly cannot see this — it
-/// only sees the `Err` — which is why `library.rs`'s argument tests could not
-/// cover path arguments and had to supply them to reach the assertion they
-/// wanted (#194).
 #[cfg(test)]
 mod path_argument_taxonomy_tests {
     use super::*;
@@ -2825,197 +1846,6 @@ mod ipc_failure_dispatch_tests {
     }
 }
 
-/// Turn a JSON Schema failure into Copperpour's stable structured argument shape.
-/// Prefer a concrete nested leaf over an applicator (`oneOf`/`anyOf`) wrapper,
-/// and include an unexpected property's own name rather than only its parent.
-/// A branch whose `const` tag (such as `type`) the item fails is not the one
-/// the caller meant, so it is reported only when every branch fails its tag.
-fn schema_validation_error(
-    schema: &Value,
-    error: &jsonschema::ValidationError<'_>,
-) -> (String, String) {
-    use jsonschema::error::ValidationErrorKind;
-
-    /// The leaf to report, and a reason replacing its own when it stands for
-    /// every branch's tag.
-    fn specific<'a>(
-        error: &'a jsonschema::ValidationError<'a>,
-    ) -> (&'a jsonschema::ValidationError<'a>, Option<String>) {
-        let alternatives = match error.kind() {
-            ValidationErrorKind::OneOfNotValid { context }
-            | ValidationErrorKind::AnyOf { context } => Some(context),
-            _ => None,
-        };
-        let Some(alternatives) = alternatives else {
-            return (error, None);
-        };
-
-        // A branch that rejects the item's JSON type, or fails a `const` on
-        // one of its properties (a tag such as `type`), is not the caller's.
-        let parent = error.instance_path().as_str();
-        let wrong_type = |errors: &[jsonschema::ValidationError<'a>]| {
-            errors.iter().any(|candidate| {
-                matches!(candidate.kind(), ValidationErrorKind::Type { .. })
-                    && candidate.instance_path() == error.instance_path()
-            })
-        };
-        let tag_miss = |errors: &'a [jsonschema::ValidationError<'a>]| {
-            errors.iter().find_map(|candidate| match candidate.kind() {
-                ValidationErrorKind::Constant { expected_value }
-                    if candidate
-                        .instance_path()
-                        .as_str()
-                        .strip_prefix(parent)
-                        .and_then(|rest| rest.strip_prefix('/'))
-                        .is_some_and(|property| !property.contains('/')) =>
-                {
-                    Some((candidate, expected_value))
-                }
-                _ => None,
-            })
-        };
-
-        let typed_misses: Vec<_> = alternatives
-            .iter()
-            .filter(|errors| !wrong_type(errors))
-            .map(|errors| tag_miss(errors))
-            .collect();
-        if let [Some((first, _)), ..] = typed_misses[..] {
-            if typed_misses.iter().all(|miss| {
-                miss.is_some_and(|(miss, _)| miss.instance_path() == first.instance_path())
-            }) {
-                let tags: Vec<String> = typed_misses
-                    .iter()
-                    .flatten()
-                    .map(|(_, tag)| tag.to_string())
-                    .collect();
-                let reason = format!("{} is not one of {}", first.instance(), tags.join(", "));
-                return (first, Some(reason));
-            }
-        }
-
-        alternatives
-            .iter()
-            .min_by_key(|errors| (wrong_type(errors), tag_miss(errors).is_some(), errors.len()))
-            .and_then(|errors| {
-                errors
-                    .iter()
-                    .find(|candidate| {
-                        matches!(
-                            candidate.kind(),
-                            ValidationErrorKind::AdditionalProperties { .. }
-                                | ValidationErrorKind::Required { .. }
-                                | ValidationErrorKind::Type { .. }
-                        )
-                    })
-                    .or_else(|| errors.first())
-            })
-            .map(specific)
-            .unwrap_or((error, None))
-    }
-
-    fn field_path(pointer: &str) -> String {
-        let mut field = String::new();
-        for raw in pointer.split('/').skip(1) {
-            let segment = raw.replace("~1", "/").replace("~0", "~");
-            if segment.chars().all(|ch| ch.is_ascii_digit()) {
-                field.push('[');
-                field.push_str(&segment);
-                field.push(']');
-            } else {
-                if !field.is_empty() {
-                    field.push('.');
-                }
-                field.push_str(&segment);
-            }
-        }
-        field
-    }
-
-    let (error, mut reason) = specific(error);
-    let mut field = field_path(&error.instance_path().to_string());
-    match error.kind() {
-        ValidationErrorKind::AdditionalProperties { unexpected } => {
-            if let Some(property) = unexpected.first() {
-                if !field.is_empty() {
-                    field.push('.');
-                }
-                field.push_str(property);
-                if let Some(hint) = unexpected_property_hint(schema, error, property) {
-                    reason = Some(format!("{error}; {hint}"));
-                }
-            }
-        }
-        ValidationErrorKind::Required { property } => {
-            if let Some(property) = property.as_str() {
-                if !field.is_empty() {
-                    field.push('.');
-                }
-                field.push_str(property);
-            }
-        }
-        _ => {}
-    }
-    if field.is_empty() {
-        field = "arguments".to_string();
-    }
-    (field, reason.unwrap_or_else(|| error.to_string()))
-}
-
-/// Look up the object that rejected the property, including the selected
-/// branch of a nested schema. Only guess when one name differs by a suffix
-/// such as `_name`; otherwise list the properties declared on that object.
-fn unexpected_property_hint(
-    schema: &Value,
-    error: &jsonschema::ValidationError<'_>,
-    property: &str,
-) -> Option<String> {
-    let object_path = error
-        .schema_path()
-        .as_str()
-        .strip_suffix("/additionalProperties")?;
-    let properties = schema
-        .pointer(object_path)?
-        .get("properties")?
-        .as_object()?;
-    if properties.is_empty() {
-        return None;
-    }
-
-    let stem = property.rsplit_once('_').map(|(stem, _)| stem);
-    let mut matches = properties.keys().filter(|name| {
-        stem == Some(name.as_str())
-            || name
-                .rsplit_once('_')
-                .is_some_and(|(stem, _)| stem == property)
-    });
-    if let (Some(name), None) = (matches.next(), matches.next()) {
-        return Some(format!("did you mean '{name}'?"));
-    }
-    let mut names: Vec<_> = properties.keys().map(String::as_str).collect();
-    names.sort_unstable();
-    Some(format!("declared properties: {}", names.join(", ")))
-}
-
-fn schema_argument_error(
-    schema: &Value,
-    error: &jsonschema::ValidationError<'_>,
-) -> (CallToolResult, CallStatus, Option<String>) {
-    let (field, reason) = schema_validation_error(schema, error);
-    invalid_argument(&field, &reason)
-}
-
-fn call_status(result: &CallToolResult) -> CallStatus {
-    match crate::outcome::status(result) {
-        Some(OutcomeStatus::Complete) => CallStatus::Ok,
-        Some(OutcomeStatus::Partial) => CallStatus::Partial,
-        Some(OutcomeStatus::Failed) => CallStatus::Error,
-        Some(OutcomeStatus::Uncertain) => CallStatus::Uncertain,
-        None if result.is_error => CallStatus::Error,
-        None => CallStatus::Ok,
-    }
-}
-
 /// Schema-declared input rules are a server contract, not client guidance.
 /// These cases exercise the served dispatch so a malformed present value is
 /// refused before a handler can substitute a default or touch a design file.
@@ -4050,7 +2880,8 @@ mod schema_validation_dispatch_tests {
         }
         // No write to real preferences: test the advertised validator directly.
         let tool = handler
-            .ctx
+            .inner
+            .context()
             .router
             .get_tool("save_user_config")
             .await
@@ -6645,7 +5476,7 @@ mod call_tool_tests {
     }
 
     async fn listed(handler: &McpHandler) -> usize {
-        handler.ctx.router.active_tools().await.len()
+        handler.inner.context().router.active_tools().await.len()
     }
 
     async fn find_tools_request(handler: &McpHandler, method: &str, params: Value) -> Value {
@@ -6826,7 +5657,7 @@ mod call_tool_tests {
             (json!({"query": "board", "limit": 0}), "limit"),
             (json!({"query": "board", "limit": 51}), "limit"),
         ] {
-            let result = meta_tools::handle_meta_tool("find_tools", &args, &handler.ctx)
+            let result = meta_tools::handle_meta_tool("find_tools", &args, handler.inner.context())
                 .await
                 .unwrap();
             let body: Value = serde_json::from_str(text(&result)).unwrap();
@@ -6862,7 +5693,8 @@ mod call_tool_tests {
     async fn runs_a_tool_whose_toolset_is_not_loaded() {
         let handler = lazy_handler().await;
         assert!(!handler
-            .ctx
+            .inner
+            .context()
             .router
             .active_names()
             .await
@@ -6878,14 +5710,15 @@ mod call_tool_tests {
             .await;
         assert_eq!(listed(&handler).await, before, "tools/list must not change");
         assert!(!handler
-            .ctx
+            .inner
+            .context()
             .router
             .active_names()
             .await
             .iter()
             .any(|name| name == "templates"));
 
-        handler.ctx.router.load("templates").await;
+        handler.inner.context().router.load("templates").await;
         let (direct, direct_status, direct_kind) = handler
             .dispatch_tool("get_template", &json!({ "template_id": "usb_c_5v_sink" }))
             .await;
@@ -6950,7 +5783,7 @@ mod call_tool_tests {
         }))
         .unwrap();
         handler.execute_tool(&params).await;
-        let recent = handler.observer.recent(1).await;
+        let recent = handler.observer().recent(1).await;
         assert_eq!(recent[0].tool, "list_template_categories");
         assert_eq!(recent[0].toolset.as_deref(), Some("templates"));
     }
@@ -7094,7 +5927,7 @@ mod jsonrpc_notification_tests {
     async fn notification_tools_call_is_ignored_without_side_effects() {
         let handler = handler().await;
         assert!(
-            !handler.ctx.router.is_active("manufacturing").await,
+            !handler.inner.context().router.is_active("manufacturing").await,
             "manufacturing should start unloaded so load_toolset produces an observable side effect"
         );
 
@@ -7113,7 +5946,12 @@ mod jsonrpc_notification_tests {
             "id-less tools/call must not receive a response: {response:?}"
         );
         assert!(
-            !handler.ctx.router.is_active("manufacturing").await,
+            !handler
+                .inner
+                .context()
+                .router
+                .is_active("manufacturing")
+                .await,
             "id-less tools/call must not execute the tool or mutate server state"
         );
 
@@ -7133,7 +5971,12 @@ mod jsonrpc_notification_tests {
         assert_eq!(resp.id, json!(9));
         assert!(resp.error.is_none(), "{resp:?}");
         assert!(
-            handler.ctx.router.is_active("manufacturing").await,
+            handler
+                .inner
+                .context()
+                .router
+                .is_active("manufacturing")
+                .await,
             "tools/call with id should have loaded manufacturing"
         );
     }

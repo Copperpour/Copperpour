@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-pub(crate) const MAX_HIERARCHY_DEPTH: usize = 20;
+pub(crate) use crate::tools::MAX_HIERARCHY_DEPTH;
 pub(super) fn parent_dir(sch_path: &Path) -> PathBuf {
     copperpour_sexp::writer::parent_directory(sch_path).to_path_buf()
 }

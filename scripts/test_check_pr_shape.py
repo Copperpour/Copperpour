@@ -123,6 +123,12 @@ class MigrationNote(unittest.TestCase):
         body = "No issue: <reason>\nAPI migration: none: <reason>\n"
         self.assertEqual(len(problems(body, [TOOL])), 2)
 
+    def test_tool_api_change_without_note_fails(self):
+        api_file = "M\tcrates/copperpour-tool-api/src/mcp/handler.rs"
+        found = problems(self.BODY, [api_file])
+        self.assertEqual(len(found), 1)
+        self.assertIn("handler.rs", found[0])
+
     def test_test_only_and_other_crates_need_no_note(self):
         files = [
             "M\tcrates/copperpour-core/src/tools/sch_components/native_dnp_tests.rs",

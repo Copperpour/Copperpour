@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/copperpour",
     "crates/copperpour-core",
+    "crates/copperpour-tool-api",
     "crates/copperpour-sexp",
     "crates/copperpour-ipc",
     "crates/copperpour-schematic-editor",
@@ -100,6 +101,7 @@ copperpour-sexp = { path = "crates/copperpour-sexp" }
 copperpour-ipc = { path = "crates/copperpour-ipc" }
 # Members choose its features: see crates/copperpour/Cargo.toml (#210).
 copperpour-core = { path = "crates/copperpour-core", default-features = false }
+copperpour-tool-api = { path = "crates/copperpour-tool-api" }
 copperpour-schematic-editor = { path = "crates/copperpour-schematic-editor" }
 copperpour-render = { path = "crates/copperpour-render" }
 copperpour-viewer = { path = "crates/copperpour-viewer" }

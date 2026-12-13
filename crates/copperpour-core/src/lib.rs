@@ -1,21 +1,27 @@
-pub mod app_dirs;
+pub use copperpour_tool_api::app_dirs;
 #[cfg(feature = "freerouting")]
 pub(crate) mod autorouting;
-pub mod config_resolution;
-pub mod design_hash;
+pub use copperpour_tool_api::config_resolution;
+#[cfg(test)]
+mod core_contract_tests;
+pub use copperpour_tool_api::design_hash;
 pub(crate) mod fab;
 pub mod guidance;
-pub(crate) mod hex;
+pub(crate) use copperpour_tool_api::hex;
 pub mod issue_reporting;
 #[cfg(feature = "freerouting")]
 pub(crate) mod java_runtime;
-pub mod kicad_install;
+pub mod kicad_install {
+    pub use copperpour_tool_api::kicad_install::{
+        find_cli, find_gui, gui_or_default, pcb_editor_or_default, share_roots,
+    };
+}
 pub mod mcp;
 pub(crate) mod model_3d;
 pub(crate) mod native_specctra_bridge;
-pub mod observability;
-pub mod outcome;
-pub mod progress;
+pub use copperpour_tool_api::observability;
+pub use copperpour_tool_api::outcome;
+pub use copperpour_tool_api::progress;
 pub mod router;
 pub(crate) mod runtime_info;
 pub(crate) mod sourcing;

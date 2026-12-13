@@ -232,9 +232,10 @@ fn no_file_quotes_a_stale_toolset_count() {
 
     // The router's own doc comments make this claim too — `meta_tools.rs` said
     // "all 18 toolsets" — so sweep those sources alongside the documents.
-    for path in text_files(&repo_root()).into_iter().chain(rust_sources(
-        &repo_root().join("crates/copperpour-core/src/router"),
-    )) {
+    let routers = ["copperpour-core", "copperpour-tool-api"]
+        .into_iter()
+        .flat_map(|name| rust_sources(&repo_root().join("crates").join(name).join("src/router")));
+    for path in text_files(&repo_root()).into_iter().chain(routers) {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };

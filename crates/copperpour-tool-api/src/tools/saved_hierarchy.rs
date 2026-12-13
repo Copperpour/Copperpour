@@ -1,7 +1,7 @@
 //! Reading a saved schematic hierarchy off disk in eeschema's own walk order:
 //! per-file page records, instance paths and page-number ordering.
 
-use super::sheet_files::MAX_HIERARCHY_DEPTH;
+use super::MAX_HIERARCHY_DEPTH;
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use copperpour_sexp::{parse_sexp, read_consistent, SexpNode};
 use std::collections::{HashMap, HashSet};
@@ -14,7 +14,7 @@ const SHEET_INSTANCES_IN_SHEETS: u64 = 20221110;
 
 /// One schematic file of a saved hierarchy, read once however often it is
 /// instanced.
-pub(crate) struct SavedSheetFile {
+pub struct SavedSheetFile {
     /// The path as the walk reached it: the root as given, then each parent's
     /// directory joined with its `Sheetfile`.
     pub path: PathBuf,
@@ -24,7 +24,7 @@ pub(crate) struct SavedSheetFile {
 }
 
 /// One sheet instance: the `(path …)` a placed symbol of its file records.
-pub(crate) struct SavedSheetInstance {
+pub struct SavedSheetInstance {
     pub path: String,
     /// Index into [`SavedHierarchy::files`].
     pub file: usize,
@@ -39,7 +39,7 @@ pub(crate) struct SavedSheetInstance {
 }
 
 /// Every sheet instance under a root, in eeschema's `Hierarchy()` order.
-pub(crate) struct SavedHierarchy {
+pub struct SavedHierarchy {
     pub root_uuid: String,
     /// `files[0]` is the root.
     pub files: Vec<SavedSheetFile>,
@@ -47,7 +47,7 @@ pub(crate) struct SavedHierarchy {
 }
 
 #[derive(Debug)]
-pub(crate) enum SavedHierarchyError {
+pub enum SavedHierarchyError {
     /// A sheet file the hierarchy names does not exist.
     Missing { path: PathBuf },
     /// A file that cannot be read, parsed or walked as a hierarchy.
@@ -55,7 +55,7 @@ pub(crate) enum SavedHierarchyError {
 }
 
 impl SavedHierarchyError {
-    pub(crate) fn into_tool_result(self) -> CallToolResult {
+    pub fn into_tool_result(self) -> CallToolResult {
         match self {
             Self::Missing { path } => CallToolResult::error_kind(
                 ToolErrorKind::file_not_found(&path),
@@ -80,7 +80,7 @@ impl SavedHierarchyError {
 /// or unparsable file, a sheet block without a uuid, `Sheetfile` or position,
 /// a repeated sheet uuid, a cycle, or more than [`MAX_HIERARCHY_DEPTH`] levels
 /// is an error, never a skipped subtree.
-pub(crate) fn load_saved_hierarchy(root: &Path) -> Result<SavedHierarchy, SavedHierarchyError> {
+pub fn load_saved_hierarchy(root: &Path) -> Result<SavedHierarchy, SavedHierarchyError> {
     let mut files = Vec::new();
     let mut by_canonical = HashMap::new();
     let root_file = load_saved_sheet_file(root, &mut files, &mut by_canonical)?;
@@ -134,7 +134,7 @@ pub(crate) fn load_saved_hierarchy(root: &Path) -> Result<SavedHierarchy, SavedH
 /// page order, as eeschema does on load. In page order, the first instance to
 /// carry a page keeps it; an empty or repeated one is given the lowest positive
 /// integer no instance records and none has been given.
-pub(super) fn saved_sheet_instances(
+pub fn saved_sheet_instances(
     visits: Vec<(String, usize, Option<String>)>,
 ) -> Vec<SavedSheetInstance> {
     let recorded: Vec<&str> = visits
@@ -314,7 +314,7 @@ fn walk_saved_sheet(
 
 /// A saved page record as eeschema keeps it: carriage returns, line feeds,
 /// tabs and spaces removed, and an empty record read as `#`.
-pub(super) fn read_page_number(page: &str) -> String {
+pub fn read_page_number(page: &str) -> String {
     if page.is_empty() {
         return "#".to_string();
     }
@@ -325,13 +325,13 @@ pub(super) fn read_page_number(page: &str) -> String {
 
 /// The page as an `i64` when the whole text is a decimal integer, optionally
 /// signed.
-pub(super) fn page_as_integer(page: &str) -> Option<i64> {
+pub fn page_as_integer(page: &str) -> Option<i64> {
     page.parse().ok()
 }
 
 /// Orders sheet page numbers as eeschema does: integer pages first, by value,
 /// then every other page in natural order.
-pub(super) fn compare_page_numbers(a: &str, b: &str) -> std::cmp::Ordering {
+pub fn compare_page_numbers(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering::{Greater, Less};
     match (page_as_integer(a), page_as_integer(b)) {
         (Some(x), Some(y)) => x.cmp(&y),
@@ -343,7 +343,7 @@ pub(super) fn compare_page_numbers(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// Case-sensitive natural order: ASCII digit runs met in both strings compare
 /// by value, everything else by code point, and a prefix sorts first.
-pub(crate) fn natural_compare(a: &str, b: &str) -> std::cmp::Ordering {
+pub fn natural_compare(a: &str, b: &str) -> std::cmp::Ordering {
     let digits = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
     let (mut a, mut b) = (a, b);
     loop {

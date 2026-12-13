@@ -6,6 +6,8 @@
 //! the same or next session so they can choose to send, discard, always send,
 //! or never ask.
 
+#[cfg(feature = "issue-reporting")]
+use crate::tools::ContextInternals;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "issue-reporting")]
 use std::collections::{BTreeMap, HashSet};
@@ -3078,6 +3080,98 @@ mod imp {
 
 #[cfg(feature = "issue-reporting")]
 pub use imp::*;
+
+#[cfg(feature = "issue-reporting")]
+struct IssueReporterSlot(std::sync::RwLock<std::sync::Arc<IssueReporter>>);
+
+#[cfg(feature = "issue-reporting")]
+impl IssueReporterSlot {
+    fn get(&self) -> std::sync::Arc<IssueReporter> {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set(&self, reporter: std::sync::Arc<IssueReporter>) {
+        let previous = {
+            let mut guard = self
+                .0
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::replace(&mut *guard, reporter)
+        };
+        drop(previous);
+    }
+}
+
+#[cfg(feature = "issue-reporting")]
+impl copperpour_tool_api::hooks::IssueReportingHook<crate::router::ToolRouter>
+    for IssueReporterSlot
+{
+    fn on_initialize(&self) {
+        let _ = self.get().drain_pending_if_automatic();
+    }
+
+    fn capture_tool_error(
+        &self,
+        ctx: &crate::tools::ToolContext,
+        tool: &str,
+        error_kind: &str,
+        message: &str,
+        recent_calls: &[crate::observability::CallRecord],
+    ) -> Option<serde_json::Value> {
+        let (kicad_version, kicad_cli_version) =
+            crate::runtime_info::prerequisites::for_context(ctx).cached_kicad_versions();
+        let sanitized = recent_calls.iter().map(SanitizedCallRecord::from).collect();
+        self.get().capture_tool_error(
+            tool,
+            error_kind,
+            message,
+            kicad_version,
+            kicad_cli_version,
+            sanitized,
+        )
+    }
+
+    fn take_pending_notice(&self) -> Option<serde_json::Value> {
+        self.get().take_pending_notice_for_tool_result()
+    }
+}
+
+#[cfg(feature = "issue-reporting")]
+pub(crate) fn reporting_hook(
+    ctx: &crate::tools::ToolContext,
+) -> std::sync::Arc<dyn copperpour_tool_api::hooks::IssueReportingHook<crate::router::ToolRouter>> {
+    ctx.get_or_init_extension_with(|| {
+        let reporter = IssueReporter::in_memory(
+            IssueReportingConfig::default(),
+            "unknown".to_string(),
+            ctx.config.project_dir.clone(),
+        );
+        IssueReporterSlot(std::sync::RwLock::new(std::sync::Arc::new(reporter)))
+    })
+}
+
+#[cfg(feature = "issue-reporting")]
+impl copperpour_tool_api::tools::ContextIssueReporter for crate::router::ToolRouter {
+    type Reporter = IssueReporter;
+
+    fn issue_reporter(ctx: &crate::tools::ToolContext) -> std::sync::Arc<IssueReporter> {
+        ctx.extension::<IssueReporterSlot>()
+            .expect("core context installs a reporter slot")
+            .get()
+    }
+
+    fn set_issue_reporter(
+        ctx: &crate::tools::ToolContext,
+        reporter: std::sync::Arc<IssueReporter>,
+    ) {
+        ctx.extension::<IssueReporterSlot>()
+            .expect("core context installs a reporter slot")
+            .set(reporter);
+    }
+}
 
 #[cfg(test)]
 mod config_tests {

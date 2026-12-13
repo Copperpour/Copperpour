@@ -693,7 +693,7 @@ of `tools/list`. The server behaves the same for every client:
   client's `clientInfo.name` starts with `claude-ai` or `local-agent-mode-`, the
   two Claude Desktop connections seen not to offer tools loaded later
   (`CLIENTS_THAT_CACHE_TOOL_LIST` in
-  `crates/copperpour-core/src/mcp/handler.rs`).
+  `crates/copperpour-tool-api/src/mcp/handler.rs`).
 - `initialize` declares `tools.listChanged`. `load_toolset` and `unload_toolset`
   send `notifications/tools/list_changed` over stdio and over the HTTP SSE
   stream, and the next `tools/list` has the change. The server cannot see

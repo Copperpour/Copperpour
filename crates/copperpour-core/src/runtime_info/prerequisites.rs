@@ -2,7 +2,7 @@
 //! their own targets at the point of use.
 
 use super::{display_path, ipc_block, probe_command_version, VersionCommand, VersionProbe};
-use crate::tools::{IpcEndpoint, IpcEndpointOrigin, ToolContext};
+use crate::tools::{ContextInternals, IpcEndpoint, IpcEndpointOrigin, ToolContext};
 use copperpour_ipc::client::HealthProbePayloadError;
 use copperpour_ipc::gen::kiapi::common::ApiStatusCode;
 use copperpour_ipc::{unreachable_reason, ApiStatusError, IpcEditorKind};
@@ -32,13 +32,18 @@ pub(super) struct Assessment {
     pub(super) legacy_cli: Value,
 }
 
+pub(crate) fn for_context(ctx: &ToolContext) -> Arc<PrerequisiteHealth> {
+    ctx.get_or_init_extension::<PrerequisiteHealth>()
+}
+
 impl PrerequisiteHealth {
     pub(crate) fn start(
         ctx: Arc<ToolContext>,
         endpoint_source: &'static str,
         endpoint: IpcEndpoint,
     ) {
-        ctx.prerequisite_health.startup.get_or_init(|| {
+        let health = for_context(&ctx);
+        health.startup.get_or_init(|| {
             let (sender, report) = watch::channel(None);
             let ctx = ctx.clone();
             // A client's request may be canceled independently of startup.

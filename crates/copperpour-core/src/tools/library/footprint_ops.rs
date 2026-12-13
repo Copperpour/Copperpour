@@ -1933,33 +1933,7 @@ pub(super) fn invalid_library_argument(field: &str, reason: impl Into<String>) -
     )
 }
 
-pub(crate) fn skip_sexp_token(source: &str, mut index: usize) -> Option<(usize, usize)> {
-    let bytes = source.as_bytes();
-    while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
-        index += 1;
-    }
-    let start = index;
-    if bytes.get(index) == Some(&b'"') {
-        index += 1;
-        while index < bytes.len() {
-            if bytes[index] == b'\\' {
-                index += 2;
-            } else if bytes[index] == b'"' {
-                return Some((start, index + 1));
-            } else {
-                index += 1;
-            }
-        }
-        return None;
-    }
-    while bytes
-        .get(index)
-        .is_some_and(|byte| !byte.is_ascii_whitespace() && *byte != b')')
-    {
-        index += 1;
-    }
-    (index > start).then_some((start, index))
-}
+pub(crate) use crate::tools::skip_sexp_token;
 
 fn pad_shape_range(pad_block: &str) -> Option<(usize, usize)> {
     let open = pad_block.find('(')? + 1;

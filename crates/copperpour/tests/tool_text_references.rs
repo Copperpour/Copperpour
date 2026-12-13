@@ -27,9 +27,12 @@ const NOT_TOOLS: &[&str] = &[
 ];
 
 fn source_files() -> Vec<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../copperpour-core/src");
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut files = Vec::new();
-    let mut stack = vec![root];
+    let mut stack = vec![
+        crates.join("copperpour-core/src"),
+        crates.join("copperpour-tool-api/src"),
+    ];
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).unwrap().flatten() {
             let path = entry.path();
@@ -41,10 +44,7 @@ fn source_files() -> Vec<PathBuf> {
         }
     }
     files.sort();
-    assert!(
-        !files.is_empty(),
-        "no copperpour-core sources found to check"
-    );
+    assert!(!files.is_empty(), "no tool sources found to check");
     files
 }
 

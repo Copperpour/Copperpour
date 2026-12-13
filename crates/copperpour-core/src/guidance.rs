@@ -52,19 +52,8 @@ pub fn build_version_label() -> String {
     )
 }
 
-pub trait GuidanceProbe: Send + Sync {
-    /// The `guidance` block of `get_installation_info`.
-    fn detail(&self) -> Value;
-    /// A pending drift notice for `initialize` instructions without consuming
-    /// it or recording `.guidance-checked-<client>` before a tool call runs (#722).
-    fn peek_notice(&self) -> Option<String> {
-        self.take_notice()
-    }
-    /// A notice for the model when installed guidance differs from the bundle
-    /// this server carries. Consumed and recorded on the first eligible tool
-    /// call of a session, so a later call or a later start gets `None`.
-    fn take_notice(&self) -> Option<String>;
-}
+pub use copperpour_tool_api::hooks::GuidanceProbe;
+pub(crate) use copperpour_tool_api::hooks::ResourceRequestError;
 
 /// Small, always-present rules; full workflows are fetched on demand.
 #[cfg(feature = "issue-reporting")]
@@ -177,15 +166,6 @@ fn resource_content(doc: Document) -> Value {
         "mimeType": "text/markdown",
         "text": doc.text
     }]})
-}
-
-/// Typed only for resource dispatch; unrelated MCP errors retain their contract.
-#[derive(Debug, thiserror::Error)]
-#[error("{message}")]
-pub(crate) struct ResourceRequestError {
-    pub code: i32,
-    pub message: String,
-    pub data: Option<Value>,
 }
 
 fn invalid_params(message: &str) -> ResourceRequestError {

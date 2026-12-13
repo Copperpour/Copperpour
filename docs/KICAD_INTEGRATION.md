@@ -120,10 +120,11 @@ net expansion remains unsupported until one stable destination can be proven.
 ## Board-State Source Contract
 
 Every registered MCP tool accepting `board` declares an executable, test-enforced
-`BoardAccess` classification (`crates/copperpour-core/src/tools/mod.rs`, checked by
-`reliability_contract_board_access_inventory_is_complete` in `tools/board_source.rs`), and read-only board
-source selection runs through one shared module,
-`crates/copperpour-core/src/tools/board_source.rs`.
+`BoardAccess` classification (`crates/copperpour-tool-api/src/tools/mod.rs`, checked by
+`reliability_contract_board_access_inventory_is_complete` in
+`crates/copperpour-core/src/core_contract_tests.rs`), and read-only board source
+selection runs through one shared module,
+`crates/copperpour-tool-api/src/tools/board_source.rs`.
 
 ### Eligible read-only tools (`board_source`)
 
@@ -200,7 +201,7 @@ after commit.
 
 ## `kicad-cli`
 
-`crates/copperpour-core/src/tools/cli.rs` is the shared subprocess and result parser
+`crates/copperpour-tool-api/src/tools/cli.rs` is the shared subprocess and result parser
 for ERC, DRC, exports, and rendering. Callers should use it rather than build
 ad-hoc command lines.
 

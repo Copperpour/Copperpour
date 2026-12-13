@@ -94,9 +94,9 @@ definition or the rule is what needs review.
 
 ## Tests using this fixture
 
-- `crates/copperpour-core/src/tools/cli.rs`, module `drc_ownership_tests` — parses
+- `crates/copperpour-tool-api/src/tools/cli.rs`, module `drc_ownership_tests` — parses
   the committed pair and asserts the ownership of every item. No `kicad-cli`.
-- `crates/copperpour-core/src/tools/cli.rs`,
+- `crates/copperpour-tool-api/src/tools/cli.rs`,
   `run_drc_enriches_items_from_the_board_it_ran_on` — `#[ignore]`d, needs a real
   `kicad-cli` on PATH. Copies the board to a temp directory, runs the real
   `pcb drc`, and asserts ownership on whatever KiCad reports that run. It does
