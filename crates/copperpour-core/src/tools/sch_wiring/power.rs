@@ -886,7 +886,10 @@ pub(super) async fn handle_add_power_symbol(
 
     // One read serves both the pin lookup and the edit, so the pin cannot
     // come from a revision other than the one the write is checked against.
-    let content = read_consistent(&sch_path)?;
+    let (_content, tree, mut sch) = match crate::tools::load_schematic_or_refusal(&sch_path)? {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
     let mut pin_tree = None;
     let mut pin_obstacles = None;
     let site = match selector {
@@ -895,7 +898,6 @@ pub(super) async fn handle_add_power_symbol(
             reference,
             pin_number,
         } => {
-            let tree = parse_sexp(&content)?;
             let placed = if length == 0.0 {
                 PlacedPins::new(&tree)
             } else {
@@ -933,7 +935,6 @@ pub(super) async fn handle_add_power_symbol(
             site
         }
     };
-    let mut sch = cse::Schematic::from_source(&sch_path, content)?;
     let context = match crate::tools::sheet_instance_context(&sch_path, &mut sch) {
         Ok(context) => context,
         Err(error) => return Ok(error.into_tool_result()),
@@ -1474,11 +1475,12 @@ pub(crate) async fn handle_batch_add_power_symbol(
         Err(e) => return Ok(e),
     };
 
-    let content = read_consistent(&sch_path)?;
-    let tree = parse_sexp(&content)?;
+    let (_content, tree, mut sch) = match crate::tools::load_schematic_or_refusal(&sch_path)? {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
     // Ownership first, like the other placers: an unowned sheet is a
     // conflict whatever pins were named.
-    let mut sch = cse::Schematic::from_source(&sch_path, content)?;
     let context = match crate::tools::sheet_instance_context(&sch_path, &mut sch) {
         Ok(context) => context,
         Err(error) => return Ok(error.into_tool_result()),

@@ -2282,6 +2282,138 @@ fn classify_required_file_read(
     }
 }
 
+/// Bound a parse diagnostic to 200 characters, matching the schematic
+/// analysis readers, so a deeply nested or truncated sheet cannot push an
+/// unbounded error string into a refusal.
+pub(crate) fn bound_parse_reason(reason: &str) -> String {
+    const MAX_PARSE_REASON_CHARS: usize = 200;
+    if reason.chars().count() <= MAX_PARSE_REASON_CHARS {
+        return reason.to_owned();
+    }
+    let truncated: String = reason.chars().take(MAX_PARSE_REASON_CHARS).collect();
+    format!("{truncated}...")
+}
+
+pub(crate) fn is_directory_read_error(
+    path: &std::path::Path,
+    error: &copperpour_sexp::SexpError,
+) -> bool {
+    match error {
+        copperpour_sexp::SexpError::Io(error) => match error.kind() {
+            std::io::ErrorKind::IsADirectory => true,
+            // An unreadable directory, or one opened as a file on Windows, can give access denied.
+            std::io::ErrorKind::PermissionDenied => path.is_dir(),
+            _ => false,
+        },
+        // Paths such as `.` and filesystem roots have no document filename.
+        copperpour_sexp::SexpError::InvalidValue(_) if path.file_name().is_none() => path.is_dir(),
+        _ => false,
+    }
+}
+
+/// Read and parse a saved schematic sheet, returning its source and tree
+/// together so both come from the exact revision the caller acts on. A
+/// missing sheet is `file_not_found`, a directory is `invalid_argument` on
+/// `schematic`, and a non-UTF-8, unparseable, or non-`kicad_sch` sheet is
+/// `malformed_file` (#1416). This is the one staged read behind both the
+/// schematic analysis readers and [`load_schematic_or_refusal`], so they
+/// cannot classify the same damaged sheet differently.
+///
+/// A lock-stage failure propagates as `Err` (`handler_error`, captured),
+/// even when it is `NotFound`: an unusable lock state root (for example
+/// `COPPERPOUR_STATE_DIR` under `/proc`) fails `create_dir_all` with ENOENT
+/// for a sheet that exists, so classifying it would report a missing sheet
+/// that is present and keep the failure out of issue capture. Other I/O
+/// errors propagate the same way, as in [`read_file_or_refusal`].
+///
+/// Do **not** use this helper for post-write readback: a failure after
+/// replacement must return `mutation_outcome_uncertain`, not a refusal.
+pub(crate) fn load_schematic_tree_or_refusal(
+    path: &std::path::Path,
+) -> anyhow::Result<Result<(String, copperpour_sexp::SexpNode), CallToolResult>> {
+    let read = match copperpour_sexp::read_consistent_with_stage(path) {
+        Err(copperpour_sexp::DocumentReadError::Lock(error)) => return Err(error.into()),
+        Err(copperpour_sexp::DocumentReadError::Document(error))
+            if is_directory_read_error(path, &error) =>
+        {
+            return Ok(Err(invalid_arg(
+                "schematic",
+                &format!(
+                    "expected a schematic file, got a directory: '{}'",
+                    path.display()
+                ),
+            )));
+        }
+        read => read.map_err(copperpour_sexp::SexpError::from),
+    };
+    let content =
+        match classify_required_file_read(read, path, "Schematic", "Cannot read schematic")? {
+            Ok(content) => content,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+    let tree = match copperpour_sexp::parse_sexp(&content) {
+        Ok(tree) => tree,
+        Err(error) => {
+            return Ok(Err(sch_components::malformed_schematic_error(
+                path,
+                format!(
+                    "Cannot parse schematic '{}': {}",
+                    path.display(),
+                    bound_parse_reason(&error.to_string())
+                ),
+            )));
+        }
+    };
+    if tree.head() != Some("kicad_sch") {
+        return Ok(Err(sch_components::malformed_schematic_error(
+            path,
+            format!(
+                "Cannot read schematic '{}': expected a (kicad_sch ...) document",
+                path.display()
+            ),
+        )));
+    }
+    Ok(Ok((content, tree)))
+}
+
+/// Read and parse a saved schematic sheet for a mutation handler, returning
+/// its source, tree, and model together so the model is proven against the
+/// exact revision the caller writes back. Sheet classifications and lock
+/// propagation are [`load_schematic_tree_or_refusal`]'s; this adds the
+/// `Schematic` model, whose failure on an already-parsed `kicad_sch` tree
+/// is also `malformed_file`.
+///
+/// Do **not** use this helper for post-write readback: a failure after
+/// replacement must return `mutation_outcome_uncertain`, not a refusal.
+pub(crate) fn load_schematic_or_refusal(
+    path: &std::path::Path,
+) -> anyhow::Result<
+    Result<
+        (
+            String,
+            copperpour_sexp::SexpNode,
+            copperpour_schematic_editor::Schematic,
+        ),
+        CallToolResult,
+    >,
+> {
+    let (content, tree) = match load_schematic_tree_or_refusal(path)? {
+        Ok(pair) => pair,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    match copperpour_schematic_editor::Schematic::from_source(path, content.clone()) {
+        Ok(sch) => Ok(Ok((content, tree, sch))),
+        Err(error) => Ok(Err(sch_components::malformed_schematic_error(
+            path,
+            format!(
+                "Cannot parse schematic '{}': {}",
+                path.display(),
+                bound_parse_reason(&error.to_string())
+            ),
+        ))),
+    }
+}
+
 /// Classify a [`copperpour_sexp::SexpError::Io`] anywhere in `error`'s cause
 /// chain as `file_not_found` (`NotFound`) or `malformed_file` (`InvalidData`).
 ///

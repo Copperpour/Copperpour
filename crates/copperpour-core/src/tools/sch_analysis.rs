@@ -18,18 +18,16 @@ use crate::tools::{
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::{
     geometry::{point_on_segment, points_coincident},
-    parse_sexp,
     schematic::{
         extract_all_net_labels, extract_buses, extract_labels, extract_sheet_pins,
         extract_symbol_instances, extract_wires, find_lib_symbol, parse_at,
         symbol_geometry_for_instance, Label, LabelKind, LibPin, SymbolBounds, SymbolInstance, Wire,
     },
     text_bounds::{text_extents, TextExtent, TextOwner},
-    DocumentReadError, SexpError, SexpNode,
+    SexpNode,
 };
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::io::ErrorKind;
 use std::path::Path;
 
 pub fn tools() -> Vec<ToolDef> {
@@ -211,78 +209,16 @@ pub fn tools() -> Vec<ToolDef> {
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
 
-const MAX_PARSE_REASON_CHARS: usize = 200;
-
-fn bound_parse_reason(reason: &str) -> String {
-    if reason.chars().count() <= MAX_PARSE_REASON_CHARS {
-        return reason.to_owned();
-    }
-    let truncated: String = reason.chars().take(MAX_PARSE_REASON_CHARS).collect();
-    format!("{truncated}...")
-}
-
-/// Read and parse a saved KiCad schematic sheet, classifying missing files as
-/// `file_not_found` and non-UTF-8, unparseable, or non-`kicad_sch` files as
-/// `malformed_file`. A directory is `invalid_argument` only when the document
-/// read fails on the directory; a failed lock is handled as before.
+/// Read and parse a saved KiCad schematic sheet through the shared
+/// [`crate::tools::load_schematic_tree_or_refusal`], classifying missing
+/// files as `file_not_found` and non-UTF-8, unparseable, or non-`kicad_sch`
+/// files as `malformed_file`. A directory is `invalid_argument` only when
+/// the document read fails on the directory; a lock-stage failure
+/// propagates as `Err` (`handler_error`) there, never as a missing sheet.
 fn read_schematic_or_refusal(sch_path: &Path) -> anyhow::Result<Result<SexpNode, CallToolResult>> {
-    let read = match copperpour_sexp::read_consistent_with_stage(sch_path) {
-        Err(DocumentReadError::Document(error)) if is_directory_read_error(sch_path, &error) => {
-            return Ok(Err(invalid_arg(
-                "schematic",
-                &format!(
-                    "expected a schematic file, got a directory: '{}'",
-                    sch_path.display()
-                ),
-            )));
-        }
-        read => read.map_err(SexpError::from),
-    };
-    let content = match super::classify_required_file_read(
-        read,
-        sch_path,
-        "Schematic",
-        "Cannot read schematic",
-    )? {
-        Ok(content) => content,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    let tree = match parse_sexp(&content) {
-        Ok(tree) => tree,
-        Err(error) => {
-            return Ok(Err(malformed_schematic_error(
-                sch_path,
-                format!(
-                    "Cannot parse schematic '{}': {}",
-                    sch_path.display(),
-                    bound_parse_reason(&error.to_string())
-                ),
-            )));
-        }
-    };
-    if tree.head() != Some("kicad_sch") {
-        return Ok(Err(malformed_schematic_error(
-            sch_path,
-            format!(
-                "Cannot read schematic '{}': expected a (kicad_sch ...) document",
-                sch_path.display()
-            ),
-        )));
-    }
-    Ok(Ok(tree))
-}
-
-fn is_directory_read_error(path: &Path, error: &SexpError) -> bool {
-    match error {
-        SexpError::Io(error) => match error.kind() {
-            ErrorKind::IsADirectory => true,
-            // An unreadable directory, or one opened as a file on Windows, can give access denied.
-            ErrorKind::PermissionDenied => path.is_dir(),
-            _ => false,
-        },
-        // Paths such as `.` and filesystem roots have no document filename.
-        SexpError::InvalidValue(_) if path.file_name().is_none() => path.is_dir(),
-        _ => false,
+    match crate::tools::load_schematic_tree_or_refusal(sch_path)? {
+        Ok((_content, tree)) => Ok(Ok(tree)),
+        Err(refusal) => Ok(Err(refusal)),
     }
 }
 
@@ -4790,6 +4726,7 @@ mod unresolved_symbol_tests {
 #[cfg(test)]
 mod schematic_read_refusal_tests {
     use super::*;
+    use crate::tools::bound_parse_reason;
     use serde_json::json;
 
     const ECC83_BYTES: &[u8] = include_bytes!("../../tests/fixtures/ecc83_multiunit.kicad_sch");

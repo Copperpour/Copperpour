@@ -7,9 +7,7 @@ use crate::tools::opt_u32;
 use crate::tools::require_array;
 use crate::tools::sch_components::place_one_component;
 use crate::tools::sch_components::placed_component_readback;
-use copperpour_schematic_editor as cse;
 use copperpour_sexp::geometry::snap_point;
-use copperpour_sexp::writer::read_consistent;
 use copperpour_sexp::writer::write_atomic_if_unchanged;
 use serde_json::json;
 use serde_json::Value;
@@ -34,8 +32,11 @@ pub(super) async fn handle_batch_place_components(
         Err(error) => return Ok(error),
     };
 
-    let before_source = read_consistent(&sch_path)?;
-    let mut sch = cse::Schematic::from_source(&sch_path, before_source.clone())?;
+    let (before_source, _tree, mut sch) = match crate::tools::load_schematic_or_refusal(&sch_path)?
+    {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
     let context = match crate::tools::sheet_instance_context(&sch_path, &mut sch) {
         Ok(context) => context,
         Err(error) => return Ok(error.into_tool_result()),

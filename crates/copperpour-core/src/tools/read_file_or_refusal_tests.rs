@@ -2,7 +2,8 @@
 //! [`super::read_optional_file_or_refusal`] and their migrated callers (#1127).
 
 use super::{
-    read_file_or_refusal, read_optional_file_or_refusal, sexp_read_refusal_in_chain, ServerConfig,
+    bound_parse_reason, read_file_or_refusal, read_optional_file_or_refusal,
+    sexp_read_refusal_in_chain, ServerConfig,
 };
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
@@ -519,4 +520,291 @@ async fn migrated_tools_preserve_not_found_behavior_via_served_dispatch() {
     let list_body = parse_body(&list_result);
     assert_eq!(list_body["exists"], false);
     assert_eq!(list_body["count"], 0);
+}
+
+fn assert_add_outcome(tool: &str, body: &Value) {
+    if tool == "add_schematic_component" {
+        assert_eq!(body["outcome"]["status"], "failed", "{tool}: {body}");
+        assert_eq!(body["outcome"]["completed"], 0, "{tool}: {body}");
+    }
+}
+
+/// An expected refusal stays out of issue capture: `before` is the pending
+/// list snapshot from `isolated_issue_reporter` (capture on, automatic
+/// sending off, empty store), so equality proves the refusal neither added
+/// a report nor incremented an existing one's count (#1416).
+#[cfg(feature = "issue-reporting")]
+fn assert_refusal_not_captured(
+    reporter: &std::sync::Arc<crate::issue_reporting::IssueReporter>,
+    before: &[crate::issue_reporting::PendingReport],
+    tool: &str,
+) {
+    assert_eq!(
+        reporter.list_pending().as_slice(),
+        before,
+        "{tool}: an expected refusal must not add to or increment issue reports"
+    );
+}
+
+fn placement_calls(path: &Path) -> Vec<(&'static str, Value)> {
+    let sch = path.display().to_string();
+    vec![
+        (
+            "add_schematic_component",
+            json!({"schematic": sch, "lib_id": "Device:R", "x": 100.0, "y": 100.0}),
+        ),
+        (
+            "batch_place_components",
+            json!({"schematic": sch, "components": [{"lib_id": "Device:R", "x": 100.0, "y": 100.0}]}),
+        ),
+        (
+            "add_power_symbol",
+            json!({"schematic": sch, "power_net": "GND", "x": 100.0, "y": 100.0}),
+        ),
+        (
+            "add_power_symbol",
+            json!({"schematic": sch, "power_net": "GND", "reference": "R1", "pin_number": "1"}),
+        ),
+        (
+            "batch_add_power_symbol",
+            json!({"schematic": sch, "power_net": "GND", "pins": [{"reference": "R1", "pin_number": "1"}]}),
+        ),
+    ]
+}
+
+/// #1416: the component placers read the target sheet through
+/// `load_schematic_or_refusal`, so a sheet that is missing, unreadable, or
+/// not a schematic refuses by kind instead of the generic `handler_error`
+/// the raw `read_consistent`/`from_source` propagation produced. Damaged
+/// sheets are derived from the committed KiCad-saved pin-contact fixture.
+/// An isolated issue reporter (capture on, automatic sending off) proves
+/// each refusal stays out of issue capture, so none is a new report or an
+/// increment of an existing one.
+#[tokio::test]
+async fn placement_tools_refuse_unreadable_sheets_by_kind_via_served_dispatch() {
+    let handler = make_handler().await;
+    #[cfg(feature = "issue-reporting")]
+    let (_report_store, reporter, _sent) = crate::test_support::isolated_issue_reporter(&handler);
+    #[cfg(feature = "issue-reporting")]
+    let pending_before = reporter.list_pending();
+    let dir = tempfile::tempdir().unwrap();
+    let fixture_bytes = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pin_contact_kicad10/pin_contact.kicad_sch"),
+    )
+    .unwrap();
+
+    let missing = dir.path().join("missing.kicad_sch");
+
+    let non_utf8 = dir.path().join("non_utf8.kicad_sch");
+    let mut bad_utf8 = Vec::with_capacity(fixture_bytes.len() + 2);
+    bad_utf8.extend_from_slice(&fixture_bytes[..120]);
+    bad_utf8.extend_from_slice(&[0xff, 0xfe]);
+    bad_utf8.extend_from_slice(&fixture_bytes[120..]);
+    std::fs::write(&non_utf8, &bad_utf8).unwrap();
+
+    let truncated = dir.path().join("truncated.kicad_sch");
+    std::fs::write(&truncated, &fixture_bytes[..200]).unwrap();
+
+    let wrong_root = dir.path().join("board.kicad_sch");
+    let board_bytes = std::fs::read(sexp_fixture("ecc83-pp.kicad_pcb")).unwrap();
+    std::fs::write(&wrong_root, &board_bytes).unwrap();
+
+    for (tool, args) in placement_calls(&missing) {
+        let result = call_tool(&handler, tool, args).await;
+        assert!(result.is_error, "{tool} should refuse");
+        let body = parse_body(&result);
+        assert_eq!(body["error"]["kind"], "file_not_found", "{tool}: {body}");
+        assert_eq!(
+            body["error"]["path"],
+            missing.display().to_string(),
+            "{tool}: {body}"
+        );
+        assert_add_outcome(tool, &body);
+        #[cfg(feature = "issue-reporting")]
+        assert_refusal_not_captured(&reporter, &pending_before, tool);
+    }
+    assert!(!missing.exists());
+
+    for (tool, args) in placement_calls(&non_utf8) {
+        let result = call_tool(&handler, tool, args).await;
+        assert!(result.is_error, "{tool} should refuse");
+        let body = parse_body(&result);
+        assert_eq!(body["error"]["kind"], "malformed_file", "{tool}: {body}");
+        assert_eq!(
+            body["error"]["path"],
+            non_utf8.display().to_string(),
+            "{tool}: {body}"
+        );
+        assert!(
+            !body["error"]["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .is_empty(),
+            "{tool}: {body}"
+        );
+        assert_add_outcome(tool, &body);
+        #[cfg(feature = "issue-reporting")]
+        assert_refusal_not_captured(&reporter, &pending_before, tool);
+    }
+    assert_eq!(std::fs::read(&non_utf8).unwrap(), bad_utf8);
+
+    for (tool, args) in placement_calls(&truncated) {
+        let result = call_tool(&handler, tool, args).await;
+        assert!(result.is_error, "{tool} should refuse");
+        let body = parse_body(&result);
+        assert_eq!(body["error"]["kind"], "malformed_file", "{tool}: {body}");
+        assert_eq!(
+            body["error"]["path"],
+            truncated.display().to_string(),
+            "{tool}: {body}"
+        );
+        let reason = body["error"]["reason"].as_str().unwrap_or_default();
+        assert!(
+            reason.contains("offset 200"),
+            "{tool}: expected the real parse failure, got {reason:?}"
+        );
+        assert_add_outcome(tool, &body);
+        #[cfg(feature = "issue-reporting")]
+        assert_refusal_not_captured(&reporter, &pending_before, tool);
+    }
+    assert_eq!(
+        std::fs::read(&truncated).unwrap(),
+        fixture_bytes[..200].to_vec()
+    );
+
+    // A board file named as a schematic must refuse, never be rewritten as
+    // an empty sheet with a component placed on it.
+    for (tool, args) in placement_calls(&wrong_root) {
+        let result = call_tool(&handler, tool, args).await;
+        assert!(result.is_error, "{tool} should refuse");
+        let body = parse_body(&result);
+        assert_eq!(body["error"]["kind"], "malformed_file", "{tool}: {body}");
+        assert_eq!(
+            body["error"]["path"],
+            wrong_root.display().to_string(),
+            "{tool}: {body}"
+        );
+        let reason = body["error"]["reason"].as_str().unwrap_or_default();
+        assert!(
+            reason.contains("kicad_sch"),
+            "{tool}: expected kicad_sch mention: {body}"
+        );
+        assert_add_outcome(tool, &body);
+        #[cfg(feature = "issue-reporting")]
+        assert_refusal_not_captured(&reporter, &pending_before, tool);
+    }
+    assert_eq!(std::fs::read(&wrong_root).unwrap(), board_bytes);
+
+    let empty = dir.path().join("empty.kicad_sch");
+    std::fs::write(&empty, "").unwrap();
+    for (tool, args) in placement_calls(&empty) {
+        let result = call_tool(&handler, tool, args).await;
+        assert!(result.is_error, "{tool} should refuse");
+        let body = parse_body(&result);
+        assert_eq!(body["error"]["kind"], "malformed_file", "{tool}: {body}");
+        assert_eq!(
+            body["error"]["path"],
+            empty.display().to_string(),
+            "{tool}: {body}"
+        );
+        assert_add_outcome(tool, &body);
+        #[cfg(feature = "issue-reporting")]
+        assert_refusal_not_captured(&reporter, &pending_before, tool);
+    }
+    assert_eq!(std::fs::read(&empty).unwrap(), b"");
+
+    for (tool, args) in placement_calls(dir.path()) {
+        let result = call_tool(&handler, tool, args).await;
+        assert!(result.is_error, "{tool} should refuse");
+        let body = parse_body(&result);
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{tool}: {body}");
+        assert_eq!(body["error"]["field"], "schematic", "{tool}: {body}");
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(&dir.path().display().to_string()),
+            "{tool}: expected the directory path in the message: {body}"
+        );
+        assert_add_outcome(tool, &body);
+        #[cfg(feature = "issue-reporting")]
+        assert_refusal_not_captured(&reporter, &pending_before, tool);
+    }
+}
+
+/// A lock-stage failure must propagate (`handler_error`, captured), never
+/// be classified as a missing sheet. An unusable lock state root fails
+/// `create_dir_all` with ENOENT before the document is read, deterministically
+/// on Linux under `/proc`; a child process carries the env override so the
+/// parallel suite never sees it. Both a placer and an analysis reader go
+/// through the one shared loader, so both are checked.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn schematic_lock_failure_propagates_instead_of_file_not_found() {
+    const CHILD: &str = "COPPERPOUR_TEST_SHEET_LOCK_FAILURE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tools::read_file_or_refusal_tests::schematic_lock_failure_propagates_instead_of_file_not_found",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("COPPERPOUR_STATE_DIR", "/proc/copperpour-no-such-state-dir")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let handler = make_handler().await;
+    #[cfg(feature = "issue-reporting")]
+    let (_report_store, reporter, _sent) = crate::test_support::isolated_issue_reporter(&handler);
+    let dir = tempfile::tempdir().unwrap();
+    let fixture_bytes = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pin_contact_kicad10/pin_contact.kicad_sch"),
+    )
+    .unwrap();
+    let sheet = dir.path().join("sheet.kicad_sch");
+    std::fs::write(&sheet, &fixture_bytes).unwrap();
+    let sch = sheet.display().to_string();
+
+    for (tool, args) in [
+        (
+            "add_schematic_component",
+            json!({"schematic": sch, "lib_id": "Device:R", "x": 100.0, "y": 100.0}),
+        ),
+        ("list_schematic_wires", json!({"schematic": sch})),
+    ] {
+        let result = call_tool(&handler, tool, args).await;
+        assert!(result.is_error, "{tool} should fail");
+        let body = parse_body(&result);
+        assert_eq!(
+            body["error"]["kind"], "handler_error",
+            "{tool}: a lock-stage failure must propagate, not refuse as a \
+             missing sheet: {body}"
+        );
+    }
+    #[cfg(feature = "issue-reporting")]
+    assert!(
+        !reporter.list_pending().is_empty(),
+        "a propagated lock failure is captured, unlike an expected refusal"
+    );
+    assert_eq!(std::fs::read(&sheet).unwrap(), fixture_bytes);
+}
+
+#[test]
+fn schematic_parse_reason_is_bounded_at_200_chars() {
+    let exact = "a".repeat(200);
+    assert_eq!(bound_parse_reason(&exact), exact);
+
+    let long = "b".repeat(260);
+    let bounded = bound_parse_reason(&long);
+    assert_eq!(bounded.chars().count(), 203);
+    assert!(bounded.ends_with("..."), "{bounded}");
 }
