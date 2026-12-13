@@ -14,7 +14,7 @@ Compatibility notes for removed or narrowed arguments are recorded in
 ## Overview
 
 - **27 toolsets** organized into 10 categories
-- **307 registered tools** + **12 always-visible meta-tools** = **319 total**
+- **315 registered tools** + **12 always-visible meta-tools** = **327 total**
 - **Discovery pattern**: the server pre-loads only the **starter kit** (`project`, `config`) so baseline `tools/list` costs ~2K tokens instead of ~23K. The LLM reads `list_toolboxes` → calls `load_toolset(name)` to expose additional tools on demand; `unload_toolset(name)` prunes them. `tools/list_changed` is notified on every mutation. If the LLM calls a tool whose toolset isn't loaded, the error names the owning toolset so recovery is a single `load_toolset` hop. `load_toolset` also accepts an array of names to load several toolsets with a single `tools/list` refresh.
 - **Observability**: every `tools/call` is recorded — ring buffer of the last 100 calls + per-tool counters + JSONL at `<copperpour dir>/logs/calls.jsonl`. The LLM self-diagnoses via `get_recent_calls` and `server_stats`.
 
@@ -166,7 +166,7 @@ and Windows servers do not.
 | `add_bus_entry` | Add the 45° tick that connects a wire to a bus. Required — a wire and bus that merely touch are *not* connected. `x`/`y` are the wire-side end; `direction` picks which corner the tick runs to (`down_right` default, `down_left`, `up_right`, `up_left`). |
 | `connect_pins_to_bus` | Fan a set of pins onto a bus: wire stub + bus entry + member label per pin. Bus membership is by name, so the label is part of the connection, not decoration. Supply exactly one of `bus_y` or `bus_x`. An unparseable schematic returns `malformed_file`. |
 
-### `sch_analysis` · 14 tools
+### `sch_analysis` · 15 tools
 **Purpose:** Net connectivity, pin queries, trace paths, and orphan detection.
 **Source:** [`crates/copperpour-core/src/tools/sch_analysis.rs`](crates/copperpour-core/src/tools/sch_analysis.rs)
 
@@ -391,7 +391,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 | `delete_netclass` | Delete a netclass, or one `netclass_patterns` entry by its exact text, in the `.kicad_pro`, as Board Setup does: a deleted class's patterns move to `Default`, and `Default` cannot be deleted. Schematic netclass labels are reported, not edited. Refuses with `file_not_found` if the project is missing and `stale_target` if the selected class or pattern assignment is missing. |
 | `route_differential_pair` | Route a differential pair (two parallel traces with a specified gap). Reports `zone_refill` guidance after success. Returns `editor_unavailable` if the IPC endpoint cannot serve open PCB documents. |
 
-### `pcb_copper` · 5 tools
+### `pcb_copper` · 9 tools
 **Purpose:** Copper edits on the board open in KiCad: create tracks and vias, batch-move existing vias, list the footprints, vias, tracks, arcs and zones in a region, move or turn board items and groups as one rigid block, read or set native pad and via teardrops, and plan stitching for cut-off pour islands.
 **Source:** [`crates/copperpour-core/src/tools/pcb_copper.rs`](crates/copperpour-core/src/tools/pcb_copper.rs)
 
@@ -407,7 +407,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 | `get_teardrop_settings` | Read KiCad's native teardrop settings of the pads and vias on the board open in KiCad 10.0.7 or newer, with each item's UUID, reference, pad number, net and position, the board's teardrop zones by net, and whether it uses legacy teardrops. Filters: `references` (pads only), `nets`, `kinds`; `limit` bounds the list, with `total` and `truncated`. Older or unknown KiCad versions are `unsupported_capability`. |
 | `set_teardrop_settings` | Enable, adjust or disable native teardrops on selected pads and vias in one KiCad undo step, without saving. `targets` is the union of `pads` (`{reference, pad_number}` or `{uuid}`), `vias` (UUIDs), `references` (their pads), `nets` (pads and vias), `all_pads` and `all_vias`; a selector that matches nothing refuses the call. Omitted `settings` fields keep their value; both length limits take `null` for no limit. KiCad rebuilds the edited items' teardrops in that step. `refill_zones` (default `false`) requests a board-wide refill afterwards; the copper read after the request does not prove the queued fill finished. Pad edits send the whole footprint back, as `set_pad_net` does. Item readback lists the teardrop fields changed in `verified_changes`. An additional comparison of the full board text can detect changes missing from item readback, including [lost footprint unit metadata](docs/TROUBLESHOOTING.md#footprint-unit-metadata-disappears-after-a-live-pcb-edit) on KiCad 10.0.7. Unexpected changes return `mutation_outcome_uncertain` after the commit. Reports commit copper and copper observed after the refill request separately; `dry_run` writes nothing. Refuses KiCad before 10.0.7 or of unknown version (`unsupported_capability`), legacy-teardrop boards and pads of footprints that own groups (`plan_blocked`), with nothing written. |
 
-### `placement` · 7 tools
+### `placement` · 8 tools
 **Purpose:** Placement quality and automation — score, plan decoupling rows, plan BGA fanouts; every plan reports its own before/after score.
 **Source:** [`crates/copperpour-core/src/tools/placement.rs`](crates/copperpour-core/src/tools/placement.rs)
 
@@ -479,7 +479,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 
 ---
 
-### `library_maintenance` · 10 tools
+### `library_maintenance` · 11 tools
 **Purpose:** Maintain library files as a whole: upgrade their file format with content checked, rename library symbols and footprints, change several pins of a library symbol in one write, remove one pin of a library symbol, edit a library symbol's graphics, and remove symbol or footprint library table entries.
 **Source:** [`crates/copperpour-core/src/tools/library_upgrade.rs`](crates/copperpour-core/src/tools/library_upgrade.rs), [`crates/copperpour-core/src/tools/library.rs`](crates/copperpour-core/src/tools/library.rs), [`crates/copperpour-core/src/tools/footprint_rename.rs`](crates/copperpour-core/src/tools/footprint_rename.rs), [`crates/copperpour-core/src/tools/symbol_rename.rs`](crates/copperpour-core/src/tools/symbol_rename.rs), [`crates/copperpour-core/src/tools/symbol_pins.rs`](crates/copperpour-core/src/tools/symbol_pins.rs), [`crates/copperpour-core/src/tools/symbol_graphics.rs`](crates/copperpour-core/src/tools/symbol_graphics.rs)
 
@@ -536,7 +536,7 @@ the router or relying on the KiCad ActionPlugin workflow.
 
 ## Verification
 
-### `verification` · 17 tools
+### `verification` · 18 tools
 **Purpose:** DRC and its checks' severities, design rules, layer constraints, clearance checks, KiCAD UI control. ERC lives in `sch_export` (`run_erc`), not here.
 **Source:** [`crates/copperpour-core/src/tools/verification.rs`](crates/copperpour-core/src/tools/verification.rs)
 
