@@ -16,6 +16,8 @@ pub(crate) mod easyeda;
 #[cfg(feature = "jlcpcb")]
 pub(crate) mod lcsc_api;
 mod parts;
+#[cfg(feature = "jlcpcb")]
+pub(crate) mod retry;
 
 pub(crate) use parts::{CatalogPrices, JlcpchPartInfo};
 

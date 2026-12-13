@@ -6,7 +6,7 @@
 //! The Freerouting code lives in `crate::autorouting::freerouting` (#209).
 //!
 //! The network calls (JLCPCB database download, LCSC datasheet lookups) go
-//! through `sourcing::lcsc_api::get_with_backoff`, which retries transient
+//! through `sourcing::retry::get_with_backoff`, which retries transient
 //! failures (network errors, 429, 5xx) with exponential backoff.
 //!
 //! The three JLCPCB query tools (`search_jlcpcb_parts`, `get_jlcpcb_part`,

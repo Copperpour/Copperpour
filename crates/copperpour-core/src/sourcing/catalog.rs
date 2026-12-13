@@ -3,7 +3,7 @@
 //! handlers call it.
 
 pub(crate) use super::parts::{CatalogPrice, CatalogPrices, JlcpchPartInfo};
-use crate::sourcing::lcsc_api::get_with_backoff;
+use crate::sourcing::retry::get_with_backoff;
 use crate::tools::{lcsc_packages, ToolContext};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
