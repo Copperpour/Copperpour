@@ -8,7 +8,6 @@
 use copperpour_tool_api::mcp::error::extract_error_kind;
 #[cfg(test)]
 use copperpour_tool_api::mcp::handler::editor_lock_result;
-pub(crate) use copperpour_tool_api::mcp::handler::ToolFailureCapture;
 #[cfg(test)]
 use copperpour_tool_api::mcp::handler::{
     attach_guidance_notice, board_lock_reason, call_status, classify_transaction_conflict,

@@ -3,7 +3,8 @@
 Copperpour exposes always-visible meta-tools plus domain toolsets loaded on demand.
 The shared protocol, dispatcher, router, and tool definitions live in
 `crates/copperpour-tool-api/src/{mcp,router,tools}`. The public Rust entry points,
-full registry, and domain handlers remain in `crates/copperpour-core`.
+full registry, and meta-tools remain in `crates/copperpour-core`. Domain handlers
+live in the area crates listed in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Definitions And Context
 

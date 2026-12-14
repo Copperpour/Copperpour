@@ -1,0 +1,44 @@
+[package]
+name = "copperpour-tools-design"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+copperpour-tool-api.workspace = true
+copperpour-tools-library.workspace = true
+copperpour-tools-schematic.workspace = true
+copperpour-tools-pcb.workspace = true
+copperpour-tools-fab.workspace = true
+copperpour-routing = { workspace = true, optional = true }
+copperpour-sexp.workspace = true
+copperpour-ipc.workspace = true
+copperpour-schematic-editor.workspace = true
+copperpour-viewer.workspace = true
+prost-types.workspace = true
+prost.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+reqwest = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
+svgtypes = { workspace = true, optional = true }
+tempfile = "3"
+
+[features]
+default = []
+jlcpcb = ["dep:reqwest", "dep:rusqlite", "dep:svgtypes", "copperpour-tools-fab/jlcpcb"]
+freerouting = ["dep:copperpour-routing", "copperpour-routing/freerouting"]
+
+[dev-dependencies]
+copperpour-tools-library = { workspace = true, features = ["test-support"] }
+copperpour-tool-api = { workspace = true, features = ["test-support"] }
+copperpour-sexp = { workspace = true, features = ["test-hooks"] }
+nng.workspace = true

@@ -410,7 +410,7 @@ fn json_type_name(value: &serde_json::Value) -> &'static str {
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools() -> Vec<ToolDef> {
+pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     vec![
         tool!(
             "load_user_config",
@@ -575,13 +575,13 @@ fn load_user_config_at(path: &Path) -> CallToolResult {
 
 async fn handle_load_user_config(
     _args: &serde_json::Value,
-    _ctx: &ToolContext,
+    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let path = match user_config_path("load_user_config") {
         Ok(path) => path,
         Err(refusal) => return Ok(refusal),
     };
-    info!(path = %path.display(), "[BETA] Loading user config");
+    info!(target: "copperpour_core::tools::config", path = %path.display(), "[BETA] Loading user config");
     Ok(load_user_config_at(&path))
 }
 
@@ -594,7 +594,7 @@ fn required_value(args: &serde_json::Value) -> Result<serde_json::Value, CallToo
 
 async fn handle_save_user_config(
     args: &serde_json::Value,
-    _ctx: &ToolContext,
+    _ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let key_path = match require_str(args, "key_path") {
         Ok(v) => v.to_string(),
@@ -609,7 +609,7 @@ async fn handle_save_user_config(
         Ok(path) => path,
         Err(refusal) => return Ok(refusal),
     };
-    info!(key_path = %key_path, "[BETA] Saving user config");
+    info!(target: "copperpour_core::tools::config", key_path = %key_path, "[BETA] Saving user config");
     Ok(
         match update_config(
             &path,
@@ -633,11 +633,11 @@ async fn handle_save_user_config(
 
 async fn handle_load_project_config(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let project_dir = resolve_project_dir(args, ctx)?;
     let path = project_config_path(&project_dir);
-    info!(path = %path.display(), "[BETA] Loading project config");
+    info!(target: "copperpour_core::tools::config", path = %path.display(), "[BETA] Loading project config");
     Ok(
         match usable_config(&path, "project", default_project_config()) {
             Ok(config) => CallToolResult::json(&json!({
@@ -653,7 +653,7 @@ async fn handle_load_project_config(
 
 async fn handle_save_project_config(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let project_dir = resolve_project_dir(args, ctx)?;
     let key_path = match require_str(args, "key_path") {
@@ -719,7 +719,7 @@ fn effective_config_at(user_path: &Path, project_path: Option<&Path>) -> CallToo
 
 async fn handle_get_effective_config(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let user_path = match user_config_path("get_effective_config") {
         Ok(path) => path,
@@ -733,7 +733,7 @@ async fn handle_get_effective_config(
 
 async fn handle_add_design_rule(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let rule = match require_str(args, "rule") {
         Ok(v) => v.to_string(),
@@ -791,7 +791,7 @@ fn list_design_rules_at(user_path: &Path, project_path: Option<&Path>) -> CallTo
 
 async fn handle_list_design_rules(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let user_path = match user_config_path("list_design_rules") {
         Ok(path) => path,
@@ -805,7 +805,10 @@ async fn handle_list_design_rules(
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-fn resolve_project_dir(args: &serde_json::Value, ctx: &ToolContext) -> anyhow::Result<PathBuf> {
+fn resolve_project_dir(
+    args: &serde_json::Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<PathBuf> {
     if let Some(dir) = args["project_dir"].as_str() {
         return Ok(PathBuf::from(dir));
     }
@@ -955,9 +958,9 @@ mod config_state_tests {
         let project = project_config_path(dir.path());
         let before = r#"{"ui":{"theme":"dark"},"custom":false}"#;
         write(&project, before);
-        let ctx = ToolContext::new(
+        let ctx = ToolContext::<crate::tools::Standalone>::new(
             crate::tools::ServerConfig::default(),
-            std::sync::Arc::new(crate::router::ToolRouter::new()),
+            std::sync::Arc::new(crate::router::ToolRouter::empty()),
         );
         let result = handle_save_project_config(
             &json!({"project_dir": dir.path(), "key_path": "ui.theme", "value": null}),

@@ -80,7 +80,7 @@ and `run_design_review` read it there:
 `the_project_minimum_track_width_is_compared_with_the_fab` in
 `crates/copperpour-tools-fab/src/tools/manufacturing.rs` and
 `the_manufacturing_audit_compares_the_project_minimum_track_width` in
-`crates/copperpour-core/src/tools/design_review.rs`.
+`crates/copperpour-tools-design/src/tools/design_review.rs`.
 
 ## Regenerating
 

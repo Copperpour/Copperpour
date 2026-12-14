@@ -5,7 +5,7 @@ Canonical reference for every MCP tool exposed by Copperpour. Generated from the
 **Source of truth**
 - Toolset metadata + declared counts: `crates/copperpour-core/src/router/registry.rs` (`ALL_TOOLSETS`)
 - Meta-tool definitions: `crates/copperpour-core/src/router/meta_tools.rs` (`meta_tool_descriptions()`)
-- Per-tool names + descriptions: `crates/copperpour-core/src/tools/<toolset>.rs` (each `tool!(…)` in the `tools()` vec)
+- Per-tool names + descriptions: `crates/copperpour-<area>/src/tools/<toolset>.rs` in the owning area crate (each `tool!(…)` in the `tools()` vec)
 
 Compatibility notes for removed or narrowed arguments are recorded in
 [`docs/API_MIGRATIONS.md`](docs/API_MIGRATIONS.md), and in
@@ -74,7 +74,7 @@ and Windows servers do not.
 
 ### `project` · 7 tools
 **Purpose:** Create, open, save, rename, snapshot KiCAD projects, and launch the live schematic viewer.
-**Source:** [`crates/copperpour-core/src/tools/project.rs`](crates/copperpour-core/src/tools/project.rs)
+**Source:** [`crates/copperpour-tools-design/src/tools/project.rs`](crates/copperpour-tools-design/src/tools/project.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -88,7 +88,7 @@ and Windows servers do not.
 
 ### `editor_navigation` · 5 tools
 **Purpose:** Observe and semantically navigate exact KiCad editor, document, sheet, selection, and cross-probe context.
-**Source:** [`crates/copperpour-core/src/tools/editor_navigation.rs`](crates/copperpour-core/src/tools/editor_navigation.rs)
+**Source:** [`crates/copperpour-tools-design/src/tools/editor_navigation.rs`](crates/copperpour-tools-design/src/tools/editor_navigation.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -237,7 +237,7 @@ and Windows servers do not.
 
 ### `sch_export` · 11 tools
 **Purpose:** Export schematic to SVG/PDF/PNG/netlist, run ERC and set its checks' severities, and synchronize a live PCB.
-**Source:** [`crates/copperpour-tools-schematic/src/tools/sch_export.rs`](crates/copperpour-tools-schematic/src/tools/sch_export.rs) and [`crates/copperpour-core/src/tools/pcb_sync.rs`](crates/copperpour-core/src/tools/pcb_sync.rs)
+**Source:** [`crates/copperpour-tools-schematic/src/tools/sch_export.rs`](crates/copperpour-tools-schematic/src/tools/sch_export.rs) and [`crates/copperpour-tools-design/src/tools/pcb_sync.rs`](crates/copperpour-tools-design/src/tools/pcb_sync.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -511,7 +511,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 
 ### `integration` · 11 tools
 **Purpose:** JLCPCB parts database, local Freerouting MCP routing, datasheet URLs.
-**Source:** [`crates/copperpour-core/src/tools/integration.rs`](crates/copperpour-core/src/tools/integration.rs); the [local catalog](crates/copperpour-tools-fab/src/sourcing/) and the LCSC and EasyEDA APIs in [`crates/copperpour-core/src/sourcing/`](crates/copperpour-core/src/sourcing/); the Freerouting code in [`crates/copperpour-routing/src/autorouting/freerouting/`](crates/copperpour-routing/src/autorouting/freerouting/)
+**Source:** [`crates/copperpour-tools-design/src/tools/integration.rs`](crates/copperpour-tools-design/src/tools/integration.rs); the [local catalog](crates/copperpour-tools-fab/src/sourcing/) and the LCSC and EasyEDA APIs in [`crates/copperpour-tools-design/src/sourcing/`](crates/copperpour-tools-design/src/sourcing/); the Freerouting code in [`crates/copperpour-routing/src/autorouting/freerouting/`](crates/copperpour-routing/src/autorouting/freerouting/)
 
 | Tool | Description |
 |------|-------------|
@@ -567,7 +567,7 @@ the router or relying on the KiCad ActionPlugin workflow.
 
 ### `config` · 7 tools
 **Purpose:** User preferences, project rules, design rules, fab constraints. **Call `load_user_config` at session start.**
-**Source:** [`crates/copperpour-core/src/tools/config.rs`](crates/copperpour-core/src/tools/config.rs)
+**Source:** [`crates/copperpour-tools-design/src/tools/config.rs`](crates/copperpour-tools-design/src/tools/config.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -585,7 +585,7 @@ the router or relying on the KiCad ActionPlugin workflow.
 
 ### `design_review` · 6 tools
 **Purpose:** AI-powered design audits: decoupling, connections, power rails, DFM, BOM health.
-**Source:** [`crates/copperpour-core/src/tools/design_review.rs`](crates/copperpour-core/src/tools/design_review.rs)
+**Source:** [`crates/copperpour-tools-design/src/tools/design_review.rs`](crates/copperpour-tools-design/src/tools/design_review.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -602,7 +602,7 @@ the router or relying on the KiCad ActionPlugin workflow.
 
 ### `templates` · 4 tools
 **Purpose:** Reference circuit library — USB-C, LDO, buck converter, STM32, I2C, LED — verified component values.
-**Source:** [`crates/copperpour-core/src/tools/templates.rs`](crates/copperpour-core/src/tools/templates.rs)
+**Source:** [`crates/copperpour-tools-design/src/tools/templates.rs`](crates/copperpour-tools-design/src/tools/templates.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -641,7 +641,7 @@ to the caller. See [DRC synchronization](docs/DRC_SYNCHRONIZATION.md).
 
 ## Regenerating this doc
 
-Update tool rows from the `tool!(...)` definitions in
-`crates/copperpour-core/src/tools/`. At release, `cargo xtask fix-doc-counts`
+Update tool rows from the `tool!(...)` definitions in the area crates'
+`src/tools/` directories. At release, `cargo xtask fix-doc-counts`
 updates the totals from the registry; each table's rows must then match its
 toolset's `tools()` list.

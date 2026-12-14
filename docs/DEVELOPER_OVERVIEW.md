@@ -10,8 +10,9 @@ loads domain toolsets on demand, and routes each call to a file, IPC, or
 | Component | Source | Responsibility |
 |---|---|---|
 | Server binary | `crates/copperpour` | CLI classification, configuration, installer/status commands, MCP transports, and plugin FFI exports |
-| Core tool server | `crates/copperpour-core` | Public Rust entry points, registry, meta-tools and domain handlers |
+| Core tool server | `crates/copperpour-core` | Public Rust entry points, registry, meta-tools, guidance and issue reporting |
 | Shared tool API | `crates/copperpour-tool-api` | MCP dispatch, routing, observability and shared tool types |
+| Domain tools | `crates/copperpour-tools-*`, `crates/copperpour-routing` | [Handlers by area](ARCHITECTURE.md#static-boundaries) |
 | S-expression engine | `crates/copperpour-sexp` | KiCad file parsing/writing, atomic edits, reversible commands, and transaction journals |
 | Typed schematic editor | `crates/copperpour-schematic-editor` | Higher-level schematic parse, mutation, library resolution, and serialization |
 | KiCad IPC client | `crates/copperpour-ipc` | Typed KiCad IPC messages, NNG transport, board targeting, and failure classification |
@@ -28,7 +29,7 @@ MCP client
   -> transport in crates/copperpour/src/transport
   -> McpHandler in crates/copperpour-core/src/mcp/handler.rs
   -> shared dispatcher and router in crates/copperpour-tool-api/src
-  -> handler in crates/copperpour-core/src/tools or crates/copperpour-tools-{library,schematic,pcb,fab}/src/tools
+  -> handler in the registered domain crate
   -> one of:
        schematic model or S-expression file edit
        KiCad IPC request

@@ -51,7 +51,7 @@ use crate::sourcing::{LcscCatalog, Lookup};
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
-pub fn tools() -> Vec<ToolDef> {
+pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     #[allow(unused_mut)]
     let mut defs = vec![
         #[cfg(feature = "jlcpcb")]
@@ -200,7 +200,10 @@ pub fn tools() -> Vec<ToolDef> {
 
 /// [`resolve_db_path`], or the refusal to return when there is none.
 #[cfg(feature = "jlcpcb")]
-fn require_db_path(args: &serde_json::Value, ctx: &ToolContext) -> Result<PathBuf, CallToolResult> {
+fn require_db_path(
+    args: &serde_json::Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> Result<PathBuf, CallToolResult> {
     super::require_user_path(
         resolve_db_path(args, ctx),
         "the JLCPCB database (set jlcpcb_db_path in the server config)",
@@ -240,7 +243,6 @@ fn catalog_result<T>(catalog: &LcscCatalog, lookup: Lookup<T>) -> Result<T, Call
 #[cfg(feature = "jlcpcb")]
 mod configured_db_path_tests {
     use super::*;
-    use crate::mcp::handler::McpHandler;
     use crate::tools::ServerConfig;
 
     #[tokio::test]
@@ -291,12 +293,12 @@ mod configured_db_path_tests {
                 eager_toolsets: true,
                 ..Default::default()
             };
-            let direct = ToolContext::new(
+            let direct = ToolContext::<crate::tools::Standalone>::new(
                 config.clone(),
-                std::sync::Arc::new(crate::router::ToolRouter::new()),
+                std::sync::Arc::new(crate::router::ToolRouter::empty()),
             );
             assert_eq!(resolve_db_path(&json!({}), &direct), Some(expected.clone()));
-            let handler = McpHandler::new(config).await.unwrap();
+            let handler = crate::test_handler(config).await.unwrap();
             for selected in [&expected, &override_path] {
                 for (name, mut arguments) in [
                     ("download_jlcpcb_database", json!({})),
@@ -338,7 +340,7 @@ mod configured_db_path_tests {
 #[cfg(feature = "jlcpcb")]
 async fn handle_download_jlcpcb(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let db_path = match require_db_path(args, ctx) {
         Ok(path) => path,
@@ -414,7 +416,7 @@ fn cache_key(tool: &str, db_path: &std::path::Path, parts: &[&str]) -> String {
 #[cfg(feature = "jlcpcb")]
 async fn handle_search_jlcpcb_parts(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     // Arguments before environment: a missing `query` is the caller's
     // mistake and is theirs to fix, whereas a missing database is transient
@@ -498,7 +500,7 @@ async fn handle_search_jlcpcb_parts(
 #[cfg(feature = "jlcpcb")]
 async fn handle_list_jlcpcb_categories(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let catalog = LcscCatalog::resolve(args, ctx);
     let contains = args["contains"]
@@ -569,7 +571,7 @@ async fn handle_list_jlcpcb_categories(
 #[cfg(feature = "jlcpcb")]
 async fn handle_get_jlcpcb_part(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let catalog = LcscCatalog::resolve(args, ctx);
     let db_path = match catalog.available_path() {
@@ -619,7 +621,7 @@ async fn handle_get_jlcpcb_part(
 #[cfg(feature = "jlcpcb")]
 async fn handle_suggest_alternatives(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     // Arguments before environment — see `handle_search_jlcpcb_parts`.
     let value = match require_str(args, "value") {
@@ -741,7 +743,7 @@ async fn handle_suggest_alternatives(
 #[cfg(feature = "jlcpcb")]
 async fn handle_jlcpcb_stats(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let catalog = LcscCatalog::resolve(args, ctx);
     let Some(db_path) = catalog.path().map(Path::to_path_buf) else {
@@ -806,7 +808,7 @@ enum CatalogDatasheets {
 #[cfg(feature = "jlcpcb")]
 async fn datasheets_from_catalog_for_lcsc_ids(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
     lcsc_ids: &[String],
 ) -> Result<CatalogDatasheets, CallToolResult> {
     let catalog = crate::sourcing::LcscCatalog::resolve(args, ctx);
@@ -854,7 +856,7 @@ fn count_skipped_existing_values(
 #[cfg(feature = "jlcpcb")]
 async fn handle_enrich_datasheets(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let overwrite = args["overwrite_existing"].as_bool().unwrap_or(false);
@@ -1353,7 +1355,7 @@ fn datasheet_commit_refusal(path: &Path, error: &SexpError) -> Option<CallToolRe
 #[cfg(feature = "jlcpcb")]
 async fn handle_get_datasheet_url(
     args: &serde_json::Value,
-    ctx: &ToolContext,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
     let mpn = args["mpn"].as_str();
     let lcsc_id = args["lcsc_id"].as_str();
@@ -1442,7 +1444,7 @@ mod datasheet_enrichment_tests {
     use std::io::Write;
 
     const KICAD_STRUCTURAL_FIXTURE: &str =
-        include_str!("../../tests/fixtures/structural_scans_kicad10.kicad_sch");
+        include_str!("../../../copperpour-core/tests/fixtures/structural_scans_kicad10.kicad_sch");
 
     fn symbol(reference: &str, unit: u32, uuid: Option<&str>, lcsc: &str) -> String {
         let uuid = uuid
@@ -1634,7 +1636,10 @@ mod datasheet_enrichment_tests {
     use std::sync::Arc;
 
     fn test_ctx() -> ToolContext {
-        ToolContext::new(ServerConfig::default(), Arc::new(ToolRouter::new()))
+        ToolContext::<crate::tools::Standalone>::new(
+            ServerConfig::default(),
+            Arc::new(ToolRouter::empty()),
+        )
     }
 
     fn response_json(result: &CallToolResult) -> serde_json::Value {
@@ -1885,12 +1890,12 @@ mod datasheet_enrichment_tests {
     }
 
     fn ctx_with_catalog(path: PathBuf) -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 jlcpcb_db_path: Some(path),
                 ..ServerConfig::default()
             },
-            Arc::new(ToolRouter::new()),
+            Arc::new(ToolRouter::empty()),
         )
     }
 
@@ -2043,7 +2048,7 @@ mod datasheet_enrichment_tests {
     /// leaving the schematic unchanged.
     #[tokio::test]
     async fn db_path_through_served_dispatch() {
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             eager_toolsets: true,
             ..Default::default()
         })
@@ -2196,7 +2201,7 @@ mod jlcpcb_cache_tests {
     use std::sync::Arc;
 
     fn test_ctx() -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -2206,7 +2211,7 @@ mod jlcpcb_cache_tests {
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            Arc::new(ToolRouter::new()),
+            Arc::new(ToolRouter::empty()),
         )
     }
 
@@ -3004,7 +3009,7 @@ mod jlcpcb_cache_tests {
     #[tokio::test]
     async fn served_tools_call_reports_tokens_and_fields_on_miss_and_cache_hit() {
         let (_dir, db_path) = seed_multi_word_db();
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
             ipc_address: String::new(),
@@ -3108,12 +3113,12 @@ mod jlcpcb_cache_tests {
     }
 
     fn ctx_with_catalog(path: &Path) -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 jlcpcb_db_path: Some(path.to_path_buf()),
                 ..Default::default()
             },
-            Arc::new(ToolRouter::new()),
+            Arc::new(ToolRouter::empty()),
         )
     }
 
@@ -3179,7 +3184,8 @@ mod suggest_alternatives_tests {
     /// Real rows of the Copperpour-built catalogue (`components` table), copied
     /// verbatim from a `download_jlcpcb_database` run on 2026-10-03. The
     /// README beside it records the source and how the rows were chosen.
-    const FIXTURE: &str = include_str!("../../tests/fixtures/jlcpcb/suggest_alternatives.tsv");
+    const FIXTURE: &str =
+        include_str!("../../../copperpour-core/tests/fixtures/jlcpcb/suggest_alternatives.tsv");
 
     fn fixture_db() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -3225,7 +3231,7 @@ mod suggest_alternatives_tests {
     }
 
     async fn served(db: &Path, arguments: serde_json::Value) -> (bool, serde_json::Value) {
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
             ipc_address: String::new(),
@@ -3552,7 +3558,7 @@ mod catalog_unknown_values_tests {
     }
 
     async fn served(db_path: &Path) -> McpHandler {
-        McpHandler::new(ServerConfig {
+        crate::test_handler(ServerConfig {
             jlcpcb_db_path: Some(db_path.to_path_buf()),
             eager_toolsets: true,
             ..Default::default()
@@ -3926,7 +3932,7 @@ mod catalog_unknown_values_tests {
             return;
         }
 
-        let handler = McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             eager_toolsets: true,
             ..Default::default()
         })

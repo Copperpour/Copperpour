@@ -43,7 +43,7 @@ impl ViewerRegistry {
 /// For an unset or bare-name value that is the one `get_installation_info`
 /// reports (#521). Unlike the tools, an empty value is discovered rather than
 /// meaning "no kicad-cli", with a bare `kicad-cli` as the last resort.
-fn viewer_cli(configured: &str) -> String {
+pub fn viewer_cli(configured: &str) -> String {
     if configured.trim().is_empty() {
         crate::kicad_install::find_cli("")
             .map_or_else(|| "kicad-cli".into(), |p| p.to_string_lossy().into_owned())
@@ -128,7 +128,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root.kicad_sch");
         std::fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/derived_lib_name.kicad_sch"),
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../copperpour-core/tests/fixtures/derived_lib_name.kicad_sch"),
             &root,
         )
         .unwrap();
@@ -146,7 +147,7 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>saved
         handler_with_kicad(cli, String::new()).await
     }
     async fn handler_with_kicad(cli: String, kicad_binary: String) -> McpHandler {
-        McpHandler::new(ServerConfig {
+        crate::test_handler(ServerConfig {
             kicad_cli: cli,
             kicad_binary,
             ipc_address: String::new(),
@@ -179,26 +180,6 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>saved
     }
     async fn state(url: &str) -> String {
         request(url, "GET", "/state", None).await
-    }
-    /// #521: for an unset or bare-name `kicad_cli`, the viewer renders with the
-    /// `kicad-cli` that `get_installation_info` reports.
-    #[tokio::test]
-    async fn viewer_cli_is_the_one_get_installation_info_reports() {
-        for configured in ["", "kicad-cli"] {
-            let handler = handler(configured.into()).await;
-            let response = handler.handle_message(json!({"jsonrpc":"2.0", "id":521, "method":"tools/call", "params":{"name":"get_installation_info", "arguments":{}}})).await.unwrap();
-            let info = body(&serde_json::to_value(response).unwrap());
-            let reported = info["kicad"]["cli_path"].as_str().unwrap_or("kicad-cli");
-            assert_eq!(
-                viewer_cli(configured),
-                reported,
-                "kicad_cli = {configured:?}"
-            );
-        }
-        assert_eq!(
-            viewer_cli(" /nonexistent/kicad-cli "),
-            "/nonexistent/kicad-cli"
-        );
     }
     /// #521: the viewer renders with the resolved CLI, not the raw configured
     /// name, which the OS cannot find when it is not on `PATH`.

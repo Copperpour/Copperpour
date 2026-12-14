@@ -975,7 +975,8 @@ fn hold_copper_routed_and_through_the_pour(served: &ServedSync) {
 fn kicad_lists_copper_joined_to_a_pad_through_a_zone_with_the_routed_copper() {
     use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
     let r1 = FootprintInstance::decode(
-        include_bytes!("../../../../tests/fixtures/issue_1305_r1.ipc.bin").as_slice(),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_1305_r1.ipc.bin")
+            .as_slice(),
     )
     .unwrap();
     let pad = r1
@@ -988,8 +989,10 @@ fn kicad_lists_copper_joined_to_a_pad_through_a_zone_with_the_routed_copper() {
         .find(|pad| pad.number == "1")
         .unwrap();
     let listed = copperpour_ipc::gen::kiapi::common::commands::GetItemsResponse::decode(
-        include_bytes!("../../../../tests/fixtures/issue_1305_r1_pad_1_connected.ipc.bin")
-            .as_slice(),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/issue_1305_r1_pad_1_connected.ipc.bin"
+        )
+        .as_slice(),
     )
     .unwrap()
     .items;
@@ -1832,7 +1835,7 @@ async fn a_malformed_acknowledgement_is_an_invalid_argument() {
 /// that reaches it without the served schema.
 #[tokio::test]
 async fn the_handler_refuses_a_malformed_acknowledgement_itself() {
-    let context = ToolContext::new(
+    let context = ToolContext::<crate::tools::Standalone>::new(
         crate::tools::ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
@@ -1842,7 +1845,7 @@ async fn the_handler_refuses_a_malformed_acknowledgement_itself() {
             auto_load_toolsets: false,
             eager_toolsets: false,
         },
-        std::sync::Arc::new(crate::tools::ToolRouter::new()),
+        std::sync::Arc::new(crate::router::ToolRouter::empty()),
     );
     for acknowledged in [
         serde_json::json!([{ "reference": "R1", "pad": "2" }]),

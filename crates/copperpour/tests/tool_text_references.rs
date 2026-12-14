@@ -37,6 +37,7 @@ fn source_files() -> Vec<PathBuf> {
         crates.join("copperpour-tools-schematic/src"),
         crates.join("copperpour-tools-pcb/src"),
         crates.join("copperpour-tools-fab/src"),
+        crates.join("copperpour-tools-design/src"),
     ];
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).unwrap().flatten() {

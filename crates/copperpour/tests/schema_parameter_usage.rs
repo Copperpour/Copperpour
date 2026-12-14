@@ -20,10 +20,11 @@ fn handler_dirs() -> Vec<PathBuf> {
         "copperpour-tools-schematic/src/tools",
         "copperpour-tools-pcb/src/tools",
         "copperpour-tools-fab/src/tools",
+        "copperpour-tools-design/src/tools",
         "copperpour-routing/src/autorouting",
         "copperpour-tools-fab/src/fab",
         "copperpour-tools-fab/src/sourcing",
-        "copperpour-core/src/sourcing",
+        "copperpour-tools-design/src/sourcing",
     ]
     .into_iter()
     .map(|dir| crates.join(dir))

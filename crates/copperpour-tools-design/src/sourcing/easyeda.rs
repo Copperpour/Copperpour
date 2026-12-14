@@ -81,7 +81,7 @@ pub(crate) async fn fetch_easyeda_bundle(lcsc_id: &str) -> anyhow::Result<serde_
 
     if let (Some(cache_dir), Some(cache_file)) = (cache_dir, cache_file) {
         if let Err(e) = std::fs::create_dir_all(&cache_dir) {
-            tracing::warn!("Failed to create EasyEDA cache dir: {e}");
+            tracing::warn!(target: "copperpour_core::sourcing::easyeda", "Failed to create EasyEDA cache dir: {e}");
         } else if let Ok(s) = serde_json::to_string(&result) {
             let _ = std::fs::write(&cache_file, s);
         }
@@ -150,8 +150,9 @@ mod model_download_tests {
 
     #[tokio::test]
     async fn model_download_preserves_payloads_and_reports_endpoint_failure() {
-        let obj = include_str!("../../tests/fixtures/easyeda-3d/placement.obj");
-        let step = include_bytes!("../../tests/fixtures/easyeda-3d/resistor.step");
+        let obj = include_str!("../../../copperpour-core/tests/fixtures/easyeda-3d/placement.obj");
+        let step =
+            include_bytes!("../../../copperpour-core/tests/fixtures/easyeda-3d/resistor.step");
         for step_status in [200, 404] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());

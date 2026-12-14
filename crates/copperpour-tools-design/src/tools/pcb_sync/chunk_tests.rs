@@ -6,7 +6,9 @@ use prost::Message;
 use std::sync::{Arc, Mutex};
 
 fn footprints(count: usize) -> Vec<prost_types::Any> {
-    let source = include_str!("../../../tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+    let source = include_str!(
+        "../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+    );
     let pads = crate::tools::pcb_components::extract_pad_definitions(source).unwrap();
     let graphics = crate::tools::pcb_components::extract_graphic_definitions(source).unwrap();
     let fields = crate::tools::pcb_components::extract_field_placement(source);

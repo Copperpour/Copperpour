@@ -128,7 +128,7 @@ async fn edited_board_and_bom_flags_change_the_plan() {
     let schematic = directory.path().join("flags.kicad_sch");
     std::fs::write(
         &schematic,
-        include_str!("../../../../tests/fixtures/dnp_kicad10.kicad_sch"),
+        include_str!("../../../../../copperpour-core/tests/fixtures/dnp_kicad10.kicad_sch"),
     )
     .unwrap();
     let plan = || {
@@ -153,9 +153,9 @@ async fn edited_board_and_bom_flags_change_the_plan() {
         .into_iter()
         .find(|tool| tool.name == "edit_schematic_component")
         .unwrap();
-    let context = std::sync::Arc::new(crate::tools::ToolContext::new(
+    let context = std::sync::Arc::new(crate::tools::ToolContext::<crate::tools::Standalone>::new(
         crate::tools::ServerConfig::default(),
-        std::sync::Arc::new(crate::router::ToolRouter::new()),
+        std::sync::Arc::new(crate::router::ToolRouter::empty()),
     ));
     for (reference, flag) in [("U1", "on_board"), ("R1", "in_bom")] {
         let args = serde_json::json!({
@@ -912,7 +912,8 @@ fn footprints_linked_to_two_units_of_one_symbol_are_a_conflict() {
 #[test]
 fn the_live_footprint_records_every_pad_kicad_sent() {
     use copperpour_ipc::gen::kiapi;
-    const RESISTOR: &[u8] = include_bytes!("../../../../tests/fixtures/issue_474_r1.ipc.bin");
+    const RESISTOR: &[u8] =
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_474_r1.ipc.bin");
     let resistor = kiapi::board::types::FootprintInstance::decode(RESISTOR)
         .expect("the checked-in KiCad IPC capture must decode");
     let mounting_hole = kiapi::board::types::FootprintInstance::decode(BOARD_ONLY_CAPTURE)
@@ -1732,7 +1733,7 @@ async fn a_replacement_takes_the_new_footprints_text_and_attributes() {
     })
     .await;
     let stock = std::str::from_utf8(include_bytes!(
-        "../../../../tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+        "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
     ))
     .unwrap();
     let with_datasheet = stock
@@ -2313,7 +2314,7 @@ async fn an_added_footprint_carries_its_symbols_fields_over_its_librarys() {
     // The library's own field, as #820's reader gives it, with the
     // symbol's text.
     let library = prepare_footprint_source(include_str!(
-        "../../../../tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+        "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
     ))
     .unwrap()
     .library_fields
@@ -2339,7 +2340,9 @@ async fn a_footprint_whose_properties_cannot_be_read_is_placed_and_reported() {
     // The stock 0603 with its Reference property written twice, the shape
     // of the 15 stock footprints the reader refuses.
     let library = served.board.parent().unwrap().join("Capacitor_SMD.pretty");
-    let source = include_str!("../../../../tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+    let source = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+    );
     let twice = source.replacen(
         "\t(property \"KiLib_Generator\"",
         "\t(property \"Reference\" \"REF**\"\n\t\t(at 0 0 0)\n\t\t(layer \"F.Fab\")\n\t\t(effects (font (size 1 1) (thickness 0.15)))\n\t)\n\t(property \"KiLib_Generator\"",
@@ -2435,7 +2438,8 @@ async fn an_added_footprint_carries_its_pad_fabrication_properties() {
         "{applied:#}"
     );
     let kicad = FootprintInstance::decode(
-        include_bytes!("../../../../tests/fixtures/issue_283_u1.ipc.bin").as_slice(),
+        include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_283_u1.ipc.bin")
+            .as_slice(),
     )
     .unwrap();
     let expected = pad_properties_of(&kicad);
@@ -2647,7 +2651,7 @@ fn the_schematic_decides_dnp_over_the_library() {
     use copperpour_ipc::gen::kiapi;
 
     let mut part = prepare_footprint_source(include_str!(
-        "../../../../tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+        "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
     ))
     .unwrap();
     let addition = |dnp: bool| PlannedChange::Add {
@@ -2709,7 +2713,9 @@ fn a_visible_custom_property_is_carried_once() {
             .count()
     };
     // The 0603's KiLib_Generator property, shown instead of hidden.
-    let source = include_str!("../../../../tests/fixtures/c_0603_1608metric_kicad10.kicad_mod");
+    let source = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+    );
     let visible = source.replacen(
         "\t\t(layer \"F.SilkS\")\n\t\t(hide yes)",
         "\t\t(layer \"F.SilkS\")",
@@ -2738,8 +2744,10 @@ fn a_visible_custom_property_is_carried_once() {
 /// placing it without the model.
 #[test]
 fn a_library_model_the_reader_refuses_refuses_the_footprint() {
-    let source = include_str!("../../../../tests/fixtures/c_0603_1608metric_kicad10.kicad_mod")
-        .replacen("(offset", "(origin", 1);
+    let source = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
+    )
+    .replacen("(offset", "(origin", 1);
 
     let refusal = prepare_footprint_source(&source).unwrap_err();
 
@@ -3536,12 +3544,14 @@ async fn added_footprint_carries_zone_settings_and_reference_point_and_reports_n
     std::fs::create_dir_all(&pretty).unwrap();
     std::fs::write(
         pretty.join("WSON6.kicad_mod"),
-        include_str!("../../../../tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"),
+        include_str!("../../../../../copperpour-core/tests/fixtures/issue_300_wson6_thermalvias_kicad10.kicad_mod"),
     )
     .unwrap();
     std::fs::write(
         pretty.join("DIP8.kicad_mod"),
-        include_str!("../../../../tests/fixtures/issue_283_dip8_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/issue_283_dip8_kicad10.kicad_mod"
+        ),
     )
     .unwrap();
     std::fs::write(
@@ -3651,7 +3661,9 @@ async fn added_footprint_carries_zone_settings_and_reference_point_and_reports_n
     std::fs::create_dir_all(&older_pretty).unwrap();
     std::fs::write(
         older_pretty.join("DIP8.kicad_mod"),
-        include_str!("../../../../tests/fixtures/issue_283_dip8_kicad10.kicad_mod"),
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/issue_283_dip8_kicad10.kicad_mod"
+        ),
     )
     .unwrap();
     let older_fp_table = older_dir.join("fp-lib-table");
@@ -3997,10 +4009,11 @@ async fn a_replacement_takes_the_new_footprints_solder_margins() {
 #[tokio::test]
 async fn an_added_or_replacing_footprint_carries_its_own_zone_connection() {
     use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad, ZoneConnectionStyle};
-    const JUMPER: &str =
-        include_str!("../../../../tests/fixtures/solder_jumper_open_kicad10.kicad_mod");
+    const JUMPER: &str = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/solder_jumper_open_kicad10.kicad_mod"
+    );
     const FULL: &str =
-        include_str!("../../../../tests/fixtures/solder_margins_zone_connect_kicad10.kicad_mod");
+        include_str!("../../../../../copperpour-core/tests/fixtures/solder_margins_zone_connect_kicad10.kicad_mod");
     assert_eq!(FULL.matches("\n\t(zone_connect 2)").count(), 1);
     let none_with_full_pad = FULL.replace("\n\t(zone_connect 2)", "\n\t(zone_connect 0)");
     let assert_zones = |footprint: &FootprintInstance,
@@ -4100,7 +4113,7 @@ async fn the_readback_names_a_footprint_zone_connection_the_board_did_not_keep()
         &served,
         &[(
             "Jumper",
-            include_str!("../../../../tests/fixtures/solder_jumper_open_kicad10.kicad_mod"),
+            include_str!("../../../../../copperpour-core/tests/fixtures/solder_jumper_open_kicad10.kicad_mod"),
         )],
     );
     let applied = served
@@ -4133,7 +4146,9 @@ async fn the_readback_names_a_footprint_clearance_the_board_did_not_keep() {
         &served,
         &[(
             "Clearance",
-            include_str!("../../../../tests/fixtures/issue_85_c3_clearance.kicad_mod"),
+            include_str!(
+                "../../../../../copperpour-core/tests/fixtures/issue_85_c3_clearance.kicad_mod"
+            ),
         )],
     );
     let applied = served
@@ -4167,7 +4182,7 @@ async fn the_readback_names_footprint_private_layers_the_board_did_not_keep() {
         &served,
         &[(
             "Relay",
-            include_str!("../../../../tests/fixtures/issue_85_c3_private_layers.kicad_mod"),
+            include_str!("../../../../../copperpour-core/tests/fixtures/issue_85_c3_private_layers.kicad_mod"),
         )],
     );
     let applied = served
@@ -4197,7 +4212,9 @@ async fn the_readback_names_footprint_private_layers_the_board_did_not_keep() {
 /// created.
 #[tokio::test]
 async fn a_footprint_with_a_malformed_own_zone_connect_is_skipped_and_named() {
-    let jumper = include_str!("../../../../tests/fixtures/solder_jumper_open_kicad10.kicad_mod");
+    let jumper = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/solder_jumper_open_kicad10.kicad_mod"
+    );
     assert_eq!(jumper.matches("\t(zone_connect 1)").count(), 1);
     let bad = jumper.replace("\t(zone_connect 1)", "\t(zone_connect 7)");
     let served = ServedSync::reading_back(Readback::AsSent).await;
@@ -4238,17 +4255,25 @@ async fn a_footprint_with_a_malformed_own_zone_connect_is_skipped_and_named() {
 
 /// KiCad 10.0.8's stock footprints and its own report of placing each on the
 /// front, unrotated (`tests/fixtures/rule_areas_ipc.README.md`).
-const LAYER_MARKER: &str =
-    include_str!("../../../../tests/fixtures/rule_areas_layer_marker_kicad10.kicad_mod");
-const LAYER_MARKER_FRONT_0: &[u8] =
-    include_bytes!("../../../../tests/fixtures/rule_areas_layer_marker_front_0_ipc.bin");
-const OSCILLATOR: &str =
-    include_str!("../../../../tests/fixtures/rule_areas_oscillator_kicad10.kicad_mod");
-const OSCILLATOR_FRONT_0: &[u8] =
-    include_bytes!("../../../../tests/fixtures/rule_areas_oscillator_front_0_ipc.bin");
-const HIROSE: &str = include_str!("../../../../tests/fixtures/rule_areas_hirose_kicad10.kicad_mod");
+const LAYER_MARKER: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/rule_areas_layer_marker_kicad10.kicad_mod"
+);
+const LAYER_MARKER_FRONT_0: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/rule_areas_layer_marker_front_0_ipc.bin"
+);
+const OSCILLATOR: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/rule_areas_oscillator_kicad10.kicad_mod"
+);
+const OSCILLATOR_FRONT_0: &[u8] = include_bytes!(
+    "../../../../../copperpour-core/tests/fixtures/rule_areas_oscillator_front_0_ipc.bin"
+);
+const HIROSE: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/rule_areas_hirose_kicad10.kicad_mod"
+);
 /// KiCad 10.0.8's stock `RF_Module:ESP-07` (`rule_areas_esp07.README.md`).
-const ESP07: &str = include_str!("../../../../tests/fixtures/rule_areas_esp07_kicad10.kicad_mod");
+const ESP07: &str = include_str!(
+    "../../../../../copperpour-core/tests/fixtures/rule_areas_esp07_kicad10.kicad_mod"
+);
 
 /// A footprint's rule areas as the sync compares them.
 fn rule_areas_of(

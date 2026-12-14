@@ -3,7 +3,7 @@
 KiCad 10.0.8's resave of the footprint that `import_jlcpcb_part` writes for
 the offline mock bundle in
 `served_import_writes_source_footprint_graphics_on_each_layer`
-(`crates/copperpour-core/src/tools/easyeda.rs`, issue #1155).
+(`crates/copperpour-tools-design/src/tools/easyeda.rs`, issue #1155).
 
 The mock package has two SMD pads and these EasyEDA records, with the package
 origin at (100, 100) in EasyEDA units (10 mil):

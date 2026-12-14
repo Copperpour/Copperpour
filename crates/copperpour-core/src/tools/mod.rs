@@ -18,9 +18,16 @@ mod board_source_contract_tests;
 mod board_title_block_tests;
 #[cfg(test)]
 mod bus_and_rules_writer_tests;
-pub mod config;
-pub(crate) mod cross_probe;
-pub mod design_review;
+pub mod config {
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_design::tools::config::tools()
+    }
+}
+pub mod design_review {
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_design::tools::design_review::tools()
+    }
+}
 #[cfg(test)]
 mod design_rules_tests;
 #[cfg(test)]
@@ -29,20 +36,25 @@ mod drc_host_tests;
 mod drc_severity;
 #[cfg(test)]
 mod pcb_gate_tests;
-pub(crate) use copperpour_tools_pcb::tools::drc;
+#[cfg(all(test, feature = "issue-reporting"))]
+mod sync_reporting_tests;
 #[cfg(feature = "jlcpcb")]
-pub mod easyeda;
-pub mod editor_navigation;
-pub(crate) use copperpour_tools_library::tools::library_footprint;
-#[cfg(feature = "jlcpcb")]
-pub(crate) use copperpour_tools_library::tools::{footprint_graphics, footprint_models};
+pub use copperpour_tools_design::tools::easyeda;
+pub mod editor_navigation {
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_design::tools::editor_navigation::tools()
+    }
+}
 #[cfg(any(feature = "jlcpcb", feature = "freerouting"))]
-pub mod integration;
-#[cfg(feature = "jlcpcb")]
-pub(crate) use copperpour_tools_fab::tools::lcsc_packages;
+pub mod integration {
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_design::tools::integration::tools()
+    }
+}
 pub mod library {
     #[cfg(test)]
     mod footprint_host_tests;
+    #[cfg(test)]
     pub(crate) use copperpour_tools_library::tools::library::*;
 
     pub fn tools() -> Vec<crate::tools::ToolDef> {
@@ -59,10 +71,10 @@ pub mod model_3d {
         copperpour_tools_library::tools::model_3d::tools()
     }
 }
-pub(crate) mod navigation_target;
 #[cfg(test)]
 mod own_at_children_tests;
 pub mod pcb_board {
+    #[cfg(test)]
     pub(crate) use copperpour_tools_pcb::tools::pcb_board::*;
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_pcb::tools::pcb_board::tools()
@@ -83,14 +95,12 @@ pub mod pcb_board {
         }
     }
 }
-pub(crate) use copperpour_tools_pcb::tools::pcb_board_outline;
 pub mod pcb_board_rule_area {
     pub(crate) fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_pcb::tools::pcb_board_rule_area::tools()
     }
 }
 pub mod pcb_components {
-    pub(crate) use copperpour_tools_pcb::tools::pcb_components::*;
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_pcb::tools::pcb_components::tools()
     }
@@ -105,13 +115,11 @@ pub mod pcb_export {
         copperpour_tools_pcb::tools::pcb_export::tools()
     }
 }
-pub(crate) use copperpour_tools_pcb::tools::pcb_footprint_update;
 pub mod pcb_routing {
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_pcb::tools::pcb_routing::tools()
     }
 }
-pub(crate) mod pcb_sync;
 pub(crate) mod pcb_text {
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_pcb::tools::pcb_text::tools()
@@ -122,9 +130,15 @@ pub mod placement {
         copperpour_tools_pcb::tools::placement::tools()
     }
 }
-pub mod project;
+pub mod project {
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_design::tools::project::tools()
+    }
+}
 #[cfg(test)]
 mod project_file_writer_tests;
+#[cfg(test)]
+mod project_host_tests;
 #[cfg(test)]
 mod read_file_or_refusal_tests;
 #[cfg(test)]
@@ -147,8 +161,8 @@ pub mod sch_analysis {
         copperpour_tools_schematic::tools::sch_analysis::tools()
     }
 }
-pub(crate) use copperpour_tools_schematic::tools::sch_annotate;
 pub mod sch_batch {
+    #[cfg(all(test, feature = "jlcpcb"))]
     pub(crate) use copperpour_tools_schematic::tools::sch_batch::*;
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_schematic::tools::sch_batch::tools()
@@ -160,21 +174,20 @@ pub mod sch_bus {
     }
 }
 pub mod sch_components {
+    #[cfg(all(test, feature = "jlcpcb"))]
     pub(crate) use copperpour_tools_schematic::tools::sch_components::*;
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_schematic::tools::sch_components::tools()
     }
 }
-pub(crate) use copperpour_tools_schematic::tools::sch_connectivity;
 pub mod sch_export {
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         let mut tools = copperpour_tools_schematic::tools::sch_export::tools();
-        tools.push(super::pcb_sync::tool());
+        tools.push(copperpour_tools_design::tools::pcb_sync::tool());
         tools
     }
 }
 pub mod sch_hierarchy {
-    pub(crate) use copperpour_tools_schematic::tools::sch_hierarchy::*;
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_schematic::tools::sch_hierarchy::tools()
     }
@@ -197,14 +210,16 @@ mod stub_obstacle_tests;
 pub use copperpour_tools_pcb::tools::svg_import;
 #[cfg(test)]
 mod svg_import_served_tests;
-pub mod templates;
+pub mod templates {
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_design::tools::templates::tools()
+    }
+}
 pub mod verification {
-    pub(crate) use copperpour_tools_pcb::tools::verification::*;
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_pcb::tools::verification::tools()
     }
 }
-mod viewer;
 
 pub(crate) use copperpour_tool_api::tools::*;
 pub use copperpour_tool_api::tools::{
