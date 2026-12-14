@@ -1166,15 +1166,19 @@ impl JobProgress {
 }
 
 /// Freerouting's log file: `FREEROUTING_LOG`, else `freerouting.log` where
-/// Freerouting writes it on this platform.
+/// Freerouting writes it on this platform. The default is under the account's
+/// home, as Freerouting's is (Java's `user.home`): `COPPERPOUR_HOME` never
+/// reaches Freerouting, so it does not move the log.
 fn freerouting_log_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("FREEROUTING_LOG") {
         return Some(PathBuf::from(path));
     }
     Some(
-        freerouting_log_dir(std::env::consts::OS, crate::app_dirs::home_dir(), |name| {
-            std::env::var_os(name)
-        })?
+        freerouting_log_dir(
+            std::env::consts::OS,
+            crate::app_dirs::account_home_dir(),
+            |name| std::env::var_os(name),
+        )?
         .join("freerouting.log"),
     )
 }
@@ -2897,8 +2901,6 @@ done"#,
         assert_eq!(answer["project_rules"]["neck_width_um"], 150.0, "{answer}");
     }
 
-    /// The count `route_response` decides on comes from the job's own lines
-    /// in Freerouting's log, read when the job ends.
     /// Freerouting writes its log under each platform's own log directory
     /// (its `AppPaths.resolveLogDirectory`), so the unrouted count is read
     /// from there, not from the Linux path on macOS and Windows (#1501).
@@ -2948,6 +2950,50 @@ done"#,
         assert_eq!(freerouting_log_dir("linux", None, none), None);
     }
 
+    /// `COPPERPOUR_HOME` moves Copperpour's own files, not Freerouting's: the
+    /// log is still looked for under the account's home, where Freerouting
+    /// writes it. Run in a child process, since the variables are
+    /// process-wide.
+    #[test]
+    fn copperpour_home_does_not_move_where_the_log_is_looked_for() {
+        const CHILD: &str = "COPPERPOUR_TEST_FREEROUTING_LOG_HOME_CHILD";
+        let name = "copperpour_home_does_not_move_where_the_log_is_looked_for";
+        let overridden = std::env::temp_dir().join("copperpour-home-override");
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").expect("crate::module").1;
+            let test = format!("{module}::{name}");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test.as_str(), "--nocapture"])
+                .env(CHILD, "1")
+                .env(crate::app_dirs::HOME_OVERRIDE, &overridden)
+                .env_remove("FREEROUTING_LOG")
+                .env_remove("XDG_STATE_HOME")
+                .env_remove("LOCALAPPDATA")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let account =
+            crate::app_dirs::account_home_dir().expect("the account has a home directory");
+        let log = freerouting_log_path().expect("a log path");
+        assert!(
+            log.starts_with(&account),
+            "{log:?} is not under {account:?}"
+        );
+        assert!(
+            !log.starts_with(&overridden),
+            "{log:?} follows COPPERPOUR_HOME"
+        );
+    }
+
+    /// The count `route_response` decides on comes from the job's own lines
+    /// in Freerouting's log, read when the job ends.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_completed_job_reports_the_unrouted_count_from_its_log() {
