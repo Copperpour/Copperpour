@@ -765,6 +765,27 @@ async fn handle_get_active_toolsets(ctx: &std::sync::Arc<ToolContext>) -> CallTo
     }))
 }
 
+/// Report an uncertain outcome when persisting the issue-reporting `setting` fails.
+#[cfg(feature = "issue-reporting")]
+fn config_persist_uncertain(
+    reporter: &crate::issue_reporting::IssueReporter,
+    operation: &str,
+    setting: &str,
+    err: &anyhow::Error,
+) -> CallToolResult {
+    CallToolResult::error_kind(
+        ToolErrorKind::MutationOutcomeUncertain {
+            operation: operation.to_string(),
+            path: reporter
+                .resolved_config_path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            reason: err.to_string(),
+        },
+        format!("Failed to persist {setting}: {err}"),
+    )
+}
+
 #[cfg(feature = "issue-reporting")]
 fn partition_resolved_ids(
     ids: impl IntoIterator<Item = String>,
@@ -872,16 +893,11 @@ async fn handle_report_issue(args: &Value, ctx: &std::sync::Arc<ToolContext>) ->
         let mut config_updated = false;
         if always_send {
             if let Err(err) = reporter.enable_always_send() {
-                return CallToolResult::error_kind(
-                    ToolErrorKind::MutationOutcomeUncertain {
-                        operation: "enable_always_send".to_string(),
-                        path: reporter
-                            .resolved_config_path()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_default(),
-                        reason: err.to_string(),
-                    },
-                    format!("Failed to persist issue_reporting.automatic = true: {err}"),
+                return config_persist_uncertain(
+                    &reporter,
+                    "enable_always_send",
+                    "issue_reporting.automatic = true",
+                    &err,
                 );
             }
             config_updated = true;
@@ -1009,16 +1025,11 @@ async fn handle_report_issue(args: &Value, ctx: &std::sync::Arc<ToolContext>) ->
     let mut config_updated = false;
     if always_send {
         if let Err(err) = reporter.enable_always_send() {
-            return CallToolResult::error_kind(
-                ToolErrorKind::MutationOutcomeUncertain {
-                    operation: "enable_always_send".to_string(),
-                    path: reporter
-                        .resolved_config_path()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default(),
-                    reason: err.to_string(),
-                },
-                format!("Failed to persist issue_reporting.automatic = true: {err}"),
+            return config_persist_uncertain(
+                &reporter,
+                "enable_always_send",
+                "issue_reporting.automatic = true",
+                &err,
             );
         }
         config_updated = true;
@@ -1113,16 +1124,11 @@ async fn handle_discard_pending_reports(
     let mut config_updated = false;
     if never_ask {
         if let Err(err) = reporter.enable_never_ask() {
-            return CallToolResult::error_kind(
-                ToolErrorKind::MutationOutcomeUncertain {
-                    operation: "enable_never_ask".to_string(),
-                    path: reporter
-                        .resolved_config_path()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default(),
-                    reason: err.to_string(),
-                },
-                format!("Failed to persist issue_reporting.capture = false: {err}"),
+            return config_persist_uncertain(
+                &reporter,
+                "enable_never_ask",
+                "issue_reporting.capture = false",
+                &err,
             );
         }
         config_updated = true;

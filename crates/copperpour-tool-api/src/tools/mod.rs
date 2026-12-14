@@ -1995,6 +1995,29 @@ pub fn file_outcome_uncertain(
     )
 }
 
+/// A `handler_error` whose reason is its message.
+pub fn handler_error_result(message: impl Into<String>) -> CallToolResult {
+    let message = message.into();
+    CallToolResult::error_kind(
+        crate::mcp::error::ToolErrorKind::HandlerError {
+            reason: message.clone(),
+        },
+        message,
+    )
+}
+
+/// The `stale_target` refusal of an apply whose `expected_plan_revision` no
+/// longer matches the plan; `message` says what may have changed.
+pub fn stale_plan_result(target: &std::path::Path, message: &str) -> CallToolResult {
+    CallToolResult::error_kind(
+        crate::mcp::error::ToolErrorKind::StaleTarget {
+            target: target.display().to_string(),
+            reason: "expected_plan_revision does not match the current plan".to_string(),
+        },
+        message,
+    )
+}
+
 /// Report that a write completed but its immediate readback could not prove
 /// the requested state. Callers must not turn this into a stale-target refusal:
 /// the file may already contain the mutation or an external follow-up edit.
@@ -2335,6 +2358,23 @@ pub fn transaction_conflict(
     None
 }
 
+/// The journal, the target and the journal's directory as the transaction
+/// refusals show them.
+fn journal_display_paths(
+    journal: &std::path::Path,
+    path: &std::path::Path,
+) -> (String, String, String) {
+    let dir = journal
+        .parent()
+        .map(copperpour_sexp::paths::display_path)
+        .unwrap_or_else(|| ".".to_string());
+    (
+        copperpour_sexp::paths::display_path(journal),
+        copperpour_sexp::paths::display_path(path),
+        dir,
+    )
+}
+
 /// The `conflict` refusal when an older unfinished transaction journal in the
 /// directory blocks `operation` (either because one of its targets diverged or
 /// because a guarded transaction requires the pending journal to be resolved
@@ -2345,12 +2385,7 @@ pub fn stuck_transaction_journal_result(
     path: &std::path::Path,
     operation: &str,
 ) -> CallToolResult {
-    let shown_journal = copperpour_sexp::paths::display_path(journal);
-    let shown_path = copperpour_sexp::paths::display_path(path);
-    let dir = journal
-        .parent()
-        .map(copperpour_sexp::paths::display_path)
-        .unwrap_or_else(|| ".".to_string());
+    let (shown_journal, shown_path, dir) = journal_display_paths(journal, path);
     let detail = if journal.parent().is_some_and(|parent| parent == path) {
         format!("is still pending in '{shown_path}'")
     } else {
@@ -2375,12 +2410,7 @@ pub fn transaction_after_image_result(
     path: &std::path::Path,
     operation: &str,
 ) -> CallToolResult {
-    let shown_journal = copperpour_sexp::paths::display_path(journal);
-    let shown_path = copperpour_sexp::paths::display_path(path);
-    let dir = journal
-        .parent()
-        .map(copperpour_sexp::paths::display_path)
-        .unwrap_or_else(|| ".".to_string());
+    let (shown_journal, shown_path, dir) = journal_display_paths(journal, path);
     let reason = format!(
         "The transaction stopped at '{shown_path}'; files may already have been written. \
          Inspect the affected files and check whether journal '{shown_journal}' remains with \

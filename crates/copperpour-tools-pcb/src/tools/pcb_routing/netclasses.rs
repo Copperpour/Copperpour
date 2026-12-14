@@ -636,12 +636,7 @@ pub(super) async fn handle_assign_net_to_class(
             ));
         }
         // With an unexpected project shape, an empty list does not prove the class is absent.
-        return Ok(CallToolResult::error_kind(
-            ToolErrorKind::HandlerError {
-                reason: message.clone(),
-            },
-            message,
-        ));
+        return Ok(crate::tools::handler_error_result(message));
     }
 
     // Membership is a netclass_patterns entry; the exact net name is a valid

@@ -1287,17 +1287,10 @@ fn readback_mismatch(contours: &[Vec<Primitive>], after: &EdgeCuts) -> Option<St
     None
 }
 
-fn stale_plan(board_path: &Path) -> CallToolResult {
-    CallToolResult::error_kind(
-        ToolErrorKind::StaleTarget {
-            target: board_path.display().to_string(),
-            reason: "expected_plan_revision does not match the current plan".to_string(),
-        },
-        "The plan revision is stale: the board's Edge.Cuts shapes, the contours, or where \
-         the board is read from changed since the dry run. Nothing was written; run the dry \
-         run again and apply its plan_revision.",
-    )
-}
+const STALE_PLAN: &str =
+    "The plan revision is stale: the board's Edge.Cuts shapes, the contours, or where \
+     the board is read from changed since the dry run. Nothing was written; run the dry \
+     run again and apply its plan_revision.";
 
 fn readback_uncertain(board_path: &Path, reason: impl Into<String>) -> CallToolResult {
     crate::tools::mutation_outcome_uncertain(board_path, "replace_board_outline", reason)
@@ -1434,7 +1427,7 @@ fn replace_live(
         return Ok(CallToolResult::json(&body));
     };
     if expected != revision {
-        return Ok(stale_plan(board_path));
+        return Ok(crate::tools::stale_plan_result(board_path, STALE_PLAN));
     }
     let ids: Vec<String> = existing
         .shapes
@@ -1482,7 +1475,7 @@ fn replace_live(
             {
                 Err(error)
             }
-            Err(_) => Ok(stale_plan(board_path)),
+            Err(_) => Ok(crate::tools::stale_plan_result(board_path, STALE_PLAN)),
             Ok(_) => Err(anyhow::anyhow!(
                 "a stale outline plan committed; the board must be inspected"
             )),
@@ -1540,7 +1533,7 @@ fn replace_in_file(
         return Ok(CallToolResult::json(&body));
     };
     if expected != revision {
-        return Ok(stale_plan(board_path));
+        return Ok(crate::tools::stale_plan_result(board_path, STALE_PLAN));
     }
 
     let mut edits: Vec<SexpEdit> = existing

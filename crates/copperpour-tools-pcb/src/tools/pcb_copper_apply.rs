@@ -1060,17 +1060,10 @@ fn net_text(net: &str) -> String {
 
 // ─── The refusals ─────────────────────────────────────────────────────────────
 
-fn stale_plan(board_path: &Path) -> CallToolResult {
-    CallToolResult::error_kind(
-        ToolErrorKind::StaleTarget {
-            target: board_path.display().to_string(),
-            reason: "expected_plan_revision does not match the current plan".to_string(),
-        },
-        "The plan revision is stale: the plan, the board's nets or layers, or the board KiCad \
-         holds changed since the dry run. Nothing was written; run the dry run again and apply \
-         its plan_revision.",
-    )
-}
+const STALE_PLAN: &str =
+    "The plan revision is stale: the plan, the board's nets or layers, or the board KiCad \
+     holds changed since the dry run. Nothing was written; run the dry run again and apply \
+     its plan_revision.";
 
 /// Nothing from this call remains on the board, and here is why.
 fn blocked(summary: &str, reasons: Vec<String>, restored: &str) -> CallToolResult {
@@ -1178,7 +1171,7 @@ fn apply_live(
         return Ok(CallToolResult::json(&plan_json(&plan, &revision)));
     }
     if expected != Some(revision.as_str()) {
-        return Ok(stale_plan(board_path));
+        return Ok(crate::tools::stale_plan_result(board_path, STALE_PLAN));
     }
 
     let requested = plan.requested();

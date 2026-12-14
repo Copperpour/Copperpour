@@ -529,11 +529,8 @@ async fn handle_set(
         return Ok(CallToolResult::json(&body));
     }
     if expected.as_deref() != Some(revision.as_str()) {
-        return Ok(CallToolResult::error_kind(
-            ToolErrorKind::StaleTarget {
-                target: board.display().to_string(),
-                reason: "expected_plan_revision does not match the current plan".to_string(),
-            },
+        return Ok(crate::tools::stale_plan_result(
+            &board,
             "The plan revision is stale: the board or the request changed since the dry run. \
              Nothing was written; run the dry run again and apply its plan_revision.",
         ));
