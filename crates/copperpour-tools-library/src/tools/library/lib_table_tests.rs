@@ -196,7 +196,7 @@ fn parse_lib_table_reads_kicad10_crlf_tab_format() {
 
 #[test]
 fn parse_lib_table_still_reads_two_space_indentation() {
-    // konnect's own writer emits two-space indentation; both must work.
+    // this writer emits two-space indentation; both must work.
     let content = "(fp_lib_table\n  (version 7)\n  (lib (name \"Local\") (type \"KiCad\") (uri \"/tmp/local.pretty\") (options \"\") (descr \"\"))\n)\n";
     let libs = parse_lib_table(content);
     assert_eq!(libs.len(), 1);
@@ -1171,7 +1171,7 @@ async fn bounded_tools_refuse_invalid_limits_through_served_dispatch() {
 
 #[tokio::test]
 async fn list_symbols_parses_kicad10_crlf_tab_format() {
-    // Regression: konnect 0.2.0 hard-coded the needle `\n  (symbol "` (LF +
+    // Regression: 0.2.0 hard-coded the needle `\n  (symbol "` (LF +
     // exactly 2 spaces) and so returned 0 symbols for every real KiCad
     // library. On disk those files are CRLF-terminated and TAB-indented
     // (KiCad 10, format version 20251024), so the needle never matched.

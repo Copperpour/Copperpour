@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn only_a_missing_path_loses_the_deleted_suffix() {
         let temp = tempfile::tempdir().unwrap();
-        let real_path = temp.path().join("konnect (deleted)");
+        let real_path = temp.path().join("copperpour (deleted)");
         std::fs::write(&real_path, b"").unwrap();
         assert_eq!(without_deleted_suffix(real_path.clone()), real_path);
 

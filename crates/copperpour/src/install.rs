@@ -84,7 +84,7 @@ impl FromStr for InstallClient {
 /// argument this build does not recognise. Claude remains the default for
 /// compatibility.
 ///
-/// Skipping unrecognised arguments is how `konnect init --help` came to run the
+/// Skipping unrecognised arguments is how `copperpour init --help` came to run the
 /// installer (#238): `--help` was not `--client`, so it was dropped on the
 /// floor, the client defaulted to Claude, and a command that looks like
 /// documentation rewrote `~/.claude`. A misspelled flag has the same shape —
@@ -941,7 +941,7 @@ fn print_status_at(client: InstallClient, paths: &InstallPaths) -> Result<()> {
     Ok(())
 }
 
-/// `konnect status` output for one client's guidance.
+/// `copperpour status` output for one client's guidance.
 struct StatusText<'a>(&'a ClientGuidance, &'a InstallPaths);
 
 impl fmt::Display for StatusText<'_> {
@@ -2674,7 +2674,7 @@ mod tests {
     /// An argument this build does not understand stops the command instead of
     /// being skipped on the way to a default.
     ///
-    /// The skipping is what made `konnect init --help` install (#238), and the
+    /// The skipping is what made `copperpour init --help` install (#238), and the
     /// same hole means a typo — `--cleint codex` — silently installs for
     /// Claude, which is the surprising outcome for someone mid-way through
     /// setting up Codex.
@@ -2706,7 +2706,7 @@ mod tests {
     fn server_arguments_accept_config_and_still_reject_the_unknown() {
         let with_config = vec![
             "--config".to_string(),
-            "C:/konnect.json".to_string(),
+            "C:/copperpour.json".to_string(),
             "--client".to_string(),
             "codex".to_string(),
         ];
@@ -2964,7 +2964,7 @@ mod tests {
     fn spaced_windows_executable_survives_settings_json_roundtrip() {
         let temp = TempDir::new().unwrap();
         let settings_path = temp.path().join("settings.json");
-        let exe = r"C:\Program Files\Konnect Tools\konnect.exe";
+        let exe = r"C:\Program Files\Copperpour Tools\copperpour.exe";
 
         patch_claude_settings(&settings_path, exe).unwrap();
         let settings: serde_json::Value =
@@ -2988,7 +2988,7 @@ mod tests {
     fn install_migrates_the_exact_legacy_plain_stdout_handler() {
         let temp = TempDir::new().unwrap();
         let settings_path = temp.path().join("settings.json");
-        let exe = r"C:\Program Files\Konnect\konnect.exe";
+        let exe = r"C:\Program Files\Copperpour\copperpour.exe";
         let hook = &HOOK_SKILLS[0];
         fs::write(
             &settings_path,
@@ -3040,7 +3040,7 @@ mod tests {
     }
 
     /// An install made before a board tool was added keeps the old matcher
-    /// until `konnect init` rewrites it (#739).
+    /// until `copperpour init` rewrites it (#739).
     #[test]
     fn install_refreshes_a_stale_matcher_on_our_own_entry() {
         let temp = TempDir::new().unwrap();
@@ -3608,7 +3608,7 @@ mod tests {
 
         let claude = inspect_guidance(InstallClient::Claude, &paths, &this_exe());
         // 6 SKILL.md + 11 reference files + 2 agents, and 4 hooks: the counts
-        // `konnect init` reports, restated rather than read from the manifest.
+        // `copperpour init` reports, restated rather than read from the manifest.
         assert_eq!(claude.files.len(), 19);
         assert_eq!(claude.hooks.len(), 4);
         for file in &claude.files {
@@ -3643,7 +3643,7 @@ mod tests {
             paths
                 .skills_dir(InstallClient::Claude)
                 .join("copperpour/SKILL.md"),
-            "# Konnect\n\n187 tools across 18 toolsets.\n",
+            "# Copperpour\n\n187 tools across 18 toolsets.\n",
         )
         .unwrap();
         fs::remove_file(
@@ -3796,7 +3796,7 @@ mod tests {
             ]}]}}"#,
         )
         .unwrap();
-        for hook in inspect_hooks(&settings, "/usr/bin/konnect") {
+        for hook in inspect_hooks(&settings, "/usr/bin/copperpour") {
             assert_eq!(hook.status, ItemStatus::Missing, "{}", hook.name);
         }
     }
@@ -3876,7 +3876,7 @@ mod tests {
             r#"{"hooks": {"PreToolUse": [{"hooks": [{"command": 42}]}]}}"#,
         ] {
             fs::write(&settings, malformed).unwrap();
-            for hook in inspect_hooks(&settings, "/usr/bin/konnect") {
+            for hook in inspect_hooks(&settings, "/usr/bin/copperpour") {
                 assert_eq!(
                     hook.status,
                     ItemStatus::Unreadable,
@@ -3893,7 +3893,7 @@ mod tests {
             r#"{"hooks": {"PreToolUse": [{"matcher": "x"}, {"hooks": [{"type": "prompt"}]}]}}"#,
         ] {
             fs::write(&settings, valid).unwrap();
-            for hook in inspect_hooks(&settings, "/usr/bin/konnect") {
+            for hook in inspect_hooks(&settings, "/usr/bin/copperpour") {
                 assert_eq!(hook.status, ItemStatus::Missing, "{valid}: {}", hook.name);
             }
         }
@@ -4123,7 +4123,7 @@ mod tests {
         assert_eq!(
             inspect_guidance(InstallClient::Codex, &paths, &this_exe()).state(),
             GuidanceState::OutOfSync,
-            "`konnect status` still scans"
+            "`copperpour status` still scans"
         );
     }
 
@@ -4335,7 +4335,7 @@ mod tests {
         );
     }
 
-    /// Re-running `konnect init` with the same version restores the guidance
+    /// Re-running `copperpour init` with the same version restores the guidance
     /// but keeps the marker, so the record from before must not outlive it.
     #[test]
     fn a_same_version_reinstall_is_checked_again() {
@@ -4466,7 +4466,7 @@ mod tests {
     fn exact_uninstall_preserves_mixed_and_similarly_named_handlers() {
         let temp = TempDir::new().unwrap();
         let settings_path = temp.path().join("settings.json");
-        let exe = r"C:\Program Files\Konnect\konnect.exe";
+        let exe = r"C:\Program Files\Copperpour\copperpour.exe";
         patch_claude_settings(&settings_path, exe).unwrap();
 
         let mut settings: serde_json::Value =
@@ -4483,7 +4483,7 @@ mod tests {
             "matcher": "Write",
             "hooks": [{
                 "type": "command",
-                "command": "C:/tools/konnect-helper.exe audit"
+                "command": "C:/tools/copperpour-helper.exe audit"
             }]
         }));
         fs::write(
@@ -4495,7 +4495,7 @@ mod tests {
         remove_hooks_from_settings(&settings_path, exe).unwrap();
         let remaining = fs::read_to_string(settings_path).unwrap();
         assert!(remaining.contains("user-board-check"));
-        assert!(remaining.contains("konnect-helper.exe audit"));
+        assert!(remaining.contains("copperpour-helper.exe audit"));
         for hook in HOOK_SKILLS {
             assert!(!remaining.contains(&hook_command(exe, "hook", hook.name)));
         }

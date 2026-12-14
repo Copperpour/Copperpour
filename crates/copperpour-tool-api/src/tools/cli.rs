@@ -272,11 +272,11 @@ pub struct DrcViolation {
     pub items: Vec<ReportItem>,
 }
 
-/// Everything `kicad-cli pcb drc` reports, not just the part Konnect used to
+/// Everything `kicad-cli pcb drc` reports, not just the part this tool used to
 /// read.
 ///
-/// The JSON carries three sibling arrays. Konnect took `violations` and
-/// dropped the other two, so a board with an unrouted net — which is what
+/// The JSON carries three sibling arrays. Only `violations` was read and
+/// the other two were dropped, so a board with an unrouted net — which is what
 /// `unconnected_items` is for — came back clean from every tool that gates on
 /// DRC (#245).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1803,8 +1803,8 @@ pub fn parity_root_schematic(pcb: &Path) -> std::path::PathBuf {
 ///
 /// With `--schematic-parity` and no root schematic for the board's project,
 /// kicad-cli exits 0, prints [`PARITY_NOT_RUN`] to stderr, and writes
-/// `"schematic_parity": []` — the same silent zero #245 removed from Konnect's
-/// side, now produced by KiCad. KiCad looks for that root by the same rule as
+/// `"schematic_parity": []` — the same silent zero #245 removed,
+/// now produced by KiCad. KiCad looks for that root by the same rule as
 /// [`parity_root_schematic`], so its absence is the signal in every language
 /// (#1355). An existing root whose netlist KiCad could not parse is known only
 /// from KiCad's English statement.
@@ -2996,8 +2996,8 @@ mod drc_parse_tests {
     }
 
     /// The whole point of #245: `unconnected_items` is where an unrouted net
-    /// is reported, it carries severity `error`, and Konnect read only
-    /// `violations` — so this board came back with zero errors.
+    /// is reported, it carries severity `error`, and only
+    /// `violations` was read — so this board came back with zero errors.
     #[test]
     fn unconnected_items_are_part_of_the_result() {
         let report = parse_drc_report(&real_report()).unwrap();

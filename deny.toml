@@ -1,8 +1,8 @@
 # cargo-deny configuration — dependency license gate.
 #
-# Konnect is AGPL-3.0, so every dependency's license must be AGPL-compatible.
+# Copperpour is AGPL-3.0, so every dependency's license must be AGPL-compatible.
 # Notably MPL-2.0 (resvg's family) is file-level copyleft: fine to link, and
-# those files' source travels with Konnect's own.
+# those files' source travels with Copperpour's own.
 #
 # Run locally: cargo deny check licenses
 

@@ -51,7 +51,7 @@ fn dual_opamp_schematic() -> (tempfile::TempDir, std::path::PathBuf) {
     std::fs::write(
         &path,
         format!(
-            "(kicad_sch\n\t(version 20250610)\n\t(generator \"konnect\")\n\t(uuid \"3af69a4c-1faa-40bd-91dc-c4fc245c4cbd\")\n\t(lib_symbols\n{}\t)\n{}{})\n",
+            "(kicad_sch\n\t(version 20250610)\n\t(generator \"copperpour\")\n\t(uuid \"3af69a4c-1faa-40bd-91dc-c4fc245c4cbd\")\n\t(lib_symbols\n{}\t)\n{}{})\n",
             lib_sym,
             inst("U1", 1, 100.0, "aaaaaaaa-1111-1111-1111-111111111111"),
             inst("U2", 2, 150.0, "bbbbbbbb-2222-2222-2222-222222222222"),

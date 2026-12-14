@@ -510,7 +510,7 @@ mod tests {
     fn parse_and_reserialize_preserves_elements() {
         let input = r#"(kicad_sch
 	(version 20250610)
-	(generator "konnect")
+	(generator "copperpour")
 	(generator_version "10.0")
 	(paper "A4")
 	(lib_symbols

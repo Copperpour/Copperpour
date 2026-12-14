@@ -108,7 +108,7 @@ impl std::error::Error for MethodNotFoundError {}
 /// `local-agent-mode-` is the prefix Claude Desktop uses for a second
 /// connection it opens to every configured server, apparently for cloud agent
 /// sessions; the suffix is the server's key in `claude_desktop_config.json`
-/// (e.g. `local-agent-mode-konnect`), read from
+/// (e.g. `local-agent-mode-copperpour`), read from
 /// `~/.config/Claude/logs/mcp-server-<key>.log` on Linux. Through it, tools
 /// added by `load_toolset` were never called although the load succeeded,
 /// which points to the same cached first listing as `claude-ai`; that cause is

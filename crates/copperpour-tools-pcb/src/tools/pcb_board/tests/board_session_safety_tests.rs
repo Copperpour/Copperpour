@@ -714,7 +714,7 @@ async fn a_kicad_with_no_board_open_edits_the_board_file() {
 /// reachable again says nothing about the work that board carried, so
 /// this stays the #240 refusal rather than joining the file path.
 #[tokio::test]
-async fn a_board_closed_since_konnect_saw_it_live_still_refuses_the_file() {
+async fn a_board_closed_since_copperpour_saw_it_live_still_refuses_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let board = super::mounting_hole_tests::blank_board(dir.path());
     let elsewhere = dir.path().join("other.kicad_pcb");

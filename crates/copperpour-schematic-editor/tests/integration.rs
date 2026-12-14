@@ -804,7 +804,7 @@ fn a_tab_indented_sheet_stays_tab_indented() {
 fn a_space_indented_sheet_stays_space_indented() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("spaces.kicad_sch");
-    let source = "(kicad_sch\n  (version 20250610)\n  (generator \"konnect\")\n  (uuid \"root\")\n  (paper \"A4\")\n  (lib_symbols)\n\n  (junction\n    (at 100 100)\n    (diameter 0)\n    (uuid \"j1\")\n  )\n)\n";
+    let source = "(kicad_sch\n  (version 20250610)\n  (generator \"copperpour\")\n  (uuid \"root\")\n  (paper \"A4\")\n  (lib_symbols)\n\n  (junction\n    (at 100 100)\n    (diameter 0)\n    (uuid \"j1\")\n  )\n)\n";
     std::fs::write(&path, source).unwrap();
 
     let sch = copperpour_schematic_editor::Schematic::load(&path).unwrap();

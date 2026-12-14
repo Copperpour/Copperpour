@@ -3114,7 +3114,7 @@ mod required_coordinate_tests {
     async fn every_missing_coordinate_is_refused_by_name_without_writing() {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("b.kicad_pcb");
-        let original = "(kicad_pcb\n  (version 20250610)\n  (generator \"konnect\")\n  \
+        let original = "(kicad_pcb\n  (version 20250610)\n  (generator \"copperpour\")\n  \
                         (paper \"A4\")\n  (net 0 \"\")\n)\n";
         std::fs::write(&board, original).unwrap();
 

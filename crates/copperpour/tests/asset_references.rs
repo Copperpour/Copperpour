@@ -1180,7 +1180,7 @@ fn library_ids_in_guidance_resolve_against_installed_kicad() {
     };
 
     // `Lib:Symbol` inside backticks. Library and symbol names are conservative
-    // so this never matches prose, tool names, or `mcp__konnect__*`.
+    // so this never matches prose, tool names, or `mcp__copperpour__*`.
     let mut unresolved: Vec<String> = Vec::new();
     for path in asset_files() {
         let Ok(text) = std::fs::read_to_string(&path) else {

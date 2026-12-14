@@ -1030,12 +1030,12 @@ mod config_state_tests {
     fn a_failed_first_persistence_is_reported_not_swallowed() {
         let dir = tempfile::tempdir().unwrap();
         // The parent of the config directory is a file, so it cannot be made.
-        let blocker = dir.path().join("konnect");
+        let blocker = dir.path().join("copperpour");
         std::fs::write(&blocker, "not a directory").unwrap();
         let path = blocker.join("config.json");
 
         let result = load_user_config_at(&path);
-        // `konnect/config.json` under a *file* reads as unreadable on some
+        // `copperpour/config.json` under a *file* reads as unreadable on some
         // platforms and absent on others; both are truthful, neither is "loaded".
         if result.is_error {
             assert_eq!(

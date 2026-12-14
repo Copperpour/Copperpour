@@ -322,7 +322,7 @@ pub(super) async fn handle_batch_get_pin_locations(
 
 /// A stable per-schematic directory under the system temp dir.
 ///
-/// The old handler made a fresh `konnect_<uuid>` directory for every call and
+/// The old handler made a fresh temp directory for every call and
 /// deleted it again, so nothing survived to be returned. Keeping a uuid per call
 /// would instead leak a directory per call, so the slot is derived from the
 /// schematic's path: repeated views of the same sheet overwrite one file, and

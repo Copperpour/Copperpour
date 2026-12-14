@@ -22,7 +22,7 @@ pub(super) fn blank_board(dir: &std::path::Path) -> std::path::PathBuf {
     let board = dir.join("board.kicad_pcb");
     std::fs::write(
         &board,
-        "(kicad_pcb\n  (version 20250610)\n  (generator \"konnect\")\n  (paper \"A4\")\n  (net 0 \"\")\n)\n",
+        "(kicad_pcb\n  (version 20250610)\n  (generator \"copperpour\")\n  (paper \"A4\")\n  (net 0 \"\")\n)\n",
     )
     .unwrap();
     board

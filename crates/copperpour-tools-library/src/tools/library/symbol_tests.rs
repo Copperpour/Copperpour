@@ -738,7 +738,7 @@ fn build_symbol_unit_refuses_to_invent_a_drawn_pin_coordinate() {
 }
 
 /// `fill` is schema-required on the three closed shapes, and a missing one
-/// was emitted as `(fill (type none))` — Konnect choosing an unfilled body
+/// was emitted as `(fill (type none))`, an unfilled body
 /// where the stock libraries use KiCad's pale `background`. Found in review
 /// of #502.
 #[tokio::test]
@@ -1411,7 +1411,7 @@ async fn create_symbol_invalid_type_in_multi_unit_writes_nothing() {
     // library file must be left untouched on failure.
     let tmp = tempfile::tempdir().unwrap();
     let lib = tmp.path().join("existing.kicad_sym");
-    let before = "(kicad_symbol_lib\n  (version 20240108)\n  (generator \"konnect\")\n)\n";
+    let before = "(kicad_symbol_lib\n  (version 20240108)\n  (generator \"copperpour\")\n)\n";
     std::fs::write(&lib, before).unwrap();
     let args = json!({
         "library_path": lib.to_string_lossy(),

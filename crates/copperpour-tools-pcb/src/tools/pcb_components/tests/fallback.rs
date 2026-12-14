@@ -340,7 +340,7 @@ fn rotating_splices_the_root_at_before_the_children_move_it() {
 /// Measured, not assumed. Rotating `R1` on the ecc83 demo to 247.5°
 /// through this path and then letting KiCad 10.0.5 re-save the board,
 /// KiCad rewrote the root `(at …)` as `-112.5` and left both pad angles at
-/// `247.5` exactly as Konnect had written them. Writing the un-normalised
+/// `247.5` exactly as this tool had written them. Writing the un-normalised
 /// root means a footprint nobody touched shows a diff after the user's
 /// next save in KiCad, and it makes this path disagree with the IPC path —
 /// which ends up normalised because KiCad does it there.

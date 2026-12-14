@@ -52,7 +52,7 @@ pub(super) const KICAD_LIBRARY_FOOTPRINT: &str =
 pub(super) const LIBRARY_FOOTPRINT: &str = r#"
 (footprint "Socket"
   (version 20240108)
-  (generator "konnect")
+  (generator "copperpour")
   (layer "F.Cu")
   (descr "updated description")
   (tags "keyboard socket")

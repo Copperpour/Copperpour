@@ -46,7 +46,7 @@ impl McpProcess {
     ///
     /// `dirs_config_path()` is the last search candidate and is built from
     /// `HOME` (`APPDATA` on Windows), so on a developer machine that already has
-    /// `~/Library/Application Support/konnect/config.toml` a "no config exists"
+    /// `~/Library/Application Support/copperpour/config.toml` a "no config exists"
     /// test silently resolves to that real file instead. Redirecting HOME makes
     /// the candidate list depend only on the temp dir. `COPPERPOUR_HOME` is set
     /// beside it, since Windows ignores `HOME`; without it the child's guidance
@@ -1448,7 +1448,7 @@ fn env_fallback_applies_without_disturbing_reported_provenance() {
     let mut p = McpProcess::spawn_with_env(
         Some(tmp.path()),
         true,
-        &[("KICAD_API_SOCKET", "ipc://konnect-419-env.sock")],
+        &[("KICAD_API_SOCKET", "ipc://copperpour-419-env.sock")],
     );
 
     let result = p.call_tool("get_installation_info", json!({}));

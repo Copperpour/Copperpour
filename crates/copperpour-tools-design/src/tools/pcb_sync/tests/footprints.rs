@@ -688,7 +688,7 @@ fn each_stage_of_preparation_fails_under_its_own_code() {
     )
     .unwrap();
     let plan = plan_adding(vec![
-        planned_add("J1", "Konnect_No_Such_Library:Nothing", &["1"]),
+        planned_add("J1", "Copperpour_No_Such_Library:Nothing", &["1"]),
         planned_add("C9", "Capacitor_SMD:Unreadable", &["1"]),
         planned_add("U1", TEXAS_VQFN, &["1"]),
     ]);

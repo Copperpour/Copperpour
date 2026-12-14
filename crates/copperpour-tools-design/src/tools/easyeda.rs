@@ -3093,7 +3093,7 @@ mod tests {
         let sch_path = project_dir.join("test_sheet.kicad_sch");
         std::fs::write(
             &sch_path,
-            "(kicad_sch\n  (version 20250610)\n  (generator \"konnect\")\n  (uuid \"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\")\n  (paper \"A4\")\n  (lib_symbols\n  )\n)\n",
+            "(kicad_sch\n  (version 20250610)\n  (generator \"copperpour\")\n  (uuid \"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\")\n  (paper \"A4\")\n  (lib_symbols\n  )\n)\n",
         )
         .unwrap();
 

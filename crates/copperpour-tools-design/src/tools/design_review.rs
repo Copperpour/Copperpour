@@ -2047,7 +2047,7 @@ mod review_completion_tests {
         format!(
             r#"(kicad_sch
   (version 20250610)
-  (generator "konnect")
+  (generator "copperpour")
   (generator_version "10.0")
   (uuid "11111111-1111-4111-8111-111111111111")
   (paper "A4")
@@ -2082,7 +2082,7 @@ mod review_completion_tests {
     fn multi_unit_schematic() -> String {
         r#"(kicad_sch
   (version 20250610)
-  (generator "konnect")
+  (generator "copperpour")
   (generator_version "10.0")
   (uuid "11111111-1111-4111-8111-111111111111")
   (paper "A4")
@@ -2121,7 +2121,7 @@ mod review_completion_tests {
     fn unresolved_symbol_schematic() -> String {
         r#"(kicad_sch
   (version 20250610)
-  (generator "konnect")
+  (generator "copperpour")
   (generator_version "10.0")
   (uuid "11111111-1111-4111-8111-111111111111")
   (paper "A4")
@@ -2910,7 +2910,7 @@ mod review_completion_tests {
 
     const LOAD_SHEET: &str = r##"(kicad_sch
   (version 20250610)
-  (generator "konnect")
+  (generator "copperpour")
   (generator_version "10.0")
   (uuid "55555555-5555-4555-8555-555555555555")
   (paper "A4")
@@ -3071,7 +3071,7 @@ mod net_resolution_tests {
     /// 11.8 mm from the `VBUS` label, and `+3V3` has no label at all.
     pub(super) const WIRED_SHEET: &str = r##"(kicad_sch
   (version 20250610)
-  (generator "konnect")
+  (generator "copperpour")
   (generator_version "10.0")
   (uuid "11111111-1111-4111-8111-111111111111")
   (paper "A4")
@@ -3457,7 +3457,7 @@ mod net_resolution_tests {
         format!(
             r##"(kicad_sch
   (version 20250610)
-  (generator "konnect")
+  (generator "copperpour")
   (generator_version "10.0")
   (uuid "11111111-1111-4111-8111-111111111111")
   (paper "A4")
@@ -3587,7 +3587,7 @@ mod net_resolution_tests {
     /// no rail is drawn (#182).
     const MULTI_UNIT_POWER_SHEET: &str = r##"(kicad_sch
   (version 20250610)
-  (generator "konnect")
+  (generator "copperpour")
   (generator_version "10.0")
   (uuid "11111111-1111-4111-8111-111111111111")
   (paper "A4")

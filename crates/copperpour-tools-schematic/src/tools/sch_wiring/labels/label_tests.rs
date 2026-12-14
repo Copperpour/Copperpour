@@ -31,7 +31,7 @@ fn sch_with(labels: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     std::fs::write(
         &path,
         format!(
-            "(kicad_sch\n  (version 20250610)\n  (generator \"konnect\")\n  (uuid \"3af69a4c-1faa-40bd-91dc-c4fc245c4cbd\")\n  (paper \"A4\")\n  (lib_symbols\n  )\n{labels}\n)\n"
+            "(kicad_sch\n  (version 20250610)\n  (generator \"copperpour\")\n  (uuid \"3af69a4c-1faa-40bd-91dc-c4fc245c4cbd\")\n  (paper \"A4\")\n  (lib_symbols\n  )\n{labels}\n)\n"
         ),
     )
     .unwrap();
