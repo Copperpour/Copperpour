@@ -4,7 +4,7 @@
 # usage: scripts/control.sh "<label>" <command that edits one guard>
 #   CONTROL_TESTS=the_log_is_read_incrementally scripts/control.sh "fixed log tail" \
 #     perl -pi -e 's/Some\(offset\) if offset <= len/Some(offset) if false \&\& offset <= len/' \
-#     crates/copperpour-core/src/autorouting/freerouting/mcp.rs
+#     crates/copperpour-routing/src/autorouting/freerouting/mcp.rs
 #
 # Commit or stash your work first: it refuses a tree with uncommitted changes
 # to tracked files, applies the command, and restores every tracked file with

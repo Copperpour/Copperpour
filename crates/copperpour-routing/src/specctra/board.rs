@@ -399,7 +399,7 @@ pub(super) fn rule_area_inventory(rule_areas: &[RuleAreaModel]) -> Vec<ManifestR
 }
 
 /// The copper-zone inventory of a live board, read the way the export reads it.
-pub(crate) fn board_zone_inventory(board_source: &str) -> Result<Vec<ManifestZoneCount>> {
+pub fn board_zone_inventory(board_source: &str) -> Result<Vec<ManifestZoneCount>> {
     let tree = parse_sexp(board_source).context("parse KiCad board for its copper zones")?;
     let copper_layers = copper_layers(&tree)?;
     let (zones, _) =
@@ -408,7 +408,7 @@ pub(crate) fn board_zone_inventory(board_source: &str) -> Result<Vec<ManifestZon
 }
 
 /// The rule-area inventory of a live board, read the way the export reads it (#81).
-pub(crate) fn board_rule_area_inventory(board_source: &str) -> Result<Vec<ManifestRuleArea>> {
+pub fn board_rule_area_inventory(board_source: &str) -> Result<Vec<ManifestRuleArea>> {
     let tree = parse_sexp(board_source).context("parse KiCad board for its rule areas")?;
     let copper_layers = copper_layers(&tree)?;
     let (_, rule_areas) =
@@ -458,7 +458,7 @@ pub(super) fn power_layers(tree: &SexpNode) -> BTreeSet<String> {
 }
 
 /// `F.Cu`, `In1.Cu`..`In<count-2>.Cu`, `B.Cu`.
-pub(crate) fn stack_layer_names(count: u32) -> Vec<String> {
+pub fn stack_layer_names(count: u32) -> Vec<String> {
     std::iter::once("F.Cu".to_string())
         .chain((1..count.saturating_sub(1)).map(|k| format!("In{k}.Cu")))
         .chain(std::iter::once("B.Cu".to_string()))
@@ -833,7 +833,7 @@ fn hole_model(pad: &SexpNode, reference: &str, side: Side) -> Result<HoleModel> 
 
 /// Every routed footprint's side and pins, by footprint UUID, named as
 /// the Rust DSN exporter names them.
-pub(crate) fn board_pin_identities(board_source: &str) -> Result<BTreeMap<String, LiveFootprint>> {
+pub fn board_pin_identities(board_source: &str) -> Result<BTreeMap<String, LiveFootprint>> {
     let tree = parse_sexp(board_source).context("parse KiCad board snapshot")?;
     let net_table = top_level_net_table(&tree);
     let copper_layers = copper_layers(&tree)?;

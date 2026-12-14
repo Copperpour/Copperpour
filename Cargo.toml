@@ -5,6 +5,7 @@ members = [
     "crates/copperpour-core",
     "crates/copperpour-tool-api",
     "crates/copperpour-tools-library",
+    "crates/copperpour-routing",
     "crates/copperpour-sexp",
     "crates/copperpour-ipc",
     "crates/copperpour-schematic-editor",
@@ -104,6 +105,7 @@ copperpour-ipc = { path = "crates/copperpour-ipc" }
 copperpour-core = { path = "crates/copperpour-core", default-features = false }
 copperpour-tool-api = { path = "crates/copperpour-tool-api" }
 copperpour-tools-library = { path = "crates/copperpour-tools-library" }
+copperpour-routing = { path = "crates/copperpour-routing", default-features = false }
 copperpour-schematic-editor = { path = "crates/copperpour-schematic-editor" }
 copperpour-render = { path = "crates/copperpour-render" }
 copperpour-viewer = { path = "crates/copperpour-viewer" }

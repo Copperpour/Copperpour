@@ -17,7 +17,7 @@ fn handler_dirs() -> Vec<PathBuf> {
         "copperpour-core/src/tools",
         "copperpour-tool-api/src/tools",
         "copperpour-tools-library/src/tools",
-        "copperpour-core/src/autorouting",
+        "copperpour-routing/src/autorouting",
         "copperpour-core/src/fab",
         "copperpour-core/src/sourcing",
     ]
@@ -46,10 +46,8 @@ fn tool_sources() -> Vec<(PathBuf, String)> {
     sources
 }
 
-/// Locate the handler named in a tool's registration. Registrations all call a
-/// normal `handle_*` function, including the one cross-module dispatch; this
-/// keeps the guard tied to the real registration instead of assuming a naming
-/// convention or maintaining a tool allowlist.
+/// Locate the handler named in a tool's registration. Freerouting calls a
+/// function named after the tool directly; other registrations use `handle_*`.
 fn registered_handlers(sources: &[(PathBuf, String)]) -> BTreeMap<String, (PathBuf, String)> {
     let mut handlers = BTreeMap::new();
     for (path, source) in sources {
@@ -65,7 +63,17 @@ fn registered_handlers(sources: &[(PathBuf, String)]) -> BTreeMap<String, (PathB
                 cursor = start + 6;
                 continue;
             };
-            let Some(handler_at) = registration.find("handle_") else {
+            let calls = &code[start..next];
+            let direct = calls
+                .split_once("async move {")
+                .map(|(_, body)| body.trim_start())
+                .is_some_and(|body| body.starts_with(&format!("{tool}(")));
+            if direct {
+                handlers.insert(tool.clone(), (path.clone(), tool));
+                cursor = next;
+                continue;
+            }
+            let Some(handler_at) = calls.find("handle_") else {
                 cursor = next;
                 continue;
             };

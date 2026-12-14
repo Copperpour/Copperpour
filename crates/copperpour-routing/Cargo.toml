@@ -1,0 +1,38 @@
+[package]
+name = "copperpour-routing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+copperpour-tool-api.workspace = true
+copperpour-sexp.workspace = true
+copperpour-ipc.workspace = true
+topola_specctra.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+tempfile = "3"
+
+zip = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+
+[features]
+default = []
+# Freerouting discovery and headless routing: a Java subprocess, no network.
+freerouting = ["dep:zip"]
+# The KiCad plugin's native Specctra export bridge: HTTP to localhost only.
+native-bridge = ["dep:reqwest"]
+# Exposes test-only fixture helpers (`specctra::test_pin_rotations`,
+# `autorouting::freerouting::test_java_25_jar`) to downstream crates' dev suites.
+test-support = []
+
+[dev-dependencies]
+copperpour-tool-api = { workspace = true, features = ["test-support"] }

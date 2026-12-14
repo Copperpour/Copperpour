@@ -5,10 +5,10 @@
 //! the `integration` toolset (#209). Their handlers there delegate to
 //! [`check_freerouting`] and [`route_specctra_dsn`].
 
-pub(crate) mod mcp;
+pub mod mcp;
 
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
-use crate::tools::{get_path, ToolContext};
+use crate::tools::get_path;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -209,7 +209,7 @@ fn english_list(items: impl Iterator<Item = String>) -> String {
     }
 }
 
-pub(crate) fn freerouting_jar_path_description() -> String {
+pub fn freerouting_jar_path_description() -> String {
     let locations = FreeroutingLocation::ALL
         .iter()
         .map(|location| location.description())
@@ -400,10 +400,64 @@ fn old_java_message(java: &Path, found: u32, required: u32) -> String {
     )
 }
 
+/// Build the Freerouting MCP tools (`check_freerouting` and `route_specctra_dsn`)
+/// for any [`copperpour_tool_api::tools::ContextFlavor`].
+pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>(
+) -> Vec<copperpour_tool_api::tools::ToolDef<F>> {
+    vec![
+        copperpour_tool_api::tool!(
+            @context F;
+            "check_freerouting",
+            "Locate a Freerouting installation, including KiCad PCM plugin directories, and verify that its Java runtime is available.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "jar_path": { "type": "string", "description": freerouting_jar_path_description() }
+                },
+                "required": []
+            }),
+            |args, ctx| async move { check_freerouting(args, ctx).await }
+        ),
+        copperpour_tool_api::tool!(
+            @context F;
+            "route_specctra_dsn",
+            "Route an existing Specctra DSN through the local Freerouting JAR's native headless MCP server and create a new SES file. Requires a compatible Java runtime. A missing executable or a confirmed older Java release returns plan_blocked before routing. Uses the documented session/job state machine, never sends board data to a cloud service, and never replaces an existing output.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "dsn_path": { "type": "string", "description": "Existing Specctra .dsn input" },
+                    "ses_output_path": { "type": "string", "description": "New .ses output path; existing files are never replaced" },
+                    "jar_path": { "type": "string", "description": freerouting_jar_path_description() },
+                    "max_passes": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Routing passes (Freerouting's autorouter.max_passes). Unlimited by default: the router stops once every connection is routed or no pass makes progress." },
+                    "optimizer_enabled": { "type": "boolean" },
+                    "optimizer_max_passes": { "type": "integer", "minimum": 1, "maximum": 100, "description": "At most this many optimizer passes (Freerouting's optimizer.max_passes, default 100). Each pass can take minutes on a dense board." },
+                    "optimizer_improvement_threshold": { "type": "number", "minimum": 0, "maximum": 100, "description": "Stop optimizing after a pass that improves the optimizer score by less than this many percent (Freerouting's default 2.5). Lower it to keep optimizing for smaller gains, down to 0.1 (0 is sent as given). Values above 0 and below 0.1 are refused: Freerouting reads them as fractions and multiplies them by 100." },
+                    "plane_nets": { "type": "array", "items": { "type": "string" }, "description": "Net names Freerouting treats as power-plane nets (its plane_nets): plane routing mode and cheaper vias to the plane. A (plane ...) declared in the DSN already marks its net the same way." },
+                    "plane_as_obstacle": { "type": "boolean", "description": "Whether copper pours block foreign traces (Freerouting's plane_as_obstacle, default false)." },
+                    "project_path": { "type": "string", "description": "KiCad .kicad_pro whose design rules apply. By default, the only .kicad_pro next to the DSN, else the only one in its parent folder; with several, none is guessed. Its min_copper_edge_clearance, min_hole_to_hole and min_hole_clearance (mm) are sent as Freerouting's copper_to_edge_clearance_um, hole_to_hole_um and hole_clearance_um, which the DSN does not carry; a rule at 0 is left to Freerouting's default. router_settings and the named arguments win over them. A project that is named or found but cannot be read is refused before routing. A rule the JAR does not apply is listed in project_rules.not_applied, not refused." },
+                    "neck_to_min_track_width": { "type": "boolean", "description": "Also send the project's min_track_width as Freerouting's neck_width_um (default false), so a connection that fails at its net class width is retried at the minimum track width. The DSN only carries net class widths. Freerouting narrows the whole connection, on any net, power and mains classes included, and KiCad's DRC does not flag a track narrower than its net class: check power net widths after routing. Sent as if set in router_settings, so refused when Freerouting does not apply it; refused before routing when no project is read or its min_track_width is not above 0. An explicit router_settings.neck_width_um wins. The value sent is reported in project_rules.neck_width_um." },
+                    "router_settings": { "type": "object", "additionalProperties": true, "description": "\
+                        Any Freerouting router setting, in its JSON shape, passed through as given; the named arguments above are merged on top and win. \
+                        Groups: autorouter.{max_passes, max_threads, max_items, ignore_net_classes}, fanout.{enabled, max_passes, ripup_allowed, min_escape_length_mm, max_escape_length_mm, start_via_diameter_mm, end_via_diameter_mm, pin_sorting_order, fallback_to_board_vias}, optimizer.{enabled, max_passes, max_threads, improvement_threshold, enable_preflight_guards, max_consecutive_failures, max_autoroute_passes, trace_ripup_cost_factor}, scoring.{via_costs, plane_via_costs, start_ripup_costs, default_preferred_direction_trace_cost, default_undesired_direction_trace_cost, bend_penalty}, router_scoring.*, optimizer_scoring.*, and top level copper_to_edge_clearance_um, hole_clearance_um, clearance_tolerance_um, neck_width_um, automatic_neckdown, strict_drc, trace_pull_tight_accuracy, allowed_via_types, plane_nets, plane_as_obstacle, max_threads, layers. \
+                        A negative number that would be sent is refused before routing starts, and named in the error: no Freerouting setting means anything below zero. \
+                        Its optimizer.improvement_threshold is refused above 0 and below 0.1, as optimizer_improvement_threshold is. \
+                        A setting Freerouting does not apply (unknown key, typo, value it replaced) is refused before routing starts, and named in the error, arrays compared element by element (layers[0].bend_cost). \
+                        settings_checked is false when the settings could not be read back from Freerouting (no get_effective_settings): the routing then runs unchecked." },
+                    "job_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Freerouting's own job limit. A job that reaches it ends TIMED_OUT and Freerouting refuses its output: the routing is lost. To bound the optimizer, use optimize_seconds." },
+                    "optimize_seconds": { "type": "integer", "minimum": 0, "maximum": 86399, "description": "Once routing is complete and the optimizer has started (optimizer_enabled), let it run this many seconds, then keep the best board found so far and stop the job (final_state OPTIMIZATION_STOPPED). Detection reads Freerouting's log; without it the optimizer runs to its end. overall_timeout_seconds still bounds the whole call and keeps no board; its default leaves 900 s for routing on top of optimize_seconds. At most 86399: overall_timeout_seconds is at most 86400 and must exceed it." },
+                    "overall_timeout_seconds": { "type": "integer", "minimum": 10, "maximum": 86400, "description": "Hard limit on the whole call, routing and optimizer together: when it is reached the job is killed and no board is kept. Default 900, plus optimize_seconds when that is given, at most 86400. With optimize_seconds, it must exceed optimize_seconds, whether or not the optimizer runs (optimizer_enabled), since the optimizer window opens only once routing is done; a call that breaks this is refused before Java starts." }
+                },
+                "required": ["dsn_path", "ses_output_path"]
+            }),
+            |args, ctx| async move { route_specctra_dsn(args, ctx).await }
+        ),
+    ]
+}
+
 /// The `check_freerouting` tool, which `integration`'s handler delegates to.
-pub(crate) async fn check_freerouting(
+pub async fn check_freerouting<F: copperpour_tool_api::tools::ContextFlavor>(
     args: &serde_json::Value,
-    _ctx: &ToolContext,
+    _ctx: &copperpour_tool_api::tools::ToolContext<F>,
 ) -> anyhow::Result<CallToolResult> {
     match resolve_freerouting_jar(args) {
         FreeroutingJar::SuppliedPathIsNotAFile(path) => Ok(CallToolResult::json(&json!({
@@ -752,9 +806,9 @@ fn router_settings_with_neck(
 }
 
 /// The `route_specctra_dsn` tool, which `integration`'s handler delegates to.
-pub(crate) async fn route_specctra_dsn(
+pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
     args: &serde_json::Value,
-    _ctx: &ToolContext,
+    _ctx: &copperpour_tool_api::tools::ToolContext<F>,
 ) -> anyhow::Result<CallToolResult> {
     let dsn = get_path(args, "dsn_path")?;
     // Freerouting does not find these rules in the DSN. The project is found
@@ -1000,11 +1054,32 @@ fn route_response(
     })
 }
 
+/// A JAR whose main class is built for Java 25 (class-file major 69), as
+/// Freerouting 2.5.0's is. Exposed under `test-support` for downstream
+/// pending-report deduplication tests.
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub fn test_java_25_jar(dir: &Path) -> PathBuf {
+    use std::io::Write;
+    let jar = dir.join("freerouting-2.5.0.jar");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("META-INF/MANIFEST.MF", options).unwrap();
+    zip.write_all(b"Manifest-Version: 1.0\r\nMain-Class: app.freerouting.Freerouting\r\n")
+        .unwrap();
+    zip.start_file("app/freerouting/Freerouting.class", options)
+        .unwrap();
+    zip.write_all(&[0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 69])
+        .unwrap();
+    zip.finish().unwrap();
+    jar
+}
+
 #[cfg(test)]
 mod freerouting_tests {
     use super::*;
     use crate::router::ToolRouter;
     use crate::tools::ServerConfig;
+    use crate::tools::ToolContext;
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -1144,7 +1219,7 @@ mod freerouting_tests {
     }
 
     fn test_ctx() -> ToolContext {
-        ToolContext::new(
+        ToolContext::<crate::tools::Standalone>::new(
             ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
@@ -1154,7 +1229,7 @@ mod freerouting_tests {
                 auto_load_toolsets: false,
                 eager_toolsets: false,
             },
-            Arc::new(ToolRouter::new()),
+            Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
         )
     }
 
@@ -1403,7 +1478,7 @@ mod freerouting_tests {
     async fn served_check_freerouting_reports_a_jar_path_that_is_not_a_file() {
         let temp = tempfile::tempdir().unwrap();
         let missing = temp.path().join("missing.jar");
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
             ipc_address: String::new(),
@@ -1443,20 +1518,8 @@ mod freerouting_tests {
     /// A JAR whose main class is built for Java 25 (class-file major 69), as
     /// Freerouting 2.5.0's is.
     #[cfg(unix)]
-    fn java_25_jar(dir: &Path) -> PathBuf {
-        use std::io::Write;
-        let jar = dir.join("freerouting-2.5.0.jar");
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
-        let options = zip::write::SimpleFileOptions::default();
-        zip.start_file("META-INF/MANIFEST.MF", options).unwrap();
-        zip.write_all(b"Manifest-Version: 1.0\r\nMain-Class: app.freerouting.Freerouting\r\n")
-            .unwrap();
-        zip.start_file("app/freerouting/Freerouting.class", options)
-            .unwrap();
-        zip.write_all(&[0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 69])
-            .unwrap();
-        zip.finish().unwrap();
-        jar
+    pub(crate) fn java_25_jar(dir: &Path) -> PathBuf {
+        super::test_java_25_jar(dir)
     }
 
     /// Runs `future` to completion on a runtime of its own, so a test can hold
@@ -1485,7 +1548,7 @@ mod freerouting_tests {
 
         let previous = std::env::var_os("JAVA_HOME");
         std::env::set_var("JAVA_HOME", temp.path().join("jdk"));
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
             ipc_address: String::new(),
@@ -1546,11 +1609,13 @@ mod freerouting_tests {
         assert!(body.get("version_checked").is_none(), "{body}");
     }
 
-    #[cfg(all(unix, feature = "issue-reporting"))]
+    // NOTE: Pending-report `repeat_count` deduplication for missing/old Java
+    // lives in `copperpour-core/src/core_contract_tests.rs` because
+    // `PendingReportStore` stays in `copperpour-core`.
+    #[cfg(unix)]
     #[test]
-    fn served_route_specctra_dsn_refuses_missing_or_old_java() {
-        use crate::test_support::isolated_issue_reporter;
-        use crate::write_executable_script::write_executable_script;
+    fn served_route_specctra_dsn_refuses_missing_or_old_java_without_capturing_refusals() {
+        use copperpour_tool_api::test_support::{write_executable_script, RecordingCaptureSink};
 
         let _env = crate::java_runtime::JAVA_ENV_LOCK
             .lock()
@@ -1560,7 +1625,7 @@ mod freerouting_tests {
         let dsn = temp.path().join("board.dsn");
         std::fs::write(
             &dsn,
-            include_bytes!("../../../tests/fixtures/specctra_stock_roundrect.native-kicad-10.dsn"),
+            include_bytes!("../../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.native-kicad-10.dsn"),
         )
         .unwrap();
         let output_dir = temp.path().join("output");
@@ -1571,14 +1636,17 @@ mod freerouting_tests {
 
         let previous = std::env::var_os("JAVA_HOME");
         std::env::set_var("JAVA_HOME", &jdk);
-        let (crashes, missing, old, output_created, counts, denied, sent) = block_on(async {
-            let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
-                eager_toolsets: true,
-                ..Default::default()
-            })
+        let (crashes, missing, old, output_created, counts, denied) = block_on(async {
+            let handler = copperpour_tool_api::mcp::handler::McpHandler::from_tools(
+                ServerConfig {
+                    eager_toolsets: true,
+                    ..Default::default()
+                },
+                vec![("integration", super::tools())],
+            )
             .await
             .unwrap();
-            let (_store, reporter, sent) = isolated_issue_reporter(&handler);
+            let sink = RecordingCaptureSink::install(&handler);
             let route = |ses: &Path| {
                 handler.handle_message(json!({
                     "jsonrpc": "2.0",
@@ -1608,27 +1676,17 @@ mod freerouting_tests {
                     ),
                 );
             };
-            // A compatible runtime and a failed version probe both allow the
-            // real launch, whose diagnostics and capture remain available.
             write_java(25, 0);
             let compatible = route(&temp.path().join("crash.ses")).await;
             write_java(21, 1);
             let inconclusive = route(&temp.path().join("crash.ses")).await;
-            let counts = || {
-                reporter
-                    .list_pending()
-                    .iter()
-                    .map(|report| report.count)
-                    .collect::<Vec<_>>()
-            };
-            let before = counts();
+            let before = sink.captured().len();
             write_executable_script(&java, "#!/nonexistent-copperpour-test-interpreter\n");
             let missing = route(&ses).await;
             write_java(21, 0);
             let old = route(&ses).await;
-            let after_refusals = counts();
+            let after_refusals = sink.captured().len();
 
-            // Java itself is executable, but the interpreter cannot be run.
             write_executable_script(&java, "#!/dev/null\n");
             let probe_error = std::process::Command::new(&java)
                 .arg("-version")
@@ -1642,8 +1700,7 @@ mod freerouting_tests {
                 old,
                 output_dir.exists(),
                 (before, after_refusals),
-                (denied, probe_error, counts().iter().sum::<u32>()),
-                sent.load(std::sync::atomic::Ordering::Relaxed),
+                (denied, probe_error, sink.captured().len()),
             )
         });
         match previous {
@@ -1691,7 +1748,7 @@ mod freerouting_tests {
             assert_eq!(body["message"], format!("{reason} Nothing was routed."));
         }
         assert!(!output_created);
-        assert_eq!(counts, (vec![2], vec![2]));
+        assert_eq!(counts, (2, 2));
         let (denied, probe_error, total_captured) = denied;
         let denied = error_body(denied);
         assert_eq!(denied["error"]["kind"], "handler_error", "{denied}");
@@ -1702,7 +1759,6 @@ mod freerouting_tests {
             )
         );
         assert_eq!(total_captured, 3);
-        assert_eq!(sent, 0);
     }
 
     /// A recent enough Java whose JAR does not run is not `available`, and
@@ -1818,7 +1874,7 @@ mod freerouting_tests {
     /// served `tools/list`.
     #[tokio::test]
     async fn served_jar_path_descriptions_state_the_search() {
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
             ipc_address: String::new(),
@@ -1855,7 +1911,7 @@ mod freerouting_tests {
     async fn served_route_refuses_a_jar_path_that_is_not_a_file() {
         let temp = tempfile::tempdir().unwrap();
         let missing = temp.path().join("missing.jar");
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
             ipc_address: String::new(),
@@ -2048,7 +2104,7 @@ mod freerouting_tests {
     async fn served_route_in(dir: &Path, extra: serde_json::Value) -> serde_json::Value {
         let route = dir.join("route");
         std::fs::create_dir_all(&route).unwrap();
-        let handler = crate::mcp::handler::McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
             ipc_address: String::new(),

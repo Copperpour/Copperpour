@@ -9,12 +9,12 @@ license.workspace = true
 [dependencies]
 copperpour-tool-api.workspace = true
 copperpour-tools-library.workspace = true
+copperpour-routing.workspace = true
 copperpour-sexp.workspace = true
 copperpour-render.workspace = true
 copperpour-ipc.workspace = true
 copperpour-schematic-editor.workspace = true
 copperpour-viewer.workspace = true
-topola_specctra.workspace = true
 
 prost-types.workspace = true
 prost.workspace = true
@@ -52,9 +52,9 @@ default = ["jlcpcb", "freerouting", "native-bridge", "issue-reporting"]
 # output don't need it.
 jlcpcb = ["dep:rusqlite", "dep:reqwest", "dep:zip", "dep:svgtypes"]
 # Freerouting discovery and headless routing: a Java subprocess, no network.
-freerouting = ["dep:zip"]
+freerouting = ["copperpour-routing/freerouting"]
 # The KiCad plugin's native Specctra export bridge: HTTP to localhost only.
-native-bridge = ["dep:reqwest"]
+native-bridge = ["copperpour-routing/native-bridge"]
 # Agent issue reporting and opt-in crash/error capture to Sentry (#824).
 issue-reporting = ["dep:sentry", "dep:toml"]
 
@@ -64,6 +64,7 @@ winreg.workspace = true
 [dev-dependencies]
 copperpour-tool-api = { workspace = true, features = ["test-support"] }
 copperpour-tools-library = { workspace = true, features = ["test-support"] }
+copperpour-routing = { workspace = true, features = ["test-support"] }
 # A save between a write and its readback, for the readback-mismatch tests (#418).
 copperpour-sexp = { workspace = true, features = ["test-hooks"] }
 # The pcb_components fallback tests spawn a mock KiCAD NNG endpoint to prove

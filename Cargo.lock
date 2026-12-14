@@ -428,6 +428,7 @@ dependencies = [
  "base64",
  "copperpour-ipc",
  "copperpour-render",
+ "copperpour-routing",
  "copperpour-schematic-editor",
  "copperpour-sexp",
  "copperpour-tool-api",
@@ -452,7 +453,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "toml",
- "topola_specctra",
  "tracing",
  "usvg",
  "uuid",
@@ -489,6 +489,25 @@ dependencies = [
  "anyhow",
  "image",
  "resvg",
+]
+
+[[package]]
+name = "copperpour-routing"
+version = "0.20.0"
+dependencies = [
+ "anyhow",
+ "copperpour-ipc",
+ "copperpour-sexp",
+ "copperpour-tool-api",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "topola_specctra",
+ "tracing",
+ "uuid",
+ "zip",
 ]
 
 [[package]]
