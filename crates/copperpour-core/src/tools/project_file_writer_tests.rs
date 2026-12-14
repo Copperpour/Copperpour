@@ -18,7 +18,7 @@
 //! (`copperpour-sexp/tests/fixtures/placement/`).
 
 use crate::mcp::handler::McpHandler;
-use crate::mcp::protocol::{CallToolResult, ToolContent};
+use crate::mcp::protocol::CallToolResult;
 use crate::tools::pcb_board::board_mock::spawn_kicad_holding_boards;
 use crate::tools::ServerConfig;
 use serde_json::{json, Value};
@@ -97,12 +97,7 @@ pub(super) async fn served_call(
         .expect("result uses the advertised MCP shape")
 }
 
-pub(super) fn text_of(result: &CallToolResult) -> &str {
-    match result.content.first() {
-        Some(ToolContent::Text { text }) => text,
-        other => panic!("expected text content, got {other:?}"),
-    }
-}
+pub(super) use copperpour_tool_api::test_support::text_of;
 
 /// Arguments that change something the fixture's project file does not
 /// already hold (its rules say 0.2, it has only `Default`, and no net is

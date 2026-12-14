@@ -53,7 +53,6 @@
 
 mod courtyards;
 mod overview;
-pub(super) use overview::check_netclass_rename_pattern;
 mod plan_status;
 mod repeat_layout;
 #[cfg(test)]
@@ -63,7 +62,7 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::board_source::{self, BoardRead, BoardSource};
-use crate::tools::sch_annotate::opt_string;
+use crate::tools::opt_string;
 use crate::tools::{get_path, invalid_arg, opt_positive_f64, opt_str_list, ToolContext, ToolDef};
 #[cfg(test)]
 use copperpour_sexp::board::board_outline_bbox;
@@ -2659,12 +2658,7 @@ fn footprint_references(tree: &SexpNode) -> BTreeSet<&str> {
 /// The leading alphabetic run of a reference designator: `"C12"` → `"C"`,
 /// `"CN3"` → `"CN"` (which is *not* a capacitor), `"J1"` → `"J"`. An exact
 /// prefix match, so jumpers (JP) and connectors sold as CN never misclassify.
-pub(crate) fn ref_prefix(reference: &str) -> &str {
-    let end = reference
-        .find(|c: char| !c.is_ascii_alphabetic())
-        .unwrap_or(reference.len());
-    &reference[..end]
-}
+pub(crate) use copperpour_tool_api::tools::netclass_pattern::ref_prefix;
 
 /// Reference for reporting; a footprint without one is still named in the
 /// response rather than dropped from it.

@@ -366,16 +366,18 @@ fn rule_of(description: &str, count: usize) -> Option<(usize, &str)> {
 /// negative's.
 fn pairs(nets: &[String], length_of: &HashMap<&str, f64>) -> Vec<Value> {
     nets.iter()
-        .filter_map(|net| match super::sch_transfer::pcb_diff_pair_peer(net) {
-            Some((true, peer)) => length_of.get(peer.as_str()).map(|negative| {
-                json!({
-                    "positive": net,
-                    "negative": peer,
-                    "skew_mm": round(length_of[net.as_str()] - negative),
-                })
-            }),
-            _ => None,
-        })
+        .filter_map(
+            |net| match super::netclass_pattern::pcb_diff_pair_peer(net) {
+                Some((true, peer)) => length_of.get(peer.as_str()).map(|negative| {
+                    json!({
+                        "positive": net,
+                        "negative": peer,
+                        "skew_mm": round(length_of[net.as_str()] - negative),
+                    })
+                }),
+                _ => None,
+            },
+        )
         .collect()
 }
 

@@ -433,6 +433,7 @@ dependencies = [
  "copperpour-sexp",
  "copperpour-tool-api",
  "copperpour-tools-library",
+ "copperpour-tools-schematic",
  "copperpour-viewer",
  "csv",
  "dirs",
@@ -551,6 +552,7 @@ dependencies = [
  "nng",
  "prost",
  "prost-types",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
@@ -576,6 +578,29 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "copperpour-tools-schematic"
+version = "0.20.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "copperpour-ipc",
+ "copperpour-render",
+ "copperpour-schematic-editor",
+ "copperpour-sexp",
+ "copperpour-tool-api",
+ "copperpour-tools-library",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",

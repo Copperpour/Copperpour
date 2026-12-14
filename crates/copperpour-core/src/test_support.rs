@@ -2,10 +2,7 @@
 //! fixture helpers from `copperpour-tool-api::test_support` and keeping the
 //! core-only `isolated_issue_reporter` and full-catalogue `served_tool`.
 
-pub(crate) use copperpour_tool_api::test_support::{
-    arm_late_save_during_recovery, assert_recovery_targets, resolved_dir, write_recovery_journal,
-    MockIpcServer,
-};
+pub(crate) use copperpour_tool_api::test_support::{resolved_dir, MockIpcServer};
 
 #[cfg(feature = "issue-reporting")]
 use std::sync::atomic::Ordering;

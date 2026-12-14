@@ -104,7 +104,7 @@ and Windows servers do not.
 
 ### `sch_components` · 19 tools
 **Purpose:** Add, edit, move, rotate, mirror, and delete schematic symbols.
-**Source:** [`crates/copperpour-core/src/tools/sch_components.rs`](crates/copperpour-core/src/tools/sch_components.rs)
+**Source:** [`crates/copperpour-tools-schematic/src/tools/sch_components.rs`](crates/copperpour-tools-schematic/src/tools/sch_components.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -130,7 +130,7 @@ and Windows servers do not.
 
 ### `sch_wiring` · 20 tools
 **Purpose:** Wires, net labels, power symbols, junctions, no-connects, pin-to-pin connections.
-**Source:** [`crates/copperpour-core/src/tools/sch_wiring.rs`](crates/copperpour-core/src/tools/sch_wiring.rs)
+**Source:** [`crates/copperpour-tools-schematic/src/tools/sch_wiring.rs`](crates/copperpour-tools-schematic/src/tools/sch_wiring.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -157,7 +157,7 @@ and Windows servers do not.
 
 ### `sch_bus` · 4 tools
 **Purpose:** Buses, bus entries, and fanning a group of pins out onto a bus.
-**Source:** [`crates/copperpour-core/src/tools/sch_bus.rs`](crates/copperpour-core/src/tools/sch_bus.rs)
+**Source:** [`crates/copperpour-tools-schematic/src/tools/sch_bus.rs`](crates/copperpour-tools-schematic/src/tools/sch_bus.rs)
 
 | Tool | Description |
 |---|---|
@@ -168,7 +168,7 @@ and Windows servers do not.
 
 ### `sch_analysis` · 15 tools
 **Purpose:** Net connectivity, pin queries, trace paths, and orphan detection.
-**Source:** [`crates/copperpour-core/src/tools/sch_analysis.rs`](crates/copperpour-core/src/tools/sch_analysis.rs)
+**Source:** [`crates/copperpour-tools-schematic/src/tools/sch_analysis.rs`](crates/copperpour-tools-schematic/src/tools/sch_analysis.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -190,7 +190,7 @@ and Windows servers do not.
 
 ### `sch_readability` · 13 tools
 **Purpose:** Drawing and layout checks and preview-first edits of saved schematic sheets.
-**Source:** [`crates/copperpour-core/src/tools/sch_readability.rs`](crates/copperpour-core/src/tools/sch_readability.rs)
+**Source:** [`crates/copperpour-tools-schematic/src/tools/sch_readability.rs`](crates/copperpour-tools-schematic/src/tools/sch_readability.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -210,7 +210,7 @@ and Windows servers do not.
 
 ### `sch_batch` · 20 tools
 **Purpose:** Bulk add, edit, delete, and move schematic elements in one call; add, list, edit and delete free text items; add and list graphic shapes.
-**Source:** [`crates/copperpour-core/src/tools/sch_batch.rs`](crates/copperpour-core/src/tools/sch_batch.rs)
+**Source:** [`crates/copperpour-tools-schematic/src/tools/sch_batch.rs`](crates/copperpour-tools-schematic/src/tools/sch_batch.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -237,7 +237,7 @@ and Windows servers do not.
 
 ### `sch_export` · 11 tools
 **Purpose:** Export schematic to SVG/PDF/PNG/netlist, run ERC and set its checks' severities, and synchronize a live PCB.
-**Source:** [`crates/copperpour-core/src/tools/sch_export.rs`](crates/copperpour-core/src/tools/sch_export.rs)
+**Source:** [`crates/copperpour-tools-schematic/src/tools/sch_export.rs`](crates/copperpour-tools-schematic/src/tools/sch_export.rs) and [`crates/copperpour-core/src/tools/pcb_sync.rs`](crates/copperpour-core/src/tools/pcb_sync.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -258,7 +258,7 @@ and Windows servers do not.
 size and title block, add/edit/move/delete/duplicate a sheet, hierarchy and page-numbering
 queries, stale symbol instance record repair, moving circuit objects between sheets,
 import/add/edit/delete sheet pins, net label renames and moves, pin/label sync validation.
-**Source:** [`crates/copperpour-core/src/tools/sch_hierarchy.rs`](crates/copperpour-core/src/tools/sch_hierarchy.rs)
+**Source:** [`crates/copperpour-tools-schematic/src/tools/sch_hierarchy.rs`](crates/copperpour-tools-schematic/src/tools/sch_hierarchy.rs)
 
 | Tool | Description |
 |------|-------------|

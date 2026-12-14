@@ -5,9 +5,16 @@
 pub mod board_session;
 pub mod board_source;
 pub mod cli;
+pub mod dru_rules;
+pub mod geometry;
 pub mod ipc_recovery;
+pub mod lcsc_catalog;
 pub mod live_board;
+pub mod netclass_pattern;
 pub mod saved_hierarchy;
+pub mod title_block_args;
+
+pub use title_block_args::{paper_dimensions, PAPER_SIZES};
 
 /// Maximum hierarchical sheet nesting depth traversed when resolving
 /// schematic project ownership and sheet instance paths.
@@ -302,6 +309,15 @@ pub trait ContextFlavor: Sized + Send + Sync + 'static {
     ) -> Option<Arc<dyn crate::hooks::IssueReportingHook<Self>>> {
         None
     }
+
+    const HAS_LCSC_CATALOG: bool = false;
+
+    fn placement_catalog(
+        _args: &Value,
+        _ctx: &ToolContext<Self>,
+    ) -> impl lcsc_catalog::LcscCatalogProvider {
+        lcsc_catalog::NoopLcscCatalogProvider
+    }
 }
 
 pub enum Standalone {}
@@ -373,6 +389,13 @@ pub struct ToolContext<F: ContextFlavor = Standalone> {
 }
 
 impl<F: ContextFlavor> ToolContext<F> {
+    pub fn placement_catalog<'a>(
+        &'a self,
+        args: &'a Value,
+    ) -> impl lcsc_catalog::LcscCatalogProvider + 'a {
+        F::placement_catalog(args, self)
+    }
+
     /// Construct a context with an in-memory-only observer (no JSONL).
     pub fn new(config: ServerConfig, router: Arc<F::Router>) -> Self {
         Self::new_with_observer(

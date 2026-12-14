@@ -4,8 +4,8 @@ use super::common::{block_tag, entry_indent};
 use super::write_gate::{attempt_ipc_write_in, BoardWrite};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::sch_annotate::opt_bool;
-use crate::tools::sch_hierarchy::paper_dimensions;
+use crate::tools::opt_bool;
+use crate::tools::paper_dimensions;
 use crate::tools::title_block_args::{self, TitleBlockUpdate};
 use crate::tools::{get_path, require_str, ToolContext};
 use copperpour_sexp::{

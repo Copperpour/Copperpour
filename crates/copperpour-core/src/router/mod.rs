@@ -80,6 +80,15 @@ impl ToolRouter {
 impl ContextFlavor for ToolRouter {
     type Router = Self;
 
+    const HAS_LCSC_CATALOG: bool = cfg!(feature = "jlcpcb");
+
+    fn placement_catalog(
+        args: &serde_json::Value,
+        ctx: &crate::tools::ToolContext,
+    ) -> impl copperpour_tool_api::tools::lcsc_catalog::LcscCatalogProvider {
+        crate::sourcing::LcscCatalog::resolve(args, ctx)
+    }
+
     fn shared_router(router: &Self::Router) -> &SharedRouter<Self> {
         &router.0
     }

@@ -28,7 +28,7 @@ MCP client
   -> transport in crates/copperpour/src/transport
   -> McpHandler in crates/copperpour-core/src/mcp/handler.rs
   -> shared dispatcher and router in crates/copperpour-tool-api/src
-  -> handler in crates/copperpour-core/src/tools or crates/copperpour-tools-library/src/tools
+  -> handler in crates/copperpour-core/src/tools or crates/copperpour-tools-{library,schematic}/src/tools
   -> one of:
        schematic model or S-expression file edit
        KiCad IPC request

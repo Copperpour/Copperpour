@@ -1,0 +1,172 @@
+use crate::mcp::handler::McpHandler;
+use crate::tools::ServerConfig;
+use copperpour_tools_schematic::tools::power_witness::{rows, string_column, Witness};
+use serde_json::json;
+use std::path::Path;
+
+async fn handler() -> copperpour_tool_api::mcp::handler::McpHandler<crate::router::ToolRouter> {
+    McpHandler::new(ServerConfig {
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap()
+    .into_shared()
+}
+
+#[tokio::test]
+async fn audits_use_the_primary_name_and_still_classify_the_ground_alias() {
+    let handler = handler().await;
+    let sheet = Witness::new("audits");
+    let original = sheet.files();
+    let decoupling = "Power pin 'VDD' on U1 has no decoupling capacitor (net: VCC)";
+    let connections = "Reset pin 'RESET' on U1 (net: VCC) has no pull-up resistor";
+    let power = "Power rail 'VCC' has no decoupling capacitors";
+    let test_point = "Power rail 'VCC' has no test point";
+    for (tool, expected) in [
+        ("audit_decoupling", vec![decoupling]),
+        ("audit_connections", vec![connections]),
+        ("audit_power_rails", vec![power, test_point]),
+    ] {
+        let body = sheet.ok(&handler, tool, json!({})).await;
+        assert_eq!(
+            string_column(&body["findings"], "issue"),
+            expected,
+            "{tool}: {body}"
+        );
+        if tool == "audit_power_rails" {
+            assert_eq!(body["power_nets"], json!(["VCC"]));
+            assert_eq!(string_column(&body["findings"], "rail"), ["VCC", "VCC"]);
+            assert!(rows(&body["findings"])
+                .iter()
+                .all(|f| f["global_rail"] == true));
+        }
+    }
+    let review = sheet
+        .ok(
+            &handler,
+            "run_design_review",
+            json!({"severity_filter": "info"}),
+        )
+        .await;
+    let mut issues: Vec<_> = rows(&review["design_review"]["findings"])
+        .iter()
+        .filter(|finding| {
+            matches!(
+                finding["category"].as_str(),
+                Some("decoupling" | "connection" | "power")
+            )
+        })
+        .map(|finding| finding["issue"].as_str().unwrap())
+        .collect();
+    issues.sort_unstable();
+    assert_eq!(issues, [decoupling, power, test_point, connections]);
+    let ground = Witness::new("before");
+    let files = ground.files();
+    let rails = ground.ok(&handler, "audit_power_rails", json!({})).await;
+    assert_eq!(rails["power_nets"], json!(["VCC"]));
+    assert_eq!(rails["findings"], json!([]), "{rails}");
+    assert_eq!(ground.files(), files);
+    assert_eq!(sheet.files(), original);
+}
+
+#[tokio::test]
+async fn local_child_capacitor_does_not_decouple_the_global_root_rail() {
+    let handler = handler().await;
+    let sheet = Witness::new("hierarchy");
+    let original = sheet.files();
+    // KiCad exports root U1.1/U1.2 on VCC and child C1.1 on /B/VCC.
+    let hierarchy = sheet
+        .ok(
+            &handler,
+            "audit_power_rails",
+            json!({"schematic_scope": "hierarchy"}),
+        )
+        .await;
+    assert_eq!(hierarchy["status"], "complete");
+    assert_eq!(hierarchy["coverage"]["audited_sheet_instances"], 2);
+    let review = sheet
+        .ok(
+            &handler,
+            "run_design_review",
+            json!({"severity_filter": "info"}),
+        )
+        .await;
+    let review = &review["design_review"];
+    assert_eq!(review["audits"]["power_rails"]["completed"], 2);
+    for findings in [&hierarchy["findings"], &review["findings"]] {
+        let mut power: Vec<_> = rows(findings)
+            .iter()
+            .filter(|row| row["rail"].is_string())
+            .map(|row| {
+                (
+                    row["issue"].as_str().unwrap(),
+                    row["severity"].as_str().unwrap(),
+                    row["global_rail"].as_bool().unwrap(),
+                    Path::new(row["source"].as_str().unwrap())
+                        .file_name()
+                        .unwrap()
+                        .to_str()
+                        .unwrap(),
+                )
+            })
+            .collect();
+        power.sort_unstable();
+        let root = sheet.path.file_name().unwrap().to_str().unwrap();
+        assert_eq!(
+            power,
+            [
+                (
+                    "Power rail 'VCC' has no decoupling capacitors",
+                    "error",
+                    true,
+                    root
+                ),
+                (
+                    "Power rail 'VCC' has no test point",
+                    "info",
+                    false,
+                    "B.kicad_sch"
+                ),
+                ("Power rail 'VCC' has no test point", "info", true, root),
+            ],
+            "{findings}"
+        );
+    }
+    assert_eq!(sheet.files(), original);
+}
+
+#[tokio::test]
+async fn electrical_checks_keep_their_fixture_results() {
+    let handler = handler().await;
+    let sheet = Witness::from_fixture(Path::new("pin_contact_kicad10/pin_contact.kicad_sch"));
+    let orphans = sheet.ok(&handler, "find_orphan_items", json!({})).await;
+    let items = orphans["orphans"].as_array().unwrap();
+    assert_eq!(items.len(), 14);
+    assert!(items.iter().all(|item| item["type"] == "unconnected_pin"));
+    assert_eq!(
+        sheet
+            .ok(&handler, "validate_component_connections", json!({}))
+            .await["unconnected_count"],
+        14
+    );
+    assert_eq!(
+        sheet
+            .ok(&handler, "validate_wire_connections", json!({}))
+            .await["valid"],
+        true
+    );
+    let single = sheet.ok(&handler, "find_single_pin_nets", json!({})).await;
+    let mut nets: Vec<_> = single["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["net"].as_str().unwrap())
+        .collect();
+    nets.sort_unstable();
+    assert_eq!(nets, ["SIG_A", "SIG_B"]);
+    assert_eq!(
+        sheet.ok(&handler, "audit_connections", json!({})).await["findings"],
+        json!([])
+    );
+}

@@ -17,6 +17,36 @@ pub fn write_executable_script(path: &Path, script: impl AsRef<str>) {
     crate::write_executable_script::write_executable_script(path, script);
 }
 
+/// Invoke `tool` through served `tools/call` on any [`McpHandler`] flavor,
+/// asserting that tool failures surface as MCP `CallToolResult`s rather than
+/// JSON-RPC protocol errors.
+pub async fn served_call<F: ContextFlavor>(
+    handler: &McpHandler<F>,
+    tool: &str,
+    arguments: Value,
+) -> crate::mcp::protocol::CallToolResult {
+    let response = handler
+        .handle_message(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments }
+        }))
+        .await
+        .expect("tools/call receives a response");
+    assert!(response.error.is_none(), "tool errors are MCP results");
+    serde_json::from_value(response.result.expect("a result"))
+        .expect("result uses the advertised MCP shape")
+}
+
+/// Extract the first text payload from a [`crate::mcp::protocol::CallToolResult`].
+pub fn text_of(result: &crate::mcp::protocol::CallToolResult) -> &str {
+    match result.content.first() {
+        Some(crate::mcp::protocol::ToolContent::Text { text }) => text,
+        other => panic!("expected text content, got {other:?}"),
+    }
+}
+
 /// Root directory holding the shared KiCad test fixtures
 /// (`crates/copperpour-core/tests/fixtures`).
 pub fn core_fixtures_dir() -> PathBuf {

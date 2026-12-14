@@ -28,7 +28,6 @@ pub(crate) use common::block_tag;
 pub(in crate::tools) use graphics::{format_gr_arc, format_gr_line, graphic_json, graphic_kind};
 pub(crate) use info::unavailable_item_class;
 pub(in crate::tools) use layers::copper_layer_arg;
-pub(in crate::tools) use write_gate::board_lock_refusal;
 pub(crate) use write_gate::{
     attempt_ipc_write, attempt_ipc_write_in, attempt_ipc_write_naming, preflight_refusal_kind,
     preflight_refusal_result, refuse_if_board_open_in_kicad, refuse_if_project_locked_by_kicad,
@@ -51,9 +50,9 @@ use zones::handle_add_zone;
 
 use crate::tool;
 use crate::tools::board_source;
-use crate::tools::sch_hierarchy::PAPER_SIZES;
 use crate::tools::title_block_args;
 use crate::tools::ToolDef;
+use crate::tools::PAPER_SIZES;
 use serde_json::json;
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
