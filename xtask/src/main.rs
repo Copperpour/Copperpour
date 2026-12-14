@@ -216,13 +216,7 @@ fn fix_doc_counts() {
                 joined.push_str(sep);
             }
             std::fs::write(path, joined).expect("write");
-            changed.push(
-                path.strip_prefix(&root)
-                    .unwrap_or(path)
-                    .display()
-                    .to_string()
-                    .replace('\\', "/"),
-            );
+            changed.push(markdown_links::rel_display(&root, path));
         }
     }
 

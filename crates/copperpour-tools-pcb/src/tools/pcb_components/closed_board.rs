@@ -48,7 +48,7 @@ pub(super) fn board_contains_reference(
         .contains(reference))
 }
 
-pub(super) fn persist_board_replacement(
+pub(crate) fn persist_board_replacement(
     board_path: &Path,
     expected: &str,
     replacement: &str,

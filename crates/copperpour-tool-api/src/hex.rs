@@ -3,17 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-/// Lowercase hex, two digits per byte; mirrors `copperpour_sexp`'s crate-internal
-/// encoder, which writes lock names and journal paths.
-pub fn encode_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        encoded.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        encoded.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
-    encoded
-}
+pub use copperpour_sexp::hex::encode_hex;
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     encode_hex(&Sha256::digest(bytes))

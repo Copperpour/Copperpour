@@ -1322,6 +1322,15 @@ pub fn find_enclosing_block(content: &str, tag: &str, pos: usize) -> Option<(usi
         .find_map(|start| find_balanced_block(content, start).filter(|&(_, end)| end > pos))
 }
 
+/// The head tag of a `(tag …)` block, without parsing it.
+pub fn block_tag(block: &str) -> Option<&str> {
+    let after_paren = block.strip_prefix('(')?;
+    let end = after_paren
+        .find(|c: char| c.is_whitespace() || c == '(' || c == ')')
+        .unwrap_or(after_paren.len());
+    Some(&after_paren[..end])
+}
+
 /// Byte ranges of the direct child S-expression blocks of the first
 /// `(parent_tag …)` block in `content`.
 ///

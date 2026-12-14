@@ -8,15 +8,13 @@
 pub mod mcp;
 
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
-use crate::tools::get_path;
+use crate::tools::{extension_is, get_path};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
 fn is_freerouting_jar(path: &Path) -> bool {
     path.is_file()
-        && path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("jar"))
+        && extension_is(path, "jar")
         && path
             .file_name()
             .and_then(|name| name.to_str())
@@ -630,11 +628,6 @@ fn kicad_projects_in(dir: &Path) -> Vec<PathBuf> {
         .collect();
     projects.sort();
     projects
-}
-
-fn extension_is(path: &Path, expected: &str) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
 }
 
 /// Which project's rules apply to `dsn`: `project_path` when given, else the

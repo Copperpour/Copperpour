@@ -5,7 +5,7 @@
 
 use crate::manifest::{AGENTS, HOOK_SKILLS, SKILLS};
 use anyhow::{bail, Context, Result};
-use copperpour_sexp::{writer::write_atomic_if_unchanged, SexpError};
+use copperpour_sexp::{hex::encode_hex, writer::write_atomic_if_unchanged, SexpError};
 use fs4::FileExt;
 pub(crate) use guidance_publication::PendingPublication;
 use serde::{Deserialize, Serialize};
@@ -1669,16 +1669,6 @@ impl BundleDigests {
 fn hash_str(hasher: &mut Sha256, value: &str) {
     hasher.update((value.len() as u64).to_le_bytes());
     hasher.update(value.as_bytes());
-}
-
-fn encode_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        encoded.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        encoded.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
-    encoded
 }
 
 /// Deterministic SHA-256 digest of the embedded guidance `init` would write

@@ -5228,7 +5228,7 @@ fn collect_sheet_instance_paths(
     if depth > MAX_HIERARCHY_DEPTH {
         return false;
     }
-    let canonical = canonical_schematic_path(current);
+    let canonical = canonical_or_raw(current);
     if !collect.stack.insert(canonical.clone()) {
         return true;
     }
@@ -5309,11 +5309,28 @@ fn sheet_file_instance_paths(
 }
 
 pub fn same_schematic_document(left: &std::path::Path, right: &std::path::Path) -> bool {
-    canonical_schematic_path(left) == canonical_schematic_path(right)
+    canonical_or_raw(left) == canonical_or_raw(right)
 }
 
-fn canonical_schematic_path(path: &std::path::Path) -> std::path::PathBuf {
+/// A KiCad DRC or ERC severity as a rank: error 2, warning 1, anything else 0.
+pub fn severity_rank(severity: &str) -> u8 {
+    match severity {
+        "error" => 2,
+        "warning" => 1,
+        _ => 0,
+    }
+}
+
+/// `path` canonicalized, or `path` itself when it cannot be.
+pub fn canonical_or_raw(path: &std::path::Path) -> std::path::PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Whether `path`'s extension is `expected`, ignoring ASCII case.
+pub fn extension_is(path: &std::path::Path, expected: &str) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
 }
 
 /// Resolve `sch_path`'s place in its project.

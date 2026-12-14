@@ -678,17 +678,12 @@ const KICAD_REPORTED_KEYS: (&str, &str) = ("kicad_reported_x", "kicad_reported_y
 /// Shape an ERC run into the tool's response: the violations at or above
 /// `min_severity`, and what the coordinates on them are worth.
 fn erc_response(report: &cli::ErcReport, min_severity: &str) -> serde_json::Value {
-    let severity_rank = |s: &str| match s {
-        "error" => 2,
-        "warning" => 1,
-        _ => 0,
-    };
-    let min_rank = severity_rank(min_severity);
+    let min_rank = crate::tools::severity_rank(min_severity);
 
     let filtered: Vec<serde_json::Value> = report
         .violations
         .iter()
-        .filter(|v| severity_rank(&v.severity) >= min_rank)
+        .filter(|v| crate::tools::severity_rank(&v.severity) >= min_rank)
         .map(|v| {
             let items: Vec<serde_json::Value> = v
                 .items
@@ -1754,11 +1749,7 @@ fn under_another_top_level_sheet(file: &Path) -> Option<CallToolResult> {
 /// Path equality that survives `.\foo` versus `foo` and case-insensitive
 /// filesystems. Falls back to a literal comparison for paths that do not exist.
 fn same_file(a: &Path, b: &Path) -> bool {
-    canonical(a) == canonical(b)
-}
-
-fn canonical(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+    crate::tools::canonical_or_raw(a) == crate::tools::canonical_or_raw(b)
 }
 
 #[cfg(test)]

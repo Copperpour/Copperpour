@@ -1,7 +1,7 @@
-//! Lowercase hex, two digits per byte. Lock names and journal paths are on
-//! disk in this form; `copperpour_core::hex::encode_hex` mirrors the encoder.
+//! Lowercase hex, two digits per byte. Lock names, journal paths, persisted
+//! digests and plan revisions are in this form.
 
-pub(crate) fn encode_hex(bytes: &[u8]) -> String {
+pub fn encode_hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);
     for byte in bytes {

@@ -224,24 +224,23 @@ impl BrowserViewer {
     /// Wait for the render worker (including a cancelled CLI) and HTTP server.
     pub async fn shutdown(mut self) {
         self.request_shutdown();
-        if let Some(mut worker) = self.worker.take()
-            && tokio::time::timeout(Duration::from_secs(3), &mut worker)
-                .await
-                .is_err()
-        {
-            worker.abort();
-            let _ = worker.await;
-        }
-        if let Some(mut server) = self.server.take()
-            && tokio::time::timeout(Duration::from_secs(3), &mut server)
-                .await
-                .is_err()
-        {
-            server.abort();
-            let _ = server.await;
-        }
+        join_or_abort(self.worker.take()).await;
+        join_or_abort(self.server.take()).await;
     }
 }
+
+/// Wait up to three seconds for `task` to finish, and abort it if it has not.
+async fn join_or_abort<T>(task: Option<JoinHandle<T>>) {
+    if let Some(mut task) = task
+        && tokio::time::timeout(Duration::from_secs(3), &mut task)
+            .await
+            .is_err()
+    {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
 impl Drop for BrowserViewer {
     fn drop(&mut self) {
         self.request_shutdown();
@@ -581,6 +580,19 @@ struct Worker {
     watcher: Arc<std::sync::Mutex<Option<notify::RecommendedWatcher>>>,
     watched: HashSet<PathBuf>,
 }
+
+/// Send `snapshot` to the browser unless the viewer has closed.
+fn publish(events: &watch::Sender<BrowserSnapshot>, snapshot: BrowserSnapshot) {
+    events.send_if_modified(|old| {
+        if old.closed {
+            false
+        } else {
+            *old = snapshot;
+            true
+        }
+    });
+}
+
 async fn worker(shared: Arc<Shared>, worker: Worker) {
     let Worker {
         root,
@@ -635,14 +647,7 @@ async fn worker(shared: Arc<Shared>, worker: Worker) {
         };
         latest.rendering = true;
         shared.cache.write().await.snapshot = latest.clone();
-        shared.events.send_if_modified(|old| {
-            if old.closed {
-                false
-            } else {
-                *old = latest.clone();
-                true
-            }
-        });
+        publish(&shared.events, latest.clone());
         let result = checked_sheets(&root);
         let (sheets, svg, mut errors) = match result {
             Ok(sheets) => {
@@ -719,14 +724,7 @@ async fn worker(shared: Arc<Shared>, worker: Worker) {
             snapshot: latest.clone(),
             svg,
         };
-        shared.events.send_if_modified(|old| {
-            if old.closed {
-                false
-            } else {
-                *old = latest;
-                true
-            }
-        });
+        publish(&shared.events, latest);
         if let (Some(command), Some(result)) = (completion, completion_result) {
             let _ = command.result.send(result);
         }

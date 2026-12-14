@@ -5,6 +5,7 @@ use super::{
     SymbolUnit, UnassignedComponent,
 };
 use crate::mcp::error::ToolErrorKind;
+use crate::tools::canonical_or_raw;
 use anyhow::{bail, Context, Result};
 use copperpour_sexp::paths::display_path;
 use copperpour_sexp::SexpNode;
@@ -509,10 +510,6 @@ pub(super) fn saved_hierarchy_files(root: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     visit(root, &mut HashSet::new(), &mut HashSet::new(), &mut files)?;
     Ok(files)
-}
-
-fn canonical_or_raw(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn sheet_path_matches(instance_path: &str, sheet_path: &str, is_root: bool) -> bool {

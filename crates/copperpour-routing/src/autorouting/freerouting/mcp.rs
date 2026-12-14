@@ -5,6 +5,7 @@
 //! server's routing state machine, and returns only compact job evidence.
 
 use crate::mcp::error::ToolErrorKind;
+use crate::tools::extension_is;
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::{json, Map, Number, Value};
@@ -1919,12 +1920,6 @@ fn duration_string(seconds: u64) -> String {
     let minutes = (seconds % 3600) / 60;
     let seconds = seconds % 60;
     format!("{hours:02}:{minutes:02}:{seconds:02}")
-}
-
-fn extension_is(path: &Path, expected: &str) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
 }
 
 fn compact(value: &Value) -> String {

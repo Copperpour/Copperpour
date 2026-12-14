@@ -7,7 +7,7 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{get_path, require_array, with_ipc, ToolContext, ToolDef};
+use crate::tools::{extension_is, get_path, require_array, with_ipc, ToolContext, ToolDef};
 use anyhow::Context;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -1004,12 +1004,6 @@ fn netlist_source(input: &Path, format: &str) -> Result<NetlistSource, CallToolR
             schematic.display()
         ),
     ))
-}
-
-fn extension_is(path: &Path, expected: &str) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
 }
 
 fn default_specctra_manifest_path(output_path: &Path) -> PathBuf {

@@ -4,7 +4,7 @@ pub mod command;
 pub mod drawing_sheet;
 pub mod error;
 pub mod geometry;
-mod hex;
+pub mod hex;
 pub mod layers;
 pub mod net;
 pub mod parser;

@@ -18,8 +18,8 @@ use copperpour_sexp::{
     parse_sexp,
     schematic::parse_at,
     writer::{
-        apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, read_consistent,
-        SexpEdit,
+        apply_edits, block_tag, find_block_with_leading_whitespace, find_direct_child_blocks,
+        read_consistent, SexpEdit,
     },
     SchematicCommand,
 };
@@ -50,15 +50,6 @@ pub(crate) fn dnp_property_refusal(name: &str) -> String {
         "'{name}' is not a property: KiCad's do-not-populate state is the symbol's \
          native attribute — set it with the 'dnp' argument"
     )
-}
-
-/// The tag of an S-expression block's text, `(tag …)`.
-fn block_tag(block: &str) -> &str {
-    let inner = &block[1..];
-    let end = inner
-        .find(|c: char| c.is_ascii_whitespace() || c == '(' || c == ')')
-        .unwrap_or(inner.len());
-    &inner[..end]
 }
 
 /// The symbol header tokens eeschema writes, in its order, up to `(dnp …)`.
@@ -105,7 +96,7 @@ fn set_flag_in_blocks(
                 .iter()
                 .copied()
                 .filter(|&(child_start, child_end)| {
-                    block_tag(&block[child_start..child_end]) == tag
+                    block_tag(&block[child_start..child_end]) == Some(tag)
                 })
                 .collect::<Vec<_>>()
         };
@@ -120,7 +111,8 @@ fn set_flag_in_blocks(
                     .iter()
                     .copied()
                     .filter(|&(child_start, child_end)| {
-                        before.contains(&block_tag(&block[child_start..child_end]))
+                        block_tag(&block[child_start..child_end])
+                            .is_some_and(|tag| before.contains(&tag))
                     })
                     .max_by_key(|&(_, child_end)| child_end)
                     .ok_or_else(|| {
@@ -179,11 +171,11 @@ fn symbol_blocks_by_uuid(content: &str, uuids: &[String]) -> Vec<(usize, usize)>
         .into_iter()
         .filter(|&(start, end)| {
             let block = &content[start..end];
-            block_tag(block) == "symbol"
+            block_tag(block) == Some("symbol")
                 && find_direct_child_blocks(block, "symbol")
                     .into_iter()
                     .filter(|&(child_start, child_end)| {
-                        block_tag(&block[child_start..child_end]) == "uuid"
+                        block_tag(&block[child_start..child_end]) == Some("uuid")
                     })
                     .any(|(child_start, child_end)| {
                         parse_sexp(&block[child_start..child_end])
@@ -381,7 +373,7 @@ pub(crate) fn set_property_value(
         .into_iter()
         .filter(|&(start, end)| {
             let block = &content[start..end];
-            block_tag(block) == "symbol"
+            block_tag(block) == Some("symbol")
                 && parse_sexp(block).is_ok_and(|node| {
                     node.find_str("lib_id").is_some()
                         && node.find_all("property").into_iter().any(|property| {
@@ -850,7 +842,9 @@ pub(super) fn symbol_unit_from_block(
 ) -> Result<u32, PlacementRefusal> {
     let unit_children: Vec<_> = find_direct_child_blocks(block, "symbol")
         .into_iter()
-        .filter(|&(child_start, child_end)| block_tag(&block[child_start..child_end]) == "unit")
+        .filter(|&(child_start, child_end)| {
+            block_tag(&block[child_start..child_end]) == Some("unit")
+        })
         .collect();
     match unit_children.as_slice() {
         [(child_start, child_end)] => {

@@ -47,7 +47,8 @@ mod tests;
 
 pub(super) use closed_board::place_closed_board_footprints;
 pub(crate) use closed_board::{
-    check_single_board_form, update_closed_board_footprints, ClosedBoardError,
+    check_single_board_form, persist_board_replacement, update_closed_board_footprints,
+    ClosedBoardError,
 };
 pub(crate) use footprint_data::{
     escape_sexp_string, normalize_root_angle, PreparedFootprintPlacement,
@@ -77,7 +78,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::ToolContext;
 #[cfg(test)]
 use closed_board::{
-    direct_children_with_tags, flip_footprint_block, indent_block, persist_board_replacement,
+    direct_children_with_tags, flip_footprint_block, indent_block,
     prepare_closed_board_footprint_side, prepare_closed_board_footprint_update,
     FootprintPlacementUpdate,
 };

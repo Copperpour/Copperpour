@@ -3,18 +3,11 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::cli;
-use crate::tools::{get_path, with_board_ipc_classified, ToolContext};
+use crate::tools::{extension_is, get_path, with_board_ipc_classified, ToolContext};
 use anyhow::Context;
 use prost::Message;
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
-
-fn extension_is(path: &Path, expected: &str) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
-}
 
 fn invalid_specctra_argument(name: &str, reason: &str) -> CallToolResult {
     CallToolResult::error_kind(
@@ -387,8 +380,8 @@ pub(super) async fn handle_apply_specctra_ses(
             let drc_warnings = drc.all().filter(|v| v.severity == "warning").count();
             let mut drc_findings: Vec<cli::DrcViolation> = drc.all().cloned().collect();
             drc_findings.sort_by(|a, b| {
-                crate::tools::drc::drc_severity_rank(&b.severity)
-                    .cmp(&crate::tools::drc::drc_severity_rank(&a.severity))
+                crate::tools::severity_rank(&b.severity)
+                    .cmp(&crate::tools::severity_rank(&a.severity))
             });
             Ok(ApplyEvidence {
                 source_sha256: plan.source_sha256.clone(),
