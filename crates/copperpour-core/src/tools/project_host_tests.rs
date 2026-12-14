@@ -393,7 +393,8 @@ async fn served_file_not_found_reports_absolute_path_across_tool_families() {
 
 /// #1198: a save whose reply never arrives is checked against the file
 /// KiCad wrote: a match is the save, a mismatch stays an uncertain outcome
-/// that is reported.
+/// that is reported. #1467: so is a save KiCad acknowledged, since it
+/// acknowledges a save whose write failed.
 #[cfg(all(test, feature = "issue-reporting"))]
 mod save_reply_lost_tests {
     use crate::mcp::handler::McpHandler;
@@ -422,6 +423,14 @@ mod save_reply_lost_tests {
             ("silent after save", EMPTY_SAVED_BOARD.to_string()),
             // KiCad is still busy with the save when first asked again.
             ("busy after save", EMPTY_SAVED_BOARD.to_string()),
+            // KiCad answers the save, and the file holds the open board.
+            ("acknowledged", EMPTY_SAVED_BOARD.to_string()),
+            // KiCad answers the save, but the file does not hold the open
+            // board, as when KiCad could not write it.
+            (
+                "acknowledged differs",
+                EMPTY_SAVED_BOARD.replacen("(kicad_pcb", "(kicad_pcb (paper \"A3\")", 1),
+            ),
         ] {
             // Board lookups answered so far; `lookup lost` loses the second.
             let lookups = Arc::new(AtomicUsize::new(0));
@@ -431,8 +440,8 @@ mod save_reply_lost_tests {
             let dir = tempfile::tempdir().unwrap();
             let board = dir.path().join("board.kicad_pcb");
             std::fs::write(&board, &on_disk).unwrap();
-            // The save is delivered; its reply carries no status, so its
-            // outcome is unknown.
+            // The save is delivered; unless the case is acknowledged, its
+            // reply carries no status, so its outcome is unknown.
             let kicad = spawn_kicad_holding_board_with_reply_override(
                 &board,
                 Vec::new(),
@@ -456,7 +465,7 @@ mod save_reply_lost_tests {
                         }
                         let lost = if command.type_url.ends_with("common.commands.SaveDocument") {
                             saves.fetch_add(1, Ordering::SeqCst);
-                            true
+                            !case.starts_with("acknowledged")
                         } else if silent_after_save && saved {
                             true
                         } else {
@@ -505,6 +514,11 @@ mod save_reply_lost_tests {
                 assert_eq!(body["error"]["path"], board.display().to_string(), "{body}");
                 assert_eq!(saves.load(Ordering::SeqCst), 1, "{case}");
                 assert_eq!(reporter.list_pending().len(), 1, "{case}");
+            } else if case == "acknowledged" {
+                assert_eq!(response["isError"], false, "{case}: {response}");
+                assert_eq!(text, "Board saved successfully.", "{case}");
+                assert_eq!(saves.load(Ordering::SeqCst), 1, "{case}");
+                assert!(reporter.list_pending().is_empty(), "{case}");
             } else if case == "saved" || case == "busy after save" {
                 // The busy answer was given, and waited out.
                 assert!(!busy_once.load(Ordering::SeqCst), "{case}");
@@ -525,13 +539,18 @@ mod save_reply_lost_tests {
                 );
                 assert_eq!(body["error"]["operation"], "save_project", "{body}");
                 assert_eq!(body["error"]["path"], board.display().to_string(), "{body}");
+                let reason = body["error"]["reason"].as_str().unwrap();
                 assert!(
-                    body["error"]["reason"]
-                        .as_str()
-                        .unwrap()
-                        .contains("saved PCB does not match the observed live document"),
+                    reason.contains("saved PCB does not match the observed live document"),
                     "{body}"
                 );
+                let answer = if case == "acknowledged differs" {
+                    "KiCad acknowledged the save"
+                } else {
+                    "KiCad's reply to the save did not arrive"
+                };
+                assert!(reason.starts_with(answer), "{body}");
+                assert_eq!(saves.load(Ordering::SeqCst), 1, "{case}");
                 assert_eq!(reporter.list_pending().len(), 1, "{case}");
             }
             assert_eq!(sent.load(Ordering::SeqCst), 0, "{case}");
