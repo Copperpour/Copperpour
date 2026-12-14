@@ -1,0 +1,105 @@
+(pcb board.dsn
+  (parser
+    (string_quote ")
+    (space_in_quoted_tokens on)
+    (host_cad "KiCad's Pcbnew")
+    (host_version "10.0.8-10.0.8~ubuntu24.04.1")
+  )
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu
+      (type signal)
+      (property
+        (index 0)
+      )
+    )
+    (layer B.Cu
+      (type signal)
+      (property
+        (index 1)
+      )
+    )
+    (boundary
+      (path pcb 0  130000 -70000  80000 -70000  80000 -30000  130000 -30000
+            130000 -70000)
+    )
+    (via "Via[0-1]_600:300_um")
+    (rule
+      (width 200)
+      (clearance 200)
+      (clearance 50 (type smd_smd))
+    )
+  )
+  (placement
+    (component Resistor_SMD:R_0402
+      (place R1 100000 -50000 front 0 (PN 10k))
+      (place R2 110000 -50000 front 0 (PN 4.7k))
+    )
+    (component Slots:HOLES_A
+      (place H1 105000 -54000 front 90 (PN HOLES_A))
+    )
+    (component Slots:HOLES_C
+      (place H3 95000 -40000 front 0 (PN HOLES_C))
+    )
+    (component Slots:HOLES_B
+      (place H2 120000 -45000 back 160 (PN HOLES_B))
+    )
+  )
+  (library
+    (image Resistor_SMD:R_0402
+      (pin Rect[T]Pad_600.000000x500.000000_um 1 -500 0)
+      (pin Rect[T]Pad_600.000000x500.000000_um 2 500 0)
+    )
+    (image Slots:HOLES_A
+      (pin Oval[A]Pad_1000.000000x2000.000000_um (rotate 20) @1 8000 0)
+      (keepout "" (circle F.Cu 1500))
+      (keepout "" (circle B.Cu 1500))
+    )
+    (image Slots:HOLES_C
+      (keepout "" (circle F.Cu 1700))
+      (keepout "" (circle B.Cu 1700))
+    )
+    (image Slots:HOLES_B
+      (pin Oval[A]Pad_1600.000000x800.000000_um (rotate 15) @1 4000 0.002)
+    )
+    (padstack Oval[A]Pad_1000.000000x2000.000000_um
+      (shape (path F.Cu 1000  0 -500  0 500))
+      (shape (path B.Cu 1000  0 -500  0 500))
+      (attach off)
+    )
+    (padstack Oval[A]Pad_1600.000000x800.000000_um
+      (shape (path F.Cu 800  -400 0  400 0))
+      (shape (path B.Cu 800  -400 0  400 0))
+      (attach off)
+    )
+    (padstack Rect[T]Pad_600.000000x500.000000_um
+      (shape (rect F.Cu -300 -250 300 250))
+      (attach off)
+    )
+    (padstack "Via[0-1]_600:300_um"
+      (shape (circle F.Cu 600))
+      (shape (circle B.Cu 600))
+      (attach off)
+    )
+  )
+  (network
+    (net VCC
+      (pins R1-1 R2-2)
+    )
+    (net GND
+      (pins R1-2 R2-1)
+    )
+    (class kicad_default GND VCC
+      (circuit
+        (use_via "Via[0-1]_600:300_um")
+      )
+      (rule
+        (width 200)
+        (clearance 200)
+      )
+    )
+  )
+  (wiring
+  )
+)

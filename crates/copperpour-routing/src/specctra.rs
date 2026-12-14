@@ -141,7 +141,11 @@ struct PadstackKey {
     size_x_um: i64,
     size_y_um: i64,
     corner_radius_um: Option<i64>,
-    drill_um: Option<i64>,
+    /// The copper's offset from the pad's position, in the padstack's frame
+    /// (DSN axes, in the pad's own turn). KiCad names the padstack by it, so
+    /// pads of one copper at different offsets have different padstacks.
+    offset_x_nm: i64,
+    offset_y_nm: i64,
     /// A custom pad's anchor options and primitives as read, so pads that
     /// share an anchor size but not a shape keep apart, as KiCad's native
     /// exporter keeps their padstacks apart.
@@ -176,6 +180,10 @@ struct PadModel {
     rotation_degrees: f64,
     net: Option<String>,
     padstack: PadstackKey,
+    /// A through-hole pad's drill: its diameter, or an oval drill's shorter
+    /// side. The DSN carries no drill; the manifest records it per pad, as
+    /// KiCad's DSN gives pads of one copper and different drills one padstack.
+    drill_um: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -195,9 +203,10 @@ struct FootprintModel {
     /// so does this one; the manifest still lists them (#458).
     non_copper_pads: Vec<NonCopperPadModel>,
     /// Non-plated holes, such as a key switch's locating pegs or a mounting
-    /// hole. KiCad's Specctra export writes each one as a keep-out circle in
-    /// the image, the drill grown by twice the board's hole clearance, and
-    /// so does this one; the manifest lists them with their drill.
+    /// hole. KiCad's Specctra export writes each round one as a keep-out circle
+    /// in the image, the drill grown by twice the board's hole clearance, and
+    /// so does this one; a slot is a keep-out path of that width between its
+    /// two end centres. The manifest lists them with their drill.
     holes: Vec<HoleModel>,
 }
 
@@ -211,7 +220,26 @@ struct HoleModel {
     /// Position in the image, in the same frame and units as its pins.
     x_um: f64,
     y_um: f64,
+    /// The drill's diameter, or a slot's width, its shorter side.
     drill_um: i64,
+    slot: Option<SlotModel>,
+}
+
+/// A non-plated slot: the long side of its oval drill and where it points.
+#[derive(Debug, Clone, PartialEq)]
+struct SlotModel {
+    length_um: i64,
+    /// The long side's direction in the image, counter-clockwise from the
+    /// positive X axis as a pin's `rotate` is.
+    degrees: f64,
+}
+
+impl SlotModel {
+    /// The direction as a line, in thousandths of a degree from 0 up to 180
+    /// (a slot has no head): what the manifest records and the import compares.
+    fn direction_mdeg(&self) -> i64 {
+        ((self.degrees * 1_000.0).round() as i64).rem_euclid(180_000)
+    }
 }
 
 impl HoleModel {
@@ -220,6 +248,19 @@ impl HoleModel {
         (
             (self.x_um * 1_000.0).round() as i64,
             (self.y_um * 1_000.0).round() as i64,
+        )
+    }
+
+    /// A slot's two centres in the image, the ends of the segment a round pen of
+    /// the slot's width sweeps to cover it, at the DSN's resolution.
+    fn slot_ends(&self) -> Option<[(f64, f64); 2]> {
+        let slot = self.slot.as_ref()?;
+        let half_um = (slot.length_um - self.drill_um) as f64 / 2.0;
+        let (sin, cos) = slot.degrees.to_radians().sin_cos();
+        let snap = |value_um: f64| dsn_resolution_nm(value_um) as f64 / NM_PER_UM + 0.0;
+        Some(
+            [-half_um, half_um]
+                .map(|along| (snap(self.x_um + along * cos), snap(self.y_um + along * sin))),
         )
     }
 }
@@ -350,7 +391,10 @@ type NetClassNames = BTreeMap<String, String>;
 /// hash, `router_invariant_rules`.
 /// 8 adds `dsn_pin_names`: `kicad` when an adopted KiCad-native DSN named a
 /// repeated pad number's pins in its own order (#386).
-pub const MANIFEST_SCHEMA_VERSION: u32 = 8;
+/// 9 moves a pad's drill from its padstack to its pin, as one padstack serves
+/// pads of different drills; adds a padstack's copper offset and a non-plated
+/// slot's length and direction.
+pub const MANIFEST_SCHEMA_VERSION: u32 = 9;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Manifest {
@@ -484,8 +528,15 @@ struct ManifestHole {
     x_nm: i64,
     y_nm: i64,
     /// The drill, not the keep-out's diameter: what the live board is
-    /// compared by.
+    /// compared by. A slot's is its width.
     drill_um: i64,
+    /// A slot's length; absent for a round hole. From schema 9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drill_length_um: Option<i64>,
+    /// A slot's direction in the image, in degrees from 0 up to 180 (to a
+    /// thousandth); absent for a round hole. From schema 9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drill_direction_degrees: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -498,6 +549,11 @@ struct ManifestPin {
     dsn_pin: String,
     net: Option<String>,
     padstack_name: String,
+    /// A through-hole pad's drill: its diameter, or an oval drill's shorter
+    /// side. Absent for an SMD pad and before schema 9, which recorded it on
+    /// the padstack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drill_um: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -517,6 +573,15 @@ struct ManifestPadstack {
     size_y_um: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     corner_radius_um: Option<i64>,
+    /// The copper's offset from the pad's position along x, in the padstack's
+    /// frame; absent when it is zero. From schema 9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offset_x_nm: Option<i64>,
+    /// The same along y.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offset_y_nm: Option<i64>,
+    /// A via's drill. A pad's is on its pin from schema 9, as one padstack
+    /// serves pads of different drills.
     drill_um: Option<i64>,
 }
 
@@ -546,6 +611,8 @@ pub struct HoleIdentity {
     pub x_nm: i64,
     pub y_nm: i64,
     pub drill_um: i64,
+    pub drill_length_um: Option<i64>,
+    pub drill_direction_mdeg: Option<i64>,
 }
 
 /// A routed footprint of the live board: the side it sits on, its pins, its
@@ -899,6 +966,11 @@ fn finite_um_f64(value: Option<f64>, label: &str) -> Result<f64> {
         bail!("{label} is outside the supported coordinate range");
     }
     Ok(value_um)
+}
+
+/// Millimetres as whole nanometres, KiCad's own unit.
+fn finite_nm(value: Option<f64>, label: &str) -> Result<i64> {
+    Ok((finite_um_f64(value, label)? * NM_PER_UM).round() as i64)
 }
 
 /// Pin-coordinate tolerance (one DSN resolution step, 0.1 um, plus float
