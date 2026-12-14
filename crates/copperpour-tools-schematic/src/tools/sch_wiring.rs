@@ -406,6 +406,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "connect_to_net",
             "Connect a pin to a named net by adding a short wire stub and a net label. \
              Name the pin with reference + pin_number, or give its coordinates directly. \
+             A missing schematic is file_not_found, a directory given as the schematic is \
+             invalid_argument, and a non-UTF-8, unparseable or non-`kicad_sch` file is \
+             malformed_file. \
              Refuses a named pin if KiCad would read the wire or label anchor away from its tip. \
              Returns the stub_length used, text_overlaps added by the wire and label, \
              and bounds_unresolved for symbols whose bounds could not be checked. \
@@ -480,7 +483,10 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "add_schematic_connection",
             "Connect two schematic points with a straight wire or a two-leg elbow. Routes as \
-             connect_pins does and reports the drawn path. Refuses with plan_blocked if no \
+             connect_pins does and reports the drawn path. A missing schematic is \
+             file_not_found, a directory given as the schematic is invalid_argument, and a \
+             non-UTF-8, unparseable or non-`kicad_sch` file is malformed_file. Refuses with \
+             plan_blocked if no \
              candidate avoids joining another net or if the route would contain a zero-length \
              segment. A straight route must be horizontal or vertical in saved coordinates. \
              Refuses routes it cannot check on a sheet with an almost horizontal or vertical \

@@ -24,7 +24,7 @@ use copperpour_sexp::{
     geometry::round6,
     parser::parse_sexp,
     schematic::{extract_wires, parse_at, read_schematic},
-    writer::{read_consistent, write_atomic_if_unchanged},
+    writer::write_atomic_if_unchanged,
     SexpError,
 };
 use serde_json::json;
@@ -62,7 +62,13 @@ pub(super) async fn handle_connect_to_net(
     }
     let label_type = opt_str(args, "label_type").unwrap_or("net_label");
 
-    let (source, tree) = read_schematic(&sch_path)?;
+    // An unreadable sheet is a typed refusal naming it, not the dispatch
+    // fallback `handler_error` an unclassified `?` gets (#1459), through
+    // the one shared staged loader, as in `batch_connect_to_net` (#1417).
+    let (source, tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(pair) => pair,
+        Err(refusal) => return Ok(refusal),
+    };
 
     // Name the pin, or give its coordinates. A named anchor must match where
     // KiCad reads the pin, not just where the planner would draw it.
@@ -474,7 +480,14 @@ pub(super) async fn handle_add_schematic_connection(
         Err(e) => return Ok(e),
     };
 
-    let content = read_consistent(&sch_path)?;
+    // As in `connect_to_net` above: an unreadable sheet is the typed
+    // refusal from the shared staged loader, not `handler_error` (#1459).
+    // Only the source is routed on; the tree is the loader's proof that
+    // the sheet parses as a `(kicad_sch ...)`.
+    let (content, _tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(pair) => pair,
+        Err(refusal) => return Ok(refusal),
+    };
     let routed = match route_between(&content, x1, y1, x2, y2)? {
         Ok(routed) => routed,
         Err(refusal) => return Ok(refusal.result("add_schematic_connection")),

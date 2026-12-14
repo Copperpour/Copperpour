@@ -219,6 +219,93 @@ async fn batch_connect_to_net_refusals_add_no_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+/// #1459: the typed refusals of `batch_connect_pins`, `connect_to_net`,
+/// `connect_passthrough` and `add_schematic_connection` are expected
+/// failures, so with capture active they file no report — the generic
+/// `handler_error` they replaced was captured as a bug.
+#[tokio::test]
+async fn connect_tools_refusals_add_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/batch_connect_kicad10.kicad_sch");
+    let sheet = dir.path().join("sheet.kicad_sch");
+    std::fs::copy(&fixture, &sheet).unwrap();
+    let before = std::fs::read(&sheet).unwrap();
+    // A truncated sheet derived from the committed fixture.
+    let malformed = dir.path().join("malformed.kicad_sch");
+    let fixture_text = std::fs::read_to_string(&fixture).unwrap();
+    let malformed_bytes = fixture_text
+        .chars()
+        .take(fixture_text.chars().count() / 2)
+        .collect::<String>()
+        .into_bytes();
+    std::fs::write(&malformed, &malformed_bytes).unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    for toolset in ["sch_batch", "sch_wiring"] {
+        let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": toolset})).await;
+        assert!(!is_error, "{toolset}: {body}");
+    }
+
+    let missing = dir.path().join("missing.kicad_sch");
+    let cases: [(&str, Value, &str); 6] = [
+        (
+            "batch_connect_pins",
+            json!({"schematic": sheet, "connections": [
+                {"ref1": "U9", "pin1": "1", "ref2": "U1", "pin2": "1"}
+            ]}),
+            "plan_blocked",
+        ),
+        (
+            "batch_connect_pins",
+            json!({"schematic": missing, "connections": [
+                {"ref1": "U1", "pin1": "1", "ref2": "U1", "pin2": "2"}
+            ]}),
+            "file_not_found",
+        ),
+        (
+            "connect_to_net",
+            json!({"schematic": missing, "net": "N", "reference": "U1", "pin_number": "1"}),
+            "file_not_found",
+        ),
+        (
+            "connect_to_net",
+            json!({"schematic": malformed, "net": "N", "reference": "U1", "pin_number": "1"}),
+            "malformed_file",
+        ),
+        (
+            "connect_passthrough",
+            json!({"schematic": missing, "net_name": "N", "x": 30.0, "y": 30.0}),
+            "file_not_found",
+        ),
+        (
+            "add_schematic_connection",
+            json!({"schematic": missing, "x1": 30.0, "y1": 30.0, "x2": 40.0, "y2": 30.0}),
+            "file_not_found",
+        ),
+    ];
+    for (tool, arguments, kind) in cases {
+        let (is_error, body) = call_tool(&handler, tool, arguments).await;
+        assert!(is_error, "{tool}: {body}");
+        assert_eq!(body["error"]["kind"], kind, "{tool}: {body}");
+        assert!(
+            handler.issue_reporter().list_pending().is_empty(),
+            "{tool}: {body}"
+        );
+    }
+
+    assert_eq!(std::fs::read(&sheet).unwrap(), before);
+    assert_eq!(std::fs::read(&malformed).unwrap(), malformed_bytes);
+    assert!(events.lock().unwrap().is_empty());
+}
+
 async fn assert_collapsed_wire_refused(tool: &str, mut arguments: Value, field: &str) {
     let dir = tempfile::tempdir().unwrap();
     let schematic = dir.path().join("sheet.kicad_sch");

@@ -49,8 +49,13 @@ async fn batch_legacy_contact(handler: &McpHandler, path: &std::path::Path, touc
         json!({"is_error": false, "connected_count": 0, "errors": [],
                "already_connected": [{"pair": "J1.1 -> R1.1", "x": 55.88, "y": 50.8}]})
     } else {
+        // #1459: an all-fail batch is a typed `plan_blocked` refusal
+        // carrying the per-pair reasons, not a kindless `isError`.
         json!({"is_error": true, "connected_count": 0, "already_connected": [],
-               "errors": ["J1.1 -> R1.1: KiCad would read a wire end away from its requested pin"]})
+               "errors": ["J1.1 -> R1.1: KiCad would read a wire end away from its requested pin"],
+               "message": "batch_connect_pins connected no pin",
+               "error": {"kind": "plan_blocked", "operation": "batch_connect_pins",
+                         "reasons": ["J1.1 -> R1.1: KiCad would read a wire end away from its requested pin"]}})
     };
     assert_eq!(result, expected);
     assert!(
@@ -122,7 +127,10 @@ async fn named_pin_routes_check_sheet_angles_before_reporting_hidden_contact() {
     assert_eq!(
         batch,
         json!({"is_error": true, "connected_count": 0, "already_connected": [],
-               "errors": [format!("#PWR01.1 -> R30.1: {reason}")]})
+               "errors": [format!("#PWR01.1 -> R30.1: {reason}")],
+               "message": "batch_connect_pins connected no pin",
+               "error": {"kind": "plan_blocked", "operation": "batch_connect_pins",
+                         "reasons": [format!("#PWR01.1 -> R30.1: {reason}")]}})
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
 }
@@ -149,7 +157,10 @@ async fn check_repeated_symbol_position(tool: &str, positions: &str) {
         assert_eq!(
             result,
             json!({"is_error": true, "connected_count": 0, "already_connected": [],
-                   "errors": [format!("R20.2 -> R21.2: {reason}")]}),
+                   "errors": [format!("R20.2 -> R21.2: {reason}")],
+                   "message": "batch_connect_pins connected no pin",
+                   "error": {"kind": "plan_blocked", "operation": "batch_connect_pins",
+                             "reasons": [format!("R20.2 -> R21.2: {reason}")]}}),
         );
     }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), input);
@@ -454,7 +465,15 @@ async fn connect_pins_refuses_a_pin_from_an_inactive_body_style() {
             "already_connected": [],
             "errors": [
                 "R20.99 -> R21.2: the requested pin position is not verified in its placed body style"
-            ]
+            ],
+            "message": "batch_connect_pins connected no pin",
+            "error": {
+                "kind": "plan_blocked",
+                "operation": "batch_connect_pins",
+                "reasons": [
+                    "R20.99 -> R21.2: the requested pin position is not verified in its placed body style"
+                ]
+            }
         })
     );
     assert_eq!(std::fs::read(&path).unwrap(), source.as_bytes());
@@ -555,7 +574,13 @@ async fn assert_contact_refusal_at(
                 "is_error": true,
                 "connected_count": 0,
                 "already_connected": [],
-                "errors": [format!("{from}.{pin1} -> {to}.{pin2}: {UNPROVEN_CONTACT}")]
+                "errors": [format!("{from}.{pin1} -> {to}.{pin2}: {UNPROVEN_CONTACT}")],
+                "message": "batch_connect_pins connected no pin",
+                "error": {
+                    "kind": "plan_blocked",
+                    "operation": "batch_connect_pins",
+                    "reasons": [format!("{from}.{pin1} -> {to}.{pin2}: {UNPROVEN_CONTACT}")]
+                }
             })
         );
         assert_eq!(std::fs::read(path).unwrap(), source.as_bytes());
@@ -618,7 +643,13 @@ async fn refuses_contact_for_an_unresolved_pin_number() {
             "is_error": true,
             "connected_count": 0,
             "already_connected": [],
-            "errors": ["R30 pin 99: R30 has no pin 99 on placed unit 1"]
+            "errors": ["R30 pin 99: R30 has no pin 99 on placed unit 1"],
+            "message": "batch_connect_pins connected no pin",
+            "error": {
+                "kind": "plan_blocked",
+                "operation": "batch_connect_pins",
+                "reasons": ["R30 pin 99: R30 has no pin 99 on placed unit 1"]
+            }
         })
     );
     assert_eq!(std::fs::read(&path).unwrap(), HIDDEN.as_bytes());

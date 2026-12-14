@@ -100,24 +100,37 @@ async fn served_text_style_refusals_name_the_invalid_field_without_writing() {
     }
 }
 
+/// Serve one tool call and return `(isError, parsed body)`.
+async fn serve_tool(
+    handler: &McpHandler,
+    tool: &str,
+    schematic: &std::path::Path,
+    arguments: Value,
+) -> (bool, Value) {
+    let mut arguments = arguments;
+    arguments["schematic"] = json!(schematic.display().to_string());
+    let response = handler
+        .handle_message(json!({
+            "jsonrpc": "2.0", "id": 1417, "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments }
+        }))
+        .await
+        .expect("tools/call receives a response");
+    let result = response.result.expect("successful JSON-RPC response");
+    let is_error = result["isError"] == json!(true);
+    let body: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    (is_error, body)
+}
+
 /// Serve one `batch_connect_to_net` call and return its parsed body.
 async fn serve_batch_connect(
     handler: &McpHandler,
     schematic: &std::path::Path,
     arguments: Value,
 ) -> Value {
-    let mut arguments = arguments;
-    arguments["schematic"] = json!(schematic.display().to_string());
-    let response = handler
-        .handle_message(json!({
-            "jsonrpc": "2.0", "id": 1417, "method": "tools/call",
-            "params": { "name": "batch_connect_to_net", "arguments": arguments }
-        }))
-        .await
-        .expect("tools/call receives a response");
-    let result = response.result.expect("successful JSON-RPC response");
-    assert_eq!(result["isError"], true, "{result}");
-    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    let (is_error, body) = serve_tool(handler, "batch_connect_to_net", schematic, arguments).await;
+    assert!(is_error, "{body}");
+    body
 }
 
 async fn served_handler() -> McpHandler {
@@ -317,5 +330,225 @@ async fn batch_connect_to_net_malformed_schematic_is_malformed_file() {
             "{label}: {body}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes, "{label}: modified");
+    }
+}
+
+/// #1459: a `batch_connect_pins` call whose every pair fails (no such
+/// component, no such pin) is a typed `plan_blocked` refusal naming the
+/// operation and each pair's reason, not the `handler_error` a kindless
+/// `isError` gets through dispatch.
+#[tokio::test]
+async fn batch_connect_pins_with_no_resolvable_pair_is_plan_blocked() {
+    let handler = served_handler().await;
+    let (_dir, path) = copy_fixture("batch_connect_kicad10.kicad_sch");
+    let before = std::fs::read(&path).unwrap();
+    let (is_error, body) = serve_tool(
+        &handler,
+        "batch_connect_pins",
+        &path,
+        json!({"connections": [
+            {"ref1": "U9", "pin1": "1", "ref2": "U1", "pin2": "1"},
+            {"ref1": "U1", "pin1": "99", "ref2": "U1", "pin2": "1"}
+        ]}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert_eq!(body["error"]["operation"], "batch_connect_pins", "{body}");
+    assert_eq!(body["error"]["reasons"], body["errors"], "{body}");
+    assert_eq!(body["errors"].as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(
+        body["message"],
+        json!("batch_connect_pins connected no pin"),
+        "{body}"
+    );
+    assert_eq!(body["connected_count"], 0, "{body}");
+    assert_eq!(body["already_connected"], json!([]), "{body}");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
+}
+
+/// #1459: a pair already connected, beside a pair that fails, stays a
+/// non-error response listing `errors`, as before the typed refusal.
+#[tokio::test]
+async fn batch_connect_pins_keeps_already_connected_beside_a_failed_pair() {
+    let handler = served_handler().await;
+    let (_dir, path) = copy_fixture("pin_contact_kicad10/pin_contact.kicad_sch");
+    let before = std::fs::read(&path).unwrap();
+    let (is_error, body) = serve_tool(
+        &handler,
+        "batch_connect_pins",
+        &path,
+        json!({"connections": [
+            {"ref1": "J1", "pin1": "1", "ref2": "R1", "pin2": "1"},
+            {"ref1": "J1", "pin1": "1", "ref2": "R1", "pin2": "99"}
+        ]}),
+    )
+    .await;
+    assert!(!is_error, "{body}");
+    assert!(body.get("error").is_none(), "{body}");
+    assert_eq!(body["connected_count"], 0, "{body}");
+    assert_eq!(
+        body["already_connected"],
+        json!([{"pair": "J1.1 -> R1.1", "x": 55.88, "y": 50.8}]),
+        "{body}"
+    );
+    assert_eq!(body["errors"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
+}
+
+/// #1459: no connections at all is the preserved no-op, not a refusal:
+/// `errors` is empty, so the all-fail `plan_blocked` does not fire.
+#[tokio::test]
+async fn batch_connect_pins_with_no_connections_is_not_an_error() {
+    let handler = served_handler().await;
+    let (_dir, path) = copy_fixture("batch_connect_kicad10.kicad_sch");
+    let before = std::fs::read(&path).unwrap();
+    let (is_error, body) = serve_tool(
+        &handler,
+        "batch_connect_pins",
+        &path,
+        json!({"connections": []}),
+    )
+    .await;
+    assert!(!is_error, "{body}");
+    assert!(body.get("error").is_none(), "{body}");
+    assert_eq!(body["connected_count"], 0, "{body}");
+    assert_eq!(body["already_connected"], json!([]), "{body}");
+    assert_eq!(body["errors"], json!([]), "{body}");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
+}
+
+/// #1459: a drawn pair beside a failed pair stays a non-error response
+/// listing `errors`: the all-fail refusal needs `connected == 0` too.
+#[tokio::test]
+async fn batch_connect_pins_keeps_a_drawn_pair_beside_a_failed_pair() {
+    let handler = served_handler().await;
+    let (_dir, path) = copy_fixture("pin_contact_kicad10/pin_contact.kicad_sch");
+    let (is_error, body) = serve_tool(
+        &handler,
+        "batch_connect_pins",
+        &path,
+        json!({"connections": [
+            {"ref1": "R20", "pin1": "2", "ref2": "R21", "pin2": "2"},
+            {"ref1": "J1", "pin1": "1", "ref2": "R1", "pin2": "99"}
+        ]}),
+    )
+    .await;
+    assert!(!is_error, "{body}");
+    assert!(body.get("error").is_none(), "{body}");
+    assert_eq!(body["connected_count"], 1, "{body}");
+    assert_eq!(body["errors"].as_array().unwrap().len(), 1, "{body}");
+}
+
+/// #1459: an unreadable sheet is a typed refusal in `batch_connect_pins`,
+/// `connect_to_net`, `connect_passthrough` and `add_schematic_connection`
+/// — `file_not_found` for a missing sheet, `invalid_argument` naming
+/// `schematic` for a directory, and `malformed_file` for a non-UTF-8,
+/// truncated, or non-`(kicad_sch ...)` sheet — never `handler_error`,
+/// and the sheet bytes are left alone.
+#[tokio::test]
+async fn connect_tools_unreadable_schematic_is_typed() {
+    let handler = served_handler().await;
+    // Valid arguments for each tool, so only the sheet read can refuse.
+    let cases: [(&str, Value); 4] = [
+        (
+            "batch_connect_pins",
+            json!({"connections": [{"ref1": "U1", "pin1": "1", "ref2": "U1", "pin2": "2"}]}),
+        ),
+        (
+            "connect_to_net",
+            json!({"net": "N", "reference": "U1", "pin_number": "1"}),
+        ),
+        (
+            "connect_passthrough",
+            json!({"net_name": "N", "x": 30.0, "y": 30.0}),
+        ),
+        (
+            "add_schematic_connection",
+            json!({"x1": 30.0, "y1": 30.0, "x2": 40.0, "y2": 30.0}),
+        ),
+    ];
+
+    // Missing sheet: `file_not_found`, with the resolved path.
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.kicad_sch");
+    for (tool, arguments) in &cases {
+        let (is_error, body) = serve_tool(&handler, tool, &missing, arguments.clone()).await;
+        assert!(is_error, "{tool}: {body}");
+        assert_eq!(body["error"]["kind"], "file_not_found", "{tool}: {body}");
+        assert_eq!(
+            body["error"]["path"],
+            json!(missing.display().to_string()),
+            "{tool}: {body}"
+        );
+        assert_eq!(
+            body["error"]["absolute_path"],
+            json!(missing.display().to_string()),
+            "{tool}: {body}"
+        );
+        assert!(!missing.exists(), "{tool}: created the missing sheet");
+    }
+
+    // Directory given as the schematic: `invalid_argument` on the field.
+    for (tool, arguments) in &cases {
+        let (is_error, body) = serve_tool(&handler, tool, dir.path(), arguments.clone()).await;
+        assert!(is_error, "{tool}: {body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{tool}: {body}");
+        assert_eq!(body["error"]["field"], "schematic", "{tool}: {body}");
+        assert!(
+            body["error"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("got a directory"),
+            "{tool}: {body}"
+        );
+    }
+
+    // A board file passed as the schematic, a truncated sheet derived
+    // from the committed fixture, and a non-UTF-8 sheet derived from it:
+    // `malformed_file`, and the bytes are unchanged afterwards.
+    let (_dir, board) = copy_fixture("inner_layer_flip_front.kicad_pcb");
+    let board_bytes = std::fs::read(&board).unwrap();
+    let (_fixture_dir, sheet) = copy_fixture("batch_connect_kicad10.kicad_sch");
+    let fixture = std::fs::read_to_string(&sheet).unwrap();
+    let truncated = fixture
+        .chars()
+        .take(fixture.chars().count() / 2)
+        .collect::<String>()
+        .into_bytes();
+    let mut non_utf8 = fixture.into_bytes();
+    non_utf8.extend_from_slice(&[0xff, 0xfe]);
+    for (label, bytes, needle) in [
+        (
+            "wrong-root",
+            board_bytes,
+            "expected a (kicad_sch ...) document",
+        ),
+        ("truncated", truncated, "Cannot parse schematic"),
+        ("non-utf8", non_utf8, "UTF-8"),
+    ] {
+        for (tool, arguments) in &cases {
+            std::fs::write(&sheet, &bytes).unwrap();
+            let (is_error, body) = serve_tool(&handler, tool, &sheet, arguments.clone()).await;
+            assert!(is_error, "{tool}/{label}: {body}");
+            assert_eq!(
+                body["error"]["kind"], "malformed_file",
+                "{tool}/{label}: {body}"
+            );
+            assert_eq!(
+                body["error"]["path"],
+                json!(sheet.display().to_string()),
+                "{tool}/{label}: {body}"
+            );
+            assert!(
+                body["error"]["reason"].as_str().unwrap().contains(needle),
+                "{tool}/{label}: {body}"
+            );
+            assert_eq!(
+                std::fs::read(&sheet).unwrap(),
+                bytes,
+                "{tool}/{label}: modified"
+            );
+        }
     }
 }
