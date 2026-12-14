@@ -22,7 +22,7 @@ use crate::tools::sch_wiring::find_first_symbol_instance;
 use crate::tools::{get_path, invalid_arg, ToolContext, ToolDef};
 use copperpour_sexp::geometry::{transform_pin, PinTransform};
 use copperpour_sexp::schematic::{schematic_resolution, SymbolBounds};
-use copperpour_sexp::writer::{find_direct_child_blocks, new_uuid};
+use copperpour_sexp::writer::{as_written_into, find_direct_child_blocks, new_uuid};
 use copperpour_sexp::{
     parse_sexp, DocumentRevision, ItemAnchor, ItemChange, ItemId, SchematicCommand, SexpNode,
 };
@@ -972,7 +972,8 @@ fn read_sheet(path: &Path) -> anyhow::Result<Result<Sheet, CallToolResult>> {
 
 /// Whether `after` is `before` with `added`, in that order and one after
 /// another, put in among its top-level items, and nothing else changed: every
-/// other item byte for byte in its place.
+/// other item byte for byte in its place. Each block is compared as the
+/// command writes it into `before`, in the sheet's line ending.
 fn added_only(before: &Sheet, after: &Sheet, added: &[(String, String)]) -> Result<(), String> {
     let is_new = |uuid: &Option<String>| {
         uuid.as_deref()
@@ -998,7 +999,9 @@ fn added_only(before: &Sheet, after: &Sheet, added: &[(String, String)]) -> Resu
         ));
     }
     for (&index, (uuid, block)) in new.iter().zip(added) {
-        if after.items[index].1.as_deref() != Some(uuid) || after.bytes(index) != block {
+        if after.items[index].1.as_deref() != Some(uuid)
+            || after.bytes(index) != as_written_into(block, &before.content)
+        {
             return Err(format!(
                 "shape {uuid} is not written as prepared, in its place"
             ));
@@ -1068,6 +1071,7 @@ async fn handle_add_schematic_shapes(
                 before: None,
                 after: Some(block.clone()),
                 anchor: anchor.clone(),
+                line_break: None,
             })
         })
         .collect::<Result<Vec<_>, copperpour_sexp::SexpError>>()?;
@@ -1526,6 +1530,27 @@ mod tests {
         assert_eq!(uuids(&after), written);
         assert_eq!(reply["revision"], after["revision"]);
         assert_eq!(reply["shapes"], after["shapes"]);
+    }
+
+    /// KiCad on Windows saves CRLF: `kicad-cli` 10.0.9 `sch upgrade --force`
+    /// there re-saves both fixtures as exactly their CRLF form (checked
+    /// 2026-12-14). The shapes go into that sheet as KiCad would write them.
+    #[tokio::test]
+    async fn a_crlf_sheet_takes_the_shapes_in_crlf() {
+        let crlf = |text: &str| text.replace('\n', "\r\n");
+        let (_dir, path) = sheet_with(&crlf(&fixture(TEXTS)));
+        let (uuid, request) = requests().swap_remove(0);
+        let reply = body(&add(&path, json!([request])).await);
+        let written = uuids(&reply);
+        let block = renamed(&kicad_block(&fixture(SHAPES), uuid), uuid, &written[0]);
+        assert_eq!(
+            read(&path),
+            crlf(&inserted(
+                &fixture(TEXTS),
+                "\t(symbol\n\t\t(lib_id",
+                &[block]
+            ))
+        );
     }
 
     /// A sheet with KiCad's footer and no placed symbol, as a new root sheet

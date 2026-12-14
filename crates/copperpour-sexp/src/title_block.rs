@@ -9,7 +9,8 @@
 
 use crate::parser::SexpNode;
 use crate::writer::{
-    find_balanced_block, find_block_with_leading_whitespace, find_direct_child_blocks,
+    as_written_into, find_balanced_block, find_block_with_leading_whitespace,
+    find_direct_child_blocks,
 };
 use crate::SexpError;
 
@@ -202,7 +203,8 @@ fn invalid(reason: impl Into<String>) -> SexpError {
 ///
 /// An existing node is replaced in place; a missing one is inserted after
 /// `(paper …)`, where KiCad writes it; an empty `block` removes the node, as
-/// KiCad does. Indentation follows the node being replaced, or `(paper …)`.
+/// KiCad does. Indentation follows the node being replaced, or `(paper …)`,
+/// and line endings follow `source` ([`as_written_into`]).
 ///
 /// The result is parsed back before it is returned, and refused unless its
 /// title block is `block`, so a caller never writes a node this module cannot
@@ -244,7 +246,10 @@ fn splice(source: &str, block: &TitleBlock) -> Result<String, SexpError> {
                 .ok_or_else(|| invalid("unbalanced title_block"))?;
             out.replace_range(start..end, "");
         } else {
-            out.replace_range(start..end, &block.format(&line_indent(source, start)));
+            out.replace_range(
+                start..end,
+                &as_written_into(&block.format(&line_indent(source, start)), source),
+            );
         }
         return Ok(out);
     }
@@ -259,7 +264,10 @@ fn splice(source: &str, block: &TitleBlock) -> Result<String, SexpError> {
         .ok_or_else(|| SexpError::MissingNode("paper".into()))?;
     let indent = line_indent(source, paper_start);
     let mut out = source.to_string();
-    out.insert_str(paper_end, &format!("\n{indent}{}", block.format(&indent)));
+    out.insert_str(
+        paper_end,
+        &as_written_into(&format!("\n{indent}{}", block.format(&indent)), source),
+    );
     Ok(out)
 }
 
@@ -339,6 +347,29 @@ mod tests {
         block.comments[2].clear();
         block.comments[1] = "second".into();
         assert_eq!(replace(BOARD, &block).unwrap(), EDITED);
+    }
+
+    /// On Windows KiCad saves CRLF. `kicad-cli` 10.0.8 and 10.0.9 `pcb upgrade
+    /// --force` there re-save every fixture here byte for byte as its CRLF
+    /// form (see the README), so that form is KiCad's save of the same edit.
+    #[test]
+    fn a_crlf_board_gets_kicads_crlf_save() {
+        let crlf = |text: &str| text.replace('\n', "\r\n");
+        let mut edited = board_block();
+        edited.revision = "C".into();
+        edited.comments[2].clear();
+        edited.comments[1] = "second".into();
+        assert_eq!(replace(&crlf(BOARD), &edited).unwrap(), crlf(EDITED));
+        assert_eq!(
+            replace(&crlf(BOARD), &TitleBlock::default()).unwrap(),
+            crlf(CLEARED)
+        );
+        let mut inserted = TitleBlock {
+            title: "Fresh".into(),
+            ..TitleBlock::default()
+        };
+        inserted.comments[3] = "fourth".into();
+        assert_eq!(replace(&crlf(EMPTY), &inserted).unwrap(), crlf(INSERTED));
     }
 
     #[test]

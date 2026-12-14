@@ -23,6 +23,14 @@ KiCad also writes a title of `a<LF>b<TAB>c` as `(title "a\nb<TAB>c")`: line
 breaks are escaped and tabs are kept. That save is not committed. The
 `line_breaks_are_escaped_and_tabs_kept` test asserts it.
 
+## Line endings
+
+The files are LF, as pcbnew writes them on Linux and macOS. On Windows KiCad
+writes the same files with CRLF: `kicad-cli` 10.0.8 and 10.0.9 `pcb upgrade
+--force` on Windows 11 re-saved each of the five as exactly its LF bytes with
+every `\n` replaced by `\r\n` (checked 2026-12-14). The `a_crlf_board_gets_kicads_crlf_save`
+test uses that form as KiCad's CRLF save.
+
 ## Recreate
 
 ```python
