@@ -587,6 +587,18 @@ where
 }
 
 fn ipc_read_failure_result(tool: &str, failure: copperpour_ipc::IpcFailure) -> CallToolResult {
+    unready_result(tool, "read the live board", failure)
+        .unwrap_or_else(crate::tools::ipc_failure_result)
+}
+
+/// `editor_unavailable` with retry-safe recovery when KiCad answered one of
+/// [`crate::tools::pcb_board::UNREADY_STATUSES`], so `tool` could not
+/// `action` and KiCad kept no change; any other failure is handed back.
+pub(crate) fn unready_result(
+    tool: &str,
+    action: &str,
+    failure: copperpour_ipc::IpcFailure,
+) -> Result<CallToolResult, copperpour_ipc::IpcFailure> {
     if let copperpour_ipc::IpcFailure::Rejected {
         message,
         status: Some(status),
@@ -622,18 +634,16 @@ fn ipc_read_failure_result(tool: &str, failure: copperpour_ipc::IpcFailure) -> C
             ],
             troubleshooting_url: None,
         };
-        return CallToolResult::error_kind_with_recovery(
-                crate::mcp::error::ToolErrorKind::EditorUnavailable {
-                    editor: "pcb".to_string(),
-                    reason: message.clone(),
-                },
-                format!(
-                    "{cause_text} ({status}), so {tool} could not read the live board: {message}. {advice}"
-                ),
-                recovery,
-            );
+        return Ok(CallToolResult::error_kind_with_recovery(
+            crate::mcp::error::ToolErrorKind::EditorUnavailable {
+                editor: "pcb".to_string(),
+                reason: message.clone(),
+            },
+            format!("{cause_text} ({status}), so {tool} could not {action}: {message}. {advice}"),
+            recovery,
+        ));
     }
-    crate::tools::ipc_failure_result(failure)
+    Err(failure)
 }
 
 /// `add_copper_pour` is an alias of `add_zone`; both build the same zone
