@@ -472,7 +472,7 @@ fn dotted_sheet() -> (tempfile::TempDir, std::path::PathBuf) {
 fn wire_uuid(wires: &[Wire], (a, b): Segment) -> &str {
     wires
         .iter()
-        .find(|w| [(w.x1, w.y1), (w.x2, w.y2)] == [a, b])
+        .find(|w| w.ends() == [a, b])
         .expect("selected segment exists in the fixture")
         .uuid
         .as_deref()

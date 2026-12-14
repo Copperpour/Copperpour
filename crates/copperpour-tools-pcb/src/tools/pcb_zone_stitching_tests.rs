@@ -153,12 +153,12 @@ async fn real_island_gets_a_via_clear_of_other_nets() {
     );
     let (a, b, w) = F_SIG_TRACK;
     assert!(
-        seg_point_dist(at, a, b) - w / 2.0 >= r + clearance - 1e-9,
+        point_segment_distance(at, a, b) - w / 2.0 >= r + clearance - 1e-9,
         "{at:?} too near the F.Cu SIG track"
     );
     for (a, b) in U1_WALLS {
         assert!(
-            seg_point_dist(at, a, b) - 0.125 >= r + clearance - 1e-9,
+            point_segment_distance(at, a, b) - 0.125 >= r + clearance - 1e-9,
             "{at:?} too near a wall"
         );
     }
@@ -271,7 +271,7 @@ async fn net_class_sets_via_size_and_clearance() {
     let at = point(&via["position"]);
     let (a, b, w) = F_SIG_TRACK;
     assert!(
-        seg_point_dist(at, a, b) - w / 2.0 >= 0.4 + 0.3 - 1e-9,
+        point_segment_distance(at, a, b) - w / 2.0 >= 0.4 + 0.3 - 1e-9,
         "{at:?}"
     );
 }
@@ -1599,7 +1599,7 @@ fn a_via_keeps_the_other_nets_larger_class_clearance() {
     rules.assignments.insert("SIG".into(), vec!["Wide".into()]);
     let at = only_via(&plan_gnd(&model, &rules));
     assert!(
-        seg_point_dist(at, (12.0, 15.0), (18.0, 15.0)) - 0.1 >= 0.3 + 0.5 - 1e-9,
+        point_segment_distance(at, (12.0, 15.0), (18.0, 15.0)) - 0.1 >= 0.3 + 0.5 - 1e-9,
         "{at:?} is inside SIG's 0.5 mm class clearance"
     );
 }
@@ -1725,7 +1725,7 @@ fn a_fallback_track_keeps_hole_clearance_from_a_foreign_via() {
         point(&proposal["track"]["end"]),
     );
     assert!(
-        seg_point_dist(foreign, start, end) >= 0.1 + 0.2 + DEFAULT_HOLE_CLEARANCE - 1e-9,
+        point_segment_distance(foreign, start, end) >= 0.1 + 0.2 + DEFAULT_HOLE_CLEARANCE - 1e-9,
         "the track {start:?} -> {end:?} passes within hole clearance of the via's drill"
     );
 }
@@ -3766,7 +3766,7 @@ fn a_kicad_saved_via_has_copper_where_kicad_flashes_it() {
             let joined = model.tracks.iter().any(|t| {
                 t.layer == *layer
                     && t.net.as_deref() == Some("GND")
-                    && seg_point_dist(via.at, t.a, t.b) <= t.half_width + 1e-9
+                    && point_segment_distance(via.at, t.a, t.b) <= t.half_width + 1e-9
             });
             let copper = flash == Yes || flash == IfJoined && joined;
             assert_eq!(copper, flashes[i], "via at x = {x} on {layer}");

@@ -81,7 +81,7 @@ pub(super) fn new_wire_junctions(
 ) -> Vec<(f64, f64)> {
     let ends_and_exits: Vec<(f64, f64)> = wires
         .iter()
-        .flat_map(|w| [(w.x1, w.y1), (w.x2, w.y2)])
+        .flat_map(|w| w.ends())
         .chain(exits.iter().copied())
         .collect();
     let candidates = pins_mid_segment(&ends_and_exits, x1, y1, x2, y2)
@@ -554,7 +554,7 @@ pub(super) fn reconcile_junctions(
     points: &[(f64, f64)],
     wire_points: Option<&[(f64, f64)]>,
 ) -> (String, usize, usize) {
-    use crate::tools::sch_connectivity::schematic_point;
+    use crate::tools::sch_connectivity::same_schematic_point;
 
     let wire_delete = wire_points.is_some();
     let wire_points = wire_points.unwrap_or_default();
@@ -614,7 +614,7 @@ pub(super) fn reconcile_junctions(
             .iter()
             .filter(|d| {
                 if wire_delete {
-                    schematic_point(d.at.0, d.at.1) == schematic_point(px, py)
+                    same_schematic_point(d.at, (px, py))
                 } else {
                     copperpour_sexp::geometry::points_coincident(px, py, d.at.0, d.at.1, TOL)
                 }

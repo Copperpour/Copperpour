@@ -543,7 +543,7 @@ fn copper_layer(value: &Value, field: &str, faults: &mut Vec<Fault>) -> Option<B
             faults.push(Fault::new(field, format!("{error:#}")));
             None
         }
-        Ok(layer) if !is_copper(layer) => {
+        Ok(layer) if !builders::is_copper_layer(layer) => {
             faults.push(Fault::new(
                 field,
                 format!("'{name}' is not a copper layer: F.Cu, In1.Cu … In30.Cu or B.Cu"),
@@ -552,12 +552,6 @@ fn copper_layer(value: &Value, field: &str, faults: &mut Vec<Fault>) -> Option<B
         }
         Ok(layer) => Some(layer),
     }
-}
-
-/// `BL_F_Cu`, `BL_In1_Cu` … `BL_In30_Cu`, `BL_B_Cu` are contiguous in
-/// `board_types.proto` (3 to 34).
-fn is_copper(layer: BoardLayer) -> bool {
-    (BoardLayer::BlFCu as i32..=BoardLayer::BlBCu as i32).contains(&(layer as i32))
 }
 
 fn net_name(value: &Value, field: &str, faults: &mut Vec<Fault>) -> Option<String> {
@@ -670,7 +664,7 @@ fn copper_layers_text(layers: &BTreeSet<i32>) -> String {
     layers
         .iter()
         .filter_map(|id| BoardLayer::try_from(*id).ok())
-        .filter(|layer| is_copper(*layer))
+        .filter(|layer| builders::is_copper_layer(*layer))
         .map(layer_text)
         .collect::<Vec<_>>()
         .join(", ")

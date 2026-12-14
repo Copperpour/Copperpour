@@ -570,9 +570,9 @@ async fn feedback_preview_refuses_a_staggered_lane() {
     let wire = inventory
         .wires
         .iter()
-        .find(|w| endpoints(w).contains(&old))
+        .find(|w| w.ends().contains(&old))
         .unwrap();
-    let other = endpoints(wire).into_iter().find(|&p| p != old).unwrap();
+    let other = wire.ends().into_iter().find(|&p| p != old).unwrap();
     let mut tree = sheet.tree.clone();
     let SexpNode::List(items) = &mut tree else {
         unreachable!()
@@ -786,7 +786,7 @@ async fn labelled_bypass_wires_the_assigned_supply_without_writing() {
     assert_eq!(
         wires
             .iter()
-            .filter(|wire| endpoints(wire).contains(&tap))
+            .filter(|wire| wire.ends().contains(&tap))
             .count(),
         3
     );
@@ -950,12 +950,12 @@ async fn opamp_preview_is_an_improvement_without_writing() {
             .map(|segment| {
                 let segment: [inventory::Point; 2] =
                     serde_json::from_value(segment.clone()).unwrap();
-                assert!(wires.iter().any(|wire| endpoints(wire) == segment));
+                assert!(wires.iter().any(|wire| wire.ends() == segment));
                 length(segment)
             })
             .sum();
         assert!((excluded["length_mm"].as_f64().unwrap() - total).abs() < 1e-6);
-        let measured: f64 = wires.iter().map(|wire| length(endpoints(wire))).sum();
+        let measured: f64 = wires.iter().map(|wire| wire.length()).sum();
         let ranked = report["comparison"][effective]["wire_length_mm"]
             .as_f64()
             .unwrap();
@@ -1074,7 +1074,7 @@ async fn a_power_flag_on_a_private_lead_is_not_a_removable_supply() {
     let wire = inventory
         .wires
         .iter()
-        .map(endpoints)
+        .map(Wire::ends)
         .find(|ends| ends.contains(&tip))
         .unwrap();
     let (x, y) = ((wire[0].0 + wire[1].0) / 2.0, (wire[0].1 + wire[1].1) / 2.0);
@@ -1135,7 +1135,7 @@ async fn a_fixed_wire_in_a_redrawn_island_cannot_be_replaced() {
     let wire = inventory
         .wires
         .iter()
-        .find(|wire| endpoints(wire).contains(&tip))
+        .find(|wire| wire.ends().contains(&tip))
         .unwrap();
     let id = wire.uuid.as_deref().unwrap();
     assert!(plan["plan"]["remove_wire_uuids"]
@@ -1265,7 +1265,7 @@ async fn with_output_connector_detour() -> (Sheet, Value) {
     let wire = inventory
         .wires
         .iter()
-        .find(|w| endpoints(w).contains(&start) && endpoints(w).contains(&end))
+        .find(|w| w.ends().contains(&start) && w.ends().contains(&end))
         .unwrap()
         .uuid
         .clone()
@@ -1459,7 +1459,7 @@ async fn an_aligned_series_part_with_a_detour_is_not_already_placed() {
     let uuid = inventory
         .wires
         .iter()
-        .find(|w| endpoints(w).contains(&a) && endpoints(w).contains(&b))
+        .find(|w| w.ends().contains(&a) && w.ends().contains(&b))
         .unwrap()
         .uuid
         .clone()
@@ -1809,7 +1809,7 @@ fn feedback_with_extra_resistor(in_series: bool) -> Sheet {
         let wire = inventory
             .wires
             .iter()
-            .find(|w| endpoints(w).contains(&tip))
+            .find(|w| w.ends().contains(&tip))
             .unwrap();
         items.retain(|n| n.find_str("uuid") != wire.uuid.as_deref());
         Some(tip)
@@ -1908,7 +1908,7 @@ async fn matching_label_names_do_not_attach_a_feedback_or_shunt_leg() {
         let wire = inventory
             .wires
             .iter()
-            .find(|w| endpoints(w).contains(&leg.tip))
+            .find(|w| w.ends().contains(&leg.tip))
             .unwrap();
         let mut tree = sheet.tree.clone();
         let SexpNode::List(items) = &mut tree else {
@@ -2001,10 +2001,10 @@ async fn feedback_does_not_trade_a_fixed_note_for_new_wire_hazards() {
     let wire = inventory
         .wires
         .iter()
-        .find(|w| endpoints(w).contains(&output) && w.y1 == w.y2)
+        .find(|w| w.ends().contains(&output) && w.y1 == w.y2)
         .unwrap();
     let id = wire.uuid.clone().unwrap();
-    let [a, b] = endpoints(wire);
+    let [a, b] = wire.ends();
     let uuid = "77600000-0000-4000-8000-000000000007";
     let SexpNode::List(items) = &mut tree else {
         unreachable!()
@@ -2213,7 +2213,7 @@ fn only_verified_power_leads_are_discounted() {
             .wires
             .iter()
             .find(|w| {
-                let ends = endpoints(w);
+                let ends = w.ends();
                 ends.contains(&a) && ends.contains(&b)
             })
             .unwrap()
@@ -2248,7 +2248,7 @@ fn custom_rail_route_refuses_to_pick_up_an_unrelated_label() {
     assert!(!inventory
         .wires
         .iter()
-        .any(|w| topology::on_wire(at, endpoints(w))));
+        .any(|w| topology::on_wire(at, w.ends())));
     let mut tree = sheet.tree.clone();
     let SexpNode::List(items) = &mut tree else {
         unreachable!()
@@ -2278,7 +2278,7 @@ async fn bypass_can_use_an_existing_rail_tee_without_redrawing_its_branch() {
     let original_wire = extract_wires(&tree)
         .into_iter()
         .find(|wire| {
-            endpoints(wire).contains(&(124.46, 81.28)) && endpoints(wire).contains(&(124.46, 78.74))
+            wire.ends().contains(&(124.46, 81.28)) && wire.ends().contains(&(124.46, 78.74))
         })
         .unwrap()
         .uuid
@@ -2365,7 +2365,7 @@ fn the_preservation_gate_rejects_a_severed_bypass_even_with_the_correct_removal_
     let branch = inventory
         .wires
         .iter()
-        .find(|wire| endpoints(wire).contains(&tip))
+        .find(|wire| wire.ends().contains(&tip))
         .unwrap()
         .uuid
         .clone()

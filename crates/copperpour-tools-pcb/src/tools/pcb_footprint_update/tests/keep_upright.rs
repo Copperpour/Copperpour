@@ -127,7 +127,7 @@ fn back_side_keep_upright_custom_property_matches_modulo_180_and_non_upright_exa
         assert!(attrs.keep_upright);
         let old = attrs.angle.map_or(0.0, |a| a.value_degrees);
         attrs.angle = Some(kiapi::common::types::Angle {
-            value_degrees: degrees_in_turn(old + 180.0),
+            value_degrees: within_a_turn(old + 180.0),
         });
     });
     let prepared = build_updated_instance(
@@ -160,7 +160,7 @@ fn back_side_keep_upright_custom_property_matches_modulo_180_and_non_upright_exa
             .unwrap();
         let old = attrs.angle.map_or(0.0, |a| a.value_degrees);
         attrs.angle = Some(kiapi::common::types::Angle {
-            value_degrees: degrees_in_turn(old + 90.0),
+            value_degrees: within_a_turn(old + 90.0),
         });
     });
     let prepared = build_updated_instance(
@@ -255,7 +255,7 @@ fn reset_field_effects_and_readback_compare_keep_upright_modulo_180() {
             attrs.keep_upright = keep_upright;
             let old = attrs.angle.map_or(0.0, |a| a.value_degrees);
             attrs.angle = Some(kiapi::common::types::Angle {
-                value_degrees: degrees_in_turn(old + delta),
+                value_degrees: within_a_turn(old + delta),
             });
             fp
         };

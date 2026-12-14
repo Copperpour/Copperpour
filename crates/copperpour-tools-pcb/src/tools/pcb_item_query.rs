@@ -107,7 +107,7 @@ use crate::tools::{
     with_bound_board_ipc_classified, BoardAccess, BoardBinding, BoundedList, ToolContext, ToolDef,
 };
 use copperpour_ipc::builders::{
-    any_type_name, layer_name, mm_to_nm, nm_to_mm, try_layer_from_name,
+    any_type_name, is_copper_layer, layer_name, mm_to_nm, nm_to_mm, try_layer_from_name,
 };
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::gen::kiapi::board::types::{
@@ -592,15 +592,12 @@ struct Read {
 }
 
 /// Each named layer, refused unless it is a copper layer the board has.
-/// `BL_F_Cu`, `BL_In1_Cu` … `BL_In30_Cu`, `BL_B_Cu` are contiguous in
-/// `board_types.proto` (3 to 34).
 fn copper_of_board(layers: &[BoardLayer], enabled: &IpcEnabledLayers) -> Refusal<()> {
-    let copper = BoardLayer::BlFCu as i32..=BoardLayer::BlBCu as i32;
     let board: BTreeSet<i32> = enabled
         .layers
         .iter()
         .map(|layer| layer.id)
-        .filter(|id| copper.contains(id))
+        .filter(|&id| BoardLayer::try_from(id).is_ok_and(is_copper_layer))
         .collect();
     for (index, layer) in layers.iter().enumerate() {
         if !board.contains(&(*layer as i32)) {

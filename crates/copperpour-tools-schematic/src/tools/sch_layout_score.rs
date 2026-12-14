@@ -183,7 +183,7 @@ fn measure_with_stub_exclusions(tree: &SexpNode, required_stubs: &BTreeSet<Strin
                 .as_ref()
                 .is_some_and(|uuid| required_stubs.contains(uuid))
         })
-        .map(|wire| (wire.x2 - wire.x1).hypot(wire.y2 - wire.y1))
+        .map(|wire| wire.length())
         .sum();
     score.insert(LENGTH, Some((length * 1000.0).round() as i64));
     for (i, a) in wires.iter().enumerate() {
@@ -234,13 +234,13 @@ fn measure_with_stub_exclusions(tree: &SexpNode, required_stubs: &BTreeSet<Strin
 }
 
 fn ends(wire: &Wire) -> [((f64, f64), (f64, f64)); 2] {
-    let (a, b) = ((wire.x1, wire.y1), (wire.x2, wire.y2));
+    let [a, b] = wire.ends();
     [(a, b), (b, a)]
 }
 
 pub(crate) fn collinear_overlap(a: &Wire, b: &Wire) -> bool {
-    let a_len = (a.x2 - a.x1).hypot(a.y2 - a.y1);
-    let b_len = (b.x2 - b.x1).hypot(b.y2 - b.y1);
+    let a_len = a.length();
+    let b_len = b.length();
     // Both axes must agree: a result must not depend on record order.
     a_len > 1e-4 && b_len > 1e-4 && projects_over(a, b, a_len) && projects_over(b, a, b_len)
 }

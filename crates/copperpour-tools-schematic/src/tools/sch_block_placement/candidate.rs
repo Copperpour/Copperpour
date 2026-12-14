@@ -1,10 +1,11 @@
 use super::inventory::{Inventory, Part, Point};
 use super::poses::{set_at, span, Pose, MIN_WIRE};
-use super::topology::{coincides, endpoints, on_wire, Terminal, Topology};
+use super::topology::{on_wire, Terminal, Topology};
 use crate::tools::sch_analysis::{overlap_findings, OVERLAP_TOLERANCE};
+use crate::tools::sch_connectivity::same_schematic_point;
 use crate::tools::sch_wiring::{insert_wire_with_junctions, route_between_where, RouteGuard};
 use copperpour_schematic_editor::sexp::{writer, SexpNode as Editable};
-use copperpour_sexp::schematic::{extract_junctions, extract_wires, format_wire, parse_at};
+use copperpour_sexp::schematic::{extract_junctions, extract_wires, format_wire, parse_at, Wire};
 use copperpour_sexp::{parse_sexp, SexpNode};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,8 +58,11 @@ pub(super) fn build(
     for &island in &changes.split_taps {
         let tap = changes.rail_taps[&island];
         for wire in &topology.islands[&island].wires {
-            let [a, b] = endpoints(wire);
-            if on_wire(tap, [a, b]) && !coincides(tap, a) && !coincides(tap, b) {
+            let [a, b] = wire.ends();
+            if on_wire(tap, [a, b])
+                && !same_schematic_point(tap, a)
+                && !same_schematic_point(tap, b)
+            {
                 let id = wire.uuid.as_deref().ok_or("the tapped wire has no UUID")?;
                 removed_wires.insert(id);
                 tap_segments.extend([[a, tap], [tap, b]]);
@@ -76,8 +80,11 @@ pub(super) fn build(
             .any(|item| {
                 parse_at(item).is_none_or(|(x, y, _)| {
                     let at = (x, y);
-                    island.wires.iter().any(|wire| on_wire(at, endpoints(wire)))
-                        || island.terminals.iter().any(|t| coincides(at, t.tip()))
+                    island.wires.iter().any(|wire| on_wire(at, wire.ends()))
+                        || island
+                            .terminals
+                            .iter()
+                            .any(|t| same_schematic_point(at, t.tip()))
                 })
             })
         {
@@ -100,11 +107,11 @@ pub(super) fn build(
                     .map_or(pin.tip, |pose| pose.tip(part, pin)),
                 Terminal::Label(_) => end.tip(),
             };
-            if !coincides(end.tip(), tip)
+            if !same_schematic_point(end.tip(), tip)
                 && topology
                     .no_connects
                     .iter()
-                    .any(|p| coincides(*p, end.tip()))
+                    .any(|p| same_schematic_point(*p, end.tip()))
             {
                 if island.terminals.len() != 1 || !island.wires.is_empty() {
                     return Err("a moved pin has a no-connect marker on a drawn net".into());
@@ -114,11 +121,11 @@ pub(super) fn build(
             let is_pin = matches!(end, Terminal::Pin(..));
             if let Some((_, original, has_pin)) = points
                 .iter_mut()
-                .find(|(target, _, _)| coincides(*target, tip))
+                .find(|(target, _, _)| same_schematic_point(*target, tip))
             {
                 // A label already anchored on a pin does not create another
                 // route endpoint. Do not allow a move to create a new contact.
-                if !coincides(*original, end.tip()) || (*has_pin && is_pin) {
+                if !same_schematic_point(*original, end.tip()) || (*has_pin && is_pin) {
                     return Err("two terminals would directly touch after placement".into());
                 }
                 *has_pin |= is_pin;
@@ -127,12 +134,15 @@ pub(super) fn build(
             points.push((tip, end.tip(), is_pin));
         }
         if island.wires.iter().any(|wire| {
-            endpoints(wire).into_iter().any(|tip| {
-                !island.terminals.iter().any(|t| coincides(t.tip(), tip))
+            wire.ends().into_iter().any(|tip| {
+                !island
+                    .terminals
+                    .iter()
+                    .any(|t| same_schematic_point(t.tip(), tip))
                     && !island
                         .wires
                         .iter()
-                        .any(|other| !std::ptr::eq(*wire, *other) && on_wire(tip, endpoints(other)))
+                        .any(|other| !std::ptr::eq(*wire, *other) && on_wire(tip, other.ends()))
             })
         }) {
             return Err("a wire island has a dangling end without an attachment".into());
@@ -148,8 +158,11 @@ pub(super) fn build(
         match item.head() {
             Some("symbol") => !changes.removed.contains(id),
             Some("wire") => !removed_wires.contains(id),
-            Some("junction") => !parse_at(item)
-                .is_some_and(|(x, y, _)| removed_junctions.iter().any(|p| coincides(*p, (x, y)))),
+            Some("junction") => !parse_at(item).is_some_and(|(x, y, _)| {
+                removed_junctions
+                    .iter()
+                    .any(|p| same_schematic_point(*p, (x, y)))
+            }),
             _ => true,
         }
     });
@@ -174,8 +187,9 @@ pub(super) fn build(
             }
             Some("no_connect") => {
                 if let Some((x, y, angle)) = parse_at(item) {
-                    if let Some((_, (x, y))) =
-                        marker_moves.iter().find(|(p, _)| coincides(*p, (x, y)))
+                    if let Some((_, (x, y))) = marker_moves
+                        .iter()
+                        .find(|(p, _)| same_schematic_point(*p, (x, y)))
                     {
                         set_at(item, (*x, *y, angle)).ok_or("invalid no-connect position")?;
                     }
@@ -228,7 +242,7 @@ pub(super) fn build(
             let mut blocker = "no drawn connection between moved terminals".to_owned();
             for (_, i, from, to) in options {
                 let allows_path = |path: &[Point]| {
-                    if !changes.split_taps.contains(&group) || !coincides(to, seed) {
+                    if !changes.split_taps.contains(&group) || !same_schematic_point(to, seed) {
                         return true;
                     }
                     let elbow = path[path.len() - 2];
@@ -237,9 +251,10 @@ pub(super) fn build(
                     let fraction = (MIN_WIRE / 2.0 / span(to, elbow)).min(1.0);
                     let on_path =
                         super::poses::step(to, (elbow.0 - to.0, elbow.1 - to.1), fraction);
-                    !topology.islands[&group].wires.iter().any(|wire| {
-                        on_wire(to, endpoints(wire)) && on_wire(on_path, endpoints(wire))
-                    })
+                    !topology.islands[&group]
+                        .wires
+                        .iter()
+                        .any(|wire| on_wire(to, wire.ends()) && on_wire(on_path, wire.ends()))
                 };
                 match route_between_where(&content, from, to, allows_path)
                     .map_err(|e| e.to_string())?
@@ -404,7 +419,7 @@ pub(super) fn diff(before: &SexpNode, after: &SexpNode) -> Value {
                 .as_ref()
                 .is_some_and(|uuid| !was.contains_key(uuid))
         })
-        .map(endpoints)
+        .map(Wire::ends)
         .collect();
     let old_dots = extract_junctions(before);
     let new_dots = extract_junctions(after);

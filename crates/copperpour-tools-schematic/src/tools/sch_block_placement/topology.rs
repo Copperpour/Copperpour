@@ -1,7 +1,8 @@
 use super::inventory::{Inventory, Part, Pin, Point};
 use super::poses::MIN_WIRE;
 use crate::tools::sch_connectivity::{
-    kicad_schematic_mm, redraw_net_graph, schematic_point, NetRoot, DRAWN_ATTACHMENT_TOLERANCE,
+    kicad_schematic_mm, redraw_net_graph, same_schematic_point, schematic_point, NetRoot,
+    DRAWN_ATTACHMENT_TOLERANCE,
 };
 use copperpour_sexp::geometry::point_on_segment;
 use copperpour_sexp::schematic::{
@@ -11,14 +12,6 @@ use copperpour_sexp::SexpNode;
 use std::collections::{BTreeMap, BTreeSet};
 
 const EPSILON: f64 = 1e-5;
-
-pub(super) fn coincides(a: Point, b: Point) -> bool {
-    schematic_point(a.0, a.1) == schematic_point(b.0, b.1)
-}
-
-pub(super) fn endpoints(w: &Wire) -> [Point; 2] {
-    [(w.x1, w.y1), (w.x2, w.y2)]
-}
 
 pub(super) fn length([a, b]: [Point; 2]) -> f64 {
     (b.0 - a.0).hypot(b.1 - a.1)
@@ -54,7 +47,7 @@ impl Island<'_, '_> {
     pub fn reaches_within(&self, start: Point, end: Point, limit: f64) -> bool {
         let mut edges = BTreeMap::<_, Vec<_>>::new();
         for wire in &self.wires {
-            let segment @ [first, last] = endpoints(wire);
+            let segment @ [first, last] = wire.ends();
             let mut points = vec![first, last];
             // Unlike the connectivity index, this walk must prove a physical
             // route. KiCad does not attach a label offset 0.001 mm from a span.
@@ -72,7 +65,7 @@ impl Island<'_, '_> {
             let first = saved(first);
             let mut points: Vec<_> = points.into_iter().map(saved).collect();
             points.sort_by(|&a, &b| length([first, a]).total_cmp(&length([first, b])));
-            points.dedup_by(|a, b| coincides(*a, *b));
+            points.dedup_by(|a, b| same_schematic_point(*a, *b));
             for adjacent in points.windows(2) {
                 let [a, b] = [adjacent[0], adjacent[1]];
                 let distance = length([a, b]);
@@ -171,20 +164,23 @@ impl<'s, 'a> Topology<'s, 'a> {
         if supply.lib.find("power").is_none()
             || supply_pin.lib.electrical_type != "power_in"
             || supply.pins.len() != 1
-            || self
-                .no_connects
-                .iter()
-                .any(|m| coincides(*m, pin.tip) || coincides(*m, supply_pin.tip))
+            || self.no_connects.iter().any(|m| {
+                same_schematic_point(*m, pin.tip) || same_schematic_point(*m, supply_pin.tip)
+            })
         {
             return None;
         }
         match island.wires.as_slice() {
-            [] if coincides(pin.tip, supply_pin.tip) => Some((supply, supply_pin)),
+            [] if same_schematic_point(pin.tip, supply_pin.tip) => Some((supply, supply_pin)),
             [wire]
-                if endpoints(wire).iter().any(|p| coincides(*p, pin.tip))
-                    && endpoints(wire)
+                if wire
+                    .ends()
+                    .iter()
+                    .any(|p| same_schematic_point(*p, pin.tip))
+                    && wire
+                        .ends()
                         .iter()
-                        .any(|p| coincides(*p, supply_pin.tip)) =>
+                        .any(|p| same_schematic_point(*p, supply_pin.tip)) =>
             {
                 Some((supply, supply_pin))
             }
@@ -216,42 +212,48 @@ pub(super) fn mandatory_stubs(tree: &SexpNode, inventory: &Inventory<'_>) -> BTr
         if island
             .terminals
             .iter()
-            .filter(|t| coincides(t.tip(), pin.tip))
+            .filter(|t| same_schematic_point(t.tip(), pin.tip))
             .count()
             != 1
-            || island.junctions.iter().any(|p| coincides(*p, pin.tip))
-            || topology.no_connects.iter().any(|p| coincides(*p, pin.tip))
+            || island
+                .junctions
+                .iter()
+                .any(|p| same_schematic_point(*p, pin.tip))
+            || topology
+                .no_connects
+                .iter()
+                .any(|p| same_schematic_point(*p, pin.tip))
         {
             continue;
         }
-        let mut leads = island
-            .wires
-            .iter()
-            .filter(|w| on_wire(pin.tip, endpoints(w)));
+        let mut leads = island.wires.iter().filter(|w| on_wire(pin.tip, w.ends()));
         let (Some(wire), None) = (leads.next(), leads.next()) else {
             continue;
         };
-        let segment = endpoints(wire);
-        if (length(segment) - MIN_WIRE).abs() > EPSILON
+        let segment = wire.ends();
+        if (wire.length() - MIN_WIRE).abs() > EPSILON
             || (segment[0].0 != segment[1].0 && segment[0].1 != segment[1].1)
-            || !segment.iter().any(|p| coincides(*p, pin.tip))
+            || !segment.iter().any(|p| same_schematic_point(*p, pin.tip))
         {
             continue;
         }
-        let end = if coincides(segment[0], pin.tip) {
+        let end = if same_schematic_point(segment[0], pin.tip) {
             segment[1]
         } else {
             segment[0]
         };
         let ordinary_pin = island.terminals.iter().any(|t| {
             matches!(t, Terminal::Pin(p, _) if p.lib.find("power").is_none())
-                && coincides(t.tip(), end)
+                && same_schematic_point(t.tip(), end)
         });
-        let tee = island.junctions.iter().any(|p| coincides(*p, end))
+        let tee = island
+            .junctions
+            .iter()
+            .any(|p| same_schematic_point(*p, end))
             && island
                 .wires
                 .iter()
-                .filter(|w| on_wire(end, endpoints(w)))
+                .filter(|w| on_wire(end, w.ends()))
                 .count()
                 >= 3;
         if ordinary_pin || tee {

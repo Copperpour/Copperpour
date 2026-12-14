@@ -1144,7 +1144,7 @@ fn clearance_counts_a_removed_collinear_overlap_but_an_overlapped_run_is_not_iso
     let id = before
         .wires
         .iter()
-        .find(|wire| ends(wire) == [(65.0, 96.52), (80.0, 96.52)])
+        .find(|wire| wire.ends() == [(65.0, 96.52), (80.0, 96.52)])
         .unwrap()
         .uuid
         .as_deref()

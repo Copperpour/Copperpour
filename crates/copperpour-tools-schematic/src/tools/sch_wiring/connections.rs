@@ -199,7 +199,7 @@ pub(super) async fn handle_connect_to_net(
         "direction": dir.name,
         "wire": wire.as_ref().map(|w| json!({ "x1": pin_x, "y1": pin_y, "x2": w.x2, "y2": w.y2 })),
         "label": { "x": label_x, "y": label_y, "rotation": label_rot },
-        "stub_length": wire.map_or(0.0, |w| round6((w.x2 - w.x1).hypot(w.y2 - w.y1))),
+        "stub_length": wire.map_or(0.0, |w| round6(w.length())),
         "text_overlaps": clearance.findings,
         "bounds_unresolved": clearance.bounds_unresolved,
     })))

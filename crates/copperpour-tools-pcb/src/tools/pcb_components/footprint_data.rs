@@ -8,6 +8,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::library::{footprint_lib_nickname_for_dir, is_lib_id, resolve_footprint_path};
 use anyhow::Context;
 use copperpour_ipc::client::KiCadIpcClient;
+use copperpour_ipc::transform::readable_text_angle;
 use copperpour_sexp::layers::CopperStack;
 use copperpour_sexp::writer::read_consistent;
 use copperpour_sexp::writer::{apply_edits, find_balanced_block, find_block_starts, new_uuid};
@@ -774,10 +775,11 @@ pub(super) fn rotate_at_block(block: &str, rotation: f64, readable: bool) -> Opt
         return None; // `(at …)` with unexpected extra tokens — leave alone.
     }
 
-    let mut angle = (existing + rotation).rem_euclid(360.0);
-    if readable && angle > 90.0 && angle <= 270.0 {
-        angle -= 180.0;
-    }
+    let angle = if readable {
+        readable_text_angle(existing + rotation)
+    } else {
+        (existing + rotation).rem_euclid(360.0)
+    };
     Some(format_at(x, y, angle))
 }
 

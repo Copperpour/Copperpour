@@ -2,9 +2,9 @@ use super::graph::Edge;
 use super::Selection;
 use crate::tools::sch_block_placement::{
     inventory::{Inventory, Point},
-    topology::{coincides, endpoints, Island, Terminal, Topology},
+    topology::{Island, Terminal, Topology},
 };
-use crate::tools::sch_connectivity::{redraw_net_graph, NetRoot};
+use crate::tools::sch_connectivity::{redraw_net_graph, same_schematic_point, NetRoot};
 use crate::tools::sch_wire_runs::measure_wire_runs;
 use copperpour_sexp::schematic::{extract_labels, parse_at, Label, Wire};
 use copperpour_sexp::SexpNode;
@@ -232,7 +232,7 @@ fn island_items_at<'a>(
             .into_iter()
             .find(|item| item.find_str("uuid") == Some(uid))
         {
-            items.push((item.find_str("uuid").unwrap(), endpoints(wire)[0]));
+            items.push((item.find_str("uuid").unwrap(), wire.ends()[0]));
         }
     }
     for item in tree.children().into_iter().flatten() {
@@ -241,10 +241,10 @@ fn island_items_at<'a>(
         };
         let at = (x, y);
         let attached = match item.head() {
-            Some("junction") => island.junctions.iter().any(|&p| coincides(p, at)),
-            Some("no_connect") => island.terminals.iter().any(|t| coincides(t.tip(), at)),
+            Some("junction") => island.junctions.iter().any(|&p| same_schematic_point(p, at)),
+            Some("no_connect") => island.terminals.iter().any(|t| same_schematic_point(t.tip(), at)),
             Some("label" | "global_label" | "hierarchical_label") => island.terminals.iter().any(
-                |t| matches!(t, Terminal::Label(label) if label.uuid.as_deref() == item.find_str("uuid") && coincides(t.tip(), at))
+                |t| matches!(t, Terminal::Label(label) if label.uuid.as_deref() == item.find_str("uuid") && same_schematic_point(t.tip(), at))
             ),
             _ => false,
         };

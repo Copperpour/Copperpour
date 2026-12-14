@@ -190,14 +190,12 @@ async fn block_order_refuses_two_ports_on_the_same_side_of_a_boundary() {
 
 #[tokio::test]
 async fn block_order_requires_one_drawn_island_per_boundary() {
-    use super::super::topology::endpoints;
-
     let sheet = checked_two_blocks();
     let args = request(&sheet);
     let cut = [(116.84, 88.9), (116.84, 129.54)];
     let id = extract_wires(&sheet.tree)
         .into_iter()
-        .find(|wire| endpoints(wire) == cut)
+        .find(|wire| wire.ends() == cut)
         .unwrap()
         .uuid
         .unwrap();
@@ -301,7 +299,6 @@ async fn block_order_refuses_to_leave_an_unselected_power_stub_behind() {
 
 #[tokio::test]
 async fn block_order_tries_the_elbow_that_does_not_join_the_output_ground() {
-    use super::super::topology::endpoints;
     use copperpour_sexp::schematic::format_wire;
 
     let sheet = checked_two_blocks();
@@ -316,7 +313,7 @@ async fn block_order_tries_the_elbow_that_does_not_join_the_output_ground() {
     let [old_boundary, old_ground] = [boundary, ground_stub].map(|leg| {
         extract_wires(&tree)
             .into_iter()
-            .find(|wire| endpoints(wire) == leg || endpoints(wire) == [leg[1], leg[0]])
+            .find(|wire| wire.ends() == leg || wire.ends() == [leg[1], leg[0]])
             .unwrap()
             .uuid
             .unwrap()
@@ -492,7 +489,7 @@ async fn block_order_reports_a_cycle_unless_the_return_link_is_declared() {
     let removed: BTreeSet<_> = extract_wires(&sheet.tree)
         .into_iter()
         .filter(|wire| {
-            let ends = [(wire.x1, wire.y1), (wire.x2, wire.y2)];
+            let ends = wire.ends();
             outer_routes
                 .iter()
                 .flat_map(|run| run.windows(2))
@@ -759,12 +756,8 @@ async fn block_order_improves_reversed_chain_without_writing() {
     let replayed = apply_for_test(&sheet, &report["plan"]);
     let before = extract_wires(&sheet.tree);
     let after = extract_wires(&replayed);
-    let length = |wires: &[copperpour_sexp::schematic::Wire]| {
-        wires
-            .iter()
-            .map(|w| (w.x2 - w.x1).hypot(w.y2 - w.y1))
-            .sum::<f64>()
-    };
+    let length =
+        |wires: &[copperpour_sexp::schematic::Wire]| wires.iter().map(|w| w.length()).sum::<f64>();
     assert_eq!((before.len(), round6(length(&before))), (43, 718.82));
     assert_eq!((after.len(), round6(length(&after))), (31, 215.9));
     for tree in [&sheet.tree, &replayed] {
@@ -773,9 +766,7 @@ async fn block_order_improves_reversed_chain_without_writing() {
         assert_eq!((overlaps, unresolved), (vec![], vec![]));
         let (contacts, _) = pin_contact_findings(tree, &wires, MIN_WIRE).unwrap();
         assert_eq!(contacts, Vec::<Value>::new());
-        assert!(wires
-            .iter()
-            .all(|w| (w.x2 - w.x1).hypot(w.y2 - w.y1) >= MIN_WIRE - 1e-6));
+        assert!(wires.iter().all(|w| w.length() >= MIN_WIRE - 1e-6));
     }
     let power = sheet.id("J3");
     let position = |tree: &SexpNode| {
@@ -890,10 +881,7 @@ async fn block_order_carries_each_previewed_bypass_branch() {
     let replayed = apply_for_test(&sheet, &report["plan"]);
     let wiring = |tree: &SexpNode| {
         let wires = extract_wires(tree);
-        let length = wires
-            .iter()
-            .map(|w| (w.x2 - w.x1).hypot(w.y2 - w.y1))
-            .sum::<f64>();
+        let length = wires.iter().map(|w| w.length()).sum::<f64>();
         (wires.len(), round6(length))
     };
     assert_eq!(

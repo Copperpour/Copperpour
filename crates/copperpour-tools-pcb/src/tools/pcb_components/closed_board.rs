@@ -516,15 +516,6 @@ fn normalize_angle(angle: f64) -> f64 {
     angle.rem_euclid(360.0)
 }
 
-fn normalize_angle_180(angle: f64) -> f64 {
-    let normalized = normalize_angle(angle);
-    if normalized > 180.0 {
-        normalized - 360.0
-    } else {
-        normalized
-    }
-}
-
 fn flip_layer_block(block: &str, stack: CopperStack) -> anyhow::Result<String> {
     let layer = copperpour_sexp::parse_sexp(block)?;
     let name = layer
@@ -803,7 +794,7 @@ pub(super) fn flip_footprint_block(footprint: &str, stack: CopperStack) -> anyho
     let root_placement = if root.find("transform").is_some() {
         let (start, end) = exactly_one_direct_child(footprint, "footprint", "transform")?;
         let (x, y, angle) = copperpour_sexp::board::footprint_placement(&root)?;
-        let flipped = normalize_angle_180(-angle);
+        let flipped = normalize_root_angle(-angle);
         (
             start,
             end,
@@ -812,7 +803,7 @@ pub(super) fn flip_footprint_block(footprint: &str, stack: CopperStack) -> anyho
     } else {
         let (start, end) = exactly_one_direct_child(footprint, "footprint", "at")?;
         let (x, y, angle, suffix) = at_components(&footprint[start..end])?;
-        let flipped = normalize_angle_180(-angle);
+        let flipped = normalize_root_angle(-angle);
         (start, end, format_at_with_suffix(x, y, flipped, &suffix))
     };
     let (root_layer_start, root_layer_end) =

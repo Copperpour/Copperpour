@@ -97,6 +97,30 @@ pub struct Wire {
     pub uuid: Option<String>,
 }
 
+impl Wire {
+    /// The start and end points, in that order.
+    pub fn ends(&self) -> [(f64, f64); 2] {
+        [(self.x1, self.y1), (self.x2, self.y2)]
+    }
+
+    /// The straight-line length between the ends.
+    pub fn length(&self) -> f64 {
+        (self.x2 - self.x1).hypot(self.y2 - self.y1)
+    }
+}
+
+/// Round a length in millimetres to KiCad's schematic resolution, 0.0001 mm
+/// (`schIUScale`, 10 000 IU per mm), as KiCad rounds it on load. Zero is
+/// written without a sign, as KiCad writes it.
+pub fn schematic_resolution(mm: f64) -> f64 {
+    let rounded = (mm * 10_000.0).round() / 10_000.0;
+    if rounded == 0.0 {
+        0.0
+    } else {
+        rounded
+    }
+}
+
 /// Extract all wires from a parsed schematic tree.
 /// Handles both KiCAD 8/9 format `(start)(end)` and KiCAD 10 format `(pts (xy)(xy))`.
 pub fn extract_wires(tree: &SexpNode) -> Vec<Wire> {
@@ -1702,7 +1726,7 @@ pub fn find_t_junctions(wires: &[Wire], tol: f64) -> Vec<(f64, f64)> {
 
     for w1 in wires {
         // Check both endpoints of w1 against all other wires
-        for (px, py) in [(w1.x1, w1.y1), (w1.x2, w1.y2)] {
+        for (px, py) in w1.ends() {
             for w2 in wires {
                 if std::ptr::eq(w1, w2) {
                     continue;
@@ -1745,7 +1769,7 @@ pub fn wire_end_needs_junction(
 ) -> bool {
     use crate::geometry::points_coincident;
 
-    let wire_points = || wires.iter().map(|w| [(w.x1, w.y1), (w.x2, w.y2)]);
+    let wire_points = || wires.iter().map(Wire::ends);
     if has_junction_exits(wire_points(), others.iter().copied(), (px, py), tol) {
         return true;
     }

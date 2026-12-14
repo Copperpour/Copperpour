@@ -8,16 +8,6 @@ pub(super) fn is_cardinal_rotation(rotation_deg: f64) -> bool {
     r.abs() < 1e-9 || (90.0 - r).abs() < 1e-9
 }
 
-/// Normalize a text angle the way KiCAD keeps labels readable: fold into
-/// [0, 360), then flip anything that would read upside down by 180°.
-pub(super) fn readable_text_angle(deg: f64) -> f64 {
-    let mut angle = deg.rem_euclid(360.0);
-    if angle > 90.0 && angle <= 270.0 {
-        angle -= 180.0;
-    }
-    angle
-}
-
 impl KiCadIpcClient {
     /// Move a footprint to a new position.
     pub fn move_footprint(&self, reference: &str, x: f64, y: f64) -> Result<()> {

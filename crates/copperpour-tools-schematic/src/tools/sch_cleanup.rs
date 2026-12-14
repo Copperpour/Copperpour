@@ -3,8 +3,8 @@
 use super::sch_analysis::added_clearance_findings;
 use super::sch_block_move::Region;
 use super::sch_connectivity::{
-    exact_drawn_net_graph, schematic_pin_endpoint, schematic_point, schematic_point_on_wire,
-    ConnectivityIndex, PlacedPin, COINCIDENT_TOLERANCE,
+    coincident, exact_drawn_net_graph, same_schematic_point, schematic_pin_endpoint,
+    schematic_point, schematic_point_on_wire, ConnectivityIndex, PlacedPin, COINCIDENT_TOLERANCE,
 };
 use super::sch_layout_score::{self, collinear_overlap, Score};
 use super::sch_pin_contacts::{touches, touches_interior, wire_chains, WireChain};
@@ -19,7 +19,7 @@ use super::{
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
 use copperpour_schematic_editor as cse;
-use copperpour_sexp::geometry::{points_coincident, round6};
+use copperpour_sexp::geometry::round6;
 use copperpour_sexp::schematic::{
     extract_all_net_labels, extract_buses, extract_sheet_pins, extract_wires, parse_at,
     pin_outward_direction, Label, LabelKind, SymbolInstance, Wire,
@@ -242,7 +242,7 @@ impl<'a> Sheet<'a> {
         wire_chains(index, &self.wires, |at| {
             index.has_pin(at.0, at.1)
                 || index.on_bus(at.0, at.1)
-                || self.attachments.iter().any(|&(_, p)| near(at, p))
+                || self.attachments.iter().any(|&(_, p)| coincident(at, p))
         })
     }
 
@@ -258,31 +258,19 @@ impl<'a> Sheet<'a> {
                     .any(|p| touches_interior(p.at, wire))
                 || self.wires.iter().enumerate().any(|(j, w)| {
                     !chain.indices.contains(&j)
-                        && (ends(w).into_iter().any(|p| touches_interior(p, wire))
+                        && (w.ends().into_iter().any(|p| touches_interior(p, wire))
                             || collinear_overlap(w, wire))
                 })
                 || self.buses.iter().any(|bus| {
-                    ends(bus).into_iter().any(|p| touches(p, wire))
-                        || ends(wire).into_iter().any(|p| touches(p, bus))
+                    bus.ends().into_iter().any(|p| touches(p, wire))
+                        || wire.ends().into_iter().any(|p| touches(p, bus))
                 })
         })
     }
 }
 
-fn near(a: Point, b: Point) -> bool {
-    points_coincident(a.0, a.1, b.0, b.1, COINCIDENT_TOLERANCE)
-}
-
-fn same_point(a: Point, b: Point) -> bool {
-    schematic_point(a.0, a.1) == schematic_point(b.0, b.1)
-}
-
 fn rounded((x, y): Point) -> Point {
     (round6(x), round6(y))
-}
-
-fn ends(w: &Wire) -> [Point; 2] {
-    [(w.x1, w.y1), (w.x2, w.y2)]
 }
 
 fn length(a: Point, b: Point) -> f64 {
@@ -306,7 +294,7 @@ fn no_connect_change(before: &Sheet<'_>, after: &Sheet<'_>) -> Option<String> {
                 pins.iter()
                     .enumerate()
                     .filter(move |(_, (pin, transform))| {
-                        same_point(at, schematic_pin_endpoint(pin, *transform))
+                        same_schematic_point(at, schematic_pin_endpoint(pin, *transform))
                     })
                     .map(|(ordinal, _)| (symbol.uuid.clone(), symbol.unit, ordinal))
             })
@@ -314,11 +302,14 @@ fn no_connect_change(before: &Sheet<'_>, after: &Sheet<'_>) -> Option<String> {
     };
     let connected = |sheet: &Sheet<'_>, at| {
         sheet.wires.iter().any(|w| schematic_point_on_wire(at, w))
-            || sheet.labels.iter().any(|l| same_point(at, (l.x, l.y)))
+            || sheet
+                .labels
+                .iter()
+                .any(|l| same_schematic_point(at, (l.x, l.y)))
             || sheet
                 .attachments
                 .iter()
-                .any(|&(tag, p)| tag == "sheet pin" && same_point(at, p))
+                .any(|&(tag, p)| tag == "sheet pin" && same_schematic_point(at, p))
     };
     for marker in after.tree.find_all("no_connect") {
         let uuid = marker.find_str("uuid")?;
@@ -514,7 +505,7 @@ impl Planner<'_> {
             power_ended,
             retained_tips,
         } = proposal;
-        if route.windows(2).any(|p| near(p[0], p[1])) {
+        if route.windows(2).any(|p| coincident(p[0], p[1])) {
             return Ok(Err("the route would have a zero-length leg".into()));
         }
         let (stripped, moves, markers) = match edit.prepare(self.source, self.sheet.tree) {
@@ -563,7 +554,7 @@ impl Planner<'_> {
                     self.index
                         .placed_pins()
                         .iter()
-                        .any(|pin| pin.symbol_uuid.as_deref() == Some(id) && near(at, pin.at))
+                        .any(|pin| pin.symbol_uuid.as_deref() == Some(id) && coincident(at, pin.at))
                 })
             })
             .collect::<Vec<_>>();
@@ -734,7 +725,7 @@ impl Planner<'_> {
         let (Some(a), Some(b)) = (terminal(a), terminal(b)) else {
             return Ok((None, vec![]));
         };
-        if near(a.at, b.at) {
+        if coincident(a.at, b.at) {
             return Ok((None, vec![]));
         }
         let (a, b) = if (&a.reference, &a.pin.number, id(a)) <= (&b.reference, &b.pin.number, id(b))
@@ -754,7 +745,7 @@ impl Planner<'_> {
                         .sheet
                         .attachments
                         .iter()
-                        .any(|&(_, point)| near(at, point))
+                        .any(|&(_, point)| coincident(at, point))
                     || self
                         .sheet
                         .wires
@@ -852,7 +843,7 @@ impl Planner<'_> {
                 ));
                 let dx = at.0 - moving.at.0;
                 let dy = at.1 - moving.at.1;
-                if near(at, moving.at) {
+                if coincident(at, moving.at) {
                     continue;
                 }
                 for (bend, path) in route_paths(at, fixed_at) {
@@ -882,10 +873,7 @@ impl Planner<'_> {
         round6(
             run.indices
                 .iter()
-                .map(|&i| {
-                    let [a, b] = ends(&self.sheet.wires[i]);
-                    length(a, b)
-                })
+                .map(|&i| self.sheet.wires[i].length())
                 .sum(),
         )
     }
@@ -923,9 +911,9 @@ impl Planner<'_> {
             {
                 for other_run in self.sheet.chains(self.index) {
                     let [a, b] = other_run.ends;
-                    let opposite = if near(at, a) {
+                    let opposite = if coincident(at, a) {
                         Some(b)
-                    } else if near(at, b) {
+                    } else if coincident(at, b) {
                         Some(a)
                     } else {
                         None
@@ -946,7 +934,7 @@ impl Planner<'_> {
                 .sheet
                 .attachments
                 .iter()
-                .any(|&(tag, p)| tag != "no_connect" && near(at, p))
+                .any(|&(tag, p)| tag != "no_connect" && coincident(at, p))
                 || self.sheet.buses.iter().any(|w| touches(at, w))
             {
                 return Err(format!("{} has an attachment that cannot move", label(own)));
@@ -987,9 +975,9 @@ impl Planner<'_> {
         }
         let lead = || {
             runs.iter().find_map(|run| {
-                if near(loose, run.ends[0]) {
+                if coincident(loose, run.ends[0]) {
                     Some((run, run.ends[1]))
-                } else if near(loose, run.ends[1]) {
+                } else if coincident(loose, run.ends[1]) {
                     Some((run, run.ends[0]))
                 } else {
                     None
@@ -998,12 +986,12 @@ impl Planner<'_> {
         };
         let (run, tip) = if self
             .pin_terminal(loose)
-            .is_some_and(|pin| same_point(loose, pin.at))
+            .is_some_and(|pin| same_schematic_point(loose, pin.at))
         {
             (None, loose)
         } else {
             match lead() {
-                Some((run, tip)) if !near(loose, tip) => (Some(run), tip),
+                Some((run, tip)) if !coincident(loose, tip) => (Some(run), tip),
                 _ => return Ok(Err("the power symbol has no isolated lead to a pin".into())),
             }
         };
@@ -1034,7 +1022,8 @@ impl Planner<'_> {
             .map(|(_, w)| w);
         let extra_wire = attached_wires.clone().next().is_some();
         let forbidden = self.sheet.attachments.iter().any(|&(tag, p)| {
-            (near(p, loose) || near(p, tip)) && !(tag == "junction" && extra_wire && near(p, tip))
+            (coincident(p, loose) || coincident(p, tip))
+                && !(tag == "junction" && extra_wire && coincident(p, tip))
         }) || self
             .sheet
             .buses
@@ -1142,7 +1131,8 @@ impl Planner<'_> {
 
     fn inside(&self, chain: &WireChain) -> bool {
         chain.indices.iter().all(|&i| {
-            ends(&self.sheet.wires[i])
+            self.sheet.wires[i]
+                .ends()
                 .into_iter()
                 .all(|p| self.region.contains(p))
         })
@@ -1200,7 +1190,7 @@ fn power_route_obstruction(
         y2: to.1,
         uuid: None,
     };
-    let touches_stub = |p| !terminals.iter().any(|&end| near(p, end)) && touches(p, &stub);
+    let touches_stub = |p| !terminals.iter().any(|&end| coincident(p, end)) && touches(p, &stub);
     let index = sheet.index();
     for pin in index.placed_pins() {
         if touches_stub(pin.at)
@@ -1220,7 +1210,7 @@ fn power_route_obstruction(
         [from, to]
             .into_iter()
             .any(|end| touches_stub(end) && touches(end, w))
-            || ends(w).into_iter().any(touches_stub)
+            || w.ends().into_iter().any(touches_stub)
             || collinear_overlap(&stub, w)
     }) {
         return Some("another wire or bus".into());
@@ -1243,8 +1233,8 @@ fn route_bus_obstruction(sheet: &Sheet<'_>, route: &[Point]) -> Option<String> {
             .iter()
             .any(|&(tag, p)| tag == "bus entry" && touches(p, &leg))
             || sheet.buses.iter().any(|bus| {
-                ends(&leg).into_iter().any(|p| touches(p, bus))
-                    || ends(bus).into_iter().any(|p| touches(p, &leg))
+                leg.ends().into_iter().any(|p| touches(p, bus))
+                    || bus.ends().into_iter().any(|p| touches(p, &leg))
                     || collinear_overlap(&leg, bus)
             })
         {
@@ -1261,8 +1251,9 @@ fn new_route_attachment(
     edit: &Edit,
 ) -> Option<String> {
     let moved = |uuid: &str| edit.symbols.iter().any(|(id, ..)| id == uuid);
-    let new_point = |p| !retained_tips.iter().any(|&t| same_point(t, p));
-    let route_end = |p| same_point(route[0], p) || same_point(route[route.len() - 1], p);
+    let new_point = |p| !retained_tips.iter().any(|&t| same_schematic_point(t, p));
+    let route_end =
+        |p| same_schematic_point(route[0], p) || same_schematic_point(route[route.len() - 1], p);
     for leg in route.windows(2) {
         let segment = Wire {
             x1: leg[0].0,
@@ -1273,12 +1264,15 @@ fn new_route_attachment(
         };
         let new_contact = |p| new_point(p) && touches(p, &segment);
         if sheet.wires.iter().any(|wire| {
-            ends(wire).into_iter().any(new_contact)
+            wire.ends().into_iter().any(new_contact)
                 || leg.iter().any(|&p| {
                     touches(p, wire)
                         && (new_contact(p)
                             || (schematic_point_on_wire(p, wire)
-                                && !ends(wire).into_iter().any(|tip| same_point(p, tip))
+                                && !wire
+                                    .ends()
+                                    .into_iter()
+                                    .any(|tip| same_schematic_point(p, tip))
                                 && !sheet.attachments.iter().any(|&(kind, at)| {
                                     matches!(
                                         kind,
@@ -1286,7 +1280,7 @@ fn new_route_attachment(
                                             | "label"
                                             | "global_label"
                                             | "hierarchical_label"
-                                    ) && same_point(p, at)
+                                    ) && same_schematic_point(p, at)
                                 })))
                 })
         }) {
@@ -1338,7 +1332,10 @@ fn moved_pin_attachment(sheet: &Sheet<'_>, edit: &Edit, route_tips: [Point; 2]) 
         }
         for (pin, transform) in pins {
             let at = schematic_pin_endpoint(pin, *transform);
-            if route_tips.into_iter().any(|tip| same_point(at, tip)) {
+            if route_tips
+                .into_iter()
+                .any(|tip| same_schematic_point(at, tip))
+            {
                 continue;
             }
             let item = if sheet
@@ -1352,7 +1349,7 @@ fn moved_pin_attachment(sheet: &Sheet<'_>, edit: &Edit, route_tips: [Point; 2]) 
                 "another pin"
             } else if let Some(&(kind, _)) = sheet.attachments.iter().find(|&&(kind, point)| {
                 // A carried marker is checked by identity after the route is drawn.
-                kind != "no_connect" && same_point(at, point)
+                kind != "no_connect" && same_schematic_point(at, point)
             }) {
                 kind
             } else {

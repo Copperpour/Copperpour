@@ -439,7 +439,7 @@ fn key((x, y): Point) -> (i64, i64) {
 }
 
 fn wire_ends(wires: &[Wire]) -> impl Iterator<Item = Point> + '_ {
-    wires.iter().flat_map(|w| [(w.x1, w.y1), (w.x2, w.y2)])
+    wires.iter().flat_map(|w| w.ends())
 }
 
 fn root_at_anchor(

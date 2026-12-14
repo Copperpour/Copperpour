@@ -781,8 +781,8 @@ async fn handle_find_orphan_items(
     // holds only horizontal and vertical ones.
     let on_segment = |x: f64, y: f64| {
         wires.iter().chain(&buses).any(|segment| {
-            let ends = ((segment.x1, segment.y1), (segment.x2, segment.y2));
-            copperpour_sexp::geometry::point_segment_distance((x, y), ends.0, ends.1) <= tolerance
+            let [a, b] = segment.ends();
+            copperpour_sexp::geometry::point_segment_distance((x, y), a, b) <= tolerance
         })
     };
     all.extend(
@@ -1763,7 +1763,7 @@ pub(super) fn pin_text_findings(
     let round = copperpour_sexp::geometry::round6;
     let mut findings = Vec::new();
     for wire in wires {
-        let (from, to) = ((wire.x1, wire.y1), (wire.x2, wire.y2));
+        let [from, to] = wire.ends();
         if from == to {
             continue;
         }
@@ -2028,7 +2028,7 @@ fn schematic_overlaps(
     let mut wire_overlaps: Vec<serde_json::Value> = Vec::new();
     let mut wire_text_overlaps: Vec<serde_json::Value> = Vec::new();
     for wire in wires {
-        let (from, to) = ((wire.x1, wire.y1), (wire.x2, wire.y2));
+        let [from, to] = wire.ends();
         let wire_matches = changed(wire.uuid.as_deref());
         for (instance, placed, _) in &placements {
             if !changed_uuids.is_empty() && !wire_matches && !symbol_matches(instance) {

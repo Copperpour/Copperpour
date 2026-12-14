@@ -58,6 +58,7 @@ use crate::tools::{get_path, invalid_arg, BoardAccess, ToolContext, ToolDef};
 use copperpour_ipc::builders::{any_is, layer_name, mm_to_nm, nm_to_mm};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::gen::kiapi;
+use copperpour_sexp::geometry::point_segment_distance;
 use copperpour_sexp::{parse_sexp, SexpNode};
 use prost::Message;
 use serde_json::{json, Value};
@@ -153,17 +154,6 @@ fn dist(a: P, b: P) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
-fn seg_point_dist(p: P, a: P, b: P) -> f64 {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let len2 = dx * dx + dy * dy;
-    let t = if len2 == 0.0 {
-        0.0
-    } else {
-        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
-    };
-    dist(p, (a.0 + t * dx, a.1 + t * dy))
-}
-
 fn cross(o: P, a: P, b: P) -> f64 {
     (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
 }
@@ -177,20 +167,20 @@ fn segs_cross(a: P, b: P, c: P, d: P) -> bool {
     {
         return true;
     }
-    seg_point_dist(a, c, d) <= TOUCH_MM
-        || seg_point_dist(b, c, d) <= TOUCH_MM
-        || seg_point_dist(c, a, b) <= TOUCH_MM
-        || seg_point_dist(d, a, b) <= TOUCH_MM
+    point_segment_distance(a, c, d) <= TOUCH_MM
+        || point_segment_distance(b, c, d) <= TOUCH_MM
+        || point_segment_distance(c, a, b) <= TOUCH_MM
+        || point_segment_distance(d, a, b) <= TOUCH_MM
 }
 
 fn seg_seg_dist(a: P, b: P, c: P, d: P) -> f64 {
     if segs_cross(a, b, c, d) {
         return 0.0;
     }
-    seg_point_dist(a, c, d)
-        .min(seg_point_dist(b, c, d))
-        .min(seg_point_dist(c, a, b))
-        .min(seg_point_dist(d, a, b))
+    point_segment_distance(a, c, d)
+        .min(point_segment_distance(b, c, d))
+        .min(point_segment_distance(c, a, b))
+        .min(point_segment_distance(d, a, b))
 }
 
 fn ring_signed_area(ring: &[P]) -> f64 {
@@ -229,7 +219,7 @@ fn ring_point_dist(ring: &[P], p: P) -> f64 {
         return 0.0;
     }
     ring_edges(ring)
-        .map(|(a, b)| seg_point_dist(p, a, b))
+        .map(|(a, b)| point_segment_distance(p, a, b))
         .fold(f64::INFINITY, f64::min)
 }
 
@@ -464,7 +454,7 @@ impl Region {
         self.edges_near(&q).any(|e| {
             !self.bridge[e] && {
                 let (a, b) = self.edges[e];
-                seg_point_dist(p, a, b) < r
+                point_segment_distance(p, a, b) < r
             }
         })
     }
@@ -2816,7 +2806,8 @@ fn groups(model: &Model, net: &str) -> Vec<Group> {
     let joined_on = |v: usize, layer: &str, r: f64| {
         let via = &model.vias[v];
         tracks.iter().map(|&t| &model.tracks[t]).any(|t| {
-            t.layer == layer && seg_point_dist(via.at, t.a, t.b) <= r + t.half_width + TOUCH_MM
+            t.layer == layer
+                && point_segment_distance(via.at, t.a, t.b) <= r + t.half_width + TOUCH_MM
         }) || pads
             .iter()
             .map(|&p| &model.pads[p])
@@ -2919,7 +2910,7 @@ fn groups(model: &Model, net: &str) -> Vec<Group> {
         for (m, &t) in tracks.iter().enumerate() {
             let track = &model.tracks[t];
             if via.r_joinable(&track.layer).is_some_and(|r| {
-                seg_point_dist(via.at, track.a, track.b) <= r + track.half_width + TOUCH_MM
+                point_segment_distance(via.at, track.a, track.b) <= r + track.half_width + TOUCH_MM
             }) {
                 uf.join(via_node(k), track_node(m));
             }
@@ -3105,7 +3096,7 @@ impl<'a> Planner<'a> {
             if t.net == net {
                 continue;
             }
-            let d = seg_point_dist(p, t.a, t.b) - t.half_width - t.sag;
+            let d = point_segment_distance(p, t.a, t.b) - t.half_width - t.sag;
             if d < rv + self.clearance(&t.net) || d < rd + self.rules.hole_clearance {
                 return false;
             }
@@ -3113,7 +3104,7 @@ impl<'a> Planner<'a> {
         // The board edge, an arc's chord up to its sagitta inside the edge.
         for &i in &near.edges {
             let e = &self.model.edges[i];
-            if seg_point_dist(p, e.a, e.b) < rv + self.rules.copper_edge_clearance + e.sag {
+            if point_segment_distance(p, e.a, e.b) < rv + self.rules.copper_edge_clearance + e.sag {
                 return false;
             }
         }
@@ -3169,7 +3160,8 @@ impl<'a> Planner<'a> {
             }
             if let Some(hole_r) = pad.hole_r {
                 if pad.net != net
-                    && seg_point_dist(pad.center, a, b) < hw + hole_r + self.rules.hole_clearance
+                    && point_segment_distance(pad.center, a, b)
+                        < hw + hole_r + self.rules.hole_clearance
                 {
                     return false;
                 }
@@ -3180,7 +3172,7 @@ impl<'a> Planner<'a> {
             let Some(r) = via.r_on(layer).filter(|_| via.net != net) else {
                 continue;
             };
-            let d = seg_point_dist(via.at, a, b);
+            let d = point_segment_distance(via.at, a, b);
             // Its copper on this layer, and its drill: a small via ring can
             // clear the copper rule and still bring its hole within hole
             // clearance.

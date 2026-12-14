@@ -27,7 +27,7 @@ pub(in crate::tools) use common::block_origin;
 pub(crate) use common::block_tag;
 pub(in crate::tools) use graphics::{format_gr_arc, format_gr_line, graphic_json, graphic_kind};
 pub use info::unavailable_item_class;
-pub(in crate::tools) use layers::copper_layer_arg;
+pub(in crate::tools) use layers::{canonical_copper_layer, copper_layer_arg};
 pub use write_gate::{
     attempt_ipc_write, attempt_ipc_write_naming, preflight_refusal_kind,
     refuse_if_board_open_in_kicad, unready, write_project_if_unchanged, BoardWrite,

@@ -6,6 +6,7 @@
 
 use crate::hex::sha256_hex;
 use anyhow::{bail, Context, Result};
+use copperpour_sexp::geometry::point_segment_distance;
 use copperpour_sexp::{parse_sexp, SexpNode};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1400,17 +1401,6 @@ fn arc_edge_distance(
         }
     }
     min_dist
-}
-
-fn point_segment_distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
-    let dx = b.0 - a.0;
-    let dy = b.1 - a.1;
-    let len2 = dx * dx + dy * dy;
-    if len2 == 0.0 {
-        return (p.0 - a.0).hypot(p.1 - a.1);
-    }
-    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0);
-    (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
 }
 
 fn segment_segment_distance(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> f64 {

@@ -894,6 +894,17 @@ fn layer_arg<'a>(
     }
 }
 
+/// The copper layer `name` spells exactly as KiCad writes it.
+pub(in crate::tools) fn canonical_copper_layer(
+    name: &str,
+) -> Option<copperpour_ipc::gen::kiapi::board::types::BoardLayer> {
+    if !copperpour_sexp::layers::is_copper_name(name) {
+        return None;
+    }
+    let layer = builders::layer_from_name(name);
+    (builders::layer_name(layer) == Some(name)).then_some(layer)
+}
+
 /// As [`board_layer_arg`], for a track: only copper, spelled as KiCad writes
 /// it (#205). Copper has no display names, so `In01.Cu` is refused, and the
 /// refusal names the layer the caller sent.
@@ -902,9 +913,7 @@ pub(in crate::tools) fn copper_layer_arg(
     default: Option<&str>,
 ) -> Result<String, CallToolResult> {
     let layer = layer_arg(args, default)?;
-    if copperpour_sexp::layers::is_copper_name(layer)
-        && builders::layer_name(builders::layer_from_name(layer)) == Some(layer)
-    {
+    if canonical_copper_layer(layer).is_some() {
         Ok(layer.to_string())
     } else {
         Err(invalid_arg(

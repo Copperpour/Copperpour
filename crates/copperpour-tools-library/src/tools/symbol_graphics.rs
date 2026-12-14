@@ -26,6 +26,7 @@ use crate::tools::symbol_fields::{header, symbol_block, unusable, write_checked}
 use crate::tools::symbol_pins::{derived_from, extends};
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_schematic_editor::types::fmt_f64;
+use copperpour_sexp::schematic::schematic_resolution;
 use copperpour_sexp::writer::{
     apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks,
 };
@@ -52,20 +53,10 @@ const GRAPHICS: [&str; 7] = [
 /// vocabulary draws.
 const SHAPES: [&str; 5] = ["rectangle", "polyline", "arc", "circle", "bezier"];
 
-/// KiCad holds what `{:g}` writes with six significant digits; a schematic
-/// length is a whole number of 0.0001 mm (`schIUScale`).
-fn to_schematic_resolution(mm: f64) -> f64 {
-    let rounded = (mm * 10_000.0).round() / 10_000.0;
-    if rounded == 0.0 {
-        0.0
-    } else {
-        rounded
-    }
-}
-
-/// A length as KiCad writes it.
+/// A length as KiCad writes it. KiCad holds what `{:g}` writes with six
+/// significant digits; a schematic length is a whole number of 0.0001 mm.
 fn mm(value: f64) -> String {
-    fmt_f64(to_schematic_resolution(value))
+    fmt_f64(schematic_resolution(value))
 }
 
 /// One direct child block of a unit block: its head and its span.
@@ -788,7 +779,7 @@ fn as_listed(item: &Value) -> Value {
         match value {
             Value::Number(number) => number
                 .as_f64()
-                .map_or_else(|| value.clone(), |n| json!(to_schematic_resolution(n))),
+                .map_or_else(|| value.clone(), |n| json!(schematic_resolution(n))),
             Value::Array(items) => Value::Array(items.iter().map(round).collect()),
             Value::Object(map) => {
                 Value::Object(map.iter().map(|(k, v)| (k.clone(), round(v))).collect())
@@ -822,7 +813,7 @@ fn off_grid_warnings(items: &[Value]) -> Vec<String> {
         };
         for (key, value) in named {
             let (x, y) = xy(value);
-            let (x, y) = (to_schematic_resolution(x), to_schematic_resolution(y));
+            let (x, y) = (schematic_resolution(x), schematic_resolution(y));
             if !(is_on_symbol_grid(x) && is_on_symbol_grid(y)) {
                 warnings.push(format!(
                     "graphics[{at}] ({kind}) {key} ({}, {}) is off the 1.27 mm symbol grid",

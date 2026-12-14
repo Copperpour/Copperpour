@@ -1,11 +1,13 @@
 //! Drawing-style checks that do not change electrical or overlap analysis.
 
-use super::sch_connectivity::{pt_key, ConnectivityIndex, PlacedPin, COINCIDENT_TOLERANCE};
+use super::sch_connectivity::{
+    coincident, pt_key, ConnectivityIndex, PlacedPin, COINCIDENT_TOLERANCE,
+};
 use super::{drawn_symbol_pins, get_path, invalid_arg, ToolDef, UNRESOLVED_PIN_GEOMETRY};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
 use copperpour_sexp::{
-    geometry::{point_on_segment, points_coincident, round6},
+    geometry::{point_on_segment, round6},
     schematic::{extract_buses, extract_labels, extract_wires, parse_at, read_schematic, Wire},
     SexpNode,
 };
@@ -188,10 +190,6 @@ pub(super) fn clearance_pin_inventory(
     (pins, unresolved)
 }
 
-fn near(a: Point, b: Point) -> bool {
-    points_coincident(a.0, a.1, b.0, b.1, COINCIDENT_TOLERANCE)
-}
-
 fn point(at: Point) -> Value {
     json!({"x": round6(at.0), "y": round6(at.1)})
 }
@@ -265,10 +263,10 @@ fn pin_contacts(
             at
         };
         let detail = index.point_detail(at.0, at.1);
-        let labels = index.labels().iter().filter(|label| near(at, (label.x, label.y))).map(|label| json!({
+        let labels = index.labels().iter().filter(|label| coincident(at, (label.x, label.y))).map(|label| json!({
             "uuid": label.uuid, "net": label.net, "kind": format!("{:?}", label.kind),
             "point": point((label.x, label.y))
-        })).chain(directives.iter().filter(|directive| near(at, directive.at)).map(|directive| json!({
+        })).chain(directives.iter().filter(|directive| coincident(at, directive.at)).map(|directive| json!({
             "uuid": directive.uuid, "net": null, "kind": "DirectiveLabel", "point": point(directive.at)
         }))).collect::<Vec<_>>();
         let contact = json!({
@@ -306,7 +304,7 @@ pub(super) fn touches(at: Point, wire: &Wire) -> bool {
         let (dx, dy) = (wire.x2 - wire.x1, wire.y2 - wire.y1);
         let t = ((at.0 - wire.x1) * dx + (at.1 - wire.y1) * dy) / (dx * dx + dy * dy);
         let t = t.clamp(0.0, 1.0);
-        near(at, (wire.x1 + t * dx, wire.y1 + t * dy))
+        coincident(at, (wire.x1 + t * dx, wire.y1 + t * dy))
     } else {
         point_on_segment(
             at.0,
@@ -340,10 +338,7 @@ pub(super) fn wire_chains(
     wires: &[Wire],
     additional_attachment: impl Fn(Point) -> bool,
 ) -> Vec<WireChain> {
-    let ends: Vec<_> = wires
-        .iter()
-        .flat_map(|w| [(w.x1, w.y1), (w.x2, w.y2)])
-        .collect();
+    let ends: Vec<_> = wires.iter().flat_map(|w| w.ends()).collect();
     let diagonals: Vec<_> = wires.iter().filter(|wire| diagonal(wire)).collect();
     let mut joints = HashMap::<_, Vec<usize>>::new();
     for (end, &(x, y)) in ends.iter().enumerate() {
@@ -410,7 +405,9 @@ fn short_pin_wires(
     };
     let mut short = Vec::new();
     for chain in wire_chains(index, wires, |at| {
-        directives.iter().any(|directive| near(at, directive.at))
+        directives
+            .iter()
+            .any(|directive| coincident(at, directive.at))
     }) {
         let [at, end] = chain.ends;
         let start_pins = terminals_at(at);
@@ -423,10 +420,7 @@ fn short_pin_wires(
             .into_iter()
             .map(|i| &wires[i])
             .collect::<Vec<_>>();
-        let length_mm: f64 = run
-            .iter()
-            .map(|wire| (wire.x2 - wire.x1).hypot(wire.y2 - wire.y1))
-            .sum();
+        let length_mm: f64 = run.iter().map(|wire| wire.length()).sum();
         // Use KiCad's saved precision so a 2.54 mm wire does not round below the minimum.
         let length_mm = round6(length_mm);
         if length_mm >= min_wire_mm {

@@ -1,6 +1,7 @@
 //! Footprint readers, parsers and builders.
 
 use super::*;
+use crate::transform::readable_text_angle;
 
 /// The fields every KiCad footprint carries. A custom field may not take one
 /// of these names: the footprint would then hold two fields called, say,

@@ -35,7 +35,7 @@ async fn only_preview_comparison_excludes_mandatory_lead_length() {
     let tree = sheet.tree();
     let stub = extract_wires(&tree)
         .into_iter()
-        .find(|w| ((w.x1 - w.x2).hypot(w.y1 - w.y2) - 2.54).abs() < 1e-6)
+        .find(|w| (w.length() - 2.54).abs() < 1e-6)
         .expect("fixture has a 2.54 mm wire");
     let omitted = BTreeSet::from([stub.uuid.unwrap()]);
     let all = BTreeSet::new();

@@ -2,7 +2,7 @@ use super::plan::ChangedDomain;
 use crate::tools::library_footprint::default_thermal_spoke_angle;
 use anyhow::{Context, Result};
 use copperpour_ipc::gen::kiapi;
-use copperpour_ipc::transform::rotate_point;
+use copperpour_ipc::transform::{rotate_point, within_a_turn};
 use kiapi::common::types::{graphic_shape::Geometry, poly_line_node, Angle, Vector2};
 use prost::Message;
 use std::collections::BTreeSet;
@@ -144,7 +144,7 @@ pub(super) fn normalized_items(
                 if let Some(stack) = pad.pad_stack.as_mut() {
                     stack.layers.sort_unstable();
                     if let Some(angle) = stack.angle.as_mut() {
-                        angle.value_degrees = degrees_in_turn(angle.value_degrees);
+                        angle.value_degrees = within_a_turn(angle.value_degrees);
                     }
                     // A zero-size drill is no hole, whatever layers it names:
                     // KiCad reports an SMD pad's as F.Cu to B.Cu.
@@ -528,11 +528,6 @@ pub(super) fn degrees_modulo(degrees: f64, period: f64) -> f64 {
     }
 }
 
-/// `degrees` in [0°, 360°).
-pub(super) fn degrees_in_turn(degrees: f64) -> f64 {
-    degrees_modulo(degrees, 360.0)
-}
-
 /// `degrees` in [0°, 180°).
 pub(super) fn degrees_in_half_turn(degrees: f64) -> f64 {
     degrees_modulo(degrees, 180.0)
@@ -558,7 +553,7 @@ pub(super) fn normalize_board_text_angle(board_text: &mut kiapi::board::types::B
     };
     let degrees = attributes.angle.map_or(0.0, |angle| angle.value_degrees);
     let normalized = if attributes.keep_upright {
-        if degrees_in_turn(degrees) >= 180.0 {
+        if within_a_turn(degrees) >= 180.0 {
             attributes.horizontal_alignment = match attributes.horizontal_alignment() {
                 HorizontalAlignment::HaLeft => HorizontalAlignment::HaRight,
                 HorizontalAlignment::HaRight => HorizontalAlignment::HaLeft,
@@ -572,7 +567,7 @@ pub(super) fn normalize_board_text_angle(board_text: &mut kiapi::board::types::B
         }
         degrees_in_half_turn(degrees)
     } else {
-        degrees_in_turn(degrees)
+        within_a_turn(degrees)
     };
     attributes.angle = Some(kiapi::common::types::Angle {
         value_degrees: normalized,
