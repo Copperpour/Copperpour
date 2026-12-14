@@ -109,7 +109,8 @@ PCB tools that can read either source use `tools/board_source.rs` for
 `board_source = auto | live | saved`. The default is `auto`.
 It reports per-domain `sources` and `source_evidence`, including whether the
 result excludes unsaved editor state. Readers and the write gates in
-`tools/pcb_board/write_gate.rs` share `tools/live_board.rs` for document identity.
+`crates/copperpour-tools-pcb/src/tools/pcb_board/write_gate.rs` share
+`tools/live_board.rs` for document identity.
 A board this process saw KiCad hold is never treated as safely absent later,
 however KiCad stops answering.
 
@@ -190,9 +191,9 @@ required fields, malformed values, bounds and closed-object violations return
 `invalid_argument` with a field path such as `components[0].unit`. Required
 `null` is treated as absent.
 
-Use checked readers from `tools/mod.rs` in handlers, including direct-call
-paths. `get_path` returns a typed `MissingArgument` marker for dispatch to
-downcast. Return a specific typed error for a known path refusal, such as
+Use checked readers from `crates/copperpour-tool-api/src/tools/mod.rs` in handlers,
+including direct-call paths. `get_path` returns a typed `MissingArgument` marker
+for dispatch to downcast. Return a specific typed error for a known path refusal, such as
 `file_not_found` for a missing file. Reserve the catch-all for unclassified
 failures and preserve typed partial or uncertain outcomes. Classify errors
 by typed marker, as with
@@ -309,7 +310,8 @@ Run all: `PROTOC=<path> cargo test --workspace --lib --tests`
 | Location | What |
 |----------|------|
 | `copperpour-sexp` unit | Parser, writer, geometry transforms |
-| `copperpour-core` unit | Router, starter kit, registry invariants, observability, error taxonomy, cross-area and full-catalogue checks |
+| `copperpour-tool-api` unit | Error taxonomy, observability, shared argument helpers |
+| `copperpour-core` unit | Router, starter kit, registry invariants, cross-area and full-catalogue checks |
 | Area crate unit (`copperpour-tools-*`, `copperpour-routing`) | Tool handlers served through the shared dispatcher |
 | `copperpour-core` integration | Fixtures: parse, edit, write, observability, structured errors |
 | `copperpour-schematic-editor` | Typed model + round-tripping |

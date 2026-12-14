@@ -10,9 +10,9 @@ the safest implementation usually follows an existing neighboring tool.
 |---|---|---|
 | Saved schematic mutation | `copperpour-schematic-editor` or `copperpour-sexp` | Revision-aware atomic write; transaction journal for multi-file changes |
 | Live board mutation | `copperpour-ipc` | `KiCadIpcClient::ensure_board_is_active` before sending the mutation |
-| Board mutation with a safe closed-file implementation | IPC first, file fallback | `attempt_ipc_write` in `tools/pcb_board/write_gate.rs`; fallback only when IPC is unreachable or the board is proven safely closed |
+| Board mutation with a safe closed-file implementation | IPC first, file fallback | `attempt_ipc_write` in `crates/copperpour-tools-pcb/src/tools/pcb_board/write_gate.rs`; fallback only when IPC is unreachable or the board is proven safely closed |
 | Board file mutation with no IPC implementation | `copperpour-sexp` or focused parser/edit code | `refuse_if_board_open_in_kicad` before touching the file |
-| KiCad-supported check or export | `kicad-cli` through `tools/cli.rs` | Validate exit status, output existence, and parsed result coverage |
+| KiCad-supported check or export | `kicad-cli` through `crates/copperpour-tool-api/src/tools/cli.rs` | Validate exit status, output existence, and parsed result coverage |
 
 Do not fall back to a file edit after a request reached KiCad and was rejected or
 timed out. `copperpour-ipc` classifies that differently from an unreachable
@@ -40,7 +40,7 @@ transport because KiCad may already hold or have changed the target document.
 6. Use `CallToolResult::json`, `text`, `image`, or `error_kind` as appropriate.
 7. Register new toolsets in `router/registry.rs` and add a toolset to
    `STARTER_KIT` if it belongs in the default set. Classify new tools in
-   `router/call_tool_policy.rs` and update `tool-directory.md`.
+   `crates/copperpour-tool-api/src/router/call_tool_policy.rs` and update `tool-directory.md`.
 
 For an IPC write that accepts a layer name, use `try_layer_from_name` so an
 unknown layer is refused before it becomes an invalid KiCad message.
@@ -55,10 +55,12 @@ Treat success, counts, and verdicts as claims that require evidence.
   a required check could not run, return an incomplete result with the missing
   evidence named.
 - Preserve all categories returned by an external tool. The DRC parser in
-  `tools/cli.rs` must retain design-rule violations, unconnected items, and
-  schematic parity because each category can independently make a board fail.
+  `crates/copperpour-tool-api/src/tools/cli.rs` must retain design-rule violations,
+  unconnected items, and schematic parity because each category can independently make
+  a board fail.
 - After a risky IPC transformation, compare a bounded post-state with what was
-  sent. See the post-commit read-back check in `tools/pcb_sync/live_board.rs`.
+  sent. See the post-commit read-back check in
+  `crates/copperpour-tools-design/src/tools/pcb_sync/live_board.rs`.
 
 ## Errors And Compatibility
 
@@ -97,12 +99,16 @@ ignored live test and record the live validation command in the PR.
 ## Adding A Vendor Integration
 
 Code that reaches a vendor's service, or a program outside Copperpour, goes
-behind a Cargo feature of its own in `crates/copperpour-core/Cargo.toml`. It is
-on by default and forwarded by `crates/copperpour/Cargo.toml`. Mark its
-dependencies `optional` and enable them from the feature. Gate its module and
-its `tool!` entries with `#[cfg(feature = "...")]`, and gate tests that call its
-tools. Without it, its tools aren't registered. Code that runs in every build
-reads the integration through a seam that reports it missing, as
+behind a Cargo feature in the crate that owns the integration. Declare its
+dependencies as `optional` and enable them from that feature.
+`crates/copperpour-core/Cargo.toml` declares `issue-reporting` and forwards the
+features owned by other crates. `crates/copperpour/Cargo.toml` forwards both kinds
+of features from core. Enable integration features by default in core and the binary.
+
+Use `#[cfg(feature = "...")]` to gate integration-only modules, tools, and tests.
+When a tool also works without the integration, keep it registered and gate only
+the feature-dependent code and tests. Code that runs in every build reads the
+integration through a seam that reports it missing, as
 `sourcing::LcscCatalog` does, rather than through `cfg` at each call site.
 
 CI's `offline` job builds, lints and tests with `--no-default-features`. It also

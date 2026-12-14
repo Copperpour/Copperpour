@@ -35,7 +35,8 @@ Counts move at release.
 
 ## Schematic nets
 
-Compare `NetGraph` roots with `root_at` in `tools/sch_connectivity.rs`.
+Compare `NetGraph` roots with `root_at` in
+`crates/copperpour-tools-schematic/src/tools/sch_connectivity.rs`.
 One root can have several names. Use `name_of_root` and `net_at` for reporting.
 `saved_drawn_graph` joins points by geometry, then `merge_named_nets` joins points
 by name. For scalar names on a saved sheet, `driver_priority` ranks global labels,

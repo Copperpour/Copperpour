@@ -44,7 +44,8 @@ The three board-write gates are:
 - `refuse_if_board_open_in_kicad` in the same module protects file-only tools
   from edits KiCad would discard on its next save.
 
-Closed-board move, rotate, and flip in `tools/pcb_components/closed_board.rs`
+Closed-board move, rotate, and flip in
+`crates/copperpour-tools-pcb/src/tools/pcb_components/closed_board.rs`
 are narrowly scoped exceptions with explicit geometry checks. They are not a
 general license to edit a live board file.
 
@@ -67,9 +68,9 @@ returns `plan_blocked` for an inner layer the board lacks.
 
 `copperpour-ipc::KiCadIpcClient::observe_editor_state` queries the running KiCad
 version and schematic/PCB `GetOpenDocuments` surfaces on the configured
-endpoint. `tools/editor_navigation.rs` exposes that typed observation through
-the provisional `editor_navigation` toolset while its design is under
-review.
+endpoint. `crates/copperpour-tools-design/src/tools/editor_navigation.rs`
+exposes that typed observation through the provisional `editor_navigation` toolset
+while its design is under review.
 
 The observation preserves project and `DocumentSpecifier` sheet/board identity
 and labels its evidence as live IPC. KiCad 10 has no stable typed query for the
@@ -188,10 +189,11 @@ For DRC workflows that need live-board refill and save before `kicad-cli`, see
 
 ## Schematic-To-Board Sync
 
-`update_pcb_from_schematic` in `tools/pcb_sync.rs` is live-IPC-only. It uses
-`tools/cli.rs` to export a netlist from the saved hierarchy, plans against a live
-snapshot, requires the current plan revision for apply, performs one IPC commit,
-and reads the affected footprint shapes back.
+`update_pcb_from_schematic` in `crates/copperpour-tools-design/src/tools/pcb_sync.rs`
+is live-IPC-only.
+It uses `tools/cli.rs` to export a netlist from the saved hierarchy, plans against a
+live snapshot, requires the current plan revision for apply, performs one IPC
+commit, and reads the affected footprint shapes back.
 
 The read-back is a correctness boundary, not merely a diagnostic convenience.
 In earlier releases, protobuf `Any` values carrying footprint graphics decoded
