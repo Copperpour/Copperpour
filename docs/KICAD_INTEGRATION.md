@@ -191,9 +191,9 @@ For DRC workflows that need live-board refill and save before `kicad-cli`, see
 
 `update_pcb_from_schematic` in `crates/copperpour-tools-design/src/tools/pcb_sync.rs`
 is live-IPC-only.
-It uses `tools/cli.rs` to export a netlist from the saved hierarchy, plans against a
-live snapshot, requires the current plan revision for apply, performs one IPC
-commit, and reads the affected footprint shapes back.
+It uses `crates/copperpour-tool-api/src/tools/cli.rs` to export a netlist from the
+saved hierarchy, plans against a live snapshot, requires the current plan revision
+for apply, performs one IPC commit, and reads the affected footprint shapes back.
 
 The read-back is a correctness boundary, not merely a diagnostic convenience.
 In earlier releases, protobuf `Any` values carrying footprint graphics decoded

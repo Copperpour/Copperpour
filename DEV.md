@@ -105,12 +105,13 @@ transaction abandon` ([Troubleshooting](docs/TROUBLESHOOTING.md#transaction-reco
 
 ### Which board a read answers about
 
-PCB tools that can read either source use `tools/board_source.rs` for
+PCB tools that can read either source use
+`crates/copperpour-tool-api/src/tools/board_source.rs` for
 `board_source = auto | live | saved`. The default is `auto`.
 It reports per-domain `sources` and `source_evidence`, including whether the
 result excludes unsaved editor state. Readers and the write gates in
 `crates/copperpour-tools-pcb/src/tools/pcb_board/write_gate.rs` share
-`tools/live_board.rs` for document identity.
+`crates/copperpour-tool-api/src/tools/live_board.rs` for document identity.
 A board this process saw KiCad hold is never treated as safely absent later,
 however KiCad stops answering.
 
@@ -120,7 +121,8 @@ the snapshot and reports that choice in `reason`.
 
 ### kicad-cli v10 (subprocess)
 
-Use `tools/cli.rs` for ERC, DRC, rendering and supported exports.
+Use `crates/copperpour-tool-api/src/tools/cli.rs` for ERC, DRC, rendering and
+supported exports.
 Schematic annotation runs in Rust. PCB synchronization and Specctra exchange
 use the PCB editor path.
 

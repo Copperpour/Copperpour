@@ -75,9 +75,9 @@ and arrays, and unknown keys only where an object declares
 `additionalProperties: false`. Failures return structured `invalid_argument`
 responses naming the nested field.
 
-Handlers must still use checked helpers from `tools/mod.rs`. Most unit tests and
-some internal paths call handlers directly, so dispatch validation is a shared
-boundary, not a substitute for domain validation.
+Handlers must still use checked helpers from `crates/copperpour-tool-api/src/tools/mod.rs`.
+Most unit tests and some internal paths call handlers directly, so dispatch validation
+is a shared boundary, not a substitute for domain validation.
 
 Use the appropriate helper, including:
 
