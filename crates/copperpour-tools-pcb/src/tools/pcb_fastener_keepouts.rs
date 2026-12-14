@@ -751,17 +751,10 @@ fn plan_body(
     }
 }
 
-fn stale_plan(board_path: &Path) -> CallToolResult {
-    CallToolResult::error_kind(
-        ToolErrorKind::StaleTarget {
-            target: board_path.display().to_string(),
-            reason: "expected_plan_revision does not match the current plan".to_string(),
-        },
-        "The plan revision is stale: the board, the request, or where the board is read from \
-         changed since the dry run. Nothing was written; run the dry run again and apply its \
-         plan_revision.",
-    )
-}
+const STALE_PLAN: &str =
+    "The plan revision is stale: the board, the request, or where the board is read from \
+     changed since the dry run. Nothing was written; run the dry run again and apply its \
+     plan_revision.";
 
 // ─── Handler ──────────────────────────────────────────────────────────────────
 
@@ -836,7 +829,7 @@ fn apply_live(
         return Ok(CallToolResult::json(&body));
     };
     if expected != plan.revision {
-        return Ok(stale_plan(board_path));
+        return Ok(crate::tools::stale_plan_result(board_path, STALE_PLAN));
     }
 
     let layer_ids = plan.layer_ids();
@@ -867,7 +860,7 @@ fn apply_live(
             Err(_) => String::new(),
         };
         if now != plan.revision {
-            refusal = Some(stale_plan(board_path));
+            refusal = Some(crate::tools::stale_plan_result(board_path, STALE_PLAN));
             anyhow::bail!("the board changed before the KiCad commit");
         }
         let created = client.create_items_in_reporting(document.clone(), items)?;
@@ -1207,7 +1200,7 @@ fn apply_file(
         return Ok(CallToolResult::json(&body));
     };
     if expected != plan.revision {
-        return Ok(stale_plan(board_path));
+        return Ok(crate::tools::stale_plan_result(board_path, STALE_PLAN));
     }
 
     let newline = if content.contains("\r\n") {

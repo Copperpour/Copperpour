@@ -1383,15 +1383,6 @@ impl FileReport {
     }
 }
 
-fn handler_error(message: String) -> CallToolResult {
-    CallToolResult::error_kind(
-        ToolErrorKind::HandlerError {
-            reason: message.clone(),
-        },
-        message,
-    )
-}
-
 async fn handle_upgrade_library<F: crate::tools::ContextFlavor>(
     args: &serde_json::Value,
     ctx: &ToolContext<F>,
@@ -1508,7 +1499,7 @@ async fn handle_upgrade_library<F: crate::tools::ContextFlavor>(
         })
         .collect();
     if !unreadable.is_empty() {
-        return Ok(handler_error(format!(
+        return Ok(crate::tools::handler_error_result(format!(
             "upgrade_library wrote nothing: kicad-cli cannot load '{}', since these files do \
              not parse: {}",
             path.display(),
@@ -1548,7 +1539,7 @@ async fn handle_upgrade_library<F: crate::tools::ContextFlavor>(
     {
         Ok(written) => written,
         Err(error) => {
-            return Ok(handler_error(format!(
+            return Ok(crate::tools::handler_error_result(format!(
                 "upgrade_library wrote nothing: kicad-cli could not upgrade '{}': {error:#}",
                 path.display()
             )))
@@ -1719,7 +1710,7 @@ async fn handle_upgrade_library<F: crate::tools::ContextFlavor>(
         .map(|transition| copperpour_sexp::paths::display_path(transition.path()))
         .collect();
     if !read_only.is_empty() {
-        return Ok(handler_error(format!(
+        return Ok(crate::tools::handler_error_result(format!(
             "upgrade_library wrote nothing: these files are read-only: {}",
             read_only.join(", ")
         )));
@@ -1777,7 +1768,7 @@ async fn handle_upgrade_library<F: crate::tools::ContextFlavor>(
                     OPERATION,
                 ));
             }
-            return Ok(handler_error(format!(
+            return Ok(crate::tools::handler_error_result(format!(
                 "upgrade_library wrote nothing: {}",
                 failure.error
             )));

@@ -1431,14 +1431,8 @@ fn model_error(
     path: Option<&std::path::Path>,
     stage: &str,
 ) -> CallToolResult {
-    let message = message.into();
     with_model_failure(
-        CallToolResult::error_kind(
-            ToolErrorKind::HandlerError {
-                reason: message.clone(),
-            },
-            message,
-        ),
+        crate::tools::handler_error_result(message),
         uuid,
         path,
         stage,
@@ -1456,13 +1450,7 @@ fn graphics_write_error(error: anyhow::Error) -> CallToolResult {
     {
         return refusal;
     }
-    let reason = error.to_string();
-    CallToolResult::error_kind(
-        ToolErrorKind::HandlerError {
-            reason: reason.clone(),
-        },
-        reason,
-    )
+    crate::tools::handler_error_result(error.to_string())
 }
 
 fn import_partial_failure(
@@ -1618,14 +1606,7 @@ where
 fn publish_model(path: &std::path::Path, bytes: &[u8]) -> Result<(), CallToolResult> {
     use std::io::Write;
     let conflict = || crate::tools::revision_conflict_result(path, "Publish imported 3D model");
-    let io_error = |e: std::io::Error| {
-        CallToolResult::error_kind(
-            ToolErrorKind::HandlerError {
-                reason: e.to_string(),
-            },
-            e.to_string(),
-        )
-    };
+    let io_error = |e: std::io::Error| crate::tools::handler_error_result(e.to_string());
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => {
             if metadata.file_type().is_file() && std::fs::read(path).ok().as_deref() == Some(bytes)

@@ -828,19 +828,10 @@ async fn handle_set_symbol_properties<F: crate::tools::ContextFlavor>(
 /// A library that was named but cannot be edited. Like a missing file, that is
 /// not an argument error (DEV.md, "Structured Errors").
 pub fn unusable(path: &Path, reason: &str) -> CallToolResult {
-    handler_error(format!(
+    crate::tools::handler_error_result(format!(
         "Cannot edit symbol library '{}': {reason}",
         path.display()
     ))
-}
-
-fn handler_error(message: String) -> CallToolResult {
-    CallToolResult::error_kind(
-        ToolErrorKind::HandlerError {
-            reason: message.clone(),
-        },
-        message,
-    )
 }
 
 /// Replaces the library at `path` with `replacement` if it still holds
@@ -890,7 +881,7 @@ fn write_or_create_readback(
 ) -> anyhow::Result<Result<String, CallToolResult>> {
     // A planning mistake is refused here, with nothing written.
     if let Some(reason) = check(&replacement) {
-        return Ok(Err(handler_error(format!(
+        return Ok(Err(crate::tools::handler_error_result(format!(
             "{operation} wrote nothing: its planned edit failed its own check ({reason})"
         ))));
     }

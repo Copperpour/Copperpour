@@ -11,7 +11,9 @@ use super::footprint_data::{
     is_legacy_module_footprint, read_footprint_source_or_error, PreparedFootprintPlacement,
 };
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::pcb_board::{attempt_ipc_write, attempt_ipc_write_naming, BoardWrite};
+use crate::tools::pcb_board::{
+    attempt_ipc_write, attempt_ipc_write_naming, BoardWrite, NoLiveBoard,
+};
 use crate::tools::pcb_copper_check::{self, CheckOptions, Checked, PoseRequest};
 use crate::tools::{
     get_path, require_array, require_f64, require_str, require_u64, with_board_ipc_classified,
@@ -21,6 +23,7 @@ use anyhow::Context;
 use copperpour_ipc::client::KiCadIpcClient;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 /// Read a `[{x, y}, …]` argument into footprint-local millimetre pairs.
 ///
@@ -230,16 +233,7 @@ pub(super) async fn handle_place_component(
         board.parent(),
     ) {
         Ok(prepared) => prepared,
-        Err(error) => {
-            let message = error.to_string();
-            return Ok(CallToolResult::error_kind(
-                crate::mcp::error::ToolErrorKind::MalformedFile {
-                    path: library_path.display().to_string(),
-                    reason: message.clone(),
-                },
-                message,
-            ));
-        }
+        Err(error) => return Ok(malformed_library(&library_path, &error)),
     };
 
     // Try IPC first. The fallback gate is the typed transport classification:
@@ -332,14 +326,14 @@ pub(super) async fn handle_place_component(
             if let Err(error) = prepared.insert_into_board(&board) {
                 return ClosedBoardError::Io(error).into_result(&board);
             }
-            Ok(CallToolResult::json(&json!({
-                "placed": reference,
-                "footprint": footprint,
-                "x": x, "y": y, "rotation": rotation, "layer": layer,
-                "source": "file",
-                "fallback_reason": reason.evidence(),
-                "warning": reason.warning()
-            })))
+            Ok(closed_board_result(
+                json!({
+                    "placed": reference,
+                    "footprint": footprint,
+                    "x": x, "y": y, "rotation": rotation, "layer": layer,
+                }),
+                &reason,
+            ))
         }
     }
 }
@@ -410,15 +404,15 @@ pub(super) async fn handle_move_component(
                 &reference,
                 FootprintPlacementUpdate::Move { x, y },
             ) {
-                Ok(()) => Ok(CallToolResult::json(&json!({
-                    "moved": reference,
-                    "x": x,
-                    "y": y,
-                    "source": "file",
-                    "fallback_reason": reason.evidence(),
-                    "warning": reason.warning(),
-                    "copper_check": pcb_copper_check::not_run_on_closed_board()
-                }))),
+                Ok(()) => Ok(closed_board_result(
+                    json!({
+                        "moved": reference,
+                        "x": x,
+                        "y": y,
+                        "copper_check": pcb_copper_check::not_run_on_closed_board()
+                    }),
+                    &reason,
+                )),
                 Err(error) => error.into_result(&board),
             }
         }
@@ -611,18 +605,39 @@ pub(super) async fn handle_rotate_component(
                 &reference,
                 FootprintPlacementUpdate::Rotate { rotation },
             ) {
-                Ok(()) => Ok(CallToolResult::json(&json!({
-                    "rotated": reference,
-                    "rotation": rotation,
-                    "source": "file",
-                    "fallback_reason": reason.evidence(),
-                    "warning": reason.warning(),
-                    "copper_check": pcb_copper_check::not_run_on_closed_board()
-                }))),
+                Ok(()) => Ok(closed_board_result(
+                    json!({
+                        "rotated": reference,
+                        "rotation": rotation,
+                        "copper_check": pcb_copper_check::not_run_on_closed_board()
+                    }),
+                    &reason,
+                )),
                 Err(error) => error.into_result(&board),
             }
         }
     }
+}
+
+/// The library footprint as written cannot be placed.
+fn malformed_library(library_path: &Path, error: &anyhow::Error) -> CallToolResult {
+    let message = error.to_string();
+    CallToolResult::error_kind(
+        crate::mcp::error::ToolErrorKind::MalformedFile {
+            path: library_path.display().to_string(),
+            reason: message.clone(),
+        },
+        message,
+    )
+}
+
+/// A closed-board edit's success: the tool's own `fields`, the file source,
+/// and why no live board was used.
+fn closed_board_result(mut fields: serde_json::Value, reason: &NoLiveBoard) -> CallToolResult {
+    fields["source"] = json!("file");
+    fields["fallback_reason"] = reason.evidence();
+    fields["warning"] = json!(reason.warning());
+    CallToolResult::json(&fields)
 }
 
 fn invalid_placement(field: String, reason: impl Into<String>) -> CallToolResult {
@@ -750,14 +765,14 @@ pub(super) async fn handle_set_component_placements(
             closed_board_dry_run(&board, &updates, &reason)
         }
         BoardWrite::File(reason) => match update_closed_board_footprints(&board, &placements) {
-            Ok(applied) => Ok(CallToolResult::json(&json!({
-                "count": applied.len(),
-                "placements": applied,
-                "source": "file",
-                "fallback_reason": reason.evidence(),
-                "warning": reason.warning(),
-                "copper_check": pcb_copper_check::not_run_on_closed_board()
-            }))),
+            Ok(applied) => Ok(closed_board_result(
+                json!({
+                    "count": applied.len(),
+                    "placements": applied,
+                    "copper_check": pcb_copper_check::not_run_on_closed_board()
+                }),
+                &reason,
+            )),
             Err(error) => error.into_result(&board),
         },
     }
@@ -812,14 +827,10 @@ pub(super) async fn handle_flip_component(
         BoardWrite::Refused(result) => Ok(result),
         BoardWrite::File(reason) => {
             match set_closed_board_footprint_side(&board, &reference, kiid.as_deref(), &layer) {
-                Ok(changed) => Ok(CallToolResult::json(&json!({
-                    "flipped": reference,
-                    "layer": layer,
-                    "changed": changed,
-                    "source": "file",
-                    "fallback_reason": reason.evidence(),
-                    "warning": reason.warning()
-                }))),
+                Ok(changed) => Ok(closed_board_result(
+                    json!({ "flipped": reference, "layer": layer, "changed": changed }),
+                    &reason,
+                )),
                 Err(error) => error.into_result(&board),
             }
         }
@@ -1006,16 +1017,7 @@ pub(super) async fn handle_place_array(
                 &source, &footprint, &reference, None, x, y, 0.0, "F.Cu",
             ) {
                 Ok(prepared) => prepared,
-                Err(error) => {
-                    let message = error.to_string();
-                    return Ok(CallToolResult::error_kind(
-                        crate::mcp::error::ToolErrorKind::MalformedFile {
-                            path: library_path.display().to_string(),
-                            reason: message.clone(),
-                        },
-                        message,
-                    ));
-                }
+                Err(error) => return Ok(malformed_library(&library_path, &error)),
             };
             planned.push((reference, prepared, x, y));
         }
@@ -1260,16 +1262,7 @@ pub(super) async fn handle_duplicate_component(
         &src.layer,
     ) {
         Ok(prepared) => prepared,
-        Err(error) => {
-            let message = error.to_string();
-            return Ok(CallToolResult::error_kind(
-                crate::mcp::error::ToolErrorKind::MalformedFile {
-                    path: library_path.display().to_string(),
-                    reason: message.clone(),
-                },
-                message,
-            ));
-        }
+        Err(error) => return Ok(malformed_library(&library_path, &error)),
     };
     let ipc_reference = new_reference.clone();
     let fp_id = src.footprint.clone();

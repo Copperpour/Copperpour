@@ -481,13 +481,7 @@ fn footprint_names(library: &Path) -> anyhow::Result<Vec<String>> {
 }
 
 fn unusable(path: &Path, reason: &str) -> CallToolResult {
-    let message = format!("Cannot rename in '{}': {reason}", path.display());
-    CallToolResult::error_kind(
-        crate::mcp::error::ToolErrorKind::HandlerError {
-            reason: message.clone(),
-        },
-        message,
-    )
+    crate::tools::handler_error_result(format!("Cannot rename in '{}': {reason}", path.display()))
 }
 
 fn answer_body(
