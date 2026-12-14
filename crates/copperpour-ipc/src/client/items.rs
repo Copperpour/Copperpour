@@ -235,10 +235,7 @@ impl KiCadIpcClient {
         }
         let command = kiapi::common::commands::GetBoundingBox {
             header: Some(header_for(document)),
-            items: ids
-                .iter()
-                .map(|id| kiapi::common::types::Kiid { value: id.clone() })
-                .collect(),
+            items: kiids(ids),
             mode: kiapi::common::commands::BoundingBoxMode::BbmItemOnly as i32,
         };
         let response = unpack_required::<kiapi::common::commands::GetBoundingBoxResponse>(
@@ -284,25 +281,12 @@ impl KiCadIpcClient {
         &self,
         document: kiapi::common::types::DocumentSpecifier,
     ) -> Result<Vec<prost_types::Any>> {
-        let reply = self.get_items_response_in(
-            document.clone(),
+        let items = self.get_items_of_types_verified_in(
+            document,
             &[kiapi::common::types::KiCadObjectType::KotPcbFootprint],
         )?;
-        let response: kiapi::common::commands::GetItemsResponse =
-            unpack_typed(reply, "GetItems", "kiapi.common.commands.GetItemsResponse")?;
-        ensure_item_request_ok(response.status, "item retrieval")?;
-        if let Some(observed) = response.header.and_then(|header| header.document) {
-            anyhow::ensure!(
-                observed == document
-                    || matches!(
-                        (board_document_path(&observed), board_document_path(&document)),
-                        (Some(observed), Some(expected)) if observed == expected
-                    ),
-                "GetItems response names a different board"
-            );
-        }
         let mut seen = std::collections::BTreeSet::new();
-        for item in &response.items {
+        for item in &items {
             anyhow::ensure!(
                 crate::builders::any_is(item, "kiapi.board.types.FootprintInstance"),
                 "unexpected footprint inventory item type {}",
@@ -319,7 +303,7 @@ impl KiCadIpcClient {
                 );
             }
         }
-        Ok(response.items)
+        Ok(items)
     }
 
     /// As [`Self::get_items_in`], asking for several types at once.
@@ -432,23 +416,10 @@ impl KiCadIpcClient {
         expected: &str,
         kiid: impl Fn(&M) -> Option<&kiapi::common::types::Kiid>,
     ) -> Result<Vec<(String, M)>> {
-        let reply = self.get_items_response_in(document.clone(), &[kind])?;
-        let response: kiapi::common::commands::GetItemsResponse =
-            unpack_typed(reply, "GetItems", "kiapi.common.commands.GetItemsResponse")?;
-        ensure_item_request_ok(response.status, "item retrieval")?;
-        if let Some(observed) = response.header.and_then(|header| header.document) {
-            anyhow::ensure!(
-                &observed == document
-                    || matches!(
-                        (board_document_path(&observed), board_document_path(document)),
-                        (Some(observed), Some(expected)) if observed == expected
-                    ),
-                "GetItems response names a different board"
-            );
-        }
-        let mut inventory = Vec::with_capacity(response.items.len());
+        let items = self.get_items_of_types_verified_in(document.clone(), &[kind])?;
+        let mut inventory = Vec::with_capacity(items.len());
         let mut ids = std::collections::BTreeSet::new();
-        for item in response.items {
+        for item in items {
             anyhow::ensure!(
                 crate::builders::any_is(&item, expected),
                 "unexpected inventory item type {}",
@@ -487,10 +458,7 @@ impl KiCadIpcClient {
         }
         let cmd = kiapi::common::commands::GetItemsById {
             header: Some(header_for(document.clone())),
-            items: ids
-                .iter()
-                .map(|id| kiapi::common::types::Kiid { value: id.clone() })
-                .collect(),
+            items: kiids(ids),
         };
         let response = match self.send_command(&cmd, "kiapi.common.commands.GetItemsById") {
             Ok(response) => response,
@@ -795,10 +763,7 @@ impl KiCadIpcClient {
         let header = header_for(document);
         let cmd = kiapi::common::commands::DeleteItems {
             header: Some(header),
-            item_ids: ids
-                .iter()
-                .map(|id| kiapi::common::types::Kiid { value: id.clone() })
-                .collect(),
+            item_ids: kiids(&ids),
         };
         let reply = self.send_command(&cmd, "kiapi.common.commands.DeleteItems")?;
         // As for CreateItems, the type only gates how we report an existing failure.

@@ -40,18 +40,10 @@ fn linked_symbol_path(footprint: &board::FootprintInstance) -> Option<String> {
 /// instance, which is where KiCad reads them.
 pub(super) fn footprint_state(footprint: &board::FootprintInstance) -> IpcFootprintState {
     let attributes = footprint.attributes.clone().unwrap_or_default();
-    let field_text = |field: &Option<board::Field>| {
-        field
-            .as_ref()
-            .and_then(|field| field.text.as_ref())
-            .and_then(|text| text.text.as_ref())
-            .map(|text| text.text.clone())
-            .unwrap_or_default()
-    };
     IpcFootprintState {
         kiid: footprint_kiid(footprint),
-        reference: field_text(&footprint.reference_field),
-        value: field_text(&footprint.value_field),
+        reference: crate::builders::footprint_reference(footprint).to_string(),
+        value: crate::builders::field_text(footprint.value_field.as_ref()).to_string(),
         // As `list_footprints` writes it, which `edit_component` answered
         // with before.
         footprint: footprint
@@ -631,8 +623,9 @@ impl KiCadIpcClient {
         let held = definition
             .items
             .iter()
-            .filter(|item| crate::builders::any_is(item, "kiapi.board.types.Field"))
-            .filter_map(|item| kiapi::board::types::Field::decode(item.value.as_slice()).ok())
+            .filter_map(|item| {
+                decode_as::<kiapi::board::types::Field>(item, "kiapi.board.types.Field")
+            })
             .find(|field| field.name == name);
         let Some(held) = held else {
             return Ok(IpcFootprintFieldOutcome::Uncertain {
@@ -641,12 +634,7 @@ impl KiCadIpcClient {
                 ),
             });
         };
-        let held_value = held
-            .text
-            .as_ref()
-            .and_then(|board_text| board_text.text.as_ref())
-            .map(|text| text.text.clone())
-            .unwrap_or_default();
+        let held_value = crate::builders::field_text(Some(&held)).to_string();
         if held_value != value {
             return Ok(IpcFootprintFieldOutcome::Uncertain {
                 reason: format!(

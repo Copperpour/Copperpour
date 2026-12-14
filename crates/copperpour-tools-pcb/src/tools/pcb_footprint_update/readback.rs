@@ -1,5 +1,5 @@
 use super::apply::{text_effects, TextEffects};
-use super::normalize::{changed_domains, degrees_modulo, field_text, normalized_items};
+use super::normalize::{changed_domains, degrees_modulo, normalized_items};
 use super::plan::{ChangedDomain, PlannedUpdate, PreservedState, UpdatePlan};
 use crate::mcp::protocol::CallToolResult;
 use anyhow::Context;
@@ -40,7 +40,12 @@ pub(super) fn text_effects_not_held(
         .filter_map(|item| {
             kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).ok()
         })
-        .map(|instance| (field_text(&instance.reference_field), instance))
+        .map(|instance| {
+            (
+                copperpour_ipc::builders::field_text(instance.reference_field.as_ref()).to_string(),
+                instance,
+            )
+        })
         .filter(|(reference, _)| wanted.contains(reference.as_str()))
         .collect();
     let mut missing = Vec::new();

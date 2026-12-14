@@ -8,6 +8,7 @@
 //!
 //! Protocol: ApiRequest envelope containing a google.protobuf.Any body → ApiResponse.
 
+use crate::builders::{nm_to_mm, pack_any};
 use crate::gen::kiapi;
 use crate::types::*;
 use anyhow::{Context, Result};
@@ -98,11 +99,6 @@ const _: () = assert!(SAVE_DOCUMENT_RECV_TIMEOUT.as_secs() > COMMAND_RECV_TIMEOU
 /// is already dialed by then, so this only bounds a send queue that will not
 /// drain.
 const COMMAND_SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Converts KiCAD nanometers to millimeters.
-fn nm_to_mm(nm: i64) -> f64 {
-    nm as f64 / 1_000_000.0
-}
 
 fn pad_type_name(value: i32) -> Option<String> {
     use kiapi::board::types::PadType;
@@ -371,21 +367,17 @@ fn replace_polygon_outline(
 /// outline, goes out byte for byte as the caller packed it.
 fn keep_repeated_closing_points(items: &mut [prost_types::Any]) {
     for item in items.iter_mut() {
-        if crate::builders::any_is(item, "kiapi.board.types.FootprintInstance") {
-            let Ok(mut footprint) =
-                kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
-            else {
-                continue;
-            };
+        if let Some(mut footprint) = decode_as::<kiapi::board::types::FootprintInstance>(
+            item,
+            "kiapi.board.types.FootprintInstance",
+        ) {
             if crate::builders::open_repeated_closing_points(&mut footprint) {
                 item.value = footprint.encode_to_vec();
             }
-        } else if crate::builders::any_is(item, "kiapi.board.types.BoardGraphicShape") {
-            let Ok(mut shape) =
-                kiapi::board::types::BoardGraphicShape::decode(item.value.as_slice())
-            else {
-                continue;
-            };
+        } else if let Some(mut shape) = decode_as::<kiapi::board::types::BoardGraphicShape>(
+            item,
+            "kiapi.board.types.BoardGraphicShape",
+        ) {
             if crate::builders::open_graphic_repeated_closing_points(&mut shape) {
                 item.value = shape.encode_to_vec();
             }
@@ -426,16 +418,6 @@ fn geometry_points(geometry: &kiapi::common::types::graphic_shape::Geometry) -> 
                     .collect()
             })
             .unwrap_or_default(),
-    }
-}
-
-/// Wrap a protobuf message into a prost_types::Any with the correct type_url.
-fn pack_any<M: Message>(msg: &M, type_name: &str) -> prost_types::Any {
-    let mut buf = Vec::new();
-    msg.encode(&mut buf).expect("protobuf encode failed");
-    prost_types::Any {
-        type_url: format!("type.googleapis.com/{}", type_name),
-        value: buf,
     }
 }
 
@@ -562,7 +544,7 @@ fn stackup_from_proto(stackup: &kiapi::board::BoardStackup) -> IpcBoardStackup {
 /// error, yielding an item with no geometry and an empty UUID — so the
 /// type_url is what says which message this is.
 fn decode_as<M: Message + Default>(item: &prost_types::Any, type_name: &str) -> Option<M> {
-    if !item.type_url.ends_with(type_name) {
+    if !crate::builders::any_is(item, type_name) {
         return None;
     }
     M::decode(item.value.as_slice()).ok()
@@ -571,6 +553,14 @@ fn decode_as<M: Message + Default>(item: &prost_types::Any, type_name: &str) -> 
 /// A KIID's textual value, or `""` when KiCad sent an item without one.
 fn kiid_value(id: Option<kiapi::common::types::Kiid>) -> String {
     id.map(|id| id.value).unwrap_or_default()
+}
+
+fn kiids(ids: &[String]) -> Vec<kiapi::common::types::Kiid> {
+    ids.iter()
+        .map(|value| kiapi::common::types::Kiid {
+            value: value.clone(),
+        })
+        .collect()
 }
 
 fn point_in_mm(point: kiapi::common::types::Vector2) -> IpcVector2 {

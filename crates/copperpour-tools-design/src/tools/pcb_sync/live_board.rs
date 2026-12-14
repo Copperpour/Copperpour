@@ -14,6 +14,7 @@ use crate::tools::library_footprint::{reported_fab_property, CarriedByKiCad};
 use crate::tools::pcb_footprint_update::{zone_net_from_settings, ZoneNet};
 use anyhow::bail;
 use anyhow::{Context, Result};
+use copperpour_ipc::builders::field_text;
 use copperpour_ipc::gen::kiapi::common::types::{
     DocumentSpecifier, LibraryIdentifier, LockedState, Vector2,
 };
@@ -207,7 +208,7 @@ pub(super) fn references_with_open_polygons<'a>(
             let footprint =
                 kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).ok()?;
             copperpour_ipc::builders::footprint_sends_open_polygon(&footprint)
-                .then(|| field_text(&footprint.reference_field))
+                .then(|| field_text(footprint.reference_field.as_ref()).to_string())
                 .filter(|reference| !reference.is_empty())
         })
         .collect()
@@ -223,7 +224,7 @@ fn footprint_shape_rows<'a>(
         let footprint =
             kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).ok()?;
         let definition = footprint.definition.as_ref()?;
-        let reference = field_text(&footprint.reference_field);
+        let reference = field_text(footprint.reference_field.as_ref()).to_string();
         if reference.is_empty() {
             return None;
         }
@@ -1285,7 +1286,7 @@ pub(super) fn board_footprint_from_instance(
         ("Description", &footprint.description_field),
     ] {
         if field.is_some() {
-            fields.insert(name.to_string(), field_text(field));
+            fields.insert(name.to_string(), field_text(field.as_ref()).to_string());
         }
     }
     for child in &definition.items {
@@ -1298,16 +1299,16 @@ pub(super) fn board_footprint_from_instance(
             kiapi::board::types::Field::decode(child.value.as_slice()).with_context(|| {
                 format!(
                     "footprint {} ({kiid}) has a field Copperpour cannot read",
-                    field_text(&footprint.reference_field)
+                    field_text(footprint.reference_field.as_ref())
                 )
             })?;
-        fields.insert(field.name.clone(), field_text(&Some(field)));
+        fields.insert(field.name.clone(), field_text(Some(&field)).to_string());
     }
     let position = footprint.position.as_ref();
     Ok(BoardFootprint {
         kiid,
-        reference: field_text(&footprint.reference_field),
-        value: field_text(&footprint.value_field),
+        reference: field_text(footprint.reference_field.as_ref()).to_string(),
+        value: field_text(footprint.value_field.as_ref()).to_string(),
         footprint_id: definition
             .id
             .as_ref()
@@ -1350,17 +1351,6 @@ pub(super) fn board_footprint_from_instance(
         fields,
         sheet: SymbolSheet::of(footprint),
     })
-}
-
-pub(super) fn field_text(
-    field: &Option<copperpour_ipc::gen::kiapi::board::types::Field>,
-) -> String {
-    field
-        .as_ref()
-        .and_then(|field| field.text.as_ref())
-        .and_then(|text| text.text.as_ref())
-        .map(|text| text.text.clone())
-        .unwrap_or_default()
 }
 
 /// The board-side schematic identity of a footprint, or `None` when it has no

@@ -201,35 +201,28 @@ async fn an_unknown_type_names_the_valid_ones() {
     assert_eq!(std::fs::read_to_string(&board).unwrap(), BOARD);
 }
 
-/// A KiCad holding `board` with `shapes` (uuid, layer) on it, recording
-/// every UUID a DeleteItems request asks for.
+fn packed_segment(uuid: &str, layer: &str) -> prost_types::Any {
+    let mut shape = copperpour_ipc::builders::board_segment(layer, 0.05, 0.0, 0.0, 10.0, 0.0);
+    shape.id = Some(kiapi::common::types::Kiid {
+        value: uuid.to_string(),
+    });
+    copperpour_ipc::builders::pack_any(&shape, "kiapi.board.types.BoardGraphicShape")
+}
+
+/// A KiCad holding `board`, recording the UUIDs requested by DeleteItems.
 fn spawn_kicad_with_shapes(
     board: &std::path::Path,
-    shapes: Vec<(&'static str, &'static str)>,
+    shapes: Vec<prost_types::Any>,
     deleted: Arc<Mutex<Vec<String>>>,
     delete_rejection: Option<kiapi::common::commands::ItemDeletionStatus>,
 ) -> crate::test_support::MockIpcServer {
     spawn_kicad_holding_board(board, move |command| {
         if command.type_url.ends_with("GetItems") {
-            let items = shapes
-                .iter()
-                .map(|(uuid, layer)| {
-                    let mut shape =
-                        copperpour_ipc::builders::board_segment(layer, 0.05, 0.0, 0.0, 10.0, 0.0);
-                    shape.id = Some(kiapi::common::types::Kiid {
-                        value: uuid.to_string(),
-                    });
-                    copperpour_ipc::builders::pack_any(
-                        &shape,
-                        "kiapi.board.types.BoardGraphicShape",
-                    )
-                })
-                .collect();
             Some(copperpour_ipc::builders::pack_any(
                 &kiapi::common::commands::GetItemsResponse {
                     header: None,
                     status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
-                    items,
+                    items: shapes.clone(),
                 },
                 "kiapi.common.commands.GetItemsResponse",
             ))
@@ -264,44 +257,38 @@ fn spawn_kicad_with_shapes(
     })
 }
 
-/// The live board wins over the file, the same way the writers in this
-/// toolset act on the board KiCad holds.
 #[tokio::test]
-async fn a_live_board_is_edited_over_ipc_and_the_file_is_left_alone() {
+async fn live_delete_uses_the_declared_graphic_type_and_leaves_the_file_alone() {
     let (_dir, board) = board_file();
     let deleted = Arc::new(Mutex::new(Vec::new()));
+    let mut other_package = packed_segment("other-edge", "Edge.Cuts");
+    other_package.type_url = "type.googleapis.com/other.kiapi.board.types.BoardGraphicShape".into();
     let server = spawn_kicad_with_shapes(
         &board,
-        vec![("live-edge", "Edge.Cuts"), ("live-silk", "F.SilkS")],
+        vec![
+            packed_segment("live-edge", "Edge.Cuts"),
+            other_package,
+            packed_segment("live-silk", "F.SilkS"),
+        ],
         deleted.clone(),
         None,
     );
-    let ctx = ctx_talking_to(server.address().to_string());
-
-    let (body, is_error) = delete_graphics(
-        &ctx,
-        json!({ "board": board.to_str().unwrap(), "layer": "Edge.Cuts" }),
-    )
-    .await;
-
-    assert!(!is_error, "{body}");
+    let response = call_live_delete_graphics(&server, &board).await;
+    let body: serde_json::Value =
+        serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(response["isError"], false, "{body}");
     assert_eq!(body["source"], json!("ipc"));
+    assert_eq!(body["count"], json!(1));
     assert_eq!(body["deleted"], json!(1));
     assert_eq!(*deleted.lock().unwrap(), vec!["live-edge".to_string()]);
     // The file is the last save; KiCad owns the board, so it stays as-is.
     assert_eq!(std::fs::read_to_string(&board).unwrap(), BOARD);
 }
 
-#[tokio::test]
-async fn live_graphic_delete_rejection_does_not_fall_back_to_the_saved_board() {
-    let (_dir, board) = board_file();
-    let deleted = Arc::new(Mutex::new(Vec::new()));
-    let server = spawn_kicad_with_shapes(
-        &board,
-        vec![("edge-top", "Edge.Cuts")],
-        deleted.clone(),
-        Some(kiapi::common::commands::ItemDeletionStatus::IdsImmutable),
-    );
+async fn call_live_delete_graphics(
+    server: &crate::test_support::MockIpcServer,
+    board: &std::path::Path,
+) -> serde_json::Value {
     let handler = crate::test_handler(crate::tools::ServerConfig {
         ipc_address: server.address().to_string(),
         eager_toolsets: true,
@@ -309,7 +296,7 @@ async fn live_graphic_delete_rejection_does_not_fall_back_to_the_saved_board() {
     })
     .await
     .unwrap();
-    let response = handler
+    handler
         .handle_message(json!({
             "jsonrpc": "2.0", "id": 589, "method": "tools/call",
             "params": {"name": "delete_graphics", "arguments": {
@@ -319,7 +306,20 @@ async fn live_graphic_delete_rejection_does_not_fall_back_to_the_saved_board() {
         .await
         .unwrap()
         .result
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn live_graphic_delete_rejection_does_not_fall_back_to_the_saved_board() {
+    let (_dir, board) = board_file();
+    let deleted = Arc::new(Mutex::new(Vec::new()));
+    let server = spawn_kicad_with_shapes(
+        &board,
+        vec![packed_segment("edge-top", "Edge.Cuts")],
+        deleted.clone(),
+        Some(kiapi::common::commands::ItemDeletionStatus::IdsImmutable),
+    );
+    let response = call_live_delete_graphics(&server, &board).await;
     assert_eq!(response["isError"], true);
     let body: serde_json::Value =
         serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();

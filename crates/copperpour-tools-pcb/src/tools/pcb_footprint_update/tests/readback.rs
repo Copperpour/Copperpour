@@ -504,7 +504,10 @@ async fn refresh_reads_reset_datasheet_from_the_placed_instance() {
     );
     let mut observed =
         decode_captured_footprint(&populate_child_parents(&plan.prepared_items[0]).value);
-    assert_eq!(field_text(&observed.datasheet_field), "new-datasheet.pdf");
+    assert_eq!(
+        field_text(observed.datasheet_field.as_ref()),
+        "new-datasheet.pdf"
+    );
     // KiCad serializes the Datasheet and Description on the instance.
     let definition = observed.definition.as_mut().unwrap();
     definition.datasheet_field = None;

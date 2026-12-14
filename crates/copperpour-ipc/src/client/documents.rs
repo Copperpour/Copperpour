@@ -839,12 +839,7 @@ impl KiCadIpcClient {
 
         let before = self.observe_selection(requested)?;
         let document = self.resolve_selection_document(requested)?;
-        let items = requested_kiids
-            .iter()
-            .map(|kiid| kiapi::common::types::Kiid {
-                value: kiid.clone(),
-            })
-            .collect::<Vec<_>>();
+        let items = kiids(requested_kiids);
         let response = match operation {
             IpcSelectionMutation::Clear => self.send_command(
                 &kiapi::common::commands::ClearSelection {

@@ -254,7 +254,10 @@ fn merge_preserves_instance_state_and_nets_by_logical_pad_number() {
     assert_eq!(updated.locked, current.locked);
     assert_eq!(updated.reference_field, current.reference_field);
     assert_eq!(updated.value_field, current.value_field);
-    assert_eq!(field_text(&updated.datasheet_field), "new-datasheet.pdf");
+    assert_eq!(
+        field_text(updated.datasheet_field.as_ref()),
+        "new-datasheet.pdf"
+    );
     assert_eq!(
         updated
             .datasheet_field
@@ -270,7 +273,7 @@ fn merge_preserves_instance_state_and_nets_by_logical_pad_number() {
             .and_then(|text| text.attributes.as_ref())
     );
     assert_eq!(
-        field_text(&updated.description_field),
+        field_text(updated.description_field.as_ref()),
         "new field description"
     );
     let attributes = updated.attributes.as_ref().unwrap();
@@ -496,11 +499,17 @@ fn by_default_a_refresh_keeps_field_text_and_fabrication_attributes() {
     let updated =
         kiapi::board::types::FootprintInstance::decode(prepared.item.value.as_slice()).unwrap();
 
-    assert_eq!(field_text(&updated.datasheet_field), "placed-datasheet");
-    assert_eq!(field_text(&updated.description_field), "placed-description");
+    assert_eq!(
+        field_text(updated.datasheet_field.as_ref()),
+        "placed-datasheet"
+    );
+    assert_eq!(
+        field_text(updated.description_field.as_ref()),
+        "placed-description"
+    );
     let definition = updated.definition.as_ref().unwrap();
-    assert_eq!(field_text(&definition.datasheet_field), "");
-    assert_eq!(field_text(&definition.description_field), "");
+    assert_eq!(field_text(definition.datasheet_field.as_ref()), "");
+    assert_eq!(field_text(definition.description_field.as_ref()), "");
     assert_eq!(updated.attributes, current.attributes);
     assert!(!prepared
         .changed_domains
