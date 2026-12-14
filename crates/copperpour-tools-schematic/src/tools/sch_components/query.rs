@@ -104,7 +104,10 @@ pub(super) async fn handle_list_schematic_components(
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let verbose = wants_verbose(args);
-    let sch = cse::Schematic::load(&sch_path)?;
+    let sch = match crate::tools::load_schematic_or_refusal(&sch_path)? {
+        Ok((_content, _tree, sch)) => sch,
+        Err(refusal) => return Ok(refusal),
+    };
 
     let items: Vec<serde_json::Value> = sch
         .symbols
