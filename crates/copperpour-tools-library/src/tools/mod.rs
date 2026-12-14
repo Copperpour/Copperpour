@@ -6,6 +6,7 @@ pub mod footprint_kicad10;
 pub mod footprint_metadata;
 pub mod footprint_models;
 pub mod footprint_rename;
+pub mod footprint_rule_areas;
 pub mod library;
 pub mod library_footprint;
 pub mod library_upgrade;

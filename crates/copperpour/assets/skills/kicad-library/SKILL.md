@@ -25,9 +25,9 @@ load_toolset('library')    # search_symbols, search_footprints, create_symbol, c
                            # register_footprint_library, get_symbol_info,
                            # set_symbol_properties
 load_toolset('library_maintenance') # upgrade_library, rename_footprint, rename_symbol,
-                                    # edit_symbol_pins, delete_symbol_pin,
-                                    # set_symbol_graphics, derive_symbol,
-                                    # copy_symbol
+                                    # set_footprint_rule_areas, edit_symbol_pins,
+                                    # delete_symbol_pin, set_symbol_graphics,
+                                    # derive_symbol, copy_symbol
 load_toolset('pcb_components') # update_footprints_from_library for placed instances
 ```
 
@@ -619,6 +619,44 @@ set_footprint_models(
   `opacity` when the new model has the same path and omits them, and warns when a
   hidden or transparent model is dropped. Read the current models, with their
   transforms, visibility and opacity, from `get_footprint_info`'s `models` first.
+
+### Existing Footprint Rule Areas (Keepouts)
+
+Use `set_footprint_rule_areas` (in `library_maintenance`) to append, replace, or delete
+rule areas (keepout zones) in a `.kicad_mod` footprint without modifying pads, graphics,
+copper zones, groups, or 3D models. Un-targeted `replace`/`delete` operates on all rule
+areas returned by `get_footprint_info`; newly written rule areas use KiCad 10's keepout
+layout (`placement (enabled no)`).
+
+```text
+set_footprint_rule_areas(
+  footprint_path=".../Module.kicad_mod",
+  mode="append",
+  rule_areas=[{
+    name: "antenna",
+    layers: ["*.Cu"],
+    rect: {x1: -24.0, y1: -6.75, x2: 24.0, y2: -27.75},
+    keepout_tracks: true,
+    keepout_vias: true,
+    keepout_pads: true,
+    keepout_copper_pours: true,
+    keepout_footprints: true,
+    hatch: "full"
+  }]
+)
+```
+
+- Coordinates are footprint-local millimetres (`points` or `rect`, not both).
+- `layers` accepts canonical KiCad layer names or copper wildcards (`*.Cu`, `*In.Cu`,
+  `F&B.Cu`), expanded and ordered as KiCad 10 writes them.
+- Border hatch pitch accepts `0.1`–`2.0` mm (default `0.5`); zone priority accepts
+  `0`–`2147483647` (default `0`).
+- Pass `item_id` (from `get_footprint_info`'s `rule_areas`) in `replace` or `delete`
+  mode to target one rule area while leaving others intact; a 1-for-1 replace keeps that
+  ID.
+- On `replace` or `delete`, rule areas referenced by a footprint `group` are refused.
+- Refresh placed footprints on a live board with `update_footprints_from_library` after
+  editing the `.kicad_mod` file.
 
 ---
 

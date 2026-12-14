@@ -44,6 +44,15 @@ fn cases() -> Vec<(&'static str, &'static str, &'static str, Value)> {
             json!({"mode": "replace", "models": [{"path": "../models/new.step"}]}),
         ),
         (
+            "set_footprint_rule_areas",
+            "c_0603_1608metric_kicad10.kicad_mod",
+            "footprint_path",
+            json!({
+                "mode": "append",
+                "rule_areas": [{"layers": ["F.Cu"], "rect": {"x1": -1.0, "y1": -1.0, "x2": 1.0, "y2": 1.0}}]
+            }),
+        ),
+        (
             "copy_routing_pattern",
             "issue_96.kicad_pcb",
             "board",
