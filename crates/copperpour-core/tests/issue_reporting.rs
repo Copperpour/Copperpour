@@ -164,6 +164,41 @@ async fn add_layer_refusals_add_no_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+/// #856: a non-boolean `include_schema` is an expected refusal, so with
+/// capture active it files no report.
+#[tokio::test]
+async fn find_tools_non_boolean_include_schema_adds_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+
+    let (is_error, body) = call_tool(
+        &handler,
+        "find_tools",
+        json!({"query": "board", "include_schema": "yes"}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "include_schema", "{body}");
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("boolean"),
+        "{body}"
+    );
+    assert!(handler.issue_reporter().list_pending().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+}
+
 /// #1417: the typed `batch_connect_to_net` refusals are expected failures,
 /// so with capture active they file no report — the generic
 /// `handler_error` they replaced was captured as a bug.

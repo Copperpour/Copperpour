@@ -4,7 +4,8 @@
 //!   get_guidance(path?)       — embedded skills and references, no local file reads
 //!
 //! Discovery / routing:
-//!   find_tools(query, limit?) — search loaded and unloaded tools by name or capability
+//!   find_tools(query, limit?, include_schema?)
+//!                             — search loaded and unloaded tools by name or capability
 //!   list_toolboxes()          — show every toolset with descriptions and load state
 //!   load_toolset(name)        — activate a toolset, expose its tools in tools/list
 //!   unload_toolset(name)      — deactivate a toolset, remove its tools from tools/list
