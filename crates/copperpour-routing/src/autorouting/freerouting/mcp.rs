@@ -1165,17 +1165,54 @@ impl JobProgress {
     }
 }
 
-/// Freerouting's log file: `FREEROUTING_LOG`, else its default under the XDG
-/// state directory (Linux).
+/// Freerouting's log file: `FREEROUTING_LOG`, else `freerouting.log` where
+/// Freerouting writes it on this platform.
 fn freerouting_log_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("FREEROUTING_LOG") {
         return Some(PathBuf::from(path));
     }
-    Some(freerouting_state_dir()?.join("logs/freerouting.log"))
+    Some(
+        freerouting_log_dir(std::env::consts::OS, crate::app_dirs::home_dir(), |name| {
+            std::env::var_os(name)
+        })?
+        .join("freerouting.log"),
+    )
+}
+
+/// The directory Freerouting 2.5 and 2.6 write their log to, as their
+/// `AppPaths.resolveLogDirectory` picks it: `%LOCALAPPDATA%\freerouting\logs`
+/// on Windows, `~/Library/Logs/freerouting` on macOS, and
+/// `$XDG_STATE_HOME/freerouting/logs` (else `~/.local/state/freerouting/logs`)
+/// elsewhere. A blank variable counts as unset, as it does there.
+fn freerouting_log_dir(
+    os: &str,
+    home: Option<PathBuf>,
+    variable: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let variable =
+        |name: &str| variable(name).filter(|value| !value.to_string_lossy().trim().is_empty());
+    match os {
+        "windows" => Some(
+            variable("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .or_else(|| Some(home?.join("AppData").join("Local")))?
+                .join("freerouting")
+                .join("logs"),
+        ),
+        "macos" => Some(home?.join("Library").join("Logs").join("freerouting")),
+        _ => Some(
+            variable("XDG_STATE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| Some(home?.join(".local").join("state")))?
+                .join("freerouting")
+                .join("logs"),
+        ),
+    }
 }
 
 /// `$XDG_STATE_HOME/freerouting`, else `~/.local/state/freerouting`: where
-/// Freerouting already keeps its logs.
+/// Freerouting keeps its logs on Linux, and where Copperpour sends its JVM
+/// crash reports on every platform.
 fn freerouting_state_dir() -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
@@ -1188,8 +1225,8 @@ fn freerouting_state_dir() -> Option<PathBuf> {
 /// HotSpot writes a crash report (`hs_err_pid*.log`) and possibly a core dump
 /// into its working directory, which it inherits from Copperpour and is
 /// usually the KiCad project: a G1 crash once left its report at the root of a
-/// project repository. Send the report next to Freerouting's logs (the
-/// temporary directory when there is no usable state directory) and never dump
+/// project repository. Send the report to the state directory
+/// (`freerouting_state_dir`; the temporary directory when there is none) and never dump
 /// core. A relative state directory would resolve against that same working
 /// directory, so it is not used.
 fn jvm_crash_arguments(state_dir: Option<&Path>) -> Vec<std::ffi::OsString> {
@@ -2862,6 +2899,55 @@ done"#,
 
     /// The count `route_response` decides on comes from the job's own lines
     /// in Freerouting's log, read when the job ends.
+    /// Freerouting writes its log under each platform's own log directory
+    /// (its `AppPaths.resolveLogDirectory`), so the unrouted count is read
+    /// from there, not from the Linux path on macOS and Windows (#1501).
+    #[test]
+    fn the_log_is_looked_for_where_freerouting_writes_it_on_each_platform() {
+        let home = Some(PathBuf::from("/home/u"));
+        let set = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| std::ffi::OsString::from(value))
+            }
+        };
+        let both = set(&[("LOCALAPPDATA", "/local"), ("XDG_STATE_HOME", "/state")]);
+        let none = set(&[]);
+        let blank = set(&[("LOCALAPPDATA", " "), ("XDG_STATE_HOME", "")]);
+        assert_eq!(
+            freerouting_log_dir("macos", home.clone(), both),
+            Some(PathBuf::from("/home/u/Library/Logs/freerouting"))
+        );
+        assert_eq!(
+            freerouting_log_dir("windows", home.clone(), both),
+            Some(PathBuf::from("/local/freerouting/logs"))
+        );
+        assert_eq!(
+            freerouting_log_dir("windows", home.clone(), none),
+            Some(PathBuf::from("/home/u/AppData/Local/freerouting/logs"))
+        );
+        assert_eq!(
+            freerouting_log_dir("linux", home.clone(), both),
+            Some(PathBuf::from("/state/freerouting/logs"))
+        );
+        assert_eq!(
+            freerouting_log_dir("linux", home.clone(), none),
+            Some(PathBuf::from("/home/u/.local/state/freerouting/logs"))
+        );
+        assert_eq!(
+            freerouting_log_dir("windows", home.clone(), blank),
+            Some(PathBuf::from("/home/u/AppData/Local/freerouting/logs"))
+        );
+        assert_eq!(
+            freerouting_log_dir("linux", home.clone(), blank),
+            Some(PathBuf::from("/home/u/.local/state/freerouting/logs"))
+        );
+        assert_eq!(freerouting_log_dir("macos", None, both), None);
+        assert_eq!(freerouting_log_dir("linux", None, none), None);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_completed_job_reports_the_unrouted_count_from_its_log() {
@@ -4452,6 +4538,14 @@ done"#
         assert_eq!(evidence.final_state, "COMPLETED");
         assert!(evidence.ses_bytes > 0);
         assert!(ses.is_file());
+        // The count comes from Freerouting's own log, found where this
+        // platform's Freerouting writes it (#1501).
+        assert_eq!(
+            evidence.unrouted,
+            Some(0),
+            "log: {:?}",
+            evidence.freerouting_log
+        );
     }
 
     #[tokio::test]
