@@ -9,7 +9,7 @@ use crate::{
         revision_conflict_result, same_schematic_document,
         sch_connectivity::{
             kicad_schematic_mm, net_graph_for, placed_pin_alternates, redraw_net_graph,
-            saved_label_touches_wire, schematic_pin_endpoint, schematic_point,
+            same_schematic_point, saved_label_touches_wire, schematic_pin_endpoint,
             schematic_point_on_wire, select_pin_alternate, NamingPin, NetRoot, PinNetNames,
             UnitNotation,
         },
@@ -781,7 +781,7 @@ fn pin_partition(
         measured
             .wires
             .iter()
-            .flat_map(|wire| [(wire.x1, wire.y1), (wire.x2, wire.y2)])
+            .flat_map(|wire| wire.ends())
             .chain(measured.labels.iter().map(at))
             .chain(extract_junctions(tree))
             .all(native_coordinate),
@@ -801,7 +801,7 @@ fn pin_partition(
             let (native_x, native_y) = schematic_pin_endpoint(&pin, transform);
             anyhow::ensure!(
                 native_coordinate(mm(point(x, y)))
-                    && schematic_point(x, y) == schematic_point(native_x, native_y),
+                    && same_schematic_point((x, y), (native_x, native_y)),
                 "cannot verify pin connectivity after KiCad rounds a placed pin"
             );
             let key = (uuid.clone(), symbol.unit, ordinal);
@@ -1119,10 +1119,7 @@ fn check_new_wire_contacts(
     let bus_entries: Vec<_> = native_bus_entry_segments(before).collect();
     let taps = extract_junctions(before)
         .into_iter()
-        .chain(
-            kept.iter()
-                .flat_map(|wire| [(wire.x1, wire.y1), (wire.x2, wire.y2)]),
-        )
+        .chain(kept.iter().flat_map(|wire| wire.ends()))
         .chain(
             super::drawn_symbol_pin_inventory(before)
                 .into_iter()
@@ -1480,10 +1477,7 @@ mod tests {
     }
 
     fn wire_length(tree: &SexpNode) -> f64 {
-        extract_wires(tree)
-            .iter()
-            .map(|wire| (wire.x1 - wire.x2).hypot(wire.y1 - wire.y2))
-            .sum()
+        extract_wires(tree).iter().map(|wire| wire.length()).sum()
     }
 
     #[track_caller]

@@ -109,6 +109,16 @@ pub fn within_a_turn(degrees: f64) -> f64 {
     }
 }
 
+/// Normalize a text angle the way KiCad keeps labels readable: fold it into
+/// one turn, then turn anything over 90° and up to 270° back by 180°.
+pub fn readable_text_angle(deg: f64) -> f64 {
+    let mut angle = deg.rem_euclid(360.0);
+    if angle > 90.0 && angle <= 270.0 {
+        angle -= 180.0;
+    }
+    angle
+}
+
 /// Normalize to (-180, 180], the range KiCAD's `EDA_ANGLE::Normalize180` uses.
 pub fn normalize_deg(deg: f64) -> f64 {
     let mut d = deg % 360.0;

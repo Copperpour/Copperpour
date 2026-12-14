@@ -9,6 +9,7 @@ mod tests;
 mod topology;
 
 use super::sch_analysis::{overlap_findings, OVERLAP_TOLERANCE};
+use super::sch_connectivity::same_schematic_point;
 use super::sch_layout_score::{compare_layout, read_saved_sheet, LayoutComparison};
 use super::sch_pin_contacts::pin_contact_findings;
 use super::{get_path, invalid_arg, ToolContext, ToolDef};
@@ -16,7 +17,9 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use candidate::Changes;
-use copperpour_sexp::schematic::{extract_labels, extract_wires, symbol_geometry_for_instance};
+use copperpour_sexp::schematic::{
+    extract_labels, extract_wires, symbol_geometry_for_instance, Wire,
+};
 use copperpour_sexp::text_bounds::free_note_bounds;
 use copperpour_sexp::SexpNode;
 use inventory::{Inventory, Part, Pin, Role, SymbolId};
@@ -24,7 +27,7 @@ use poses::{direction, local_poses, span, step, Pose, CONNECTOR_GAP, MAX_CONNECT
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use topology::{endpoints, length, mandatory_stubs};
+use topology::{length, mandatory_stubs};
 
 const MAX_MOVABLE: usize = 24;
 const MAX_TRIALS: usize = 64;
@@ -813,11 +816,11 @@ fn labelled_supply_tap(
     let distance = [2.0, 4.0, 6.0, 8.0][trial / (MAX_TRIALS / 4)] * MIN_WIRE;
     let tap = step(pin.tip, direction(pin.outward), distance);
     if island.wires.iter().any(|wire| {
-        let segment = endpoints(wire);
+        let segment = wire.ends();
         topology::on_wire(tap, segment)
             && segment
                 .iter()
-                .all(|&end| topology::coincides(tap, end) || span(tap, end) >= MIN_WIRE - 1e-6)
+                .all(|&end| same_schematic_point(tap, end) || span(tap, end) >= MIN_WIRE - 1e-6)
     }) {
         return tap;
     }
@@ -858,10 +861,10 @@ fn bypass_is_placed(
         && supply.tip.0 == ground.tip.0
         && supply.tip.1 < ground.tip.1
         && ground_island.wires.iter().any(|wire| {
-            let [a, b] = endpoints(wire);
-            let other = if topology::coincides(a, ground.tip) {
+            let [a, b] = wire.ends();
+            let other = if same_schematic_point(a, ground.tip) {
                 b
-            } else if topology::coincides(b, ground.tip) {
+            } else if same_schematic_point(b, ground.tip) {
                 a
             } else {
                 return false;
@@ -1084,7 +1087,7 @@ fn route_grouped_rails<'a>(
         for p in terminals {
             let on_trunk = trunk_at(p);
             trunk.insert(point_key(on_trunk), on_trunk);
-            if !topology::coincides(p, on_trunk) {
+            if !same_schematic_point(p, on_trunk) {
                 stubs.push([p, on_trunk]);
             }
         }
@@ -1318,7 +1321,7 @@ fn accept_candidate(
         };
         if new_wires
             .iter()
-            .any(|wire| topology::on_wire((x, y), endpoints(wire)))
+            .any(|wire| topology::on_wire((x, y), wire.ends()))
         {
             blockers.push(format!(
                 "a new wire would touch a net-class directive at ({x}, {y})"
@@ -1326,7 +1329,7 @@ fn accept_candidate(
         }
     }
     for wire in &wires {
-        if length(endpoints(wire)) + 1e-6 < poses::MIN_WIRE {
+        if wire.length() + 1e-6 < poses::MIN_WIRE {
             blockers.push(format!(
                 "wire from ({}, {}) to ({}, {}) is shorter than {:.2} mm",
                 wire.x1,
@@ -1344,7 +1347,7 @@ fn accept_candidate(
             let segments: Vec<_> = wires
                 .iter()
                 .filter(|w| w.uuid.as_ref().is_some_and(|id| ids.contains(id)))
-                .map(endpoints)
+                .map(Wire::ends)
                 .collect();
             let total: f64 = segments.iter().copied().map(length).sum();
             json!({"segments": segments, "length_mm": (total * 1000.0).round() / 1000.0})

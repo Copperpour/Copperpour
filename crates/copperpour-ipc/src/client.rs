@@ -65,7 +65,7 @@ use documents::board_document_path;
 use errors::{
     missing_footprint, unreachable_error, unreachable_error_with_candidates, ItemRejectionDropped,
 };
-use footprints::{is_cardinal_rotation, readable_text_angle};
+use footprints::is_cardinal_rotation;
 use items::{ensure_item_request_ok, ItemStatusError};
 use transport::{unpack_health_response, BoundBoardTarget, Listed};
 

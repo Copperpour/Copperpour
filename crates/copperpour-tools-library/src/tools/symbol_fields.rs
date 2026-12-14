@@ -9,6 +9,7 @@ use crate::tools::library::skip_sexp_token;
 use crate::tools::opt_string;
 use crate::tools::{invalid_arg, opt_str_list, ToolContext, ToolDef};
 use copperpour_schematic_editor::types::fmt_f64;
+use copperpour_sexp::schematic::schematic_resolution;
 use copperpour_sexp::writer::{
     apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, read_consistent,
     SexpEdit,
@@ -358,17 +359,6 @@ pub fn parse_mandatory_fields(
     Ok(())
 }
 
-/// KiCad's schematic resolution: 0.0001 mm (`schIUScale`, 10 000 IU per mm).
-/// A finer coordinate is rounded to it, as KiCad rounds it on load.
-fn to_schematic_resolution(mm: f64) -> f64 {
-    let rounded = (mm * 10_000.0).round() / 10_000.0;
-    if rounded == 0.0 {
-        0.0
-    } else {
-        rounded
-    }
-}
-
 /// A text angle in `[0, 360)`, as `edit_schematic_component`'s
 /// `field_placements` writes it, rounded so that KiCad keeps it as written.
 /// KiCad stores the angle it reads unchanged and writes it with
@@ -441,8 +431,8 @@ fn parse_field_placements(
                         .as_f64()
                         .ok_or_else(|| invalid_arg(&part, "expected a finite number"))?;
                     match key.as_str() {
-                        "x" => placement.x = Some(to_schematic_resolution(number)),
-                        "y" => placement.y = Some(to_schematic_resolution(number)),
+                        "x" => placement.x = Some(schematic_resolution(number)),
+                        "y" => placement.y = Some(schematic_resolution(number)),
                         _ => placement.rotation = Some(normalize_rotation(number)),
                     }
                 }

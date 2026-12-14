@@ -356,9 +356,9 @@ const C_0603_LIBRARY: &str = include_str!(
 
 #[test]
 fn angles_fold_into_one_turn() {
-    assert_eq!(degrees_in_turn(-90.0), 270.0);
-    assert_eq!(degrees_in_turn(450.0), 90.0);
-    assert_eq!(degrees_in_turn(-1e-14), 0.0);
+    assert_eq!(within_a_turn(-90.0), 270.0);
+    assert_eq!(within_a_turn(450.0), 90.0);
+    assert_eq!(within_a_turn(-1e-14), 0.0);
     assert_eq!(degrees_in_half_turn(-90.0), 90.0);
     assert_eq!(degrees_in_half_turn(180.0), 0.0);
     assert_eq!(degrees_in_half_turn(270.0), 90.0);

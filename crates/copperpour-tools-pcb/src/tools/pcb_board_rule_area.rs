@@ -11,6 +11,7 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::outcome::{self, OutcomeStatus};
 use crate::tool;
+use crate::tools::pcb_board::canonical_copper_layer;
 use crate::tools::pcb_board_outline::{beyond_board_limit, board_coordinate_nm};
 use crate::tools::{
     get_path, invalid_arg, ipc_failure_result, opt_bool_flag, with_bound_board_ipc_classified,
@@ -462,7 +463,7 @@ pub(super) fn parse_layers(args: &Value) -> Result<LayerSelection, CallToolResul
             wildcard = true;
             continue;
         }
-        let Some(layer) = parse_canonical_copper_layer(name) else {
+        let Some(layer) = canonical_copper_layer(name) else {
             return Err(invalid_arg(
                 &format!("layers[{index}]"),
                 &format!(
@@ -474,14 +475,6 @@ pub(super) fn parse_layers(args: &Value) -> Result<LayerSelection, CallToolResul
     }
 
     Ok(LayerSelection { wildcard, explicit })
-}
-
-fn parse_canonical_copper_layer(name: &str) -> Option<BoardLayer> {
-    if !copperpour_sexp::layers::is_copper_name(name) {
-        return None;
-    }
-    let layer = builders::layer_from_name(name);
-    (builders::layer_name(layer) == Some(name)).then_some(layer)
 }
 
 fn parse_geometry(args: &Value) -> Result<Vec<(i64, i64)>, CallToolResult> {
@@ -727,16 +720,11 @@ fn enabled_copper_layers(layers: &[copperpour_ipc::IpcLayer]) -> Vec<BoardLayer>
         let Ok(bl) = BoardLayer::try_from(layer.id) else {
             continue;
         };
-        if is_copper_board_layer(bl) && !out.contains(&bl) {
+        if builders::is_copper_layer(bl) && !out.contains(&bl) {
             out.push(bl);
         }
     }
     out
-}
-
-fn is_copper_board_layer(layer: BoardLayer) -> bool {
-    let raw = layer as i32;
-    (BoardLayer::BlFCu as i32..=BoardLayer::BlBCu as i32).contains(&raw)
 }
 
 fn resolve_enabled_layers(

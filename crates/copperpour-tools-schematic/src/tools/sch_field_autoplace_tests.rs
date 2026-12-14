@@ -847,7 +847,7 @@ async fn a_dedicated_power_lead_gets_a_suggestion_not_a_field_write() {
             .into_iter()
             .find(|w| w.uuid.as_deref() == Some(id))
             .unwrap();
-        round_mm((lead.x1 - lead.x2).hypot(lead.y1 - lead.y2))
+        round_mm(lead.length())
     };
     assert_eq!(length(&before), 25.4);
     assert_eq!(length(&trial), 2.54);

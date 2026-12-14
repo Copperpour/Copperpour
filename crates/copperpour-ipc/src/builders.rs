@@ -187,6 +187,14 @@ pub fn layer_name(layer: kiapi::board::types::BoardLayer) -> Option<&'static str
     }
 }
 
+/// Whether `layer` is a copper layer. `BL_F_Cu`, `BL_In1_Cu` … `BL_In30_Cu`,
+/// `BL_B_Cu` are contiguous in `board_types.proto` (3 to 34).
+pub fn is_copper_layer(layer: kiapi::board::types::BoardLayer) -> bool {
+    use kiapi::board::types::BoardLayer;
+
+    (BoardLayer::BlFCu as i32..=BoardLayer::BlBCu as i32).contains(&(layer as i32))
+}
+
 /// As [`layer_from_name`], but refusing a name this build cannot represent.
 ///
 /// Use this on every path that puts a layer into a message bound for KiCAD.

@@ -209,6 +209,16 @@ pub(super) fn schematic_point(x: f64, y: f64) -> (i64, i64) {
     (schematic_coordinate(x), schematic_coordinate(y))
 }
 
+/// Whether two points land on the same KiCad schematic coordinate.
+pub(super) fn same_schematic_point(a: (f64, f64), b: (f64, f64)) -> bool {
+    schematic_point(a.0, a.1) == schematic_point(b.0, b.1)
+}
+
+/// Whether two points are within [`COINCIDENT_TOLERANCE`] on both axes.
+pub(super) fn coincident(a: (f64, f64), b: (f64, f64)) -> bool {
+    points_coincident(a.0, a.1, b.0, b.1, COINCIDENT_TOLERANCE)
+}
+
 fn schematic_coordinate(mm: f64) -> i64 {
     // KiCad uses the decimal 0.7071, not the exact reciprocal square root.
     const LIMIT: f64 = i32::MAX as f64 * (7071.0 / 10_000.0);
@@ -1513,12 +1523,7 @@ impl<'a> ConnectivityIndex<'a> {
             on_wire: WireIndex::build(wires, tolerance),
             on_bus,
             bus_entry_wire_points: PointIndex::build(bus_entry_wire_points, tolerance),
-            wire_ends: PointIndex::build(
-                wires
-                    .iter()
-                    .flat_map(|wire| [(wire.x1, wire.y1), (wire.x2, wire.y2)]),
-                tolerance,
-            ),
+            wire_ends: PointIndex::build(wires.iter().flat_map(|wire| wire.ends()), tolerance),
             // Power symbols excluded on purpose. `extract_power_symbol_labels`
             // places a pseudo-label *on the symbol's own pin*, so indexing it
             // here would make every power pin see a label at its own position
@@ -1761,9 +1766,7 @@ impl<'a> ConnectivityIndex<'a> {
     pub(crate) fn floating_wire_ends(&self) -> Vec<(f64, f64, Option<&str>)> {
         self.wires
             .iter()
-            .flat_map(|wire| {
-                [(wire.x1, wire.y1), (wire.x2, wire.y2)].map(|(x, y)| (x, y, wire.uuid.as_deref()))
-            })
+            .flat_map(|wire| wire.ends().map(|(x, y)| (x, y, wire.uuid.as_deref())))
             .filter(|&(x, y, _)| !self.terminates_wire_end(x, y))
             .collect()
     }

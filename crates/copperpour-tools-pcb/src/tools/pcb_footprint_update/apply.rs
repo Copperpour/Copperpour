@@ -1,7 +1,6 @@
 use super::library_footprint::{LibraryFootprint, ReplacementFootprint};
 use super::normalize::{
-    degrees_in_turn, field_text, normalized_field_for_compare, normalized_items,
-    planned_changed_domains,
+    field_text, normalized_field_for_compare, normalized_items, planned_changed_domains,
 };
 use super::plan::{ChangedDomain, PreservedState};
 use crate::tools::library_footprint::{
@@ -9,6 +8,7 @@ use crate::tools::library_footprint::{
 };
 use anyhow::{bail, Context, Result};
 use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::transform::within_a_turn;
 use copperpour_sexp::layers::{flip_layer, CopperStack};
 use prost::Message;
 use serde::Serialize;
@@ -795,7 +795,7 @@ pub(in crate::tools) fn transform_library_property(
     };
     // KiCad keeps the angle as placed and turns keep-upright text itself.
     attributes.angle = Some(kiapi::common::types::Angle {
-        value_degrees: degrees_in_turn(local_angle + footprint_rotation),
+        value_degrees: within_a_turn(local_angle + footprint_rotation),
     });
     if let Some(stack) = mirror {
         attributes.mirrored = !attributes.mirrored;

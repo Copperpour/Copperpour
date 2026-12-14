@@ -680,18 +680,16 @@ pub(super) fn power_corridor_crossings(
                 || near(anchor)
                 || wires.iter().any(|wire| {
                     point_on_segment(tip.0, tip.1, wire.x1, wire.y1, wire.x2, wire.y2, TOLERANCE)
-                        && [(wire.x1, wire.y1), (wire.x2, wire.y2)]
-                            .into_iter()
-                            .any(|(x, y)| {
-                                !near((x, y))
-                                    && if tip.0 == end.0 {
-                                        (x - tip.0).abs() <= TOLERANCE
-                                            && (y - tip.1).signum() == (end.1 - tip.1).signum()
-                                    } else {
-                                        (y - tip.1).abs() <= TOLERANCE
-                                            && (x - tip.0).signum() == (end.0 - tip.0).signum()
-                                    }
-                            })
+                        && wire.ends().into_iter().any(|(x, y)| {
+                            !near((x, y))
+                                && if tip.0 == end.0 {
+                                    (x - tip.0).abs() <= TOLERANCE
+                                        && (y - tip.1).signum() == (end.1 - tip.1).signum()
+                                } else {
+                                    (y - tip.1).abs() <= TOLERANCE
+                                        && (x - tip.0).signum() == (end.0 - tip.0).signum()
+                                }
+                        })
                 })
                 || no_connects.iter().copied().any(near)
             {

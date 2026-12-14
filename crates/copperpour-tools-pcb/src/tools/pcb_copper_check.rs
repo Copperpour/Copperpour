@@ -18,7 +18,7 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use anyhow::Context;
-use copperpour_ipc::builders::{any_is, nm_to_mm, vec2};
+use copperpour_ipc::builders::{any_is, is_copper_layer, nm_to_mm, vec2};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::gen::kiapi;
 use copperpour_ipc::transform::{placement_xforms, transform_polygon, Xform};
@@ -560,7 +560,7 @@ fn test_copper(
         .layers
         .iter()
         .filter_map(|layer| BoardLayer::try_from(layer.id).ok())
-        .filter(|layer| is_copper(*layer))
+        .filter(|layer| is_copper_layer(*layer))
         .collect();
     anyhow::ensure!(
         !copper.is_empty(),
@@ -936,7 +936,7 @@ fn pads_of(
                     .layers
                     .iter()
                     .filter_map(|layer| BoardLayer::try_from(*layer).ok())
-                    .filter(|layer| is_copper(*layer))
+                    .filter(|layer| is_copper_layer(*layer))
                     .collect()
             })
             .unwrap_or_default();
@@ -966,11 +966,6 @@ fn decode_all<M: Message + Default>(
 
 fn kiid(id: &Option<kiapi::common::types::Kiid>) -> String {
     id.as_ref().map(|id| id.value.clone()).unwrap_or_default()
-}
-
-fn is_copper(layer: BoardLayer) -> bool {
-    let value = layer as i32;
-    (BoardLayer::BlFCu as i32..=BoardLayer::BlBCu as i32).contains(&value)
 }
 
 fn layer_label(layer: BoardLayer) -> String {

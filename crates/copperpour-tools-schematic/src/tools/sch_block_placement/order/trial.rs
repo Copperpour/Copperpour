@@ -6,13 +6,14 @@ use crate::tools::sch_block_placement::{
     candidate::to_source,
     inventory::Point,
     poses::{span, MAX_CONNECTOR_RUN, MIN_WIRE},
-    topology::{coincides, endpoints, length},
+    topology::length,
 };
+use crate::tools::sch_connectivity::same_schematic_point;
 use crate::tools::sch_page_fit::SheetBounds;
 use crate::tools::sch_wire_runs::measure_wire_runs;
 use crate::tools::sch_wiring::{draw_route, ordered_route_paths, RouteGuard};
 use copperpour_sexp::geometry::round6;
-use copperpour_sexp::schematic::{extract_junctions, extract_wires, SymbolBounds};
+use copperpour_sexp::schematic::{extract_junctions, extract_wires, SymbolBounds, Wire};
 use copperpour_sexp::{parse_sexp, SexpNode};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -230,8 +231,9 @@ fn measured_boundary(
     let (length_mm, ids) = runs
         .runs_with_wire_ids()
         .find_map(|([p, q], length, ids)| {
-            ((coincides(p, a) && coincides(q, b)) || (coincides(p, b) && coincides(q, a)))
-                .then_some((length, ids))
+            ((same_schematic_point(p, a) && same_schematic_point(q, b))
+                || (same_schematic_point(p, b) && same_schematic_point(q, a)))
+            .then_some((length, ids))
         })
         .ok_or("no complete drawn boundary run")?;
     if ids.into_iter().collect::<BTreeSet<_>>() != *new_ids {
@@ -249,7 +251,7 @@ fn measured_boundary(
                 .as_deref()
                 .is_some_and(|uuid| new_ids.contains(uuid))
         })
-        .map(endpoints)
+        .map(Wire::ends)
         .collect();
     Ok((segments, length_mm))
 }

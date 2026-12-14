@@ -745,9 +745,7 @@ pub(crate) async fn handle_move_schematic_label(
 ) -> anyhow::Result<CallToolResult> {
     let sch_path = get_path(args, "schematic")?;
     let coordinate = |key| {
-        let raw = require_f64(args, key)?;
-        // Like KiCad, write zero without a sign when rounding crosses zero.
-        let rounded = (raw * 10_000.0).round() / 10_000.0 + 0.0;
+        let rounded = copperpour_sexp::schematic::schematic_resolution(require_f64(args, key)?);
         if rounded.abs() > MAX_LABEL_COORDINATE_MM {
             return Err(crate::tools::invalid_arg(
                 key,

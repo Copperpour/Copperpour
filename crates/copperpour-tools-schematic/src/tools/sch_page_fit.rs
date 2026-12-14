@@ -6,7 +6,7 @@ use crate::{mcp::protocol::CallToolResult, tool};
 use copperpour_sexp::{
     bounds::Bbox,
     drawing_sheet::DrawingArea,
-    geometry::round6,
+    geometry::{point_segment_distance, round6},
     parse_sexp,
     schematic::{
         find_lib_symbol, parse_lib_pin, read_schematic, symbol_instance,
@@ -408,19 +408,12 @@ pub(super) fn stroked_segment_intersects(
             y.clamp(bounds.min_y, bounds.max_y),
         )
     };
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let length2 = dx * dx + dy * dy;
     let distance = |(x, y): Point, (u, v): Point| (x - u).hypot(y - v);
     bounds.segment_enters(a, b)
         || [a, b].into_iter().any(|p| distance(p, closest(p)) < radius)
-        || corners(bounds).into_iter().any(|p| {
-            let at = if length2 == 0.0 {
-                0.0
-            } else {
-                (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
-            };
-            distance(p, (a.0 + at * dx, a.1 + at * dy)) < radius
-        })
+        || corners(bounds)
+            .into_iter()
+            .any(|p| point_segment_distance(p, a, b) < radius)
 }
 
 fn corners(b: SymbolBounds) -> [Point; 4] {

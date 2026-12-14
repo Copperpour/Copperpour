@@ -1110,6 +1110,6 @@ fn objects<'a>(tree: &'a SexpNode, kind: &str) -> BTreeMap<&'a str, &'a SexpNode
 #[cfg(unix)]
 fn wire_metrics(tree: &SexpNode) -> (usize, i64) {
     let wires = extract_wires(tree);
-    let mm: f64 = wires.iter().map(|w| (w.x2 - w.x1).hypot(w.y2 - w.y1)).sum();
+    let mm: f64 = wires.iter().map(|w| w.length()).sum();
     (wires.len(), (mm * 100.0).round() as i64)
 }

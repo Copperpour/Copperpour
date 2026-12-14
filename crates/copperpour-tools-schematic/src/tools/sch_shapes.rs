@@ -21,7 +21,7 @@ use crate::tools::sch_texts::{commit_checked, read_parsed};
 use crate::tools::sch_wiring::find_first_symbol_instance;
 use crate::tools::{get_path, invalid_arg, ToolContext, ToolDef};
 use copperpour_sexp::geometry::{transform_pin, PinTransform};
-use copperpour_sexp::schematic::SymbolBounds;
+use copperpour_sexp::schematic::{schematic_resolution, SymbolBounds};
 use copperpour_sexp::writer::{find_direct_child_blocks, new_uuid};
 use copperpour_sexp::{
     parse_sexp, DocumentRevision, ItemAnchor, ItemChange, ItemId, SchematicCommand, SexpNode,
@@ -31,10 +31,6 @@ use std::path::Path;
 
 const ADD: &str = "add_schematic_shapes";
 const LIST: &str = "list_schematic_shapes";
-
-/// KiCad's schematic unit is 100 nm, so it saves a coordinate to four decimals
-/// of a millimetre: 1.123456 reads back as 1.1235.
-const DECIMALS: f64 = 10_000.0;
 
 /// The largest coordinate KiCad holds: `i32::MAX` units of 100 nm.
 const MAX_MM: f64 = 214_748.364_7;
@@ -287,11 +283,13 @@ enum Fill {
 }
 
 /// `value` as KiCad will hold it, rounded to its 100 nm unit, or why not.
+/// KiCad saves a coordinate to four decimals of a millimetre: 1.123456 reads
+/// back as 1.1235.
 pub(super) fn millimetres(value: &Value, field: &str) -> Result<f64, CallToolResult> {
     let raw = value
         .as_f64()
         .ok_or_else(|| invalid_arg(field, "missing or not a number"))?;
-    let rounded = (raw * DECIMALS).round() / DECIMALS + 0.0;
+    let rounded = schematic_resolution(raw);
     if !rounded.is_finite() || rounded.abs() > MAX_MM {
         return Err(invalid_arg(
             field,
