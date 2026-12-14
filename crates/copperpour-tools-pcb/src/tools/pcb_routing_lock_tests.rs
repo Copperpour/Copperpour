@@ -557,7 +557,7 @@ async fn a_lost_begin_commit_reply_is_uncertain_with_no_update_sent() {
 /// that the locked items are still on the board and locked. The output files
 /// are kept and their folder printed.
 /// KICAD_API_SOCKET=... COPPERPOUR_LIVE_ROUTING_BOARD=... [FREEROUTING_JAR=...]
-/// cargo test -p copperpour-tools-pcb --locked live_routing_lock_round_trip -- --ignored --nocapture
+/// cargo test -p copperpour-tools-pcb --locked --features freerouting live_routing_lock_round_trip -- --ignored --nocapture
 #[tokio::test]
 #[ignore = "requires a running KiCad GUI with its IPC API enabled and a disposable board"]
 async fn live_routing_lock_round_trip() {
@@ -565,12 +565,27 @@ async fn live_routing_lock_round_trip() {
         std::env::var("COPPERPOUR_LIVE_ROUTING_BOARD")
             .expect("name a disposable open board, never a user's design"),
     );
-    let handler = crate::test_handler(crate::tools::ServerConfig {
-        ipc_address: std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET"),
-        kicad_cli: std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".into()),
-        eager_toolsets: true,
-        ..Default::default()
-    })
+    // The route step calls Freerouting through its registered tool.
+    #[cfg(feature = "freerouting")]
+    let extra = vec![(
+        copperpour_tool_api::router::ToolsetMeta {
+            name: "integration",
+            description: "integration",
+            category: "integration",
+        },
+        copperpour_routing::autorouting::freerouting::tools(),
+    )];
+    #[cfg(not(feature = "freerouting"))]
+    let extra = Vec::new();
+    let handler = crate::test_handler_with(
+        crate::tools::ServerConfig {
+            ipc_address: std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET"),
+            kicad_cli: std::env::var("KICAD_CLI").unwrap_or_else(|_| "kicad-cli".into()),
+            eager_toolsets: true,
+            ..Default::default()
+        },
+        extra,
+    )
     .await
     .unwrap();
     let out = tempfile::tempdir().unwrap().keep();

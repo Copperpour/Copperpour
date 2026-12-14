@@ -25,6 +25,18 @@ pub(crate) use tool;
 pub(crate) async fn test_handler(
     config: copperpour_tool_api::tools::ServerConfig,
 ) -> anyhow::Result<copperpour_tool_api::mcp::handler::McpHandler> {
+    test_handler_with(config, Vec::new()).await
+}
+
+/// The PCB toolsets plus `extra`, for a test that calls another crate's tool.
+#[cfg(test)]
+pub(crate) async fn test_handler_with(
+    config: copperpour_tool_api::tools::ServerConfig,
+    extra: Vec<(
+        copperpour_tool_api::router::ToolsetMeta,
+        Vec<copperpour_tool_api::tools::ToolDef>,
+    )>,
+) -> anyhow::Result<copperpour_tool_api::mcp::handler::McpHandler> {
     use copperpour_tool_api::hooks::NoopServerHooks;
     use copperpour_tool_api::mcp::handler::McpHandler;
     use copperpour_tool_api::router::{DynamicCatalogue, ToolRouter, ToolsetMeta};
@@ -107,7 +119,10 @@ pub(crate) async fn test_handler(
                 },
                 tools::verification::tools(),
             ),
-        ],
+        ]
+        .into_iter()
+        .chain(extra)
+        .collect(),
         Vec::new(),
     )?);
     let router = Arc::new(ToolRouter::from_catalogue(catalogue));
