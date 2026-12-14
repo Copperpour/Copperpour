@@ -473,9 +473,11 @@ impl Drawn {
 }
 
 /// The string KiCad shows for the escaped one it writes (`UnescapeString`,
-/// `common/string_utils.cpp`): `{slash}` is `/`, and markup and variables
-/// keep their braces.
-fn unescape(text: &str) -> String {
+/// `common/string_utils.cpp`): a known brace escape becomes its character,
+/// so `{slash}` is `/`, and the text inside other braces is decoded the same
+/// way. Formatting (`~{…}`, `_{…}`, `^{…}`) and variables (`${…}`) keep their
+/// braces. There is no nesting limit; a caller that needs one checks first.
+pub fn unescape(text: &str) -> String {
     let source: Vec<char> = text.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -1628,6 +1630,10 @@ mod tests {
         assert_eq!(unescape("A{lt}B{gt}{dblquote}"), "A<B>\"");
         assert_eq!(unescape("~{RESET}"), "~{RESET}");
         assert_eq!(unescape("${REF}"), "${REF}");
+        assert_eq!(unescape("~{slash}"), "~{slash}");
+        assert_eq!(unescape("${slash}"), "${slash}");
+        assert_eq!(unescape("^{slash}"), "^{slash}");
+        assert_eq!(unescape("_{slash}"), "_{slash}");
         assert_eq!(unescape("{unknown}"), "{unknown}");
         assert_eq!(unescape("open{"), "open{");
     }

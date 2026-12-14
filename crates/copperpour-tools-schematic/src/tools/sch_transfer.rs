@@ -7,7 +7,7 @@ use super::{cli, invalid_arg, ToolContext, ToolDef};
 use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::tool;
 use anyhow::{ensure, Context, Result};
-use copperpour_sexp::writer::{find_balanced_block, find_direct_child_blocks};
+use copperpour_sexp::writer::{find_balanced_block, find_direct_child_blocks, quote_string};
 use copperpour_sexp::{
     apply_edits, parse_sexp, read_consistent, FileTransition, SexpEdit, SexpNode,
 };
@@ -917,8 +917,9 @@ impl Plan {
             collect_uuids(&tree, &mut moved_ids)?;
             let mut transferred = translate(block, request.offset_x_mm, request.offset_y_mm)?;
             if kind == "symbol" {
-                let reference =
-                    property(&tree, "Reference").context("Moved symbol lacks Reference")?;
+                let reference = tree
+                    .property_value("Reference")
+                    .context("Moved symbol lacks Reference")?;
                 ensure!(
                     !reference.contains('?') && !reference.is_empty(),
                     "Annotate symbol {uuid} before transfer"
@@ -966,7 +967,8 @@ impl Plan {
         for path in instances.values().collect::<BTreeSet<_>>() {
             let tree = parse_sexp(&documents[path].before)?;
             for symbol in tree.find_all("symbol") {
-                if property(symbol, "Reference")
+                if symbol
+                    .property_value("Reference")
                     .is_some_and(|reference| moved_references.contains(reference))
                 {
                     ensure!(*path == source_path && symbol.find_str("uuid").is_some_and(|uuid| selected.contains(uuid)),
@@ -1363,7 +1365,9 @@ fn collect_hierarchy(
         "Conflicting hierarchy instance {instance}"
     );
     for sheet in tree.find_all("sheet") {
-        let file = property(sheet, "Sheetfile").context("Sheet lacks Sheetfile")?;
+        let file = sheet
+            .property_value("Sheetfile")
+            .context("Sheet lacks Sheetfile")?;
         ensure!(
             !file.contains("${") && Path::new(file).is_relative(),
             "Variable/absolute sheet paths are unsupported"
@@ -1412,14 +1416,6 @@ fn inherited_sim_exclusion(
     Ok(excluded)
 }
 
-fn property<'a>(tree: &'a SexpNode, name: &str) -> Option<&'a str> {
-    tree.find_all("property")
-        .into_iter()
-        .find(|node| node.get(1).and_then(SexpNode::as_str) == Some(name))?
-        .get(2)?
-        .as_str()
-}
-
 fn collect_uuids(tree: &SexpNode, ids: &mut BTreeSet<String>) -> Result<()> {
     if tree.head() == Some("uuid") {
         let uuid = tree
@@ -1447,18 +1443,6 @@ fn object_blocks(source: &str) -> Result<BTreeMap<String, (usize, usize)>> {
         }
     }
     Ok(items)
-}
-
-fn quote(value: &str) -> String {
-    format!(
-        "\"{}\"",
-        value
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-            .replace('\r', "\\r")
-            .replace('\t', "\\t")
-    )
 }
 
 fn translate(block: &str, dx: f64, dy: f64) -> Result<String> {
@@ -1550,7 +1534,7 @@ fn move_instance(
         edits.push(SexpEdit::replace(
             offset,
             end,
-            format!("(path {} {tail})", quote(new)),
+            format!("(path {} {tail})", quote_string(new)),
         ));
     }
     Ok(apply_edits(block.to_owned(), edits))
@@ -1670,7 +1654,7 @@ fn move_pcb_paths(
                     edits.push(SexpEdit::replace(
                         start + from,
                         start + to,
-                        format!("(path {})", quote(new)),
+                        format!("(path {})", quote_string(new)),
                     ));
                 }
                 // A root-to-root move can keep the root-relative path text
@@ -1728,9 +1712,13 @@ fn update_pcb_sheet_metadata(
                 *found = true;
                 if node.get(index).and_then(SexpNode::as_str) != Some(value.as_str()) {
                     let replacement = if legacy {
-                        format!("(property {} {})", quote(property), quote(value))
+                        format!(
+                            "(property {} {})",
+                            quote_string(property),
+                            quote_string(value)
+                        )
                     } else {
-                        format!("({field} {})", quote(value))
+                        format!("({field} {})", quote_string(value))
                     };
                     edits.push(SexpEdit::replace(start + from, start + to, replacement));
                 }
@@ -1743,7 +1731,7 @@ fn update_pcb_sheet_metadata(
                     footprint.find(field).is_none(),
                     "Cannot locate exact PCB {field}"
                 );
-                missing.push_str(&format!(" ({field} {})", quote(value)));
+                missing.push_str(&format!(" ({field} {})", quote_string(value)));
             }
         }
         if !missing.is_empty() {
@@ -1887,9 +1875,9 @@ fn move_pcb_net_names(
                 "Unsupported PCB net encoding for {name:?}"
             );
             let replacement = if let Some(id) = id {
-                format!("(net {id} {})", quote(new))
+                format!("(net {id} {})", quote_string(new))
             } else {
-                format!("({tag} {})", quote(new))
+                format!("({tag} {})", quote_string(new))
             };
             edits.push(SexpEdit::replace(start, end, replacement));
         }
@@ -2947,7 +2935,7 @@ pub mod test_support {
                     let changed = if node.find_str("path") == Some(first_path) {
                         block
                             .replace(
-                                &format!("(path {})", quote(first_path)),
+                                &format!("(path {})", quote_string(first_path)),
                                 &format!("(path \"/{RESISTOR}\")"),
                             )
                             .replace(
@@ -3280,7 +3268,7 @@ mod tests {
             "Datasheet",
             "Description",
         ] {
-            assert_eq!(property(symbol, field), property(moved, field));
+            assert_eq!(symbol.property_value(field), moved.property_value(field));
         }
         for field in ["unit", "dnp", "in_bom", "on_board", "exclude_from_sim"] {
             assert_eq!(symbol.find_str(field), moved.find_str(field));
@@ -4135,7 +4123,7 @@ mod tests {
                 "(kicad_pcb {})",
                 paths
                     .iter()
-                    .map(|path| format!("(footprint \"resistor\" (path {}))", quote(path)))
+                    .map(|path| format!("(footprint \"resistor\" (path {}))", quote_string(path)))
                     .collect::<String>()
             )
         };
@@ -4721,7 +4709,7 @@ mod tests {
                 .replacen(
                     &format!(
                         "(sheetname {})",
-                        quote(old_fp.find_str("sheetname").unwrap())
+                        quote_string(old_fp.find_str("sheetname").unwrap())
                     ),
                     "(sheetname \"/Logic regulator/\")",
                     1,
@@ -4729,7 +4717,7 @@ mod tests {
                 .replacen(
                     &format!(
                         "(sheetfile {})",
-                        quote(old_fp.find_str("sheetfile").unwrap())
+                        quote_string(old_fp.find_str("sheetfile").unwrap())
                     ),
                     "(sheetfile \"logic.kicad_sch\")",
                     1,

@@ -988,7 +988,7 @@ async fn sheet_split_accepts_either_name_of_an_approved_rail() {
     let (x, y, _) = tree
         .find_all("symbol")
         .into_iter()
-        .find(|symbol| super::super::property(symbol, "Reference") == Some("#PWR03"))
+        .find(|symbol| symbol.property_value("Reference") == Some("#PWR03"))
         .and_then(copperpour_sexp::schematic::parse_at)
         .unwrap();
     let added = success(
@@ -1090,7 +1090,7 @@ async fn sheet_split_native_preserves_the_uncut_project_and_linked_board() {
                 let footprint = pcb
                     .find_all("footprint")
                     .into_iter()
-                    .find(|f| super::super::property(f, "Reference") == Some(reference))
+                    .find(|f| f.property_value("Reference") == Some(reference))
                     .unwrap();
                 assert_eq!(
                     footprint.find_str("path").unwrap(),

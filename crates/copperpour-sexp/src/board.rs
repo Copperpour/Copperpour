@@ -296,7 +296,7 @@ pub fn zones(tree: &SexpNode) -> Scan<ZoneOutline> {
             let points: Vec<(f64, f64)> = pts
                 .find_all("xy")
                 .into_iter()
-                .map(coordinate_pair)
+                .map(SexpNode::finite_pair)
                 .collect::<Option<Vec<_>>>()?;
             if points.len() < 3 {
                 return None; // fewer than 3 vertices encloses no area
@@ -614,10 +614,7 @@ fn pts_bbox(node: &SexpNode) -> Option<(f64, f64, f64, f64)> {
     let pts = node.find("pts")?;
     let mut acc: Option<(f64, f64, f64, f64)> = None;
     for xy in pts.find_all("xy") {
-        let (x, y) = (xy.get_f64(1)?, xy.get_f64(2)?);
-        if !x.is_finite() || !y.is_finite() {
-            return None;
-        }
+        let (x, y) = xy.finite_pair()?;
         acc = Some(match acc {
             None => (x, y, x, y),
             Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
@@ -626,17 +623,10 @@ fn pts_bbox(node: &SexpNode) -> Option<(f64, f64, f64, f64)> {
     acc
 }
 
-/// `(tag x y)` as a finite coordinate pair, or `None` — never a zero-filled
-/// stand-in (see the module docs).
-fn coordinate_pair(node: &SexpNode) -> Option<(f64, f64)> {
-    let (x, y) = (node.get_f64(1)?, node.get_f64(2)?);
-    (x.is_finite() && y.is_finite()).then_some((x, y))
-}
-
 /// A coordinate pair with no omitted or trailing fields.
 pub fn exact_coordinate_pair(node: &SexpNode) -> Option<(f64, f64)> {
     (node.children()?.len() == 3)
-        .then(|| coordinate_pair(node))
+        .then(|| node.finite_pair())
         .flatten()
 }
 
@@ -661,7 +651,7 @@ fn exact_outline_arc(node: &SexpNode) -> Option<ZoneOutlineElement> {
 }
 
 fn point(node: &SexpNode, tag: &str) -> Option<(f64, f64)> {
-    coordinate_pair(node.find(tag)?)
+    node.find(tag)?.finite_pair()
 }
 
 /// The board's top-level net table (`(net N "NAME")` direct children), which
@@ -833,7 +823,7 @@ pub fn footprint_courtyard(fp: &SexpNode) -> Option<FootprintCourtyard> {
                 let mut local_acc: Option<(f64, f64, f64, f64)> = None;
                 for pad in &pads {
                     let at = pad.find("at")?;
-                    let (lx, ly) = coordinate_pair(at)?;
+                    let (lx, ly) = at.finite_pair()?;
                     let angle = match at.get(3) {
                         Some(_) => {
                             let angle = at.get_f64(3)?;
@@ -1060,10 +1050,7 @@ fn fp_shape_bbox(node: &SexpNode, head: &str) -> Option<(f64, f64, f64, f64)> {
             let pts = node.find("pts")?;
             let mut acc: Option<(f64, f64, f64, f64)> = None;
             for xy in pts.find_all("xy") {
-                let (x, y) = (xy.get_f64(1)?, xy.get_f64(2)?);
-                if !x.is_finite() || !y.is_finite() {
-                    return None;
-                }
+                let (x, y) = xy.finite_pair()?;
                 acc = Some(merge_bbox(acc, (x, y, x, y)));
             }
             acc
@@ -1502,7 +1489,7 @@ fn footprint_edge_graphics(
                             "an fp_poly with arcs, which this reading does not chain".into()
                         );
                     }
-                    corners.push(coordinate_pair(vertex).ok_or_else(unreadable)?);
+                    corners.push(vertex.finite_pair().ok_or_else(unreadable)?);
                 }
                 if corners.len() > 1 && corners.first() == corners.last() {
                     corners.pop();

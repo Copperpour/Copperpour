@@ -517,14 +517,6 @@ fn sheet_path_matches(instance_path: &str, sheet_path: &str, is_root: bool) -> b
         || instance_path.trim_end_matches('/') == sheet_path.trim_end_matches('/')
 }
 
-fn sexp_property<'a>(node: &'a SexpNode, name: &str) -> Option<&'a str> {
-    node.find_all("property")
-        .into_iter()
-        .find(|property| property.get(1).and_then(SexpNode::as_str) == Some(name))
-        .and_then(|property| property.get(2))
-        .and_then(SexpNode::as_str)
-}
-
 /// Resolve a placed symbol's reference for one sheet placement in this
 /// hierarchy, matching KiCad's instance lookup order:
 /// 1. an `(instances)` entry matching both this project name and this sheet path;
@@ -568,7 +560,7 @@ fn resolve_symbol_reference<'a>(
     exact_project_match
         .or(any_project_match)
         .or(first_instance_ref)
-        .or_else(|| sexp_property(symbol, "Reference"))
+        .or_else(|| symbol.property_value("Reference"))
 }
 
 pub(super) fn apply_saved_symbol_flags(
@@ -648,7 +640,7 @@ pub(super) fn apply_saved_symbol_flags(
                 else {
                     continue;
                 };
-                let Some(sheet_file) = sexp_property(sheet, "Sheetfile") else {
+                let Some(sheet_file) = sheet.property_value("Sheetfile") else {
                     continue;
                 };
                 let child_key = canonical_or_raw(&parent.join(sheet_file));

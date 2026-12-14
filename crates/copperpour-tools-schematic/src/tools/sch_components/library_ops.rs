@@ -2,8 +2,8 @@
 
 use super::deletion::ComponentDeleteTargetError;
 use super::properties::{
-    dnp_property_refusal, escape_property_text, is_dnp_property, is_reserved_property,
-    set_property_value, PropertyWriteError,
+    dnp_property_refusal, is_dnp_property, is_reserved_property, set_property_value,
+    PropertyWriteError,
 };
 use super::readback::{
     commit_verified_component_mutation, component_target_from_source, copy_component_observation,
@@ -25,8 +25,9 @@ use copperpour_sexp::{
     parse_sexp,
     schematic::{extract_symbol_instances, read_schematic},
     writer::{
-        apply_edits, direct_children_with_tag, find_balanced_block, find_block_starts,
-        find_direct_child_blocks, read_consistent, write_atomic_if_unchanged, SexpEdit,
+        apply_edits, direct_children_with_tag, escape_string, find_balanced_block,
+        find_block_starts, find_direct_child_blocks, read_consistent, write_atomic_if_unchanged,
+        SexpEdit,
     },
     SchematicCommand,
 };
@@ -697,7 +698,7 @@ pub(super) async fn handle_replace_component(
 
     // Replace the library ID in every selected unit (#182). KiCad uses
     // lib_name instead of lib_id when a placement has a sheet-local alias.
-    let lib_id_field = format!("(lib_id \"{}\")", escape_property_text(&new_lib_id));
+    let lib_id_field = format!("(lib_id \"{}\")", escape_string(&new_lib_id));
     let mut edits = Vec::new();
     let mut old_lib_ids = Vec::new();
     for (start, end) in &blocks {

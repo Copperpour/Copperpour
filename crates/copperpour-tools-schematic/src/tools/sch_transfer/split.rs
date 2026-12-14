@@ -167,7 +167,7 @@ impl<'a> StagedBoundary<'a> {
             .into_iter()
             .filter_map(|symbol| {
                 let uuid = symbol.find_str("uuid")?;
-                let reference = super::property(symbol, "Reference")?;
+                let reference = symbol.property_value("Reference")?;
                 (selected.contains(uuid) && !crate::tools::is_power_symbol_reference(reference))
                     .then_some(SymbolId {
                         uuid,

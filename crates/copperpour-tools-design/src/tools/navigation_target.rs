@@ -393,15 +393,9 @@ fn collect_uuid_objects(
             kiid: kiid.to_string(),
             object_type: object_type(editor, head),
             human_reference: match editor {
-                IpcEditorKind::Schematic if head == "symbol" => node
-                    .find_all("property")
-                    .into_iter()
-                    .find(|property| {
-                        property.get(1).and_then(SexpNode::as_str) == Some("Reference")
-                    })
-                    .and_then(|property| property.get(2))
-                    .and_then(SexpNode::as_str)
-                    .map(str::to_string),
+                IpcEditorKind::Schematic if head == "symbol" => {
+                    node.property_value("Reference").map(str::to_string)
+                }
                 IpcEditorKind::Pcb if head == "footprint" => footprint_reference(node),
                 _ => None,
             },

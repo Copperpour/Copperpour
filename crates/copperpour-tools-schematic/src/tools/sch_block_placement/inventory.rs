@@ -48,12 +48,7 @@ impl Part<'_> {
     }
 
     pub(super) fn library_reference(&self) -> Option<&str> {
-        self.lib
-            .find_all("property")
-            .into_iter()
-            .find(|p| p.get(1).and_then(SexpNode::as_str) == Some("Reference"))?
-            .get(2)?
-            .as_str()
+        self.lib.property_value("Reference")
     }
 
     pub fn is_connector(&self) -> bool {

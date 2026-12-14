@@ -70,9 +70,8 @@ pub fn rule_area_outline(node: &SexpNode) -> Option<Vec<(f64, f64)>> {
         .iter()
         .skip(1)
         .map(|point| {
-            let x = point.get_f64(1)?;
-            let y = point.get_f64(2)?;
-            (point.head() == Some("xy") && x.is_finite() && y.is_finite()).then_some((x, y))
+            let (x, y) = point.finite_pair()?;
+            (point.head() == Some("xy")).then_some((x, y))
         })
         .collect::<Option<_>>()?;
     if outline.first() == outline.last() {
@@ -1231,15 +1230,7 @@ pub fn symbol_instance(node: &SexpNode) -> Option<SymbolInstance> {
         .map(|s| s == "y" || s == "xy")
         .unwrap_or(false);
 
-    let prop = |name: &str| -> String {
-        node.find_all("property")
-            .iter()
-            .find(|p| p.get(1).and_then(|n| n.as_str()) == Some(name))
-            .and_then(|p| p.get(2))
-            .and_then(|n| n.as_str())
-            .unwrap_or("")
-            .to_string()
-    };
+    let prop = |name: &str| node.property_value(name).unwrap_or("").to_string();
 
     let uuid = node
         .find("uuid")

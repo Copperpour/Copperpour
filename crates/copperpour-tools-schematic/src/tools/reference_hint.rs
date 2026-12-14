@@ -96,13 +96,7 @@ fn saved_reference_for(tree: &SexpNode, reference: &str) -> Option<String> {
         if symbol.find("lib_id").is_none() {
             continue;
         }
-        let saved = symbol
-            .find_all("property")
-            .into_iter()
-            .find(|p| p.get(1).and_then(SexpNode::as_str) == Some("Reference"))
-            .and_then(|p| p.get(2))
-            .and_then(SexpNode::as_str)
-            .map(str::to_string);
+        let saved = symbol.property_value("Reference").map(str::to_string);
         if saved.as_deref() == Some(reference) {
             return saved;
         }

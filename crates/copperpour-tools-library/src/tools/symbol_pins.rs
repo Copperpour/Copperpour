@@ -7,7 +7,6 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::footprint_metadata::quote_string;
 use crate::tools::library::{
     off_grid_pin_coordinate_warning, skip_sexp_token, ALLOWED_PIN_ELECTRICAL_TYPES,
 };
@@ -17,7 +16,8 @@ use crate::tools::symbol_rename::symbols;
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::writer::{
-    apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, SexpEdit,
+    apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, quote_string,
+    SexpEdit,
 };
 use serde_json::json;
 use std::path::Path;

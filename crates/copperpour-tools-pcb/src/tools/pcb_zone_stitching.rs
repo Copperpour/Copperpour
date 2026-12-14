@@ -1162,16 +1162,11 @@ fn item_net(item: &SexpNode, table: &HashMap<String, String>) -> Option<String> 
     }
 }
 
-fn xy(node: &SexpNode) -> Option<P> {
-    let (x, y) = (node.get_f64(1)?, node.get_f64(2)?);
-    (x.is_finite() && y.is_finite()).then_some((x, y))
-}
-
 /// A saved pad's optional `(offset x y)` or `(rect_delta x y)`: (0, 0) when
 /// it is absent, `None` when it is there but not two finite numbers, so the
 /// pad is skipped rather than drawn at the wrong place.
 fn saved_vector(node: Option<&SexpNode>) -> Option<P> {
-    node.map_or(Some((0.0, 0.0)), xy)
+    node.map_or(Some((0.0, 0.0)), SexpNode::finite_pair)
 }
 
 /// Whether a pad's size, as written, is a drawable one: both sides finite and
@@ -1192,12 +1187,12 @@ fn pts_ring(pts: &SexpNode) -> Option<Vec<P>> {
     let mut ring = Vec::new();
     for child in pts.children()?.iter().skip(1) {
         match child.head() {
-            Some("xy") => ring.push(xy(child)?),
+            Some("xy") => ring.push(child.finite_pair()?),
             Some("arc") => {
                 let (points, _) = arc_chords(
-                    xy(child.find("start")?)?,
-                    xy(child.find("mid")?)?,
-                    xy(child.find("end")?)?,
+                    child.find("start")?.finite_pair()?,
+                    child.find("mid")?.finite_pair()?,
+                    child.find("end")?.finite_pair()?,
                 );
                 ring.extend(points);
             }
@@ -1247,9 +1242,9 @@ fn saved_model(content: &str, net: &str) -> anyhow::Result<Model> {
     for arc in tree.find_all("arc") {
         let parsed = (|| {
             let ends = (
-                xy(arc.find("start")?)?,
-                xy(arc.find("mid")?)?,
-                xy(arc.find("end")?)?,
+                arc.find("start")?.finite_pair()?,
+                arc.find("mid")?.finite_pair()?,
+                arc.find("end")?.finite_pair()?,
             );
             let width = arc
                 .find_f64("width")
@@ -1359,7 +1354,7 @@ fn saved_hidden(node: &SexpNode) -> bool {
 /// A saved graphic's outline as straight pieces in board coordinates, and
 /// whether it is closed; `None` for a shape it cannot read (a Bézier curve).
 fn saved_outline(node: &SexpNode, kind: &str, place: &dyn Fn(P) -> P) -> Option<(Vec<Edge>, bool)> {
-    let at = |key: &str| node.find(key).and_then(xy);
+    let at = |key: &str| node.find(key).and_then(SexpNode::finite_pair);
     match kind {
         "line" => Some((
             chain_edges(&[place(at("start")?), place(at("end")?)], false, 0.0),
@@ -1406,7 +1401,7 @@ fn saved_outline(node: &SexpNode, kind: &str, place: &dyn Fn(P) -> P) -> Option<
 /// front/inner/back mode), as KiCad writes a via whose diameter differs by
 /// layer.
 fn saved_via(copper: &[String], via: &SexpNode, table: &HashMap<String, String>) -> Option<Via> {
-    let at = xy(via.find("at")?)?;
+    let at = via.find("at")?.finite_pair()?;
     let positive = |v: f64| v.is_finite() && v > 0.0;
     let size = via.find_f64("size").filter(|v| positive(*v))?;
     let drill = via.find_f64("drill").filter(|v| positive(*v))?;
@@ -1697,7 +1692,7 @@ fn custom_pad_extent(pad: &SexpNode, anchor: P) -> (PadShape, P) {
                 for child in children {
                     match child.head() {
                         Some("xy" | "start" | "end" | "mid") => {
-                            if let Some((x, y)) = xy(child) {
+                            if let Some((x, y)) = child.finite_pair() {
                                 half.0 = half.0.max(x.abs() + width / 2.0);
                                 half.1 = half.1.max(y.abs() + width / 2.0);
                             }
@@ -1713,8 +1708,8 @@ fn custom_pad_extent(pad: &SexpNode, anchor: P) -> (PadShape, P) {
         // whole circle.
         for circle in primitives.find_all("gr_circle") {
             if let (Some(c), Some(e)) = (
-                circle.find("center").and_then(xy),
-                circle.find("end").and_then(xy),
+                circle.find("center").and_then(SexpNode::finite_pair),
+                circle.find("end").and_then(SexpNode::finite_pair),
             ) {
                 let r = dist(c, e) + circle.find_f64("width").unwrap_or(0.0) / 2.0;
                 half.0 = half.0.max(c.0.abs() + r);
@@ -1726,9 +1721,9 @@ fn custom_pad_extent(pad: &SexpNode, anchor: P) -> (PadShape, P) {
         // and 180°). Reach every point along it, chord error included.
         for arc in primitives.find_all("gr_arc") {
             if let (Some(s), Some(m), Some(e)) = (
-                arc.find("start").and_then(xy),
-                arc.find("mid").and_then(xy),
-                arc.find("end").and_then(xy),
+                arc.find("start").and_then(SexpNode::finite_pair),
+                arc.find("mid").and_then(SexpNode::finite_pair),
+                arc.find("end").and_then(SexpNode::finite_pair),
             ) {
                 let (points, sag) = arc_chords(s, m, e);
                 let reach = arc.find_f64("width").unwrap_or(0.0) / 2.0 + sag;

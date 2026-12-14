@@ -113,10 +113,7 @@ pub(crate) fn route_between_pins<'a>(
         if positions.len() > 1 {
             // The position can be unreadable even when the reference is intact.
             let reference = symbol
-                .find_all("property")
-                .into_iter()
-                .find(|field| field.get(1).and_then(|name| name.as_str()) == Some("Reference"))
-                .and_then(|field| field.get(2)?.as_str())
+                .property_value("Reference")
                 .filter(|reference| !reference.is_empty())
                 .or_else(|| symbol.find_str("uuid"))
                 .unwrap_or("A placed symbol");

@@ -1239,12 +1239,7 @@ impl PinNetNames {
                 continue;
             };
             let off_board = node.find_str("on_board") == Some("no");
-            let lib_reference = lib
-                .find_all("property")
-                .into_iter()
-                .find(|property| property.get(1).and_then(SexpNode::as_str) == Some("Reference"))
-                .and_then(|property| property.get(2).and_then(SexpNode::as_str))
-                .unwrap_or_default();
+            let lib_reference = lib.property_value("Reference").unwrap_or_default();
             let unit_reference = notation.reference(lib, &instance.reference, instance.unit);
             let unannotated = instance.reference.is_empty() || instance.reference.ends_with('?');
             let pins: Vec<_> = pins_for_symbol(i, node, lib, instance.unit)

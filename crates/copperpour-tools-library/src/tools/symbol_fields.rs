@@ -4,7 +4,7 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::footprint_metadata::{indent_before, quote_string};
+use crate::tools::footprint_metadata::indent_before;
 use crate::tools::library::skip_sexp_token;
 use crate::tools::opt_string;
 use crate::tools::{invalid_arg, opt_str_list, ToolContext, ToolDef};
@@ -12,7 +12,7 @@ use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::schematic::schematic_resolution;
 use copperpour_sexp::writer::{
     apply_edits, edits_as_written_into, find_block_with_leading_whitespace,
-    find_direct_child_blocks, read_consistent, SexpEdit,
+    find_direct_child_blocks, quote_string, read_consistent, SexpEdit,
 };
 use copperpour_sexp::SexpNode;
 use serde_json::json;

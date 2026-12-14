@@ -245,11 +245,7 @@ fn walk_saved_sheet(
             .find_str("uuid")
             .ok_or_else(|| invalid("a sheet block has no uuid".to_string()))?;
         let sheetfile = sheet
-            .find_all("property")
-            .into_iter()
-            .find(|p| p.get(1).and_then(SexpNode::as_str) == Some("Sheetfile"))
-            .and_then(|p| p.get(2))
-            .and_then(SexpNode::as_str)
+            .property_value("Sheetfile")
             .ok_or_else(|| invalid(format!("sheet {uuid} has no Sheetfile")))?;
         let at = sheet.find("at");
         let (Some(x), Some(y)) = (

@@ -262,7 +262,7 @@ fn pts_bbox(pts: &SexpNode, to_board: Option<&dyn Fn(f64, f64) -> (f64, f64)>) -
     for element in pts.children()?.iter().skip(1) {
         let bb = match element.head() {
             Some("xy") => {
-                let p = place(pair(element)?);
+                let p = place(element.finite_pair()?);
                 (p.0, p.1, p.0, p.1)
             }
             Some("arc") => crate::geometry::arc_bbox(
@@ -366,13 +366,13 @@ fn footprint_bbox(fp: &SexpNode, out: &mut BoardItemBounds) -> Option<Bbox> {
 /// the footprint's included.
 pub fn pad_bbox(pad: &SexpNode, fx: f64, fy: f64, footprint_rot: f64) -> Option<Bbox> {
     let at = pad.find("at")?;
-    let (px, py) = (finite(at.get_f64(1)?)?, finite(at.get_f64(2)?)?);
+    let (px, py) = at.finite_pair()?;
     let angle = optional_finite_child(at, 3, 0.0)?;
     let (cx, cy) = crate::geometry::transform_pad(px, py, fx, fy, footprint_rot);
     let size = pad.find("size")?;
-    let (w, h) = (finite(size.get_f64(1)?)?, finite(size.get_f64(2)?)?);
+    let (w, h) = size.finite_pair()?;
     let (ox, oy) = match pad.find("drill").and_then(|drill| drill.find("offset")) {
-        Some(offset) => pair(offset)?,
+        Some(offset) => offset.finite_pair()?,
         None => (0.0, 0.0),
     };
     // A point in the pad's own frame, shape offset included, on the board.
@@ -415,7 +415,7 @@ pub fn pad_bbox(pad: &SexpNode, fx: f64, fy: f64, footprint_rot: f64) -> Option<
         }
         "trapezoid" => {
             let (dx, dy) = match pad.find("rect_delta") {
-                Some(delta) => pair(delta)?,
+                Some(delta) => delta.finite_pair()?,
                 None => (0.0, 0.0),
             };
             let corners = [
@@ -460,12 +460,8 @@ fn optional_finite_child(node: &SexpNode, index: usize, default: f64) -> Option<
     }
 }
 
-fn pair(node: &SexpNode) -> Option<(f64, f64)> {
-    Some((finite(node.get_f64(1)?)?, finite(node.get_f64(2)?)?))
-}
-
 fn point(node: &SexpNode, tag: &str) -> Option<(f64, f64)> {
-    pair(node.find(tag)?)
+    node.find(tag)?.finite_pair()
 }
 
 fn inflate((x0, y0, x1, y1): Bbox, d: f64) -> Bbox {

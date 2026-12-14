@@ -43,8 +43,7 @@ pub mod svg_import;
 pub mod verification;
 pub(crate) use copperpour_tool_api::tools::*;
 pub(crate) use copperpour_tools_library::tools::{
-    footprint_graphics, footprint_kicad10, library, library_footprint, pad_primitives,
-    solder_margins,
+    footprint_graphics, library, library_footprint, pad_primitives, solder_margins,
 };
 #[cfg(test)]
 mod project_file_writer_tests {

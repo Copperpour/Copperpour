@@ -175,12 +175,7 @@ pub(super) fn clearance_pin_inventory(
         match placed {
             Some(placed) => pins.push(placed),
             None => unresolved.push(
-                node.find_all("property")
-                    .into_iter()
-                    .find(|property| {
-                        property.get(1).and_then(SexpNode::as_str) == Some("Reference")
-                    })
-                    .and_then(|property| property.get(2).and_then(SexpNode::as_str))
+                node.property_value("Reference")
                     .filter(|reference| !reference.is_empty())
                     .unwrap_or("<unknown symbol>")
                     .to_owned(),

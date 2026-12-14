@@ -93,13 +93,7 @@ fn recorded(file: &Path) -> Vec<(String, Vec<(String, String)>)> {
         .into_iter()
         .filter(|symbol| symbol.find("lib_id").is_some())
         .map(|symbol| {
-            let reference = symbol
-                .find_all("property")
-                .into_iter()
-                .find(|property| property.get(1).and_then(SexpNode::as_str) == Some("Reference"))
-                .and_then(|property| property.get(2).and_then(SexpNode::as_str))
-                .unwrap()
-                .to_owned();
+            let reference = symbol.property_value("Reference").unwrap().to_owned();
             let mut paths = Vec::new();
             for project in symbol.find("instances").unwrap().find_all("project") {
                 let name = project.get(1).and_then(SexpNode::as_str).unwrap();
