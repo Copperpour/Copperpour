@@ -58,8 +58,8 @@ impl PadConnection {
         }
     }
 
-    fn as_ipc(self) -> copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle {
-        use copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle;
+    fn as_ipc(self) -> copperpour_ipc::proto::kiapi::board::types::ZoneConnectionStyle {
+        use copperpour_ipc::proto::kiapi::board::types::ZoneConnectionStyle;
         match self {
             Self::Solid => ZoneConnectionStyle::ZcsFull,
             Self::Thermal => ZoneConnectionStyle::ZcsThermal,
@@ -71,7 +71,7 @@ impl PadConnection {
     /// The connection KiCad reports for a zone over IPC; `None` for one this
     /// tool does not name, such as `ZCS_INHERITED`.
     pub(crate) fn from_ipc(value: i32) -> Option<Self> {
-        use copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle;
+        use copperpour_ipc::proto::kiapi::board::types::ZoneConnectionStyle;
         match ZoneConnectionStyle::try_from(value).ok()? {
             ZoneConnectionStyle::ZcsFull => Some(Self::Solid),
             ZoneConnectionStyle::ZcsThermal => Some(Self::Thermal),
@@ -148,8 +148,8 @@ impl IslandRemoval {
         }
     }
 
-    fn as_ipc(self) -> copperpour_ipc::gen::kiapi::board::types::IslandRemovalMode {
-        use copperpour_ipc::gen::kiapi::board::types::IslandRemovalMode;
+    fn as_ipc(self) -> copperpour_ipc::proto::kiapi::board::types::IslandRemovalMode {
+        use copperpour_ipc::proto::kiapi::board::types::IslandRemovalMode;
         match self {
             Self::Always => IslandRemovalMode::IrmAlways,
             Self::Never => IslandRemovalMode::IrmNever,
@@ -159,7 +159,7 @@ impl IslandRemoval {
 
     /// The mode KiCad reports for a zone over IPC; `None` for `IRM_UNKNOWN`.
     pub(crate) fn from_ipc(value: i32) -> Option<Self> {
-        use copperpour_ipc::gen::kiapi::board::types::IslandRemovalMode;
+        use copperpour_ipc::proto::kiapi::board::types::IslandRemovalMode;
         match IslandRemovalMode::try_from(value).ok()? {
             IslandRemovalMode::IrmAlways => Some(Self::Always),
             IslandRemovalMode::IrmNever => Some(Self::Never),

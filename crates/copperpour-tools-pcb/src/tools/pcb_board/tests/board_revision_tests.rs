@@ -219,7 +219,7 @@ async fn the_served_dispatch_reports_the_conflict() {
 async fn add_mounting_hole_carries_library_pad_zone_settings() {
     use board_mock::{spawn_kicad_holding_items, ItemStore};
     use copperpour_ipc::builders::any_is;
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad, ZoneConnectionStyle};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad, ZoneConnectionStyle};
     use prost::Message;
     use std::sync::{Arc, Mutex};
 
@@ -304,7 +304,7 @@ async fn add_mounting_hole_carries_library_solder_margins() {
     };
     use board_mock::{spawn_kicad_holding_items, ItemStore};
     use copperpour_ipc::builders::{any_is, pack_any};
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use kiapi::board::types::FootprintInstance;
     use prost::Message;
     use std::sync::{Arc, Mutex};

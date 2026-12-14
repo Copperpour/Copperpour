@@ -304,12 +304,12 @@ fn dots(src: &str) -> Vec<(String, String)> {
 fn regex_lite_junctions(src: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for chunk in src.split("(junction").skip(1) {
-        if let Some(at) = chunk.split("(at ").nth(1) {
-            if let Some(inner) = at.split(')').next() {
-                let mut it = inner.split_whitespace();
-                if let (Some(x), Some(y)) = (it.next(), it.next()) {
-                    out.push((x.to_string(), y.to_string()));
-                }
+        if let Some(at) = chunk.split("(at ").nth(1)
+            && let Some(inner) = at.split(')').next()
+        {
+            let mut it = inner.split_whitespace();
+            if let (Some(x), Some(y)) = (it.next(), it.next()) {
+                out.push((x.to_string(), y.to_string()));
             }
         }
     }

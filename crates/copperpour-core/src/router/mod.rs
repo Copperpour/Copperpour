@@ -359,13 +359,13 @@ mod tests {
         for meta in registry::ALL_TOOLSETS {
             let defs = registry::tools_for(meta.name).unwrap();
             for d in &defs {
-                if let Some(prev) = owner.insert(d.name, meta.name) {
-                    if prev != meta.name {
-                        collisions.push(format!(
-                            "'{}' declared in both '{}' and '{}'",
-                            d.name, prev, meta.name
-                        ));
-                    }
+                if let Some(prev) = owner.insert(d.name, meta.name)
+                    && prev != meta.name
+                {
+                    collisions.push(format!(
+                        "'{}' declared in both '{}' and '{}'",
+                        d.name, prev, meta.name
+                    ));
                 }
             }
         }

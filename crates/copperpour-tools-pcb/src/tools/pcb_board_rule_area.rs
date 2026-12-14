@@ -19,11 +19,11 @@ use crate::tools::{
 };
 use copperpour_ipc::builders::{self, nm_to_mm, RuleAreaSpec};
 use copperpour_ipc::client::KiCadIpcClient;
-use copperpour_ipc::gen::kiapi;
-use copperpour_ipc::gen::kiapi::board::types::{
+use copperpour_ipc::proto::kiapi;
+use copperpour_ipc::proto::kiapi::board::types::{
     zone::Settings as ZoneSettings, BoardLayer, RuleAreaSettings, Zone, ZoneType,
 };
-use copperpour_ipc::gen::kiapi::common::types::{poly_line_node::Geometry, DocumentSpecifier};
+use copperpour_ipc::proto::kiapi::common::types::{poly_line_node::Geometry, DocumentSpecifier};
 use prost::Message;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -314,15 +314,14 @@ fn attach_observed_to_error(
     mut result: CallToolResult,
     observed: &ObservedRuleArea,
 ) -> CallToolResult {
-    if let Some(crate::mcp::protocol::ToolContent::Text { text }) = result.content.first_mut() {
-        if let Ok(mut body) = serde_json::from_str::<Value>(text) {
-            if let Some(map) = body.as_object_mut() {
-                map.insert("uuid".to_string(), json!(observed.uuid));
-                map.insert("rule_area".to_string(), observed_json(observed));
-                if let Ok(serialized) = serde_json::to_string(&body) {
-                    *text = serialized;
-                }
-            }
+    if let Some(crate::mcp::protocol::ToolContent::Text { text }) = result.content.first_mut()
+        && let Ok(mut body) = serde_json::from_str::<Value>(text)
+        && let Some(map) = body.as_object_mut()
+    {
+        map.insert("uuid".to_string(), json!(observed.uuid));
+        map.insert("rule_area".to_string(), observed_json(observed));
+        if let Ok(serialized) = serde_json::to_string(&body) {
+            *text = serialized;
         }
     }
     result
@@ -1293,12 +1292,11 @@ mod tests {
                         .filter(|z| z.id.as_ref().is_some_and(|id| ids.contains(&id.value)))
                         .cloned()
                         .map(|mut zone| {
-                            if let Some(tracks) = st.alter_readback_tracks {
-                                if let Some(ZoneSettings::RuleAreaSettings(ref mut ras)) =
+                            if let Some(tracks) = st.alter_readback_tracks
+                                && let Some(ZoneSettings::RuleAreaSettings(ref mut ras)) =
                                     zone.settings
-                                {
-                                    ras.keepout_tracks = tracks;
-                                }
+                            {
+                                ras.keepout_tracks = tracks;
                             }
                             if let Some(ref layers) = st.alter_readback_layers {
                                 zone.layers = layers.iter().map(|l| *l as i32).collect();

@@ -8,7 +8,7 @@
 //! anchor.
 
 use copperpour_ipc::builders;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::types::{
     IpcFootprint3DModel, IpcFootprint3DModelEdit, IpcFootprint3DModelEditOutcome, IpcVector3,
 };

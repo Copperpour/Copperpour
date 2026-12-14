@@ -1,9 +1,9 @@
 use super::*;
 use crate::mcp::error::extract_error_kind;
 use crate::tools::pcb_board::board_mock::{ctx_talking_to, spawn_kicad_holding_board};
-use copperpour_ipc::gen::kiapi::board::types::{zone::Settings as ZoneSettings, Zone};
-use copperpour_ipc::gen::kiapi::common::commands as cmd;
-use copperpour_ipc::gen::kiapi::common::types::{ItemRequestStatus, Kiid};
+use copperpour_ipc::proto::kiapi::board::types::{zone::Settings as ZoneSettings, Zone};
+use copperpour_ipc::proto::kiapi::common::commands as cmd;
+use copperpour_ipc::proto::kiapi::common::types::{ItemRequestStatus, Kiid};
 use prost::Message;
 use std::sync::{Arc, Mutex};
 
@@ -468,7 +468,7 @@ fn spawn_kicad(board: &Path, state: Arc<Mutex<Kicad>>) -> crate::test_support::M
                 )
             }
             "GetItemsById" | "GetItems" => {
-                use copperpour_ipc::gen::kiapi::common::types::poly_line_node::Geometry;
+                use copperpour_ipc::proto::kiapi::common::types::poly_line_node::Geometry;
                 let alter = st.alter_readback_vertex && name == "GetItemsById";
                 let drop_second = st.drop_after_refill
                     && name == "GetItems"

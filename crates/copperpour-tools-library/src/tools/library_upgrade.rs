@@ -1560,14 +1560,14 @@ async fn handle_upgrade_library<F: crate::tools::ContextFlavor>(
         };
         if kind == Kind::Footprint {
             let stem = file.name[..file.name.len() - ".kicad_mod".len()].to_string();
-            if let Ok(content) = footprint_content(&file.text) {
-                if content.name != stem {
-                    report.notes.push(format!(
-                        "the name inside the file, '{}', is not its file name; KiCad uses the \
+            if let Ok(content) = footprint_content(&file.text)
+                && content.name != stem
+            {
+                report.notes.push(format!(
+                    "the name inside the file, '{}', is not its file name; KiCad uses the \
                          file name, '{stem}', and an upgrade writes it",
-                        content.name
-                    ));
-                }
+                    content.name
+                ));
             }
         }
         if written {

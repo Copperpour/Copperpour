@@ -4,7 +4,7 @@
 //! and net_count 0 for a board KiCad was showing fully populated.
 use super::*;
 use crate::tools::pcb_board::board_mock::{ctx_talking_to, spawn_kicad_holding_board};
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 
 /// A board saved before anything was placed on it: the empty stub the
 /// file-only reader kept reporting.

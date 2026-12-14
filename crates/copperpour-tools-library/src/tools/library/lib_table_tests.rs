@@ -56,7 +56,8 @@ fn footprint_dir_env(dir: &Path) -> FootprintDirEnv {
     // one the developer set, and `var` would report it as absent, leaving
     // the restore to silently delete it.
     let previous = std::env::var_os("KICAD10_FOOTPRINT_DIR");
-    std::env::set_var("KICAD10_FOOTPRINT_DIR", dir);
+    // SAFETY: serialized by `FOOTPRINT_DIR_ENV` held in `FootprintDirEnv`.
+    unsafe { std::env::set_var("KICAD10_FOOTPRINT_DIR", dir) };
     FootprintDirEnv {
         _guard: guard,
         previous,
@@ -71,8 +72,10 @@ struct FootprintDirEnv {
 impl Drop for FootprintDirEnv {
     fn drop(&mut self) {
         match &self.previous {
-            Some(v) => std::env::set_var("KICAD10_FOOTPRINT_DIR", v),
-            None => std::env::remove_var("KICAD10_FOOTPRINT_DIR"),
+            // SAFETY: serialized by `FOOTPRINT_DIR_ENV` held in `self._guard`.
+            Some(v) => unsafe { std::env::set_var("KICAD10_FOOTPRINT_DIR", v) },
+            // SAFETY: serialized by `FOOTPRINT_DIR_ENV` held in `self._guard`.
+            None => unsafe { std::env::remove_var("KICAD10_FOOTPRINT_DIR") },
         }
     }
 }
@@ -514,8 +517,10 @@ struct TemplateDirEnv {
 impl Drop for TemplateDirEnv {
     fn drop(&mut self) {
         match &self.previous {
-            Some(v) => std::env::set_var("KICAD10_TEMPLATE_DIR", v),
-            None => std::env::remove_var("KICAD10_TEMPLATE_DIR"),
+            // SAFETY: serialized by `TEMPLATE_DIR_ENV` held in `self._guard`.
+            Some(v) => unsafe { std::env::set_var("KICAD10_TEMPLATE_DIR", v) },
+            // SAFETY: serialized by `TEMPLATE_DIR_ENV` held in `self._guard`.
+            None => unsafe { std::env::remove_var("KICAD10_TEMPLATE_DIR") },
         }
     }
 }
@@ -523,7 +528,8 @@ impl Drop for TemplateDirEnv {
 fn template_dir_env(dir: &Path) -> TemplateDirEnv {
     let guard = TEMPLATE_DIR_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let previous = std::env::var_os("KICAD10_TEMPLATE_DIR");
-    std::env::set_var("KICAD10_TEMPLATE_DIR", dir);
+    // SAFETY: serialized by `TEMPLATE_DIR_ENV` held in `TemplateDirEnv`.
+    unsafe { std::env::set_var("KICAD10_TEMPLATE_DIR", dir) };
     TemplateDirEnv {
         _guard: guard,
         previous,
@@ -1706,7 +1712,8 @@ mod symbol_source_tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let install = tempfile::tempdir().unwrap();
-        std::env::set_var("KICAD10_SYMBOL_DIR", install.path());
+        // SAFETY: serialized by `KICAD_ENV_LOCK` for the duration of this test.
+        unsafe { std::env::set_var("KICAD10_SYMBOL_DIR", install.path()) };
 
         let config = tempfile::tempdir().unwrap();
         let src =
@@ -1743,8 +1750,10 @@ mod symbol_source_tests {
     impl Drop for ConfigHome {
         fn drop(&mut self) {
             match self.0.take() {
-                Some(value) => std::env::set_var("KICAD_CONFIG_HOME", value),
-                None => std::env::remove_var("KICAD_CONFIG_HOME"),
+                // SAFETY: serialized by `KICAD_ENV_LOCK` held for the scope of the test (including `ConfigHome::drop`).
+                Some(value) => unsafe { std::env::set_var("KICAD_CONFIG_HOME", value) },
+                // SAFETY: serialized by `KICAD_ENV_LOCK` held for the scope of the test (including `ConfigHome::drop`).
+                None => unsafe { std::env::remove_var("KICAD_CONFIG_HOME") },
             }
         }
     }
@@ -1928,7 +1937,8 @@ mod symbol_source_tests {
             let config = tempfile::tempdir().unwrap();
             let settings_dir = config.path().join("10.0");
             std::fs::create_dir_all(&settings_dir).unwrap();
-            std::env::set_var("KICAD_CONFIG_HOME", config.path());
+            // SAFETY: serialized by `KICAD_ENV_LOCK` held for the scope of the test (including `ConfigHome::drop`).
+            unsafe { std::env::set_var("KICAD_CONFIG_HOME", config.path()) };
             let install = tempfile::tempdir().unwrap();
             let device = install.path().join("Device.kicad_sym");
             std::fs::write(&device, "(kicad_symbol_lib)\n").unwrap();
@@ -2001,7 +2011,8 @@ mod symbol_source_tests {
             "(kicad_symbol_lib)\n",
         )
         .unwrap();
-        std::env::set_var("KICAD10_SYMBOL_DIR", install.path());
+        // SAFETY: serialized by `KICAD_ENV_LOCK` for the duration of this test.
+        unsafe { std::env::set_var("KICAD10_SYMBOL_DIR", install.path()) };
         let config = tempfile::tempdir().unwrap();
         let global = config.path().join("sym-lib-table");
         let power = install.path().join("power.kicad_sym");
@@ -2091,7 +2102,8 @@ mod symbol_source_tests {
             )
             .unwrap();
         }
-        std::env::set_var("KICAD10_SYMBOL_DIR", install.path());
+        // SAFETY: serialized by `KICAD_ENV_LOCK` for the duration of this test.
+        unsafe { std::env::set_var("KICAD10_SYMBOL_DIR", install.path()) };
         let proj = tempfile::tempdir().unwrap();
         let table = proj.path().join("sym-lib-table");
         std::fs::write(&table, TABLE).unwrap();
@@ -2131,7 +2143,8 @@ mod symbol_source_tests {
             "(kicad_symbol_lib)\n",
         )
         .unwrap();
-        std::env::set_var("KICAD10_SYMBOL_DIR", install.path());
+        // SAFETY: serialized by `KICAD_ENV_LOCK` for the duration of this test.
+        unsafe { std::env::set_var("KICAD10_SYMBOL_DIR", install.path()) };
         let config = tempfile::tempdir().unwrap();
         let global = config.path().join("sym-lib-table");
         let device = install.path().join("Device.kicad_sym");
@@ -2251,7 +2264,8 @@ mod symbol_source_tests {
         let proj = tempfile::tempdir().unwrap();
         let config = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(config.path().join("10.0")).unwrap();
-        std::env::set_var("KICAD_CONFIG_HOME", config.path());
+        // SAFETY: serialized by `KICAD_ENV_LOCK` held for the scope of the test (including `ConfigHome::drop`).
+        unsafe { std::env::set_var("KICAD_CONFIG_HOME", config.path()) };
         let library = |dir: &Path, symbol: &str| {
             let file = dir.join(format!("{symbol}.kicad_sym"));
             std::fs::write(
@@ -3888,8 +3902,10 @@ mod project_library_search_tests {
     impl Drop for ConfigHome {
         fn drop(&mut self) {
             match self.0.take() {
-                Some(value) => std::env::set_var("KICAD_CONFIG_HOME", value),
-                None => std::env::remove_var("KICAD_CONFIG_HOME"),
+                // SAFETY: serialized by `KICAD_ENV_LOCK` held for the scope of the test (including `ConfigHome::drop`).
+                Some(value) => unsafe { std::env::set_var("KICAD_CONFIG_HOME", value) },
+                // SAFETY: serialized by `KICAD_ENV_LOCK` held for the scope of the test (including `ConfigHome::drop`).
+                None => unsafe { std::env::remove_var("KICAD_CONFIG_HOME") },
             }
         }
     }
@@ -3922,7 +3938,8 @@ mod project_library_search_tests {
         let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
         let (config, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::create_dir_all(config.path().join("10.0")).unwrap();
-        std::env::set_var("KICAD_CONFIG_HOME", config.path());
+        // SAFETY: serialized by `KICAD_ENV_LOCK` held for the scope of the test (including `ConfigHome::drop`).
+        unsafe { std::env::set_var("KICAD_CONFIG_HOME", config.path()) };
         let (global, own) = (config.path(), project.path());
         std::fs::write(
             global.join("10.0").join("sym-lib-table"),
@@ -3993,7 +4010,8 @@ mod project_library_search_tests {
         let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
         let (config, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::create_dir_all(config.path().join("10.0")).unwrap();
-        std::env::set_var("KICAD_CONFIG_HOME", config.path());
+        // SAFETY: serialized by `KICAD_ENV_LOCK` held for the scope of the test (including `ConfigHome::drop`).
+        unsafe { std::env::set_var("KICAD_CONFIG_HOME", config.path()) };
         let (global, own) = (config.path(), project.path());
         std::fs::write(
             global.join("10.0").join("fp-lib-table"),
@@ -4088,7 +4106,8 @@ mod project_library_search_tests {
         let (config, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let tables = config.path().join("10.0");
         std::fs::create_dir_all(&tables).unwrap();
-        std::env::set_var("KICAD_CONFIG_HOME", config.path());
+        // SAFETY: serialized by `KICAD_ENV_LOCK` held for the scope of the test (including `ConfigHome::drop`).
+        unsafe { std::env::set_var("KICAD_CONFIG_HOME", config.path()) };
         let (global, own) = (config.path(), project.path());
         std::fs::write(
             tables.join("sym-lib-table"),

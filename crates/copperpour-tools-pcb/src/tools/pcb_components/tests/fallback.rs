@@ -957,9 +957,9 @@ async fn an_lf_board_stays_lf() {
 /// leave the board file alone.
 pub(super) fn spawn_rejecting_kicad() -> crate::test_support::MockIpcServer {
     crate::test_support::MockIpcServer::spawn("rejecting-component", |_| {
-        copperpour_ipc::gen::kiapi::common::ApiResponse {
-            status: Some(copperpour_ipc::gen::kiapi::common::ApiResponseStatus {
-                status: copperpour_ipc::gen::kiapi::common::ApiStatusCode::AsBadRequest as i32,
+        copperpour_ipc::proto::kiapi::common::ApiResponse {
+            status: Some(copperpour_ipc::proto::kiapi::common::ApiResponseStatus {
+                status: copperpour_ipc::proto::kiapi::common::ApiStatusCode::AsBadRequest as i32,
                 error_message: "mock rejects everything".to_string(),
             }),
             header: None,

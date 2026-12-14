@@ -4,7 +4,7 @@
 use super::{display_path, ipc_block, probe_command_version, VersionCommand, VersionProbe};
 use crate::tools::{ContextInternals, IpcEndpoint, IpcEndpointOrigin, ToolContext};
 use copperpour_ipc::client::HealthProbePayloadError;
-use copperpour_ipc::gen::kiapi::common::ApiStatusCode;
+use copperpour_ipc::proto::kiapi::common::ApiStatusCode;
 use copperpour_ipc::{unreachable_reason, ApiStatusError, IpcEditorKind};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -413,7 +413,7 @@ mod tests {
     use crate::tools::{pcb_board::board_mock::board_document, IpcEndpoint, ServerConfig};
     use copperpour_ipc::{
         builders::{any_type_name, pack_any},
-        gen::kiapi::common::{commands, types, ApiResponse, ApiResponseStatus, ApiStatusCode},
+        proto::kiapi::common::{commands, types, ApiResponse, ApiResponseStatus, ApiStatusCode},
     };
     use prost::Message;
     use serde_json::{json, Value};

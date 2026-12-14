@@ -152,7 +152,7 @@ fn zone_refill(zones: &[crate::specctra::ManifestZoneCount]) -> serde_json::Valu
 }
 
 fn created_route_item_ids(items: &[prost_types::Any]) -> anyhow::Result<Vec<String>> {
-    use copperpour_ipc::gen::kiapi::board::types::{Arc, Track, Via};
+    use copperpour_ipc::proto::kiapi::board::types::{Arc, Track, Via};
 
     let mut ids = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
@@ -261,7 +261,7 @@ pub(super) async fn handle_apply_specctra_ses(
             &ses_source,
         )?;
 
-        use copperpour_ipc::gen::kiapi::common::types::KiCadObjectType as ObjectType;
+        use copperpour_ipc::proto::kiapi::common::types::KiCadObjectType as ObjectType;
         let existing_tracks = client.get_items_in(document.clone(), ObjectType::KotPcbTrace)?;
         let existing_arcs = client.get_items_in(document.clone(), ObjectType::KotPcbArc)?;
         let existing_vias = client.get_items_in(document.clone(), ObjectType::KotPcbVia)?;

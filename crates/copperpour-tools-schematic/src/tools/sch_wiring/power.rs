@@ -918,16 +918,16 @@ pub(super) async fn handle_add_power_symbol(
             };
             // A pin already on this rail needs no second symbol; on a stacked
             // pin it would hide exactly behind the first (#856).
-            if let PowerSite::Pin { endpoint, .. } = site {
-                if let Some(existing) = ExistingPower::new(&tree, &power_net).at(endpoint) {
-                    return Ok(CallToolResult::json(&json!({
-                        "already_connected": true,
-                        "power_net": power_net,
-                        "existing_reference": existing,
-                        "x": round6(endpoint.0),
-                        "y": round6(endpoint.1),
-                    })));
-                }
+            if let PowerSite::Pin { endpoint, .. } = site
+                && let Some(existing) = ExistingPower::new(&tree, &power_net).at(endpoint)
+            {
+                return Ok(CallToolResult::json(&json!({
+                    "already_connected": true,
+                    "power_net": power_net,
+                    "existing_reference": existing,
+                    "x": round6(endpoint.0),
+                    "y": round6(endpoint.1),
+                })));
             }
             pin_tree = Some(tree);
             site
@@ -1223,10 +1223,10 @@ pub(super) fn group_power_points(points: Vec<PowerPoint>, max_gap: f64) -> Vec<V
         row.sort_by(|a, b| a.depth_and_cross().1.total_cmp(&b.depth_and_cross().1));
         let mut current: Vec<PowerPoint> = Vec::new();
         for point in row {
-            if let Some(last) = current.last() {
-                if point.depth_and_cross().1 - last.depth_and_cross().1 > max_gap + tol {
-                    groups.push(std::mem::take(&mut current));
-                }
+            if let Some(last) = current.last()
+                && point.depth_and_cross().1 - last.depth_and_cross().1 > max_gap + tol
+            {
+                groups.push(std::mem::take(&mut current));
             }
             current.push(point);
         }
@@ -1621,10 +1621,11 @@ pub(crate) async fn handle_batch_add_power_symbol(
             let stub = match checked {
                 Ok(stub) => stub,
                 Err(reasons) => {
-                    if obstacles.unresolved_pins.is_empty() && point.rotation_requests.len() > 1 {
-                        if let Err(error) = power_rotation_agreement(&point, &requested, false) {
-                            return Ok(error);
-                        }
+                    if obstacles.unresolved_pins.is_empty()
+                        && point.rotation_requests.len() > 1
+                        && let Err(error) = power_rotation_agreement(&point, &requested, false)
+                    {
+                        return Ok(error);
                     }
                     errors.extend(point.pins.iter().map(|(reference, pin_number)| {
                         json!({

@@ -27,10 +27,10 @@ struct Mcp {
 
 /// Locate kicad-cli: KICAD_CLI env override, PATH, then platform defaults.
 fn find_kicad_cli() -> Option<String> {
-    if let Ok(p) = std::env::var("KICAD_CLI") {
-        if std::path::Path::new(&p).exists() {
-            return Some(p);
-        }
+    if let Ok(p) = std::env::var("KICAD_CLI")
+        && std::path::Path::new(&p).exists()
+    {
+        return Some(p);
     }
     let name = if cfg!(windows) {
         "kicad-cli.exe"

@@ -231,17 +231,17 @@ fn bus_vector(bus: &str) -> Option<BusVector> {
         } else if c == ' ' || c == ']' {
             return None;
         } else if c == '[' {
-            if nesting > 0 {
-                if let Some(open) = prefix.iter().rposition(|&p| p == '{') {
-                    if open > 0 && is_format_marker(prefix[open - 1]) {
-                        if open == prefix.len() - 1 {
-                            // `D_{[1..2]}`: the formatting decorates the range.
-                            prefix.truncate(open - 1);
-                        } else {
-                            // `~{BE[0..3]}`: the formatting wraps the name.
-                            format_wraps_name = true;
-                        }
-                    }
+            if nesting > 0
+                && let Some(open) = prefix.iter().rposition(|&p| p == '{')
+                && open > 0
+                && is_format_marker(prefix[open - 1])
+            {
+                if open == prefix.len() - 1 {
+                    // `D_{[1..2]}`: the formatting decorates the range.
+                    prefix.truncate(open - 1);
+                } else {
+                    // `~{BE[0..3]}`: the formatting wraps the name.
+                    format_wraps_name = true;
                 }
             }
             break;

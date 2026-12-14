@@ -32,7 +32,7 @@ use crate::tools::pcb_board_outline::mm_text;
 use crate::tools::{get_path, invalid_arg, ToolContext};
 use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
 use copperpour_ipc::client::{FootprintTargetError, KiCadIpcClient, TextTargetError};
-use copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier;
+use copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier;
 use copperpour_ipc::{
     IpcFootprintField, IpcFootprintFieldBatchOutcome, IpcFootprintFieldSlot, IpcTextEdit,
 };
@@ -660,10 +660,8 @@ fn edit_file(board: &Path, request: &Request) -> anyhow::Result<Result<Value, Ca
         .filter_map(|field| field.edit.take())
         .collect();
     let wrote = !edits.is_empty();
-    if wrote {
-        if let Some(conflict) = write_board_edits(board, OPERATION, content, edits)? {
-            return Ok(Err(conflict));
-        }
+    if wrote && let Some(conflict) = write_board_edits(board, OPERATION, content, edits)? {
+        return Ok(Err(conflict));
     }
 
     // After a write every planned field must read back as already holding

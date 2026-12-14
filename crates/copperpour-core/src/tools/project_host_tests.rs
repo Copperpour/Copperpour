@@ -401,7 +401,7 @@ mod save_reply_lost_tests {
         empty_saved_board, spawn_kicad_holding_board_with_reply_override, EMPTY_SAVED_BOARD,
     };
     use crate::tools::ServerConfig;
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;

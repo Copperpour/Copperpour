@@ -2,7 +2,7 @@
 use super::cli;
 use crate::hex::sha256_hex;
 use crate::{mcp::handler::McpHandler, test_support::MockIpcServer, tools::ServerConfig};
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use prost::Message;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};

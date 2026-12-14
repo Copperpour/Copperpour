@@ -561,12 +561,12 @@ fn select_config_candidate(candidates: &[PathBuf]) -> (Option<PathBuf>, Vec<Path
 /// settings.json next to the binary, and one dir up (covers <plugin_dir>/bin/copperpour).
 fn exe_relative_settings_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            paths.push(exe_dir.join("settings.json"));
-            if let Some(parent_dir) = exe_dir.parent() {
-                paths.push(parent_dir.join("settings.json"));
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        paths.push(exe_dir.join("settings.json"));
+        if let Some(parent_dir) = exe_dir.parent() {
+            paths.push(parent_dir.join("settings.json"));
         }
     }
     paths
@@ -801,17 +801,20 @@ mod tests {
     #[test]
     fn empty_ipc_address_falls_back_to_env_var_when_no_config_found() {
         let _guard = ENV_GUARD.lock().unwrap();
-        std::env::set_var("KICAD_API_SOCKET", "ipc://env-fallback.sock");
+        // SAFETY: serialized by `ENV_GUARD` for the duration of this test.
+        unsafe { std::env::set_var("KICAD_API_SOCKET", "ipc://env-fallback.sock") };
         let mut c = Config::default();
         assert_eq!(c.resolve_ipc_address(), IpcAddressSource::Environment);
         assert_eq!(c.ipc_address, "ipc://env-fallback.sock");
-        std::env::remove_var("KICAD_API_SOCKET");
+        // SAFETY: serialized by `ENV_GUARD` for the duration of this test.
+        unsafe { std::env::remove_var("KICAD_API_SOCKET") };
     }
 
     #[test]
     fn blank_env_value_falls_back_to_detection() {
         let _guard = ENV_GUARD.lock().unwrap();
-        std::env::set_var("KICAD_API_SOCKET", " \t ");
+        // SAFETY: serialized by `ENV_GUARD` for the duration of this test.
+        unsafe { std::env::set_var("KICAD_API_SOCKET", " \t ") };
 
         let mut c = Config::default();
         let source = c.resolve_ipc_address_with(|| {
@@ -820,7 +823,8 @@ mod tests {
 
         assert_eq!(source, IpcAddressSource::Detected);
         assert_eq!(c.ipc_address, "ipc:///tmp/kicad/api.sock");
-        std::env::remove_var("KICAD_API_SOCKET");
+        // SAFETY: serialized by `ENV_GUARD` for the duration of this test.
+        unsafe { std::env::remove_var("KICAD_API_SOCKET") };
     }
 
     #[test]
@@ -843,7 +847,8 @@ mod tests {
         // A present-but-blank field must not out-rank the env var the way
         // a merely-missing field would (#39).
         let _guard = ENV_GUARD.lock().unwrap();
-        std::env::set_var("KICAD_API_SOCKET", "ipc://env-wins.sock");
+        // SAFETY: serialized by `ENV_GUARD` for the duration of this test.
+        unsafe { std::env::set_var("KICAD_API_SOCKET", "ipc://env-wins.sock") };
 
         let f = write_temp("json", r#"{"ipc_socket_path": ""}"#);
         let mut c = Config::load_from(f.path()).unwrap();
@@ -858,13 +863,15 @@ mod tests {
         assert_eq!(c.resolve_ipc_address(), IpcAddressSource::Config);
         assert_eq!(c.ipc_address, "ipc://file-wins.sock");
 
-        std::env::remove_var("KICAD_API_SOCKET");
+        // SAFETY: serialized by `ENV_GUARD` for the duration of this test.
+        unsafe { std::env::remove_var("KICAD_API_SOCKET") };
     }
 
     #[test]
     fn whitespace_only_ipc_address_in_config_file_does_not_block_env_or_detection() {
         let _guard = ENV_GUARD.lock().unwrap();
-        std::env::remove_var("KICAD_API_SOCKET");
+        // SAFETY: serialized by `ENV_GUARD` for the duration of this test.
+        unsafe { std::env::remove_var("KICAD_API_SOCKET") };
 
         let f = write_temp("json", r#"{"ipc_socket_path": "   "}"#);
         let mut c = Config::load_from(f.path()).unwrap();
@@ -881,7 +888,8 @@ mod tests {
     #[test]
     fn blank_address_and_no_env_var_falls_back_to_the_detected_socket() {
         let _guard = ENV_GUARD.lock().unwrap();
-        std::env::remove_var("KICAD_API_SOCKET");
+        // SAFETY: serialized by `ENV_GUARD` for the duration of this test.
+        unsafe { std::env::remove_var("KICAD_API_SOCKET") };
 
         let mut c = Config::default();
         let source = c.resolve_ipc_address_with(|| {
@@ -894,7 +902,8 @@ mod tests {
     #[test]
     fn env_var_out_ranks_the_detected_socket() {
         let _guard = ENV_GUARD.lock().unwrap();
-        std::env::set_var("KICAD_API_SOCKET", "ipc://env-wins.sock");
+        // SAFETY: serialized by `ENV_GUARD` for the duration of this test.
+        unsafe { std::env::set_var("KICAD_API_SOCKET", "ipc://env-wins.sock") };
 
         let mut c = Config::default();
         let source = c.resolve_ipc_address_with(|| {
@@ -903,13 +912,15 @@ mod tests {
         assert_eq!(source, IpcAddressSource::Environment);
         assert_eq!(c.ipc_address, "ipc://env-wins.sock");
 
-        std::env::remove_var("KICAD_API_SOCKET");
+        // SAFETY: serialized by `ENV_GUARD` for the duration of this test.
+        unsafe { std::env::remove_var("KICAD_API_SOCKET") };
     }
 
     #[test]
     fn config_value_out_ranks_the_detected_socket_and_is_not_probed() {
         let _guard = ENV_GUARD.lock().unwrap();
-        std::env::remove_var("KICAD_API_SOCKET");
+        // SAFETY: serialized by `ENV_GUARD` for the duration of this test.
+        unsafe { std::env::remove_var("KICAD_API_SOCKET") };
 
         let f = write_temp("json", r#"{"ipc_socket_path": "ipc://file-wins.sock"}"#);
         let mut c = Config::load_from(f.path()).unwrap();
@@ -923,7 +934,8 @@ mod tests {
         // Empty keeps the "socket path not configured" guidance in the tools'
         // errors instead of a dial failure against a guessed address.
         let _guard = ENV_GUARD.lock().unwrap();
-        std::env::remove_var("KICAD_API_SOCKET");
+        // SAFETY: serialized by `ENV_GUARD` for the duration of this test.
+        unsafe { std::env::remove_var("KICAD_API_SOCKET") };
 
         let mut c = Config::default();
         let source = c.resolve_ipc_address_with(|| copperpour_ipc::IpcDetection::NotFound);

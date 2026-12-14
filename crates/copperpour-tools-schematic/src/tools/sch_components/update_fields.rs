@@ -138,29 +138,29 @@ fn placed_property(property: &str, placement: PinTransform, indent: &str, newlin
             .find(|&(start, _)| header(property, start).is_some_and(|(head, _)| head == name))
     };
     let mut text = property.to_string();
-    if let Some((start, end)) = child("at") {
-        if let Ok(at) = parse_sexp(&property[start..end]) {
-            let local_x = at.get_f64(1).unwrap_or(0.0);
-            let local_y = at.get_f64(2).unwrap_or(0.0);
-            let angle = at.get(3).and_then(|token| token.as_str()).unwrap_or("0");
-            // Library coordinates have y up; the sheet's have y down. The
-            // text angle is the library field's (`SetAttributes`), not mapped.
-            let (x, y) = transform_pin(local_x, local_y, placement);
-            let moved = format!("(at {} {} {angle})", fmt_f64(x), fmt_f64(y));
-            // A placed field's `(hide yes)` follows its `(at …)`
-            // (`SCH_IO_KICAD_SEXPR::saveField`); a library field writes it
-            // after `(do_not_autoplace …)`.
-            text = match child("hide").filter(|&(hide, _)| hide > end) {
-                Some((hide_start, hide_end)) => format!(
-                    "{}{moved} {}{}{}",
-                    &property[..start],
-                    &property[hide_start..hide_end],
-                    &property[end..hide_start],
-                    &property[hide_end..]
-                ),
-                None => format!("{}{moved}{}", &property[..start], &property[end..]),
-            };
-        }
+    if let Some((start, end)) = child("at")
+        && let Ok(at) = parse_sexp(&property[start..end])
+    {
+        let local_x = at.get_f64(1).unwrap_or(0.0);
+        let local_y = at.get_f64(2).unwrap_or(0.0);
+        let angle = at.get(3).and_then(|token| token.as_str()).unwrap_or("0");
+        // Library coordinates have y up; the sheet's have y down. The
+        // text angle is the library field's (`SetAttributes`), not mapped.
+        let (x, y) = transform_pin(local_x, local_y, placement);
+        let moved = format!("(at {} {} {angle})", fmt_f64(x), fmt_f64(y));
+        // A placed field's `(hide yes)` follows its `(at …)`
+        // (`SCH_IO_KICAD_SEXPR::saveField`); a library field writes it
+        // after `(do_not_autoplace …)`.
+        text = match child("hide").filter(|&(hide, _)| hide > end) {
+            Some((hide_start, hide_end)) => format!(
+                "{}{moved} {}{}{}",
+                &property[..start],
+                &property[hide_start..hide_end],
+                &property[end..hide_start],
+                &property[hide_end..]
+            ),
+            None => format!("{}{moved}{}", &property[..start], &property[end..]),
+        };
     }
     copperpour_sexp::prettify(&text)
         .trim_end()

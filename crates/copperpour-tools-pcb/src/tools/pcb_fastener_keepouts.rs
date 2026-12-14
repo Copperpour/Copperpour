@@ -30,8 +30,8 @@ use crate::tools::pcb_board_rule_area::{
 use crate::tools::{get_path, invalid_arg, opt_bool_flag, BoardAccess, ToolContext, ToolDef};
 use copperpour_ipc::builders::{self, RuleAreaSpec};
 use copperpour_ipc::client::KiCadIpcClient;
-use copperpour_ipc::gen::kiapi;
-use copperpour_ipc::gen::kiapi::board::types::BoardLayer;
+use copperpour_ipc::proto::kiapi;
+use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
 use copperpour_sexp::geometry::point_segment_distance;
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
 use copperpour_sexp::title_block::quote;

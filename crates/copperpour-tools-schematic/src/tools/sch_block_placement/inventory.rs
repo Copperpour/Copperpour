@@ -340,7 +340,7 @@ impl<'a> Inventory<'a> {
         &'s self,
         anchor: &Part<'_>,
         root: NetRoot,
-    ) -> impl Iterator<Item = PinEvidence<'s>> + 's {
+    ) -> impl Iterator<Item = PinEvidence<'s>> + use<'s> {
         self.parts
             .values()
             .filter({
@@ -537,15 +537,15 @@ impl<'a> Inventory<'a> {
                         "output" => Some("input"),
                         _ => None,
                     };
-                    if let Some(target) = target {
-                        if self.has_other_feedback_path(part, far.net, |net| {
+                    if let Some(target) = target
+                        && self.has_other_feedback_path(part, far.net, |net| {
                             anchor
                                 .pins
                                 .iter()
                                 .any(|pin| pin.net == net && pin.lib.electrical_type == target)
-                        }) {
-                            return Err("a multi-part feedback path cannot be placed");
-                        }
+                        })
+                    {
+                        return Err("a multi-part feedback path cannot be placed");
                     }
                     Ok(Role::Series {
                         near: &near.lib.number,

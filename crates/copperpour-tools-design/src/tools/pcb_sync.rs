@@ -21,8 +21,8 @@ use crate::tools::library_footprint::{
 use crate::tools::pcb_board::{attempt_ipc_write_naming, unready, BoardWrite, UNREADY_STATUSES};
 use crate::tools::{BoundedList, ToolContext};
 use anyhow::Result;
-use copperpour_ipc::gen::kiapi::board::types::SymbolPinInfo;
-use copperpour_ipc::gen::kiapi::common::types::ElectricalPinType;
+use copperpour_ipc::proto::kiapi::board::types::SymbolPinInfo;
+use copperpour_ipc::proto::kiapi::common::types::ElectricalPinType;
 use footprints::{
     additions_missing_pads, adds_rule_areas, carries_symbol_units, kicad_10_0_7_not_carried,
     leave_out_unconnected_pins, library_fields_not_carried, net_ties_not_carried,
@@ -291,7 +291,7 @@ struct SymbolUnit {
 }
 
 impl SymbolSheet {
-    fn of(footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance) -> Self {
+    fn of(footprint: &copperpour_ipc::proto::kiapi::board::types::FootprintInstance) -> Self {
         Self {
             sheet_name: footprint.symbol_sheet_name.clone(),
             sheet_file: footprint.symbol_sheet_filename.clone(),
@@ -819,7 +819,7 @@ struct LiveSnapshot {
     copper_items: BTreeMap<String, prost_types::Any>,
     /// Each footprint pad's footprint KIID and pad number, by the pad's KIID.
     pad_owners: BTreeMap<String, (String, String)>,
-    document: copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+    document: copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
 }
 
 #[derive(Debug)]
@@ -828,11 +828,11 @@ struct PreparedFootprint {
     graphics: Vec<copperpour_ipc::IpcGraphicDefinition>,
     fields: copperpour_ipc::IpcFieldPlacement,
     /// The library's `(attr …)`: mounting style and exclusion flags.
-    attributes: copperpour_ipc::gen::kiapi::board::types::FootprintAttributes,
+    attributes: copperpour_ipc::proto::kiapi::board::types::FootprintAttributes,
     /// The library's description and keywords, which KiCad keeps on the
     /// footprint definition.
-    description_and_keywords: copperpour_ipc::gen::kiapi::board::types::FootprintAttributes,
-    models: Vec<copperpour_ipc::gen::kiapi::board::types::Footprint3DModel>,
+    description_and_keywords: copperpour_ipc::proto::kiapi::board::types::FootprintAttributes,
+    models: Vec<copperpour_ipc::proto::kiapi::board::types::Footprint3DModel>,
     /// The library's properties as typed fields, or why they could not be
     /// read. Unreadable properties never refuse the part (#789).
     library_fields: std::result::Result<super::library_footprint::LibraryProperties, String>,
@@ -845,16 +845,16 @@ struct PreparedFootprint {
     /// The footprint's own solder mask and paste margins.
     margins: super::library_footprint::SolderMargins,
     /// The footprint's own copper clearance override, `None` when inherited.
-    copper_clearance: Option<copperpour_ipc::gen::kiapi::common::types::Distance>,
+    copper_clearance: Option<copperpour_ipc::proto::kiapi::common::types::Distance>,
     /// The footprint's own zone connection, `None` without the clause.
-    zone_connection: Option<copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle>,
+    zone_connection: Option<copperpour_ipc::proto::kiapi::board::types::ZoneConnectionStyle>,
     /// The footprint's private layers, sorted as KiCad serializes `LSET`.
     private_layers: Vec<i32>,
     /// Reference points declared in the library footprint.
     points: Vec<super::library_footprint::LibraryPoint>,
     /// The library's net-tie pad groups, which KiCad's API keeps from 10.0.1
     /// (#85).
-    net_ties: Vec<copperpour_ipc::gen::kiapi::board::types::NetTieDefinition>,
+    net_ties: Vec<copperpour_ipc::proto::kiapi::board::types::NetTieDefinition>,
     /// The library's rule areas, which an addition carries as placement does
     /// (#1244).
     rule_areas: Vec<super::library_footprint::LibraryRuleArea>,

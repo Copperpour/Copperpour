@@ -66,7 +66,7 @@ fn layers_canonical_names_match_kicads_own_enum() {
     // Guards copperpour_sexp::layers::is_canonical_name against drift: the
     // authority is KiCAD's BoardLayer enum, shipped in the API protos.
     // Variant name -> file name is `BL_` off, remaining `_` to `.`.
-    use copperpour_ipc::gen::kiapi::board::types::BoardLayer;
+    use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
     let sentinels = ["BL_UNKNOWN", "BL_UNDEFINED", "BL_UNSELECTED"];
     let mut checked = 0;
     for i in 0..=200i32 {

@@ -1666,24 +1666,24 @@ async fn open_board(
     }
     // A KiCad answering at a configured endpoint keeps it, so an editor
     // started now would serve another, which the calls never use.
-    if !ctx.rediscovers_ipc() {
-        if let Some(serving) = seen.iter().find(|e| e.responsive) {
-            let endpoint = copperpour_ipc::redact_endpoint(&serving.address);
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::EditorUnavailable {
-                    editor: "pcb".to_string(),
-                    reason: format!(
-                        "the configured KiCad endpoint {endpoint} answers without {shown} open"
-                    ),
-                },
-                format!(
-                    "The configured KiCad endpoint {endpoint} answers without {shown} open, and \
+    if !ctx.rediscovers_ipc()
+        && let Some(serving) = seen.iter().find(|e| e.responsive)
+    {
+        let endpoint = copperpour_ipc::redact_endpoint(&serving.address);
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::EditorUnavailable {
+                editor: "pcb".to_string(),
+                reason: format!(
+                    "the configured KiCad endpoint {endpoint} answers without {shown} open"
+                ),
+            },
+            format!(
+                "The configured KiCad endpoint {endpoint} answers without {shown} open, and \
                      a PCB editor started now would serve a socket of its own, which a \
                      configured ipc_address or KICAD_API_SOCKET is never replaced by. Open the \
                      board in the KiCad at that endpoint, then call open_board again."
-                ),
-            ));
-        }
+            ),
+        ));
     }
     if let Some(reason) = &looking.unreachable_editor {
         return Ok(CallToolResult::error_kind(
@@ -3169,7 +3169,7 @@ mod required_coordinate_tests {
 #[cfg(all(test, unix))]
 mod kicad_launch_tests {
     use crate::{test_support::MockIpcServer, tools::ServerConfig};
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use serde_json::{json, Value};
     use std::time::{Duration, Instant};
 
@@ -3555,7 +3555,7 @@ mod open_board_tests {
         board_document, spawn_kicad_holding_board, spawn_kicad_holding_board_refusing,
     };
     use crate::tools::{ServerConfig, ToolContext};
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use serde_json::{json, Value};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;

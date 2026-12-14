@@ -219,12 +219,12 @@ fn prepare_add(
     let mut target = None;
     for (child_start, child_end) in find_direct_child_blocks(&source[start..end], "symbol") {
         let (child_start, child_end) = (start + child_start, start + child_end);
-        if let Some(("symbol", name)) = header(source, child_start) {
-            if let Some(place) = unit_and_body_style(name) {
-                units.push(place);
-                if place == (pin.unit, pin.body_style) {
-                    target = Some((child_start, child_end));
-                }
+        if let Some(("symbol", name)) = header(source, child_start)
+            && let Some(place) = unit_and_body_style(name)
+        {
+            units.push(place);
+            if place == (pin.unit, pin.body_style) {
+                target = Some((child_start, child_end));
             }
         }
     }

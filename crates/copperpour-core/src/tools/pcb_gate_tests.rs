@@ -1,6 +1,6 @@
 use super::project_file_writer_tests::{body_of, served_call};
 use crate::test_support::MockIpcServer;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use serde_json::json;
 /// A refusal the gate could not classify stays an error that is reported:
 /// KiCad rejecting the board binding, and a reply to it without a status,

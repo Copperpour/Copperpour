@@ -561,10 +561,10 @@ pub fn inspect_graphics(
     source: &str,
     layer_filter: Option<&str>,
 ) -> Result<Vec<FootprintGraphicInfo>, FootprintGraphicsError> {
-    if let Some(layer) = layer_filter {
-        if !copperpour_sexp::layers::is_canonical_name(layer) {
-            return Err(invalid("graphics_layer", "not a canonical KiCad layer"));
-        }
+    if let Some(layer) = layer_filter
+        && !copperpour_sexp::layers::is_canonical_name(layer)
+    {
+        return Err(invalid("graphics_layer", "not a canonical KiCad layer"));
     }
     let tree = copperpour_sexp::parse_sexp(source)
         .map_err(|error| invalid("footprint_path", format!("invalid S-expression: {error}")))?;
@@ -769,10 +769,11 @@ impl FootprintGraphic {
     /// point when it repeats its first: `set_footprint_graphics`, a custom
     /// pad's `custom_shape` and the other inputs take an outline either way.
     pub fn validate_and_normalize(&mut self) -> Result<(), String> {
-        if let Self::Poly { points, .. } = self {
-            if points.len() > 1 && points.first() == points.last() {
-                points.pop();
-            }
+        if let Self::Poly { points, .. } = self
+            && points.len() > 1
+            && points.first() == points.last()
+        {
+            points.pop();
         }
         self.validate_as_read()
     }
@@ -1049,16 +1050,16 @@ fn prepare_mutation(
             insertion_anchor =
                 find_block_with_leading_whitespace(source, start).map(|range| range.0);
         }
-        if tag == "group" {
-            if let Some(members) = node.find("members").and_then(|members| members.children()) {
-                group_members.extend(
-                    members
-                        .iter()
-                        .skip(1)
-                        .filter_map(|member| member.as_str())
-                        .map(str::to_string),
-                );
-            }
+        if tag == "group"
+            && let Some(members) = node.find("members").and_then(|members| members.children())
+        {
+            group_members.extend(
+                members
+                    .iter()
+                    .skip(1)
+                    .filter_map(|member| member.as_str())
+                    .map(str::to_string),
+            );
         }
         if !is_supported_graphic(tag) {
             continue;
@@ -1099,16 +1100,15 @@ fn prepare_mutation(
         }
     }
 
-    if !matches!(mode, GraphicsMode::Append) {
-        if let Some(item_id) = selected
+    if !matches!(mode, GraphicsMode::Append)
+        && let Some(item_id) = selected
             .iter()
             .filter_map(|item| item.id_tag.as_ref().map(IdTag::value))
             .find(|item_id| group_members.iter().any(|member| member == item_id))
-        {
-            return Err(FootprintGraphicsError::Conflict(format!(
-                "selected graphic '{item_id}' is referenced by a footprint group"
-            )));
-        }
+    {
+        return Err(FootprintGraphicsError::Conflict(format!(
+            "selected graphic '{item_id}' is referenced by a footprint group"
+        )));
     }
 
     let effective_layer = match selector {

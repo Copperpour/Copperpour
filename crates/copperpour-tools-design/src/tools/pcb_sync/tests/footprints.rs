@@ -9,7 +9,7 @@ use super::*;
 /// the 20 extras nameless, at (0,0), one per lost graphic — and no artwork.
 #[test]
 fn syncing_a_footprint_leaves_its_graphics_as_graphics() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
     let item = footprint_with_artwork("U1");
     let before = child_types(&item);
@@ -186,7 +186,7 @@ async fn edited_board_and_bom_flags_change_the_plan() {
 
 #[test]
 fn a_footprint_carries_its_symbol_s_exclude_from_bom() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
     let item = footprint_with_artwork("TP1");
     let mut footprint =
@@ -222,7 +222,7 @@ fn a_footprint_carries_its_symbol_s_exclude_from_bom() {
 /// so a brand-new footprint was corrupted before it ever reached KiCad.
 #[test]
 fn a_newly_added_footprint_keeps_its_graphics_too() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
     let item = footprint_with_artwork("U2");
     let before = child_types(&item);
@@ -256,7 +256,7 @@ fn a_newly_added_footprint_keeps_its_graphics_too() {
 /// `Pad::decode` filter did) and the shape comparison is shown to see it.
 #[test]
 fn the_post_apply_check_sees_drawings_turned_into_pads() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
 
     let sent = footprint_with_artwork("U4");
@@ -290,7 +290,7 @@ fn the_post_apply_check_sees_drawings_turned_into_pads() {
 /// unverified rather than matching.
 #[test]
 fn an_undecodable_zone_leaves_the_readback_uncertain() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
 
     let sent = footprint_with_artwork("U4");
@@ -325,7 +325,7 @@ fn an_undecodable_zone_leaves_the_readback_uncertain() {
 /// silent skip passed an assertion that only checked for the reference.
 #[test]
 fn an_undecodable_pad_is_reported_not_skipped() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
     let item = footprint_with_artwork("U3");
     let mut footprint =
@@ -358,7 +358,7 @@ fn an_undecodable_pad_is_reported_not_skipped() {
 
 #[test]
 fn update_item_changes_only_schematic_owned_fields() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
 
     let item = copperpour_ipc::KiCadIpcClient::build_footprint_item(
@@ -521,7 +521,7 @@ fn an_update_changes_only_the_text_of_a_field_the_footprint_has() {
 /// the back on B.Fab, mirrored, at the footprint's normalised angle (#788).
 #[test]
 fn an_update_adds_a_field_the_footprint_lacks_as_update_pcb_adds_it() {
-    use copperpour_ipc::gen::kiapi::{board::types::BoardLayer, common::types as common};
+    use copperpour_ipc::proto::kiapi::{board::types::BoardLayer, common::types as common};
 
     let front = captured_r1();
     let added = field_items(&updated_with(
@@ -911,7 +911,7 @@ fn footprints_linked_to_two_units_of_one_symbol_are_a_conflict() {
 /// held, which is why it cannot answer whether a pad exists.
 #[test]
 fn the_live_footprint_records_every_pad_kicad_sent() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     const RESISTOR: &[u8] =
         include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_474_r1.ipc.bin");
     let resistor = kiapi::board::types::FootprintInstance::decode(RESISTOR)
@@ -1100,7 +1100,7 @@ async fn a_board_footprint_missing_a_connected_pad_is_skipped_and_the_rest_appli
 /// updated, and the apply sets the nets of the pads it has.
 #[tokio::test]
 async fn a_keyed_board_footprint_is_updated_without_a_pad_at_its_key() {
-    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+    use copperpour_ipc::proto::kiapi::board::types::FootprintInstance;
     let served = ServedSync::holding(holding_r1()).await;
     let netlist = r1_netlist_with("10k", "Resistor_SMD:R_0402", "", R1_PIN_3_NO_CONNECT);
 
@@ -1218,7 +1218,7 @@ async fn a_replacement_needs_no_pad_for_a_pin_kicad_left_unconnected() {
 /// unspecified and `export_3d`'s default left it out of the STEP.
 #[tokio::test]
 async fn an_added_footprint_carries_its_library_attributes_text_and_model() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let served = ServedSync::reading_back(Readback::AsSent).await;
     let applied = served
@@ -1463,7 +1463,7 @@ async fn the_readback_names_pins_the_board_did_not_keep() {
 /// schematic's value. The next dry run has nothing to do.
 #[tokio::test]
 async fn a_footprint_the_schematic_names_differently_is_replaced_in_place() {
-    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+    use copperpour_ipc::proto::kiapi::board::types::FootprintInstance;
     let before = r1_with_pins_and_an_old_property();
     let served = ServedSync::holding(HeldBoard {
         footprints: vec![copperpour_ipc::builders::pack_any(
@@ -1519,8 +1519,9 @@ async fn a_footprint_the_schematic_names_differently_is_replaced_in_place() {
         .iter()
         .filter(|item| item.type_url.ends_with("kiapi.board.types.Pad"))
         .map(|item| {
-            let pad = copperpour_ipc::gen::kiapi::board::types::Pad::decode(item.value.as_slice())
-                .unwrap();
+            let pad =
+                copperpour_ipc::proto::kiapi::board::types::Pad::decode(item.value.as_slice())
+                    .unwrap();
             (
                 pad.number.clone(),
                 pad.net.map(|net| net.name).unwrap_or_default(),
@@ -1640,7 +1641,7 @@ async fn a_replacement_needs_the_requested_library_and_preserved_board_instance(
 /// dry run builds each replacement, so `ready` means the apply builds it.
 #[tokio::test]
 async fn a_replacement_by_an_older_form_footprint_keeps_the_placed_text() {
-    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+    use copperpour_ipc::proto::kiapi::board::types::FootprintInstance;
     let before = FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
     let served = ServedSync::holding(HeldBoard {
         footprints: vec![schematic_backed_resistor()],
@@ -1711,7 +1712,7 @@ async fn a_replacement_that_cannot_be_built_is_refused_before_the_commit() {
 /// replaces all three.
 #[tokio::test]
 async fn a_replacement_takes_the_new_footprints_text_and_attributes() {
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, FootprintMountingStyle};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, FootprintMountingStyle};
     const LIBRARY_DATASHEET: &str = "https://example.com/library.pdf";
     let mut footprint =
         FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
@@ -1784,7 +1785,7 @@ async fn a_replacement_takes_the_new_footprints_text_and_attributes() {
 /// apply failed after the commit began.
 #[tokio::test]
 async fn a_replacement_only_the_build_rejects_is_refused_before_the_commit() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     let mut footprint = kiapi::board::types::FootprintInstance::decode(
         schematic_backed_resistor().value.as_slice(),
     )
@@ -1836,7 +1837,7 @@ async fn a_replacement_only_the_build_rejects_is_refused_before_the_commit() {
 /// leaves the whole part to a later run.)
 #[tokio::test]
 async fn a_replacement_that_cannot_be_built_skips_only_its_part() {
-    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+    use copperpour_ipc::proto::kiapi::board::types::FootprintInstance;
     let served = ServedSync::holding(HeldBoard {
         footprints: vec![schematic_backed_resistor()],
         zones: Vec::new(),
@@ -1937,10 +1938,10 @@ async fn an_acknowledged_change_on_a_skipped_part_is_neither_made_nor_checked() 
 /// the replacement it left out without refusing anything.
 #[tokio::test]
 async fn a_locked_footprint_keeps_its_footprint_and_takes_the_rest() {
-    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+    use copperpour_ipc::proto::kiapi::board::types::FootprintInstance;
     let mut locked =
         FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
-    locked.locked = copperpour_ipc::gen::kiapi::common::types::LockedState::LsLocked as i32;
+    locked.locked = copperpour_ipc::proto::kiapi::common::types::LockedState::LsLocked as i32;
     let served = ServedSync::holding(HeldBoard {
         footprints: vec![copperpour_ipc::builders::pack_any(
             &locked,
@@ -2097,7 +2098,7 @@ fn a_replacement_with_custom_pads_is_prepared_and_convexhull_refused() {
 /// nothing to do.
 #[tokio::test]
 async fn a_footprint_without_its_sheet_is_updated_to_it() {
-    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+    use copperpour_ipc::proto::kiapi::board::types::FootprintInstance;
     let mut footprint =
         FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
     set_field_text(&mut footprint.value_field, "Value", "10k");
@@ -2152,8 +2153,8 @@ async fn a_footprint_without_its_sheet_is_updated_to_it() {
 /// and each is sent unlocked, as KiCad creates a field.
 #[tokio::test]
 async fn an_added_footprint_carries_its_library_fields() {
-    use copperpour_ipc::gen::kiapi::board::types::BoardLayer;
-    use copperpour_ipc::gen::kiapi::common::types::LockedState;
+    use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
+    use copperpour_ipc::proto::kiapi::common::types::LockedState;
 
     let served = ServedSync::reading_back(Readback::AsSent).await;
     let applied = served
@@ -2163,7 +2164,7 @@ async fn an_added_footprint_carries_its_library_fields() {
     assert_eq!(applied["status"], "applied", "{applied:#}");
     assert_eq!(applied["diagnostics"], serde_json::json!([]), "{applied:#}");
     let sent = &served.sent_footprints()[0];
-    let shown = |field: &Option<copperpour_ipc::gen::kiapi::board::types::Field>| {
+    let shown = |field: &Option<copperpour_ipc::proto::kiapi::board::types::Field>| {
         let field = field.as_ref().expect("a field");
         let text = field.text.as_ref().unwrap();
         let shown = text.text.as_ref().unwrap();
@@ -2200,7 +2201,8 @@ async fn an_added_footprint_carries_its_library_fields() {
         .iter()
         .filter(|child| copperpour_ipc::builders::any_is(child, "kiapi.board.types.Field"))
         .map(|child| {
-            copperpour_ipc::gen::kiapi::board::types::Field::decode(child.value.as_slice()).unwrap()
+            copperpour_ipc::proto::kiapi::board::types::Field::decode(child.value.as_slice())
+                .unwrap()
         })
         .collect();
     assert_eq!(custom.len(), 1);
@@ -2263,7 +2265,7 @@ async fn the_readback_names_library_fields_the_board_did_not_keep() {
 /// Description arrive hidden on F.Fab; Footprint is not carried.
 #[tokio::test]
 async fn an_added_footprint_carries_its_symbols_fields_over_its_librarys() {
-    use copperpour_ipc::gen::kiapi::board::types::{BoardLayer, Field};
+    use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, Field};
 
     let served = ServedSync::reading_back(Readback::AsSent).await;
     let netlist = exported_netlist(&[("C1", STOCK_0603, &["1", "2"])]).replacen(
@@ -2391,7 +2393,7 @@ fn reopen_note(references: &[&str]) -> serde_json::Value {
 #[test]
 fn a_resent_footprint_with_a_repeated_closing_point_is_noted() {
     use copperpour_ipc::builders::{board_polygon, pack_any};
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
     let with_outline = |reference: &str, points: Vec<(f64, f64)>| {
         let mut footprint = kiapi::board::types::FootprintInstance::decode(
@@ -2423,7 +2425,7 @@ fn a_resent_footprint_with_a_repeated_closing_point_is_noted() {
 /// 15 and `PFP_NONE` on the other 25.
 #[tokio::test]
 async fn an_added_footprint_carries_its_pad_fabrication_properties() {
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, PadFabricationProperty};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, PadFabricationProperty};
 
     let served = ServedSync::reading_back(Readback::AsSent).await;
     let netlist = exported_netlist(&[("U1", THERMAL_DFN, &["1", "15"])]);
@@ -2648,7 +2650,7 @@ async fn the_apply_reports_staging_as_the_dry_run_does() {
 /// this pins: both directions, on the KiCad-written 0603.
 #[test]
 fn the_schematic_decides_dnp_over_the_library() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let mut part = prepare_footprint_source(include_str!(
         "../../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
@@ -2810,7 +2812,7 @@ async fn an_update_that_would_drop_what_a_footprint_owns_is_refused_before_the_c
 /// read from the same board, is applied.
 #[tokio::test]
 async fn a_footprint_that_owns_none_of_them_is_still_updated() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let served = served_r1(OWNS_NONE, "1k").await;
 
@@ -2864,7 +2866,7 @@ async fn a_footprint_that_gains_them_after_the_dry_run_is_refused_at_apply() {
 /// value differs or only its sheet. Only that update asks KiCad's version.
 #[tokio::test]
 async fn a_footprint_that_owns_a_point_is_updated_on_kicad_10_0_7() {
-    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+    use copperpour_ipc::proto::kiapi::board::types::FootprintInstance;
 
     for (value, sheet_name) in [("1k", "/Power/"), ("10k", "")] {
         let served = served_point_owner(7, true, value, sheet_name).await;
@@ -2905,7 +2907,7 @@ async fn a_footprint_that_owns_a_point_is_updated_on_kicad_10_0_7() {
 /// plan made there is stale on 10.0.7, where the update goes ahead.
 #[tokio::test]
 async fn a_footprint_that_owns_a_point_is_refused_before_kicad_10_0_7() {
-    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+    use copperpour_ipc::proto::kiapi::board::types::FootprintInstance;
 
     let netlist = r1_at_10k_without_units();
     let owns = "owns 1 point (KiCad's API carries points from KiCad 10.0.7; this KiCad is \
@@ -2958,7 +2960,7 @@ async fn a_footprint_that_owns_a_point_is_refused_before_kicad_10_0_7() {
 #[tokio::test]
 async fn replacing_a_footprint_that_owns_a_point_is_still_refused() {
     let mut r1 = r1_with_pins_and_an_old_property();
-    r1.id = Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+    r1.id = Some(copperpour_ipc::proto::kiapi::common::types::Kiid {
         value: OWNS_A_POINT.to_string(),
     });
     r1.definition.as_mut().unwrap().items.push(owned_point());
@@ -3063,7 +3065,7 @@ async fn an_unknown_board_text_refuses_the_whole_plan_not_each_update() {
 /// with a diagnostic that refuses nothing, and R2's value change applies.
 #[tokio::test]
 async fn a_footprint_that_owns_them_and_lacks_only_its_sheet_is_left_out() {
-    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+    use copperpour_ipc::proto::kiapi::board::types::FootprintInstance;
 
     let r1 = captured_resistor(OWNS_ALL_THREE, "R1", "symbol-uuid", "10k", "");
     let r2 = captured_resistor(OWNS_NONE, "R2", "symbol-uuid-2", "1k", "/Power/");
@@ -3153,7 +3155,7 @@ async fn a_plan_whose_only_update_is_left_out_is_a_noop() {
 /// units, and the next dry run has nothing to do.
 #[tokio::test]
 async fn a_footprint_without_its_units_is_updated_to_them() {
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, FootprintUnitInfo};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, FootprintUnitInfo};
 
     let reordered = vec![FootprintUnitInfo {
         name: "A".to_string(),
@@ -3250,7 +3252,7 @@ async fn an_added_footprint_carries_its_symbol_units() {
 /// the next dry run has nothing to do.
 #[tokio::test]
 async fn a_footprint_without_its_pins_is_updated_to_them() {
-    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+    use copperpour_ipc::proto::kiapi::board::types::FootprintInstance;
 
     for held_pin in [PadPin::default(), pad_pin("P1", "input")] {
         let item = with_pad_pins(
@@ -3351,7 +3353,7 @@ async fn an_added_footprint_carries_its_pins() {
 /// each with a note that refuses nothing.
 #[tokio::test]
 async fn symbol_units_an_older_kicad_cannot_take_are_noted() {
-    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+    use copperpour_ipc::proto::kiapi::board::types::FootprintInstance;
 
     let unchanged = served_children(vec![with_r1_pins(captured_resistor(
         OWNS_NONE,
@@ -3536,7 +3538,7 @@ async fn a_footprint_that_owns_them_and_lacks_its_sheet_and_value_is_refused() {
 #[tokio::test]
 async fn added_footprint_carries_zone_settings_and_reference_point_and_reports_not_carried() {
     use copperpour_ipc::builders::any_is;
-    use copperpour_ipc::gen::kiapi::board::types::{Pad, ReferencePoint, ZoneConnectionStyle};
+    use copperpour_ipc::proto::kiapi::board::types::{Pad, ReferencePoint, ZoneConnectionStyle};
 
     let served = ServedSync::reading_back(Readback::AsSent).await;
     let project_dir = served.board.parent().unwrap();
@@ -3693,7 +3695,7 @@ async fn added_footprint_carries_zone_settings_and_reference_point_and_reports_n
 /// KiCad takes it and without it when not.
 #[test]
 fn an_added_net_tie_carries_its_group_when_kicad_takes_it() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let part = prepare_footprint_source(NET_TIE_3_THT_SOURCE).unwrap();
     assert!(part.unsupported.is_empty(), "{:?}", part.unsupported);
@@ -3943,7 +3945,7 @@ async fn a_replacement_takes_the_new_footprints_solder_margins() {
     use crate::tools::library_footprint::test_margins::{
         expected_margins, placed_margins, SOLDER_MARGIN_FOOTPRINTS,
     };
-    use copperpour_ipc::gen::kiapi::board::types::{
+    use copperpour_ipc::proto::kiapi::board::types::{
         FootprintInstance, SolderMaskOverrides, ZoneConnectionStyle,
     };
 
@@ -4008,7 +4010,7 @@ async fn a_replacement_takes_the_new_footprints_solder_margins() {
 /// writes this footprint full.
 #[tokio::test]
 async fn an_added_or_replacing_footprint_carries_its_own_zone_connection() {
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad, ZoneConnectionStyle};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad, ZoneConnectionStyle};
     const JUMPER: &str = include_str!(
         "../../../../../copperpour-core/tests/fixtures/solder_jumper_open_kicad10.kicad_mod"
     );
@@ -4277,7 +4279,7 @@ const ESP07: &str = include_str!(
 
 /// A footprint's rule areas as the sync compares them.
 fn rule_areas_of(
-    footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+    footprint: &copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
 ) -> Vec<Vec<u8>> {
     crate::tools::pcb_footprint_update::normalized_rule_areas(
         footprint.definition.as_ref().unwrap(),
@@ -4294,8 +4296,8 @@ fn rule_areas_of(
 /// it saves the board, and the captured board had four.
 #[tokio::test]
 async fn an_added_footprint_carries_its_library_rule_areas_as_kicad_places_them() {
-    use copperpour_ipc::gen::kiapi::board::types::{BoardLayer, FootprintInstance, Zone};
-    use copperpour_ipc::gen::kiapi::common::types::poly_line_node::Geometry;
+    use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, FootprintInstance, Zone};
+    use copperpour_ipc::proto::kiapi::common::types::poly_line_node::Geometry;
     for (name, source, capture, pins) in [
         ("Marker", LAYER_MARKER, LAYER_MARKER_FRONT_0, &[][..]),
         (
@@ -4410,8 +4412,8 @@ async fn the_readback_names_a_rule_area_a_replacement_did_not_keep() {
 /// staged by the courtyard alone, it lay over the board's right and top edges.
 #[tokio::test]
 async fn an_added_footprint_is_staged_clear_of_the_board_with_its_rule_areas() {
-    use copperpour_ipc::gen::kiapi::board::types::Zone;
-    use copperpour_ipc::gen::kiapi::common::types::poly_line_node::Geometry;
+    use copperpour_ipc::proto::kiapi::board::types::Zone;
+    use copperpour_ipc::proto::kiapi::common::types::poly_line_node::Geometry;
     // The board spans x 100..150 mm, y 80..120 mm.
     let served = ServedSync::holding_outline(Some((100.0, 80.0, 50.0, 40.0))).await;
     margins_library(&served, &[("ESP07", ESP07)]);

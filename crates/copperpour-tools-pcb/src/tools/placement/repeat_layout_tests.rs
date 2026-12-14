@@ -17,7 +17,7 @@ use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
 use crate::tools::ServerConfig;
 use copperpour_ipc::builders::{any_is, any_type_name, mm_to_nm, pack_any};
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_sexp::{parse_sexp, SexpNode};
 use prost::Message;
 use serde_json::{json, Value};
@@ -1808,10 +1808,10 @@ impl Kicad {
                     .to_string();
                 }
                 log.lock().unwrap().push(name);
-                if any_type_name(command) == "kiapi.common.commands.CreateItems" {
-                    if let Some(answer) = create(command, store) {
-                        return Some(answer);
-                    }
+                if any_type_name(command) == "kiapi.common.commands.CreateItems"
+                    && let Some(answer) = create(command, store)
+                {
+                    return Some(answer);
                 }
                 answer_the_copper_check(command).or_else(|| answer_with_kicads_boxes(command))
             }

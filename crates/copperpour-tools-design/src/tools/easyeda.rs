@@ -928,14 +928,11 @@ where
         }
         if let Ok(placed) =
             crate::tools::sch_components::handle_add_schematic_component(&place_args, ctx).await
+            && !placed.is_error
+            && let Some(ToolContent::Text { text }) = placed.content.first()
+            && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text)
         {
-            if !placed.is_error {
-                if let Some(ToolContent::Text { text }) = placed.content.first() {
-                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text) {
-                        placement_readback = Some(parsed);
-                    }
-                }
-            }
+            placement_readback = Some(parsed);
         }
     }
 
@@ -1000,10 +997,10 @@ fn parse_triple(s: Option<&str>) -> [f64; 3] {
     };
     let mut vals = [0.0; 3];
     for (slot, part) in vals.iter_mut().zip(s.split(',')) {
-        if let Ok(v) = part.trim().parse::<f64>() {
-            if v.is_finite() {
-                *slot = v;
-            }
+        if let Ok(v) = part.trim().parse::<f64>()
+            && v.is_finite()
+        {
+            *slot = v;
         }
     }
     vals
@@ -1261,47 +1258,46 @@ pub(crate) fn obj_to_vrml(obj: &str) -> Option<String> {
                 }
             }
             "Kd" => {
-                if let Some(ref name) = current_def_mat {
-                    if let (Some(r), Some(g), Some(b)) = (
+                if let Some(ref name) = current_def_mat
+                    && let (Some(r), Some(g), Some(b)) = (
                         parts.next().and_then(|s| s.parse::<f64>().ok()),
                         parts.next().and_then(|s| s.parse::<f64>().ok()),
                         parts.next().and_then(|s| s.parse::<f64>().ok()),
-                    ) {
-                        if ![r, g, b].iter().all(|v| v.is_finite()) {
-                            return None;
-                        }
-                        if let Some(mat) = materials.get_mut(name) {
-                            mat.diffuse = [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)];
-                        }
+                    )
+                {
+                    if ![r, g, b].iter().all(|v| v.is_finite()) {
+                        return None;
+                    }
+                    if let Some(mat) = materials.get_mut(name) {
+                        mat.diffuse = [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)];
                     }
                 }
             }
             "Ks" => {
-                if let Some(ref name) = current_def_mat {
-                    if let (Some(r), Some(g), Some(b)) = (
+                if let Some(ref name) = current_def_mat
+                    && let (Some(r), Some(g), Some(b)) = (
                         parts.next().and_then(|s| s.parse::<f64>().ok()),
                         parts.next().and_then(|s| s.parse::<f64>().ok()),
                         parts.next().and_then(|s| s.parse::<f64>().ok()),
-                    ) {
-                        if ![r, g, b].iter().all(|v| v.is_finite()) {
-                            return None;
-                        }
-                        if let Some(mat) = materials.get_mut(name) {
-                            mat.specular =
-                                [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)];
-                        }
+                    )
+                {
+                    if ![r, g, b].iter().all(|v| v.is_finite()) {
+                        return None;
+                    }
+                    if let Some(mat) = materials.get_mut(name) {
+                        mat.specular = [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)];
                     }
                 }
             }
             "d" => {
-                if let Some(ref name) = current_def_mat {
-                    if let Some(alpha) = parts.next().and_then(|s| s.parse::<f64>().ok()) {
-                        if !alpha.is_finite() {
-                            return None;
-                        }
-                        if let Some(mat) = materials.get_mut(name) {
-                            mat.transparency = (1.0 - alpha).clamp(0.0, 1.0);
-                        }
+                if let Some(ref name) = current_def_mat
+                    && let Some(alpha) = parts.next().and_then(|s| s.parse::<f64>().ok())
+                {
+                    if !alpha.is_finite() {
+                        return None;
+                    }
+                    if let Some(mat) = materials.get_mut(name) {
+                        mat.transparency = (1.0 - alpha).clamp(0.0, 1.0);
                     }
                 }
             }

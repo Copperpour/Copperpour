@@ -154,18 +154,17 @@ impl SchematicBuilder {
         let first_body = tagged
             .iter()
             .find(|(_, _, tag)| !HEADER_TAGS.contains(&tag.as_str()));
-        if let Some(body) = first_body {
-            if tagged
+        if let Some(body) = first_body
+            && tagged
                 .iter()
                 .any(|(start, _, tag)| *start > body.0 && HEADER_TAGS.contains(&tag.as_str()))
-            {
-                anyhow::bail!("schematic header item appears after a body item");
-            }
+        {
+            anyhow::bail!("schematic header item appears after a body item");
         }
-        if let Some(lib) = lib_ranges.first() {
-            if first_body.is_some_and(|body| body.0 != lib.0) {
-                anyhow::bail!("lib_symbols must precede schematic body items");
-            }
+        if let Some(lib) = lib_ranges.first()
+            && first_body.is_some_and(|body| body.0 != lib.0)
+        {
+            anyhow::bail!("lib_symbols must precede schematic body items");
         }
         let header_end = lib_ranges
             .first()
@@ -374,11 +373,11 @@ impl SchematicBuilder {
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         let content = self.to_string();
         Self::parse(&content)?;
-        if let Some((source_path, expected)) = &self.source_revision {
-            if source_path == path {
-                write_atomic_if_unchanged(path, expected, &content)?;
-                return verify_saved_schematic(path, &content);
-            }
+        if let Some((source_path, expected)) = &self.source_revision
+            && source_path == path
+        {
+            write_atomic_if_unchanged(path, expected, &content)?;
+            return verify_saved_schematic(path, &content);
         }
         write_new_atomic(path, &content)?;
         verify_saved_schematic(path, &content)

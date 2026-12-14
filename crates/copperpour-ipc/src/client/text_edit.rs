@@ -14,8 +14,8 @@
 //! relative to the footprint anchor.
 
 use super::*;
-use crate::gen::kiapi::board::types as board;
-use crate::gen::kiapi::common::types as common;
+use crate::proto::kiapi::board::types as board;
+use crate::proto::kiapi::common::types as common;
 use std::collections::BTreeMap;
 
 const FOOTPRINT_INSTANCE: &str = "kiapi.board.types.FootprintInstance";

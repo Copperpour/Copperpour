@@ -41,10 +41,9 @@ fn record_root_sheet_instance_page(sch: &cse::Schematic, used: &mut HashSet<u32>
             if let Some(n) = path
                 .get_value("page")
                 .and_then(|p| p.trim().parse::<u32>().ok())
+                && n > 0
             {
-                if n > 0 {
-                    used.insert(n);
-                }
+                used.insert(n);
             }
         }
     }
@@ -80,10 +79,10 @@ fn record_sheet_pages(
                 })
                 .flatten()
         });
-    if let Some(n) = page.and_then(|p| p.trim().parse::<u32>().ok()) {
-        if n > 0 {
-            used.insert(n);
-        }
+    if let Some(n) = page.and_then(|p| p.trim().parse::<u32>().ok())
+        && n > 0
+    {
+        used.insert(n);
     }
 }
 

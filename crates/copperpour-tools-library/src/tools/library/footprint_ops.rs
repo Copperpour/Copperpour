@@ -970,14 +970,13 @@ pub async fn create_footprint_with_source(
     // only graphic on the fab layer. When every copper pad is on the back,
     // that outline is on B.Fab and a front body is not written. The other
     // generated graphics still use the original pad geometry.
-    if let Some(body) = source_body {
-        if let Some(outline) = graphics
+    if let Some(body) = source_body
+        && let Some(outline) = graphics
             .iter_mut()
             .find(|graphic| graphic.layer == body.layer)
-        {
-            outline.shape = body_fab_shape(body.corners, &pad_geoms);
-            body.written = true;
-        }
+    {
+        outline.shape = body_fab_shape(body.corners, &pad_geoms);
+        body.written = true;
     }
     let pin1_marked = graphics
         .iter()
@@ -1142,13 +1141,12 @@ fn validate_footprint_pad_items(pads: &[serde_json::Value]) -> Result<(), CallTo
         if let Some(value) = pad
             .get("fabrication_property")
             .filter(|value| !value.is_null())
+            && let Err(reason) = PadFabricationProperty::from_argument(value)
         {
-            if let Err(reason) = PadFabricationProperty::from_argument(value) {
-                return Err(invalid_library_argument(
-                    &format!("pads[{index}].fabrication_property"),
-                    reason,
-                ));
-            }
+            return Err(invalid_library_argument(
+                &format!("pads[{index}].fabrication_property"),
+                reason,
+            ));
         }
     }
     Ok(())
@@ -1301,13 +1299,13 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
         }
         _ => {}
     }
-    if let (Some(shape), Some(_)) = (shape, roundrect_rratio) {
-        if shape != "roundrect" {
-            return Ok(invalid_library_argument(
-                "roundrect_rratio",
-                format!("applies to a roundrect pad, but shape is '{shape}'"),
-            ));
-        }
+    if let (Some(shape), Some(_)) = (shape, roundrect_rratio)
+        && shape != "roundrect"
+    {
+        return Ok(invalid_library_argument(
+            "roundrect_rratio",
+            format!("applies to a roundrect pad, but shape is '{shape}'"),
+        ));
     }
 
     // A directory (or other non-file) named as the footprint is the caller's
@@ -1315,13 +1313,13 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
     // than surfacing as a read failure (#1395). A metadata failure is left to
     // the read below, which names a missing file `file_not_found` and
     // non-UTF-8 bytes `malformed_file` instead of a generic `handler_error`.
-    if let Ok(metadata) = std::fs::metadata(&path) {
-        if !metadata.is_file() {
-            return Ok(invalid_library_argument(
-                "footprint_path",
-                "must name a regular file",
-            ));
-        }
+    if let Ok(metadata) = std::fs::metadata(&path)
+        && !metadata.is_file()
+    {
+        return Ok(invalid_library_argument(
+            "footprint_path",
+            "must name a regular file",
+        ));
     }
     let content = match crate::tools::read_file_or_refusal(
         &path,
@@ -1985,13 +1983,12 @@ pub fn edit_footprint_pad_block(
 ) -> Result<String, (String, String)> {
     let mut new_pad = pad_block.to_string();
 
-    if let Some(number) = new_number {
-        if let Some(number_start) = new_pad.find('"') {
-            if let Some(number_end) = new_pad[number_start + 1..].find('"') {
-                let number_end = number_start + 1 + number_end;
-                new_pad.replace_range(number_start + 1..number_end, &escape_library_string(number));
-            }
-        }
+    if let Some(number) = new_number
+        && let Some(number_start) = new_pad.find('"')
+        && let Some(number_end) = new_pad[number_start + 1..].find('"')
+    {
+        let number_end = number_start + 1 + number_end;
+        new_pad.replace_range(number_start + 1..number_end, &escape_library_string(number));
     }
 
     if let Some(shape) = shape {
@@ -2020,70 +2017,70 @@ pub fn edit_footprint_pad_block(
         }
     }
 
-    if let Some(x) = args["x"].as_f64() {
-        if let Some(at_pos) = new_pad.find("(at ") {
-            let at_end = new_pad[at_pos..]
-                .find(')')
-                .map(|i| at_pos + i + 1)
-                .unwrap_or(new_pad.len());
-            let at_block = &new_pad[at_pos..at_end];
-            let parts: Vec<&str> = at_block
-                .trim_start_matches("(at ")
-                .trim_end_matches(')')
-                .split_whitespace()
-                .collect();
-            let old_y = parts
-                .get(1)
-                .and_then(|s| s.parse::<f64>().ok())
-                .unwrap_or(0.0);
-            let rot = parts.get(2).map(|s| format!(" {}", s)).unwrap_or_default();
-            new_pad.replace_range(at_pos..at_end, &format!("(at {} {}{})", x, old_y, rot));
-        }
+    if let Some(x) = args["x"].as_f64()
+        && let Some(at_pos) = new_pad.find("(at ")
+    {
+        let at_end = new_pad[at_pos..]
+            .find(')')
+            .map(|i| at_pos + i + 1)
+            .unwrap_or(new_pad.len());
+        let at_block = &new_pad[at_pos..at_end];
+        let parts: Vec<&str> = at_block
+            .trim_start_matches("(at ")
+            .trim_end_matches(')')
+            .split_whitespace()
+            .collect();
+        let old_y = parts
+            .get(1)
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let rot = parts.get(2).map(|s| format!(" {}", s)).unwrap_or_default();
+        new_pad.replace_range(at_pos..at_end, &format!("(at {} {}{})", x, old_y, rot));
     }
-    if let Some(y) = args["y"].as_f64() {
-        if let Some(at_pos) = new_pad.find("(at ") {
-            let at_end = new_pad[at_pos..]
-                .find(')')
-                .map(|i| at_pos + i + 1)
-                .unwrap_or(new_pad.len());
-            let at_block = &new_pad[at_pos..at_end];
-            let parts: Vec<&str> = at_block
-                .trim_start_matches("(at ")
-                .trim_end_matches(')')
-                .split_whitespace()
-                .collect();
-            let old_x = parts
-                .first()
-                .and_then(|s| s.parse::<f64>().ok())
-                .unwrap_or(0.0);
-            let rot = parts.get(2).map(|s| format!(" {}", s)).unwrap_or_default();
-            new_pad.replace_range(at_pos..at_end, &format!("(at {} {}{})", old_x, y, rot));
-        }
+    if let Some(y) = args["y"].as_f64()
+        && let Some(at_pos) = new_pad.find("(at ")
+    {
+        let at_end = new_pad[at_pos..]
+            .find(')')
+            .map(|i| at_pos + i + 1)
+            .unwrap_or(new_pad.len());
+        let at_block = &new_pad[at_pos..at_end];
+        let parts: Vec<&str> = at_block
+            .trim_start_matches("(at ")
+            .trim_end_matches(')')
+            .split_whitespace()
+            .collect();
+        let old_x = parts
+            .first()
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let rot = parts.get(2).map(|s| format!(" {}", s)).unwrap_or_default();
+        new_pad.replace_range(at_pos..at_end, &format!("(at {} {}{})", old_x, y, rot));
     }
-    if args["width"].as_f64().is_some() || args["height"].as_f64().is_some() {
-        if let Some(size_pos) = new_pad.find("(size ") {
-            let size_end = new_pad[size_pos..]
-                .find(')')
-                .map(|i| size_pos + i + 1)
-                .unwrap_or(new_pad.len());
-            let size_block = &new_pad[size_pos..size_end];
-            let parts: Vec<&str> = size_block
-                .trim_start_matches("(size ")
-                .trim_end_matches(')')
-                .split_whitespace()
-                .collect();
-            let old_width = parts
-                .first()
-                .and_then(|value| value.parse::<f64>().ok())
-                .unwrap_or(0.0);
-            let old_height = parts
-                .get(1)
-                .and_then(|value| value.parse::<f64>().ok())
-                .unwrap_or(0.0);
-            let width = args["width"].as_f64().unwrap_or(old_width);
-            let height = args["height"].as_f64().unwrap_or(old_height);
-            new_pad.replace_range(size_pos..size_end, &format!("(size {width} {height})"));
-        }
+    if (args["width"].as_f64().is_some() || args["height"].as_f64().is_some())
+        && let Some(size_pos) = new_pad.find("(size ")
+    {
+        let size_end = new_pad[size_pos..]
+            .find(')')
+            .map(|i| size_pos + i + 1)
+            .unwrap_or(new_pad.len());
+        let size_block = &new_pad[size_pos..size_end];
+        let parts: Vec<&str> = size_block
+            .trim_start_matches("(size ")
+            .trim_end_matches(')')
+            .split_whitespace()
+            .collect();
+        let old_width = parts
+            .first()
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let old_height = parts
+            .get(1)
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let width = args["width"].as_f64().unwrap_or(old_width);
+        let height = args["height"].as_f64().unwrap_or(old_height);
+        new_pad.replace_range(size_pos..size_end, &format!("(size {width} {height})"));
     }
     if args.get("drill").is_some() || drill_offset.is_some() {
         let node = parse_sexp(&new_pad).map_err(|e| ("drill".to_string(), e.to_string()))?;

@@ -9,7 +9,7 @@ use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
 use crate::outcome::{self, OutcomeStatus};
 use anyhow::Context;
 use copperpour_ipc::{
-    client::KiCadIpcClient, gen::kiapi::common::types::DocumentSpecifier, IpcFailure,
+    client::KiCadIpcClient, proto::kiapi::common::types::DocumentSpecifier, IpcFailure,
 };
 use copperpour_sexp::SexpError;
 use serde_json::{json, Value};
@@ -792,10 +792,8 @@ async fn run_check(
     let saved_snapshot = if sync {
         let path = board.to_path_buf();
         let synchronized = with_bound_board_ipc_classified(ctx, board, move |client, document| {
-            if refill {
-                if let Err(error) = client.refill_zones_in(document) {
-                    return Ok(Err(uncertain(&path, "synchronize_drc_source", error)));
-                }
+            if refill && let Err(error) = client.refill_zones_in(document) {
+                return Ok(Err(uncertain(&path, "synchronize_drc_source", error)));
             }
             let operation = || -> anyhow::Result<String> {
                 if refill {

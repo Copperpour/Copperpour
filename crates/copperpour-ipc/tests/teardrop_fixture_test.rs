@@ -5,7 +5,7 @@
 
 use copperpour_ipc::builders;
 use copperpour_ipc::client::{IpcTeardropTargetKind, KiCadIpcClient};
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use prost::Message;
 use std::path::Path;
 

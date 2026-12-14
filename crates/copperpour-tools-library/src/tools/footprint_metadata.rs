@@ -166,22 +166,21 @@ async fn handle_set_footprint_metadata<F: crate::tools::ContextFlavor>(
 fn parse_update(args: &serde_json::Value) -> Result<MetadataUpdate, MetadataError> {
     let description = optional_string(args, "description")?;
     let tags = optional_string_array(args, "tags")?;
-    if let Some(tags) = &tags {
-        if tags.iter().any(|tag| tag.is_empty()) {
-            return Err(invalid("tags", "tag strings must not be empty"));
-        }
+    if let Some(tags) = &tags
+        && tags.iter().any(|tag| tag.is_empty())
+    {
+        return Err(invalid("tags", "tag strings must not be empty"));
     }
     let attributes = optional_string_array(args, "attributes")?;
-    if let Some(attributes) = &attributes {
-        if let Some(attribute) = attributes
+    if let Some(attributes) = &attributes
+        && let Some(attribute) = attributes
             .iter()
             .find(|attribute| !SUPPORTED_ATTRIBUTES.contains(&attribute.as_str()))
-        {
-            return Err(invalid(
-                "attributes",
-                format!("unsupported footprint attribute '{attribute}'"),
-            ));
-        }
+    {
+        return Err(invalid(
+            "attributes",
+            format!("unsupported footprint attribute '{attribute}'"),
+        ));
     }
     let value = optional_string(args, "value")?;
     let margins = solder_margins::requested(args)

@@ -6,7 +6,7 @@
 //! previously only ran against a live KiCAD session.
 
 use copperpour_ipc::builders;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::{
     IpcEditorDocument, IpcEditorKind, IpcProjectIdentity, IpcSelectionMutation,
     IpcSelectionMutationError, IpcSelectionMutationErrorKind, IpcSelectionObservationError,

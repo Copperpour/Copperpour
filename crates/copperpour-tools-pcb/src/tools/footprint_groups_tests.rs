@@ -7,7 +7,7 @@ use crate::mcp::handler::McpHandler;
 use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
 use copperpour_ipc::builders::{any_type_name, pack_any};
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use prost::Message;
 use serde_json::{json, Value};
 use std::path::PathBuf;

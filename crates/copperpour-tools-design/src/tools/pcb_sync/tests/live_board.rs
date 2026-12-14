@@ -8,7 +8,7 @@ use super::*;
 async fn issue_474_apply_preserves_every_board_only_object() {
     use crate::tools::cli::test_support::write_script;
     use crate::tools::ServerConfig;
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
     use std::sync::{Arc, Mutex};
 
@@ -720,8 +720,8 @@ async fn delete_footprints_without_symbols_false_deletes_nothing() {
 /// delete-mode plan/apply (#879).
 #[tokio::test]
 async fn excluded_symbols_with_foreign_instances_label_linked_footprints_as_excluded() {
-    use copperpour_ipc::gen::kiapi;
-    use copperpour_ipc::gen::kiapi::common::types::LockedState;
+    use copperpour_ipc::proto::kiapi;
+    use copperpour_ipc::proto::kiapi::common::types::LockedState;
 
     let linked_footprint = |kiid: &str, reference: &str, path: &str| {
         let mut fp = board_only_instance(kiid, reference);

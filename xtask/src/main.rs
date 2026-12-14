@@ -196,11 +196,9 @@ fn fix_doc_counts() {
                 }
             }
 
-            if is_directory {
-                if let Some(fixed) = rewrite_section_heading(&line) {
-                    line = fixed;
-                    touched = true;
-                }
+            if is_directory && let Some(fixed) = rewrite_section_heading(&line) {
+                line = fixed;
+                touched = true;
             }
 
             out.push(line);

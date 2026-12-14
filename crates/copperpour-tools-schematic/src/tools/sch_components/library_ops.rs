@@ -294,24 +294,23 @@ pub(super) async fn handle_update_symbols_from_library(
     let expected = content.clone();
 
     let instances = extract_symbol_instances(&tree);
-    if let Some(refs) = &only {
-        if let Some(missing) = refs
+    if let Some(refs) = &only
+        && let Some(missing) = refs
             .iter()
             .find(|r| !instances.iter().any(|i| &i.reference == *r))
-        {
-            let message = format!(
-                "Component '{}' not found in {}",
-                missing,
-                sch_path.display()
-            );
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::StaleTarget {
-                    target: format!("component {missing}"),
-                    reason: message.clone(),
-                },
-                message,
-            ));
-        }
+    {
+        let message = format!(
+            "Component '{}' not found in {}",
+            missing,
+            sch_path.display()
+        );
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::StaleTarget {
+                target: format!("component {missing}"),
+                reason: message.clone(),
+            },
+            message,
+        ));
     }
 
     // One definition serves every instance of a lib_id, so refresh each once.

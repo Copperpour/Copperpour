@@ -239,15 +239,15 @@ impl Request {
                 .into_iter()
                 .filter_map(|key| item[key].as_f64().map(|value| (key, value)))
                 .collect();
-            if VALUELESS_TYPES.contains(&kind) {
-                if let Some((key, _)) = values.first() {
-                    return Err(invalid_arg(
-                        &format!("constraints[{index}].{key}"),
-                        &format!(
-                            "{kind} takes no min, opt or max; KiCad reads only the rule's severity"
-                        ),
-                    ));
-                }
+            if VALUELESS_TYPES.contains(&kind)
+                && let Some((key, _)) = values.first()
+            {
+                return Err(invalid_arg(
+                    &format!("constraints[{index}].{key}"),
+                    &format!(
+                        "{kind} takes no min, opt or max; KiCad reads only the rule's severity"
+                    ),
+                ));
             }
             let items: Option<Vec<String>> = item["items"].as_array().map(|items| {
                 items
@@ -397,16 +397,16 @@ async fn handle_set_custom_rule(
     }
 
     let changed = read.as_deref() != Some(next.as_str());
-    if changed {
-        if let Some(refusal) = write_if_unchanged(
+    if changed
+        && let Some(refusal) = write_if_unchanged(
             &rules_path,
             "custom rules file",
             OPERATION,
             read.as_deref(),
             next.clone(),
-        )? {
-            return Ok(refusal);
-        }
+        )?
+    {
+        return Ok(refusal);
     }
 
     let written = match read_consistent(&rules_path) {

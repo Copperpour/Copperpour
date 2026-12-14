@@ -74,10 +74,10 @@ fn goldens_pin_the_adjudicated_facts() {
 /// Locate kicad-cli as `e2e_kicad.rs` does: the `KICAD_CLI` override (the
 /// e2e-kicad workflow sets it), then `PATH`, then the platform defaults.
 fn find_kicad_cli() -> Option<String> {
-    if let Ok(path) = std::env::var("KICAD_CLI") {
-        if std::path::Path::new(&path).exists() {
-            return Some(path);
-        }
+    if let Ok(path) = std::env::var("KICAD_CLI")
+        && std::path::Path::new(&path).exists()
+    {
+        return Some(path);
     }
     let name = if cfg!(windows) {
         "kicad-cli.exe"

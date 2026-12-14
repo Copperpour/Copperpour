@@ -10,7 +10,7 @@ use crate::tools::{
 };
 use copperpour_ipc::builders::{any_is, mm_to_nm, nm_to_mm, pack_any};
 use copperpour_ipc::client::{IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
-use copperpour_ipc::gen::kiapi::{
+use copperpour_ipc::proto::kiapi::{
     board::types::Via,
     common::types::{DocumentSpecifier, LockedState, Vector2},
 };

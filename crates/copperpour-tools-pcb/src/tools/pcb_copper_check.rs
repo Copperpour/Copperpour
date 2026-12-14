@@ -20,7 +20,7 @@ use crate::mcp::protocol::{CallToolResult, ToolContent};
 use anyhow::Context;
 use copperpour_ipc::builders::{any_is, is_copper_layer, nm_to_mm, vec2};
 use copperpour_ipc::client::KiCadIpcClient;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::transform::{placement_xforms, transform_polygon, Xform};
 use copperpour_ipc::{PreflightCause, PreflightRefusal};
 pub(crate) use copperpour_sexp::geometry::segment_distance;
@@ -1889,7 +1889,7 @@ mod served_tests {
     use crate::test_support::MockIpcServer;
     use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
     use copperpour_ipc::builders::{any_type_name, pack_any};
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use kiapi::board::commands as board_commands;
     use kiapi::board::types::BoardLayer;
     use kiapi::common::types::KiCadObjectType as Kot;

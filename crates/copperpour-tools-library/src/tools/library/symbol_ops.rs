@@ -1028,28 +1028,28 @@ pub(super) fn build_symbol_unit(
             pins: resolved,
         });
     }
-    if let Some(g) = glyph {
-        if g != Glyph::Rectangle {
-            match build_glyph_unit(pins_val, g) {
-                Ok((sexp, rect, pins)) => {
-                    return Ok(BuiltUnit {
-                        sexp,
-                        rect,
-                        warning: None,
-                        body: g.name(),
-                        pins,
-                    })
-                }
-                Err(reason) => {
-                    let (sexp, rect, pins) = build_rect_unit(pins_val, show_names);
-                    return Ok(BuiltUnit {
-                        sexp,
-                        rect,
-                        warning: Some(reason),
-                        body: "rectangle",
-                        pins,
-                    });
-                }
+    if let Some(g) = glyph
+        && g != Glyph::Rectangle
+    {
+        match build_glyph_unit(pins_val, g) {
+            Ok((sexp, rect, pins)) => {
+                return Ok(BuiltUnit {
+                    sexp,
+                    rect,
+                    warning: None,
+                    body: g.name(),
+                    pins,
+                })
+            }
+            Err(reason) => {
+                let (sexp, rect, pins) = build_rect_unit(pins_val, show_names);
+                return Ok(BuiltUnit {
+                    sexp,
+                    rect,
+                    warning: Some(reason),
+                    body: "rectangle",
+                    pins,
+                });
             }
         }
     }
@@ -1779,10 +1779,10 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
         let split_power = sym_graphics.is_none()
             && matches!(sym_glyph, Some(g) if g.is_triangular())
             && pins_val.iter().any(is_power_pin);
-        if sym_graphics.is_some() {
-            if let Err(error) = validate_drawn_pin_coordinates(&pins_val, "pins") {
-                return Ok(error);
-            }
+        if sym_graphics.is_some()
+            && let Err(error) = validate_drawn_pin_coordinates(&pins_val, "pins")
+        {
+            return Ok(error);
         }
         if split_power {
             let signal: Vec<serde_json::Value> = pins_val
@@ -1880,12 +1880,11 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
                     ))
                 }
             };
-            if unit_graphics.is_some() {
-                if let Err(error) =
+            if unit_graphics.is_some()
+                && let Err(error) =
                     validate_drawn_pin_coordinates(&unit_pins, &format!("units[{i}].pins"))
-                {
-                    return Ok(error);
-                }
+            {
+                return Ok(error);
             }
             let unit = match build_symbol_unit(
                 &unit_pins,
@@ -2064,13 +2063,12 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
                 ));
             }
             let mut content = source.replace("(version 20240108)", "(version 20251024)");
-            if !content.contains("(generator_version ") {
-                if let Some(position) = content.find("(generator \"") {
-                    if let Some(end) = content[position..].find(')') {
-                        let insert_at = position + end + 1;
-                        content.insert_str(insert_at, "\n  (generator_version \"10.0\")");
-                    }
-                }
+            if !content.contains("(generator_version ")
+                && let Some(position) = content.find("(generator \"")
+                && let Some(end) = content[position..].find(')')
+            {
+                let insert_at = position + end + 1;
+                content.insert_str(insert_at, "\n  (generator_version \"10.0\")");
             }
             content
         }

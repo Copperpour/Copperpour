@@ -3,7 +3,7 @@ use super::normalize::{changed_domains, degrees_modulo, normalized_items};
 use super::plan::{ChangedDomain, PlannedUpdate, PreservedState, UpdatePlan};
 use crate::mcp::protocol::CallToolResult;
 use anyhow::Context;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

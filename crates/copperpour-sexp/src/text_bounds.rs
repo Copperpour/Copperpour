@@ -744,13 +744,12 @@ pub fn free_note_bounds(node: &SexpNode) -> Result<Option<SymbolBounds>, &'stati
     }) {
         return Err("invalid_font_size");
     }
-    if let Some(thickness) = font.and_then(|f| f.find("thickness")) {
-        if !thickness
+    if let Some(thickness) = font.and_then(|f| f.find("thickness"))
+        && !thickness
             .get_f64(1)
             .is_some_and(|v| (0.0..=MAX_SCHEMATIC_COORD_MM).contains(&v))
-        {
-            return Err("invalid_text_geometry");
-        }
+    {
+        return Err("invalid_text_geometry");
     }
     if text.contains("${") || text.contains("@{") {
         return Err("unresolved_text_variable");

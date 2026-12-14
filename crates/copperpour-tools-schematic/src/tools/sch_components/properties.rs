@@ -742,17 +742,18 @@ pub(crate) fn validate_field_placement_unit_scope(
     args: &serde_json::Value,
     whole_part_flag: Option<&str>,
 ) -> Result<(), CallToolResult> {
-    if let Some(flag) = whole_part_flag {
-        if !args["unit"].is_null()
-            && args["field_placements"]
-                .as_object()
-                .is_none_or(|p| p.is_empty())
-        {
-            return Err(crate::tools::invalid_arg(
-                "unit",
-                &format!("selects the unit for field_placements only; {flag} is set on every placed unit"),
-            ));
-        }
+    if let Some(flag) = whole_part_flag
+        && !args["unit"].is_null()
+        && args["field_placements"]
+            .as_object()
+            .is_none_or(|p| p.is_empty())
+    {
+        return Err(crate::tools::invalid_arg(
+            "unit",
+            &format!(
+                "selects the unit for field_placements only; {flag} is set on every placed unit"
+            ),
+        ));
     }
     Ok(())
 }
@@ -1162,18 +1163,17 @@ pub(super) async fn handle_edit_schematic_component(
     // a rename would reach only the records that carry the old one, while
     // every other edit reaches all of them; which instance is meant is the
     // caller's to say, and `annotate_schematic` sets them per instance.
-    if opt_str(args, "new_reference").is_some() {
-        if let Some(unit) = target
+    if opt_str(args, "new_reference").is_some()
+        && let Some(unit) = target
             .units
             .iter()
             .find(|unit| unit.instance_references.len() > 1)
-        {
-            return Ok(ComponentDeleteTargetError::Ambiguous {
-                target: format!("component {reference} sheet instances"),
-                candidates: unit.instance_references.clone(),
-            }
-            .into_result());
+    {
+        return Ok(ComponentDeleteTargetError::Ambiguous {
+            target: format!("component {reference} sheet instances"),
+            candidates: unit.instance_references.clone(),
         }
+        .into_result());
     }
     let mut changed = Vec::new();
     let mut expected_fields = BTreeMap::new();

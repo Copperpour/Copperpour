@@ -24,7 +24,7 @@ use copperpour_ipc::client::{
     IpcTeardropEdit, IpcTeardropSettings, IpcTeardropTarget, IpcTeardropTargetKind,
     IpcTeardropZone, KiCadIpcClient, TeardropReadError,
 };
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_sexp::{parse_sexp, SexpNode};
 use serde_json::json;
 use std::path::Path;

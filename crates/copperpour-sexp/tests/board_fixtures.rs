@@ -885,17 +885,17 @@ fn reference_set(tree: &copperpour_sexp::SexpNode) -> HashSet<String> {
     let mut out = HashSet::new();
     for fp in footprints(tree) {
         for prop in fp.find_all("property") {
-            if prop.get(1).and_then(|n| n.as_str()) == Some("Reference") {
-                if let Some(r) = prop.get(2).and_then(|n| n.as_str()) {
-                    out.insert(r.to_string());
-                }
+            if prop.get(1).and_then(|n| n.as_str()) == Some("Reference")
+                && let Some(r) = prop.get(2).and_then(|n| n.as_str())
+            {
+                out.insert(r.to_string());
             }
         }
         for text in fp.find_all("fp_text") {
-            if text.get(1).and_then(|n| n.as_str()) == Some("reference") {
-                if let Some(r) = text.get(2).and_then(|n| n.as_str()) {
-                    out.insert(r.to_string());
-                }
+            if text.get(1).and_then(|n| n.as_str()) == Some("reference")
+                && let Some(r) = text.get(2).and_then(|n| n.as_str())
+            {
+                out.insert(r.to_string());
             }
         }
     }

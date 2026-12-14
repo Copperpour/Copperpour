@@ -13,7 +13,7 @@ use crate::tools::{
 };
 use copperpour_ipc::builders::{any_type_name, pack_any};
 use copperpour_ipc::client::{IpcOutcomeUnknown, KiCadIpcClient};
-use copperpour_ipc::gen::kiapi::{
+use copperpour_ipc::proto::kiapi::{
     board::types::{Arc, Track, Via},
     common::types::{DocumentSpecifier, KiCadObjectType as Kot, LockedState},
 };

@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/copperpour",
     "crates/copperpour-core",
@@ -20,7 +20,7 @@ members = [
 
 [workspace.package]
 version = "0.20.0"
-edition = "2021"
+edition = "2024"
 authors = ["Copperpour contributors"]
 license = "AGPL-3.0-only"
 # Minimum supported Rust version. Set to the pinned toolchain

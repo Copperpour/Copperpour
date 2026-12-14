@@ -6,8 +6,8 @@
 use super::pcb_board::board_mock::spawn_kicad_holding_board_with_reply_override;
 use crate::mcp::handler::McpHandler;
 use crate::tools::ServerConfig;
-use copperpour_ipc::gen::kiapi;
-use copperpour_ipc::gen::kiapi::board::types::BoardLayer;
+use copperpour_ipc::proto::kiapi;
+use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
 use kiapi::common::ApiStatusCode;
 use serde_json::json;
 use std::sync::{Arc, Mutex};

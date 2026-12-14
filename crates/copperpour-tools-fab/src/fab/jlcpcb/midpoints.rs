@@ -2,7 +2,7 @@
 //! No pad-shape approximation or local-box rotation lives here.
 use anyhow::{Context, Result};
 use copperpour_ipc::builders::nm_to_mm;
-use copperpour_ipc::{gen::kiapi, KiCadIpcClient};
+use copperpour_ipc::{proto::kiapi, KiCadIpcClient};
 use prost::Message;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};

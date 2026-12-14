@@ -202,18 +202,18 @@ async fn handle_set_board_stackup(
         Err(refusal) => return Ok(refusal),
     };
     let thickness = stack.thickness_nm();
-    if let Some(asserted) = request.board_thickness_nm {
-        if (asserted - thickness).abs() > (THICKNESS_TOLERANCE_MM * 1e6).round() as i64 {
-            return Ok(invalid_arg(
-                "board_thickness_mm",
-                &format!(
-                    "the stack sums to {} mm, not {} mm. The written thickness is always the \
+    if let Some(asserted) = request.board_thickness_nm
+        && (asserted - thickness).abs() > (THICKNESS_TOLERANCE_MM * 1e6).round() as i64
+    {
+        return Ok(invalid_arg(
+            "board_thickness_mm",
+            &format!(
+                "the stack sums to {} mm, not {} mm. The written thickness is always the \
                      stack's sum; change a layer, or the assertion",
-                    mm_text(thickness),
-                    mm_text(asserted)
-                ),
-            ));
-        }
+                mm_text(thickness),
+                mm_text(asserted)
+            ),
+        ));
     }
     let next = match edited(&read, &stack, thickness) {
         Ok(next) => next,

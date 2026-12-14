@@ -5,7 +5,7 @@ use crate::hex::encode_hex;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::library_footprint::{carries_kicad_10_0_7_fields, carries_net_ties};
 use anyhow::Result;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_sexp::layers::CopperStack;
 use prost::Message;
 use serde::Serialize;
@@ -295,24 +295,24 @@ pub(super) fn snapshot_routed_nets(
 
     let mut routed = BTreeSet::new();
     for item in client.get_items_in(document.clone(), ObjectType::KotPcbTrace)? {
-        if let Ok(track) = kiapi::board::types::Track::decode(item.value.as_slice()) {
-            if let Some(net) = track.net.filter(|net| !net.name.is_empty()) {
-                routed.insert(net.name);
-            }
+        if let Ok(track) = kiapi::board::types::Track::decode(item.value.as_slice())
+            && let Some(net) = track.net.filter(|net| !net.name.is_empty())
+        {
+            routed.insert(net.name);
         }
     }
     for item in client.get_items_in(document.clone(), ObjectType::KotPcbArc)? {
-        if let Ok(arc) = kiapi::board::types::Arc::decode(item.value.as_slice()) {
-            if let Some(net) = arc.net.filter(|net| !net.name.is_empty()) {
-                routed.insert(net.name);
-            }
+        if let Ok(arc) = kiapi::board::types::Arc::decode(item.value.as_slice())
+            && let Some(net) = arc.net.filter(|net| !net.name.is_empty())
+        {
+            routed.insert(net.name);
         }
     }
     for item in client.get_items_in(document.clone(), ObjectType::KotPcbVia)? {
-        if let Ok(via) = kiapi::board::types::Via::decode(item.value.as_slice()) {
-            if let Some(net) = via.net.filter(|net| !net.name.is_empty()) {
-                routed.insert(net.name);
-            }
+        if let Ok(via) = kiapi::board::types::Via::decode(item.value.as_slice())
+            && let Some(net) = via.net.filter(|net| !net.name.is_empty())
+        {
+            routed.insert(net.name);
         }
     }
     // A copper zone is copper on its own net only, and a rule area on none,
@@ -446,8 +446,8 @@ pub(super) fn parse_filters(
             })
             .collect::<std::result::Result<BTreeSet<_>, _>>()
             .map(Some)?;
-        if field == "library_ids" {
-            if let Some(invalid) = parsed.as_ref().and_then(|values| {
+        if field == "library_ids"
+            && let Some(invalid) = parsed.as_ref().and_then(|values| {
                 values.iter().find(|value| {
                     value.split_once(':').is_none_or(|(nickname, entry)| {
                         nickname.is_empty()
@@ -456,14 +456,12 @@ pub(super) fn parse_filters(
                             || value.contains('\\')
                     })
                 })
-            }) {
-                return Err(ArgumentError {
-                    field: field.to_string(),
-                    reason: format!(
-                        "'{invalid}' must use a non-empty Library:Footprint identifier"
-                    ),
-                });
-            }
+            })
+        {
+            return Err(ArgumentError {
+                field: field.to_string(),
+                reason: format!("'{invalid}' must use a non-empty Library:Footprint identifier"),
+            });
         }
         Ok(parsed)
     }

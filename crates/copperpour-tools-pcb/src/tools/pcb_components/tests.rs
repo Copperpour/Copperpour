@@ -23,7 +23,7 @@ pub(super) const FOOTPRINT: &str = r#"(footprint "R_0402"
     (layers "F.Cu" "F.Paste" "F.Mask")))"#;
 
 fn test_pad(number: &str, layers: Vec<i32>, id: &str, net: Option<&str>) -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     let pad = kiapi::board::types::Pad {
         id: Some(kiapi::common::types::Kiid {
             value: id.to_string(),
@@ -43,7 +43,7 @@ fn test_pad(number: &str, layers: Vec<i32>, id: &str, net: Option<&str>) -> pros
 }
 
 fn normalised_issue_244_pad() -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     let mut pad = kiapi::board::types::Pad::decode(
         test_pad("", vec![0], "normalised-phantom", None)
             .value
@@ -60,7 +60,7 @@ fn normalised_issue_244_pad() -> prost_types::Any {
 
 #[test]
 fn issue_244_signature_distinguishes_real_unnumbered_pads() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     let footprint = kiapi::board::types::FootprintInstance {
         definition: Some(kiapi::board::types::Footprint {
             items: vec![
@@ -93,7 +93,7 @@ fn issue_244_signature_distinguishes_real_unnumbered_pads() {
 
 #[test]
 fn repair_restores_graphics_and_preserves_live_pad_identity_and_net() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let current = kiapi::board::types::FootprintInstance {
         id: Some(kiapi::common::types::Kiid {
@@ -192,7 +192,7 @@ fn repair_restores_graphics_and_preserves_live_pad_identity_and_net() {
 
 #[test]
 fn repair_merge_failure_is_scoped_to_one_footprint() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let valid = kiapi::board::types::FootprintInstance {
         definition: Some(kiapi::board::types::Footprint::default()),

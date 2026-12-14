@@ -782,98 +782,97 @@ fn options(
                 suggestion,
             });
         }
-        if let Some((geometry, body)) = geometry.and_then(|g| g.body.map(|body| (g, body))) {
-            if !movers.is_empty() {
-                let angle = if field_drawn_orientation(0.0, part.instance.rotation) == "horizontal"
-                {
-                    0.0
-                } else {
-                    90.0
-                };
-                let probes: Option<Vec<_>> = movers
-                    .iter()
-                    .map(|(_, _, field)| part.measure(&centered(field, angle)?))
-                    .collect();
-                if let Some(probes) = probes {
-                    let mut sides = [0, 1, 2, 3]; // above, right, below, left
-                    sides.sort_by_key(|side| {
-                        geometry
-                            .pins
-                            .iter()
-                            .filter(|pin| {
-                                let (dx, dy) = (pin.tip.0 - pin.root.0, pin.tip.1 - pin.root.1);
-                                let pin_side = if dx.abs() >= dy.abs() {
-                                    if dx > 0.0 {
-                                        1
-                                    } else {
-                                        3
-                                    }
-                                } else if dy > 0.0 {
-                                    2
+        if let Some((geometry, body)) = geometry.and_then(|g| g.body.map(|body| (g, body)))
+            && !movers.is_empty()
+        {
+            let angle = if field_drawn_orientation(0.0, part.instance.rotation) == "horizontal" {
+                0.0
+            } else {
+                90.0
+            };
+            let probes: Option<Vec<_>> = movers
+                .iter()
+                .map(|(_, _, field)| part.measure(&centered(field, angle)?))
+                .collect();
+            if let Some(probes) = probes {
+                let mut sides = [0, 1, 2, 3]; // above, right, below, left
+                sides.sort_by_key(|side| {
+                    geometry
+                        .pins
+                        .iter()
+                        .filter(|pin| {
+                            let (dx, dy) = (pin.tip.0 - pin.root.0, pin.tip.1 - pin.root.1);
+                            let pin_side = if dx.abs() >= dy.abs() {
+                                if dx > 0.0 {
+                                    1
                                 } else {
-                                    0
-                                };
-                                pin_side == *side
-                            })
-                            .count()
-                    });
-                    let names = movers.iter().map(|(_, name, _)| *name).collect::<Vec<_>>();
-                    let mut candidate = None;
-                    let mut labels_neighbour = false;
-                    for side in sides {
-                        let cx = (body.min_x + body.max_x) / 2.0;
-                        let cy = (body.min_y + body.max_y) / 2.0;
-                        let height: f64 = probes.iter().map(|r| r.max_y - r.min_y + GAP_MM).sum();
-                        let width = probes.iter().map(|r| r.max_x - r.min_x).fold(0.0, f64::max);
-                        let (x, mut y) = match side {
-                            0 => (cx, body.min_y - height),
-                            1 => (body.max_x + GAP_MM + width / 2.0, cy - height / 2.0),
-                            2 => (cx, body.max_y + GAP_MM),
-                            _ => (body.min_x - GAP_MM - width / 2.0, cy - height / 2.0),
+                                    3
+                                }
+                            } else if dy > 0.0 {
+                                2
+                            } else {
+                                0
+                            };
+                            pin_side == *side
+                        })
+                        .count()
+                });
+                let names = movers.iter().map(|(_, name, _)| *name).collect::<Vec<_>>();
+                let mut candidate = None;
+                let mut labels_neighbour = false;
+                for side in sides {
+                    let cx = (body.min_x + body.max_x) / 2.0;
+                    let cy = (body.min_y + body.max_y) / 2.0;
+                    let height: f64 = probes.iter().map(|r| r.max_y - r.min_y + GAP_MM).sum();
+                    let width = probes.iter().map(|r| r.max_x - r.min_x).fold(0.0, f64::max);
+                    let (x, mut y) = match side {
+                        0 => (cx, body.min_y - height),
+                        1 => (body.max_x + GAP_MM + width / 2.0, cy - height / 2.0),
+                        2 => (cx, body.max_y + GAP_MM),
+                        _ => (body.min_x - GAP_MM - width / 2.0, cy - height / 2.0),
+                    };
+                    let mut trial = source.to_owned();
+                    let mut positions = Vec::new();
+                    for ((idx, name, _), probe) in movers.iter().zip(&probes) {
+                        let pos = Position {
+                            x_mm: round_field_coordinate(x - (probe.min_x + probe.max_x) / 2.0),
+                            y_mm: round_field_coordinate(y - probe.min_y),
+                            rotation_degrees: angle,
+                            justify: Vec::new(),
                         };
-                        let mut trial = source.to_owned();
-                        let mut positions = Vec::new();
-                        for ((idx, name, _), probe) in movers.iter().zip(&probes) {
-                            let pos = Position {
-                                x_mm: round_field_coordinate(x - (probe.min_x + probe.max_x) / 2.0),
-                                y_mm: round_field_coordinate(y - probe.min_y),
-                                rotation_degrees: angle,
-                                justify: Vec::new(),
-                            };
-                            y += probe.max_y - probe.min_y + GAP_MM;
-                            let Some(next) = move_field(&trial, uuid, name, &pos) else {
-                                break;
-                            };
-                            positions.push((*idx, pos));
-                            trial = next;
-                        }
-                        if positions.len() == movers.len()
-                            && parse_sexp(&trial).is_ok_and(|after| {
-                                let (clear, neighbour) = clearance(&after, uuid, &names);
-                                labels_neighbour |= neighbour;
-                                clear
-                                    && matches!(
-                                        baseline
-                                            .get_or_init(|| LayoutBaseline::new(tree))
-                                            .verdict(&after),
-                                        "improved" | "unchanged"
-                                    )
-                            })
-                        {
-                            candidate = Some(positions);
+                        y += probe.max_y - probe.min_y + GAP_MM;
+                        let Some(next) = move_field(&trial, uuid, name, &pos) else {
                             break;
-                        }
+                        };
+                        positions.push((*idx, pos));
+                        trial = next;
                     }
-                    if candidate.is_none() && labels_neighbour {
-                        for (index, _, _) in &movers {
-                            fields[*index].reason = "would_label_neighbour";
-                        }
+                    if positions.len() == movers.len()
+                        && parse_sexp(&trial).is_ok_and(|after| {
+                            let (clear, neighbour) = clearance(&after, uuid, &names);
+                            labels_neighbour |= neighbour;
+                            clear
+                                && matches!(
+                                    baseline
+                                        .get_or_init(|| LayoutBaseline::new(tree))
+                                        .verdict(&after),
+                                    "improved" | "unchanged"
+                                )
+                        })
+                    {
+                        candidate = Some(positions);
+                        break;
                     }
-                    for (idx, pos) in candidate.into_iter().flatten() {
-                        let field = &mut fields[idx];
-                        field.reason = "clear_position";
-                        field.proposed = Some(pos);
+                }
+                if candidate.is_none() && labels_neighbour {
+                    for (index, _, _) in &movers {
+                        fields[*index].reason = "would_label_neighbour";
                     }
+                }
+                for (idx, pos) in candidate.into_iter().flatten() {
+                    let field = &mut fields[idx];
+                    field.reason = "clear_position";
+                    field.proposed = Some(pos);
                 }
             }
         }

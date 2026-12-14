@@ -5,7 +5,7 @@ use crate::tools::library_footprint::{
     validate_supported_children, LibraryPoint, LibraryRuleArea, PadZoneSettings, SolderMargins,
 };
 use anyhow::{bail, Context, Result};
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone)]

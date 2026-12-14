@@ -1712,7 +1712,7 @@ mod ipc_failure_dispatch_tests {
     /// and #525 keeps existing kinds.
     #[tokio::test]
     async fn a_rejected_binding_keeps_editor_unavailable_and_gains_recovery() {
-        use copperpour_ipc::gen::kiapi;
+        use copperpour_ipc::proto::kiapi;
         let server = crate::test_support::MockIpcServer::spawn("busy-binding", |request| {
             assert!(request.message.is_some(), "a command");
             kiapi::common::ApiResponse {
@@ -1779,10 +1779,10 @@ mod ipc_failure_dispatch_tests {
     }
 
     async fn assert_unserved_edit_binding(
-        status: copperpour_ipc::gen::kiapi::common::ApiStatusCode,
+        status: copperpour_ipc::proto::kiapi::common::ApiStatusCode,
         cause: &str,
     ) {
-        use copperpour_ipc::gen::kiapi;
+        use copperpour_ipc::proto::kiapi;
         use std::sync::{Arc, Mutex};
 
         let sent = Arc::new(Mutex::new(Vec::new()));
@@ -1841,13 +1841,13 @@ mod ipc_failure_dispatch_tests {
 
     #[tokio::test]
     async fn an_edit_without_a_pcb_editor_keeps_binding_evidence() {
-        use copperpour_ipc::gen::kiapi::common::ApiStatusCode;
+        use copperpour_ipc::proto::kiapi::common::ApiStatusCode;
         assert_unserved_edit_binding(ApiStatusCode::AsUnhandled, "no_pcb_editor_at_endpoint").await;
     }
 
     #[tokio::test]
     async fn an_edit_without_implemented_board_discovery_keeps_binding_evidence() {
-        use copperpour_ipc::gen::kiapi::common::ApiStatusCode;
+        use copperpour_ipc::proto::kiapi::common::ApiStatusCode;
         assert_unserved_edit_binding(ApiStatusCode::AsUnimplemented, "unknown").await;
     }
 }
@@ -3788,7 +3788,7 @@ mod ipc_uncertainty_dispatch_tests {
     use super::*;
     use crate::test_support::MockIpcServer;
     use crate::tools::{pcb_board::board_mock::board_document, ServerConfig};
-    use copperpour_ipc::{builders::pack_any, gen::kiapi};
+    use copperpour_ipc::{builders::pack_any, proto::kiapi};
 
     #[tokio::test]
     async fn served_write_preserves_unknown_outcome_and_saved_file() {
@@ -4193,7 +4193,7 @@ mod zone_deletion_dispatch_tests {
     use crate::test_support::MockIpcServer;
     use crate::tools::pcb_board::board_mock::board_document;
     use crate::tools::ServerConfig;
-    use copperpour_ipc::{builders::pack_any, gen::kiapi};
+    use copperpour_ipc::{builders::pack_any, proto::kiapi};
     use prost::Message;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};

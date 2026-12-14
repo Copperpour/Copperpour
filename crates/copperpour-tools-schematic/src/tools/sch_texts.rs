@@ -708,14 +708,14 @@ async fn handle_edit_schematic_text(
             format!("{} {}", num(wanted.at.0), num(wanted.at.1)),
         ));
     }
-    if let (Some((height, width)), Some((start, end))) = (wanted.size, item.size_tokens) {
-        if wanted.size != was.size {
-            edits.push(SexpEdit::replace(
-                start,
-                end,
-                format!("{} {}", num(height), num(width)),
-            ));
-        }
+    if let (Some((height, width)), Some((start, end))) = (wanted.size, item.size_tokens)
+        && wanted.size != was.size
+    {
+        edits.push(SexpEdit::replace(
+            start,
+            end,
+            format!("{} {}", num(height), num(width)),
+        ));
     }
     let candidate = apply_edits(target.sheet.content.clone(), edits);
     let command = SchematicCommand::replace_item_from_document(

@@ -477,7 +477,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 /// Domain refusals are values, so the IPC wrapper cannot misclassify them as transport errors.
 fn routing_preflight(
     client: &copperpour_ipc::client::KiCadIpcClient,
-    document: &copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+    document: &copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
     layer: Option<&str>,
     nets: &[(&str, &str)],
 ) -> anyhow::Result<Option<CallToolResult>> {
@@ -571,7 +571,7 @@ where
     T: Send + 'static,
     F: FnOnce(
             &copperpour_ipc::client::KiCadIpcClient,
-            copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+            copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
         ) -> anyhow::Result<T>
         + Send
         + 'static,
@@ -591,38 +591,38 @@ fn ipc_read_failure_result(tool: &str, failure: copperpour_ipc::IpcFailure) -> C
         message,
         status: Some(status),
     } = &failure
+        && crate::tools::pcb_board::UNREADY_STATUSES.contains(&status.as_str())
     {
-        if crate::tools::pcb_board::UNREADY_STATUSES.contains(&status.as_str()) {
-            let (cause_text, advice) = crate::tools::pcb_board::unready(status);
-            let cause = if status == "AS_NOT_READY" {
-                "kicad_not_ready"
-            } else {
-                "kicad_api_rejection"
-            };
-            let recovery = crate::mcp::error::RecoveryGuidance {
-                cause: cause.to_string(),
-                observed: format!(
-                    "{cause_text} ({status}) and could not serve {tool}. The board was not modified."
-                ),
-                evidence: json!({ "message": message, "status": status }),
-                mutation_outcome: "none".to_string(),
-                retry_safe: true,
-                retry_prerequisites: vec![advice.to_string()],
-                next_steps: vec![
-                    crate::mcp::error::RecoveryStep {
-                        actor: "user".to_string(),
-                        action: advice.to_string(),
-                        tool: None,
-                    },
-                    crate::mcp::error::RecoveryStep {
-                        actor: "agent".to_string(),
-                        action: format!("Retry {tool} once KiCad is ready."),
-                        tool: Some(tool.to_string()),
-                    },
-                ],
-                troubleshooting_url: None,
-            };
-            return CallToolResult::error_kind_with_recovery(
+        let (cause_text, advice) = crate::tools::pcb_board::unready(status);
+        let cause = if status == "AS_NOT_READY" {
+            "kicad_not_ready"
+        } else {
+            "kicad_api_rejection"
+        };
+        let recovery = crate::mcp::error::RecoveryGuidance {
+            cause: cause.to_string(),
+            observed: format!(
+                "{cause_text} ({status}) and could not serve {tool}. The board was not modified."
+            ),
+            evidence: json!({ "message": message, "status": status }),
+            mutation_outcome: "none".to_string(),
+            retry_safe: true,
+            retry_prerequisites: vec![advice.to_string()],
+            next_steps: vec![
+                crate::mcp::error::RecoveryStep {
+                    actor: "user".to_string(),
+                    action: advice.to_string(),
+                    tool: None,
+                },
+                crate::mcp::error::RecoveryStep {
+                    actor: "agent".to_string(),
+                    action: format!("Retry {tool} once KiCad is ready."),
+                    tool: Some(tool.to_string()),
+                },
+            ],
+            troubleshooting_url: None,
+        };
+        return CallToolResult::error_kind_with_recovery(
                 crate::mcp::error::ToolErrorKind::EditorUnavailable {
                     editor: "pcb".to_string(),
                     reason: message.clone(),
@@ -632,7 +632,6 @@ fn ipc_read_failure_result(tool: &str, failure: copperpour_ipc::IpcFailure) -> C
                 ),
                 recovery,
             );
-        }
     }
     crate::tools::ipc_failure_result(failure)
 }

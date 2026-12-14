@@ -336,13 +336,13 @@ fn validate_models(models: &[FootprintModel]) -> Result<(), ModelError> {
                 format!("models[{index}] transforms must contain only finite numbers"),
             ));
         }
-        if let Some(opacity) = model.opacity {
-            if !(0.0..=1.0).contains(&opacity) {
-                return Err(invalid(
-                    "models",
-                    format!("models[{index}].opacity must be a number from 0 to 1"),
-                ));
-            }
+        if let Some(opacity) = model.opacity
+            && !(0.0..=1.0).contains(&opacity)
+        {
+            return Err(invalid(
+                "models",
+                format!("models[{index}].opacity must be a number from 0 to 1"),
+            ));
         }
     }
     Ok(())

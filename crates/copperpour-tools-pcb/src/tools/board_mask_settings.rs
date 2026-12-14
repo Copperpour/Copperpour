@@ -185,10 +185,9 @@ fn context(text: &str) -> Value {
             if let (Some(name), Some(color)) = (
                 layer.get(1).and_then(SexpNode::as_str),
                 layer.find_str("color"),
-            ) {
-                if name.ends_with(".Mask") {
-                    colors.insert(name.to_string(), json!(color));
-                }
+            ) && name.ends_with(".Mask")
+            {
+                colors.insert(name.to_string(), json!(color));
             }
         }
     }

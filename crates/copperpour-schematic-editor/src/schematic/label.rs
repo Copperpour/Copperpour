@@ -455,10 +455,10 @@ label_collection!(HierarchicalLabelCollection, HierarchicalLabel);
 /// Move the `(property …)` fields a label keeps among its unmodelled children.
 fn translate_raw_fields(nodes: &mut [SexpNode], dx: f64, dy: f64) {
     for node in nodes {
-        if node.tag() == Some("property") {
-            if let SexpNode::List(children) = node {
-                translate_field_ats(children, dx, dy);
-            }
+        if node.tag() == Some("property")
+            && let SexpNode::List(children) = node
+        {
+            translate_field_ats(children, dx, dy);
         }
     }
 }

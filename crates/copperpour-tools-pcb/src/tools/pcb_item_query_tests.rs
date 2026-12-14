@@ -9,8 +9,8 @@ use crate::mcp::handler::McpHandler;
 use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_refusing;
 use copperpour_ipc::builders::pack_any;
-use copperpour_ipc::gen::kiapi::common::commands;
-use copperpour_ipc::gen::kiapi::common::types::{ItemRequestStatus, Kiid, PolySet};
+use copperpour_ipc::proto::kiapi::common::commands;
+use copperpour_ipc::proto::kiapi::common::types::{ItemRequestStatus, Kiid, PolySet};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
@@ -1593,7 +1593,7 @@ async fn a_zone_of_two_outlines_meets_the_region_by_either() {
             nodes: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
                 .into_iter()
                 .map(
-                    |(x, y)| copperpour_ipc::gen::kiapi::common::types::PolyLineNode {
+                    |(x, y)| copperpour_ipc::proto::kiapi::common::types::PolyLineNode {
                         geometry: Some(NodeGeometry::Point(copperpour_ipc::builders::vec2(x, y))),
                     },
                 )
@@ -1670,7 +1670,7 @@ async fn a_zone_without_an_outline_fails_the_read() {
 /// the query can read: the read fails through `ring_points`, and names the zone.
 #[tokio::test]
 async fn a_zone_ring_that_cannot_be_read_fails_the_read() {
-    use copperpour_ipc::gen::kiapi::common::types::{ArcStartMidEnd, PolyLineNode};
+    use copperpour_ipc::proto::kiapi::common::types::{ArcStartMidEnd, PolyLineNode};
     let vertex = |x: f64, y: f64| PolyLineNode {
         geometry: Some(NodeGeometry::Point(copperpour_ipc::builders::vec2(x, y))),
     };

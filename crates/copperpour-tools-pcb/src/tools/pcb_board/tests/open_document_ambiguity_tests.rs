@@ -9,7 +9,7 @@ use super::*;
 use crate::tools::pcb_board::board_mock::{
     board_document, ctx_talking_to, spawn_kicad_reporting_documents,
 };
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 

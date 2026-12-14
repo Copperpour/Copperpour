@@ -111,7 +111,8 @@ fn stub_symbol_dir() -> (tempfile::TempDir, std::sync::MutexGuard<'static, ()>) 
             ),
         )
         .unwrap();
-    std::env::set_var("KICAD10_SYMBOL_DIR", dir.path());
+    // SAFETY: `SYMBOL_DIR_ENV` (`KICAD_ENV_LOCK`) is held and returned as the guard.
+    unsafe { std::env::set_var("KICAD10_SYMBOL_DIR", dir.path()) };
     (dir, guard)
 }
 
@@ -1073,8 +1074,10 @@ async fn add_component_with_unresolved_library_keeps_registration_hints() {
     impl Drop for ConfigHome {
         fn drop(&mut self) {
             match self.0.take() {
-                Some(value) => std::env::set_var("KICAD_CONFIG_HOME", value),
-                None => std::env::remove_var("KICAD_CONFIG_HOME"),
+                // SAFETY: `KICAD_ENV_LOCK` (held via `_env`) outlives `_restore`.
+                Some(value) => unsafe { std::env::set_var("KICAD_CONFIG_HOME", value) },
+                // SAFETY: `KICAD_ENV_LOCK` (held via `_env`) outlives `_restore`.
+                None => unsafe { std::env::remove_var("KICAD_CONFIG_HOME") },
             }
         }
     }
@@ -1094,7 +1097,8 @@ async fn add_component_with_unresolved_library_keeps_registration_hints() {
             )
             .unwrap();
         }
-        std::env::set_var("KICAD_CONFIG_HOME", config.path());
+        // SAFETY: `KICAD_ENV_LOCK` is held via `_env` for the duration of this test.
+        unsafe { std::env::set_var("KICAD_CONFIG_HOME", config.path()) };
 
         let path = dir
             .path()

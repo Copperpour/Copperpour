@@ -477,7 +477,7 @@ async fn a_pad_under_a_pour_on_another_net_is_reassigned() {
 
     assert_eq!(applied["status"], "applied", "{applied:#}");
     let held = served.held.lock().unwrap();
-    let footprint = copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+    let footprint = copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
         held[0].value.as_slice(),
     )
     .expect("the board's R1");
@@ -586,7 +586,7 @@ async fn an_acknowledged_routed_pad_net_change_is_applied_and_checked() {
 /// A track on `net` with KIID `kiid`, as KiCad lists it (#1224).
 fn track_on(kiid: &str, net: &str) -> prost_types::Any {
     let mut track = copperpour_ipc::builders::build_track(net, 1, "F.Cu", 0.25, 1.0, 1.0, 2.0, 1.0);
-    track.id = Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+    track.id = Some(copperpour_ipc::proto::kiapi::common::types::Kiid {
         value: kiid.to_string(),
     });
     copperpour_ipc::builders::pack_any(&track, "kiapi.board.types.Track")
@@ -595,8 +595,8 @@ fn track_on(kiid: &str, net: &str) -> prost_types::Any {
 /// R1's capture again as R2, as the board KiCad wrote holds it
 /// (`specctra_two_resistors`), bound to its own symbol on the `/Power/` sheet.
 fn r2_on_the_power_sheet() -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
-    use copperpour_ipc::gen::kiapi::common::types::Kiid;
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad};
+    use copperpour_ipc::proto::kiapi::common::types::Kiid;
     let mut r2 = FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
     r2.id = Some(Kiid {
         value: "22222222-2222-4222-8222-222222222222".to_string(),
@@ -650,7 +650,7 @@ async fn copper_named_after(
 
 /// The KIID of a pad as the board lists it.
 fn pad_kiid(pad: prost_types::Any) -> String {
-    copperpour_ipc::gen::kiapi::board::types::Pad::decode(pad.value.as_slice())
+    copperpour_ipc::proto::kiapi::board::types::Pad::decode(pad.value.as_slice())
         .unwrap()
         .id
         .unwrap()
@@ -798,7 +798,7 @@ fn netlist_r1_and_r2_leaving_gnd() -> String {
 
 /// Each track and arc the mock's board holds, with its net.
 fn held_track_nets(served: &ServedSync) -> Vec<(String, String)> {
-    use copperpour_ipc::gen::kiapi::board::types::{Arc, Track};
+    use copperpour_ipc::proto::kiapi::board::types::{Arc, Track};
     served
         .tracks
         .lock()
@@ -879,12 +879,12 @@ async fn copper_kicad_leaves_on_a_net_it_removes_goes_to_no_net() {
 fn gnd_copper(
     kiid: &str,
     layer: &str,
-    start: Option<copperpour_ipc::gen::kiapi::common::types::Vector2>,
-    mid: Option<copperpour_ipc::gen::kiapi::common::types::Vector2>,
-    end: Option<copperpour_ipc::gen::kiapi::common::types::Vector2>,
+    start: Option<copperpour_ipc::proto::kiapi::common::types::Vector2>,
+    mid: Option<copperpour_ipc::proto::kiapi::common::types::Vector2>,
+    end: Option<copperpour_ipc::proto::kiapi::common::types::Vector2>,
 ) -> prost_types::Any {
     use copperpour_ipc::builders::{build_track, build_track_arc, pack_any};
-    let id = Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+    let id = Some(copperpour_ipc::proto::kiapi::common::types::Kiid {
         value: kiid.to_string(),
     });
     if mid.is_some() {
@@ -907,7 +907,7 @@ fn gnd_copper(
 /// as KiCad's list can put it.
 fn hold_copper_routed_and_through_the_pour(served: &ServedSync) {
     use copperpour_ipc::builders::vec2;
-    use copperpour_ipc::gen::kiapi::board::types::{Pad, Via};
+    use copperpour_ipc::proto::kiapi::board::types::{Pad, Via};
     let via = via_on("via-routed", "GND");
     let at_via = Via::decode(via.value.as_slice()).unwrap().position;
     let at_pad = Pad::decode(r1_pad("2").value.as_slice()).unwrap().position;
@@ -973,7 +973,7 @@ fn hold_copper_routed_and_through_the_pour(served: &ServedSync) {
 /// Only R2's track is left to inspect.
 #[test]
 fn kicad_lists_copper_joined_to_a_pad_through_a_zone_with_the_routed_copper() {
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad};
     let r1 = FootprintInstance::decode(
         include_bytes!("../../../../../copperpour-core/tests/fixtures/issue_1305_r1.ipc.bin")
             .as_slice(),
@@ -988,7 +988,7 @@ fn kicad_lists_copper_joined_to_a_pad_through_a_zone_with_the_routed_copper() {
         .map(|child| Pad::decode(child.value.as_slice()).unwrap())
         .find(|pad| pad.number == "1")
         .unwrap();
-    let listed = copperpour_ipc::gen::kiapi::common::commands::GetItemsResponse::decode(
+    let listed = copperpour_ipc::proto::kiapi::common::commands::GetItemsResponse::decode(
         include_bytes!(
             "../../../../../copperpour-core/tests/fixtures/issue_1305_r1_pad_1_connected.ipc.bin"
         )
@@ -1085,8 +1085,8 @@ async fn copper_joined_to_a_pad_only_through_a_zone_is_not_named_to_reroute() {
 /// to reroute and not counted for inspection as well.
 #[tokio::test]
 async fn copper_routed_to_one_of_two_same_numbered_pads_is_not_counted_to_inspect() {
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
-    use copperpour_ipc::gen::kiapi::common::types::Kiid;
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad};
+    use copperpour_ipc::proto::kiapi::common::types::Kiid;
     let mut r1 = FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
     let mut second = Pad::decode(r1_pad("2").value.as_slice()).unwrap();
     second.id = Some(Kiid {
@@ -1346,7 +1346,7 @@ async fn on_kicad_10_0_0_the_apply_notes_the_unchecked_copper_and_keeps_its_tall
     served.report_kicad_version(10, 0, 0);
     *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::CommandUnready(
         "GetConnectedItems",
-        copperpour_ipc::gen::kiapi::common::ApiStatusCode::AsUnhandled,
+        copperpour_ipc::proto::kiapi::common::ApiStatusCode::AsUnhandled,
     ));
     served
         .tracks
@@ -1398,7 +1398,7 @@ async fn on_kicad_10_0_0_the_apply_notes_the_unchecked_copper_and_keeps_its_tall
 /// empty: the apply says so and still reports the routed copper.
 #[tokio::test]
 async fn an_identity_kicad_leaves_out_leaves_the_copper_check_unchecked() {
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad};
     for pad_has_kiid in [true, false] {
         let served = served_r1_under_the_gnd_pour().await;
         let r1_pad_2 = pad_kiid(r1_pad("2"));
@@ -1471,7 +1471,7 @@ fn a_pad_wired_from_no_net_has_no_old_net_to_check() {
 /// reported.
 #[tokio::test]
 async fn a_pad_wired_from_no_net_reports_no_skipped_old_net_check() {
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad};
     let served = served_r1_under_the_gnd_pour().await;
     let mut r1 = FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
     for child in &mut r1.definition.as_mut().unwrap().items {

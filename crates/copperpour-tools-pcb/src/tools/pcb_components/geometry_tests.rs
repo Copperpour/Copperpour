@@ -144,7 +144,7 @@ mod pad_net_shape_tests {
 mod board_footprint_graphics_tests {
     use super::*;
     use copperpour_ipc::builders::{any_is, pack_any};
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use kiapi::common::types::{graphic_shape::Geometry, PolyLine};
     use prost::Message;
     use serde_json::json;
@@ -720,7 +720,7 @@ mod required_count_tests {
 mod off_axis_rotation_tests {
     use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
     use copperpour_ipc::builders::{self, pack_any};
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use kiapi::common::types::graphic_shape::Geometry;
     use prost::Message;
     use serde_json::json;

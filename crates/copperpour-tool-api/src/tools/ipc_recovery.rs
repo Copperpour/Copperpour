@@ -10,7 +10,7 @@
 
 use crate::mcp::error::{RecoveryGuidance, RecoveryStep};
 use crate::tools::{BoardEditorAbsence, IpcEndpoint};
-use copperpour_ipc::gen::kiapi::common::ApiStatusCode;
+use copperpour_ipc::proto::kiapi::common::ApiStatusCode;
 use copperpour_ipc::{BoardTargetError, IpcFailure, PingOutcome, UnreachableReason};
 use serde_json::json;
 
@@ -864,7 +864,7 @@ mod tests {
     #[test]
     fn delete_item_rejection_does_not_imply_that_nothing_applied() {
         use copperpour_ipc::client::{DeleteItemRejection, ItemRejection};
-        use copperpour_ipc::gen::kiapi::common::commands::ItemDeletionStatus;
+        use copperpour_ipc::proto::kiapi::common::commands::ItemDeletionStatus;
 
         let error = ItemRejection::Delete {
             reported_deleted_kiids: vec!["accepted-track".into()],

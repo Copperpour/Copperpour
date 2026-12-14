@@ -245,6 +245,7 @@ pub(crate) fn stock_reference_prefix_libraries(
         ),
     )
     .unwrap();
-    std::env::set_var("KICAD10_SYMBOL_DIR", dir.path());
+    // SAFETY: `KICAD_ENV_LOCK` is held and returned to the caller as the guard.
+    unsafe { std::env::set_var("KICAD10_SYMBOL_DIR", dir.path()) };
     (dir, guard)
 }

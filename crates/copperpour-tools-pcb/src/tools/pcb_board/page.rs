@@ -38,7 +38,7 @@ enum TitleBlockIpcOutcome {
 /// all thirteen fields, so the block is read first and sent whole.
 fn set_title_block_over_ipc(
     client: &copperpour_ipc::client::KiCadIpcClient,
-    document: copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+    document: copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
     update: &TitleBlockUpdate,
 ) -> anyhow::Result<TitleBlockIpcOutcome> {
     let before = client.get_title_block_in(document.clone())?;

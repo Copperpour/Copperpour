@@ -15,7 +15,7 @@ use copperpour_ipc::builders::{any_is, any_type_name, nm_to_mm, pack_any};
 use copperpour_ipc::client::{
     diff_nodes, IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient, DIFF_NODES_LIMIT,
 };
-use copperpour_ipc::gen::kiapi::{
+use copperpour_ipc::proto::kiapi::{
     board::types::{
         Arc, BoardGraphicShape, BoardText, BoardTextBox, Field, FootprintInstance, Group, Net, Pad,
         ReferencePoint, Track, Via, Zone, ZoneType,
@@ -452,10 +452,10 @@ impl Item {
     fn carry(&mut self, transform: Transform, label: &str) -> Refusal<Option<String>> {
         let xform = transform.xform();
         let unfit = |result: anyhow::Result<()>| result.err().map(|e| format!("{label}: {e:#}"));
-        if transform.degrees().rem_euclid(90.0) != 0.0 {
-            if let Some(why) = self.turns_by_right_angles_only() {
-                return Ok(Some(format!("{label}: {why}")));
-            }
+        if transform.degrees().rem_euclid(90.0) != 0.0
+            && let Some(why) = self.turns_by_right_angles_only()
+        {
+            return Ok(Some(format!("{label}: {why}")));
         }
         let refused = match self {
             Self::Footprint(footprint) => place(footprint, transform, label)?,
@@ -1798,13 +1798,12 @@ fn shape_heads_as(was: &SexpNode, now: &SexpNode) -> SexpNode {
         was.first().and_then(SexpNode::as_str),
         now.first().and_then(SexpNode::as_str),
     );
-    if let (Some(held), Some(head)) = heads {
-        if PAIRS
+    if let (Some(held), Some(head)) = heads
+        && PAIRS
             .iter()
             .any(|pair| pair.contains(&held) && pair.contains(&head))
-        {
-            out[0] = SexpNode::Atom(held.to_string());
-        }
+    {
+        out[0] = SexpNode::Atom(held.to_string());
     }
     SexpNode::List(out)
 }

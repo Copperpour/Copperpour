@@ -231,18 +231,39 @@ mod tests {
 
     #[test]
     fn env_var_treats_empty_as_unset() {
-        // Variable of its own, so no other test reads it.
+        const CHILD: &str = "COPPERPOUR_TEST_ENV_VAR_CHILD";
         let name = "APP_DIRS_TEST";
-        std::env::remove_var("COPPERPOUR_APP_DIRS_TEST");
-        assert_eq!(env_var(name), None);
-
-        std::env::set_var("COPPERPOUR_APP_DIRS_TEST", "new");
-        assert_eq!(env_var(name), Some("new".into()));
-
-        std::env::set_var("COPPERPOUR_APP_DIRS_TEST", "");
-        assert_eq!(env_var(name), None, "empty counts as unset");
-
-        std::env::remove_var("COPPERPOUR_APP_DIRS_TEST");
-        assert_eq!(env_var(name), None);
+        match std::env::var_os(CHILD) {
+            None => {
+                for (value, expected) in
+                    [(None, "unset"), (Some("new"), "new"), (Some(""), "unset")]
+                {
+                    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+                    cmd.args([
+                        "--exact",
+                        "app_dirs::tests::env_var_treats_empty_as_unset",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, expected);
+                    match value {
+                        Some(v) => cmd.env("COPPERPOUR_APP_DIRS_TEST", v),
+                        None => cmd.env_remove("COPPERPOUR_APP_DIRS_TEST"),
+                    };
+                    let output = cmd.output().unwrap();
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    assert!(
+                        output.status.success() && stdout.contains("1 passed"),
+                        "{value:?}: {stdout}\n{}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+            }
+            Some(expected) if expected == "unset" => {
+                assert_eq!(env_var(name), None, "unset or empty counts as unset");
+            }
+            Some(expected) => {
+                assert_eq!(env_var(name), Some(expected));
+            }
+        }
     }
 }

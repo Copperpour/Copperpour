@@ -90,14 +90,14 @@ pub(super) async fn handle_batch_edit(
             continue;
         }
 
-        if edit_spec["field_placements"].is_object() {
-            if let Err(error) = field_placement_unit(edit_spec) {
-                errors.push(format!(
-                    "'{reference}': {}",
-                    placement_error_message(&error)
-                ));
-                continue;
-            }
+        if edit_spec["field_placements"].is_object()
+            && let Err(error) = field_placement_unit(edit_spec)
+        {
+            errors.push(format!(
+                "'{reference}': {}",
+                placement_error_message(&error)
+            ));
+            continue;
         }
 
         let mut component_changes: Vec<String> = Vec::new();

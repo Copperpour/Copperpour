@@ -204,7 +204,7 @@ enum OutlineIpcOutcome {
 pub(super) fn partition_edge_cuts_shapes(
     items: &[prost_types::Any],
 ) -> (Vec<String>, Vec<&'static str>) {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
 
     let mut segment_ids = Vec::new();
@@ -284,7 +284,7 @@ pub(super) async fn handle_set_board_size(
     let items = rect_outline_items(ox, oy, x2, y2, w);
     let fallback_reason = match attempt_ipc_write(ctx, &board_path, "board size", move |c| {
         let existing =
-            c.get_items(copperpour_ipc::gen::kiapi::common::types::KiCadObjectType::KotPcbShape)?;
+            c.get_items(copperpour_ipc::proto::kiapi::common::types::KiCadObjectType::KotPcbShape)?;
         let (segment_ids, other_kinds) = partition_edge_cuts_shapes(&existing);
         if !other_kinds.is_empty() {
             return Ok(OutlineIpcOutcome::NotPlainSegments(other_kinds.join(", ")));

@@ -176,13 +176,13 @@ pub(crate) fn commit_sheets(
     for path in std::iter::once(root).chain(sheets.iter().copied()) {
         copperpour_sexp::writer::ensure_kicad_design_document_is_closed(path)?;
     }
-    if !transitions.is_empty() {
-        if let Err(error) = commit_file_transaction(&journal_dir, transitions) {
-            return match stale_sheet_refusal(&error) {
-                Some(refusal) => Ok(Err(refusal)),
-                None => Err(error.into()),
-            };
-        }
+    if !transitions.is_empty()
+        && let Err(error) = commit_file_transaction(&journal_dir, transitions)
+    {
+        return match stale_sheet_refusal(&error) {
+            Some(refusal) => Ok(Err(refusal)),
+            None => Err(error.into()),
+        };
     }
     Ok(Ok(()))
 }

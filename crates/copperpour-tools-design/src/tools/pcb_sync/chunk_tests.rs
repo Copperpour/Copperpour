@@ -1,7 +1,7 @@
 use super::live_board::create_sync_items_in;
 use crate::test_support::MockIpcServer;
 use anyhow::{Context, Result};
-use copperpour_ipc::{builders::pack_any, gen::kiapi, KiCadIpcClient};
+use copperpour_ipc::{builders::pack_any, proto::kiapi, KiCadIpcClient};
 use prost::Message;
 use std::sync::{Arc, Mutex};
 

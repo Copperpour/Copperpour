@@ -22,7 +22,7 @@ pub(super) fn update_footprint_item(
     change: &PlannedChange,
     net_codes: &BTreeMap<String, i32>,
 ) -> Result<prost_types::Any> {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
 
     let PlannedChange::Update {
@@ -71,7 +71,7 @@ pub(super) fn update_footprint_item(
 /// BOM, each pad's net, and the pin of each pad `pad_pins` names (#895).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_footprint_fields(
-    footprint: &mut copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+    footprint: &mut copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
     reference: &str,
     value: &str,
     symbol_path: &str,
@@ -81,7 +81,7 @@ pub(super) fn apply_footprint_fields(
     pad_pins: &BTreeMap<String, PadPin>,
     net_codes: &BTreeMap<String, i32>,
 ) -> Result<()> {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     set_field_text(&mut footprint.reference_field, "Reference", reference);
     set_field_text(&mut footprint.value_field, "Value", value);
@@ -159,7 +159,7 @@ pub(super) fn apply_footprint_fields(
 }
 
 pub(super) fn set_field_text(
-    field: &mut Option<copperpour_ipc::gen::kiapi::board::types::Field>,
+    field: &mut Option<copperpour_ipc::proto::kiapi::board::types::Field>,
     name: &str,
     value: &str,
 ) {
@@ -299,7 +299,7 @@ pub(super) fn prepare_footprint_source(
 /// Runs before [`apply_footprint_fields`], which sets DNP from the schematic,
 /// so the schematic overrides a library `dnp` as KiCad's own update does.
 fn apply_library_data(
-    footprint: &mut copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+    footprint: &mut copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
     part: &PreparedFootprint,
 ) -> Result<()> {
     footprint.attributes = Some(part.attributes.clone());
@@ -327,10 +327,10 @@ fn apply_library_data(
 /// Give a footprint its symbol's sheet name, sheet file, footprint filters and
 /// units, as KiCad's Update PCB does (#237, #682).
 fn apply_symbol_sheet(
-    footprint: &mut copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+    footprint: &mut copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
     sheet: &SymbolSheet,
 ) {
-    use copperpour_ipc::gen::kiapi::board::types::FootprintUnitInfo;
+    use copperpour_ipc::proto::kiapi::board::types::FootprintUnitInfo;
 
     footprint.symbol_sheet_name = sheet.sheet_name.clone();
     footprint.symbol_sheet_filename = sheet.sheet_file.clone();
@@ -352,10 +352,10 @@ fn apply_symbol_sheet(
 /// the definition as Reference and Value do; the rest are `Field` items. It
 /// runs after [`apply_library_fields`], so the symbol's text wins, as in KiCad.
 pub(super) fn apply_symbol_fields(
-    footprint: &mut copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+    footprint: &mut copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
     fields: &[SymbolField],
 ) -> Result<()> {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     if fields.is_empty() {
         return Ok(());
@@ -427,10 +427,10 @@ pub(super) fn apply_symbol_fields(
 /// them: 1.0 mm text, 0.15 mm stroke, upright and italic off.
 fn added_symbol_field(
     field: &SymbolField,
-    position: copperpour_ipc::gen::kiapi::common::types::Vector2,
+    position: copperpour_ipc::proto::kiapi::common::types::Vector2,
     rotation: f64,
     back: bool,
-) -> copperpour_ipc::gen::kiapi::board::types::Field {
+) -> copperpour_ipc::proto::kiapi::board::types::Field {
     let layer = if back { "B.Fab" } else { "F.Fab" };
     let text =
         copperpour_ipc::builders::board_text(layer, &field.value, 0.0, 0.0, 1.0, rotation, back);
@@ -444,10 +444,10 @@ fn added_symbol_field(
 /// and Copperpour reads neither that option nor the board's text settings.
 fn mandatory_symbol_field(
     field: &SymbolField,
-    position: copperpour_ipc::gen::kiapi::common::types::Vector2,
+    position: copperpour_ipc::proto::kiapi::common::types::Vector2,
     rotation: f64,
     back: bool,
-) -> copperpour_ipc::gen::kiapi::board::types::Field {
+) -> copperpour_ipc::proto::kiapi::board::types::Field {
     let layer = if back { "B.Fab" } else { "F.Fab" };
     let mut text = copperpour_ipc::builders::board_text_with_stroke_width(
         layer,
@@ -467,9 +467,9 @@ fn mandatory_symbol_field(
 
 fn hidden_field(
     field: &SymbolField,
-    mut text: copperpour_ipc::gen::kiapi::board::types::BoardText,
-    position: copperpour_ipc::gen::kiapi::common::types::Vector2,
-) -> copperpour_ipc::gen::kiapi::board::types::Field {
+    mut text: copperpour_ipc::proto::kiapi::board::types::BoardText,
+    position: copperpour_ipc::proto::kiapi::common::types::Vector2,
+) -> copperpour_ipc::proto::kiapi::board::types::Field {
     // `board_text` places in millimetres; the footprint's position is kept to
     // the nanometre. A field KiCad makes allows several lines, as its text
     // attributes do by default; `board_text` is for board text and does not.
@@ -479,7 +479,7 @@ fn hidden_field(
             attributes.multiline = true;
         }
     }
-    copperpour_ipc::gen::kiapi::board::types::Field {
+    copperpour_ipc::proto::kiapi::board::types::Field {
         id: None,
         name: field.name.clone(),
         text: Some(text),
@@ -872,7 +872,7 @@ pub(super) fn replacements_that_cannot_be_built(
             .get(kiid)
             .with_context(|| format!("planned footprint {kiid} disappeared"))
             .and_then(|item| {
-                copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+                copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
                     item.value.as_slice(),
                 )
                 .context("KiCad returned an invalid footprint item")
@@ -1073,7 +1073,7 @@ fn footprint_extent(
         extent.max_x = extent.max_x.max(x);
         extent.max_y = extent.max_y.max(y);
     };
-    let length = |vector: &copperpour_ipc::gen::kiapi::common::types::Vector2| {
+    let length = |vector: &copperpour_ipc::proto::kiapi::common::types::Vector2| {
         nm_to_mm(vector.x_nm).hypot(nm_to_mm(vector.y_nm))
     };
     let farthest = |points: &[(f64, f64)]| {
@@ -1227,8 +1227,9 @@ pub(super) fn build_added_footprint(
         0.0,
         "F.Cu",
     )?;
-    let mut footprint =
-        copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(item.value.as_slice())?;
+    let mut footprint = copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
+        item.value.as_slice(),
+    )?;
     let footprint_pos = footprint
         .position
         .context("built footprint has no position")?;

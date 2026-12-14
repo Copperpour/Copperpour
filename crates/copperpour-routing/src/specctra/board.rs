@@ -343,12 +343,12 @@ fn rule_area_kind(zone: &SexpNode, label: &str) -> Result<RuleAreaKind> {
     let keepout_tracks = flag("tracks")?;
     let keepout_vias = flag("vias")?;
     for key in ["pads", "copperpour", "footprints"] {
-        if let Some(value) = keepout.find_str(key) {
-            if !matches!(value, "allowed" | "not_allowed") {
-                bail!(
+        if let Some(value) = keepout.find_str(key)
+            && !matches!(value, "allowed" | "not_allowed")
+        {
+            bail!(
                     "unsupported routing profile: {label} has unsupported keepout setting ({key} {value})"
                 );
-            }
         }
     }
     match (keepout_tracks, keepout_vias) {
@@ -804,12 +804,11 @@ fn hole_model(pad: &SexpNode, reference: &str, side: Side) -> Result<HoleModel> 
     if has_copper_layer && size_x_um.max(size_y_um) > drill_um {
         bail!("unsupported first routing profile: {label} has copper around its hole");
     }
-    if let Some(offset) = pad.find("offset") {
-        if finite_um(offset.get_f64(1), "hole offset x")? != 0
-            || finite_um(offset.get_f64(2), "hole offset y")? != 0
-        {
-            bail!("unsupported first routing profile: {label} has a non-zero shape offset");
-        }
+    if let Some(offset) = pad.find("offset")
+        && (finite_um(offset.get_f64(1), "hole offset x")? != 0
+            || finite_um(offset.get_f64(2), "hole offset y")? != 0)
+    {
+        bail!("unsupported first routing profile: {label} has a non-zero shape offset");
     }
     let at = pad
         .find("at")

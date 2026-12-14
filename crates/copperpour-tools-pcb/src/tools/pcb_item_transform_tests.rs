@@ -8,13 +8,13 @@ use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::{
     kicad_bounding_boxes, spawn_kicad_holding_board_with_reply_override,
 };
-use copperpour_ipc::gen::kiapi::board::commands as board_commands;
-use copperpour_ipc::gen::kiapi::board::types::{BoardLayer, Field};
-use copperpour_ipc::gen::kiapi::common::types::{
+use copperpour_ipc::proto::kiapi::board::commands as board_commands;
+use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, Field};
+use copperpour_ipc::proto::kiapi::common::types::{
     graphic_shape::Geometry as Shape, poly_line_node::Geometry as Node, ItemRequestStatus,
     KiCadVersion,
 };
-use copperpour_ipc::gen::kiapi::common::{self, commands};
+use copperpour_ipc::proto::kiapi::common::{self, commands};
 use copperpour_ipc::transform::{transform_polygon, Xform};
 use std::sync::Mutex;
 
@@ -1210,10 +1210,10 @@ fn shift(p: &mut Option<Vector2>, (dx, dy): (i64, i64)) {
 
 /// A text's position moved by `by`, where it has one.
 fn shift_text(text: Option<&mut BoardText>, by: (i64, i64)) {
-    if let Some(text) = text.and_then(|text| text.text.as_mut()) {
-        if text.position.is_some() {
-            shift(&mut text.position, by);
-        }
+    if let Some(text) = text.and_then(|text| text.text.as_mut())
+        && text.position.is_some()
+    {
+        shift(&mut text.position, by);
     }
 }
 
@@ -1363,8 +1363,8 @@ async fn the_issues_block_moves_by_one_offset_in_one_commit() {
 fn triangle_outline(
     (dx, dy): (i64, i64),
     closed: bool,
-) -> copperpour_ipc::gen::kiapi::common::types::PolyLine {
-    use copperpour_ipc::gen::kiapi::common::types::{PolyLine, PolyLineNode};
+) -> copperpour_ipc::proto::kiapi::common::types::PolyLine {
+    use copperpour_ipc::proto::kiapi::common::types::{PolyLine, PolyLineNode};
     let points = [(0, 0), (1_000_000, 0), (500_000, -1_000_000), (0, 0)];
     PolyLine {
         nodes: points
@@ -1382,7 +1382,7 @@ fn triangle_outline(
 
 /// `state` with R1 holding the closed triangle of [`triangle_outline`].
 fn r1_with_a_closed_triangle(state: &mut State) {
-    use copperpour_ipc::gen::kiapi::common::types::{PolySet, PolygonWithHoles};
+    use copperpour_ipc::proto::kiapi::common::types::{PolySet, PolygonWithHoles};
     let mut triangle = copperpour_ipc::builders::board_polygon("F.SilkS", 0.12, true, &[]);
     if let Some(shape) = triangle.shape.as_mut() {
         shape.geometry = Some(Shape::Polygon(PolySet {
@@ -1404,7 +1404,7 @@ fn r1_with_a_closed_triangle(state: &mut State) {
 /// The outline of each polygon graphic of `footprint`, in order.
 fn polygon_outlines(
     footprint: FootprintInstance,
-) -> Vec<copperpour_ipc::gen::kiapi::common::types::PolyLine> {
+) -> Vec<copperpour_ipc::proto::kiapi::common::types::PolyLine> {
     footprint
         .definition
         .unwrap()
@@ -1524,7 +1524,10 @@ async fn a_zero_offset_on_a_repeated_closing_point_is_unchanged_without_a_commit
 const K_POLYGON: &str = "69015b8e-ce66-472b-ba64-c91ef1c7aa12";
 
 /// The outline of graphic `id` as `state` holds it.
-fn graphic_outline(state: &State, id: &str) -> copperpour_ipc::gen::kiapi::common::types::PolyLine {
+fn graphic_outline(
+    state: &State,
+    id: &str,
+) -> copperpour_ipc::proto::kiapi::common::types::PolyLine {
     let Item::Graphic(graphic) = state.item(id) else {
         panic!("{id} is not a graphic")
     };
@@ -1557,10 +1560,10 @@ fn kinds_polygon_repeating_its_first_point(state: &mut State) {
 
 /// `outline` moved by `(dx, dy)` nm and marked `closed` as given.
 fn outline_moved(
-    mut outline: copperpour_ipc::gen::kiapi::common::types::PolyLine,
+    mut outline: copperpour_ipc::proto::kiapi::common::types::PolyLine,
     (dx, dy): (i64, i64),
     closed: bool,
-) -> copperpour_ipc::gen::kiapi::common::types::PolyLine {
+) -> copperpour_ipc::proto::kiapi::common::types::PolyLine {
     for node in &mut outline.nodes {
         let Some(Node::Point(point)) = node.geometry.as_mut() else {
             panic!("an outline node that is not a point")
@@ -1789,7 +1792,7 @@ fn nm_pair(p: Option<Vector2>) -> Value {
 
 /// An alignment as `oracle.json` names it: pcbnew's `GR_TEXT_*_ALIGN_*`.
 fn alignment(attributes: &TextAttributes) -> (&'static str, &'static str) {
-    use copperpour_ipc::gen::kiapi::common::types::{
+    use copperpour_ipc::proto::kiapi::common::types::{
         HorizontalAlignment as H, VerticalAlignment as V,
     };
     let h = match H::try_from(attributes.horizontal_alignment) {
@@ -1808,7 +1811,7 @@ fn alignment(attributes: &TextAttributes) -> (&'static str, &'static str) {
 }
 
 /// A text as `oracle.json` gives one.
-fn text_record(text: &copperpour_ipc::gen::kiapi::common::types::Text) -> Value {
+fn text_record(text: &copperpour_ipc::proto::kiapi::common::types::Text) -> Value {
     let attributes = text.attributes.clone().unwrap_or_default();
     let (h, v) = alignment(&attributes);
     json!({"at": nm_pair(text.position), "angle": angle_of(Some(&attributes)), "h": h, "v": v,
@@ -1833,7 +1836,7 @@ fn shape_record(graphic: &BoardGraphicShape) -> Value {
 }
 
 fn line_points(
-    line: Option<&copperpour_ipc::gen::kiapi::common::types::PolyLine>,
+    line: Option<&copperpour_ipc::proto::kiapi::common::types::PolyLine>,
 ) -> Vec<Option<Vector2>> {
     let nodes = line.map_or(&[][..], |line| &line.nodes);
     nodes
@@ -2404,7 +2407,7 @@ async fn a_teardrop_zone_refuses() {
     // KiCad sends a teardrop's type as ZT_TEARDROP, and its copper settings'
     // teardrop type as the kind of teardrop it is (measured: ZTDT_VIA_PAD).
     state.edit(K_ZONE_GND, |item| {
-        use copperpour_ipc::gen::kiapi::board::types::{
+        use copperpour_ipc::proto::kiapi::board::types::{
             zone::Settings, ZoneTeardropSettings, ZoneTeardropType,
         };
         let Item::Zone(zone) = item else {
@@ -3995,7 +3998,7 @@ async fn a_via_carried_onto_another_nets_pad_while_its_track_stays_on_its_own_is
 
 #[tokio::test]
 async fn a_left_justified_reference_turned_past_upright_is_turned_back_and_flipped() {
-    use copperpour_ipc::gen::kiapi::common::types::{
+    use copperpour_ipc::proto::kiapi::common::types::{
         HorizontalAlignment as H, VerticalAlignment as V,
     };
     let (left, right) = (H::HaLeft as i32, H::HaRight as i32);

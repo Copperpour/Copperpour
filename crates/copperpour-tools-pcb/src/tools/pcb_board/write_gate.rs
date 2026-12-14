@@ -135,7 +135,7 @@ where
     T: Send + 'static,
     F: FnOnce(
             &copperpour_ipc::client::KiCadIpcClient,
-            copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+            copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
         ) -> anyhow::Result<T>
         + Send
         + 'static,
@@ -158,7 +158,7 @@ where
     T: Send + 'static,
     F: FnOnce(
             &copperpour_ipc::client::KiCadIpcClient,
-            copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+            copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
         ) -> anyhow::Result<T>
         + Send
         + 'static,
@@ -178,7 +178,7 @@ where
     T: Send + 'static,
     F: FnOnce(
             &copperpour_ipc::client::KiCadIpcClient,
-            copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+            copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
         ) -> anyhow::Result<T>
         + Send
         + 'static,

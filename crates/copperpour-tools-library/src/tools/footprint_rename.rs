@@ -128,10 +128,8 @@ async fn handle_rename_footprint<F: crate::tools::ContextFlavor>(
         ));
     }
 
-    if case_only {
-        if let Some(refusal) = case_only_target_refusal(&old_path)? {
-            return Ok(refusal);
-        }
+    if case_only && let Some(refusal) = case_only_target_refusal(&old_path)? {
+        return Ok(refusal);
     }
     let source = copperpour_sexp::read_consistent(&old_path)?;
     let renamed = match renamed_source(&source, old_name, new_name) {
@@ -357,15 +355,15 @@ fn renamed_source(source: &str, old_name: &str, new_name: &str) -> Result<Rename
         quote_string(new_name),
     )];
     let mut value = None;
-    if let Some((span, text)) = value_span(source) {
-        if text == old_name {
-            edits.push(copperpour_sexp::SexpEdit::replace(
-                span.0,
-                span.1,
-                quote_string(new_name),
-            ));
-            value = Some((text, new_name.to_string()));
-        }
+    if let Some((span, text)) = value_span(source)
+        && text == old_name
+    {
+        edits.push(copperpour_sexp::SexpEdit::replace(
+            span.0,
+            span.1,
+            quote_string(new_name),
+        ));
+        value = Some((text, new_name.to_string()));
     }
     Ok(Renamed {
         name: new_name.to_string(),

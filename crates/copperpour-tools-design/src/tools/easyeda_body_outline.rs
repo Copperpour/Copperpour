@@ -32,13 +32,13 @@ pub(super) fn parse(shapes: &[Value], origin: [f64; 2], coverage: &mut Coverage)
     }
     if let [(index, record)] = records.as_slice() {
         let fields: Vec<_> = record.split('~').collect();
-        if let ["", path, "solid", ..] = fields.as_slice() {
-            if let Some(corners) = parse_rectangle(path, origin) {
-                return BodyOutline::Rectangle {
-                    record: *index,
-                    corners,
-                };
-            }
+        if let ["", path, "solid", ..] = fields.as_slice()
+            && let Some(corners) = parse_rectangle(path, origin)
+        {
+            return BodyOutline::Rectangle {
+                record: *index,
+                corners,
+            };
         }
     }
     for (index, record) in &records {

@@ -897,7 +897,7 @@ fn layer_arg<'a>(
 /// The copper layer `name` spells exactly as KiCad writes it.
 pub(in crate::tools) fn canonical_copper_layer(
     name: &str,
-) -> Option<copperpour_ipc::gen::kiapi::board::types::BoardLayer> {
+) -> Option<copperpour_ipc::proto::kiapi::board::types::BoardLayer> {
     if !copperpour_sexp::layers::is_copper_name(name) {
         return None;
     }

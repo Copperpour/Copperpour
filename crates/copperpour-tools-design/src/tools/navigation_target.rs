@@ -385,26 +385,26 @@ fn collect_uuid_objects(
     if head == "lib_symbols" {
         return;
     }
-    if !matches!(head, "kicad_sch" | "kicad_pcb") {
-        if let Some(kiid) = node.find_str("uuid").filter(|id| !id.is_empty()) {
-            output.push(ResolvedNavigationObject {
-                kiid: kiid.to_string(),
-                object_type: object_type(editor, head),
-                human_reference: match editor {
-                    IpcEditorKind::Schematic if head == "symbol" => node
-                        .find_all("property")
-                        .into_iter()
-                        .find(|property| {
-                            property.get(1).and_then(SexpNode::as_str) == Some("Reference")
-                        })
-                        .and_then(|property| property.get(2))
-                        .and_then(SexpNode::as_str)
-                        .map(str::to_string),
-                    IpcEditorKind::Pcb if head == "footprint" => footprint_reference(node),
-                    _ => None,
-                },
-            });
-        }
+    if !matches!(head, "kicad_sch" | "kicad_pcb")
+        && let Some(kiid) = node.find_str("uuid").filter(|id| !id.is_empty())
+    {
+        output.push(ResolvedNavigationObject {
+            kiid: kiid.to_string(),
+            object_type: object_type(editor, head),
+            human_reference: match editor {
+                IpcEditorKind::Schematic if head == "symbol" => node
+                    .find_all("property")
+                    .into_iter()
+                    .find(|property| {
+                        property.get(1).and_then(SexpNode::as_str) == Some("Reference")
+                    })
+                    .and_then(|property| property.get(2))
+                    .and_then(SexpNode::as_str)
+                    .map(str::to_string),
+                IpcEditorKind::Pcb if head == "footprint" => footprint_reference(node),
+                _ => None,
+            },
+        });
     }
     for child in children.iter().skip(1) {
         if child.head() != Some("uuid") {

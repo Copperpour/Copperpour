@@ -1362,10 +1362,10 @@ impl DesignatorsInUse {
     /// Name the sheet files whose designators could not be read, in
     /// `annotate_schematic`'s key, when there are any.
     pub fn disclose(&self, reply: &mut Value) {
-        if let Some((_, unreadable)) = &self.other_sheets {
-            if !unreadable.is_empty() {
-                reply["other_sheets_unreadable"] = json!(unreadable);
-            }
+        if let Some((_, unreadable)) = &self.other_sheets
+            && !unreadable.is_empty()
+        {
+            reply["other_sheets_unreadable"] = json!(unreadable);
         }
     }
 }

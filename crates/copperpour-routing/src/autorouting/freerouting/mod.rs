@@ -514,21 +514,21 @@ pub async fn check_freerouting<F: copperpour_tool_api::tools::ContextFlavor>(
             // UnsupportedClassVersionError: say so before anything else runs.
             let java_release = crate::java_runtime::java_release(&command_output(&java));
             let required_release = crate::java_runtime::required_java_release(&jar_path);
-            if let (Some(found), Some(required)) = (java_release, required_release) {
-                if found < required {
-                    return Ok(CallToolResult::json(&json!({
-                        "available": false,
-                        "engine_found": true,
-                        "native_mcp_available": false,
-                        "bridge_available": false,
-                        "jar_path": jar_path,
-                        "java_path": java_path,
-                        "java_available": true,
-                        "java_release": found,
-                        "required_java_release": required,
-                        "note": old_java_message(&java_path, found, required)
-                    })));
-                }
+            if let (Some(found), Some(required)) = (java_release, required_release)
+                && found < required
+            {
+                return Ok(CallToolResult::json(&json!({
+                    "available": false,
+                    "engine_found": true,
+                    "native_mcp_available": false,
+                    "bridge_available": false,
+                    "jar_path": jar_path,
+                    "java_path": java_path,
+                    "java_available": true,
+                    "java_release": found,
+                    "required_java_release": required,
+                    "note": old_java_message(&java_path, found, required)
+                })));
             }
 
             let mut freerouting_command = tokio::process::Command::new(&java_path);
@@ -840,16 +840,16 @@ pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
     // nothing. Only an explicit overall_timeout_seconds can fall within it:
     // optimize_seconds is at most 86399, and the default, at most 86400,
     // exceeds it.
-    if let Some(optimize) = args["optimize_seconds"].as_u64() {
-        if let Some(reason) = mcp::overall_timeout_too_short(overall_timeout_seconds, optimize) {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::InvalidArgument {
-                    field: "overall_timeout_seconds".to_string(),
-                    reason: reason.clone(),
-                },
-                format!("{reason}. Nothing was routed."),
-            ));
-        }
+    if let Some(optimize) = args["optimize_seconds"].as_u64()
+        && let Some(reason) = mcp::overall_timeout_too_short(overall_timeout_seconds, optimize)
+    {
+        return Ok(CallToolResult::error_kind(
+            ToolErrorKind::InvalidArgument {
+                field: "overall_timeout_seconds".to_string(),
+                reason: reason.clone(),
+            },
+            format!("{reason}. Nothing was routed."),
+        ));
     }
     // The schema bounds the threshold to 0..=100 but cannot express this gap,
     // so it is refused here, before the JAR is even looked up. The threshold
@@ -1547,7 +1547,8 @@ mod freerouting_tests {
         std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let previous = std::env::var_os("JAVA_HOME");
-        std::env::set_var("JAVA_HOME", temp.path().join("jdk"));
+        // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test/caller.
+        unsafe { std::env::set_var("JAVA_HOME", temp.path().join("jdk")) };
         let handler = crate::test_handler(ServerConfig {
             kicad_cli: String::new(),
             kicad_binary: String::new(),
@@ -1572,8 +1573,10 @@ mod freerouting_tests {
             .await
             .expect("tools/call receives a response");
         match previous {
-            Some(value) => std::env::set_var("JAVA_HOME", value),
-            None => std::env::remove_var("JAVA_HOME"),
+            // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test/caller.
+            Some(value) => unsafe { std::env::set_var("JAVA_HOME", value) },
+            // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test/caller.
+            None => unsafe { std::env::remove_var("JAVA_HOME") },
         }
         let result = response.result.expect("result");
         assert_ne!(result["isError"], json!(true), "{result}");
@@ -1635,7 +1638,8 @@ mod freerouting_tests {
         std::fs::create_dir_all(java.parent().unwrap()).unwrap();
 
         let previous = std::env::var_os("JAVA_HOME");
-        std::env::set_var("JAVA_HOME", &jdk);
+        // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test/caller.
+        unsafe { std::env::set_var("JAVA_HOME", &jdk) };
         let (crashes, missing, old, output_created, counts, denied) = block_on(async {
             let handler = copperpour_tool_api::mcp::handler::McpHandler::from_tools(
                 ServerConfig {
@@ -1704,8 +1708,10 @@ mod freerouting_tests {
             )
         });
         match previous {
-            Some(value) => std::env::set_var("JAVA_HOME", value),
-            None => std::env::remove_var("JAVA_HOME"),
+            // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test/caller.
+            Some(value) => unsafe { std::env::set_var("JAVA_HOME", value) },
+            // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test/caller.
+            None => unsafe { std::env::remove_var("JAVA_HOME") },
         }
 
         let error_body = |response: Option<crate::mcp::protocol::JsonRpcResponse>| {

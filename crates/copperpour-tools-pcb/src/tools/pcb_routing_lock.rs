@@ -13,7 +13,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{invalid_arg, BoardAccess, ToolContext, ToolDef};
 use copperpour_ipc::client::{IpcBatchRecovered, IpcOutcomeUnknown, KiCadIpcClient};
-use copperpour_ipc::gen::kiapi::common::types::{DocumentSpecifier, LockedState};
+use copperpour_ipc::proto::kiapi::common::types::{DocumentSpecifier, LockedState};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

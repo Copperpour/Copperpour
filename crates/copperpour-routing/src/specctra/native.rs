@@ -518,10 +518,10 @@ fn dsn_structure_child_spans(source: &str) -> Vec<(usize, usize)> {
                 open.push((i, &bytes[i + 1..head_end] == b"structure"));
             }
             b')' if !in_quotes => {
-                if let Some((start, _)) = open.pop() {
-                    if open.last().is_some_and(|(_, is_structure)| *is_structure) {
-                        spans.push((start, i + 1));
-                    }
+                if let Some((start, _)) = open.pop()
+                    && open.last().is_some_and(|(_, is_structure)| *is_structure)
+                {
+                    spans.push((start, i + 1));
                 }
             }
             _ => {}

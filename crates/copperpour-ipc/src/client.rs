@@ -9,7 +9,7 @@
 //! Protocol: ApiRequest envelope containing a google.protobuf.Any body → ApiResponse.
 
 use crate::builders::{nm_to_mm, pack_any};
-use crate::gen::kiapi;
+use crate::proto::kiapi;
 use crate::types::*;
 use anyhow::{Context, Result};
 use copperpour_sexp::paths::display_path;
@@ -377,10 +377,9 @@ fn keep_repeated_closing_points(items: &mut [prost_types::Any]) {
         } else if let Some(mut shape) = decode_as::<kiapi::board::types::BoardGraphicShape>(
             item,
             "kiapi.board.types.BoardGraphicShape",
-        ) {
-            if crate::builders::open_graphic_repeated_closing_points(&mut shape) {
-                item.value = shape.encode_to_vec();
-            }
+        ) && crate::builders::open_graphic_repeated_closing_points(&mut shape)
+        {
+            item.value = shape.encode_to_vec();
         }
     }
 }

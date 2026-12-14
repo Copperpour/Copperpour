@@ -523,25 +523,25 @@ impl Expected {
                 ));
             }
         }
-        if let Some(want) = &self.finish {
-            if !same_text(want, &stackup.finish) {
-                out.push(differs(
-                    "board",
-                    "finish",
-                    json!(want),
-                    json!(stackup.finish),
-                ));
-            }
+        if let Some(want) = &self.finish
+            && !same_text(want, &stackup.finish)
+        {
+            out.push(differs(
+                "board",
+                "finish",
+                json!(want),
+                json!(stackup.finish),
+            ));
         }
-        if let Some(want) = self.impedance_controlled {
-            if want != stackup.impedance_controlled {
-                out.push(differs(
-                    "board",
-                    "impedance_controlled",
-                    json!(want),
-                    json!(stackup.impedance_controlled),
-                ));
-            }
+        if let Some(want) = self.impedance_controlled
+            && want != stackup.impedance_controlled
+        {
+            out.push(differs(
+                "board",
+                "impedance_controlled",
+                json!(want),
+                json!(stackup.impedance_controlled),
+            ));
         }
 
         for want in &self.layers {
@@ -594,20 +594,20 @@ impl Expected {
                         }
                         found
                     };
-                    if let Some(material) = &want.material {
-                        if !same_text(material, &sub.material) {
-                            out.push(at("material", json!(material), json!(sub.material)));
-                        }
+                    if let Some(material) = &want.material
+                        && !same_text(material, &sub.material)
+                    {
+                        out.push(at("material", json!(material), json!(sub.material)));
                     }
-                    if let Some(er) = want.epsilon_r {
-                        if (sub.epsilon_r - er).abs() > PROPERTY_TOLERANCE {
-                            out.push(at("epsilon_r", json!(er), json!(sub.epsilon_r)));
-                        }
+                    if let Some(er) = want.epsilon_r
+                        && (sub.epsilon_r - er).abs() > PROPERTY_TOLERANCE
+                    {
+                        out.push(at("epsilon_r", json!(er), json!(sub.epsilon_r)));
                     }
-                    if let Some(tan) = want.loss_tangent {
-                        if (sub.loss_tangent - tan).abs() > PROPERTY_TOLERANCE {
-                            out.push(at("loss_tangent", json!(tan), json!(sub.loss_tangent)));
-                        }
+                    if let Some(tan) = want.loss_tangent
+                        && (sub.loss_tangent - tan).abs() > PROPERTY_TOLERANCE
+                    {
+                        out.push(at("loss_tangent", json!(tan), json!(sub.loss_tangent)));
                     }
                 }
                 continue;
@@ -660,7 +660,7 @@ mod tests {
     use crate::tools::pcb_board::board_mock::{
         board_document, ctx_talking_to, spawn_kicad_holding_board, spawn_kicad_holding_boards,
     };
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use copperpour_ipc::IpcStackupDielectric;
     use std::sync::{Arc, Mutex};
 

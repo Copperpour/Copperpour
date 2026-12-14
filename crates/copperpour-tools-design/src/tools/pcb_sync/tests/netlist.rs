@@ -239,7 +239,7 @@ fn each_component_carries_its_pins_as_update_pcb_reads_them() {
 /// `frobnicate` stands in for one a later KiCad might add.
 #[test]
 fn a_pin_is_carried_as_kicads_api_carries_it() {
-    use copperpour_ipc::gen::kiapi::common::types::ElectricalPinType;
+    use copperpour_ipc::proto::kiapi::common::types::ElectricalPinType;
 
     let carried = |pin_type: &str| {
         let pin = pad_pin("Pin_2_2", pin_type).symbol_pin();
@@ -466,7 +466,7 @@ fn the_netlist_keeps_the_net_of_a_part_with_no_footprint() {
 /// paths and poses and keeping native root-relative paths for additions.
 #[tokio::test]
 async fn root_prefixed_hierarchy_syncs_and_preserves_stored_paths_and_poses() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     const ROOT_UUID: &str = "8631f762-28ca-4b46-9a77-580c49a715b8";
     const R1_REL: &str = "/cb73633d-0588-4c05-8386-c6f9a836d1b8";
     const R2_UNASSIGNED_REL: &str = "/564f8de9-7101-4413-aa04-9c4146998ec0";
@@ -498,7 +498,7 @@ async fn root_prefixed_hierarchy_syncs_and_preserves_stored_paths_and_poses() {
             fp_id, reference, value, &pads, &graphics, &fields, x, y, angle, "F.Cu",
         )
         .unwrap();
-        let mut fp = copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+        let mut fp = copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
             item.value.as_slice(),
         )
         .unwrap();
@@ -794,7 +794,7 @@ async fn root_prefixed_hierarchy_syncs_and_preserves_stored_paths_and_poses() {
 /// mutation over served MCP dispatch.
 #[tokio::test]
 async fn foreign_root_other_sheet_other_symbol_and_duplicate_aliases_refuse_before_mutation() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     const ROOT_UUID: &str = "8631f762-28ca-4b46-9a77-580c49a715b8";
     const FOREIGN_ROOT: &str = "99999999-9999-4999-8999-999999999999";
     const R1_REL: &str = "/cb73633d-0588-4c05-8386-c6f9a836d1b8";

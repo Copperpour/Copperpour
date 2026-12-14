@@ -110,10 +110,10 @@ use copperpour_ipc::builders::{
     any_type_name, is_copper_layer, layer_name, mm_to_nm, nm_to_mm, try_layer_from_name,
 };
 use copperpour_ipc::client::KiCadIpcClient;
-use copperpour_ipc::gen::kiapi::board::types::{
+use copperpour_ipc::proto::kiapi::board::types::{
     zone::Settings as ZoneSettings, Arc, BoardLayer, FootprintInstance, Track, Via, Zone, ZoneType,
 };
-use copperpour_ipc::gen::kiapi::common::types::{
+use copperpour_ipc::proto::kiapi::common::types::{
     poly_line_node::Geometry as NodeGeometry, Box2, DocumentSpecifier, KiCadObjectType as Kot,
     LockedState, PolyLine, PolygonWithHoles, Vector2,
 };
@@ -394,10 +394,11 @@ fn encloses(ring: &[Point], (x, y): Point) -> bool {
     let mut inside = false;
     let mut previous = ring.last().copied();
     for &(x1, y1) in ring {
-        if let Some((x0, y0)) = previous {
-            if (y1 > y) != (y0 > y) && x < (x0 - x1) * (y - y1) / (y0 - y1) + x1 {
-                inside = !inside;
-            }
+        if let Some((x0, y0)) = previous
+            && (y1 > y) != (y0 > y)
+            && x < (x0 - x1) * (y - y1) / (y0 - y1) + x1
+        {
+            inside = !inside;
         }
         previous = Some((x1, y1));
     }
@@ -818,7 +819,7 @@ struct Row {
     row: Map<String, Value>,
 }
 
-fn net_of(net: Option<&copperpour_ipc::gen::kiapi::board::types::Net>) -> &str {
+fn net_of(net: Option<&copperpour_ipc::proto::kiapi::board::types::Net>) -> &str {
     net.map_or("", |net| net.name.as_str())
 }
 

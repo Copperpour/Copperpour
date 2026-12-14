@@ -310,24 +310,21 @@ pub(super) fn plan_sync_acknowledging(
 
         matched.insert(index);
         let footprint = &board.footprints[index];
-        if footprint.reference != component.reference {
-            if let Some(other_index) = board_by_reference
+        if footprint.reference != component.reference
+            && let Some(other_index) = board_by_reference
                 .get(component.reference.as_str())
                 .copied()
                 .filter(|other_index| *other_index != index)
-            {
-                diagnostics.push(conflict(
-                    "reference_rename_collision",
-                    format!(
-                        "cannot rename {} to {} because that reference belongs to board footprint {}",
-                        footprint.reference,
-                        component.reference,
-                        board.footprints[other_index].kiid
-                    ),
-                    Some(&component.reference),
-                ));
-                continue;
-            }
+        {
+            diagnostics.push(conflict(
+                "reference_rename_collision",
+                format!(
+                    "cannot rename {} to {} because that reference belongs to board footprint {}",
+                    footprint.reference, component.reference, board.footprints[other_index].kiid
+                ),
+                Some(&component.reference),
+            ));
+            continue;
         }
         // A different footprint in the schematic is replaced, as KiCad's
         // Update PCB replaces it (`BOARD_NETLIST_UPDATER::replaceFootprint`).
@@ -885,21 +882,22 @@ pub(super) fn plan_copper_nets(
             CopperKind::Track | CopperKind::Arc => false,
         };
         let mut to = String::new();
-        if reassigned && item.kind == CopperKind::Zone {
-            if let Some(net) = zone_pads
+        if reassigned
+            && item.kind == CopperKind::Zone
+            && let Some(net) = zone_pads
                 .get(&item.kiid)
                 .into_iter()
                 .flatten()
                 .map(|(footprint, number)| net_after(footprint, number))
                 .find(|net| *net != item.net)
-            {
-                to = net;
-            }
+        {
+            to = net;
         }
-        if reassigned && to.is_empty() {
-            if let Some(net) = old_to_new.get(item.net.as_str()) {
-                to = net.to_string();
-            }
+        if reassigned
+            && to.is_empty()
+            && let Some(net) = old_to_new.get(item.net.as_str())
+        {
+            to = net.to_string();
         }
         let removed = !kept.contains(item.net.as_str());
         // Only a track or arc is left to KiCad's connectivity: a via it

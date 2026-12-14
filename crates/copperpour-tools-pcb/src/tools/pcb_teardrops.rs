@@ -27,7 +27,7 @@ use copperpour_ipc::client::{
     IpcTeardropSettings, IpcTeardropTarget, IpcTeardropTargetKind, IpcTeardropZone, KiCadIpcClient,
     TEARDROP_SETTINGS_MIN_KICAD_VERSION,
 };
-use copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier;
+use copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier;
 use copperpour_ipc::IpcKiCadVersion;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -953,10 +953,10 @@ fn set_live(
         })
         .collect();
 
-    if request.dry_run {
-        if let Some(refusal) = client.teardrop_preflight_in(document.clone(), &edits)? {
-            return Ok(apply_refusal(board, refusal));
-        }
+    if request.dry_run
+        && let Some(refusal) = client.teardrop_preflight_in(document.clone(), &edits)?
+    {
+        return Ok(apply_refusal(board, refusal));
     }
 
     let listed: Vec<Value> = planned
@@ -1058,7 +1058,7 @@ mod tests {
     use super::*;
     use crate::tools::pcb_board::board_mock::{ctx_talking_to, spawn_kicad_holding_board};
     use copperpour_ipc::builders::{any_is, pack_any};
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use kiapi::board::types as board;
     use prost::Message;
     use std::sync::{Arc, Mutex};
@@ -1280,10 +1280,10 @@ mod tests {
                 let mut items = Vec::new();
                 if wants(Kot::KotPcbPad) {
                     held.pad_reads += 1;
-                    if held.pad_reads == 2 {
-                        if let Some(change) = held.on_second_pad_read.take() {
-                            change(held);
-                        }
+                    if held.pad_reads == 2
+                        && let Some(change) = held.on_second_pad_read.take()
+                    {
+                        change(held);
                     }
                     items.extend(
                         held.pads()
@@ -1300,10 +1300,10 @@ mod tests {
                 }
                 if wants(Kot::KotPcbFootprint) {
                     held.footprint_reads += 1;
-                    if held.footprint_reads == 2 {
-                        if let Some(change) = held.on_second_footprint_read.take() {
-                            change(held);
-                        }
+                    if held.footprint_reads == 2
+                        && let Some(change) = held.on_second_footprint_read.take()
+                    {
+                        change(held);
                     }
                     items.extend(
                         held.footprints

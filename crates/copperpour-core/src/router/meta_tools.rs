@@ -927,17 +927,17 @@ async fn handle_report_issue(args: &Value, ctx: &std::sync::Arc<ToolContext>) ->
             }
         }
 
-        if !sent_pairs.is_empty() {
-            if let Err(err) = store.remove_and_record_sent(&sent_pairs) {
-                return CallToolResult::error_kind(
-                    ToolErrorKind::MutationOutcomeUncertain {
-                        operation: "clear_pending_reports".to_string(),
-                        path: store.dir().display().to_string(),
-                        reason: err.to_string(),
-                    },
-                    format!("Sent report(s) to Sentry, but clearing pending files failed: {err}"),
-                );
-            }
+        if !sent_pairs.is_empty()
+            && let Err(err) = store.remove_and_record_sent(&sent_pairs)
+        {
+            return CallToolResult::error_kind(
+                ToolErrorKind::MutationOutcomeUncertain {
+                    operation: "clear_pending_reports".to_string(),
+                    path: store.dir().display().to_string(),
+                    reason: err.to_string(),
+                },
+                format!("Sent report(s) to Sentry, but clearing pending files failed: {err}"),
+            );
         }
 
         return CallToolResult::json(&json!({

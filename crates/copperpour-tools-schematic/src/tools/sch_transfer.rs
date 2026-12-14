@@ -313,10 +313,10 @@ async fn transfer(
             return Ok(blocked(operation, error));
         }
     }
-    if let Some(board) = &plan.board {
-        if let Some(error) = closed_board(ctx, board, operation).await? {
-            return Ok(error);
-        }
+    if let Some(board) = &plan.board
+        && let Some(error) = closed_board(ctx, board, operation).await?
+    {
+        return Ok(error);
     }
     match verify_with_kicad(&plan, &ctx.config.kicad_cli).await {
         Ok(Some(verified)) => {
@@ -631,9 +631,10 @@ impl Plan {
                 &self.instances,
             )?;
             let rules = self.root.with_extension("kicad_dru");
-            if !renamed.is_empty() {
-                if let Some(doc) = self.documents.get(&rules) {
-                    super::dru_rules::check_rule_independence(
+            if !renamed.is_empty()
+                && let Some(doc) = self.documents.get(&rules)
+            {
+                super::dru_rules::check_rule_independence(
                         &doc.before,
                         super::dru_rules::RuleDependency::NetNames,
                     )
@@ -641,7 +642,6 @@ impl Plan {
                             "Cannot rename PCB nets {renamed:?}: custom rules in '{}' depend on net names or cannot be checked: {reason}",
                             rules.display()
                         ))?;
-                }
             }
             self.documents
                 .get_mut(board)
@@ -662,9 +662,10 @@ impl Plan {
                 .map(|value| value.as_str().context("Invalid PCB destination path"))
                 .collect::<Result<BTreeSet<_>>>()?;
             let rules = self.root.with_extension("kicad_dru");
-            if !targets.is_empty() {
-                if let Some(doc) = self.documents.get(&rules) {
-                    super::dru_rules::check_rule_independence(
+            if !targets.is_empty()
+                && let Some(doc) = self.documents.get(&rules)
+            {
+                super::dru_rules::check_rule_independence(
                         &doc.before,
                         super::dru_rules::RuleDependency::FootprintSheets {
                             dynamic_component_classes: may_have_dynamic_component_classes(
@@ -676,7 +677,6 @@ impl Plan {
                         "Cannot relink PCB footprints: custom rules in '{}' depend on sheet membership or cannot be checked: {reason}",
                         rules.display()
                     ))?;
-                }
             }
             let doc = self
                 .documents
@@ -795,16 +795,14 @@ impl Plan {
             None
         };
         let input_revision = Self::input_revision(request, &documents, boundary);
-        if !request.dry_run {
-            if let Some((input, _)) = request
+        if !request.dry_run
+            && let Some((input, _)) = request
                 .expected_plan_revision
                 .as_deref()
                 .and_then(|rev| rev.split_once('.'))
-            {
-                if input != input_revision {
-                    return Err(StalePlanInputs(root).into());
-                }
-            }
+            && input != input_revision
+        {
+            return Err(StalePlanInputs(root).into());
         }
         let source_path = instances
             .get(&request.source_sheet_instance)
@@ -1219,10 +1217,10 @@ fn names_project_file(directory: &Path, path: &Path) -> std::io::Result<bool> {
     for prefix in path.ancestors() {
         match std::fs::symlink_metadata(prefix) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
-                if let Some(parent) = prefix.parent() {
-                    if parent.canonicalize()?.starts_with(directory) {
-                        return Ok(true);
-                    }
+                if let Some(parent) = prefix.parent()
+                    && parent.canonicalize()?.starts_with(directory)
+                {
+                    return Ok(true);
                 }
             }
             Ok(_) => {}
@@ -1841,23 +1839,20 @@ fn move_pcb_net_names(
     }
     let mut pending = vec![&tree];
     while let Some(node) = pending.pop() {
-        if node.head() != Some("kicad_pcb") {
-            if let Some(net) = node.find("net") {
-                if let Some(id) = net_id(net) {
-                    let declared = codes.get(id).copied();
-                    for name in [net_name(net), node.find_str("net_name")]
-                        .into_iter()
-                        .flatten()
-                    {
-                        if renamed.contains_key(name)
-                            || declared.is_some_and(|n| renamed.contains_key(n))
-                        {
-                            ensure!(
-                                declared == Some(name),
-                                "Conflicting PCB name {name:?} for net ID {id}"
-                            );
-                        }
-                    }
+        if node.head() != Some("kicad_pcb")
+            && let Some(net) = node.find("net")
+            && let Some(id) = net_id(net)
+        {
+            let declared = codes.get(id).copied();
+            for name in [net_name(net), node.find_str("net_name")]
+                .into_iter()
+                .flatten()
+            {
+                if renamed.contains_key(name) || declared.is_some_and(|n| renamed.contains_key(n)) {
+                    ensure!(
+                        declared == Some(name),
+                        "Conflicting PCB name {name:?} for net ID {id}"
+                    );
                 }
             }
         }
@@ -2652,14 +2647,14 @@ impl ErcIdentityIndex {
     }
 
     fn identity(&self, item: &cli::ReportItem) -> Result<String> {
-        if let Some(uuid) = &item.uuid {
-            if self.persisted.contains(uuid) {
-                ensure!(
-                    !self.repeated.contains(uuid),
-                    "Cannot uniquely bind ERC item {uuid} to one instance of a repeated sheet"
-                );
-                return Ok(format!("uuid:{uuid}"));
-            }
+        if let Some(uuid) = &item.uuid
+            && self.persisted.contains(uuid)
+        {
+            ensure!(
+                !self.repeated.contains(uuid),
+                "Cannot uniquely bind ERC item {uuid} to one instance of a repeated sheet"
+            );
+            return Ok(format!("uuid:{uuid}"));
         }
         // KiCad generates fresh SCH_PIN UUIDs while loading a symbol with no
         // saved pin UUID records. A before/after comparison must not mistake

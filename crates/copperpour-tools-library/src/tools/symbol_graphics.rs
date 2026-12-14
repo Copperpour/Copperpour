@@ -171,10 +171,10 @@ fn describe(text: &str) -> Result<(Value, Map<String, Value>), String> {
     }
     let stroke = node.find("stroke");
     let width = stroke.and_then(|stroke| stroke.find_f64("width"));
-    if let Some(kind) = stroke.and_then(|stroke| stroke.find_str("type")) {
-        if kind != "default" {
-            extras.insert("stroke_type".into(), json!(kind));
-        }
+    if let Some(kind) = stroke.and_then(|stroke| stroke.find_str("type"))
+        && kind != "default"
+    {
+        extras.insert("stroke_type".into(), json!(kind));
     }
     let rgba = |node: &SexpNode| -> Option<Value> {
         let color = node.find("color")?;
@@ -307,28 +307,27 @@ fn describe(text: &str) -> Result<(Value, Map<String, Value>), String> {
         }
         other => return Err(format!("'{other}' is not a graphic")),
     }
-    if kind != "text" {
-        if let Some(width) = width {
-            put("stroke_width_mm", json!(width));
-        }
+    if kind != "text"
+        && let Some(width) = width
+    {
+        put("stroke_width_mm", json!(width));
     }
-    if matches!(
+    if (matches!(
         kind.as_str(),
         "rectangle" | "circle" | "bezier" | "text_box"
-    ) || (kind == "polyline" && item.get("type") == Some(&json!("poly")))
+    ) || (kind == "polyline" && item.get("type") == Some(&json!("poly"))))
+        && let Some(fill) = &fill
     {
-        if let Some(fill) = &fill {
-            // KiCad also writes `color`, `hatch`, `reverse_hatch` and
-            // `cross_hatch` (`formatFill`, `FILL_T`), which create_symbol's
-            // fills cannot say. Such a fill is listed beside the item, whose
-            // own fill reads `none`, so the item can always be written back
-            // and a replace names the fill it drops.
-            if SYMBOL_FILLS.contains(&fill.as_str()) {
-                item.insert("fill".into(), json!(fill));
-            } else {
-                item.insert("fill".into(), json!("none"));
-                extras.insert("fill".into(), json!(fill));
-            }
+        // KiCad also writes `color`, `hatch`, `reverse_hatch` and
+        // `cross_hatch` (`formatFill`, `FILL_T`), which create_symbol's
+        // fills cannot say. Such a fill is listed beside the item, whose
+        // own fill reads `none`, so the item can always be written back
+        // and a replace names the fill it drops.
+        if SYMBOL_FILLS.contains(&fill.as_str()) {
+            item.insert("fill".into(), json!(fill));
+        } else {
+            item.insert("fill".into(), json!("none"));
+            extras.insert("fill".into(), json!(fill));
         }
     }
     Ok((Value::Object(item), extras))

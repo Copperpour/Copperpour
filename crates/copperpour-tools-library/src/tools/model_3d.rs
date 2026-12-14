@@ -35,10 +35,10 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
 }
 
 fn number(obj: &Value, key: &str, default: Option<f64>) -> Result<f64, CallToolResult> {
-    if obj.get(key).is_none() {
-        if let Some(default) = default {
-            return Ok(default);
-        }
+    if obj.get(key).is_none()
+        && let Some(default) = default
+    {
+        return Ok(default);
     }
     require_f64(obj, key)
 }

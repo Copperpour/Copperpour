@@ -8,7 +8,7 @@ use crate::tools::board_source::{self, BoardRead, BoardSource};
 use crate::tools::pcb_board::{IslandRemoval, PadConnection, MAX_MIN_ISLAND_AREA_MM2};
 use crate::tools::{get_path, require_str, ToolContext, ToolDef};
 use copperpour_ipc::client::KiCadIpcClient;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_sexp::{parse_sexp, read_consistent, transact_atomic, SexpNode};
 use prost::Message;
 use serde_json::{json, Value};

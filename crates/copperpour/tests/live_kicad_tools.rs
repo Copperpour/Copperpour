@@ -5,7 +5,7 @@
 //! platform footprint-library discovery, `.kicad_mod` preparation, and live IPC.
 
 use copperpour_ipc::client::KiCadIpcClient;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_sexp::{parse_sexp, SexpNode};
 use prost::Message;
 use serde_json::{json, Value};

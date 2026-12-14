@@ -235,11 +235,11 @@ impl KiCadIpcClient {
         });
 
         if let Err(error) = commit_result {
-            if let Some(status) = ApiStatusError::from_error(&error) {
-                if status.is_unsupported() {
-                    let kicad_version = self.get_kicad_version().ok();
-                    return Ok(IpcFlipOutcome::Unsupported { kicad_version });
-                }
+            if let Some(status) = ApiStatusError::from_error(&error)
+                && status.is_unsupported()
+            {
+                let kicad_version = self.get_kicad_version().ok();
+                return Ok(IpcFlipOutcome::Unsupported { kicad_version });
             }
             return Err(error);
         }

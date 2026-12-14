@@ -267,7 +267,7 @@ fn cannot_build(code: &str, references: &[&str]) -> SyncDiagnostic {
 /// the way a real library footprint arrives from KiCad. The existing sync
 /// test passes `&[]` for graphics, which is precisely why #244 survived it.
 fn footprint_with_artwork(reference: &str) -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
     let silk = || "F.SilkS".to_string();
     let item = copperpour_ipc::KiCadIpcClient::build_footprint_item(
@@ -360,7 +360,7 @@ fn footprint_with_artwork(reference: &str) -> prost_types::Any {
 /// Tally a footprint definition's children by the protobuf type they
 /// declare — the property #244 destroyed.
 fn child_types(item: &prost_types::Any) -> BTreeMap<String, usize> {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
     let footprint = kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).unwrap();
     let mut counts = BTreeMap::new();
@@ -374,8 +374,8 @@ fn child_types(item: &prost_types::Any) -> BTreeMap<String, usize> {
 
 /// KiCad 10's own `R1`, as its IPC API sent it (`issue_474_r1.ipc.bin`):
 /// Datasheet and Description empty, hidden on F.Fab, and no custom field.
-fn captured_r1() -> copperpour_ipc::gen::kiapi::board::types::FootprintInstance {
-    copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+fn captured_r1() -> copperpour_ipc::proto::kiapi::board::types::FootprintInstance {
+    copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
         include_bytes!("../../../../copperpour-core/tests/fixtures/issue_474_r1.ipc.bin")
             .as_slice(),
     )
@@ -388,9 +388,9 @@ fn captured_r1() -> copperpour_ipc::gen::kiapi::board::types::FootprintInstance 
 fn shown_custom_field(
     name: &str,
     value: &str,
-    footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
-) -> copperpour_ipc::gen::kiapi::board::types::Field {
-    use copperpour_ipc::gen::kiapi::{board::types as board, common::types as common};
+    footprint: &copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
+) -> copperpour_ipc::proto::kiapi::board::types::Field {
+    use copperpour_ipc::proto::kiapi::{board::types as board, common::types as common};
 
     let origin = footprint.position.expect("a placed footprint");
     board::Field {
@@ -430,9 +430,9 @@ fn shown_custom_field(
 }
 
 fn with_field_item(
-    mut footprint: copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
-    field: &copperpour_ipc::gen::kiapi::board::types::Field,
-) -> copperpour_ipc::gen::kiapi::board::types::FootprintInstance {
+    mut footprint: copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
+    field: &copperpour_ipc::proto::kiapi::board::types::Field,
+) -> copperpour_ipc::proto::kiapi::board::types::FootprintInstance {
     footprint
         .definition
         .as_mut()
@@ -447,8 +447,8 @@ fn with_field_item(
 
 /// The `Field` items of a footprint's definition, by name.
 fn field_items(
-    footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
-) -> BTreeMap<String, copperpour_ipc::gen::kiapi::board::types::Field> {
+    footprint: &copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
+) -> BTreeMap<String, copperpour_ipc::proto::kiapi::board::types::Field> {
     footprint
         .definition
         .as_ref()
@@ -458,7 +458,7 @@ fn field_items(
         .filter(|child| copperpour_ipc::builders::any_is(child, "kiapi.board.types.Field"))
         .map(|child| {
             let field =
-                copperpour_ipc::gen::kiapi::board::types::Field::decode(child.value.as_slice())
+                copperpour_ipc::proto::kiapi::board::types::Field::decode(child.value.as_slice())
                     .unwrap();
             (field.name.clone(), field)
         })
@@ -467,13 +467,13 @@ fn field_items(
 
 /// What a field shows, everything but its text.
 fn presentation(
-    field: &copperpour_ipc::gen::kiapi::board::types::Field,
+    field: &copperpour_ipc::proto::kiapi::board::types::Field,
 ) -> (
     i32,
     bool,
     i32,
-    Option<copperpour_ipc::gen::kiapi::common::types::Vector2>,
-    Option<copperpour_ipc::gen::kiapi::common::types::TextAttributes>,
+    Option<copperpour_ipc::proto::kiapi::common::types::Vector2>,
+    Option<copperpour_ipc::proto::kiapi::common::types::TextAttributes>,
 ) {
     let board_text = field.text.as_ref().unwrap();
     let text = board_text.text.as_ref().unwrap();
@@ -488,9 +488,9 @@ fn presentation(
 
 /// `live` after a planned update that writes `fields`.
 fn updated_with(
-    live: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+    live: &copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
     fields: Vec<SymbolField>,
-) -> copperpour_ipc::gen::kiapi::board::types::FootprintInstance {
+) -> copperpour_ipc::proto::kiapi::board::types::FootprintInstance {
     let board = board_footprint_from_instance(live).unwrap();
     let change = PlannedChange::Update {
         kiid: board.kiid.clone(),
@@ -515,7 +515,7 @@ fn updated_with(
     };
     let item = copperpour_ipc::builders::pack_any(live, "kiapi.board.types.FootprintInstance");
     let updated = update_footprint_item(&item, &change, &BTreeMap::new()).unwrap();
-    copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(updated.value.as_slice())
+    copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(updated.value.as_slice())
         .unwrap()
 }
 
@@ -611,8 +611,8 @@ const BOARD_ONLY_CAPTURE: &[u8] =
 fn board_only_instance(
     kiid: &str,
     reference: &str,
-) -> copperpour_ipc::gen::kiapi::board::types::FootprintInstance {
-    use copperpour_ipc::gen::kiapi;
+) -> copperpour_ipc::proto::kiapi::board::types::FootprintInstance {
+    use copperpour_ipc::proto::kiapi;
 
     let mut instance = kiapi::board::types::FootprintInstance::decode(BOARD_ONLY_CAPTURE)
         .expect("the checked-in KiCad IPC capture must decode");
@@ -648,8 +648,8 @@ const SHARED_REFERENCE_CAPTURE: &[u8] = include_bytes!(
 /// `the_shared_reference_fixture_still_carries_a_duplicate_board_only_reference`,
 /// so the second instance is a KIID away from the first rather than an
 /// assumption.
-fn ref_star_instance(kiid: &str) -> copperpour_ipc::gen::kiapi::board::types::FootprintInstance {
-    use copperpour_ipc::gen::kiapi;
+fn ref_star_instance(kiid: &str) -> copperpour_ipc::proto::kiapi::board::types::FootprintInstance {
+    use copperpour_ipc::proto::kiapi;
 
     let mut instance = kiapi::board::types::FootprintInstance::decode(SHARED_REFERENCE_CAPTURE)
         .expect("the checked-in KiCad IPC capture must decode");
@@ -669,8 +669,8 @@ fn ref_star_instance(kiid: &str) -> copperpour_ipc::gen::kiapi::board::types::Fo
 fn unlinked_instance(
     kiid: &str,
     reference: &str,
-) -> copperpour_ipc::gen::kiapi::board::types::FootprintInstance {
-    use copperpour_ipc::gen::kiapi;
+) -> copperpour_ipc::proto::kiapi::board::types::FootprintInstance {
+    use copperpour_ipc::proto::kiapi;
 
     let mut instance = board_only_instance(kiid, reference);
     if let Some(definition) = instance.definition.as_mut() {
@@ -779,7 +779,7 @@ fn note_codes(plan: &SyncPlan) -> Vec<(&str, Option<&str>)> {
 /// KiCad's own `R1` (`issue_474_r1.ipc.bin`: pad 1 on `VCC`, pad 2 on
 /// `GND`), bound to the `/Power/` symbol that [`ONE_RESISTOR`] exports.
 fn schematic_backed_resistor() -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
     const CAPTURE: &[u8] =
         include_bytes!("../../../../copperpour-core/tests/fixtures/issue_474_r1.ipc.bin");
@@ -816,7 +816,7 @@ fn zone_item(bytes: &[u8]) -> prost_types::Any {
 
 /// The captured pour with its net taken out.
 fn pour_without_a_net() -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi::board::types::{zone::Settings, Zone};
+    use copperpour_ipc::proto::kiapi::board::types::{zone::Settings, Zone};
     use prost::Message;
     let mut zone = Zone::decode(GND_POUR).expect("the captured pour decodes");
     let Some(Settings::CopperSettings(copper)) = zone.settings.as_mut() else {
@@ -828,7 +828,7 @@ fn pour_without_a_net() -> prost_types::Any {
 
 /// The captured pour on `net` instead of `GND`.
 fn pour_on(net: &str) -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi::board::types::{zone::Settings, Zone};
+    use copperpour_ipc::proto::kiapi::board::types::{zone::Settings, Zone};
     use prost::Message;
     let mut zone = Zone::decode(GND_POUR).expect("the captured pour decodes");
     let Some(Settings::CopperSettings(copper)) = zone.settings.as_mut() else {
@@ -1055,7 +1055,7 @@ struct ServedSync {
 /// A listed via's, zone's, track's or arc's KIID, decoded as its own type
 /// (#862, #1249).
 fn copper_kiid(item: &prost_types::Any) -> String {
-    use copperpour_ipc::gen::kiapi::board::types::{Arc, Track, Via, Zone};
+    use copperpour_ipc::proto::kiapi::board::types::{Arc, Track, Via, Zone};
     let bytes = item.value.as_slice();
     let id = if copperpour_ipc::builders::any_is(item, "kiapi.board.types.Via") {
         Via::decode(bytes).ok().and_then(|via| via.id)
@@ -1072,7 +1072,7 @@ fn copper_kiid(item: &prost_types::Any) -> String {
 /// A listed footprint's KIID.
 fn footprint_kiid(item: &prost_types::Any) -> String {
     use prost::Message;
-    copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
+    copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
         .ok()
         .and_then(|footprint| footprint.id)
         .map(|id| id.value)
@@ -1106,10 +1106,10 @@ enum SyncReplyFault {
     /// still starting.
     CommandUnready(
         &'static str,
-        copperpour_ipc::gen::kiapi::common::ApiStatusCode,
+        copperpour_ipc::proto::kiapi::common::ApiStatusCode,
     ),
     UpdateRejected {
-        status: copperpour_ipc::gen::kiapi::common::ApiStatusCode,
+        status: copperpour_ipc::proto::kiapi::common::ApiStatusCode,
         wrong_create_reply_type: bool,
     },
     ItemUpdateRejected,
@@ -1211,7 +1211,7 @@ impl ServedSync {
     /// in `refused`, as KiCad 10.0.5 refuses tables and generators.
     async fn refusing(
         outline: Option<(f64, f64, f64, f64)>,
-        refused: Vec<copperpour_ipc::gen::kiapi::common::types::KiCadObjectType>,
+        refused: Vec<copperpour_ipc::proto::kiapi::common::types::KiCadObjectType>,
     ) -> Self {
         Self::build(
             outline,
@@ -1236,7 +1236,7 @@ impl ServedSync {
     async fn build(
         outline: Option<(f64, f64, f64, f64)>,
         held_tables: Vec<HeldTable>,
-        refused: Vec<copperpour_ipc::gen::kiapi::common::types::KiCadObjectType>,
+        refused: Vec<copperpour_ipc::proto::kiapi::common::types::KiCadObjectType>,
         readback: Readback,
         held: HeldBoard,
     ) -> Self {
@@ -1244,7 +1244,7 @@ impl ServedSync {
         use crate::tools::pcb_board::board_mock::{
             empty_saved_board, spawn_kicad_holding_board_with_reply_override,
         };
-        use copperpour_ipc::gen::kiapi;
+        use copperpour_ipc::proto::kiapi;
 
         let created = std::sync::Arc::new(std::sync::Mutex::new(Vec::<prost_types::Any>::new()));
         let board_items = created.clone();
@@ -2176,13 +2176,15 @@ impl ServedSync {
     }
 
     /// The footprints `CreateItems` received.
-    fn sent_footprints(&self) -> Vec<copperpour_ipc::gen::kiapi::board::types::FootprintInstance> {
+    fn sent_footprints(
+        &self,
+    ) -> Vec<copperpour_ipc::proto::kiapi::board::types::FootprintInstance> {
         self.created
             .lock()
             .unwrap()
             .iter()
             .map(|item| {
-                copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+                copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
                     item.value.as_slice(),
                 )
                 .expect("a footprint")
@@ -2228,7 +2230,7 @@ fn created_footprint_readback(
     readback: Readback,
     index: usize,
 ) -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi::{board::types::FootprintInstance, common::types::Kiid};
+    use copperpour_ipc::proto::kiapi::{board::types::FootprintInstance, common::types::Kiid};
     let item = read_back(item, readback);
     let mut footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
     footprint.id.get_or_insert_with(|| Kiid {
@@ -2242,7 +2244,7 @@ fn replacement_readback(
     updated: &prost_types::Any,
     fault: Option<SyncReplyFault>,
 ) -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi::{board::types::FootprintInstance, common::types::Kiid};
+    use copperpour_ipc::proto::kiapi::{board::types::FootprintInstance, common::types::Kiid};
     let mut footprint = FootprintInstance::decode(updated.value.as_slice()).unwrap();
     match fault {
         Some(SyncReplyFault::ReplacementWrongKiid) => {
@@ -2261,18 +2263,18 @@ fn replacement_readback(
             footprint.orientation.as_mut().unwrap().value_degrees += 45.0;
         }
         Some(SyncReplyFault::ReplacementFlipped) => {
-            use copperpour_ipc::gen::kiapi::board::types::BoardLayer;
+            use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
             footprint.layer = match footprint.layer {
                 layer if layer == BoardLayer::BlFCu as i32 => BoardLayer::BlBCu as i32,
                 _ => BoardLayer::BlFCu as i32,
             };
         }
         Some(SyncReplyFault::ReplacementLocked) => {
-            use copperpour_ipc::gen::kiapi::common::types::LockedState;
+            use copperpour_ipc::proto::kiapi::common::types::LockedState;
             footprint.locked = LockedState::LsLocked as i32;
         }
         Some(SyncReplyFault::ReplacementMissingPinFunction) => {
-            use copperpour_ipc::gen::kiapi::board::types::Pad;
+            use copperpour_ipc::proto::kiapi::board::types::Pad;
             let item = footprint
                 .definition
                 .as_mut()
@@ -2316,13 +2318,13 @@ fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
     match readback {
         Readback::AsSent | Readback::RefuseCreation | Readback::NoCreatedFootprints => item.clone(),
         Readback::WithoutOrientation => {
-            use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+            use copperpour_ipc::proto::kiapi::board::types::FootprintInstance;
             let mut footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
             assert_eq!(footprint.orientation.take().unwrap().value_degrees, 0.0);
             copperpour_ipc::builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
         }
         Readback::WithoutSymbolPath | Readback::WithoutFirstPadNet => {
-            use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+            use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad};
 
             let mut footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
             if matches!(readback, Readback::WithoutSymbolPath) {
@@ -2347,7 +2349,7 @@ fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
         }
         Readback::WithoutLibraryData => {
             let mut footprint =
-                copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+                copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
                     item.value.as_slice(),
                 )
                 .expect("a footprint");
@@ -2360,7 +2362,7 @@ fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
             copperpour_ipc::builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
         }
         Readback::WithoutPadProperties | Readback::UnknownPadPropertiesAsNone => {
-            use copperpour_ipc::gen::kiapi::board::types::{
+            use copperpour_ipc::proto::kiapi::board::types::{
                 FootprintInstance, Pad, PadFabricationProperty,
             };
             let mut footprint =
@@ -2380,7 +2382,7 @@ fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
         }
         Readback::WithoutDnp => {
             let mut footprint =
-                copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+                copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
                     item.value.as_slice(),
                 )
                 .expect("a footprint");
@@ -2391,7 +2393,7 @@ fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
         }
         Readback::WithoutSheet => {
             let mut footprint =
-                copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+                copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
                     item.value.as_slice(),
                 )
                 .expect("a footprint");
@@ -2402,7 +2404,7 @@ fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
         }
         Readback::WithoutZoneConnection => {
             let mut footprint =
-                copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+                copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
                     item.value.as_slice(),
                 )
                 .expect("a footprint");
@@ -2410,12 +2412,13 @@ fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
                 .overrides
                 .get_or_insert_with(Default::default)
                 .zone_connection =
-                copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle::ZcsInherited as i32;
+                copperpour_ipc::proto::kiapi::board::types::ZoneConnectionStyle::ZcsInherited
+                    as i32;
             copperpour_ipc::builders::pack_any(&footprint, "kiapi.board.types.FootprintInstance")
         }
         Readback::WithoutCopperClearance => {
             let mut footprint =
-                copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+                copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
                     item.value.as_slice(),
                 )
                 .expect("a footprint");
@@ -2426,7 +2429,7 @@ fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
         }
         Readback::WithoutPrivateLayers => {
             let mut footprint =
-                copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+                copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
                     item.value.as_slice(),
                 )
                 .expect("a footprint");
@@ -2437,7 +2440,7 @@ fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
         }
         Readback::WithoutRuleAreas => {
             let mut footprint =
-                copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+                copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
                     item.value.as_slice(),
                 )
                 .expect("a footprint");
@@ -2450,7 +2453,7 @@ fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
         }
         Readback::WithoutSymbolUnits => {
             let mut footprint =
-                copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+                copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
                     item.value.as_slice(),
                 )
                 .expect("a footprint");
@@ -2459,9 +2462,9 @@ fn read_back(item: &prost_types::Any, readback: Readback) -> prost_types::Any {
         }
         Readback::WithoutPadPins => with_pad_pins(item.clone(), &PadPin::default()),
         Readback::WithoutLibraryFields => {
-            use copperpour_ipc::gen::kiapi::board::types::BoardLayer;
+            use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
             let mut footprint =
-                copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+                copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
                     item.value.as_slice(),
                 )
                 .expect("a footprint");
@@ -2576,7 +2579,7 @@ fn acknowledging_each(plan: &serde_json::Value) -> serde_json::Value {
 /// R1's pad 2 net on the mock's board.
 fn held_r1_pad_2(served: &ServedSync) -> Option<String> {
     let held = served.held.lock().unwrap();
-    let footprint = copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+    let footprint = copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
         held[0].value.as_slice(),
     )
     .expect("the board's R1");
@@ -2588,8 +2591,8 @@ fn held_r1_pad_2(served: &ServedSync) -> Option<String> {
 }
 
 /// The classes KiCad 10.0.5 refuses to list on every board.
-fn kicad_10_refusals() -> Vec<copperpour_ipc::gen::kiapi::common::types::KiCadObjectType> {
-    use copperpour_ipc::gen::kiapi::common::types::KiCadObjectType as Kind;
+fn kicad_10_refusals() -> Vec<copperpour_ipc::proto::kiapi::common::types::KiCadObjectType> {
+    use copperpour_ipc::proto::kiapi::common::types::KiCadObjectType as Kind;
     vec![Kind::KotPcbTable, Kind::KotPcbGenerator]
 }
 
@@ -2694,9 +2697,9 @@ fn r1_on(footprint_id: &str) -> String {
 /// KiCad's own R1 (`Resistor_SMD:R_0402`, linked to the `/Power/`
 /// symbol), its pads given the schematic pins Update PCB writes, a custom
 /// property its old library gave it, and the symbol's `MPN` field.
-fn r1_with_pins_and_an_old_property() -> copperpour_ipc::gen::kiapi::board::types::FootprintInstance
-{
-    use copperpour_ipc::gen::kiapi;
+fn r1_with_pins_and_an_old_property(
+) -> copperpour_ipc::proto::kiapi::board::types::FootprintInstance {
+    use copperpour_ipc::proto::kiapi;
     let mut footprint = kiapi::board::types::FootprintInstance::decode(
         schematic_backed_resistor().value.as_slice(),
     )
@@ -2733,7 +2736,7 @@ fn r1_with_pins_and_an_old_property() -> copperpour_ipc::gen::kiapi::board::type
 
 /// `footprint`'s custom property names.
 fn custom_property_names(
-    footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+    footprint: &copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
 ) -> Vec<String> {
     footprint
         .definition
@@ -2743,7 +2746,7 @@ fn custom_property_names(
         .iter()
         .filter(|item| item.type_url.ends_with("kiapi.board.types.Field"))
         .map(|item| {
-            copperpour_ipc::gen::kiapi::board::types::Field::decode(item.value.as_slice())
+            copperpour_ipc::proto::kiapi::board::types::Field::decode(item.value.as_slice())
                 .unwrap()
                 .name
         })
@@ -2789,7 +2792,7 @@ fn r1_on_beside_c1(footprint_id: &str) -> String {
 /// sent locked and without the attribute; MH1 is given it, and R3 the
 /// lock the test asks for.
 fn held_with_footprints_without_symbols(r3_locked: bool) -> HeldBoard {
-    use copperpour_ipc::gen::kiapi::common::types::LockedState;
+    use copperpour_ipc::proto::kiapi::common::types::LockedState;
     let mut r3 = board_only_instance("r3-kiid", "R3");
     r3.locked = if r3_locked {
         LockedState::LsLocked
@@ -2823,7 +2826,7 @@ fn held_references(served: &ServedSync) -> Vec<String> {
         .unwrap()
         .iter()
         .map(|item| {
-            let footprint = copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+            let footprint = copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
                 item.value.as_slice(),
             )
             .unwrap();
@@ -2885,7 +2888,7 @@ fn excluding_r3(served: &ServedSync) -> String {
 /// A via as KiCad lists it (the #96 repro board's first via), given
 /// `kiid` and `net` (#862).
 fn via_on(kiid: &str, net: &str) -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     let listed = kiapi::common::commands::GetItemsResponse::decode(
         include_bytes!("../../../../copperpour-core/tests/fixtures/issue_96_vias.ipc.bin")
             .as_slice(),
@@ -2906,7 +2909,7 @@ fn via_on(kiid: &str, net: &str) -> prost_types::Any {
 
 /// The net of each via and zone the mock's board holds, by KIID.
 fn held_copper_nets(served: &ServedSync) -> BTreeMap<String, String> {
-    use copperpour_ipc::gen::kiapi::board::types::Via;
+    use copperpour_ipc::proto::kiapi::board::types::Via;
     let mut nets = BTreeMap::new();
     for via in served.vias.lock().unwrap().iter() {
         let net = Via::decode(via.value.as_slice()).unwrap().net.unwrap().name;
@@ -2994,7 +2997,7 @@ fn move_of(kind: &str, kiid: &str, from: &str, to: &str) -> (String, String, Str
 
 /// R1's pad `number` as KiCad lists it inside the footprint.
 fn r1_pad(number: &str) -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad};
     let r1 = FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
     r1.definition
         .unwrap()
@@ -3011,7 +3014,7 @@ fn r1_pad(number: &str) -> prost_types::Any {
 
 /// Each pad's number and fabrication property, sorted.
 fn pad_properties_of(
-    footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+    footprint: &copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
 ) -> Vec<(String, i32)> {
     let mut pads = footprint
         .definition
@@ -3021,8 +3024,9 @@ fn pad_properties_of(
         .iter()
         .filter(|item| copperpour_ipc::builders::any_is(item, "kiapi.board.types.Pad"))
         .map(|item| {
-            let pad = copperpour_ipc::gen::kiapi::board::types::Pad::decode(item.value.as_slice())
-                .unwrap();
+            let pad =
+                copperpour_ipc::proto::kiapi::board::types::Pad::decode(item.value.as_slice())
+                    .unwrap();
             (pad.number, pad.fab_property)
         })
         .collect::<Vec<_>>();
@@ -3052,7 +3056,7 @@ fn captured_resistor(
     value: &str,
     sheet_name: &str,
 ) -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let mut footprint = kiapi::board::types::FootprintInstance::decode(
         include_bytes!("../../../../copperpour-core/tests/fixtures/issue_474_r1.ipc.bin")
@@ -3136,7 +3140,7 @@ fn with_r1_pins(item: prost_types::Any) -> prost_types::Any {
 
 /// `item`, a footprint, with `pin` on each of its pads.
 fn with_pad_pins(item: prost_types::Any, pin: &PadPin) -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad};
 
     let mut footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
     for child in &mut footprint.definition.as_mut().unwrap().items {
@@ -3151,9 +3155,9 @@ fn with_pad_pins(item: prost_types::Any, pin: &PadPin) -> prost_types::Any {
 
 /// The pin of each pad of `footprint`, by number.
 fn held_pad_pins(
-    footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+    footprint: &copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
 ) -> BTreeMap<String, PadPin> {
-    use copperpour_ipc::gen::kiapi::board::types::Pad;
+    use copperpour_ipc::proto::kiapi::board::types::Pad;
 
     footprint
         .definition
@@ -3171,7 +3175,7 @@ fn held_pad_pins(
 
 /// `item`, a footprint, with the units [`ONE_RESISTOR`]'s R1 has (#682).
 fn with_r1_units(item: prost_types::Any) -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, FootprintUnitInfo};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, FootprintUnitInfo};
 
     let mut footprint = FootprintInstance::decode(item.value.as_slice()).unwrap();
     footprint.symbol_units = vec![FootprintUnitInfo {
@@ -3231,7 +3235,7 @@ const OWNS_A_POINT: &str = "83a1c1ab-7932-487b-8ebc-9a7a98d9cd20";
 
 /// U2's point, as KiCad 10.0.8's item read of the same board lists it.
 fn owned_point() -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let listed = kiapi::common::commands::GetItemsResponse::decode(
         include_bytes!("../../../../copperpour-core/tests/fixtures/issue_240_footprints.ipc.bin")
@@ -3261,7 +3265,7 @@ async fn served_point_owner(
     value: &str,
     sheet_name: &str,
 ) -> ServedSync {
-    use copperpour_ipc::gen::kiapi::board::types::FootprintInstance;
+    use copperpour_ipc::proto::kiapi::board::types::FootprintInstance;
 
     let r1 = captured_resistor(OWNS_A_POINT, "R1", "symbol-uuid", value, sheet_name);
     let mut footprint = FootprintInstance::decode(r1.value.as_slice()).unwrap();

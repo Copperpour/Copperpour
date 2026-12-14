@@ -394,22 +394,22 @@ async fn handle_audit_connections_file(
                     let (px, py) = graph.pin_position(pin, *transform);
                     let root = graph.root_at(px, py);
                     let net = graph.name_of_root(root);
-                    if let Some(ref net_name) = net {
-                        if !pull_up_roots.contains(&root) {
-                            findings.push(AuditFinding {
-                                severity: "warning",
-                                category: "connection",
-                                component: Some(inst.reference.clone()),
-                                issue: format!(
-                                    "I2C {} pin on {} (net: {}) has no pull-up resistor",
-                                    pin_name, inst.reference, net_name
-                                ),
-                                recommendation: format!(
-                                    "Add a 4.7k pull-up resistor from {} to VCC",
-                                    net_name
-                                ),
-                            });
-                        }
+                    if let Some(ref net_name) = net
+                        && !pull_up_roots.contains(&root)
+                    {
+                        findings.push(AuditFinding {
+                            severity: "warning",
+                            category: "connection",
+                            component: Some(inst.reference.clone()),
+                            issue: format!(
+                                "I2C {} pin on {} (net: {}) has no pull-up resistor",
+                                pin_name, inst.reference, net_name
+                            ),
+                            recommendation: format!(
+                                "Add a 4.7k pull-up resistor from {} to VCC",
+                                net_name
+                            ),
+                        });
                     }
                 }
             }
@@ -424,22 +424,22 @@ async fn handle_audit_connections_file(
                 let (px, py) = graph.pin_position(pin, *transform);
                 let root = graph.root_at(px, py);
                 let net = graph.name_of_root(root);
-                if let Some(ref net_name) = net {
-                    if !pull_up_roots.contains(&root) {
-                        findings.push(AuditFinding {
-                            severity: "warning",
-                            category: "connection",
-                            component: Some(inst.reference.clone()),
-                            issue: format!(
-                                "Reset pin '{}' on {} (net: {}) has no pull-up resistor",
-                                pin.name, inst.reference, net_name
-                            ),
-                            recommendation: format!(
-                                "Add a 10k pull-up resistor from {} to VCC with 100nF cap to GND",
-                                net_name
-                            ),
-                        });
-                    }
+                if let Some(ref net_name) = net
+                    && !pull_up_roots.contains(&root)
+                {
+                    findings.push(AuditFinding {
+                        severity: "warning",
+                        category: "connection",
+                        component: Some(inst.reference.clone()),
+                        issue: format!(
+                            "Reset pin '{}' on {} (net: {}) has no pull-up resistor",
+                            pin.name, inst.reference, net_name
+                        ),
+                        recommendation: format!(
+                            "Add a 10k pull-up resistor from {} to VCC with 100nF cap to GND",
+                            net_name
+                        ),
+                    });
                 }
             }
         }

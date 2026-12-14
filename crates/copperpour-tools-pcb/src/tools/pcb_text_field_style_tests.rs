@@ -14,7 +14,7 @@ use super::super::tests::{held_footprint, LiveScene};
 use super::*;
 use crate::tools::pcb_board::board_mock::ctx_talking_to;
 use crate::tools::BoardAccess;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 
 const FIXTURE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),

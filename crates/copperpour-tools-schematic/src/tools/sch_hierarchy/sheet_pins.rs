@@ -611,16 +611,16 @@ pub(super) async fn handle_import_sheet_pins(
         sheet.add_pin(pin);
     }
 
-    if !imported.is_empty() {
-        if let Some(error) = commit_edited_sheet_item(
+    if !imported.is_empty()
+        && let Some(error) = commit_edited_sheet_item(
             &sch_path,
             &before,
             &parent,
             &sheet_uuid,
             "import_sheet_pins",
-        )? {
-            return Ok(error);
-        }
+        )?
+    {
+        return Ok(error);
     }
 
     // Read the side back off a pin that was actually saved, rather than echoing
@@ -696,10 +696,10 @@ pub(super) async fn handle_add_sheet_pin(
         ));
     }
 
-    if requested_side.is_some() {
-        if let Err(e) = ensure_pin_is_on_sheet_edge(sheet_box, &sheet_name, &side, x, y) {
-            return Ok(e);
-        }
+    if requested_side.is_some()
+        && let Err(e) = ensure_pin_is_on_sheet_edge(sheet_box, &sheet_name, &side, x, y)
+    {
+        return Ok(e);
     }
 
     let mut pin = cse::SheetPin::new(pin_name.as_str(), pin_type.as_str(), x, y);
@@ -736,10 +736,10 @@ pub(super) async fn handle_edit_sheet_pin(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
-    if let Some(pt) = opt_str(args, "pin_type") {
-        if let Err(e) = validate_pin_type(pt) {
-            return Ok(e);
-        }
+    if let Some(pt) = opt_str(args, "pin_type")
+        && let Err(e) = validate_pin_type(pt)
+    {
+        return Ok(e);
     }
     let requested_side = opt_str(args, "side").map(str::to_string);
     let requested_rotation = match requested_side.as_deref().map(sheet_pin_rotation_for) {
@@ -787,11 +787,11 @@ pub(super) async fn handle_edit_sheet_pin(
         pin.at.x = x;
         pin.at.y = y;
         changed.push("position");
-        if requested_side.is_none() {
-            if let Some(rotation) = rotation_for_moved_pin(sheet_box, x, y, pin.at.rotation) {
-                pin.at.rotation = Some(rotation);
-                changed.push("side");
-            }
+        if requested_side.is_none()
+            && let Some(rotation) = rotation_for_moved_pin(sheet_box, x, y, pin.at.rotation)
+        {
+            pin.at.rotation = Some(rotation);
+            changed.push("side");
         }
     }
     // Checked against where the pin ends up, so `side` and `x`+`y` in one call
@@ -824,12 +824,11 @@ pub(super) async fn handle_edit_sheet_pin(
 
     // Nothing differs, so nothing is written: a commit here would reserialise
     // the sheet (#210) for a request that asked for the state already on disk.
-    if !changed.is_empty() {
-        if let Some(error) =
+    if !changed.is_empty()
+        && let Some(error) =
             commit_edited_sheet_item(&sch_path, &before, &sch, &sheet_uuid, "edit_sheet_pin")?
-        {
-            return Ok(error);
-        }
+    {
+        return Ok(error);
     }
 
     // Reported off the saved pin rather than the in-memory one, for the same

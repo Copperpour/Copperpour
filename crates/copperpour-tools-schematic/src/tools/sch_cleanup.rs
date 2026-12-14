@@ -463,15 +463,14 @@ fn delete_cleanup_block(source: &str, start: usize, end: usize) -> SexpEdit {
     if indent.is_empty() || !indent.bytes().all(|b| b == b'\t') {
         return SexpEdit::delete(start, end);
     }
-    if let Some((tail, _)) = source[end..].split_once('\n') {
-        if tail
+    if let Some((tail, _)) = source[end..].split_once('\n')
+        && tail
             .strip_suffix('\r')
             .unwrap_or(tail)
             .bytes()
             .all(|b| b == b'\t')
-        {
-            return SexpEdit::delete(line_start, end + tail.len() + 1);
-        }
+    {
+        return SexpEdit::delete(line_start, end + tail.len() + 1);
     }
     SexpEdit::delete(start, end)
 }
@@ -918,14 +917,14 @@ impl Planner<'_> {
                     } else {
                         None
                     };
-                    if let Some(other) = opposite.and_then(|p| self.pin_terminal(p)) {
-                        if !other_run.indices.iter().any(|i| run.indices.contains(i)) {
-                            return Err(format!(
-                                "{} also carries the run to {}",
-                                label(own),
-                                label(other)
-                            ));
-                        }
+                    if let Some(other) = opposite.and_then(|p| self.pin_terminal(p))
+                        && !other_run.indices.iter().any(|i| run.indices.contains(i))
+                    {
+                        return Err(format!(
+                            "{} also carries the run to {}",
+                            label(own),
+                            label(other)
+                        ));
                     }
                 }
                 return Err(format!("{} also carries another wire", label(own)));
@@ -1480,13 +1479,11 @@ fn plan_with_candidate(
                     .uuid
                     .as_ref()
                     .and_then(|wire| power_leads.remove(wire))
-                {
-                    if draft
+                    && draft
                         .as_ref()
                         .is_none_or(|ordinary| power.rank < ordinary.rank)
-                    {
-                        draft = Some(power);
-                    }
+                {
+                    draft = Some(power);
                 }
                 let cleaned = run.indices.iter().any(|&i| {
                     sheet.wires[i]
