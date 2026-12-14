@@ -250,7 +250,7 @@ fn parse_atom(input: &str) -> IResult<&str, SexpNode> {
 /// back as `C:\` + a newline, and `a\\tb` as `a\` + a tab. KiCad escapes
 /// backslashes in property values, so any Windows path whose next character
 /// was `n` or `t` decoded wrongly.
-fn unescape(s: &str) -> String {
+pub(crate) fn unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
 
