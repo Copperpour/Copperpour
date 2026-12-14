@@ -16,8 +16,8 @@
 //! write_atomic_if_unchanged(&path, &content, &new_content)?;
 //! ```
 //!
-//! Edits **must** be applied in **reverse byte-offset order** so that earlier
-//! offsets are not invalidated by later insertions.
+//! Every edit's offsets refer to `content` as read, and edits should not
+//! overlap; `apply_edits` orders them itself.
 
 use crate::hex::encode_hex;
 use crate::SexpError;
@@ -74,19 +74,66 @@ impl SexpEdit {
 
 /// Apply a list of edits to `content` and return the modified string.
 ///
-/// Edits are sorted in **reverse byte-offset order** automatically, so the
-/// caller does not need to pre-sort them. This ensures that applying one edit
-/// does not invalidate the offsets of subsequent edits.
-pub fn apply_edits(mut content: String, mut edits: Vec<SexpEdit>) -> String {
-    // Sort by start offset descending
+/// The edits are applied from the last `start` to the first, and edits with
+/// the same `start` in list order, so each one is spliced in front of the one
+/// before: insertions `A` then `B` at the same offset come out as `BA`. The
+/// caller does not need to sort them.
+///
+/// When no edit overlaps the next one in that order, the result is built in
+/// one pass over the file after the edits are sorted, so the time grows with
+/// the file plus the edits, not with their product. Otherwise all the edits
+/// are applied one by one to the edited text, as before that pass existed.
+/// That keeps the old results for edits that overlap (an `end` then counts in
+/// text another edit already changed, so do not rely on them) and the old
+/// panics for an edit outside the text.
+pub fn apply_edits(content: String, mut edits: Vec<SexpEdit>) -> String {
     edits.sort_by_key(|e| std::cmp::Reverse(e.start));
+    // Zero or one edit is applied in place: no second buffer, and no copy at
+    // all when the text does not grow.
+    if edits.len() > 1 && applies_in_one_pass(&content, &edits) {
+        splice_in_one_pass(&content, &edits)
+    } else {
+        apply_one_by_one(content, edits)
+    }
+}
 
+/// Whether every edit, sorted as `apply_edits` sorts them, lies in `content`
+/// on character boundaries and ends at or before the start of the edit
+/// before it. Then the edits never touch each other's text, and splicing
+/// them all into `content` at once gives what applying them one by one gives.
+fn applies_in_one_pass(content: &str, edits: &[SexpEdit]) -> bool {
+    // `is_char_boundary` is also false past the end of `content`.
+    let within = |e: &SexpEdit| {
+        e.start <= e.end && content.is_char_boundary(e.start) && content.is_char_boundary(e.end)
+    };
+    edits.iter().all(within) && edits.windows(2).all(|w| w[1].end <= w[0].start)
+}
+
+/// Splice edits that `applies_in_one_pass` accepted into a new string, from
+/// the first offset to the last.
+fn splice_in_one_pass(content: &str, edits: &[SexpEdit]) -> String {
+    let removed: usize = edits.iter().map(|e| e.end - e.start).sum();
+    let added: usize = edits.iter().map(|e| e.replacement.len()).sum();
+    let mut spliced = String::with_capacity(content.len() - removed + added);
+    let mut copied = 0;
+    for edit in edits.iter().rev() {
+        spliced.push_str(&content[copied..edit.start]);
+        spliced.push_str(&edit.replacement);
+        copied = edit.end;
+    }
+    spliced.push_str(&content[copied..]);
+    spliced
+}
+
+/// Apply sorted edits one at a time to the edited text. Each call copies the
+/// text after the edit, so many edits on a large file take long. It runs for
+/// zero or one edit, and for edits that overlap.
+fn apply_one_by_one(mut content: String, edits: Vec<SexpEdit>) -> String {
     for edit in edits {
         assert!(edit.start <= edit.end, "Edit start > end");
         assert!(edit.end <= content.len(), "Edit end out of bounds");
         content.replace_range(edit.start..edit.end, &edit.replacement);
     }
-
     content
 }
 
@@ -1410,6 +1457,308 @@ mod tests {
         ];
         let result = apply_edits(content, edits);
         assert_eq!(result, "goodbye beautiful world");
+    }
+
+    /// `apply_edits` as it was before #1480, kept to check the new one
+    /// against: it must give the same text, or the same panic, for any edits.
+    fn apply_edits_before_1480(mut content: String, mut edits: Vec<SexpEdit>) -> String {
+        // Sort by start offset descending
+        edits.sort_by_key(|e| std::cmp::Reverse(e.start));
+
+        for edit in edits {
+            assert!(edit.start <= edit.end, "Edit start > end");
+            assert!(edit.end <= content.len(), "Edit end out of bounds");
+            content.replace_range(edit.start..edit.end, &edit.replacement);
+        }
+
+        content
+    }
+
+    /// The text `apply` returns, or its panic message.
+    fn outcome(apply: impl FnOnce() -> String) -> Result<String, String> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(apply)).map_err(|panic| {
+            panic
+                .downcast_ref::<&str>()
+                .map(|message| (*message).to_owned())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_default()
+        })
+    }
+
+    /// Asserts that `apply_edits` gives what the loop before #1480 gives.
+    fn assert_as_before(content: &str, edits: &[SexpEdit]) -> Result<String, String> {
+        let now = outcome(|| apply_edits(content.to_owned(), edits.to_vec()));
+        let before = outcome(|| apply_edits_before_1480(content.to_owned(), edits.to_vec()));
+        assert_eq!(now, before, "edits {edits:?}");
+        now
+    }
+
+    fn sorted(edits: &[SexpEdit]) -> Vec<SexpEdit> {
+        let mut edits = edits.to_vec();
+        edits.sort_by_key(|e| std::cmp::Reverse(e.start));
+        edits
+    }
+
+    #[test]
+    fn insertions_at_one_offset_come_out_last_first() {
+        let edits = [SexpEdit::insert(3, "A"), SexpEdit::insert(3, "B")];
+        assert!(applies_in_one_pass("0123456789", &sorted(&edits)));
+        assert_eq!(
+            assert_as_before("0123456789", &edits).unwrap(),
+            "012BA3456789"
+        );
+
+        let edits = [SexpEdit::replace(3, 5, "R"), SexpEdit::insert(3, "I")];
+        assert!(applies_in_one_pass("0123456789", &sorted(&edits)));
+        assert_eq!(
+            assert_as_before("0123456789", &edits).unwrap(),
+            "012IR56789"
+        );
+
+        let edits = [SexpEdit::insert(5, "I"), SexpEdit::replace(3, 5, "R")];
+        assert!(applies_in_one_pass("0123456789", &sorted(&edits)));
+        assert_eq!(
+            assert_as_before("0123456789", &edits).unwrap(),
+            "012RI56789"
+        );
+    }
+
+    #[test]
+    fn disjoint_edits_are_spliced_into_a_new_string() {
+        // The only outward sign of the path taken: the loop shrinks the
+        // text in its own buffer, the pass allocates the final length.
+        let content = String::from("0123456789");
+        let capacity = content.capacity();
+        let edits = vec![SexpEdit::delete(1, 2), SexpEdit::delete(5, 6)];
+        let spliced = apply_edits(content, edits);
+        assert_eq!(spliced, "02346789");
+        assert!(spliced.capacity() < capacity);
+    }
+
+    #[test]
+    fn overlapping_edits_are_applied_one_by_one() {
+        // The replacement's `end` counts in the text the insertion changed.
+        let edits = [SexpEdit::insert(3, "I"), SexpEdit::replace(3, 5, "R")];
+        assert!(!applies_in_one_pass("0123456789", &sorted(&edits)));
+        assert_eq!(
+            assert_as_before("0123456789", &edits).unwrap(),
+            "012R456789"
+        );
+
+        let edits = [SexpEdit::replace(2, 6, "x"), SexpEdit::delete(4, 8)];
+        assert!(!applies_in_one_pass("0123456789", &sorted(&edits)));
+        assert_eq!(assert_as_before("0123456789", &edits).unwrap(), "01x");
+    }
+
+    #[test]
+    fn edits_outside_the_text_panic_as_before() {
+        let text = "a\u{b5}b0123";
+        for edits in [
+            vec![SexpEdit::insert(1, "x"), SexpEdit::replace(6, 4, "y")],
+            vec![SexpEdit::insert(1, "x"), SexpEdit::insert(9, "y")],
+            vec![SexpEdit::insert(0, "x"), SexpEdit::replace(2, 3, "y")],
+            vec![SexpEdit::insert(0, "x"), SexpEdit::insert(2, "y")],
+            vec![SexpEdit::insert(4, "x"), SexpEdit::replace(0, 2, "y")],
+            vec![SexpEdit::insert(0, "x"), SexpEdit::replace(5, 9, "y")],
+            // Deleting the end first makes the later edit fall outside.
+            vec![SexpEdit::delete(3, 7), SexpEdit::replace(1, 5, "y")],
+        ] {
+            assert!(assert_as_before(text, &edits).is_err(), "edits {edits:?}");
+        }
+    }
+
+    /// A small deterministic generator, so a failure names its seed.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) % bound.max(1) as u64) as usize
+        }
+    }
+
+    /// Edits at character boundaries of `content`: replacements, deletions and
+    /// insertions, some at the same offset, some where another edit ends, and
+    /// with `overlap` one edit that reaches into the next. In random order.
+    fn generated_edits(content: &str, count: usize, overlap: bool, rng: &mut Lcg) -> Vec<SexpEdit> {
+        const TEXTS: [&str; 5] = ["", " ", "(at 1 2)", "\u{b5}\u{20ac}", "\r\n  (x)"];
+        let mut offsets: Vec<usize> = (0..count * 2)
+            .map(|_| {
+                let mut offset = rng.below(content.len() + 1);
+                while !content.is_char_boundary(offset) {
+                    offset -= 1;
+                }
+                offset
+            })
+            .collect();
+        offsets.sort_unstable();
+        let mut edits = Vec::new();
+        for pair in offsets.chunks(2) {
+            let (start, end) = (pair[0], pair[1]);
+            let text = TEXTS[rng.below(TEXTS.len())];
+            edits.push(match rng.below(6) {
+                0 => SexpEdit::insert(start, text),
+                1 => SexpEdit::delete(start, end),
+                2 => SexpEdit::insert(end, text),
+                _ => SexpEdit::replace(start, end, text),
+            });
+            match rng.below(4) {
+                0 => edits.push(SexpEdit::insert(start, TEXTS[rng.below(TEXTS.len())])),
+                1 => edits.push(SexpEdit::insert(end, "adjacent")),
+                _ => {}
+            }
+        }
+        if overlap {
+            // The same deletion twice: the second one removes the text after
+            // the first.
+            let mut start = rng.below(content.len());
+            while !content.is_char_boundary(start) {
+                start -= 1;
+            }
+            let end = start + content[start..].chars().next().map_or(0, char::len_utf8);
+            edits.push(SexpEdit::delete(start, end));
+            edits.push(SexpEdit::delete(start, end));
+        }
+        for at in (1..edits.len()).rev() {
+            edits.swap(at, rng.below(at + 1));
+        }
+        if !overlap {
+            // An insertion listed before a replacement at its offset would
+            // land inside the replaced text (see the test above).
+            edits.sort_by_key(|e| e.start == e.end);
+        }
+        edits
+    }
+
+    #[test]
+    fn generated_edits_on_kicad_files_match_the_loop_before_1480() {
+        let files = [
+            include_str!("../tests/fixtures/pic_programmer.kicad_pcb"),
+            include_str!("../tests/fixtures/board_bounds/bounds_annotation_layers.kicad_pcb"),
+            include_str!("../tests/fixtures/variants/ecc83-pp.kicad_sch"),
+        ];
+        for (file, content) in files.iter().enumerate() {
+            for seed in 0..40 {
+                let mut rng = Lcg(seed * 3 + file as u64);
+                let count = [1, 2, 5, 40, 300][seed as usize % 5];
+                let overlap = seed % 4 == 3;
+                let edits = generated_edits(content, count, overlap, &mut rng);
+                let result = assert_as_before(content, &edits);
+                let accepted = applies_in_one_pass(content, &sorted(&edits));
+                assert_eq!(accepted, !overlap, "seed {seed}");
+                if !overlap {
+                    assert!(result.is_ok(), "seed {seed}: {result:?}");
+                }
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn any_edits_give_what_the_loop_before_1480_gives(
+            content in "[ab()\u{b5}\u{20ac}\n]{0,24}",
+            edits in proptest::collection::vec((0usize..40, 0usize..40, "[xy\u{b5}]{0,3}"), 0..6),
+        ) {
+            let edits: Vec<SexpEdit> = edits
+                .into_iter()
+                .map(|(start, end, text)| SexpEdit::replace(start, end, text))
+                .collect();
+            let _ = assert_as_before(&content, &edits);
+        }
+
+        #[test]
+        fn disjoint_edits_take_one_pass_and_give_what_the_loop_before_1480_gives(
+            content in "[ab()\u{b5}\u{20ac}\n]{0,24}",
+            picks in proptest::collection::vec(
+                (0usize..64, 0usize..64, "[xy\u{b5}]{0,3}", 0usize..64),
+                2..8,
+            ),
+        ) {
+            let boundaries: Vec<usize> = content
+                .char_indices()
+                .map(|(at, _)| at)
+                .chain([content.len()])
+                .collect();
+            let mut offsets: Vec<usize> = picks
+                .iter()
+                .flat_map(|(a, b, ..)| [boundaries[a % boundaries.len()], boundaries[b % boundaries.len()]])
+                .collect();
+            offsets.sort_unstable();
+            let mut listed: Vec<(usize, SexpEdit)> = picks
+                .iter()
+                .zip(offsets.chunks(2))
+                .map(|((_, _, text, order), span)| (*order, SexpEdit::replace(span[0], span[1], text.clone())))
+                .collect();
+            listed.sort_by_key(|(order, _)| *order);
+            let mut edits: Vec<SexpEdit> = listed.into_iter().map(|(_, edit)| edit).collect();
+            // Spans before insertions at their offset, as in `generated_edits`.
+            edits.sort_by_key(|e| e.start == e.end);
+            proptest::prop_assert!(applies_in_one_pass(&content, &sorted(&edits)));
+            proptest::prop_assert!(assert_as_before(&content, &edits).is_ok());
+        }
+    }
+
+    /// Times `apply_edits` against the loop before #1480 on the file named by
+    /// `COPPERPOUR_APPLY_EDITS_BENCH`, with single-space insertions spread
+    /// evenly through it, and prints one Markdown table row per edit count:
+    ///
+    /// ```text
+    /// COPPERPOUR_APPLY_EDITS_BENCH=<file> cargo test -p copperpour-sexp --release --lib \
+    ///     apply_edits_timing -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "timing: set COPPERPOUR_APPLY_EDITS_BENCH to a file and build with --release"]
+    fn apply_edits_timing() {
+        let Some(path) = std::env::var("COPPERPOUR_APPLY_EDITS_BENCH")
+            .ok()
+            .filter(|path| !path.is_empty())
+        else {
+            eprintln!("apply_edits_timing: set COPPERPOUR_APPLY_EDITS_BENCH to a file");
+            return;
+        };
+        if cfg!(debug_assertions) {
+            eprintln!("apply_edits_timing: this is a debug build; time with --release");
+        }
+        let content = std::fs::read_to_string(&path).unwrap();
+        // The fastest of five runs, or of fewer when one takes over a second.
+        let time = |apply: &dyn Fn(String, Vec<SexpEdit>) -> String, edits: &[SexpEdit]| {
+            let mut best = std::time::Duration::MAX;
+            let mut result = String::new();
+            for _ in 0..5 {
+                let (input, edits) = (content.clone(), edits.to_vec());
+                let started = std::time::Instant::now();
+                let output = apply(input, edits);
+                best = best.min(started.elapsed());
+                result = output;
+                if best.as_secs() >= 1 {
+                    break;
+                }
+            }
+            (best, result)
+        };
+        println!(
+            "| `{path}` ({} bytes) | edits | before | after |",
+            content.len()
+        );
+        println!("|---|---|---|---|");
+        for count in [1, 10, 100, 1000, 5000] {
+            let edits: Vec<SexpEdit> = (1..=count)
+                .map(|at| {
+                    let mut offset = at * content.len() / (count + 1);
+                    while !content.is_char_boundary(offset) {
+                        offset -= 1;
+                    }
+                    SexpEdit::insert(offset, " ")
+                })
+                .collect();
+            let (before, expected) = time(&apply_edits_before_1480, &edits);
+            let (after, result) = time(&apply_edits, &edits);
+            assert!(result == expected, "{count} edits: the output differs");
+            println!("| | {count} | {before:.1?} | {after:.1?} |");
+        }
     }
 
     #[test]
