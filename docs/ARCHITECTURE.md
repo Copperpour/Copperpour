@@ -36,8 +36,9 @@ read-only serving-build, installation, KiCad, and IPC evidence returned by
 `crates/copperpour-tool-api/src/tools/mod.rs` owns the shared `ToolDef`,
 `ToolContext`, `ServerConfig`, and argument, path, and library helpers. Core ties
 its context and tool definitions to its concrete router, so its public fields
-and `tool!` callbacks still use the original core types. Domain handlers live
-in the other files under `crates/copperpour-core/src/tools`.
+and `tool!` callbacks still use the original core types. Library handlers live
+in `crates/copperpour-tools-library/src/tools`. The remaining domain handlers
+live in `crates/copperpour-core/src/tools`.
 
 Tool handlers in `src/tools` delegate vendor and external program logic to
 domain modules.

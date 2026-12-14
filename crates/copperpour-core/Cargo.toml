@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 copperpour-tool-api.workspace = true
+copperpour-tools-library.workspace = true
 copperpour-sexp.workspace = true
 copperpour-render.workspace = true
 copperpour-ipc.workspace = true
@@ -62,6 +63,7 @@ winreg.workspace = true
 
 [dev-dependencies]
 copperpour-tool-api = { workspace = true, features = ["test-support"] }
+copperpour-tools-library = { workspace = true, features = ["test-support"] }
 # A save between a write and its readback, for the readback-mismatch tests (#418).
 copperpour-sexp = { workspace = true, features = ["test-hooks"] }
 # The pcb_components fallback tests spawn a mock KiCAD NNG endpoint to prove

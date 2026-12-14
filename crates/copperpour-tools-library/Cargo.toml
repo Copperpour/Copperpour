@@ -1,0 +1,36 @@
+[package]
+name = "copperpour-tools-library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+copperpour-tool-api.workspace = true
+copperpour-sexp.workspace = true
+copperpour-ipc.workspace = true
+copperpour-schematic-editor.workspace = true
+
+prost.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+tempfile = "3"
+
+[features]
+default = []
+# Exposes test-only fixture helpers (such as `library_footprint::test_margins`)
+# to downstream crates' dev suites. Never enable in normal dependencies.
+test-support = []
+
+[dev-dependencies]
+copperpour-tool-api = { workspace = true, features = ["test-support"] }
+copperpour-sexp = { workspace = true, features = ["test-hooks"] }
+jsonschema.workspace = true
+regex.workspace = true

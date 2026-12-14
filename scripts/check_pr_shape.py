@@ -42,7 +42,9 @@ CODE_FENCE = re.compile(
     re.DOTALL | re.MULTILINE,
 )
 
-API_CODE = re.compile(r"^crates/copperpour-(?:core|tool-api)/src/(?:tools|router|mcp)/.+\.rs$")
+API_CODE = re.compile(
+    r"^crates/(?:copperpour-(?:core|tool-api)/src/(?:tools|router|mcp)/|copperpour-(?:tools-[a-z]+|routing)/src/).+\.rs$"
+)
 NOTES_DIR = "docs/api-migrations/"
 
 

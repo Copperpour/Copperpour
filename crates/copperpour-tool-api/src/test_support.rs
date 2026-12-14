@@ -28,6 +28,46 @@ pub fn core_fixture(rel: impl AsRef<Path>) -> PathBuf {
     core_fixtures_dir().join(rel)
 }
 
+/// Copy the KiCad `project_ownership` complex-hierarchy fixture into `directory`,
+/// returning `(root_schematic, child_schematic)`.
+pub fn native_project(directory: &Path) -> (PathBuf, PathBuf) {
+    std::fs::create_dir_all(directory).unwrap();
+    for name in [
+        "complex_hierarchy.kicad_pro",
+        "complex_hierarchy.kicad_sch",
+        "ampli_ht.kicad_sch",
+    ] {
+        let src = core_fixture(Path::new("project_ownership").join(name));
+        let bytes = std::fs::read(&src)
+            .unwrap_or_else(|err| panic!("failed to read fixture {}: {err}", src.display()));
+        std::fs::write(directory.join(name), bytes).unwrap();
+    }
+    (
+        directory.join("complex_hierarchy.kicad_sch"),
+        directory.join("ampli_ht.kicad_sch"),
+    )
+}
+
+/// Copy [`native_project`] and move its child sheet into `sheets/deep/`,
+/// returning `(root_schematic, nested_child_schematic)`.
+pub fn native_deep_project(directory: &Path) -> (PathBuf, PathBuf) {
+    let (root, child) = native_project(directory);
+    let nested = directory.join("sheets/deep/ampli_ht.kicad_sch");
+    std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    std::fs::rename(child, &nested).unwrap();
+    let content = std::fs::read_to_string(&root).unwrap();
+    assert_eq!(content.matches("\"ampli_ht.kicad_sch\"").count(), 2);
+    std::fs::write(
+        &root,
+        content.replace(
+            "\"ampli_ht.kicad_sch\"",
+            "\"sheets/deep/ampli_ht.kicad_sch\"",
+        ),
+    )
+    .unwrap();
+    (root, nested)
+}
+
 /// `dir` as Copperpour spells a path it derived from a file under it: resolved,
 /// so a symlink or an 8.3 short name such as `RUNNER~1` in `%TEMP%` is expanded,
 /// and without Windows' `\\?\` prefix (#598).

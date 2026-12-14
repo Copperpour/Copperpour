@@ -302,17 +302,7 @@ pub(super) fn beyond_board_limit(mm: f64) -> String {
 }
 
 /// Millimetres as exact text, as KiCad writes a board unit.
-pub(super) fn mm_text(nm: i64) -> String {
-    let sign = if nm < 0 { "-" } else { "" };
-    let (whole, fraction) = (nm.unsigned_abs() / 1_000_000, nm.unsigned_abs() % 1_000_000);
-    let fraction = format!("{fraction:06}");
-    let fraction = fraction.trim_end_matches('0');
-    if fraction.is_empty() {
-        format!("{sign}{whole}")
-    } else {
-        format!("{sign}{whole}.{fraction}")
-    }
-}
+pub(super) use crate::tools::mm_text;
 
 fn point_text((x, y): Point) -> String {
     format!("({}, {})", mm_text(x), mm_text(y))

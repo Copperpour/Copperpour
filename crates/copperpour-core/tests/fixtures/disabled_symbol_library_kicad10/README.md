@@ -2,7 +2,8 @@
 
 `sym-lib-table` is a project symbol library table that KiCad 10.0.8 (Linux,
 `10.0.8~ubuntu26.04.1`) saved from its own dialog. The test
-`a_kicad_saved_disabled_row_is_not_used` in `tools/library/lib_table_tests.rs` reads it.
+`a_kicad_saved_disabled_row_is_not_used` in
+`crates/copperpour-tools-library/src/tools/library/lib_table_tests.rs` reads it.
 
 The project started with an empty schematic and a table with two enabled rows, `Device` and
 `Connector`, both pointing at the stock `${KICAD10_SYMBOL_DIR}` files. In the schematic

@@ -431,6 +431,7 @@ dependencies = [
  "copperpour-schematic-editor",
  "copperpour-sexp",
  "copperpour-tool-api",
+ "copperpour-tools-library",
  "copperpour-viewer",
  "csv",
  "dirs",
@@ -540,6 +541,27 @@ dependencies = [
  "tracing",
  "uuid",
  "winreg",
+]
+
+[[package]]
+name = "copperpour-tools-library"
+version = "0.20.0"
+dependencies = [
+ "anyhow",
+ "copperpour-ipc",
+ "copperpour-schematic-editor",
+ "copperpour-sexp",
+ "copperpour-tool-api",
+ "jsonschema",
+ "prost",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -31,24 +31,34 @@ mod drc_severity;
 pub mod easyeda;
 pub mod editor_navigation;
 mod erc_severity;
-mod footprint_field_placements;
 mod footprint_fields;
-mod footprint_graphics;
-mod footprint_kicad10;
-mod footprint_metadata;
-mod footprint_models;
-pub(crate) mod footprint_rename;
+#[cfg(feature = "jlcpcb")]
+pub(crate) use copperpour_tools_library::tools::footprint_models;
+pub(crate) use copperpour_tools_library::tools::{
+    footprint_graphics, footprint_kicad10, footprint_metadata, library_footprint, library_upgrade,
+    pad_primitives, solder_margins, symbol_fields, symbol_pins,
+};
 #[cfg(any(feature = "jlcpcb", feature = "freerouting"))]
 pub mod integration;
 #[cfg(test)]
 mod kicad10_schematic_identity_tests;
 #[cfg(feature = "jlcpcb")]
 pub(crate) mod lcsc_packages;
-pub mod library;
-mod library_footprint;
-pub(crate) mod library_upgrade;
+pub mod library {
+    #[cfg(test)]
+    mod footprint_host_tests;
+    pub(crate) use copperpour_tools_library::tools::library::*;
+
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_library::tools::library::tools()
+    }
+}
 pub mod manufacturing;
-pub mod model_3d;
+pub mod model_3d {
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_library::tools::model_3d::tools()
+    }
+}
 #[cfg(test)]
 mod modify_trace_tests;
 pub(crate) mod navigation_target;
@@ -56,7 +66,6 @@ mod net_lengths;
 #[cfg(test)]
 mod own_at_children_tests;
 mod pad_nets;
-mod pad_primitives;
 pub mod pcb_board;
 mod pcb_board_outline;
 pub mod pcb_board_rule_area;
@@ -131,18 +140,11 @@ mod schematic_placement_tests;
 mod schematic_title_block_tests;
 #[cfg(test)]
 mod schematic_worked_example_tests;
-mod solder_margins;
 #[cfg(test)]
 mod stub_obstacle_tests;
 pub mod svg_import;
 #[cfg(test)]
 mod svg_import_served_tests;
-pub(crate) mod symbol_copy;
-pub(crate) mod symbol_derive;
-mod symbol_fields;
-pub(crate) mod symbol_graphics;
-pub(crate) mod symbol_pins;
-pub(crate) mod symbol_rename;
 pub mod templates;
 pub(crate) mod title_block_args;
 #[cfg(test)]
@@ -404,54 +406,7 @@ pub(crate) mod schematic_target_tests {
     use super::*;
     use std::path::{Path, PathBuf};
 
-    pub(crate) fn native_project(directory: &Path) -> (PathBuf, PathBuf) {
-        std::fs::create_dir_all(directory).unwrap();
-        for (name, bytes) in [
-            (
-                "complex_hierarchy.kicad_pro",
-                include_bytes!(
-                    "../../tests/fixtures/project_ownership/complex_hierarchy.kicad_pro"
-                )
-                .as_slice(),
-            ),
-            (
-                "complex_hierarchy.kicad_sch",
-                include_bytes!(
-                    "../../tests/fixtures/project_ownership/complex_hierarchy.kicad_sch"
-                )
-                .as_slice(),
-            ),
-            (
-                "ampli_ht.kicad_sch",
-                include_bytes!("../../tests/fixtures/project_ownership/ampli_ht.kicad_sch")
-                    .as_slice(),
-            ),
-        ] {
-            std::fs::write(directory.join(name), bytes).unwrap();
-        }
-        (
-            directory.join("complex_hierarchy.kicad_sch"),
-            directory.join("ampli_ht.kicad_sch"),
-        )
-    }
-
-    pub(crate) fn native_deep_project(directory: &Path) -> (PathBuf, PathBuf) {
-        let (root, child) = native_project(directory);
-        let nested = directory.join("sheets/deep/ampli_ht.kicad_sch");
-        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
-        std::fs::rename(child, &nested).unwrap();
-        let content = std::fs::read_to_string(&root).unwrap();
-        assert_eq!(content.matches("\"ampli_ht.kicad_sch\"").count(), 2);
-        std::fs::write(
-            &root,
-            content.replace(
-                "\"ampli_ht.kicad_sch\"",
-                "\"sheets/deep/ampli_ht.kicad_sch\"",
-            ),
-        )
-        .unwrap();
-        (root, nested)
-    }
+    pub(crate) use copperpour_tool_api::test_support::{native_deep_project, native_project};
 
     fn assert_conflict(result: &CallToolResult, directory: &Path, roots: &[PathBuf]) {
         assert!(result.is_error, "{result:?}");

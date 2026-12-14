@@ -16,6 +16,7 @@ fn handler_dirs() -> Vec<PathBuf> {
     [
         "copperpour-core/src/tools",
         "copperpour-tool-api/src/tools",
+        "copperpour-tools-library/src/tools",
         "copperpour-core/src/autorouting",
         "copperpour-core/src/fab",
         "copperpour-core/src/sourcing",
@@ -83,15 +84,6 @@ fn first_quoted_string(text: &str) -> Option<String> {
     let start = text.find('"')? + 1;
     let end = text[start..].find('"')? + start;
     Some(text[start..end].to_string())
-}
-
-fn function_body<'a>(source: &'a str, function: &str) -> Option<&'a str> {
-    let code = masked_rust_code(source);
-    let needle = format!("fn {function}(");
-    let start = code.find(&needle)?;
-    let open = code[start..].find('{')? + start;
-    let close = matching_brace(source, open)?;
-    Some(&source[open + 1..close])
 }
 
 #[derive(Clone)]
@@ -579,7 +571,7 @@ fn function_index_ignores_function_examples_in_comments_and_strings() {
     let source = r####"
         // fn comment_only() { args["ghost"] }
         const EXAMPLE: &str = r#"fn string_only() { args["ghost"] }"#;
-        fn real_handler() { helper(args); }
+        fn real_handler<F: ContextFlavor>() { helper(args); }
     "####;
     let sources = vec![(PathBuf::from("fixture.rs"), source.to_string())];
     let functions = all_function_bodies(&sources);
@@ -587,7 +579,7 @@ fn function_index_ignores_function_examples_in_comments_and_strings() {
     assert!(functions.contains_key("real_handler"));
     assert!(!functions.contains_key("comment_only"));
     assert!(!functions.contains_key("string_only"));
-    assert!(function_body(source, "real_handler").is_some());
+    assert_eq!(functions["real_handler"][0].source.trim(), "helper(args);");
 }
 
 #[test]
@@ -668,22 +660,19 @@ fn every_declared_parameter_is_read_by_its_registered_handler() {
             unread.push(format!("{}: registration handler was not found", tool.name));
             continue;
         };
-        let located = sources
-            .iter()
-            .filter(|(path, _)| path == registered_in)
-            .find_map(|(path, source)| {
-                function_body(source, handler).map(|body| (path.as_path(), body))
-            })
-            .or_else(|| {
-                sources.iter().find_map(|(path, source)| {
-                    function_body(source, handler).map(|body| (path.as_path(), body))
-                })
-            });
-        let Some((body_path, body)) = located else {
+        // The function index handles both plain and generic signatures. Prefer
+        // the registration file before looking for a cross-module handler.
+        let located = functions.get(handler).and_then(|bodies| {
+            bodies
+                .iter()
+                .find(|body| &body.path == registered_in)
+                .or_else(|| bodies.first())
+        });
+        let Some(body) = located else {
             unread.push(format!("{}: function {handler} was not found", tool.name));
             continue;
         };
-        let literals = transitive_string_literals(body, body_path, &functions, &macros);
+        let literals = transitive_string_literals(&body.source, &body.path, &functions, &macros);
         let properties = tool.input_schema["properties"]
             .as_object()
             .into_iter()
