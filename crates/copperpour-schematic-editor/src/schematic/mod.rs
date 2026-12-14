@@ -95,6 +95,11 @@ pub struct Schematic {
     /// come back as a whole-file reindent (#210). KiCAD writes tabs; this
     /// crate used to emit two spaces unconditionally.
     indent: String,
+    /// The line ending the loaded file used, when every line break between
+    /// its tokens is the same (`copperpour_sexp::writer::line_ending`), so a
+    /// sheet KiCad saved with CRLF on Windows is not rewritten as LF (#1513).
+    /// A file that mixes both is written with LF, as before.
+    line_ending: Option<&'static str>,
 
     pub version: Option<u32>,
     pub generator: Option<String>,
@@ -168,7 +173,7 @@ impl Schematic {
     /// Saving to the loaded path instead performs a revision-checked commit.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
-        let text = writer::write_with_indent(&self.to_sexp(), &self.indent);
+        let text = self.to_source();
         if path == self.filepath {
             let mut original_source = self.original_source.lock().map_err(|_| {
                 crate::error::Error::Io(std::io::Error::other(
@@ -192,9 +197,16 @@ impl Schematic {
     ///
     /// This is intended for revision-aware callers that prepare UUID-targeted
     /// commands from an edited candidate and commit through `copperpour-sexp`.
+    ///
+    /// The text has the loaded file's indentation and, when the file used one
+    /// throughout, its line ending.
     #[must_use]
     pub fn to_source(&self) -> String {
-        writer::write_with_indent(&self.to_sexp(), &self.indent)
+        let text = writer::write_with_indent(&self.to_sexp(), &self.indent);
+        match self.line_ending {
+            Some(eol @ "\r\n") => copperpour_sexp::writer::with_line_ending(&text, eol),
+            _ => text,
+        }
     }
 
     pub fn filepath(&self) -> &Path {
@@ -507,6 +519,7 @@ impl Schematic {
         Ok(Schematic {
             filepath,
             indent: crate::sexp::writer::detect_indent(&original_source),
+            line_ending: copperpour_sexp::writer::line_ending(&original_source),
             original_source: Mutex::new(original_source),
             version,
             generator,

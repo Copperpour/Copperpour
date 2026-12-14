@@ -84,8 +84,8 @@ fn block_by_uuid(text: &str, uuid: &str) -> String {
 }
 
 /// A block with its line endings folded to LF. The demos are CRLF, as KiCad on
-/// Windows saves them, and Copperpour writes the whole file with LF; line endings
-/// are a property of the file, not of a label, so byte comparisons ignore them.
+/// Windows saves them; line endings are a property of the file, not of a
+/// label, so byte comparisons ignore them.
 fn lf(block: String) -> String {
     block.replace("\r\n", "\n")
 }
