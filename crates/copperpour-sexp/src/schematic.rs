@@ -2035,8 +2035,22 @@ pub fn format_sheet_pin(
     )
 }
 
+/// `value` escaped for a quoted string, as KiCad writes one
+/// (`OUTPUTFORMATTER::Quotes`, `common/richio.cpp`): `\\`, `"`, and line
+/// breaks as `\n` and `\r`, since KiCad's lexer ends a string within its line
+/// (`DSNLEXER::NextTok`, `common/dsnlexer.cpp`).
 fn escape_quoted_text(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
 }
 
 pub fn format_net_label(net: &str, x: f64, y: f64, rotation: f64) -> String {
@@ -2582,6 +2596,62 @@ mod label_tag_tests {
                     actual_property.get(1).and_then(SexpNode::as_str).unwrap()
                 );
             }
+        }
+    }
+
+    /// A value with line breaks is written on one line and reads back whole.
+    #[test]
+    fn quoted_values_with_line_breaks_round_trip() {
+        // Each field its own value, beside the text `Quotes` writes for it.
+        let fields = [
+            ("name\n1", r#""name\n1""#),
+            ("file\r\n2", r#""file\r\n2""#),
+            ("project \"3\"\n", r#""project \"3\"\n""#),
+            ("path\\\n4", r#""path\\\n4""#),
+            ("page\r5", r#""page\r5""#),
+        ];
+        let [name, file, project_name, parent_instance_path, page] = fields.map(|(value, _)| value);
+        let sheet = format_hierarchical_sheet(HierarchicalSheetSpec {
+            name,
+            file,
+            x: 25.4,
+            y: 50.8,
+            width: 76.2,
+            height: 50.8,
+            project_name,
+            parent_instance_path,
+            page,
+        });
+        let pin = format_sheet_pin(name, SheetPinType::Input, 10.0, 20.0, 0.0);
+        let label = format_net_label(name, 10.0, 20.0, 0.0);
+        for (block, fields) in [
+            (&sheet, &fields[..]),
+            (&pin, &fields[..1]),
+            (&label, &fields[..1]),
+        ] {
+            assert!(!block.contains('\r'), "{block:?}");
+            let tree = parse_sexp(&format!("(kicad_sch\n{block}\n)")).unwrap();
+            let mut strings = Vec::new();
+            collect_strings(&tree, &mut strings);
+            for (value, written) in fields {
+                assert!(block.contains(written), "{written} in {block}");
+                assert!(
+                    strings.iter().any(|string| string == value),
+                    "{value:?} in {block}"
+                );
+            }
+        }
+    }
+
+    fn collect_strings(node: &SexpNode, strings: &mut Vec<String>) {
+        match node {
+            SexpNode::Str(string) => strings.push(string.clone()),
+            SexpNode::List(children) => {
+                for child in children {
+                    collect_strings(child, strings);
+                }
+            }
+            SexpNode::Atom(_) => {}
         }
     }
 

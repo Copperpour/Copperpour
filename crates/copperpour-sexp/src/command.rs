@@ -1158,6 +1158,7 @@ fn escape_quoted(value: &str) -> String {
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
+        .replace('\r', "\\r")
         .replace('\t', "\\t")
 }
 
@@ -2263,6 +2264,33 @@ mod tests {
         assert!(matches!(error, SexpError::InvalidValue(_)), "{error:?}");
         let error = prepare_command(path, HIERARCHY, &command).unwrap_err();
         assert!(matches!(error, SexpError::InvalidValue(_)), "{error:?}");
+    }
+
+    /// A property value with line breaks is written escaped, on one line, and
+    /// reads back whole.
+    #[test]
+    fn a_property_value_with_line_breaks_is_escaped() {
+        let id = ItemId::new(HIERARCHY_SHEET).unwrap();
+        let command =
+            SchematicCommand::set_property(HIERARCHY, id.clone(), "Sheetname", "A\r\nB", "Rename")
+                .unwrap();
+        let (result, _) =
+            prepare_command(Path::new("design.kicad_sch"), HIERARCHY, &command).unwrap();
+        assert!(!result.contains('\r'));
+        assert!(result.contains(r#"(property "Sheetname" "A\r\nB""#));
+        let items = document_items(&result).unwrap();
+        let sheet = parse_sexp(require_item(&items, &id).unwrap().source).unwrap();
+        let name = sheet
+            .find_all("property")
+            .into_iter()
+            .find(|property| property.get(1).and_then(SexpNode::as_str) == Some("Sheetname"))
+            .and_then(|property| {
+                property
+                    .get(2)
+                    .and_then(SexpNode::as_str)
+                    .map(str::to_owned)
+            });
+        assert_eq!(name.as_deref(), Some("A\r\nB"));
     }
 
     /// A sheet an older writer left with both line endings: its CRLF save with

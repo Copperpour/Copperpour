@@ -18,6 +18,8 @@ mod board_source_contract_tests;
 mod board_title_block_tests;
 #[cfg(test)]
 mod bus_and_rules_writer_tests;
+#[cfg(test)]
+mod crlf_table_tests;
 pub mod config {
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_design::tools::config::tools()

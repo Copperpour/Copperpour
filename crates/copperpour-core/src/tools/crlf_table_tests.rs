@@ -1,0 +1,208 @@
+//! The CRLF table of #1513. Each row calls one tool through served
+//! `tools/call`, with KiCad closed, on a file whose every line ends in CRLF, as
+//! KiCad saves it on Windows. It checks that the tool made its edit and left
+//! every line of the file ending in CRLF: no bare LF and no lone CR. Each later
+//! #1513 PR adds the rows of the tools it fixes. A file a tool creates, such as
+//! a new sheet's own file, is new and written in LF; only the file it edits is
+//! checked here.
+
+use crate::mcp::handler::McpHandler;
+use crate::tools::ServerConfig;
+use copperpour_sexp::writer::find_balanced_block;
+use copperpour_sexp::{parse_sexp, SexpNode};
+use serde_json::{json, Value};
+use std::path::Path;
+
+/// A root sheet with KiCad's footer, as KiCad wrote it (`crlf_table/README.md`).
+const SCHEMATIC: &str =
+    "copperpour-core/tests/fixtures/crlf_table/RoyalBlue54L-NFC-Antenna.kicad_sch";
+/// pcbnew's save; its CRLF form is KiCad's own Windows save
+/// (`title_block/README.md`, "Line endings").
+const BOARD: &str = "copperpour-sexp/tests/fixtures/title_block/board.kicad_pcb";
+
+struct Row {
+    tool: &'static str,
+    fixture: &'static str,
+    /// The tool's arguments, given the path of the copy it edits.
+    arguments: fn(&str) -> Value,
+    /// Asserts that the written file holds the tool's edit.
+    edited: fn(&str),
+}
+
+const ROWS: &[Row] = &[
+    Row {
+        tool: "set_schematic_title_block",
+        fixture: SCHEMATIC,
+        arguments: |path| json!({ "schematic": path, "company": "ACME", "comment_1": "CRLF" }),
+        edited: title_block_edited,
+    },
+    Row {
+        tool: "set_board_title_block",
+        fixture: BOARD,
+        arguments: |path| json!({ "board": path, "company": "ACME", "comment_1": "CRLF" }),
+        edited: title_block_edited,
+    },
+    Row {
+        tool: "add_hierarchical_sheet",
+        fixture: SCHEMATIC,
+        arguments: |path| {
+            json!({
+                "schematic": path,
+                "sheet_file": "child.kicad_sch",
+                "sheet_name": SHEET_NAME,
+                "x": 150.0,
+                "y": 50.0,
+            })
+        },
+        edited: |after| {
+            // Written escaped, the name with a line break reads back whole.
+            let names = sheet_names(after);
+            assert_eq!(names.iter().filter(|name| *name == SHEET_NAME).count(), 1);
+        },
+    },
+    Row {
+        tool: "edit_schematic_component",
+        fixture: SCHEMATIC,
+        arguments: |path| {
+            json!({
+                "schematic": path,
+                "reference": "J1",
+                "field_placements": { "Value": { "hide": true } },
+            })
+        },
+        edited: |after| {
+            // J1's own Value field: the last one, after the library symbols.
+            let start = after.rfind("(property \"Value\"").unwrap();
+            let (start, end) = find_balanced_block(after, start).unwrap();
+            assert!(
+                after[start..end].contains("(hide yes)"),
+                "{}",
+                &after[start..end]
+            );
+        },
+    },
+    Row {
+        tool: "add_schematic_shapes",
+        fixture: SCHEMATIC,
+        arguments: |path| {
+            json!({
+                "schematic": path,
+                "shapes": [{
+                    "type": "line",
+                    "start": { "x": 50.8, "y": 50.8 },
+                    "end": { "x": 76.2, "y": 50.8 },
+                }],
+            })
+        },
+        edited: |after| assert!(after.contains("(xy 50.8 50.8) (xy 76.2 50.8)"), "{after}"),
+    },
+];
+
+/// A name with a line break, which must be written escaped.
+const SHEET_NAME: &str = "Line\nBreak";
+
+fn title_block_edited(after: &str) {
+    let tree = parse_sexp(after).expect("the written file parses");
+    let block = tree.find("title_block").expect("a title block");
+    let value = |tag: &str| {
+        block
+            .children()
+            .unwrap()
+            .iter()
+            .find(|node| node.head() == Some(tag))
+            .map(|node| node.children().unwrap()[1..].to_vec())
+    };
+    assert_eq!(value("company"), Some(vec![SexpNode::Str("ACME".into())]));
+    assert_eq!(
+        value("comment"),
+        Some(vec![
+            SexpNode::Atom("1".into()),
+            SexpNode::Str("CRLF".into())
+        ])
+    );
+}
+
+/// Line breaks that are not CRLF: a bare LF, or a CR without its LF.
+fn breaks_other_than_crlf(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let bare_lf =
+        (0..bytes.len()).filter(|&at| bytes[at] == b'\n' && (at == 0 || bytes[at - 1] != b'\r'));
+    let lone_cr =
+        (0..bytes.len()).filter(|&at| bytes[at] == b'\r' && bytes.get(at + 1) != Some(&b'\n'));
+    bare_lf.count() + lone_cr.count()
+}
+
+/// `fixture` with every line ending in CRLF.
+fn crlf_fixture(fixture: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(fixture);
+    let text = std::fs::read_to_string(&path).expect("the fixture is committed");
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+async fn call(handler: &McpHandler, name: &str, arguments: Value) -> Value {
+    let response = handler
+        .handle_message(json!({
+            "jsonrpc": "2.0", "id": 1513, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        }))
+        .await
+        .expect("tools/call receives a response");
+    assert!(
+        response.error.is_none(),
+        "{name}: tool errors are MCP results"
+    );
+    response.result.expect("a result")
+}
+
+fn sheet_names(source: &str) -> Vec<String> {
+    let tree = parse_sexp(source).expect("the written sheet parses");
+    tree.find_all("sheet")
+        .iter()
+        .flat_map(|sheet| sheet.find_all("property"))
+        .filter(|property| property.get(1).and_then(SexpNode::as_str) == Some("Sheetname"))
+        .filter_map(|property| {
+            property
+                .get(2)
+                .and_then(SexpNode::as_str)
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn every_row_keeps_a_crlf_file_crlf() {
+    let handler = McpHandler::new(ServerConfig {
+        ipc_address: String::new(),
+        eager_toolsets: true,
+        ..ServerConfig::default()
+    })
+    .await
+    .expect("handler builds");
+    for row in ROWS {
+        let directory = tempfile::tempdir().unwrap();
+        let file_name = Path::new(row.fixture).file_name().unwrap();
+        let path = directory.path().join(file_name);
+        let before = crlf_fixture(row.fixture);
+        assert_eq!(
+            breaks_other_than_crlf(&before),
+            0,
+            "{}: the fixture",
+            row.tool
+        );
+        std::fs::write(&path, &before).unwrap();
+
+        let result = call(&handler, row.tool, (row.arguments)(&path.to_string_lossy())).await;
+        assert_ne!(result["isError"], json!(true), "{}: {result}", row.tool);
+
+        let after = std::fs::read_to_string(&path).unwrap();
+        (row.edited)(&after);
+        assert_eq!(
+            breaks_other_than_crlf(&after),
+            0,
+            "{}: a line break other than CRLF",
+            row.tool
+        );
+    }
+}
