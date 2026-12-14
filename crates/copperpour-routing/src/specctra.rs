@@ -641,6 +641,18 @@ pub fn prepare_export(
     })
 }
 
+/// Rewrites the two-sided `TO-252-2` / `TO-252-2::1` fixture session as
+/// Freerouting 2.5.0 wrote it, with both placements on one image (#462).
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_collapse_second_to252_image(ses: &str) -> String {
+    let from = "    (component \"TO-252-2\"\n      (place U1 1200000 -400000 front 0)\n    )\n    (component \"TO-252-2::1\"\n      (place U2 1180000 -600000 back 0)\n    )";
+    let to = "    (component \"TO-252-2\"\n      (place U1 1200000 -400000 front 0)\n      (place U2 1180000 -600000 back 0)\n    )";
+    assert!(ses.contains(from), "expected two-image placement in SES");
+    let collapsed = ses.replacen(from, to, 1);
+    assert!(!collapsed.contains("TO-252-2::1"));
+    collapsed
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn export_dsn(
     board_path: &Path,
