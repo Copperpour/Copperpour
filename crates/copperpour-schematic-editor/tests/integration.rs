@@ -868,3 +868,70 @@ fn editing_a_tab_indented_sheet_reindents_nothing() {
     }
     assert!(after.contains("(at 30 30)"), "{after}");
 }
+
+/// #1513: a sheet KiCad saved with CRLF on Windows came back from any
+/// typed-model write with LF throughout, a whole-file diff. The save keeps the
+/// line ending the file used, as it keeps the indentation; a file that mixes
+/// both is written with LF, as before. Line breaks inside a string stay
+/// escaped.
+#[test]
+fn a_crlf_sheet_stays_crlf() {
+    let lf = "(kicad_sch\n\t(version 20250610)\n\t(generator \"line\\nbreak\")\n\t(generator_version \"raw\nbreak\")\n\t(uuid \"root\")\n\t(paper \"A4\")\n\t(lib_symbols)\n\t(junction\n\t\t(at 10 10)\n\t\t(diameter 0)\n\t\t(uuid \"j1\")\n\t)\n)\n";
+    let crlf = lf.replace('\n', "\r\n");
+    let mixed = lf.replacen('\n', "\r\n", 1);
+    // A raw line break inside a string is part of its value and comes back
+    // escaped, CR and all.
+    for (label, source, written_crlf, raw) in [
+        ("lf", lf.to_owned(), false, "raw\\nbreak"),
+        ("crlf", crlf, true, "raw\\r\\nbreak"),
+        ("mixed", mixed, false, "raw\\nbreak"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("eol.kicad_sch");
+        std::fs::write(&path, &source).unwrap();
+
+        let mut sch = copperpour_schematic_editor::Schematic::load(&path).unwrap();
+        sch.add_junction(30.0, 30.0);
+        let prepared = sch.to_source();
+        sch.overwrite().unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+
+        assert_eq!(prepared, after, "{label}: to_source and the save differ");
+        let copy = dir.path().join("copy.kicad_sch");
+        sch.save(&copy).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&copy).unwrap(),
+            after,
+            "{label}: a new file"
+        );
+        assert!(
+            after.contains(&format!("(generator_version \"{raw}\")")),
+            "{label}: {after}"
+        );
+        assert!(after.contains("(at 30 30)"), "{label}: {after}");
+        assert!(
+            after.contains("(generator \"line\\nbreak\")"),
+            "{label}: {after}"
+        );
+        let lines = after.matches('\n').count();
+        let crlf_lines = after.matches("\r\n").count();
+        assert!(lines > 10, "{label}: {after}");
+        if written_crlf {
+            assert_eq!(
+                crlf_lines, lines,
+                "{label}: every line ends in CRLF:\n{after}"
+            );
+            assert_eq!(after.matches('\r').count(), lines, "{label}: no lone CR");
+        } else {
+            assert!(!after.contains('\r'), "{label}: written with LF:\n{after}");
+        }
+
+        // Saving again changes nothing.
+        let again = copperpour_schematic_editor::Schematic::load(&path).unwrap();
+        assert_eq!(
+            again.to_source(),
+            after,
+            "{label}: a second save is a no-op"
+        );
+    }
+}
