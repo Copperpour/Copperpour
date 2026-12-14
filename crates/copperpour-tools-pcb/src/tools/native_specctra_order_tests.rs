@@ -83,6 +83,18 @@ const ODD_RECT_PADS: &str =
 const ODD_RECT_PADS_DSN: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_odd_rect_pads.native-kicad-10.dsn"
 );
+/// A four-layer board with a stock BGA, and KiCad's native DSN of it (#1579).
+const PROTECTED_WIRING: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_protected_wiring.kicad_pcb");
+const PROTECTED_WIRING_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_protected_wiring.native-kicad-10.dsn"
+);
+/// Freerouting 2.6.0's unedited session for that DSN: the BGA's four escape
+/// traces are user-fixed, so the session writes each as a wire marked
+/// `(type protect)`.
+const PROTECTED_WIRING_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_protected_wiring.native-kicad-10.freerouting-2.6.0.ses"
+);
 /// A clearance rule binds tracks and vias, so the export refuses it.
 const BREAKABLE_RULES: &str = "(version 1)\n(rule \"wide\" (constraint clearance (min 0.3mm)))\n";
 /// JLCPCB's pad-only floors, which bind nothing a route creates.
@@ -839,6 +851,49 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     assert!(dsn && manifest);
                 }
             }
+            "protected-wiring" => {
+                let (error, body, count, dsn, manifest) = scenario(
+                    &root,
+                    "protected-wiring",
+                    PROTECTED_WIRING,
+                    Some(PROTECTED_WIRING_DSN),
+                    "require",
+                    None,
+                    false,
+                )
+                .await;
+                assert!(!error, "{body}");
+                assert_eq!(body["method"], "kicad10_native_actionplugin", "{body}");
+                assert_eq!(count, 1);
+                assert!(dsn && manifest);
+                let case = root.join("protected-wiring");
+                let manifest_text =
+                    std::fs::read_to_string(case.join("board.dsn.copperpour.json")).unwrap();
+                let board = case.join("board.kicad_pcb");
+                assert_eq!(PROTECTED_WIRING_SES.matches("(wire").count(), 12);
+                assert_eq!(PROTECTED_WIRING_SES.matches("(type protect)").count(), 4);
+                let plan = crate::specctra_ses::parse_import_plan(
+                    &board,
+                    PROTECTED_WIRING,
+                    &manifest_text,
+                    PROTECTED_WIRING_SES,
+                )
+                .unwrap();
+                // The 12 wires give 19 tracks, and the 3 vias 3 vias: all are
+                // imported, the four protected wires among them, as the same
+                // copper as when the session does not mark them.
+                assert_eq!((plan.tracks.len(), plan.vias.len()), (19, 3));
+                let unmarked = PROTECTED_WIRING_SES.replace("\n          (type protect)", "");
+                assert!(!unmarked.contains("(type protect)"));
+                let unmarked_plan = crate::specctra_ses::parse_import_plan(
+                    &board,
+                    PROTECTED_WIRING,
+                    &manifest_text,
+                    &unmarked,
+                )
+                .unwrap();
+                assert_eq!(plan, unmarked_plan);
+            }
             _ => panic!("unknown native-profile test group"),
         }
     });
@@ -920,6 +975,16 @@ fn native_profile_odd_rect_pads_export_natively() {
     run_isolated_native_profile(
         "native_profile_odd_rect_pads_export_natively",
         "odd-rect-pads",
+    );
+}
+
+/// A session Freerouting 2.6.0 wrote for KiCad's native DSN imports whole,
+/// the wires it marks `(type protect)` included (#1579).
+#[test]
+fn native_profile_protected_wiring_session_imports() {
+    run_isolated_native_profile(
+        "native_profile_protected_wiring_session_imports",
+        "protected-wiring",
     );
 }
 
