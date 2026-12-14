@@ -1,5 +1,6 @@
 //! Pin-to-pin batch routing: `batch_connect_pins` and `connect_passthrough`.
 
+use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::get_path;
 use crate::tools::opt_str;
@@ -15,7 +16,6 @@ use crate::tools::PlacedPins;
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::parser::parse_sexp;
 use copperpour_sexp::schematic::format_net_label;
-use copperpour_sexp::schematic::read_schematic;
 use copperpour_sexp::writer::write_atomic_if_unchanged;
 use serde_json::json;
 
@@ -29,7 +29,13 @@ pub(super) async fn handle_batch_connect_pins(
         Err(error) => return Ok(error),
     };
 
-    let (content, tree) = read_schematic(&sch_path)?;
+    // An unreadable sheet is a typed refusal naming it, not the dispatch
+    // fallback `handler_error` an unclassified `?` gets (#1459), through
+    // the one shared staged loader, as in `batch_connect_to_net` (#1417).
+    let (content, tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(pair) => pair,
+        Err(refusal) => return Ok(refusal),
+    };
     let expected = content.clone();
     let placed_pins = PlacedPins::new(&tree);
 
@@ -88,12 +94,26 @@ pub(super) async fn handle_batch_connect_pins(
         write_atomic_if_unchanged(&sch_path, &expected, &new_content)?;
     }
 
-    let mut result = CallToolResult::json(&json!({
+    // A call that connected nothing failed (#1459): carry a typed
+    // `plan_blocked` refusal with the per-pair reasons, as
+    // `batch_connect_to_net` does — a kindless `isError` reads back as
+    // `handler_error`. Partial success (some pairs connected or already
+    // connected, others refused) stays a non-error response.
+    let is_error = connected == 0 && already_connected.is_empty() && !errors.is_empty();
+    let mut body = json!({
         "connected_count": connected,
         "already_connected": already_connected,
         "errors": errors
-    }));
-    result.is_error = connected == 0 && already_connected.is_empty() && !errors.is_empty();
+    });
+    if is_error {
+        body["message"] = json!("batch_connect_pins connected no pin");
+        body["error"] = json!(ToolErrorKind::PlanBlocked {
+            operation: "batch_connect_pins".into(),
+            reasons: errors.clone(),
+        });
+    }
+    let mut result = CallToolResult::json(&body);
+    result.is_error = is_error;
     Ok(result)
 }
 
@@ -116,7 +136,12 @@ pub(super) async fn handle_connect_passthrough(
     };
     let direction = opt_str(args, "direction").unwrap_or("auto");
 
-    let (content, tree) = read_schematic(&sch_path)?;
+    // As in `batch_connect_pins` above: an unreadable sheet is the typed
+    // refusal from the shared staged loader, not `handler_error` (#1459).
+    let (content, tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(pair) => pair,
+        Err(refusal) => return Ok(refusal),
+    };
     let outward = crate::tools::pin_outward_at(&tree, x, y);
     let dirs = crate::tools::stub_directions(direction, outward);
     let sch = cse::Schematic::from_source(&sch_path, &content)?;

@@ -309,7 +309,11 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              join another net, miss a pin or draw a zero-length segment is skipped and listed \
              in errors. Repeated position records on any placed symbol block routes. \
              Verified contacts on the saved sheet, including hidden pins, are listed in \
-             already_connected, not counted as drawn routes.",
+             already_connected, not counted as drawn routes. If every pair fails, the call \
+             is refused as plan_blocked with one reason per pair and writes nothing; a \
+             missing schematic is file_not_found, a directory given as the schematic is \
+             invalid_argument, and a non-UTF-8, unparseable or non-`kicad_sch` file is \
+             malformed_file.",
             json!({
                 "type": "object",
                 "properties": {
@@ -445,7 +449,10 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "connect_passthrough",
             "Add a wire stub and matching net label at a point to route a signal through \
-             a region without drawing a full wire path. Direction controls stub orientation.",
+             a region without drawing a full wire path. Direction controls stub orientation. \
+             A missing schematic is file_not_found, a directory given as the schematic is \
+             invalid_argument, and a non-UTF-8, unparseable or non-`kicad_sch` file is \
+             malformed_file.",
             json!({
                 "type": "object",
                 "properties": {
