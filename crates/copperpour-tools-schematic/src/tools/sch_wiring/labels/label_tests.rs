@@ -296,6 +296,21 @@ async fn rotate_creates_the_effects_block_when_absent() {
     );
 }
 
+/// The same in a CRLF sheet: the new effects line ends in CRLF (#1513).
+#[tokio::test]
+async fn rotate_creates_the_effects_block_in_a_crlf_sheets_line_ending() {
+    use crate::test_support::{breaks_other_than_crlf, crlf};
+    let (_d, path) = sch_with(
+        "  (global_label \"EN\"\n    (shape input)\n    (at 10 20 0)\n    (uuid \"88888888-8888-8888-8888-888888888888\")\n  )",
+    );
+    std::fs::write(&path, crlf(&std::fs::read_to_string(&path).unwrap())).unwrap();
+    assert!(!rotate(&path, "EN", 10.0, 20.0, 180.0).await.is_error);
+
+    let body = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(justify_of(&body, "EN"), "right");
+    assert_eq!(breaks_other_than_crlf(&body), 0, "{body:?}");
+}
+
 #[tokio::test]
 async fn rotate_replaces_an_existing_justify_and_keeps_the_font() {
     let (_d, path) = sch_with(

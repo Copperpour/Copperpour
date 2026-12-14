@@ -162,6 +162,25 @@ fn hierarchy_root_footer_is_idempotent() {
     assert_eq!(once.matches("(embedded_fonts no)").count(), 1);
 }
 
+/// A CRLF root that lacks its uuid and footer takes them in CRLF (#1513).
+#[test]
+fn root_records_go_into_a_crlf_root_as_crlf() {
+    use crate::test_support::{breaks_other_than_crlf, crlf};
+    let source = crlf(
+        "(kicad_sch\n\t(version 20250114)\n\t(generator \"eeschema\")\n\t(paper \"A4\")\n\t(lib_symbols)\n)\n",
+    );
+    let (with_uuid, uuid) = super::sheet_files::ensure_source_root_uuid(&source).unwrap();
+    assert!(
+        with_uuid.contains(&format!("(uuid \"{uuid}\")")),
+        "{with_uuid}"
+    );
+    assert_eq!(breaks_other_than_crlf(&with_uuid), 0, "{with_uuid:?}");
+    let footed = ensure_hierarchy_root_footer(&with_uuid).unwrap();
+    assert_eq!(footed.matches("(sheet_instances").count(), 1);
+    assert_eq!(footed.matches("(embedded_fonts no)").count(), 1);
+    assert_eq!(breaks_other_than_crlf(&footed), 0, "{footed:?}");
+}
+
 fn result_json(result: &CallToolResult) -> Value {
     let text = match &result.content[0] {
         crate::mcp::protocol::ToolContent::Text { text } => text.clone(),

@@ -658,7 +658,6 @@ pub(super) fn reconcile_junctions(
     ranges.sort_unstable();
     ranges.dedup();
     let pruned = ranges.len();
-    let crlf = copperpour_sexp::writer::line_ending(&content) == Some("\r\n");
     let mut out = apply_edits(
         content,
         ranges
@@ -676,14 +675,10 @@ pub(super) fn reconcile_junctions(
     to_add.sort_by(|a, b| a.partial_cmp(b).expect("rounded coordinates are finite"));
     to_add.dedup();
     let added = to_add.len();
+    // `insert_before_close` writes each dot in the sheet's line ending, so a
+    // CRLF candidate from the schematic editor's save stays CRLF (#1513).
     for (x, y) in to_add {
         out = insert_before_close(&out, &format_junction(x, y));
-    }
-    // `format_junction` and `insert_before_close` break lines with LF. A sheet
-    // that uses CRLF throughout keeps it, as the schematic editor's save that
-    // the placement tools' candidates come from does (#1513).
-    if added > 0 && crlf {
-        out = copperpour_sexp::writer::with_line_ending(&out, "\r\n");
     }
     (out, added, pruned)
 }

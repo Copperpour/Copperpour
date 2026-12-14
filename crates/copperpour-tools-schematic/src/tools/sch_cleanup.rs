@@ -427,7 +427,10 @@ impl Edit {
                 edits.push(SexpEdit::replace(
                     start,
                     end,
-                    cse::sexp::writer::write(&symbol.to_sexp()),
+                    copperpour_sexp::writer::as_written_into(
+                        &cse::sexp::writer::write(&symbol.to_sexp()),
+                        source,
+                    ),
                 ));
                 moves.push(json!({
                     "uuid": uuid, "reference": symbol.reference(),

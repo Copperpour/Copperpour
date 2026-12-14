@@ -723,7 +723,10 @@ pub(super) fn turn_label(
             .collect();
         edits.push(SexpEdit::insert(
             insert_at,
-            format!("(effects (font (size 1.27 1.27)) {justify_sexp})\n{indent}"),
+            copperpour_sexp::writer::as_written_into(
+                &format!("(effects (font (size 1.27 1.27)) {justify_sexp})\n{indent}"),
+                content,
+            ),
         ));
     }
 

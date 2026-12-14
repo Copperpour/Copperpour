@@ -118,6 +118,21 @@ pub(crate) mod test_support {
     pub fn body_of(result: &crate::mcp::protocol::CallToolResult) -> serde_json::Value {
         serde_json::from_str(text_of(result)).expect("a structured refusal")
     }
+    /// `text` with every line ending in CRLF, as KiCad saves a file on
+    /// Windows (#1513).
+    pub(crate) fn crlf(text: &str) -> String {
+        text.replace("\r\n", "\n").replace('\n', "\r\n")
+    }
+    /// Line breaks in `text` that are not CRLF: a bare LF, or a CR without
+    /// its LF.
+    pub(crate) fn breaks_other_than_crlf(text: &str) -> usize {
+        let bytes = text.as_bytes();
+        let bare_lf = (0..bytes.len())
+            .filter(|&at| bytes[at] == b'\n' && (at == 0 || bytes[at - 1] != b'\r'));
+        let lone_cr =
+            (0..bytes.len()).filter(|&at| bytes[at] == b'\r' && bytes.get(at + 1) != Some(&b'\n'));
+        bare_lf.count() + lone_cr.count()
+    }
     pub(crate) async fn served_tool(
         tool: &str,
         arguments: serde_json::Value,

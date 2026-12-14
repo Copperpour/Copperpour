@@ -1011,7 +1011,13 @@ fn set_property_placement(
                     // file keeps the shape its writer gave it (#210).
                     let line_start = content[..at_start].rfind('\n').map_or(0, |nl| nl + 1);
                     let indent = &content[line_start..at_start];
-                    edits.push(SexpEdit::insert(at_end, format!("\n{indent}(hide yes)")));
+                    edits.push(SexpEdit::insert(
+                        at_end,
+                        copperpour_sexp::writer::as_written_into(
+                            &format!("\n{indent}(hide yes)"),
+                            content,
+                        ),
+                    ));
                 }
                 (false, Some(at)) => {
                     let token_end =

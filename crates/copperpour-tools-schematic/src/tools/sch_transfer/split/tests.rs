@@ -165,6 +165,57 @@ impl Fixture {
     }
 }
 
+/// Sheets KiCad saved on Windows: the split writes the parent and the child
+/// in CRLF, the moved blocks, library symbols, sheet pin and routes included
+/// (#1513).
+#[tokio::test]
+async fn sheet_split_keeps_crlf_sheets_crlf() {
+    use crate::test_support::{breaks_other_than_crlf, crlf};
+    let h = handler("").await;
+    let fixture = Fixture::new(&h, false).await;
+    for path in [&fixture.parent, &fixture.child] {
+        std::fs::write(path, crlf(&std::fs::read_to_string(path).unwrap())).unwrap();
+    }
+    let plan = fixture.candidate(&fixture.args).unwrap();
+    let changed = split_documents(&plan);
+    assert_eq!(changed.len(), 2, "the parent and the child");
+    for (path, after) in changed {
+        assert_eq!(breaks_other_than_crlf(after), 0, "{}", path.display());
+    }
+}
+
+/// A CRLF parent and the LF child the tools created: the blocks moved out of
+/// the parent take the child's LF, so neither file is left mixed (#1513).
+#[tokio::test]
+async fn sheet_split_writes_moved_blocks_in_the_childs_line_ending() {
+    use crate::test_support::{breaks_other_than_crlf, crlf};
+    let h = handler("").await;
+    let fixture = Fixture::new(&h, false).await;
+    let child_before = std::fs::read_to_string(&fixture.child).unwrap();
+    assert!(!child_before.contains('\r'), "the created child is LF");
+    let parent = crlf(&std::fs::read_to_string(&fixture.parent).unwrap());
+    std::fs::write(&fixture.parent, parent).unwrap();
+    let plan = fixture.candidate(&fixture.args).unwrap();
+    let changed = split_documents(&plan);
+    assert_eq!(changed.len(), 2, "the parent and the child");
+    for (path, after) in changed {
+        if path.file_name() == fixture.child.file_name() {
+            assert!(!after.contains('\r'), "{after:?}");
+        } else {
+            assert_eq!(breaks_other_than_crlf(after), 0, "{}", path.display());
+        }
+    }
+}
+
+/// The documents a split plan changes, with their text after it.
+fn split_documents(plan: &super::super::Plan) -> Vec<(&PathBuf, &str)> {
+    plan.documents
+        .iter()
+        .filter(|(_, document)| document.after != document.before)
+        .map(|(path, document)| (path, document.after.as_str()))
+        .collect()
+}
+
 #[tokio::test]
 async fn sheet_split_requires_a_reviewable_boundary_and_leaves_refusals_untouched() {
     let h = handler("").await;

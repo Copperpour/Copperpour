@@ -397,7 +397,10 @@ impl<'a> StagedBoundary<'a> {
             let label_text = cse::sexp::writer::write_schematic_item(&label.to_sexp(), "\t");
             let proposed_parent = apply_edits(
                 parent.clone(),
-                vec![SexpEdit::insert(end - 1, format!("\n{pin_text}\t"))],
+                vec![SexpEdit::insert(
+                    end - 1,
+                    copperpour_sexp::writer::as_written_into(&format!("\n{pin_text}\t"), parent),
+                )],
             );
             *parent = parent_route
                 .connect(proposed_parent, &parent_guard, &mut next_uuid)
