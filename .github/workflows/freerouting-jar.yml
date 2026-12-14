@@ -8,7 +8,7 @@ name: Freerouting (real JAR)
 # Java on the released JARs.
 #
 # It runs for PRs that touch the bridge, Java runtime, routing crate's lib.rs
-# (which builds the test handler), Specctra code, round-trip inputs, or this
+# (which builds the test handler), Specctra code, test fixtures, or this
 # file. It also runs weekly and on demand.
 # The tests run one at a time: each starts a Freerouting server, and every
 # server listens on the same fixed ports.
@@ -24,6 +24,7 @@ on:
       - "crates/copperpour-routing/src/specctra/**"
       - "crates/copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.kicad_pcb"
       - "crates/copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.native-kicad-10.dsn"
+      - "crates/copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"
       - ".github/workflows/freerouting-jar.yml"
   schedule:
     - cron: "41 6 * * 1" # Mondays 06:41 UTC
