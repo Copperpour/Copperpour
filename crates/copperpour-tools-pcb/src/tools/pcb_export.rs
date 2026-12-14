@@ -2162,7 +2162,7 @@ mod specctra_roundrect_served_tests {
     use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
     use crate::tools::ServerConfig;
     use copperpour_ipc::builders::pack_any;
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use serde_json::{json, Value};
 
     const STOCK_ROUNDRECT: &str =
@@ -2400,7 +2400,7 @@ mod specctra_rotation_served_tests {
     use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
     use crate::tools::ServerConfig;
     use copperpour_ipc::builders::{distance, pack_any, vec2};
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use serde_json::{json, Value};
 
     const ROTATED: &str = include_str!(
@@ -2621,7 +2621,7 @@ mod specctra_padstack_served_tests {
     use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
     use crate::tools::ServerConfig;
     use copperpour_ipc::builders::{distance, net, pack_any, vec2};
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use serde_json::{json, Value};
 
     const FRONT_INNER_BACK: &str = include_str!(

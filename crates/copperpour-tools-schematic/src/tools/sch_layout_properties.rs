@@ -531,12 +531,11 @@ pub(super) fn changes(
     if let Some(name) = [before, after]
         .into_iter()
         .find_map(|item| ordered_fields(item).find_map(|(name, _, _)| legacy_sim_property(name)))
+        && (old.version != new.version || !legacy_sim_inputs(before).eq(legacy_sim_inputs(after)))
     {
-        if old.version != new.version || !legacy_sim_inputs(before).eq(legacy_sim_inputs(after)) {
-            reasons.push(format!(
-                "{subject} changed legacy simulation attribute {name}"
-            ));
-        }
+        reasons.push(format!(
+            "{subject} changed legacy simulation attribute {name}"
+        ));
     }
     // Conflicting repeated flags must not disappear behind the normalized view.
     if FLAGS.into_iter().any(|(name, _)| {
@@ -708,7 +707,7 @@ fn opaque_expression(value: &str) -> bool {
     value.contains("${") || value.contains("@{") || value.contains("{dollar}")
 }
 
-fn record_values<'a>(record: &'a SexpNode, name: &str) -> impl Iterator<Item = &'a str> {
+fn record_values<'a>(record: &'a SexpNode, name: &str) -> impl Iterator<Item = &'a str> + use<'a> {
     record
         .find_all(name)
         .into_iter()

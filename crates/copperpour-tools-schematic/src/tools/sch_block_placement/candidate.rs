@@ -186,13 +186,12 @@ pub(super) fn build(
                 }
             }
             Some("no_connect") => {
-                if let Some((x, y, angle)) = parse_at(item) {
-                    if let Some((_, (x, y))) = marker_moves
+                if let Some((x, y, angle)) = parse_at(item)
+                    && let Some((_, (x, y))) = marker_moves
                         .iter()
                         .find(|(p, _)| same_schematic_point(*p, (x, y)))
-                    {
-                        set_at(item, (*x, *y, angle)).ok_or("invalid no-connect position")?;
-                    }
+                {
+                    set_at(item, (*x, *y, angle)).ok_or("invalid no-connect position")?;
                 }
             }
             _ => {}

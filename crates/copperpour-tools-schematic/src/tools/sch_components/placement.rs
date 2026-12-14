@@ -616,18 +616,16 @@ pub fn place_one_component(
                     && (sym.property("Datasheet").is_none()
                         || sym.property("Datasheet") == Some("")
                         || sym.property("Datasheet") == Some("~"))
+                    && let Some(p) = sym.properties.iter_mut().find(|p| p.name == "Datasheet")
                 {
-                    if let Some(p) = sym.properties.iter_mut().find(|p| p.name == "Datasheet") {
-                        p.value = info.datasheet;
-                    }
+                    p.value = info.datasheet;
                 }
                 if !info.description.is_empty()
                     && (sym.property("Description").is_none()
                         || sym.property("Description") == Some(""))
+                    && let Some(p) = sym.properties.iter_mut().find(|p| p.name == "Description")
                 {
-                    if let Some(p) = sym.properties.iter_mut().find(|p| p.name == "Description") {
-                        p.value = info.description;
-                    }
+                    p.value = info.description;
                 }
             }
         }

@@ -608,10 +608,10 @@ pub fn ensure_kicad_design_document_is_closed(path: &Path) -> Result<(), SexpErr
         inspection_error: Some(reason),
     })?;
     for owner in owners {
-        if let Some(owner_lock) = kicad_editor_lock_path(&owner) {
-            if owner_lock != lock_path {
-                ensure_kicad_design_document_is_closed_with(&owner, &owner_lock, inspect)?;
-            }
+        if let Some(owner_lock) = kicad_editor_lock_path(&owner)
+            && owner_lock != lock_path
+        {
+            ensure_kicad_design_document_is_closed_with(&owner, &owner_lock, inspect)?;
         }
     }
     Ok(())

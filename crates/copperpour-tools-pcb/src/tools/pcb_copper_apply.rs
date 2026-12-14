@@ -34,7 +34,7 @@ use crate::tools::{
 };
 use copperpour_ipc::builders::{self, any_is, nm_to_mm, pack_any};
 use copperpour_ipc::client::{IpcItemCreation, IpcOutcomeUnknown, KiCadIpcClient};
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::{IpcEnabledLayers, IpcNet};
 use kiapi::board::types::{BoardLayer, ViaType};
 use kiapi::common::types::{DocumentSpecifier, Vector2};
@@ -332,16 +332,16 @@ fn parse_track(value: &Value, field: &str, faults: &mut Vec<Fault>) -> Option<Tr
     let width = length(&value["width"], &format!("{field}.width"), faults);
     let layer = copper_layer(&value["layer"], &format!("{field}.layer"), faults);
     let net = net_name(&value["net"], &format!("{field}.net"), faults);
-    if let (Some(start), Some(end)) = (start, end) {
-        if start == end {
-            faults.push(Fault::new(
-                format!("{field}.end"),
-                format!(
-                    "is the start point {} once rounded to the nanometre: a track of zero length",
-                    point_text(start)
-                ),
-            ));
-        }
+    if let (Some(start), Some(end)) = (start, end)
+        && start == end
+    {
+        faults.push(Fault::new(
+            format!("{field}.end"),
+            format!(
+                "is the start point {} once rounded to the nanometre: a track of zero length",
+                point_text(start)
+            ),
+        ));
     }
     if faults.len() != before {
         return None;
@@ -362,17 +362,17 @@ fn parse_via(value: &Value, field: &str, faults: &mut Vec<Fault>) -> Option<ViaR
     let size = length(&value["size"], &format!("{field}.size"), faults);
     let net = net_name(&value["net"], &format!("{field}.net"), faults);
     let span = via_span(value, field, faults);
-    if let (Some(drill), Some(size)) = (drill, size) {
-        if drill >= size {
-            faults.push(Fault::new(
-                format!("{field}.drill"),
-                format!(
-                    "is {} mm, not smaller than the via size {} mm",
-                    mm_text(drill),
-                    mm_text(size)
-                ),
-            ));
-        }
+    if let (Some(drill), Some(size)) = (drill, size)
+        && drill >= size
+    {
+        faults.push(Fault::new(
+            format!("{field}.drill"),
+            format!(
+                "is {} mm, not smaller than the via size {} mm",
+                mm_text(drill),
+                mm_text(size)
+            ),
+        ));
     }
     if faults.len() != before {
         return None;
@@ -2115,7 +2115,7 @@ mod served_tests {
     use crate::tools::pcb_board::board_mock::board_document;
     use copperpour_ipc::builders::{any_is, any_type_name, pack_any};
     use copperpour_ipc::client::GET_ITEMS_BY_ID_NONE_FOUND;
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use kiapi::common::commands as command;
     use kiapi::common::{ApiRequest, ApiResponse, ApiResponseStatus, ApiStatusCode};
     use prost::Message;
@@ -2282,15 +2282,15 @@ mod served_tests {
         // Path-bearing IPC never substitutes another board (DEV.md,
         // `wrong_document`), so the double answers only commands that name
         // the board it holds, as KiCad answers only for documents it has open.
-        if let Some(document) = named_document(&name, &command) {
-            if document.as_ref() != Some(&board_document(path)) {
-                board.sent.push(format!("{name}:wrong_document"));
-                return reply(
-                    ApiStatusCode::AsBadRequest,
-                    "the double holds no such document",
-                    None,
-                );
-            }
+        if let Some(document) = named_document(&name, &command)
+            && document.as_ref() != Some(&board_document(path))
+        {
+            board.sent.push(format!("{name}:wrong_document"));
+            return reply(
+                ApiStatusCode::AsBadRequest,
+                "the double holds no such document",
+                None,
+            );
         }
         match name.as_str() {
             "GetOpenDocuments" => ok(pack_any(
@@ -2412,10 +2412,10 @@ mod served_tests {
                 ))
             }
             "GetItemsById" => {
-                if let Some((code, error)) = quirks.lookup_after_delete {
-                    if !board.deleted.is_empty() {
-                        return reply(code, error, None);
-                    }
+                if let Some((code, error)) = quirks.lookup_after_delete
+                    && !board.deleted.is_empty()
+                {
+                    return reply(code, error, None);
                 }
                 let asked = command::GetItemsById::decode(command.value.as_slice()).unwrap();
                 let kicad = command::GetItemsResponse::decode(READ_BACK).unwrap();

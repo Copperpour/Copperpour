@@ -560,10 +560,10 @@ pub(crate) async fn build_package(
             warnings.push("No schematic provided — BOM not generated. Pass 'schematic' for full assembly package.".to_string());
         }
 
-        if let (Some(cpl), Some(bom)) = (&cpl_designators, &bom_designators) {
-            if let Some(mismatch) = assembly.designator_mismatch(cpl, bom) {
-                warnings.push(mismatch);
-            }
+        if let (Some(cpl), Some(bom)) = (&cpl_designators, &bom_designators)
+            && let Some(mismatch) = assembly.designator_mismatch(cpl, bom)
+        {
+            warnings.push(mismatch);
         }
     }
 
@@ -1079,10 +1079,10 @@ async fn upload_order_package(
     } else {
         super::board_source::saved_snapshot_evidence(ctx, board)
     };
-    if include_assembly {
-        if let Some(schematic_evidence) = package_body["source_evidence"].get("schematic") {
-            source_evidence["schematic"] = schematic_evidence.clone();
-        }
+    if include_assembly
+        && let Some(schematic_evidence) = package_body["source_evidence"].get("schematic")
+    {
+        source_evidence["schematic"] = schematic_evidence.clone();
     }
     let mut response = json!({
         "uploaded": true,
@@ -1253,17 +1253,17 @@ async fn handle_validate_for_manufacturing(
     };
     let output = args["output"].as_str();
     // Refused before the board is read, as `run_drc` refuses its report path.
-    if let Some(output) = output {
-        if !super::drc::report_destination_is_safe(std::path::Path::new(output), &board).map_err(
+    if let Some(output) = output
+        && !super::drc::report_destination_is_safe(std::path::Path::new(output), &board).map_err(
             |error| anyhow::anyhow!("could not resolve report destination {output}: {error}"),
-        )? {
-            return Ok(invalid_manufacturing_argument(
-                "output",
-                "destination overlaps the board or its project or custom-rules file, is a \
+        )?
+    {
+        return Ok(invalid_manufacturing_argument(
+            "output",
+            "destination overlaps the board or its project or custom-rules file, is a \
                  schematic file or a directory, has a non-directory ancestor, or cannot be \
                  resolved safely",
-            ));
-        }
+        ));
     }
 
     info!(target: "copperpour_core::tools::manufacturing",
@@ -2930,7 +2930,7 @@ mod package_export_option_tests {
     }
 
     async fn assert_unserved_midpoint_binding(tool: &str) {
-        use copperpour_ipc::gen::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
+        use copperpour_ipc::proto::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
         use std::sync::{Arc, Mutex};
 
         for (status, cause) in [

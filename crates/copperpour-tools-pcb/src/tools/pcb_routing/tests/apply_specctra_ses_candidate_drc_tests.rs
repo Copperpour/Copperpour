@@ -6,7 +6,7 @@ use super::*;
 use crate::router::ToolRouter;
 use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
 use crate::tools::ServerConfig;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::{IpcEffectiveRoutingRules, IpcRoutingRules};
 use std::sync::{Arc, Mutex};
 

@@ -27,8 +27,8 @@ fn response_json(result: &CallToolResult) -> serde_json::Value {
 
 #[test]
 fn created_route_items_must_return_unique_kicad_ids() {
-    use copperpour_ipc::gen::kiapi::board::types::{Track, Via};
-    use copperpour_ipc::gen::kiapi::common::types::Kiid;
+    use copperpour_ipc::proto::kiapi::board::types::{Track, Via};
+    use copperpour_ipc::proto::kiapi::common::types::Kiid;
 
     let track = Track {
         id: Some(Kiid {

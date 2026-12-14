@@ -254,7 +254,7 @@ fn legacy_hook_command_tail(hook_name: &str) -> String {
 }
 
 /// `exe`, then the server its PCM launcher runs.
-fn own_executables(exe: &str) -> impl Iterator<Item = String> {
+fn own_executables(exe: &str) -> impl Iterator<Item = String> + use<> {
     std::iter::once(exe.to_string()).chain(pcm_server_beside(exe))
 }
 
@@ -846,10 +846,11 @@ fn install_skills(
 ) -> Result<(usize, usize)> {
     let mut changed_by_skill = BTreeSet::new();
     for file in managed_files(client, paths) {
-        if file.kind == "skill" && write_managed_file_if_changed(&file)? {
-            if let Some(skill_name) = file.name.split('/').next() {
-                changed_by_skill.insert(skill_name.to_string());
-            }
+        if file.kind == "skill"
+            && write_managed_file_if_changed(&file)?
+            && let Some(skill_name) = file.name.split('/').next()
+        {
+            changed_by_skill.insert(skill_name.to_string());
         }
     }
     let mut updated = 0;
@@ -1855,13 +1856,11 @@ impl InstalledGuidanceProbe {
                                 state,
                             });
                         }
-                    } else if !retry_needed {
-                        if let Err(error) = record_state(&record, &key, state) {
-                            tracing::warn!(
-                                "could not record the {client} guidance check at {}: {error:#}",
-                                record.display()
-                            );
-                        }
+                    } else if !retry_needed && let Err(error) = record_state(&record, &key, state) {
+                        tracing::warn!(
+                            "could not record the {client} guidance check at {}: {error:#}",
+                            record.display()
+                        );
                     }
                     let mut entry = guidance.to_json();
                     entry["checked"] = "now".into();
@@ -2104,11 +2103,12 @@ fn refresh_owned_guidance(
                 refresh.failed = true;
             }
         }
-        if !refresh.failed && !refresh.unresolved_publication {
-            if let Err(error) = remove_if_present(&paths.pending_guidance(client)) {
-                tracing::warn!(%error, "could not clear pending guidance marker");
-                refresh.failed = true;
-            }
+        if !refresh.failed
+            && !refresh.unresolved_publication
+            && let Err(error) = remove_if_present(&paths.pending_guidance(client))
+        {
+            tracing::warn!(%error, "could not clear pending guidance marker");
+            refresh.failed = true;
         }
     }
     refresh.ownership_digest = guidance_manifest_digest(&manifest_path);
@@ -2380,10 +2380,10 @@ fn auto_update_unmodified_hooks(
                 }
             }
             ItemStatus::Different => {
-                if let Some(recorded) = manifest.hooks.get(hook.name) {
-                    if settings_has_unmodified_hook(&settings, hook, exe_str, recorded) {
-                        hooks_to_update.push(hook);
-                    }
+                if let Some(recorded) = manifest.hooks.get(hook.name)
+                    && settings_has_unmodified_hook(&settings, hook, exe_str, recorded)
+                {
+                    hooks_to_update.push(hook);
                 }
             }
             ItemStatus::Missing => {

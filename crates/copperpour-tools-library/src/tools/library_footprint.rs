@@ -10,7 +10,7 @@
 use super::library::PadFabricationProperty;
 use super::solder_margins::Margin;
 use anyhow::{bail, Context, Result};
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_sexp::layers::{flip_layer, CopperStack};
 use copperpour_sexp::SexpNode;
 use prost::Message;
@@ -1620,10 +1620,11 @@ fn check_zone(
         match child.head() {
             Some("layers") => {
                 for name in child.children().unwrap_or_default().iter().skip(1) {
-                    if let Some(name) = name.as_str() {
-                        if name.contains('*') && !matches!(name, "*.Cu" | "*In.Cu") {
-                            report(&format!("rule area layer '{name}'"))?;
-                        }
+                    if let Some(name) = name.as_str()
+                        && name.contains('*')
+                        && !matches!(name, "*.Cu" | "*In.Cu")
+                    {
+                        report(&format!("rule area layer '{name}'"))?;
                     }
                 }
             }

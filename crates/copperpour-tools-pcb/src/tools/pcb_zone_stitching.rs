@@ -57,7 +57,7 @@ use crate::tools::board_source::{self, BoardRead, BoardSource};
 use crate::tools::{get_path, invalid_arg, BoardAccess, ToolContext, ToolDef};
 use copperpour_ipc::builders::{any_is, layer_name, mm_to_nm, nm_to_mm};
 use copperpour_ipc::client::KiCadIpcClient;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_sexp::geometry::point_segment_distance;
 use copperpour_sexp::{parse_sexp, SexpNode};
 use prost::Message;
@@ -413,7 +413,7 @@ impl Region {
     }
 
     /// Edge ids registered in the cells `b` covers; may repeat.
-    fn edges_near(&self, b: &BBox) -> impl Iterator<Item = usize> + '_ {
+    fn edges_near(&self, b: &BBox) -> impl Iterator<Item = usize> + use<'_> {
         let (i0, i1, j0, j1) = self.cell_range(b);
         (j0..=j1).flat_map(move |j| {
             (i0..=i1).flat_map(move |i| self.cells[j * self.nx + i].iter().map(|e| *e as usize))
@@ -2834,12 +2834,11 @@ fn groups(model: &Model, net: &str) -> Vec<Group> {
         }
         for (k, &v) in vias.iter().enumerate() {
             let via = &model.vias[v];
-            if let Some(r) = via.r_joinable(&fill.layer) {
-                if fill.region.touches_disc(via.at, r)
-                    && (via.flash_on(&fill.layer) == Flash::Yes || joined_on(v, &fill.layer, r))
-                {
-                    uf.join(i, via_node(k));
-                }
+            if let Some(r) = via.r_joinable(&fill.layer)
+                && fill.region.touches_disc(via.at, r)
+                && (via.flash_on(&fill.layer) == Flash::Yes || joined_on(v, &fill.layer, r))
+            {
+                uf.join(i, via_node(k));
             }
         }
         for (k, &t) in tracks.iter().enumerate() {
@@ -3158,13 +3157,12 @@ impl<'a> Planner<'a> {
             {
                 return false;
             }
-            if let Some(hole_r) = pad.hole_r {
-                if pad.net != net
-                    && point_segment_distance(pad.center, a, b)
-                        < hw + hole_r + self.rules.hole_clearance
-                {
-                    return false;
-                }
+            if let Some(hole_r) = pad.hole_r
+                && pad.net != net
+                && point_segment_distance(pad.center, a, b)
+                    < hw + hole_r + self.rules.hole_clearance
+            {
+                return false;
             }
         }
         for &i in &near.vias {

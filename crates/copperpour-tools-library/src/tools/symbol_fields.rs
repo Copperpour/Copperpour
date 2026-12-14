@@ -332,19 +332,18 @@ pub fn parse_mandatory_fields(
     // Reference empty to inherit it; this refuses one on a derived symbol
     // too, writing nothing, as no value without a prefix is a usable
     // Reference there either.
-    if let Some(reference) = &fields.reference {
-        if reference
+    if let Some(reference) = &fields.reference
+        && reference
             .trim_end_matches(|c: char| c == '?' || c.is_ascii_digit())
             .is_empty()
-        {
-            return Err(invalid_arg(
-                "reference_prefix",
-                &format!(
-                    "'{reference}' has no prefix once trailing digits and '?' are removed, and \
+    {
+        return Err(invalid_arg(
+            "reference_prefix",
+            &format!(
+                "'{reference}' has no prefix once trailing digits and '?' are removed, and \
                      KiCad refuses such a Reference: references must start with a letter"
-                ),
-            ));
-        }
+            ),
+        ));
     }
     fields.value = opt_string(args, "value")?;
     // `~` is KiCad's legacy "no datasheet" placeholder, written as the empty

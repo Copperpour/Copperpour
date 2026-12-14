@@ -364,13 +364,14 @@ pub struct IpcPadDefinition {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IpcPadMetadata {
     /// Copper offset from the drill centre in unrotated pad-local coordinates.
-    pub offset: crate::gen::kiapi::common::types::Vector2,
-    pub trapezoid_delta: Option<crate::gen::kiapi::common::types::Vector2>,
+    pub offset: crate::proto::kiapi::common::types::Vector2,
+    pub trapezoid_delta: Option<crate::proto::kiapi::common::types::Vector2>,
     pub chamfer_ratio: f64,
-    pub chamfered_corners: Option<crate::gen::kiapi::board::types::ChamferedRectCorners>,
+    pub chamfered_corners: Option<crate::proto::kiapi::board::types::ChamferedRectCorners>,
     /// None keeps the layer-removal mode at KiCad's default (keep all).
-    pub unconnected_layer_removal: Option<crate::gen::kiapi::board::types::UnconnectedLayerRemoval>,
-    pub clearance: Option<crate::gen::kiapi::common::types::Distance>,
+    pub unconnected_layer_removal:
+        Option<crate::proto::kiapi::board::types::UnconnectedLayerRemoval>,
+    pub clearance: Option<crate::proto::kiapi::common::types::Distance>,
     /// The inner layers' and the back's copper of a front/inner/back padstack
     /// (`PADSTACK::MODE::FRONT_INNER_BACK`); `None` for a normal padstack,
     /// whose copper is the same on every layer.
@@ -383,8 +384,8 @@ pub struct IpcPadMetadata {
 /// (`In1_Cu` stands for every inner layer in KiCad's API).
 #[derive(Debug, Clone, PartialEq)]
 pub struct IpcFrontInnerBack {
-    pub inner: crate::gen::kiapi::board::types::PadStackLayer,
-    pub back: crate::gen::kiapi::board::types::PadStackLayer,
+    pub inner: crate::proto::kiapi::board::types::PadStackLayer,
+    pub back: crate::proto::kiapi::board::types::PadStackLayer,
     /// The pad is on a flipped footprint. KiCad's `PADSTACK::FlipLayers`
     /// swaps the front's copper with the back's, so the builder sends the
     /// pad's own shape as the back and `back` as the front.

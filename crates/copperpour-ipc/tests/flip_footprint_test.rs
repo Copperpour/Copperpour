@@ -7,7 +7,7 @@
 //! `mock_server_test.rs`: an in-process NNG rep0 socket serving canned
 //! protobuf responses.
 
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::types::{IpcFlipOutcome, IpcFootprint3DModel, IpcVector3};
 use copperpour_ipc::{builders, KiCadIpcClient};
 use prost::Message;

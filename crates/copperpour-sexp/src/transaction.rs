@@ -387,15 +387,13 @@ pub fn try_commit_file_transaction(
         };
         let journal_path = journal_path(&root, &journal.id);
         let locks = lock_entries(&root, &journal.entries)?;
-        if guarded {
-            if let Some(pending) = active_journal_paths(&root)?.into_iter().next() {
-                return Err(transaction_conflict(
-                    &pending,
-                    &root,
-                    TransactionConflictKind::Recovery,
-                    "resolve the pending transaction before committing a guarded transaction",
-                ));
-            }
+        if guarded && let Some(pending) = active_journal_paths(&root)?.into_iter().next() {
+            return Err(transaction_conflict(
+                &pending,
+                &root,
+                TransactionConflictKind::Recovery,
+                "resolve the pending transaction before committing a guarded transaction",
+            ));
         }
         ensure_entries_are_closed(&root, &journal.entries)?;
         verify_before_images(&root, &journal_path, &journal.entries)?;

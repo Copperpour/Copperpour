@@ -8,7 +8,7 @@ use crate::tools::library_footprint::test_margins::{
 };
 use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
 use copperpour_ipc::builders::{any_is, pack_any};
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use kiapi::board::types::{FootprintInstance, Pad};
 use prost::Message;
 use serde_json::{json, Value};
@@ -395,7 +395,7 @@ fn kicad_version_responder(
        + Send
        + 'static {
     use copperpour_ipc::builders::{any_is, pack_any};
-    use copperpour_ipc::gen::kiapi::common::{commands, types::KiCadVersion};
+    use copperpour_ipc::proto::kiapi::common::{commands, types::KiCadVersion};
     move |cmd, _| {
         if any_is(cmd, "kiapi.common.commands.GetVersion") {
             Some(pack_any(
@@ -463,7 +463,7 @@ async fn served_with_version(
 async fn place_component_carries_pad_properties_and_zone_settings_matching_kicad_oracle() {
     use crate::tools::pcb_board::board_mock::ItemStore;
     use copperpour_ipc::builders::any_is;
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad};
     use std::sync::{Arc, Mutex};
 
     let dir = tempfile::tempdir().unwrap();
@@ -529,7 +529,7 @@ async fn place_component_carries_pad_properties_and_zone_settings_matching_kicad
 async fn place_component_carries_reference_point_matching_kicad_oracle() {
     use crate::tools::pcb_board::board_mock::ItemStore;
     use copperpour_ipc::builders::any_is;
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, ReferencePoint};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, ReferencePoint};
     use std::sync::{Arc, Mutex};
 
     let dir = tempfile::tempdir().unwrap();
@@ -592,7 +592,7 @@ async fn place_component_carries_reference_point_matching_kicad_oracle() {
 async fn place_component_before_10_0_7_places_and_reports_not_carried() {
     use crate::tools::pcb_board::board_mock::ItemStore;
     use copperpour_ipc::builders::any_is;
-    use copperpour_ipc::gen::kiapi::board::types::{Pad, ZoneConnectionStyle};
+    use copperpour_ipc::proto::kiapi::board::types::{Pad, ZoneConnectionStyle};
     use std::sync::{Arc, Mutex};
 
     let dir = tempfile::tempdir().unwrap();
@@ -1032,7 +1032,7 @@ async fn place_component_refuses_a_malformed_solder_margin() {
 async fn array_and_duplicate_carry_pad_properties_and_zone_settings() {
     use crate::tools::pcb_board::board_mock::ItemStore;
     use copperpour_ipc::builders::any_is;
-    use copperpour_ipc::gen::kiapi::board::types::{
+    use copperpour_ipc::proto::kiapi::board::types::{
         FootprintInstance, Pad, PadFabricationProperty, ZoneConnectionStyle,
     };
     use std::sync::{Arc, Mutex};
@@ -1135,8 +1135,8 @@ async fn corrupted_footprint_kicad(
 ) {
     use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
     use copperpour_ipc::builders::{any_is, pack_any};
-    use copperpour_ipc::gen::kiapi;
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    use copperpour_ipc::proto::kiapi;
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad};
     use std::sync::{Arc, Mutex};
 
     let (source, capture) = fixture.unwrap_or((
@@ -1148,7 +1148,7 @@ async fn corrupted_footprint_kicad(
     let id = corrupted.definition.as_ref().unwrap().id.as_ref().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let (board, _) = issue_318_fixture(dir.path(), &id.library_nickname, &id.entry_name, source);
-    corrupted.id = Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+    corrupted.id = Some(copperpour_ipc::proto::kiapi::common::types::Kiid {
         value: "fp-u4".to_string(),
     });
     let def = corrupted.definition.as_mut().unwrap();
@@ -1159,11 +1159,11 @@ async fn corrupted_footprint_kicad(
         .unwrap();
     def.items.remove(shape_idx);
     let phantom = Pad {
-        id: Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+        id: Some(copperpour_ipc::proto::kiapi::common::types::Kiid {
             value: "phantom-1".to_string(),
         }),
         number: String::new(),
-        pad_stack: Some(copperpour_ipc::gen::kiapi::board::types::PadStack {
+        pad_stack: Some(copperpour_ipc::proto::kiapi::board::types::PadStack {
             copper_layers: vec![],
             ..Default::default()
         }),
@@ -1257,7 +1257,7 @@ async fn c2_pad_metadata_back_side_repair_refuses_before_mutation() {
 #[tokio::test]
 async fn repair_corrupted_footprints_carries_pad_properties_and_zone_settings() {
     use copperpour_ipc::builders::any_is;
-    use copperpour_ipc::gen::kiapi::board::types::{
+    use copperpour_ipc::proto::kiapi::board::types::{
         Pad, PadFabricationProperty, ZoneConnectionStyle,
     };
 
@@ -1345,8 +1345,8 @@ async fn repair_corrupted_footprints_carries_pad_properties_and_zone_settings() 
 async fn repair_corrupted_footprints_carries_pad_solder_margins() {
     use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
     use copperpour_ipc::builders::{any_is, pack_any};
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad, PadStack};
-    use copperpour_ipc::gen::kiapi::common::types::Kiid;
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad, PadStack};
+    use copperpour_ipc::proto::kiapi::common::types::Kiid;
     use std::sync::{Arc, Mutex};
 
     const PQFN8: &str = include_str!(

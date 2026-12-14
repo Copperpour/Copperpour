@@ -16,7 +16,7 @@ use crate::tools::pcb_board::{
 use crate::tools::{get_path, ToolContext, ToolDef};
 use copperpour_ipc::builders::{self, mm_to_nm, nm_to_mm};
 use copperpour_ipc::client::KiCadIpcClient;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::transform::rotate_point;
 use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
@@ -376,10 +376,10 @@ fn check_contours(
     for (pieces, role) in loops.pieces.iter().zip(loop_roles) {
         let mut owners: Vec<String> = Vec::new();
         for piece in pieces {
-            if let Piece::Footprint(k) = *piece {
-                if !owners.contains(&edges[k].reference) {
-                    owners.push(edges[k].reference.clone());
-                }
+            if let Piece::Footprint(k) = *piece
+                && !owners.contains(&edges[k].reference)
+            {
+                owners.push(edges[k].reference.clone());
             }
         }
         for piece in pieces {
@@ -461,17 +461,17 @@ fn check_sizes(contours: &[Vec<Primitive>]) -> Result<(), Fault> {
 /// Edge.Cuts shape, footprints' included (`TestBoardOutlinesGraphicItems`).
 fn check_footprint_sizes(loops: &Loops, edges: &[FootprintEdge]) -> Result<(), Fault> {
     for piece in loops.pieces.iter().flatten() {
-        if let Piece::Footprint(k) = *piece {
-            if let Err(fault) = check_sizes(&[vec![edges[k].geometry]]) {
-                return Err(Fault::new(
-                    "contours",
-                    format!(
-                        "{} closes a contour, but {}",
-                        edge_name(&edges[k]),
-                        fault.reason
-                    ),
-                ));
-            }
+        if let Piece::Footprint(k) = *piece
+            && let Err(fault) = check_sizes(&[vec![edges[k].geometry]])
+        {
+            return Err(Fault::new(
+                "contours",
+                format!(
+                    "{} closes a contour, but {}",
+                    edge_name(&edges[k]),
+                    fault.reason
+                ),
+            ));
         }
     }
     Ok(())
@@ -1047,7 +1047,7 @@ fn on_edge_cuts(node: &SexpNode) -> bool {
 
 /// Where KiCad places a footprint-local point when it reads the board: turned
 /// by the footprint's angle, then moved to its position (`parsePCB_SHAPE`).
-fn footprint_place(footprint: &SexpNode) -> Option<impl Fn(Point) -> Point> {
+fn footprint_place(footprint: &SexpNode) -> Option<impl Fn(Point) -> Point + use<>> {
     let at = footprint.find("at")?;
     let (x, y) = (mm_to_nm(at.get_f64(1)?), mm_to_nm(at.get_f64(2)?));
     let angle = at.get_f64(3).unwrap_or(0.0);

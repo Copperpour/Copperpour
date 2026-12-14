@@ -17,8 +17,8 @@ use crate::mcp::protocol::{CallToolResult, ToolContent};
 use crate::test_support::MockIpcServer;
 use crate::tools::ServerConfig;
 use copperpour_ipc::builders;
-use copperpour_ipc::gen::kiapi;
-use copperpour_ipc::gen::kiapi::common::types::{
+use copperpour_ipc::proto::kiapi;
+use copperpour_ipc::proto::kiapi::common::types::{
     document_specifier::Identifier, DocumentSpecifier, DocumentType, Kiid, ProjectSpecifier,
     SheetPath,
 };

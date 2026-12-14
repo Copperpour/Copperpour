@@ -27,7 +27,7 @@ fn invalid_routing_endpoint(field: &str, message: String) -> CallToolResult {
 /// is missing from it.
 fn get_live_pad(
     c: &copperpour_ipc::client::KiCadIpcClient,
-    document: &copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+    document: &copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
     reference: &str,
     pad: &str,
     ref_field: &str,

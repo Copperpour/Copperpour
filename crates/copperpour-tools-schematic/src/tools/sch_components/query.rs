@@ -232,18 +232,18 @@ pub(super) fn pin_locations_for_reference(
             ));
         };
         let lib_pins = extract_lib_pins_for_unit(symbol, instance.unit);
-        if lib_pins.is_empty() {
-            if let Some(parent) = symbol.find_str("extends") {
-                return Err(format!(
-                    "Component '{}' unit {}: the embedded definition for '{}' is an \
+        if lib_pins.is_empty()
+            && let Some(parent) = symbol.find_str("extends")
+        {
+            return Err(format!(
+                "Component '{}' unit {}: the embedded definition for '{}' is an \
                      (extends \"{}\") stub with no pins — re-add the component so the \
                      definition is embedded in full",
-                    reference,
-                    instance.unit,
-                    instance.lib_symbol_name(),
-                    parent
-                ));
-            }
+                reference,
+                instance.unit,
+                instance.lib_symbol_name(),
+                parent
+            ));
         }
 
         let transform = instance.pin_transform();

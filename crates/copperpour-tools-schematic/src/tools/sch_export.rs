@@ -791,10 +791,10 @@ async fn handle_run_erc(
         ));
     }
 
-    if let Some(output) = output {
-        if let Some(refusal) = erc_output_refusal(output)? {
-            return Ok(refusal);
-        }
+    if let Some(output) = output
+        && let Some(refusal) = erc_output_refusal(output)?
+    {
+        return Ok(refusal);
     }
 
     let report = cli::run_erc(&ctx.config.kicad_cli, &sch_path).await?;

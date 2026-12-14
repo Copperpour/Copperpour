@@ -1,0 +1,4 @@
+# Pin the 2021 formatting style during the Rust edition 2024 migration (#1403)
+# so the migration diff stays free of mechanical import-reordering churn.
+# Remove this file in a dedicated formatting-only PR.
+style_edition = "2021"

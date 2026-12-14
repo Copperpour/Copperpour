@@ -97,7 +97,7 @@ fn probe_pcb_endpoint(address: &str) -> PcbEndpointProbe {
         Ok(_) => PcbEndpointProbe::ServesPcb,
         Err(error)
             if crate::ApiStatusError::from_error(&error).is_some_and(|status| {
-                status.code == crate::gen::kiapi::common::ApiStatusCode::AsUnhandled as i32
+                status.code == crate::proto::kiapi::common::ApiStatusCode::AsUnhandled as i32
             }) =>
         {
             PcbEndpointProbe::NoPcbHandler
@@ -484,10 +484,9 @@ fn windows_candidates_among(
         if let Some(matched) = bound_pipes
             .iter()
             .find(|name| normalize_windows_pipe_name(&name.to_string_lossy()) == wanted_default)
+            && seen_keys.insert(wanted_default)
         {
-            if seen_keys.insert(wanted_default) {
-                primary.push(PathBuf::from(matched));
-            }
+            primary.push(PathBuf::from(matched));
         }
     }
 
@@ -1033,8 +1032,8 @@ mod tests {
             fn spawn(
                 address: String,
                 respond: impl Fn(
-                        crate::gen::kiapi::common::ApiRequest,
-                    ) -> crate::gen::kiapi::common::ApiResponse
+                        crate::proto::kiapi::common::ApiRequest,
+                    ) -> crate::proto::kiapi::common::ApiResponse
                     + Send
                     + 'static,
             ) -> Self {
@@ -1044,7 +1043,8 @@ mod tests {
                 let control = socket.clone();
                 let worker = std::thread::spawn(move || {
                     while let Ok(msg) = socket.recv() {
-                        let Ok(req) = crate::gen::kiapi::common::ApiRequest::decode(msg.as_slice())
+                        let Ok(req) =
+                            crate::proto::kiapi::common::ApiRequest::decode(msg.as_slice())
                         else {
                             break;
                         };
@@ -1072,12 +1072,12 @@ mod tests {
         }
 
         fn mock_reply(
-            status: crate::gen::kiapi::common::ApiStatusCode,
+            status: crate::proto::kiapi::common::ApiStatusCode,
             error: &str,
             message: Option<prost_types::Any>,
-        ) -> crate::gen::kiapi::common::ApiResponse {
-            crate::gen::kiapi::common::ApiResponse {
-                status: Some(crate::gen::kiapi::common::ApiResponseStatus {
+        ) -> crate::proto::kiapi::common::ApiResponse {
+            crate::proto::kiapi::common::ApiResponse {
+                status: Some(crate::proto::kiapi::common::ApiResponseStatus {
                     status: status as i32,
                     error_message: error.to_string(),
                 }),
@@ -1087,7 +1087,7 @@ mod tests {
         }
 
         fn spawn_unhandled_endpoint(path: &Path) -> MockEndpoint {
-            use crate::gen::kiapi::common::ApiStatusCode;
+            use crate::proto::kiapi::common::ApiStatusCode;
             MockEndpoint::spawn(format_address(path), |req| {
                 let cmd = req.message.expect("command");
                 if cmd.type_url.ends_with("GetOpenDocuments") {
@@ -1103,7 +1103,7 @@ mod tests {
         }
 
         fn spawn_pcb_endpoint(path: &Path) -> MockEndpoint {
-            use crate::gen::kiapi::common::{commands, ApiStatusCode};
+            use crate::proto::kiapi::common::{commands, ApiStatusCode};
             use prost::Message;
             MockEndpoint::spawn(format_address(path), |req| {
                 let cmd = req.message.expect("command");
@@ -1130,9 +1130,9 @@ mod tests {
         #[cfg(unix)]
         fn spawn_status_docs_endpoint(
             path: &Path,
-            status: crate::gen::kiapi::common::ApiStatusCode,
+            status: crate::proto::kiapi::common::ApiStatusCode,
         ) -> MockEndpoint {
-            use crate::gen::kiapi::common::ApiStatusCode;
+            use crate::proto::kiapi::common::ApiStatusCode;
             MockEndpoint::spawn(format_address(path), move |req| {
                 let cmd = req.message.expect("command");
                 if cmd.type_url.ends_with("GetOpenDocuments") {
@@ -1240,7 +1240,7 @@ mod tests {
         #[test]
         #[cfg(unix)]
         fn undecided_endpoint_prevents_guessing_pcb_editor() {
-            use crate::gen::kiapi::common::ApiStatusCode;
+            use crate::proto::kiapi::common::ApiStatusCode;
             for status in [ApiStatusCode::AsNotReady, ApiStatusCode::AsUnimplemented] {
                 let dir = tempfile::tempdir().unwrap();
                 let kicad_dir = dir.path().join("kicad");

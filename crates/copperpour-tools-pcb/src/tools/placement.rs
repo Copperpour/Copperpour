@@ -424,13 +424,13 @@ async fn handle_score_placement(
             .is_some_and(|held| held.starts_with(sheet_name.as_str())),
         None => true,
     };
-    if let Some(sheet_name) = &sheet_name {
-        if !footprints(&tree).into_iter().any(on_sheet) {
-            return Ok(invalid_arg(
-                "sheet_name",
-                &format!("no footprint on this board is on {sheet_name} or a sheet below it"),
-            ));
-        }
+    if let Some(sheet_name) = &sheet_name
+        && !footprints(&tree).into_iter().any(on_sheet)
+    {
+        return Ok(invalid_arg(
+            "sheet_name",
+            &format!("no footprint on this board is on {sheet_name} or a sheet below it"),
+        ));
     }
     // Whether 'references' and 'sheet_name' choose a footprint, both when both
     // are given; with neither, every footprint is chosen.
@@ -2946,7 +2946,7 @@ mod tests {
     /// snapshot, not the file, was scored.
     #[tokio::test]
     async fn a_board_open_live_in_kicad_is_scored_from_the_live_snapshot() {
-        use copperpour_ipc::gen::kiapi;
+        use copperpour_ipc::proto::kiapi;
         use prost::Message;
 
         let dir = tempfile::tempdir().unwrap();
@@ -2993,7 +2993,7 @@ mod tests {
     /// a second time.
     #[tokio::test]
     async fn a_live_score_asks_which_board_once_and_serializes_that_document() {
-        use copperpour_ipc::gen::kiapi;
+        use copperpour_ipc::proto::kiapi;
         use prost::Message;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
@@ -3078,7 +3078,7 @@ mod tests {
     /// live snapshot must report the hard failure instead.
     #[tokio::test]
     async fn a_live_move_that_creates_a_collision_is_reported_not_the_clean_saved_file() {
-        use copperpour_ipc::gen::kiapi;
+        use copperpour_ipc::proto::kiapi;
 
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("board.kicad_pcb");
@@ -3134,7 +3134,7 @@ mod tests {
     /// collision scenario above.
     #[tokio::test]
     async fn served_score_placement_reports_the_live_collision_over_the_clean_saved_file() {
-        use copperpour_ipc::gen::kiapi;
+        use copperpour_ipc::proto::kiapi;
 
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("board.kicad_pcb");
@@ -5448,7 +5448,7 @@ mod tests {
 
     #[tokio::test]
     async fn bga_fanout_apply_reports_an_endpoint_without_a_pcb_editor() {
-        use copperpour_ipc::gen::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
+        use copperpour_ipc::proto::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
 
         let dir = tempfile::tempdir().unwrap();
         let board = fixture_copy(&dir);
@@ -5487,7 +5487,7 @@ mod tests {
     async fn bga_fanout_apply_reports_an_unconfirmed_publish() {
         use crate::tools::pcb_board::board_mock::{board_document, ctx_talking_to};
         use copperpour_ipc::builders::pack_any;
-        use copperpour_ipc::gen::kiapi::common::{
+        use copperpour_ipc::proto::kiapi::common::{
             commands as cmd, types, ApiResponse, ApiResponseStatus, ApiStatusCode,
         };
         use prost::Message;

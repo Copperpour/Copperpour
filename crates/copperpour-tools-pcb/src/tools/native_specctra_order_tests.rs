@@ -6,7 +6,7 @@ use crate::tools::pcb_board::board_mock::{
 };
 use crate::tools::ServerConfig;
 use copperpour_ipc::builders::{distance, net, pack_any, vec2};
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use prost::Message;
 use serde_json::Value;
 use std::sync::{

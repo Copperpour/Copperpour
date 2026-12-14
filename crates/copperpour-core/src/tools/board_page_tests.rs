@@ -14,7 +14,7 @@ use crate::tools::pcb_board::board_mock::{
 };
 use crate::tools::{write_hook, BoardAccess, ServerConfig};
 use copperpour_ipc::builders::pack_any;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

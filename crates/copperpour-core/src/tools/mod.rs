@@ -890,7 +890,7 @@ mod ipc_failure_evidence_tests {
     /// The note follows KiCad's status code, not the message text (#225).
     #[test]
     fn only_a_not_ready_status_names_a_dialog() {
-        use copperpour_ipc::gen::kiapi::common::ApiStatusCode;
+        use copperpour_ipc::proto::kiapi::common::ApiStatusCode;
         let failed = |status| {
             ipc_failure_evidence(&PingOutcome::RequestFailed {
                 message: String::new(),
@@ -1476,7 +1476,7 @@ pub(super) mod multi_endpoint_discovery_tests {
     #[cfg(unix)]
     use crate::mcp::handler::McpHandler;
     use crate::test_support::MockIpcServer;
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     #[cfg(unix)]
     use serde_json::{json, Value};
 

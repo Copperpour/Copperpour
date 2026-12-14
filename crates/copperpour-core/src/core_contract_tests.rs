@@ -929,7 +929,8 @@ fn served_route_specctra_dsn_refuses_missing_or_old_java_dedup() {
     std::fs::create_dir_all(java.parent().unwrap()).unwrap();
 
     let previous = std::env::var_os("JAVA_HOME");
-    std::env::set_var("JAVA_HOME", &jdk);
+    // SAFETY: serialized by `JAVA_ENV_LOCK` for the duration of this test.
+    unsafe { std::env::set_var("JAVA_HOME", &jdk) };
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -996,8 +997,10 @@ fn served_route_specctra_dsn_refuses_missing_or_old_java_dedup() {
         )
     });
     match previous {
-        Some(value) => std::env::set_var("JAVA_HOME", value),
-        None => std::env::remove_var("JAVA_HOME"),
+        // SAFETY: serialized by `JAVA_ENV_LOCK` for the duration of this test.
+        Some(value) => unsafe { std::env::set_var("JAVA_HOME", value) },
+        // SAFETY: serialized by `JAVA_ENV_LOCK` for the duration of this test.
+        None => unsafe { std::env::remove_var("JAVA_HOME") },
     }
     assert_eq!(counts, (vec![2], vec![2]));
     assert_eq!(total_captured, 3);

@@ -122,13 +122,12 @@ pub(super) struct Refused(pub CallToolResult);
 impl Refused {
     /// The shared analysis names `plan_schematic_split` in its refusals.
     fn from_analysis(mut result: CallToolResult) -> Self {
-        if let [ToolContent::Text { text }] = result.content.as_mut_slice() {
-            if let Ok(mut body) = serde_json::from_str::<Value>(text) {
-                if body["error"]["kind"] == "plan_blocked" {
-                    body["error"]["operation"] = json!(OPERATION);
-                    *text = body.to_string();
-                }
-            }
+        if let [ToolContent::Text { text }] = result.content.as_mut_slice()
+            && let Ok(mut body) = serde_json::from_str::<Value>(text)
+            && body["error"]["kind"] == "plan_blocked"
+        {
+            body["error"]["operation"] = json!(OPERATION);
+            *text = body.to_string();
         }
         Self(result)
     }

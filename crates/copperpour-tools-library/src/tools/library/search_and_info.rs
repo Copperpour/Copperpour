@@ -923,18 +923,18 @@ pub(super) async fn handle_search_3d_models<F: crate::tools::ContextFlavor>(
     }
 
     let mut results = Vec::new();
-    if matches!(scope, "all" | "project") {
-        if let Some(proj) = project_dir.as_deref() {
-            let models_dir = proj.join("3dmodels");
-            collect_3d_models_in_dir(
-                &models_dir,
-                "project",
-                "${KIPRJMOD}/3dmodels",
-                &query_lower,
-                limit,
-                &mut results,
-            );
-        }
+    if matches!(scope, "all" | "project")
+        && let Some(proj) = project_dir.as_deref()
+    {
+        let models_dir = proj.join("3dmodels");
+        collect_3d_models_in_dir(
+            &models_dir,
+            "project",
+            "${KIPRJMOD}/3dmodels",
+            &query_lower,
+            limit,
+            &mut results,
+        );
     }
     if matches!(scope, "all" | "kicad") && results.len() <= limit {
         for dir in crate::tools::find_kicad_library_dirs("3dmodels") {

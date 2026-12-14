@@ -202,10 +202,10 @@ fn split<'a>(
     };
     for terminal in &island.terminals {
         let owner = owner_at(terminal.tip())?;
-        if let Terminal::Pin(part, _) = terminal {
-            if selection.owners.get(part.id.uuid) != Some(&owner) {
-                return None;
-            }
+        if let Terminal::Pin(part, _) = terminal
+            && selection.owners.get(part.id.uuid) != Some(&owner)
+        {
+            return None;
         }
     }
     let retained_items = island_items_at(tree, island)
@@ -215,14 +215,17 @@ fn split<'a>(
     Some((ends, retained_items))
 }
 
-fn island_items<'a>(tree: &'a SexpNode, island: &Island<'_, 'a>) -> impl Iterator<Item = &'a str> {
+fn island_items<'a>(
+    tree: &'a SexpNode,
+    island: &Island<'_, 'a>,
+) -> impl Iterator<Item = &'a str> + use<'a> {
     island_items_at(tree, island).map(|(uuid, _)| uuid)
 }
 
 fn island_items_at<'a>(
     tree: &'a SexpNode,
     island: &Island<'_, 'a>,
-) -> impl Iterator<Item = (&'a str, Point)> {
+) -> impl Iterator<Item = (&'a str, Point)> + use<'a> {
     let mut items = Vec::new();
     for wire in &island.wires {
         let uid = wire.uuid.as_deref().unwrap();
@@ -248,10 +251,8 @@ fn island_items_at<'a>(
             ),
             _ => false,
         };
-        if attached {
-            if let Some(uuid) = item.find_str("uuid") {
-                items.push((uuid, at));
-            }
+        if attached && let Some(uuid) = item.find_str("uuid") {
+            items.push((uuid, at));
         }
     }
     items.into_iter()

@@ -139,7 +139,7 @@ mod tests {
         ctx_talking_to, spawn_kicad_holding_items, ItemStore,
     };
     use copperpour_ipc::builders::pack_any;
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
     use std::sync::{Arc, Mutex};
 

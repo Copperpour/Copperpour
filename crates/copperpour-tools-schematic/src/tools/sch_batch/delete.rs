@@ -114,52 +114,49 @@ pub(super) async fn handle_structural_batch_delete(
         }
     }
 
-    if allow_uuids {
-        if let Some(uuids) = args["uuids"].as_array() {
-            for uuid_value in uuids {
-                let Some(uuid) = uuid_value.as_str() else {
-                    errors.push("Schematic UUID must be a string".to_owned());
-                    continue;
-                };
-                let Some(item) = indexed.get(uuid) else {
-                    let mut error = format!("UUID '{uuid}' not found");
-                    // A reference also passed in `references` was found there.
-                    if available_references.contains(uuid) && !seen_references.contains(uuid) {
-                        error +=
-                            &format!("; '{uuid}' is a component reference, pass it in references");
-                    }
-                    errors.push(error);
-                    continue;
-                };
-                if !is_deletable_schematic_tag(&item.kind) {
-                    errors.push(format!(
-                        "UUID '{}' belongs to protected schematic structure '{}'",
-                        uuid, item.kind
-                    ));
-                    continue;
+    if allow_uuids && let Some(uuids) = args["uuids"].as_array() {
+        for uuid_value in uuids {
+            let Some(uuid) = uuid_value.as_str() else {
+                errors.push("Schematic UUID must be a string".to_owned());
+                continue;
+            };
+            let Some(item) = indexed.get(uuid) else {
+                let mut error = format!("UUID '{uuid}' not found");
+                // A reference also passed in `references` was found there.
+                if available_references.contains(uuid) && !seen_references.contains(uuid) {
+                    error += &format!("; '{uuid}' is a component reference, pass it in references");
                 }
-                if item.kind == "symbol" {
-                    let Some(references) = reference_by_uuid.get(uuid) else {
-                        return Ok(ComponentDeleteTargetError::Stale {
-                            target: format!("schematic symbol UUID {uuid}"),
-                            reason: "the symbol has no structural reference identity".to_owned(),
-                        }
-                        .into_result());
-                    };
-                    if references.len() != 1 {
-                        return Ok(ComponentDeleteTargetError::Ambiguous {
-                            target: format!("schematic symbol UUID {uuid}"),
-                            candidates: references.iter().cloned().collect(),
-                        }
-                        .into_result());
+                errors.push(error);
+                continue;
+            };
+            if !is_deletable_schematic_tag(&item.kind) {
+                errors.push(format!(
+                    "UUID '{}' belongs to protected schematic structure '{}'",
+                    uuid, item.kind
+                ));
+                continue;
+            }
+            if item.kind == "symbol" {
+                let Some(references) = reference_by_uuid.get(uuid) else {
+                    return Ok(ComponentDeleteTargetError::Stale {
+                        target: format!("schematic symbol UUID {uuid}"),
+                        reason: "the symbol has no structural reference identity".to_owned(),
                     }
-                    let reference = references.iter().next().expect("one reference").clone();
-                    if seen_references.insert(reference.clone()) {
-                        selected_references.push(reference);
+                    .into_result());
+                };
+                if references.len() != 1 {
+                    return Ok(ComponentDeleteTargetError::Ambiguous {
+                        target: format!("schematic symbol UUID {uuid}"),
+                        candidates: references.iter().cloned().collect(),
                     }
-                } else if seen_item_uuids.insert(uuid.to_owned()) {
-                    selected_item_uuids.push(uuid.to_owned());
+                    .into_result());
                 }
+                let reference = references.iter().next().expect("one reference").clone();
+                if seen_references.insert(reference.clone()) {
+                    selected_references.push(reference);
+                }
+            } else if seen_item_uuids.insert(uuid.to_owned()) {
+                selected_item_uuids.push(uuid.to_owned());
             }
         }
     }

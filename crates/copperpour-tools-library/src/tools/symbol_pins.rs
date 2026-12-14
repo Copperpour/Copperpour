@@ -628,20 +628,20 @@ fn in_entry(index: usize, error: CallToolResult) -> CallToolResult {
         mut content,
         is_error,
     } = error;
-    if let Some(crate::mcp::protocol::ToolContent::Text { text }) = content.first_mut() {
-        if let Ok(mut body) = serde_json::from_str::<serde_json::Value>(text) {
-            if let Some(field) = body.pointer_mut("/error/field") {
-                if let Some(name) = field.as_str() {
-                    *field = json!(format!("pins[{index}].{name}"));
-                }
-            }
-            if let Some(message) = body.get_mut("message") {
-                if let Some(text) = message.as_str() {
-                    *message = json!(format!("pins[{index}]: {text}"));
-                }
-            }
-            *text = body.to_string();
+    if let Some(crate::mcp::protocol::ToolContent::Text { text }) = content.first_mut()
+        && let Ok(mut body) = serde_json::from_str::<serde_json::Value>(text)
+    {
+        if let Some(field) = body.pointer_mut("/error/field")
+            && let Some(name) = field.as_str()
+        {
+            *field = json!(format!("pins[{index}].{name}"));
         }
+        if let Some(message) = body.get_mut("message")
+            && let Some(text) = message.as_str()
+        {
+            *message = json!(format!("pins[{index}]: {text}"));
+        }
+        *text = body.to_string();
     }
     CallToolResult { content, is_error }
 }

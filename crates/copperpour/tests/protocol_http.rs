@@ -71,10 +71,11 @@ impl HttpServer {
         };
         let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
-            if let Ok((status, _, body)) = server.raw_request("GET", "/health", &[], None) {
-                if status == 200 && body == "ok" {
-                    return Ok(server);
-                }
+            if let Ok((status, _, body)) = server.raw_request("GET", "/health", &[], None)
+                && status == 200
+                && body == "ok"
+            {
+                return Ok(server);
             }
             // Child already gone: its bind lost the port race (or it crashed).
             if let Ok(Some(status)) = server.child.try_wait() {

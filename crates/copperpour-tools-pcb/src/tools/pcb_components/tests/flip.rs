@@ -274,16 +274,16 @@ async fn a_reachable_kicad_that_rejects_the_flip_never_touches_the_file() {
 fn spawn_flip_capable_kicad(
     board: &std::path::Path,
     footprint: std::sync::Arc<
-        std::sync::Mutex<copperpour_ipc::gen::kiapi::board::types::FootprintInstance>,
+        std::sync::Mutex<copperpour_ipc::proto::kiapi::board::types::FootprintInstance>,
     >,
     flip_items: impl Fn(
-            &copperpour_ipc::gen::kiapi::board::commands::FlipItems,
-            &mut copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
-        ) -> copperpour_ipc::gen::kiapi::board::commands::FlipItemsResponse
+            &copperpour_ipc::proto::kiapi::board::commands::FlipItems,
+            &mut copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
+        ) -> copperpour_ipc::proto::kiapi::board::commands::FlipItemsResponse
         + Send
         + 'static,
 ) -> crate::test_support::MockIpcServer {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
 
     let board = board.to_string_lossy().to_string();
@@ -367,9 +367,9 @@ fn spawn_flip_capable_kicad(
 
 fn flip_test_footprint(
     kiid: &str,
-    layer: copperpour_ipc::gen::kiapi::board::types::BoardLayer,
-) -> copperpour_ipc::gen::kiapi::board::types::FootprintInstance {
-    use copperpour_ipc::gen::kiapi;
+    layer: copperpour_ipc::proto::kiapi::board::types::BoardLayer,
+) -> copperpour_ipc::proto::kiapi::board::types::FootprintInstance {
+    use copperpour_ipc::proto::kiapi;
     kiapi::board::types::FootprintInstance {
         id: Some(kiapi::common::types::Kiid {
             value: kiid.to_string(),
@@ -397,7 +397,7 @@ fn flip_test_footprint(
 
 #[tokio::test]
 async fn flip_over_ipc_succeeds_when_kicad_holds_this_exact_board() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let tmp = tempfile::tempdir().unwrap();
     let board = tmp.path().join("flip.kicad_pcb");
@@ -449,7 +449,7 @@ async fn flip_over_ipc_succeeds_when_kicad_holds_this_exact_board() {
 /// write, and the footprint's own one flips it (#880).
 #[tokio::test]
 async fn flip_over_ipc_takes_kiid_and_refuses_a_stale_one() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let tmp = tempfile::tempdir().unwrap();
     let board = tmp.path().join("flip.kicad_pcb");
@@ -520,7 +520,7 @@ fn an_ambiguous_live_flip_is_refused_naming_each_kiid() {
 
 #[tokio::test]
 async fn flip_over_ipc_reports_unsupported_capability_on_as_unhandled() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let tmp = tempfile::tempdir().unwrap();
     let board = tmp.path().join("flip.kicad_pcb");
@@ -635,7 +635,7 @@ async fn flip_over_ipc_reports_unsupported_capability_on_as_unhandled() {
 
 #[tokio::test]
 async fn flip_over_ipc_reports_uncertain_outcome_when_readback_disagrees() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let tmp = tempfile::tempdir().unwrap();
     let board = tmp.path().join("flip.kicad_pcb");

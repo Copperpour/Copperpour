@@ -1,6 +1,6 @@
 use crate::mcp::protocol::CallToolResult;
 use anyhow::Result;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A footprint a live edit would strip of its own groups, and why.

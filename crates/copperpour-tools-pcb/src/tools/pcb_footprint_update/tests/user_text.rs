@@ -451,15 +451,13 @@ fn kicad_roundtrip_defaults_do_not_create_false_pad_or_graphic_changes() {
                 .shape
                 .as_mut()
                 .and_then(|shape| shape.geometry.as_mut())
-            {
-                if let Some(outline) = polyset
+                && let Some(outline) = polyset
                     .polygons
                     .first_mut()
                     .and_then(|polygon| polygon.outline.as_mut())
-                {
-                    outline.nodes.rotate_left(1);
-                    outline.nodes.reverse();
-                }
+            {
+                outline.nodes.rotate_left(1);
+                outline.nodes.reverse();
             }
             if let Some(kiapi::common::types::graphic_shape::Geometry::Rectangle(rectangle)) =
                 graphic

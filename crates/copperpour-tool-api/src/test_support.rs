@@ -5,7 +5,7 @@ use crate::hooks::IssueReportingHook;
 use crate::mcp::handler::McpHandler;
 use crate::observability::CallRecord;
 use crate::tools::{ContextFlavor, ToolContext};
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use prost::Message;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -317,7 +317,7 @@ pub mod board_mock {
     use crate::router::ToolRouter;
     use crate::test_support::MockIpcServer;
     use crate::tools::ServerConfig;
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use std::sync::Arc;
 
     /// An empty `address` classifies as transport-unreachable, which is the

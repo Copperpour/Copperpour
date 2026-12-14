@@ -994,19 +994,19 @@ impl KiCadIpcClient {
         let documents = match self.get_open_documents_for(editor) {
             Ok(documents) => documents,
             Err(error) => {
-                if let Some(status) = ApiStatusError::from_error(&error) {
-                    if status.is_unsupported() {
-                        return Ok(IpcEditorObservation {
-                            editor,
-                            addressable: false,
-                            documents: Vec::new(),
-                            capabilities: editor_capabilities(editor, version, false),
-                            unavailable_reason: Some(format!(
-                                "GetOpenDocuments is {} on this endpoint",
-                                status.code_name
-                            )),
-                        });
-                    }
+                if let Some(status) = ApiStatusError::from_error(&error)
+                    && status.is_unsupported()
+                {
+                    return Ok(IpcEditorObservation {
+                        editor,
+                        addressable: false,
+                        documents: Vec::new(),
+                        capabilities: editor_capabilities(editor, version, false),
+                        unavailable_reason: Some(format!(
+                            "GetOpenDocuments is {} on this endpoint",
+                            status.code_name
+                        )),
+                    });
                 }
                 return Err(error);
             }
@@ -1146,14 +1146,14 @@ impl KiCadIpcClient {
             .bound_board
             .lock()
             .map_err(|_| anyhow::anyhow!("bound board target lock is poisoned"))?;
-        if let Some(previous) = bound.as_ref() {
-            if previous.document != document {
-                return Err(anyhow::Error::new(BoardTargetError::StaleDocument {
-                    requested: display_path(&requested),
-                    previously_bound: board_document_label(&previous.document),
-                    open_documents: vec![board_document_label(&document)],
-                }));
-            }
+        if let Some(previous) = bound.as_ref()
+            && previous.document != document
+        {
+            return Err(anyhow::Error::new(BoardTargetError::StaleDocument {
+                requested: display_path(&requested),
+                previously_bound: board_document_label(&previous.document),
+                open_documents: vec![board_document_label(&document)],
+            }));
         }
         *bound = Some(BoundBoardTarget {
             requested,

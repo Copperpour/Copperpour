@@ -2306,10 +2306,10 @@ async fn handle_rename_project(
 
         #[cfg(test)]
         rename_rewrite_hook::run(&dir);
-        if !transitions.is_empty() {
-            if let Err(failure) = try_commit_file_transaction(&dir, transitions) {
-                return rename_rewrite_failed(failure, &dir, &planned_files, &targets);
-            }
+        if !transitions.is_empty()
+            && let Err(failure) = try_commit_file_transaction(&dir, transitions)
+        {
+            return rename_rewrite_failed(failure, &dir, &planned_files, &targets);
         }
     }
 

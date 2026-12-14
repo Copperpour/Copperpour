@@ -1788,15 +1788,14 @@ fn nickname_reference_reasons(dir: &Path, nickname: &str, reasons: &mut Vec<Stri
 fn collect_lib_id_strings(node: &SexpNode, nickname: &str, out: &mut Vec<String>) {
     match node {
         SexpNode::Atom(text) | SexpNode::Str(text) => {
-            if let Some((nick, _)) = text.split_once(':') {
-                if nick == nickname
-                    && !nick.is_empty()
-                    && !text.contains('/')
-                    && !text.contains('\\')
-                    && !out.contains(text)
-                {
-                    out.push(text.clone());
-                }
+            if let Some((nick, _)) = text.split_once(':')
+                && nick == nickname
+                && !nick.is_empty()
+                && !text.contains('/')
+                && !text.contains('\\')
+                && !out.contains(text)
+            {
+                out.push(text.clone());
             }
         }
         SexpNode::List(children) => {
@@ -1871,14 +1870,11 @@ async fn unregister_library_table_entry(
     // when the caller passed `project`.
     let removal = match plan_lib_table_removal(&table_path, nickname).await? {
         Ok(Some(plan)) => {
-            if plan.prepared.removal.state == LibTableRemovalState::Removed {
-                if let Some(project_dir) = &project_dir {
-                    if let Some(refusal) =
-                        referenced_nickname_refusal(project_dir, nickname, operation)
-                    {
-                        return Ok(refusal);
-                    }
-                }
+            if plan.prepared.removal.state == LibTableRemovalState::Removed
+                && let Some(project_dir) = &project_dir
+                && let Some(refusal) = referenced_nickname_refusal(project_dir, nickname, operation)
+            {
+                return Ok(refusal);
             }
             persist_lib_table_removal(plan, &table_path)?
         }

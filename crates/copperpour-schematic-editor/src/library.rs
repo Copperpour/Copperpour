@@ -245,10 +245,10 @@ fn merge_parent_into_child(
                     continue; // child overrides this unit's drawing
                 }
                 let mut cloned = item.clone();
-                if let SexpNode::List(c) = &mut cloned {
-                    if c.len() >= 2 {
-                        c[1] = SexpNode::Str(new_name);
-                    }
+                if let SexpNode::List(c) = &mut cloned
+                    && c.len() >= 2
+                {
+                    c[1] = SexpNode::Str(new_name);
                 }
                 inherited.push(cloned);
             }
@@ -324,10 +324,10 @@ pub fn ensure_lib_symbol(
     // lib_symbol_issues (#918). A library no table lists still lends its
     // embedded definition, as before, so a schematic from another machine
     // stays editable.
-    if let Some((library, _)) = lib_id.split_once(':') {
-        if src.disabled(library) {
-            return false;
-        }
+    if let Some((library, _)) = lib_id.split_once(':')
+        && src.disabled(library)
+    {
+        return false;
     }
     let already_present = schematic.raw_other.iter().any(|node| {
         node.tag() == Some("lib_symbols")
@@ -690,10 +690,10 @@ pub fn suggest_symbols(lib_id: &str, limit: usize, src: &dyn SymbolLibrarySource
         if let Ok(entries) = std::fs::read_dir(&base) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("kicad_sym") {
-                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                        candidates.push(stem.to_string());
-                    }
+                if path.extension().and_then(|e| e.to_str()) == Some("kicad_sym")
+                    && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                {
+                    candidates.push(stem.to_string());
                 }
             }
         }
@@ -703,14 +703,14 @@ pub fn suggest_symbols(lib_id: &str, limit: usize, src: &dyn SymbolLibrarySource
                 copperpour_sexp::writer::find_direct_child_blocks(&content, "kicad_symbol_lib")
             {
                 let block = &content[start..end];
-                if let Some(rest) = block.strip_prefix("(symbol \"") {
-                    if let Some(name_end) = rest.find('"') {
-                        let name = &rest[..name_end];
-                        // Skip prefixed names; direct children of kicad_symbol_lib
-                        // already exclude nested unit sub-symbols ("R_0_1").
-                        if !name.contains(':') {
-                            candidates.push(name.to_string());
-                        }
+                if let Some(rest) = block.strip_prefix("(symbol \"")
+                    && let Some(name_end) = rest.find('"')
+                {
+                    let name = &rest[..name_end];
+                    // Skip prefixed names; direct children of kicad_symbol_lib
+                    // already exclude nested unit sub-symbols ("R_0_1").
+                    if !name.contains(':') {
+                        candidates.push(name.to_string());
                     }
                 }
             }

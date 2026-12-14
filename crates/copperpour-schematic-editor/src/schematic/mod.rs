@@ -315,10 +315,10 @@ impl Schematic {
         }
         // Removed symbols
         for orig in original.symbols.iter() {
-            if let Some(r) = orig.reference() {
-                if self.symbols.by_reference(r).is_none() {
-                    cs.record(format!("REMOVE symbol {r}"));
-                }
+            if let Some(r) = orig.reference()
+                && self.symbols.by_reference(r).is_none()
+            {
+                cs.record(format!("REMOVE symbol {r}"));
             }
         }
 

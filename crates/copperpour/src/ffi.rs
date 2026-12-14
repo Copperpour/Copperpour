@@ -189,10 +189,11 @@ pub fn last_startup_refusal() -> Option<StartupRefusal> {
 /// `config_path` must be a valid null-terminated UTF-8 C string, or NULL to
 /// resolve via the default search path (falling back to built-in defaults only
 /// when no configuration file exists).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn kicad_plugin_init(config_path: *const c_char) -> c_int {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        kicad_plugin_init_inner(config_path)
+        // SAFETY: caller upholds `kicad_plugin_init`'s contract for `config_path`.
+        unsafe { kicad_plugin_init_inner(config_path) }
     }))
     .unwrap_or_else(|panic| {
         #[cfg(feature = "issue-reporting")]
@@ -213,7 +214,9 @@ unsafe fn kicad_plugin_init_inner(config_path: *const c_char) -> c_int {
     let config_path = if config_path.is_null() {
         None
     } else {
-        match CStr::from_ptr(config_path).to_str() {
+        // SAFETY: `config_path` is checked non-null above and caller guarantees
+        // a valid null-terminated C string.
+        match unsafe { CStr::from_ptr(config_path) }.to_str() {
             Ok(s) => Some(PathBuf::from(s)),
             Err(_) => return record_and_log_refusal(StartupRefusal::invalid_config_path_utf8()),
         }
@@ -325,7 +328,7 @@ async fn run_embedded_stdio(handler: copperpour_core::mcp::handler::McpHandler) 
 ///
 /// # Safety
 /// The returned pointer is valid for the lifetime of the process.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn kicad_plugin_version() -> *const c_char {
     VERSION_CSTR
         .get_or_init(|| CString::new(env!("CARGO_PKG_VERSION")).expect("version string is valid"))
@@ -333,7 +336,7 @@ pub unsafe extern "C" fn kicad_plugin_version() -> *const c_char {
 }
 
 /// Shut down the embedded MCP server.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn kicad_plugin_shutdown() {
     // The runtime will be dropped here; tokio tasks are cancelled automatically.
     // In a more complete implementation we would signal the server to flush and close.

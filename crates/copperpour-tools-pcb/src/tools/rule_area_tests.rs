@@ -7,7 +7,7 @@ use super::library_footprint::parse_library_footprint;
 use super::normalize::normalized_items;
 use super::plan::ChangedDomain;
 use crate::tools::pcb_components::PreparedFootprintPlacement;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_sexp::layers::CopperStack;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};

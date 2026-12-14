@@ -3,8 +3,8 @@ use super::*;
 use crate::mcp::handler::McpHandler;
 use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::{board_document, spawn_kicad_holding_board};
-use copperpour_ipc::gen::kiapi::common::commands;
-use copperpour_ipc::gen::kiapi::common::types::ItemRequestStatus;
+use copperpour_ipc::proto::kiapi::common::commands;
+use copperpour_ipc::proto::kiapi::common::types::ItemRequestStatus;
 use std::sync::{Arc, Mutex};
 
 const CAPTURE: &[u8] =
@@ -133,7 +133,7 @@ fn answer(
             state.precommit = Some(state.vias.clone());
             Some(pack_any(
                 &commands::BeginCommitResponse {
-                    id: Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+                    id: Some(copperpour_ipc::proto::kiapi::common::types::Kiid {
                         value: "via-move-651".into(),
                     }),
                 },
@@ -153,7 +153,9 @@ fn answer(
                     if state.renet && (state.updates == 1 || state.renet_restore) && index == 0 {
                         via.net.as_mut().unwrap().name = "FOREIGN".into();
                         via.net.as_mut().unwrap().code =
-                            Some(copperpour_ipc::gen::kiapi::board::types::NetCode { value: 999 });
+                            Some(copperpour_ipc::proto::kiapi::board::types::NetCode {
+                                value: 999,
+                            });
                     }
                     if state.corrupt_property {
                         via.is_free = !via.is_free;

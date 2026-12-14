@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::RecordingCaptureSink;
-use copperpour_ipc::gen::kiapi::common::ApiStatusCode;
+use copperpour_ipc::proto::kiapi::common::ApiStatusCode;
 use copperpour_tool_api::hooks::IssueReportingHook;
 use std::sync::Arc;
 
@@ -61,7 +61,7 @@ async fn staging_names_the_classes_kicad_would_not_list() {
 /// `staging.unavailable_item_classes` names only generators.
 #[tokio::test]
 async fn staging_measures_tables_when_kicad_lists_them() {
-    use copperpour_ipc::gen::kiapi::common::types::KiCadObjectType as Kind;
+    use copperpour_ipc::proto::kiapi::common::types::KiCadObjectType as Kind;
 
     let served = ServedSync::build(
         Some((100.0, 80.0, 50.0, 40.0)),
@@ -438,7 +438,7 @@ async fn sync_captures_a_create_item_rejection_when_drop_is_unconfirmed() {
 
 #[tokio::test]
 async fn sync_does_not_verify_a_footprint_with_an_unreadable_pad() {
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad};
     let mut footprint =
         FootprintInstance::decode(schematic_backed_resistor().value.as_slice()).unwrap();
     // Keep an existing footprint whose unconnected pads lack the optional
@@ -1920,7 +1920,7 @@ async fn sync_refuses_an_unready_kicad_before_any_edit_without_a_report() {
             .await;
             let mut track =
                 copperpour_ipc::builders::build_track("GND", 1, "F.Cu", 0.25, 1.0, 1.0, 2.0, 1.0);
-            track.id = Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+            track.id = Some(copperpour_ipc::proto::kiapi::common::types::Kiid {
                 value: "track-gnd".to_string(),
             });
             *served.tracks.lock().unwrap() = vec![copperpour_ipc::builders::pack_any(

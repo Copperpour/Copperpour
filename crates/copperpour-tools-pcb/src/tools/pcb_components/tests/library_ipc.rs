@@ -202,7 +202,7 @@ fn library_fixture(dir: &Path, nickname: &str, pretty: &Path) -> std::path::Path
 
 #[test]
 fn the_ipc_item_carries_the_librarys_models_attributes_and_description() {
-    use copperpour_ipc::gen::kiapi::board::types as board;
+    use copperpour_ipc::proto::kiapi::board::types as board;
     let tmp = tempfile::tempdir().unwrap();
     let source = c_0603_with_moved_model();
     capacitor_fixture(tmp.path(), &source);
@@ -253,7 +253,7 @@ fn the_ipc_item_carries_the_librarys_models_attributes_and_description() {
 
 #[test]
 fn a_back_side_part_is_built_on_the_front_at_the_negated_rotation() {
-    use copperpour_ipc::gen::kiapi::board::types as board;
+    use copperpour_ipc::proto::kiapi::board::types as board;
     let tmp = tempfile::tempdir().unwrap();
     capacitor_fixture(tmp.path(), C_0603);
     let prepared = PreparedFootprintPlacement::from_library(
@@ -295,7 +295,7 @@ fn a_back_side_part_is_built_on_the_front_at_the_negated_rotation() {
 /// (#157). Only what KiCad assigns itself is left out of the comparison.
 #[test]
 fn the_ipc_item_carries_the_reference_and_value_kicad_places() {
-    use copperpour_ipc::gen::kiapi::board::types as board;
+    use copperpour_ipc::proto::kiapi::board::types as board;
     let tmp = tempfile::tempdir().unwrap();
     capacitor_fixture(tmp.path(), C_0603);
     let comparable = |field: &Option<board::Field>| {
@@ -377,7 +377,7 @@ fn the_ipc_item_carries_the_reference_and_value_kicad_places() {
 /// refresh right after placing reports `metadata` changed.
 #[test]
 fn the_ipc_item_carries_the_custom_properties_kicad_places() {
-    use copperpour_ipc::gen::kiapi::board::types as board;
+    use copperpour_ipc::proto::kiapi::board::types as board;
     let tmp = tempfile::tempdir().unwrap();
     capacitor_fixture(tmp.path(), C_0603);
     let custom_fields = |definition: &board::Footprint| {
@@ -454,7 +454,7 @@ fn the_ipc_item_carries_the_custom_properties_kicad_places() {
 /// without one.
 #[test]
 fn the_ipc_item_carries_the_librarys_datasheet() {
-    use copperpour_ipc::gen::kiapi::board::types as board;
+    use copperpour_ipc::proto::kiapi::board::types as board;
     const NAME: &str = "Texas_S-PDSO-G8_3x3mm_P0.65mm";
     let Some(pretty) = crate::tools::find_kicad_library_dirs("footprints")
         .into_iter()
@@ -523,7 +523,7 @@ fn the_ipc_item_carries_the_librarys_datasheet() {
 /// left out of the comparison.
 #[test]
 fn the_ipc_item_carries_custom_pads_as_kicad_places_them() {
-    use copperpour_ipc::gen::kiapi::board::types as board;
+    use copperpour_ipc::proto::kiapi::board::types as board;
     const VQFN: &str = "VQFN-20-1EP_3x3mm_P0.45mm_EP1.55x1.55mm";
     const VQFN_SOURCE: &str = include_str!(
         "../../../../../copperpour-core/tests/fixtures/pad_primitives_vqfn20_kicad10.kicad_mod"
@@ -693,7 +693,7 @@ fn the_ipc_item_carries_custom_pads_as_kicad_places_them() {
 /// on the pads without one. Neither footprint has margins of its own.
 #[test]
 fn the_ipc_item_carries_pad_solder_margins_as_kicad_places_them() {
-    use copperpour_ipc::gen::kiapi::board::types as board;
+    use copperpour_ipc::proto::kiapi::board::types as board;
     let margins = |outer: Option<&board::PadStackOuterLayer>| {
         let mask = outer.and_then(|outer| outer.solder_mask_settings.as_ref());
         let paste = outer.and_then(|outer| outer.solder_paste_settings.as_ref());
@@ -822,7 +822,7 @@ async fn place_component_sends_the_librarys_reference_and_value() {
     use crate::tools::pcb_board::board_mock::{
         ctx_talking_to, spawn_kicad_holding_items, ItemStore,
     };
-    use copperpour_ipc::gen::kiapi::board::types as board;
+    use copperpour_ipc::proto::kiapi::board::types as board;
     use std::sync::{Arc, Mutex};
 
     let tmp = tempfile::tempdir().unwrap();
@@ -869,7 +869,7 @@ async fn place_component_sends_the_librarys_reference_and_value() {
 #[tokio::test]
 async fn served_placement_reports_uncertainty_for_a_missing_live_angle() {
     use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
-    use copperpour_ipc::{builders, gen::kiapi};
+    use copperpour_ipc::{builders, proto::kiapi};
     use std::sync::{Arc, Mutex};
 
     let dir = tempfile::tempdir().unwrap();
@@ -942,7 +942,7 @@ async fn place_component_says_when_the_librarys_fields_cannot_be_read() {
     use crate::tools::pcb_board::board_mock::{
         ctx_talking_to, spawn_kicad_holding_items, ItemStore,
     };
-    use copperpour_ipc::gen::kiapi::board::types as board;
+    use copperpour_ipc::proto::kiapi::board::types as board;
     use std::sync::{Arc, Mutex};
 
     let Some(pretty) = crate::tools::find_kicad_library_dirs("footprints")
@@ -1079,7 +1079,7 @@ async fn place_component_reaches_b_cu_through_kicads_native_flip() {
     use crate::tools::pcb_board::board_mock::{
         ctx_talking_to, item_kiid, spawn_kicad_holding_items, ItemStore,
     };
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use std::sync::{Arc, Mutex};
 
     let tmp = tempfile::tempdir().unwrap();

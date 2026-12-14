@@ -17,7 +17,7 @@
 
 use super::text_edit::{settle, Settled};
 use super::*;
-use crate::gen::kiapi::board::types as board;
+use crate::proto::kiapi::board::types as board;
 use std::collections::{BTreeMap, BTreeSet};
 
 const PAD: &str = "kiapi.board.types.Pad";

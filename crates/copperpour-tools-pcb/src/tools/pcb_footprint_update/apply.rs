@@ -5,7 +5,7 @@ use crate::tools::library_footprint::{
     apply_pad_margins, apply_reference_points, apply_rule_areas, fab_property, PadZoneSettings,
 };
 use anyhow::{bail, Context, Result};
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::transform::within_a_turn;
 use copperpour_sexp::layers::{flip_layer, CopperStack};
 use prost::Message;
@@ -281,15 +281,15 @@ pub(super) fn build_updated_instance(
         let Some(net) = pad.net.filter(|net| !net.name.is_empty()) else {
             continue;
         };
-        if let Some(existing) = old_nets.insert(pad.number.clone(), net.clone()) {
-            if existing.name != net.name {
-                bail!(
-                    "logical pad {} carries multiple nets ('{}' and '{}')",
-                    pad.number,
-                    existing.name,
-                    net.name
-                );
-            }
+        if let Some(existing) = old_nets.insert(pad.number.clone(), net.clone())
+            && existing.name != net.name
+        {
+            bail!(
+                "logical pad {} carries multiple nets ('{}' and '{}')",
+                pad.number,
+                existing.name,
+                net.name
+            );
         }
     }
     let new_numbers = library
@@ -453,12 +453,11 @@ pub(super) fn build_updated_instance(
             let mut text = kiapi::board::types::BoardText::decode(item.value.as_slice())?;
             // KiCad's `PCB_TEXT::Flip` toggles the flag, so a library text
             // with `(justify mirror)` reads unmirrored on the back.
-            if is_side_specific_layer(text.layer) {
-                if let Some(attributes) =
+            if is_side_specific_layer(text.layer)
+                && let Some(attributes) =
                     text.text.as_mut().and_then(|text| text.attributes.as_mut())
-                {
-                    attributes.mirrored = !attributes.mirrored;
-                }
+            {
+                attributes.mirrored = !attributes.mirrored;
             }
             *item = copperpour_ipc::builders::pack_any(&text, "kiapi.board.types.BoardText");
         }

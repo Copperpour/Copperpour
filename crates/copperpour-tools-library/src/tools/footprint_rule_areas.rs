@@ -1072,17 +1072,16 @@ fn prepare_mutation(
         None => rule_areas,
     };
 
-    if !matches!(request.mode, RuleAreaMode::Append) {
-        if let Some(id) = selected
+    if !matches!(request.mode, RuleAreaMode::Append)
+        && let Some(id) = selected
             .iter()
             .filter_map(|area| area.id_tag.as_ref().map(IdTag::value))
             .find(|id| group_members.contains(&id.to_ascii_lowercase()))
-        {
-            return Err(conflict_result(
-                path,
-                format!("selected rule area '{id}' is referenced by a footprint group"),
-            ));
-        }
+    {
+        return Err(conflict_result(
+            path,
+            format!("selected rule area '{id}' is referenced by a footprint group"),
+        ));
     }
 
     let preserved_id = match (
@@ -1609,27 +1608,27 @@ fn verify_rule_areas_readback(
     let mut json_list = Vec::with_capacity(zone_nodes.len());
     for zone in zone_nodes {
         let id = extract_id_tag(zone).map(|tag| tag.value().to_string());
-        if let Some(id_str) = id.as_deref() {
-            if removed_set.contains(id_str) {
-                return Err(format!("removed rule area '{id_str}' is still present"));
-            }
+        if let Some(id_str) = id.as_deref()
+            && removed_set.contains(id_str)
+        {
+            return Err(format!("removed rule area '{id_str}' is still present"));
         }
         match parse_rule_area_node(zone) {
             Ok(obs) => {
                 json_list.push(obs.to_json());
-                if let Some(id_str) = obs.item_id.as_deref() {
-                    if expected_ids.contains(id_str) {
-                        observed_by_id.insert(id_str.to_string(), obs);
-                    }
+                if let Some(id_str) = obs.item_id.as_deref()
+                    && expected_ids.contains(id_str)
+                {
+                    observed_by_id.insert(id_str.to_string(), obs);
                 }
             }
             Err(reason) => {
-                if let Some(id_str) = id.as_deref() {
-                    if expected_ids.contains(id_str) {
-                        return Err(format!(
-                            "written rule area '{id_str}' is unreadable: {reason}"
-                        ));
-                    }
+                if let Some(id_str) = id.as_deref()
+                    && expected_ids.contains(id_str)
+                {
+                    return Err(format!(
+                        "written rule area '{id_str}' is unreadable: {reason}"
+                    ));
                 }
                 json_list.push(unreadable_rule_area_json(id.as_deref(), &reason));
             }

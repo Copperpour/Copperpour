@@ -427,32 +427,29 @@ pub(super) async fn handle_get_pad_position(
         return Ok(pads_result);
     }
     // Parse the result and filter for the specific pad number
-    if let Some(crate::mcp::protocol::ToolContent::Text { text }) = pads_result.content.first() {
-        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text) {
-            if let Some(pads) = parsed["pads"].as_array() {
-                if let Some(pad) = pads
-                    .iter()
-                    .find(|p| p["number"].as_str() == Some(&pad_number))
-                {
-                    // Carry the pad list's source and provenance, so a caller
-                    // measuring one pad can still tell whether it measured the
-                    // live board and why any saved fallback occurred.
-                    let mut pad = pad.clone();
-                    if let Some(object) = pad.as_object_mut() {
-                        if let Some(source) = parsed.get("source") {
-                            object.insert("source".to_string(), source.clone());
-                        }
-                        if let Some(pad_source) = parsed.pointer("/sources/pads") {
-                            object.insert("sources".to_string(), json!({ "pad": pad_source }));
-                        }
-                        if let Some(evidence) = parsed.get("source_evidence") {
-                            object.insert("source_evidence".to_string(), evidence.clone());
-                        }
-                    }
-                    return Ok(CallToolResult::json(&pad));
-                }
+    if let Some(crate::mcp::protocol::ToolContent::Text { text }) = pads_result.content.first()
+        && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text)
+        && let Some(pads) = parsed["pads"].as_array()
+        && let Some(pad) = pads
+            .iter()
+            .find(|p| p["number"].as_str() == Some(&pad_number))
+    {
+        // Carry the pad list's source and provenance, so a caller
+        // measuring one pad can still tell whether it measured the
+        // live board and why any saved fallback occurred.
+        let mut pad = pad.clone();
+        if let Some(object) = pad.as_object_mut() {
+            if let Some(source) = parsed.get("source") {
+                object.insert("source".to_string(), source.clone());
+            }
+            if let Some(pad_source) = parsed.pointer("/sources/pads") {
+                object.insert("sources".to_string(), json!({ "pad": pad_source }));
+            }
+            if let Some(evidence) = parsed.get("source_evidence") {
+                object.insert("source_evidence".to_string(), evidence.clone());
             }
         }
+        return Ok(CallToolResult::json(&pad));
     }
     let message = format!("Pad '{}' not found", pad_number);
     Ok(CallToolResult::error_kind(
@@ -510,13 +507,13 @@ pub(super) async fn handle_get_component_list(
             .is_some_and(|held| held.starts_with(sheet_name)),
         None => true,
     };
-    if let Some(sheet_name) = &sheet_name {
-        if !fps.iter().any(on_sheet) {
-            return Ok(invalid_arg(
-                "sheet_name",
-                &format!("no footprint on this board is on {sheet_name} or a sheet below it"),
-            ));
-        }
+    if let Some(sheet_name) = &sheet_name
+        && !fps.iter().any(on_sheet)
+    {
+        return Ok(invalid_arg(
+            "sheet_name",
+            &format!("no footprint on this board is on {sheet_name} or a sheet below it"),
+        ));
     }
     let items: Vec<serde_json::Value> = fps
         .iter()

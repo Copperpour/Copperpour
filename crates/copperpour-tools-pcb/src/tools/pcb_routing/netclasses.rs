@@ -224,15 +224,15 @@ pub(super) async fn handle_create_netclass(
     // passing the values it already holds. Saving anyway would rewrite the
     // whole project file — the serialiser re-emits the document rather than
     // patching it — for a call that decided nothing.
-    if changed {
-        if let Some(refusal) = crate::tools::pcb_board::write_project_if_unchanged(
+    if changed
+        && let Some(refusal) = crate::tools::pcb_board::write_project_if_unchanged(
             &pro,
             "create_netclass",
             &read,
             &settings,
-        )? {
-            return Ok(refusal);
-        }
+        )?
+    {
+        return Ok(refusal);
     }
 
     let note = if backfilled.is_empty() {

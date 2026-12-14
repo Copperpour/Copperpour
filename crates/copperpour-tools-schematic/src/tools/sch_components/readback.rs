@@ -297,10 +297,10 @@ impl ComponentTarget {
         for unit in &mut expected.units {
             unit.fields.extend(fields.clone());
             // A rename is refused unless every record carries the old one.
-            if let Some(reference) = fields.get("Reference") {
-                if !unit.instance_references.is_empty() {
-                    unit.instance_references = vec![reference.clone()];
-                }
+            if let Some(reference) = fields.get("Reference")
+                && !unit.instance_references.is_empty()
+            {
+                unit.instance_references = vec![reference.clone()];
             }
         }
         expected

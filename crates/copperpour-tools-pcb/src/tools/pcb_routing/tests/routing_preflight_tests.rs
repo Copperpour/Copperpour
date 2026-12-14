@@ -4,7 +4,7 @@ use crate::mcp::handler::McpHandler;
 use crate::tools::pcb_board::board_mock::{
     board_document, spawn_kicad_holding_board, spawn_kicad_holding_items, ItemStore,
 };
-use copperpour_ipc::{builders::pack_any, gen::kiapi};
+use copperpour_ipc::{builders::pack_any, proto::kiapi};
 use prost::Message;
 use serde_json::Value;
 use std::path::Path;
@@ -961,7 +961,7 @@ async fn route_pad_to_pad_names_invalid_endpoints_through_dispatch() {
 
 #[tokio::test]
 async fn differential_pair_reports_unserved_editor_through_dispatch() {
-    use copperpour_ipc::gen::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
+    use copperpour_ipc::proto::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
     let mut scene = Scene::new().await;
     let before = std::fs::read(&scene.board).unwrap();
     for status in [ApiStatusCode::AsUnhandled, ApiStatusCode::AsUnimplemented] {

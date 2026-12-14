@@ -1,7 +1,7 @@
 use super::*;
 use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::{ctx_talking_to, spawn_kicad_holding_board};
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 
 fn spawn_one_document_response(board: &std::path::Path) -> MockIpcServer {
     let board = board.display().to_string();

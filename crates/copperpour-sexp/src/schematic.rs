@@ -633,10 +633,10 @@ fn collect_direct_symbol_geometry(node: &SexpNode, geometry: &mut SymbolGeometry
         .chain(node.find_all("text_box"))
     {
         for tag in ["start", "end"] {
-            if let Some(point) = rectangle.find(tag) {
-                if let (Some(x), Some(y)) = (point.get_f64(1), point.get_f64(2)) {
-                    include_point(bounds, x, y);
-                }
+            if let Some(point) = rectangle.find(tag)
+                && let (Some(x), Some(y)) = (point.get_f64(1), point.get_f64(2))
+            {
+                include_point(bounds, x, y);
             }
         }
     }

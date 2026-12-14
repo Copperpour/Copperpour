@@ -3,7 +3,7 @@
 //! and a locked ROW1 via).
 use super::super::pcb_routing_items::tests::*;
 use super::super::pcb_routing_items::Item;
-use copperpour_ipc::gen::kiapi::common::types::LockedState;
+use copperpour_ipc::proto::kiapi::common::types::LockedState;
 use serde_json::{json, Value};
 
 const TOOL: &str = "set_routing_lock";

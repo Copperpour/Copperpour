@@ -113,10 +113,10 @@ fn walk(node: &SexpNode, names: &mut HashSet<String>, ids: &mut HashSet<String>)
             }
             Some(_) => {}
             None => {
-                if let Some(id) = net_id(node) {
-                    if id != "0" {
-                        ids.insert(id.to_string());
-                    }
+                if let Some(id) = net_id(node)
+                    && id != "0"
+                {
+                    ids.insert(id.to_string());
                 }
             }
         }
@@ -216,10 +216,11 @@ pub fn net_ref_for_write(tree: &SexpNode, name: &str) -> Option<NetRef> {
         return Some(NetRef::ByName(name.to_string()));
     }
     fn find_declared_id<'a>(node: &'a SexpNode, name: &str) -> Option<&'a str> {
-        if node.head() == Some("net") && net_name(node) == Some(name) {
-            if let Some(id) = net_id(node) {
-                return Some(id);
-            }
+        if node.head() == Some("net")
+            && net_name(node) == Some(name)
+            && let Some(id) = net_id(node)
+        {
+            return Some(id);
         }
         node.children()?
             .iter()

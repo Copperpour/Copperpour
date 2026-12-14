@@ -134,10 +134,10 @@ pub fn is_relevant_sch_change(path: &Path) -> bool {
 /// For standalone use only: the MCP server resolves through its own
 /// `kicad_install::find_cli`, so its viewer renders with the CLI it reports.
 pub fn resolve_kicad_cli(override_path: Option<String>) -> String {
-    if let Some(p) = override_path {
-        if !p.is_empty() {
-            return p;
-        }
+    if let Some(p) = override_path
+        && !p.is_empty()
+    {
+        return p;
     }
     let candidates: &[&str] = if cfg!(target_os = "windows") {
         &[
@@ -269,19 +269,19 @@ pub fn snapshot_tree(
     // truncated settings. Report the copy error so callers can refuse the
     // render instead, and remove any partial destination first.
     let pro = root.with_extension("kicad_pro");
-    if pro.exists() {
-        if let Some(name) = pro.file_name() {
-            let dest = snap_dir.join(name);
-            let copy = std::fs::create_dir_all(snap_dir)
-                .and_then(|()| std::fs::read(&pro))
-                .and_then(|bytes| std::fs::write(&dest, bytes));
-            if let Err(error) = copy {
-                let _ = std::fs::remove_file(&dest);
-                return Err(format!(
-                    "project snapshot copy failed for '{}': {error}",
-                    dest.display()
-                ));
-            }
+    if pro.exists()
+        && let Some(name) = pro.file_name()
+    {
+        let dest = snap_dir.join(name);
+        let copy = std::fs::create_dir_all(snap_dir)
+            .and_then(|()| std::fs::read(&pro))
+            .and_then(|bytes| std::fs::write(&dest, bytes));
+        if let Err(error) = copy {
+            let _ = std::fs::remove_file(&dest);
+            return Err(format!(
+                "project snapshot copy failed for '{}': {error}",
+                dest.display()
+            ));
         }
     }
     Ok(map)

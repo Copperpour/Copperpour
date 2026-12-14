@@ -6,12 +6,12 @@ use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::{
     board_document, spawn_kicad_holding_board_with_reply_override,
 };
-use copperpour_ipc::gen::kiapi::board::types::{BoardLayer, Net};
-use copperpour_ipc::gen::kiapi::common::commands;
-use copperpour_ipc::gen::kiapi::common::types::{
+use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, Net};
+use copperpour_ipc::proto::kiapi::common::commands;
+use copperpour_ipc::proto::kiapi::common::types::{
     Distance, ItemHeader, ItemRequestStatus, Kiid, Vector2,
 };
-use copperpour_ipc::gen::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
+use copperpour_ipc::proto::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
 use std::sync::{Arc as Shared, Mutex};
 
 const BOARD: &str =

@@ -197,15 +197,15 @@ pub async fn handle_set_drc_severity(
     }
     // Saving the severities the file already holds would rewrite the whole
     // project file for a call that decided nothing.
-    if changed {
-        if let Some(refusal) = crate::tools::pcb_board::write_project_if_unchanged(
+    if changed
+        && let Some(refusal) = crate::tools::pcb_board::write_project_if_unchanged(
             &project,
             "set_drc_severity",
             &read,
             &settings,
-        )? {
-            return Ok(refusal);
-        }
+        )?
+    {
+        return Ok(refusal);
     }
 
     Ok(CallToolResult::json(&json!({

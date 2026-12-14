@@ -9,8 +9,8 @@
 
 use super::text_edit::{footprint_kiid, footprint_mismatches, settle, Settled};
 use super::*;
-use crate::gen::kiapi::board::types as board;
-use crate::gen::kiapi::common::types as common;
+use crate::proto::kiapi::board::types as board;
+use crate::proto::kiapi::common::types as common;
 
 const FOOTPRINT_INSTANCE: &str = "kiapi.board.types.FootprintInstance";
 
@@ -397,19 +397,19 @@ impl KiCadIpcClient {
                     ),
                 });
             }
-            if new_reference != &before.reference {
-                if let Some(other) = inventory.iter().find(|other| {
+            if new_reference != &before.reference
+                && let Some(other) = inventory.iter().find(|other| {
                     footprint_kiid(other) != target_kiid
                         && crate::builders::footprint_reference(other) == new_reference.as_str()
-                }) {
-                    let other_kiid = footprint_kiid(other);
-                    return Ok(IpcFootprintEditOutcome::Blocked {
-                        reason: format!(
-                            "Another footprint on the board (KIID '{other_kiid}') already has \
+                })
+            {
+                let other_kiid = footprint_kiid(other);
+                return Ok(IpcFootprintEditOutcome::Blocked {
+                    reason: format!(
+                        "Another footprint on the board (KIID '{other_kiid}') already has \
                              reference '{new_reference}'. Choose a unique reference"
-                        ),
-                    });
-                }
+                    ),
+                });
             }
         }
 

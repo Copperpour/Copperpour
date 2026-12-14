@@ -120,10 +120,9 @@ fn collect_geometry(node: &SexpNode, output: &mut Vec<(String, f64, f64)>) {
     if matches!(
         node.head(),
         Some("at" | "start" | "mid" | "end" | "center" | "xy")
-    ) {
-        if let (Some(x), Some(y)) = (node.get_f64(1), node.get_f64(2)) {
-            output.push((node.head().unwrap().to_string(), x, y));
-        }
+    ) && let (Some(x), Some(y)) = (node.get_f64(1), node.get_f64(2))
+    {
+        output.push((node.head().unwrap().to_string(), x, y));
     }
     if let Some(children) = node.children() {
         for child in children {
@@ -213,7 +212,7 @@ fn editor_state_observation_reports_real_version_and_honest_capabilities() {
 #[test]
 #[ignore = "requires a running KiCad GUI with its IPC API enabled"]
 fn kicad_reports_an_empty_sheet_path_for_a_board_only_footprint() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use kiapi::common::types::KiCadObjectType as ObjectType;
     use prost::Message;
 
@@ -348,7 +347,7 @@ fn kicad_reports_an_empty_sheet_path_for_a_board_only_footprint() {
 #[test]
 #[ignore = "requires a running KiCad GUI with its IPC API enabled"]
 fn kicad_reports_the_same_reference_for_two_board_only_footprints() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use kiapi::common::types::KiCadObjectType as ObjectType;
     use prost::Message;
     use std::collections::BTreeMap;
@@ -884,7 +883,7 @@ fn verified_trace_delete_round_trips_through_live_kicad() {
 #[test]
 #[ignore = "requires a running KiCad GUI with its IPC API enabled"]
 fn adding_a_zone_creates_it_on_the_live_board() {
-    use copperpour_ipc::gen::kiapi::board::types::{
+    use copperpour_ipc::proto::kiapi::board::types::{
         BoardLayer, IslandRemovalMode, Zone, ZoneConnectionStyle, ZoneType,
     };
     use prost::Message;
@@ -913,7 +912,7 @@ fn adding_a_zone_creates_it_on_the_live_board() {
     // session (nothing here saves the board), so a rerun against the same
     // pcbnew found 4 zones where it asserted 1. Start clean.
     let stale: Vec<String> = client
-        .get_items(copperpour_ipc::gen::kiapi::common::types::KiCadObjectType::KotPcbZone)
+        .get_items(copperpour_ipc::proto::kiapi::common::types::KiCadObjectType::KotPcbZone)
         .expect("pre-test zone query failed")
         .iter()
         .filter_map(|item| Zone::decode(item.value.as_slice()).ok())
@@ -957,7 +956,7 @@ fn adding_a_zone_creates_it_on_the_live_board() {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         loop {
             match client
-                .get_items(copperpour_ipc::gen::kiapi::common::types::KiCadObjectType::KotPcbZone)
+                .get_items(copperpour_ipc::proto::kiapi::common::types::KiCadObjectType::KotPcbZone)
             {
                 Ok(items) => {
                     return items
@@ -1002,7 +1001,7 @@ fn adding_a_zone_creates_it_on_the_live_board() {
     assert_eq!(nodes, points.len(), "KiCad kept a different vertex count");
 
     let settings = match zone.settings.as_ref().expect("zone settings") {
-        copperpour_ipc::gen::kiapi::board::types::zone::Settings::CopperSettings(s) => s,
+        copperpour_ipc::proto::kiapi::board::types::zone::Settings::CopperSettings(s) => s,
         other => panic!("expected copper zone settings, got {other:?}"),
     };
     assert_eq!(

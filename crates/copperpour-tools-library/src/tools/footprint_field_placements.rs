@@ -682,12 +682,11 @@ pub(crate) fn listed_fields(source: &str) -> Vec<serde_json::Value> {
                 .and_then(|node| node.get(2).and_then(SexpNode::as_str).map(str::to_string))
                 .unwrap_or_default();
             let mut entry = json!({ "name": name, "text": text });
-            if let Ok(state) = read_state(block) {
-                if let (Some(entry), serde_json::Value::Object(parts)) =
+            if let Ok(state) = read_state(block)
+                && let (Some(entry), serde_json::Value::Object(parts)) =
                     (entry.as_object_mut(), state.json())
-                {
-                    entry.extend(parts);
-                }
+            {
+                entry.extend(parts);
             }
             entry
         })

@@ -402,13 +402,13 @@ fn selection_error_result(error: anyhow::Error) -> CallToolResult {
         };
         return CallToolResult::error_kind(kind, selection.to_string());
     }
-    if let Some(status) = copperpour_ipc::ApiStatusError::from_error(&error) {
-        if status.is_unsupported() {
-            return unsupported_capability(
-                "selection_observation",
-                "The running KiCad endpoint does not support typed selection observation.",
-            );
-        }
+    if let Some(status) = copperpour_ipc::ApiStatusError::from_error(&error)
+        && status.is_unsupported()
+    {
+        return unsupported_capability(
+            "selection_observation",
+            "The running KiCad endpoint does not support typed selection observation.",
+        );
     }
     unreachable_or_stale(
         error,
@@ -680,13 +680,13 @@ fn selection_mutation_error_result(error: anyhow::Error) -> CallToolResult {
     if copperpour_ipc::IpcSelectionObservationError::from_error(&error).is_some() {
         return selection_error_result(error);
     }
-    if let Some(status) = copperpour_ipc::ApiStatusError::from_error(&error) {
-        if status.is_unsupported() {
-            return unsupported_capability(
-                "selection_mutation",
-                "The running KiCad endpoint does not support typed selection mutation.",
-            );
-        }
+    if let Some(status) = copperpour_ipc::ApiStatusError::from_error(&error)
+        && status.is_unsupported()
+    {
+        return unsupported_capability(
+            "selection_mutation",
+            "The running KiCad endpoint does not support typed selection mutation.",
+        );
     }
     unreachable_or_stale(
         error,
@@ -838,7 +838,7 @@ mod tests {
     use crate::test_support::MockIpcServer;
     use crate::tools::ServerConfig;
     use copperpour_ipc::builders;
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};

@@ -106,12 +106,11 @@ fn read_jsonrpc_response(reader: &mut BufReader<std::process::ChildStdout>, id: 
         if !trimmed.starts_with('{') {
             continue;
         }
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-            if val.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
-                && val.get("id").and_then(Value::as_u64) == Some(id)
-            {
-                return val;
-            }
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed)
+            && val.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+            && val.get("id").and_then(Value::as_u64) == Some(id)
+        {
+            return val;
         }
     }
 }

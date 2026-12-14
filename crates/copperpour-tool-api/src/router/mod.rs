@@ -178,10 +178,10 @@ impl<F: ContextFlavor> ToolRouter<F> {
     /// calls a tool whose toolset hasn't been loaded yet.
     pub fn find_toolset_for_tool(&self, tool_name: &str) -> Option<&'static str> {
         for ts in self.catalogue.all_toolsets() {
-            if let Some(defs) = self.catalogue.tools_for(ts.name) {
-                if defs.iter().any(|d| d.name == tool_name) {
-                    return Some(ts.name);
-                }
+            if let Some(defs) = self.catalogue.tools_for(ts.name)
+                && defs.iter().any(|d| d.name == tool_name)
+            {
+                return Some(ts.name);
             }
         }
         None

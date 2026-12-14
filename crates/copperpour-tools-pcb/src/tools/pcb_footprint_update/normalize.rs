@@ -2,7 +2,7 @@ use super::plan::ChangedDomain;
 use crate::tools::library_footprint::default_thermal_spoke_angle;
 use anyhow::{Context, Result};
 use copperpour_ipc::builders::field_text;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::transform::{rotate_point, within_a_turn};
 use kiapi::common::types::{graphic_shape::Geometry, poly_line_node, Angle, Vector2};
 use prost::Message;
@@ -473,14 +473,12 @@ fn normalized_graphics(
                                         rectangle,
                                     ),
                                 ) = graphic.geometry.as_mut()
-                                {
-                                    if rectangle
+                                    && rectangle
                                         .corner_radius
                                         .as_ref()
                                         .is_some_and(|radius| radius.value_nm == 0)
-                                    {
-                                        rectangle.corner_radius = None;
-                                    }
+                                {
+                                    rectangle.corner_radius = None;
                                 }
                             }
                             shape.encode_to_vec()

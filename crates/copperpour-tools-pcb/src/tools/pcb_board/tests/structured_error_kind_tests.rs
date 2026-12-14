@@ -338,7 +338,7 @@ async fn served_pcb_board_refusals_return_structured_error_kinds() {
 async fn direct_write_gates_and_readback_return_structured_kinds() {
     use crate::test_support::MockIpcServer;
     use board_mock::{ctx_talking_to, spawn_kicad_holding_board};
-    use copperpour_ipc::gen::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
+    use copperpour_ipc::proto::kiapi::common::{ApiResponse, ApiResponseStatus, ApiStatusCode};
 
     let dir = tempfile::tempdir().unwrap();
     let board = mounting_hole_tests::blank_board(dir.path());

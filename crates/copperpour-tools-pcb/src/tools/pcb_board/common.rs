@@ -17,10 +17,10 @@ pub(crate) fn block_tag(block: &str) -> Option<&str> {
 /// circle's `center`, a text's `at`, or a polygon's first vertex.
 pub(in crate::tools) fn block_origin(node: &SexpNode) -> Option<(f64, f64)> {
     for tag in ["start", "center", "at"] {
-        if let Some(point) = node.find(tag) {
-            if let (Some(x), Some(y)) = (point.get_f64(1), point.get_f64(2)) {
-                return Some((x, y));
-            }
+        if let Some(point) = node.find(tag)
+            && let (Some(x), Some(y)) = (point.get_f64(1), point.get_f64(2))
+        {
+            return Some((x, y));
         }
     }
     let xy = node.find("pts")?.find("xy")?;

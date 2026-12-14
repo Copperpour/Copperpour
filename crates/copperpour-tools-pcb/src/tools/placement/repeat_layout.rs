@@ -49,7 +49,7 @@ use crate::tools::{get_path, invalid_arg, require_str, ToolContext, ToolDef};
 use anyhow::Context;
 use copperpour_ipc::builders::{any_is, mm_to_nm, nm_to_mm, pack_any};
 use copperpour_ipc::client::KiCadIpcClient;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::transform::rotate_point;
 use copperpour_ipc::types::IpcFootprintPlacement;
 use copperpour_ipc::PreflightCause;

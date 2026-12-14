@@ -17,32 +17,32 @@ const SAVED_BOARD_WITH_R1: &str = "(kicad_pcb\n\
 
 fn live_pad(number: &str, x: f64, y: f64, net: &str) -> prost_types::Any {
     copperpour_ipc::builders::pack_any(
-        &copperpour_ipc::gen::kiapi::board::types::Pad {
-            id: Some(copperpour_ipc::gen::kiapi::common::types::Kiid {
+        &copperpour_ipc::proto::kiapi::board::types::Pad {
+            id: Some(copperpour_ipc::proto::kiapi::common::types::Kiid {
                 value: "22222222-2222-2222-2222-222222222222".to_string(),
             }),
             number: number.to_string(),
-            r#type: copperpour_ipc::gen::kiapi::board::types::PadType::PtSmd as i32,
+            r#type: copperpour_ipc::proto::kiapi::board::types::PadType::PtSmd as i32,
             position: Some(copperpour_ipc::builders::vec2(x, y)),
-            net: Some(copperpour_ipc::gen::kiapi::board::types::Net {
+            net: Some(copperpour_ipc::proto::kiapi::board::types::Net {
                 code: None,
                 name: net.to_string(),
             }),
-            pad_stack: Some(copperpour_ipc::gen::kiapi::board::types::PadStack {
+            pad_stack: Some(copperpour_ipc::proto::kiapi::board::types::PadStack {
                 layers: vec![
-                    copperpour_ipc::gen::kiapi::board::types::BoardLayer::BlFCu as i32,
-                    copperpour_ipc::gen::kiapi::board::types::BoardLayer::BlFPaste as i32,
-                    copperpour_ipc::gen::kiapi::board::types::BoardLayer::BlFMask as i32,
+                    copperpour_ipc::proto::kiapi::board::types::BoardLayer::BlFCu as i32,
+                    copperpour_ipc::proto::kiapi::board::types::BoardLayer::BlFPaste as i32,
+                    copperpour_ipc::proto::kiapi::board::types::BoardLayer::BlFMask as i32,
                 ],
-                copper_layers: vec![copperpour_ipc::gen::kiapi::board::types::PadStackLayer {
-                    layer: copperpour_ipc::gen::kiapi::board::types::BoardLayer::BlFCu as i32,
-                    shape: copperpour_ipc::gen::kiapi::board::types::PadStackShape::PssRoundrect
+                copper_layers: vec![copperpour_ipc::proto::kiapi::board::types::PadStackLayer {
+                    layer: copperpour_ipc::proto::kiapi::board::types::BoardLayer::BlFCu as i32,
+                    shape: copperpour_ipc::proto::kiapi::board::types::PadStackShape::PssRoundrect
                         as i32,
                     size: Some(copperpour_ipc::builders::vec2(2.432, 1.524)),
                     corner_rounding_ratio: 0.25,
                     ..Default::default()
                 }],
-                angle: Some(copperpour_ipc::gen::kiapi::common::types::Angle {
+                angle: Some(copperpour_ipc::proto::kiapi::common::types::Angle {
                     value_degrees: 105.0,
                 }),
                 ..Default::default()
@@ -54,7 +54,7 @@ fn live_pad(number: &str, x: f64, y: f64, net: &str) -> prost_types::Any {
 }
 
 fn live_custom_stack_pad(number: &str, x: f64, y: f64) -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi::board::types::{
+    use copperpour_ipc::proto::kiapi::board::types::{
         BoardLayer, DrillProperties, DrillShape, Pad, PadStack, PadStackLayer, PadStackShape,
         PadType,
     };
@@ -103,7 +103,7 @@ fn live_custom_stack_pad(number: &str, x: f64, y: f64) -> prost_types::Any {
                     shape: DrillShape::DsOblong as i32,
                     ..Default::default()
                 }),
-                angle: Some(copperpour_ipc::gen::kiapi::common::types::Angle {
+                angle: Some(copperpour_ipc::proto::kiapi::common::types::Angle {
                     value_degrees: 37.0,
                 }),
                 ..Default::default()
@@ -115,7 +115,7 @@ fn live_custom_stack_pad(number: &str, x: f64, y: f64) -> prost_types::Any {
 }
 
 fn live_footprint(reference: &str, pads: Vec<prost_types::Any>) -> prost_types::Any {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     copperpour_ipc::builders::pack_any(
         &kiapi::board::types::FootprintInstance {
             position: Some(copperpour_ipc::builders::vec2(100.0, 100.0)),
@@ -146,7 +146,7 @@ fn spawn_kicad_holding(
     board: &Path,
     items: Vec<prost_types::Any>,
 ) -> crate::test_support::MockIpcServer {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let board = board.to_string_lossy().to_string();
     crate::test_support::MockIpcServer::spawn("component-items", move |request| {
@@ -595,7 +595,7 @@ fn spawn_kicad_with_inventory_reply(
     board: &std::path::Path,
     reply: FootprintInventoryReply,
 ) -> crate::test_support::MockIpcServer {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let board = board.to_string_lossy().to_string();
     crate::test_support::MockIpcServer::spawn("pad-inventory-evidence", move |request| {
@@ -874,7 +874,7 @@ fn spawn_counting_kicad(
     crate::test_support::MockIpcServer,
     std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let asked = std::sync::Arc::new(AtomicUsize::new(0));

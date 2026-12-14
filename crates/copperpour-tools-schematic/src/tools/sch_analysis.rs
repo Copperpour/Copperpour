@@ -309,10 +309,10 @@ async fn handle_list_nets(
 /// takes. A power symbol's pseudo-label carries the symbol's UUID, and deleting
 /// by that removes the symbol, so its entry gets none.
 fn label_entry(label: &Label, mut fields: serde_json::Value) -> serde_json::Value {
-    if label.kind != LabelKind::PowerSymbol {
-        if let Some(uuid) = &label.uuid {
-            fields["uuid"] = json!(uuid);
-        }
+    if label.kind != LabelKind::PowerSymbol
+        && let Some(uuid) = &label.uuid
+    {
+        fields["uuid"] = json!(uuid);
     }
     fields
 }
@@ -353,14 +353,13 @@ async fn handle_list_labels(
             "net": net, "type": kind, "x": x, "y": y,
             "rotation": rotation, "uuid": uuid,
         });
-        if kind != "NetLabel" {
-            if let Some(shape) = node
+        if kind != "NetLabel"
+            && let Some(shape) = node
                 .find("shape")
                 .and_then(|s| s.get(1))
                 .and_then(SexpNode::as_str)
-            {
-                entry["shape"] = json!(shape);
-            }
+        {
+            entry["shape"] = json!(shape);
         }
         labels.push(entry);
     }
@@ -1186,20 +1185,20 @@ async fn handle_find_single_pin_nets(
             continue;
         }
         let mut cross_sheet_unverified = named.cross_sheet_unverified;
-        if joins_globally(named) {
-            if let Some(pins) = project.get_or_insert_with(|| project_pins(&sch_path)) {
-                // This sheet's pin is in the design once per placement of
-                // this sheet, as every other sheet's pins are.
-                let here = usize::from(reached.is_some()) * pins.own_instances;
-                let elsewhere = pins.elsewhere.get(*net).copied().unwrap_or(0);
-                if here + elsewhere >= 2 {
-                    resolved.push(net);
-                    continue;
-                }
-                // Checked project-wide; only a hierarchical label can still
-                // carry it somewhere this did not look.
-                cross_sheet_unverified = named.kinds.contains("HierarchicalLabel");
+        if joins_globally(named)
+            && let Some(pins) = project.get_or_insert_with(|| project_pins(&sch_path))
+        {
+            // This sheet's pin is in the design once per placement of
+            // this sheet, as every other sheet's pins are.
+            let here = usize::from(reached.is_some()) * pins.own_instances;
+            let elsewhere = pins.elsewhere.get(*net).copied().unwrap_or(0);
+            if here + elsewhere >= 2 {
+                resolved.push(net);
+                continue;
             }
+            // Checked project-wide; only a hierarchical label can still
+            // carry it somewhere this did not look.
+            cross_sheet_unverified = named.kinds.contains("HierarchicalLabel");
         }
         let pins: Vec<serde_json::Value> = reached.map(Connection::to_json).into_iter().collect();
         singles.push(json!({

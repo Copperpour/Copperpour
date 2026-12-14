@@ -425,11 +425,11 @@ fn gate(
         properties::sheet_changes((before, old), (after, new), &mut reasons);
     }
     reasons.extend(snapshot_net_changes(before, after, &approved, comparison));
-    if reasons.is_empty() {
-        if let Some((old, new)) = &sources {
-            properties::uncertain_changes((old, new), project_variables(), &mut reasons);
-            library::append_changes((before, &was), (after, &now), &mut reasons);
-        }
+    if reasons.is_empty()
+        && let Some((old, new)) = &sources
+    {
+        properties::uncertain_changes((old, new), project_variables(), &mut reasons);
+        library::append_changes((before, &was), (after, &now), &mut reasons);
     }
     reasons
 }

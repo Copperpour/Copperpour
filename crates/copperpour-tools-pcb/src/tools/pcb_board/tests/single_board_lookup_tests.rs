@@ -9,7 +9,7 @@
 use super::*;
 use crate::test_support::MockIpcServer;
 use crate::tools::pcb_board::board_mock::ctx_talking_to;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use kiapi::common::types::DocumentSpecifier;
 use prost::Message;
 use std::sync::atomic::{AtomicUsize, Ordering};

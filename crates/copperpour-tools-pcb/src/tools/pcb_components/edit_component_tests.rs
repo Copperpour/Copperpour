@@ -2,7 +2,7 @@
 //! stock `C_0603_1608Metric` (`c_0603_loaded_front_0.ipc.bin`).
 
 use super::*;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use std::sync::{Arc, Mutex};
 
 const C_0603: &[u8] =

@@ -239,11 +239,10 @@ fn graphic_stroke_styles_plan_apply_and_verify_on_readback() {
                 .as_mut()
                 .and_then(|s| s.attributes.as_mut())
                 .and_then(|a| a.stroke.as_mut())
+                && stroke.style == StrokeLineStyle::SlsDash as i32
             {
-                if stroke.style == StrokeLineStyle::SlsDash as i32 {
-                    stroke.style = StrokeLineStyle::SlsSolid as i32;
-                    mutated = true;
-                }
+                stroke.style = StrokeLineStyle::SlsSolid as i32;
+                mutated = true;
             }
             *item = builders::pack_any(&shape, "kiapi.board.types.BoardGraphicShape");
         }

@@ -1225,7 +1225,7 @@ where
     T: Send + 'static,
     F: FnOnce(
             &copperpour_ipc::client::KiCadIpcClient,
-            copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+            copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
         ) -> anyhow::Result<T>
         + Send
         + 'static,
@@ -1308,10 +1308,10 @@ impl BoardEditorAbsence {
     fn from_error(error: &anyhow::Error) -> Option<Self> {
         let status = copperpour_ipc::ApiStatusError::from_error(error)?;
         let code =
-            |code: copperpour_ipc::gen::kiapi::common::ApiStatusCode| status.code == code as i32;
-        if code(copperpour_ipc::gen::kiapi::common::ApiStatusCode::AsUnhandled) {
+            |code: copperpour_ipc::proto::kiapi::common::ApiStatusCode| status.code == code as i32;
+        if code(copperpour_ipc::proto::kiapi::common::ApiStatusCode::AsUnhandled) {
             Some(Self::NoPcbEditor)
-        } else if code(copperpour_ipc::gen::kiapi::common::ApiStatusCode::AsUnimplemented) {
+        } else if code(copperpour_ipc::proto::kiapi::common::ApiStatusCode::AsUnimplemented) {
             Some(Self::OpenDocumentsUnimplemented)
         } else {
             None
@@ -1322,7 +1322,7 @@ impl BoardEditorAbsence {
 pub struct BoundCandidate {
     pub address: String,
     client: copperpour_ipc::client::KiCadIpcClient,
-    document: copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+    document: copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
 }
 
 pub enum AmbiguousBoardResolution {
@@ -1549,7 +1549,7 @@ where
     T: Send + 'static,
     F: FnOnce(
             &copperpour_ipc::client::KiCadIpcClient,
-            copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+            copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
         ) -> anyhow::Result<T>
         + Send
         + 'static,
@@ -1566,16 +1566,14 @@ where
     let mut preferred = None;
     // Ping is only discovery evidence. Give an explicit editor selection the
     // first exact-board check even if the cached Ping preferred a sibling.
-    if origin != IpcEndpointOrigin::Startup {
-        if let Some(address) = &selected {
-            if let Some(index) = alternatives
-                .iter()
-                .position(|candidate| candidate == address)
-            {
-                alternatives[index] = endpoint.address().to_owned();
-                endpoint = IpcEndpoint::Address(address.clone());
-            }
-        }
+    if origin != IpcEndpointOrigin::Startup
+        && let Some(address) = &selected
+        && let Some(index) = alternatives
+            .iter()
+            .position(|candidate| candidate == address)
+    {
+        alternatives[index] = endpoint.address().to_owned();
+        endpoint = IpcEndpoint::Address(address.clone());
     }
     // A discovered route is not exact-board evidence for its siblings.
     if origin == IpcEndpointOrigin::DetectedNow && selected.is_none() && !alternatives.is_empty() {

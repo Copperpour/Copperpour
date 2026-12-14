@@ -172,10 +172,8 @@ pub async fn handle_batch_connect_to_net(
             Some(sch) if stub_length > 0.0 => !has_wire(sch, (px, py), (lx, ly)),
             _ => false,
         };
-        if needs_wire {
-            if let Some(sch) = sch.as_mut() {
-                add_stub_wire(sch, &exit_points, (px, py), (lx, ly));
-            }
+        if needs_wire && let Some(sch) = sch.as_mut() {
+            add_stub_wire(sch, &exit_points, (px, py), (lx, ly));
         }
         if needs_label {
             if let Some(sch) = sch.as_mut() {

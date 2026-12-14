@@ -663,7 +663,7 @@ impl<'a> Comparison<'a> {
 
 fn net_name_inputs<'a>(
     source: &Inputs<'a>,
-) -> impl Iterator<Item = (Vec<&'a SexpNode>, Fields<'a>)> {
+) -> impl Iterator<Item = (Vec<&'a SexpNode>, Fields<'a>)> + use<'a> {
     let version = source.version;
     possible_inputs(source.tree).filter_map(move |node| match node.head() {
         Some(

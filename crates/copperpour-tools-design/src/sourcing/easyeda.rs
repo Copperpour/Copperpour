@@ -36,14 +36,12 @@ pub(crate) async fn fetch_easyeda_bundle(lcsc_id: &str) -> anyhow::Result<serde_
     let cache_file = cache_dir
         .as_ref()
         .map(|dir| dir.join(format!("{clean_id}.json")));
-    if let Some(cache_file) = cache_file.as_ref().filter(|file| file.is_file()) {
-        if let Ok(content) = std::fs::read_to_string(cache_file) {
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) {
-                if json.get("dataStr").is_some() {
-                    return Ok(json);
-                }
-            }
-        }
+    if let Some(cache_file) = cache_file.as_ref().filter(|file| file.is_file())
+        && let Ok(content) = std::fs::read_to_string(cache_file)
+        && let Ok(json) = serde_json::from_str::<serde_json::Value>(&content)
+        && json.get("dataStr").is_some()
+    {
+        return Ok(json);
     }
 
     let client = reqwest::Client::builder()
@@ -63,15 +61,13 @@ pub(crate) async fn fetch_easyeda_bundle(lcsc_id: &str) -> anyhow::Result<serde_
             .header("Accept", "application/json")
             .send()
             .await
+            && resp.status().is_success()
+            && let Ok(json) = resp.json::<serde_json::Value>().await
+            && json["success"].as_bool() == Some(true)
+            && json.get("result").is_some()
         {
-            if resp.status().is_success() {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    if json["success"].as_bool() == Some(true) && json.get("result").is_some() {
-                        body = Some(json["result"].clone());
-                        break;
-                    }
-                }
-            }
+            body = Some(json["result"].clone());
+            break;
         }
     }
 

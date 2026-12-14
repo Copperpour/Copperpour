@@ -29,7 +29,7 @@ use crate::tools::{
 };
 use copperpour_ipc::builders::nm_to_mm;
 use copperpour_ipc::client::{FootprintTargetError, KiCadIpcClient, TextTargetError};
-use copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier;
+use copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier;
 use copperpour_ipc::{
     IpcBoardTextItem, IpcBox2, IpcFootprintField, IpcFootprintFieldSlot, IpcHorizontalAlignment,
     IpcTextEdit, IpcTextEditOutcome, IpcTextState, IpcVerticalAlignment,
@@ -280,13 +280,13 @@ fn positive_length_nm(
     if mm <= 0.0 {
         return Err(invalid_arg(key, "must be greater than zero"));
     }
-    if let Some(max_mm) = max_mm {
-        if mm > max_mm {
-            return Err(invalid_arg(
-                key,
-                &format!("must not exceed {max_mm} mm, KiCad's largest text size"),
-            ));
-        }
+    if let Some(max_mm) = max_mm
+        && mm > max_mm
+    {
+        return Err(invalid_arg(
+            key,
+            &format!("must not exceed {max_mm} mm, KiCad's largest text size"),
+        ));
     }
     let nm = mm_to_nm(key, mm)?;
     if nm < 1 {
@@ -803,12 +803,13 @@ fn variable_tokens(text: &str) -> BTreeSet<&str> {
     let bytes = text.as_bytes();
     let mut index = 0;
     while index + 1 < bytes.len() {
-        if (bytes[index] == b'$' || bytes[index] == b'@') && bytes[index + 1] == b'{' {
-            if let Some(close) = text[index..].find('}') {
-                tokens.insert(&text[index..index + close + 1]);
-                index += close + 1;
-                continue;
-            }
+        if (bytes[index] == b'$' || bytes[index] == b'@')
+            && bytes[index + 1] == b'{'
+            && let Some(close) = text[index..].find('}')
+        {
+            tokens.insert(&text[index..index + close + 1]);
+            index += close + 1;
+            continue;
         }
         index += 1;
     }
@@ -982,10 +983,9 @@ async fn handle_edit_footprint_field(
     let mut extra = Map::new();
     extra.insert("reference".into(), json!(reference));
     extra.insert("field".into(), json!(slot.as_str()));
-    if mirror_auto {
-        if let Some(report) = mirror_auto_report(&outcome, |field| field.state.as_ref()) {
-            extra.insert("mirror".into(), report);
-        }
+    if mirror_auto && let Some(report) = mirror_auto_report(&outcome, |field| field.state.as_ref())
+    {
+        extra.insert("mirror".into(), report);
     }
     Ok(edit_outcome_result(
         outcome,
@@ -1091,10 +1091,8 @@ async fn handle_edit_board_text(
     let mut extra = Map::new();
     extra.insert("uuid".into(), json!(uuid));
     extra.insert("text_check".into(), json!(text_check));
-    if mirror_auto {
-        if let Some(report) = mirror_auto_report(&outcome, |text| text.state.as_ref()) {
-            extra.insert("mirror".into(), report);
-        }
+    if mirror_auto && let Some(report) = mirror_auto_report(&outcome, |text| text.state.as_ref()) {
+        extra.insert("mirror".into(), report);
     }
     Ok(edit_outcome_result(
         outcome,
@@ -1488,7 +1486,7 @@ mod tests {
 
     // ─── Served dispatch against a KiCad double ──────────────────────────────
 
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
     use std::sync::{Arc, Mutex};
 

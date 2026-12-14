@@ -5,7 +5,7 @@ use super::*;
 use crate::tools::pcb_board::board_mock::{
     board_document, ctx_talking_to, spawn_kicad_holding_board,
 };
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use kiapi::common::types::DocumentSpecifier;
 use prost::Message;
 use std::path::Path;

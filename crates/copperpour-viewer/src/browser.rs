@@ -224,23 +224,21 @@ impl BrowserViewer {
     /// Wait for the render worker (including a cancelled CLI) and HTTP server.
     pub async fn shutdown(mut self) {
         self.request_shutdown();
-        if let Some(mut worker) = self.worker.take() {
-            if tokio::time::timeout(Duration::from_secs(3), &mut worker)
+        if let Some(mut worker) = self.worker.take()
+            && tokio::time::timeout(Duration::from_secs(3), &mut worker)
                 .await
                 .is_err()
-            {
-                worker.abort();
-                let _ = worker.await;
-            }
+        {
+            worker.abort();
+            let _ = worker.await;
         }
-        if let Some(mut server) = self.server.take() {
-            if tokio::time::timeout(Duration::from_secs(3), &mut server)
+        if let Some(mut server) = self.server.take()
+            && tokio::time::timeout(Duration::from_secs(3), &mut server)
                 .await
                 .is_err()
-            {
-                server.abort();
-                let _ = server.await;
-            }
+        {
+            server.abort();
+            let _ = server.await;
         }
     }
 }
@@ -2153,12 +2151,11 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
     async fn wait_for_pidfile(pidfile: &Path, deadline: Duration) -> Result<u32, String> {
         tokio::time::timeout(deadline, async {
             loop {
-                if let Ok(contents) = std::fs::read_to_string(pidfile) {
-                    if let Ok(pid) = contents.trim().parse::<u32>() {
-                        if pid > 0 {
-                            return pid;
-                        }
-                    }
+                if let Ok(contents) = std::fs::read_to_string(pidfile)
+                    && let Ok(pid) = contents.trim().parse::<u32>()
+                    && pid > 0
+                {
+                    return pid;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -2199,10 +2196,10 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><text>%d</t
         let pid = child.id();
         tokio::time::timeout(RENDERER_TEST_TIMEOUT, async {
             loop {
-                if let Ok(stat) = read_proc_stat(pid) {
-                    if proc_stat_state(&stat) == Some(b'Z') {
-                        break;
-                    }
+                if let Ok(stat) = read_proc_stat(pid)
+                    && proc_stat_state(&stat) == Some(b'Z')
+                {
+                    break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }

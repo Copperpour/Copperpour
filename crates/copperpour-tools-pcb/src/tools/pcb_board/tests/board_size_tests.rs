@@ -147,7 +147,7 @@ async fn a_curved_outline_refuses_and_the_file_is_untouched() {
 /// geometry is reported by kind (#244's type-URL rule applied here).
 #[test]
 fn partitioning_live_shapes_is_layer_and_type_exact() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let edge_segment = builders::pack_any(
         &builders::board_segment("Edge.Cuts", 0.05, 0.0, 0.0, 20.0, 0.0),

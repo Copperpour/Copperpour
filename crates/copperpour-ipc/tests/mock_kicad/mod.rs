@@ -10,7 +10,7 @@
 #![allow(dead_code)]
 
 use copperpour_ipc::builders;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use prost::Message;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

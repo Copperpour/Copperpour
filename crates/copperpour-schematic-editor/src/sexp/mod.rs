@@ -16,10 +16,10 @@ impl SexpNode {
     // ---- structural ---------------------------------------------------------
 
     pub fn tag(&self) -> Option<&str> {
-        if let SexpNode::List(c) = self {
-            if let Some(SexpNode::Atom(s)) = c.first() {
-                return Some(s.as_str());
-            }
+        if let SexpNode::List(c) = self
+            && let Some(SexpNode::Atom(s)) = c.first()
+        {
+            return Some(s.as_str());
         }
         None
     }

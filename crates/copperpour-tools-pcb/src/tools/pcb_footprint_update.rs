@@ -7,7 +7,7 @@ use crate::tools::pcb_board::{attempt_ipc_write_in, BoardWrite};
 use crate::tools::{ToolContext, ToolDef};
 use anyhow::Result;
 use copperpour_ipc::client::{IpcOutcomeUnknown, KiCadIpcClient};
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::IpcKiCadVersion;
 use copperpour_sexp::layers::CopperStack;
 use serde_json::json;

@@ -87,11 +87,11 @@ pub struct Property {
 /// that will not parse is left exactly as it was.
 pub fn translate_field_ats(nodes: &mut [SexpNode], dx: f64, dy: f64) {
     for node in nodes {
-        if node.tag() == Some("at") {
-            if let Some(mut at) = At::from_sexp(node) {
-                at.translate(dx, dy);
-                *node = at.to_sexp();
-            }
+        if node.tag() == Some("at")
+            && let Some(mut at) = At::from_sexp(node)
+        {
+            at.translate(dx, dy);
+            *node = at.to_sexp();
         }
     }
 }

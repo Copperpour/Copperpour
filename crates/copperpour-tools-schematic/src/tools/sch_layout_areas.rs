@@ -336,16 +336,16 @@ fn compare_view<'a>(
             new_area,
             same_inputs,
         );
-        if was_flag.is_none() || now_flag.is_none() || was_flag != now_flag {
-            if let Some(source) = old_area.or(new_area) {
-                let detail = match source {
-                    Effect::Unknown(uuid) => {
-                        format!("has unknown effective attribute {name} (rule area {uuid})")
-                    }
-                    Effect::Known(uuid) => format!("changed attribute {name} (rule area {uuid})"),
-                };
-                emit(reasons, detail);
-            }
+        if (was_flag.is_none() || now_flag.is_none() || was_flag != now_flag)
+            && let Some(source) = old_area.or(new_area)
+        {
+            let detail = match source {
+                Effect::Unknown(uuid) => {
+                    format!("has unknown effective attribute {name} (rule area {uuid})")
+                }
+                Effect::Known(uuid) => format!("changed attribute {name} (rule area {uuid})"),
+            };
+            emit(reasons, detail);
         }
     }
     let mut unknown = None;

@@ -226,10 +226,10 @@ fn is_orphaned_body(path: &Path) -> bool {
 }
 
 fn remove_quietly(path: &Path) {
-    if let Err(err) = std::fs::remove_file(path) {
-        if err.kind() != std::io::ErrorKind::NotFound {
-            debug!(path = %path.display(), %err, "could not remove run record body");
-        }
+    if let Err(err) = std::fs::remove_file(path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        debug!(path = %path.display(), %err, "could not remove run record body");
     }
 }
 

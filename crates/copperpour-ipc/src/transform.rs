@@ -11,7 +11,7 @@
 //! would apply natively (`FOOTPRINT::SetPosition` / `SetOrientation`).
 
 use crate::client::{PreflightCause, PreflightRefusal};
-use crate::gen::kiapi;
+use crate::proto::kiapi;
 use anyhow::Result;
 use kiapi::board::types as board;
 use kiapi::common::types as common;
@@ -162,10 +162,10 @@ fn xform_board_text(bt: &mut board::BoardText, xf: &Xform) {
 }
 
 fn xform_field(f: &mut Option<board::Field>, xf: &Xform) {
-    if let Some(field) = f.as_mut() {
-        if let Some(text) = field.text.as_mut() {
-            xform_board_text(text, xf);
-        }
+    if let Some(field) = f.as_mut()
+        && let Some(text) = field.text.as_mut()
+    {
+        xform_board_text(text, xf);
     }
 }
 

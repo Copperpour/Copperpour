@@ -1267,10 +1267,10 @@ mod imp {
         path: &Path,
         updates: &[(&str, bool)],
     ) -> anyhow::Result<()> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
         }
         let is_json = path.extension().and_then(|e| e.to_str()) == Some("json");
         let existing = match std::fs::read_to_string(path) {
@@ -1538,10 +1538,8 @@ mod imp {
             match self.send_payload(&report.payload, Some(&report.signature)) {
                 Ok(event_id) => Ok(event_id),
                 Err(err) => {
-                    if inserted {
-                        if let Ok(mut set) = self.session_sent_signatures.lock() {
-                            set.remove(&report.signature);
-                        }
+                    if inserted && let Ok(mut set) = self.session_sent_signatures.lock() {
+                        set.remove(&report.signature);
                     }
                     Err(err)
                 }
@@ -1685,10 +1683,12 @@ mod imp {
                     .lock()
                     .map(|mut set| set.insert(signature.to_string()))
                     .unwrap_or(false);
-                if is_new && self.send_payload(&payload, Some(signature)).is_ok() && flush_on_send {
-                    if let Some(client) = self.sentry_client() {
-                        client.flush(Some(std::time::Duration::from_secs(1)));
-                    }
+                if is_new
+                    && self.send_payload(&payload, Some(signature)).is_ok()
+                    && flush_on_send
+                    && let Some(client) = self.sentry_client()
+                {
+                    client.flush(Some(std::time::Duration::from_secs(1)));
                 }
                 return None;
             }

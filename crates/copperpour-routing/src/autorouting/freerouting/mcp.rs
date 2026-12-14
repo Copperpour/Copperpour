@@ -430,10 +430,10 @@ fn validate_inputs(
         )
         .into());
     }
-    if let Some(max_passes) = settings.max_passes {
-        if !(1..=100).contains(&max_passes) {
-            bail!("max_passes must be between 1 and 100");
-        }
+    if let Some(max_passes) = settings.max_passes
+        && !(1..=100).contains(&max_passes)
+    {
+        bail!("max_passes must be between 1 and 100");
     }
     if settings.poll_interval < Duration::from_secs(2)
         || settings.poll_interval > Duration::from_secs(5)
@@ -524,15 +524,14 @@ async fn check_route_java(jar: &Path, java: &Path) -> Result<()> {
         // Let the real Freerouting launch report its own failure, if any.
         _ => None,
     };
-    if let Some(found) = found {
-        if let Some(required) =
+    if let Some(found) = found
+        && let Some(required) =
             crate::java_runtime::required_java_release(jar).filter(|required| found < *required)
-        {
-            return Err(InputRefused::java_prerequisite(super::old_java_message(
-                java, found, required,
-            ))
-            .into());
-        }
+    {
+        return Err(InputRefused::java_prerequisite(super::old_java_message(
+            java, found, required,
+        ))
+        .into());
     }
     Ok(())
 }
@@ -550,10 +549,10 @@ pub(crate) fn negative_settings_sent(settings: &RouteSettings) -> Vec<(String, N
     // anything else in the named settings replaces the whole router_settings
     // value at that path.
     fn walk(value: &Value, named: Option<&Value>, path: &str, out: &mut Vec<(String, Number)>) {
-        if let Some(named) = named {
-            if !(named.is_object() && value.is_object()) {
-                return;
-            }
+        if let Some(named) = named
+            && !(named.is_object() && value.is_object())
+        {
+            return;
         }
         match value {
             Value::Object(map) => {
@@ -1592,11 +1591,11 @@ impl LocalMcpClient {
 
     async fn close(mut self) -> String {
         let _ = self.stdin.shutdown().await;
-        if let Some(mut child) = self.child.take() {
-            if timeout(SHUTDOWN_TIMEOUT, child.wait()).await.is_err() {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-            }
+        if let Some(mut child) = self.child.take()
+            && timeout(SHUTDOWN_TIMEOUT, child.wait()).await.is_err()
+        {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
         }
         match self.stderr_task.take() {
             Some(task) => task.await.unwrap_or_default(),
@@ -1668,10 +1667,9 @@ fn find_string(value: &Value, keys: &[&str]) -> Option<String> {
                 if keys
                     .iter()
                     .any(|candidate| key.eq_ignore_ascii_case(candidate))
+                    && let Some(value) = value.as_str()
                 {
-                    if let Some(value) = value.as_str() {
-                        return Some(value.to_string());
-                    }
+                    return Some(value.to_string());
                 }
             }
             object.values().find_map(|value| find_string(value, keys))
@@ -2993,25 +2991,50 @@ done"#,
     }
 
     /// The count `route_response` decides on comes from the job's own lines
-    /// in Freerouting's log, read when the job ends.
+    /// in Freerouting's log, read when the job ends. Run in a child process,
+    /// since `FREEROUTING_LOG` is process-wide.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_completed_job_reports_the_unrouted_count_from_its_log() {
+        const CHILD: &str = "COPPERPOUR_TEST_FREEROUTING_LOG_UNROUTED_CHILD";
         let temp = tempfile::tempdir().unwrap();
-        let dsn = temp.path().join("board.dsn");
-        let temporary = temp.path().join("board.ses.tmp");
-        let log = temp.path().join("freerouting.log");
-        std::fs::write(&dsn, "(pcb board)").unwrap();
-        // A job id no other test uses: FREEROUTING_LOG is process-wide, and
-        // the other scripted jobs' tags find no line of theirs here.
-        std::fs::write(
-            &log,
-            "\
+        let log = match std::env::var_os(CHILD) {
+            None => {
+                let log = temp.path().join("freerouting.log");
+                // A job id no other test uses: only this child sets FREEROUTING_LOG,
+                // and other jobs' tags find no line of theirs here.
+                std::fs::write(
+                    &log,
+                    "\
 2026-10-29 17:52:37.907 INFO   [BEEF01] Auto-routing pass #29 on board 'a' was completed in 17.53 seconds with score 944.89 (5 unrouted and 0 violations), using 1.00 CPU seconds.
 2026-10-29 17:52:39.000 INFO   [BEEF01] Auto-routing pass #30 on board 'a' was completed in 17.53 seconds with score 950.12 (3 unrouted and 0 violations), using 1.00 CPU seconds.
 ",
-        )
-        .unwrap();
+                )
+                .unwrap();
+                let module = module_path!().split_once("::").expect("crate::module").1;
+                let test =
+                    format!("{module}::a_completed_job_reports_the_unrouted_count_from_its_log");
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", test.as_str(), "--nocapture"])
+                    .env(CHILD, "1")
+                    .env("FREEROUTING_LOG", &log)
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("1 passed"),
+                    "{stdout}\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                return;
+            }
+            Some(_) => PathBuf::from(
+                std::env::var_os("FREEROUTING_LOG").expect("parent sets FREEROUTING_LOG"),
+            ),
+        };
+        let dsn = temp.path().join("board.dsn");
+        let temporary = temp.path().join("board.ses.tmp");
+        std::fs::write(&dsn, "(pcb board)").unwrap();
         let script = temp.path().join("server.sh");
         std::fs::write(
             &script,
@@ -3051,20 +3074,13 @@ done
             overall_timeout: Duration::from_secs(30),
         };
 
-        let previous = std::env::var_os("FREEROUTING_LOG");
-        std::env::set_var("FREEROUTING_LOG", &log);
         let evidence = timeout(
             Duration::from_secs(20),
             run_state_machine(&mut client, &dsn, &temporary, &settings, Instant::now()),
         )
-        .await;
-        match previous {
-            Some(value) => std::env::set_var("FREEROUTING_LOG", value),
-            None => std::env::remove_var("FREEROUTING_LOG"),
-        }
-        let evidence = evidence
-            .expect("the scripted job ends")
-            .expect("the routed board is kept");
+        .await
+        .expect("the scripted job ends")
+        .expect("the routed board is kept");
         client.close().await;
 
         assert_eq!(evidence.final_state, "COMPLETED");
@@ -4417,15 +4433,18 @@ done"#,
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let previous = std::env::var_os("JAVA_HOME");
-        std::env::set_var("JAVA_HOME", temp.join("jdk"));
+        // SAFETY: serialized by `JAVA_ENV_LOCK` held across this block.
+        unsafe { std::env::set_var("JAVA_HOME", temp.join("jdk")) };
         let result = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
             .block_on(run);
         match previous {
-            Some(value) => std::env::set_var("JAVA_HOME", value),
-            None => std::env::remove_var("JAVA_HOME"),
+            // SAFETY: serialized by `JAVA_ENV_LOCK` held across this block.
+            Some(value) => unsafe { std::env::set_var("JAVA_HOME", value) },
+            // SAFETY: serialized by `JAVA_ENV_LOCK` held across this block.
+            None => unsafe { std::env::remove_var("JAVA_HOME") },
         }
         result
     }

@@ -1396,18 +1396,18 @@ async fn handle_get_datasheet_url(
         .build()?;
 
     // Try LCSC API with lcsc_id first
-    if let Some(id) = lcsc_id {
-        if let Some(ds_url) = datasheet_url(&client, args, id).await {
-            let mut body = json!({
-                "lcsc_id": id,
-                "datasheet_url": ds_url,
-                "source": "lcsc_api"
-            });
-            if let Some(error) = &local_catalog_error {
-                body["local_catalog_error"] = json!(error);
-            }
-            return Ok(CallToolResult::text(serde_json::to_string(&body).unwrap()));
+    if let Some(id) = lcsc_id
+        && let Some(ds_url) = datasheet_url(&client, args, id).await
+    {
+        let mut body = json!({
+            "lcsc_id": id,
+            "datasheet_url": ds_url,
+            "source": "lcsc_api"
+        });
+        if let Some(error) = &local_catalog_error {
+            body["local_catalog_error"] = json!(error);
         }
+        return Ok(CallToolResult::text(serde_json::to_string(&body).unwrap()));
     }
 
     // Both sources missed — say which were tried, not just that the answer

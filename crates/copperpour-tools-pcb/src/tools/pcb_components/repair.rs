@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 pub(super) fn footprint_instance_reference(
-    footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+    footprint: &copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
 ) -> String {
     footprint
         .reference_field
@@ -28,8 +28,8 @@ pub(super) fn footprint_instance_reference(
         .unwrap_or_default()
 }
 
-pub(super) fn issue_244_phantom_pad(pad: &copperpour_ipc::gen::kiapi::board::types::Pad) -> bool {
-    use copperpour_ipc::gen::kiapi;
+pub(super) fn issue_244_phantom_pad(pad: &copperpour_ipc::proto::kiapi::board::types::Pad) -> bool {
+    use copperpour_ipc::proto::kiapi;
 
     let layerless = pad
         .pad_stack
@@ -57,9 +57,9 @@ pub(super) fn issue_244_phantom_pad(pad: &copperpour_ipc::gen::kiapi::board::typ
 }
 
 pub(super) fn issue_244_counts(
-    footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+    footprint: &copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
 ) -> anyhow::Result<(usize, usize, BTreeMap<String, usize>)> {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let definition = footprint
         .definition
@@ -93,7 +93,7 @@ pub(super) fn merge_clean_footprint_children(
     current: &prost_types::Any,
     clean: &prost_types::Any,
 ) -> anyhow::Result<prost_types::Any> {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let mut current = kiapi::board::types::FootprintInstance::decode(current.value.as_slice())
         .context("KiCad returned an invalid current footprint")?;
@@ -233,7 +233,7 @@ pub(super) async fn handle_repair_corrupted_footprints(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
 ) -> anyhow::Result<CallToolResult> {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let board = get_path(args, "board")?;
     let dry_run = args["dry_run"].as_bool().unwrap_or(true);

@@ -213,10 +213,10 @@ impl CallObserver {
         }
 
         // Append to JSONL (best effort).
-        if let Some(path) = self.inner.log_path.as_ref() {
-            if let Err(e) = self.append_jsonl(path, &rec).await {
-                warn!(target: LOG_TARGET, "[observability] JSONL write failed: {}", e);
-            }
+        if let Some(path) = self.inner.log_path.as_ref()
+            && let Err(e) = self.append_jsonl(path, &rec).await
+        {
+            warn!(target: LOG_TARGET, "[observability] JSONL write failed: {}", e);
         }
     }
 
@@ -227,14 +227,14 @@ impl CallObserver {
         let incoming_bytes = payload.len() as u64;
 
         let _guard = self.inner.log_lock.lock().await;
-        if self.inner.max_log_bytes > 0 {
-            if let Ok(meta) = std::fs::metadata(path) {
-                let current_bytes = meta.len();
-                if current_bytes > 0
-                    && current_bytes.saturating_add(incoming_bytes) > self.inner.max_log_bytes
-                {
-                    rotate_log_file(path);
-                }
+        if self.inner.max_log_bytes > 0
+            && let Ok(meta) = std::fs::metadata(path)
+        {
+            let current_bytes = meta.len();
+            if current_bytes > 0
+                && current_bytes.saturating_add(incoming_bytes) > self.inner.max_log_bytes
+            {
+                rotate_log_file(path);
             }
         }
 

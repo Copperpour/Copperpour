@@ -208,24 +208,24 @@ fn user_templates_dir() -> Option<PathBuf> {
 async fn load_all_templates() -> Vec<serde_json::Value> {
     let mut templates = builtin_templates();
 
-    if let Some(user_dir) = user_templates_dir().filter(|dir| dir.is_dir()) {
-        if let Ok(mut rd) = tokio::fs::read_dir(&user_dir).await {
-            while let Ok(Some(entry)) = rd.next_entry().await {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                    match tokio::fs::read_to_string(&path).await {
-                        Ok(content) => match serde_json::from_str::<serde_json::Value>(&content) {
-                            Ok(tmpl) => {
-                                debug!(target: "copperpour_core::tools::templates", path = %path.display(), "Loaded user template");
-                                templates.push(tmpl);
-                            }
-                            Err(e) => {
-                                warn!(target: "copperpour_core::tools::templates", path = %path.display(), error = %e, "Failed to parse user template")
-                            }
-                        },
-                        Err(e) => {
-                            warn!(target: "copperpour_core::tools::templates", path = %path.display(), error = %e, "Failed to read user template")
+    if let Some(user_dir) = user_templates_dir().filter(|dir| dir.is_dir())
+        && let Ok(mut rd) = tokio::fs::read_dir(&user_dir).await
+    {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                match tokio::fs::read_to_string(&path).await {
+                    Ok(content) => match serde_json::from_str::<serde_json::Value>(&content) {
+                        Ok(tmpl) => {
+                            debug!(target: "copperpour_core::tools::templates", path = %path.display(), "Loaded user template");
+                            templates.push(tmpl);
                         }
+                        Err(e) => {
+                            warn!(target: "copperpour_core::tools::templates", path = %path.display(), error = %e, "Failed to parse user template")
+                        }
+                    },
+                    Err(e) => {
+                        warn!(target: "copperpour_core::tools::templates", path = %path.display(), error = %e, "Failed to read user template")
                     }
                 }
             }
@@ -343,10 +343,10 @@ async fn handle_search_templates(
             .unwrap_or_default();
 
         // Category filter
-        if let Some(ref cat) = category_filter {
-            if !category.to_lowercase().contains(cat) {
-                continue;
-            }
+        if let Some(ref cat) = category_filter
+            && !category.to_lowercase().contains(cat)
+        {
+            continue;
         }
 
         // Search across name, description, tags, category
@@ -735,11 +735,11 @@ async fn handle_apply_template(
         .map(|conn| {
             let mut c = conn.clone();
             let original_net = c["to_net"].as_str().map(String::from);
-            if let Some(net) = original_net {
-                if let Some(mapped) = net_mappings.get(&net) {
-                    c["to_net"] = json!(mapped);
-                    c["mapped_from"] = json!(net);
-                }
+            if let Some(net) = original_net
+                && let Some(mapped) = net_mappings.get(&net)
+            {
+                c["to_net"] = json!(mapped);
+                c["mapped_from"] = json!(net);
             }
             c
         })
@@ -1229,10 +1229,10 @@ fn find_next_ref_number(content: &str) -> usize {
                 .chars()
                 .rev()
                 .collect();
-            if let Ok(num) = num_str.parse::<usize>() {
-                if num > max_ref {
-                    max_ref = num;
-                }
+            if let Ok(num) = num_str.parse::<usize>()
+                && num > max_ref
+            {
+                max_ref = num;
             }
         }
         pos = abs + 1;

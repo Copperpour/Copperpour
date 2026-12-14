@@ -174,13 +174,13 @@ tokio::task_local! {
 #[doc(hidden)]
 pub fn attach_guidance_notice(result: &mut CallToolResult, notice: String) {
     for content in &mut result.content {
-        if let ToolContent::Text { text } = content {
-            if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(text) {
-                map.entry("guidance_notice")
-                    .or_insert_with(|| Value::String(notice));
-                *text = Value::Object(map).to_string();
-                return;
-            }
+        if let ToolContent::Text { text } = content
+            && let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(text)
+        {
+            map.entry("guidance_notice")
+                .or_insert_with(|| Value::String(notice));
+            *text = Value::Object(map).to_string();
+            return;
         }
     }
     result.content.push(ToolContent::Text { text: notice });
@@ -188,12 +188,12 @@ pub fn attach_guidance_notice(result: &mut CallToolResult, notice: String) {
 
 fn attach_pending_reports_notice(result: &mut CallToolResult, notice: Value) {
     for content in &mut result.content {
-        if let ToolContent::Text { text } = content {
-            if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(text) {
-                map.entry("pending_reports").or_insert(notice);
-                *text = Value::Object(map).to_string();
-                return;
-            }
+        if let ToolContent::Text { text } = content
+            && let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(text)
+        {
+            map.entry("pending_reports").or_insert(notice);
+            *text = Value::Object(map).to_string();
+            return;
         }
     }
     result.content.push(ToolContent::Text {
@@ -219,15 +219,14 @@ fn extract_result_message(result: &CallToolResult, capture: ToolFailureCapture) 
                         return msg.to_string();
                     }
                 }
-                if matches!(capture, ToolFailureCapture::ReportDiagnostic) {
-                    if let Some(message) = map
+                if matches!(capture, ToolFailureCapture::ReportDiagnostic)
+                    && let Some(message) = map
                         .get("diagnostics")
                         .and_then(Value::as_array)
                         .and_then(|diagnostics| diagnostics.last())
                         .and_then(|diagnostic| diagnostic["message"].as_str())
-                    {
-                        return message.to_string();
-                    }
+                {
+                    return message.to_string();
                 }
                 // Never dump an arbitrary JSON tool result into a report.
                 return "tool returned an error".to_string();
@@ -576,10 +575,9 @@ impl<F: ContextFlavor> McpHandler<F> {
                     .guidance
                     .get()
                     .and_then(|probe| probe.peek_notice())
+                    && !guidance.is_empty()
                 {
-                    if !guidance.is_empty() {
-                        notices.push(guidance);
-                    }
+                    notices.push(guidance);
                 }
                 if let Some(hook) = self.ctx.issue_reporting_hook() {
                     hook.on_initialize();
@@ -671,23 +669,22 @@ impl<F: ContextFlavor> McpHandler<F> {
         if !matches!(
             recorded_name.as_str(),
             "report_issue" | "discard_pending_reports"
-        ) {
-            if let Some(hook) = self.ctx.issue_reporting_hook() {
-                let mut pending_notice = None;
-                if let Some(kind) = error_kind.as_deref().filter(|kind| capture.allows(kind)) {
-                    let recent_calls = self.observer.recent(20).await;
-                    let message = extract_result_message(&result, capture);
-                    pending_notice = hook.capture_tool_error(
-                        &self.ctx,
-                        &recorded_name,
-                        kind,
-                        &message,
-                        &recent_calls,
-                    );
-                }
-                if let Some(notice) = pending_notice.or_else(|| hook.take_pending_notice()) {
-                    attach_pending_reports_notice(&mut result, notice);
-                }
+        ) && let Some(hook) = self.ctx.issue_reporting_hook()
+        {
+            let mut pending_notice = None;
+            if let Some(kind) = error_kind.as_deref().filter(|kind| capture.allows(kind)) {
+                let recent_calls = self.observer.recent(20).await;
+                let message = extract_result_message(&result, capture);
+                pending_notice = hook.capture_tool_error(
+                    &self.ctx,
+                    &recorded_name,
+                    kind,
+                    &message,
+                    &recent_calls,
+                );
+            }
+            if let Some(notice) = pending_notice.or_else(|| hook.take_pending_notice()) {
+                attach_pending_reports_notice(&mut result, notice);
             }
         }
 
@@ -764,12 +761,13 @@ impl<F: ContextFlavor> McpHandler<F> {
 
         let router = self.ctx.tool_router();
         let mut tool_def = router.get_tool(name).await;
-        if tool_def.is_none() && self.ctx.config.auto_load_toolsets {
-            if let Some(toolset) = router.find_toolset_for_tool(name) {
-                router.load(toolset).await;
-                self.notify_tools_list_changed().await;
-                tool_def = router.get_tool(name).await;
-            }
+        if tool_def.is_none()
+            && self.ctx.config.auto_load_toolsets
+            && let Some(toolset) = router.find_toolset_for_tool(name)
+        {
+            router.load(toolset).await;
+            self.notify_tools_list_changed().await;
+            tool_def = router.get_tool(name).await;
         }
 
         if let Some(tool_def) = tool_def {
@@ -1156,18 +1154,18 @@ pub fn schema_validation_error(
             .filter(|errors| !wrong_type(errors))
             .map(|errors| tag_miss(errors))
             .collect();
-        if let [Some((first, _)), ..] = typed_misses[..] {
-            if typed_misses.iter().all(|miss| {
+        if let [Some((first, _)), ..] = typed_misses[..]
+            && typed_misses.iter().all(|miss| {
                 miss.is_some_and(|(miss, _)| miss.instance_path() == first.instance_path())
-            }) {
-                let tags: Vec<String> = typed_misses
-                    .iter()
-                    .flatten()
-                    .map(|(_, tag)| tag.to_string())
-                    .collect();
-                let reason = format!("{} is not one of {}", first.instance(), tags.join(", "));
-                return (first, Some(reason));
-            }
+            })
+        {
+            let tags: Vec<String> = typed_misses
+                .iter()
+                .flatten()
+                .map(|(_, tag)| tag.to_string())
+                .collect();
+            let reason = format!("{} is not one of {}", first.instance(), tags.join(", "));
+            return (first, Some(reason));
         }
 
         alternatives

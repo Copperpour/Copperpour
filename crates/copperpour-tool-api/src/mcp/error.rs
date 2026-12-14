@@ -302,16 +302,14 @@ pub fn extract_error_kind(result: &CallToolResult) -> Option<String> {
         return None;
     }
     for c in &result.content {
-        if let ToolContent::Text { text } = c {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
-                if let Some(k) = v
-                    .get("error")
-                    .and_then(|e| e.get("kind"))
-                    .and_then(|k| k.as_str())
-                {
-                    return Some(k.to_string());
-                }
-            }
+        if let ToolContent::Text { text } = c
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(text)
+            && let Some(k) = v
+                .get("error")
+                .and_then(|e| e.get("kind"))
+                .and_then(|k| k.as_str())
+        {
+            return Some(k.to_string());
         }
     }
     // Legacy plain-text error — known-unknown category.

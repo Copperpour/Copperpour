@@ -1,5 +1,5 @@
 #[allow(clippy::all, warnings)]
-pub mod gen;
+pub mod proto;
 
 pub mod builders;
 pub mod client;

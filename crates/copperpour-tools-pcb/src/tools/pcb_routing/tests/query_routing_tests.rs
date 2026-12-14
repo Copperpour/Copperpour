@@ -1,7 +1,7 @@
 use crate::mcp::handler::McpHandler;
 use crate::mcp::protocol::ToolContent;
 use crate::tools::ServerConfig;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use prost::Message;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};

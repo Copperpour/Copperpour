@@ -3,7 +3,7 @@
 
 mod mock_kicad;
 
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use mock_kicad::spawn_mock;
 use nng::options::Options;
 use prost::Message;

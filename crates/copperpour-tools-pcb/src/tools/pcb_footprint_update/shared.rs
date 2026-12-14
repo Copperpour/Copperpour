@@ -13,7 +13,7 @@ use prost::Message;
 /// Live placement (`PreparedFootprintPlacement::ipc_item`) gives its parts the
 /// same fields.
 pub fn apply_library_fields(
-    footprint: &mut copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+    footprint: &mut copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
     fields: &crate::tools::library_footprint::LibraryProperties,
 ) -> Result<()> {
     let position = footprint
@@ -24,7 +24,7 @@ pub fn apply_library_fields(
         .as_ref()
         .map(|angle| angle.value_degrees)
         .unwrap_or(0.0);
-    let place = |field: &copperpour_ipc::gen::kiapi::board::types::Field| {
+    let place = |field: &copperpour_ipc::proto::kiapi::board::types::Field| {
         super::transform_library_property(field, &position, rotation, None)
     };
     let definition = footprint
@@ -65,20 +65,20 @@ pub fn apply_library_fields(
 /// `update_footprints_from_library`'s routed-net snapshot (#102).
 #[derive(Debug, PartialEq)]
 pub enum ZoneNet {
-    Copper(copperpour_ipc::gen::kiapi::board::types::Net),
+    Copper(copperpour_ipc::proto::kiapi::board::types::Net),
     RuleArea,
     Unreadable,
 }
 
 pub fn zone_net(bytes: &[u8]) -> ZoneNet {
-    use copperpour_ipc::gen::kiapi::board::types::Zone;
+    use copperpour_ipc::proto::kiapi::board::types::Zone;
     zone_net_from_settings(Zone::decode(bytes).ok().and_then(|zone| zone.settings))
 }
 
 pub fn zone_net_from_settings(
-    settings: Option<copperpour_ipc::gen::kiapi::board::types::zone::Settings>,
+    settings: Option<copperpour_ipc::proto::kiapi::board::types::zone::Settings>,
 ) -> ZoneNet {
-    use copperpour_ipc::gen::kiapi::board::types::zone::Settings;
+    use copperpour_ipc::proto::kiapi::board::types::zone::Settings;
     match settings {
         Some(Settings::CopperSettings(copper)) => {
             copper.net.map_or(ZoneNet::Unreadable, ZoneNet::Copper)

@@ -15,7 +15,7 @@ use crate::tools::pcb_footprint_update::{zone_net_from_settings, ZoneNet};
 use anyhow::bail;
 use anyhow::{Context, Result};
 use copperpour_ipc::builders::field_text;
-use copperpour_ipc::gen::kiapi::common::types::{
+use copperpour_ipc::proto::kiapi::common::types::{
     DocumentSpecifier, LibraryIdentifier, LockedState, Vector2,
 };
 use copperpour_sexp::SexpNode;
@@ -28,7 +28,7 @@ const SYNC_CREATE_CHUNK_SIZE: usize = 32;
 
 pub(super) fn create_sync_items_in(
     client: &copperpour_ipc::KiCadIpcClient,
-    document: &copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+    document: &copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
     creates: &[prost_types::Any],
 ) -> Result<()> {
     for chunk in creates.chunks(SYNC_CREATE_CHUNK_SIZE) {
@@ -97,7 +97,7 @@ struct FieldShape {
 }
 
 impl FieldShape {
-    fn of(field: &copperpour_ipc::gen::kiapi::board::types::Field) -> Self {
+    fn of(field: &copperpour_ipc::proto::kiapi::board::types::Field) -> Self {
         let board_text = field.text.as_ref();
         Self {
             text: board_text
@@ -114,7 +114,7 @@ impl FieldShape {
     }
 
     fn listed(&self) -> String {
-        let layer = copperpour_ipc::gen::kiapi::board::types::BoardLayer::try_from(self.layer)
+        let layer = copperpour_ipc::proto::kiapi::board::types::BoardLayer::try_from(self.layer)
             .ok()
             .and_then(copperpour_ipc::builders::layer_name)
             .unwrap_or("unknown layer");
@@ -139,9 +139,9 @@ struct AttributeSet(BTreeSet<&'static str>);
 
 impl AttributeSet {
     fn of(
-        attributes: Option<&copperpour_ipc::gen::kiapi::board::types::FootprintAttributes>,
+        attributes: Option<&copperpour_ipc::proto::kiapi::board::types::FootprintAttributes>,
     ) -> Self {
-        use copperpour_ipc::gen::kiapi::board::types::FootprintMountingStyle;
+        use copperpour_ipc::proto::kiapi::board::types::FootprintMountingStyle;
         let mut names = BTreeSet::new();
         if let Some(attributes) = attributes {
             match attributes.mounting_style() {
@@ -200,7 +200,7 @@ pub(super) fn footprint_shapes<'a>(
 pub(super) fn references_with_open_polygons<'a>(
     items: impl Iterator<Item = &'a prost_types::Any>,
 ) -> Vec<String> {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
 
     items
@@ -217,7 +217,7 @@ pub(super) fn references_with_open_polygons<'a>(
 fn footprint_shape_rows<'a>(
     items: impl Iterator<Item = &'a prost_types::Any> + 'a,
 ) -> impl Iterator<Item = (String, FootprintShape)> + 'a {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use prost::Message;
 
     items.filter_map(|item| {
@@ -517,8 +517,10 @@ pub(super) fn verify_board_matches_what_was_sent<'a>(
         }
         if got.zone_connection != want.zone_connection {
             let name = |connection| {
-                copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle::try_from(connection)
-                    .map_or("unknown", |style| style.as_str_name())
+                copperpour_ipc::proto::kiapi::board::types::ZoneConnectionStyle::try_from(
+                    connection,
+                )
+                .map_or("unknown", |style| style.as_str_name())
             };
             suspicious.push(format!(
                 "{reference}: sent footprint zone connection {}, board now has {}",
@@ -670,8 +672,8 @@ pub(super) fn copper_connected_to_acknowledged_pads(
     snapshot: &LiveSnapshot,
     plan: &SyncPlan,
 ) -> Result<Vec<PadCopper>> {
-    use copperpour_ipc::gen::kiapi::board::types::{FootprintInstance, Pad};
-    use copperpour_ipc::gen::kiapi::common::types::KiCadObjectType as ObjectType;
+    use copperpour_ipc::proto::kiapi::board::types::{FootprintInstance, Pad};
+    use copperpour_ipc::proto::kiapi::common::types::KiCadObjectType as ObjectType;
 
     let mut connected = acknowledged_changes(plan);
     if connected.is_empty() {
@@ -756,7 +758,7 @@ pub(super) fn carried_copper(connected: &[PadCopper]) -> BTreeSet<String> {
 
 /// An identity KiCad left out makes the check incomplete, not empty.
 fn listed_kiid(
-    id: Option<copperpour_ipc::gen::kiapi::common::types::Kiid>,
+    id: Option<copperpour_ipc::proto::kiapi::common::types::Kiid>,
     what: &str,
 ) -> Result<String> {
     id.map(|id| id.value)
@@ -772,10 +774,10 @@ fn listed_kiid(
 /// routed to the pad that ends off its centre is not reached, so it is
 /// inspected, never rerouted.
 pub(super) fn split_by_route(
-    pad: &copperpour_ipc::gen::kiapi::board::types::Pad,
+    pad: &copperpour_ipc::proto::kiapi::board::types::Pad,
     listed: &[prost_types::Any],
 ) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
-    use copperpour_ipc::gen::kiapi::board::types::{Arc, Track, Via};
+    use copperpour_ipc::proto::kiapi::board::types::{Arc, Track, Via};
 
     let mut has_zone = false;
     let mut copper = Vec::new();
@@ -1017,7 +1019,7 @@ pub(super) fn snapshot_board(
     client: &copperpour_ipc::KiCadIpcClient,
     document: DocumentSpecifier,
 ) -> Result<LiveSnapshot> {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let footprint_items = client.get_footprints_verified_in(document.clone())?;
     let mut footprints = Vec::new();
@@ -1036,10 +1038,10 @@ pub(super) fn snapshot_board(
             if !copperpour_ipc::builders::any_is(child, "kiapi.board.types.Pad") {
                 continue;
             }
-            if let Ok(pad) = kiapi::board::types::Pad::decode(child.value.as_slice()) {
-                if let Some(id) = pad.id.filter(|id| !id.value.is_empty()) {
-                    pad_owners.insert(id.value, (kiid.clone(), pad.number));
-                }
+            if let Ok(pad) = kiapi::board::types::Pad::decode(child.value.as_slice())
+                && let Some(id) = pad.id.filter(|id| !id.value.is_empty())
+            {
+                pad_owners.insert(id.value, (kiid.clone(), pad.number));
             }
         }
         footprints.push(footprint);
@@ -1105,9 +1107,9 @@ pub(super) struct CopperInventory {
 
 pub(super) fn read_copper_items(
     client: &copperpour_ipc::KiCadIpcClient,
-    document: &copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+    document: &copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
 ) -> Result<CopperInventory> {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use kiapi::common::types::KiCadObjectType as ObjectType;
 
     let mut copper = Vec::new();
@@ -1165,9 +1167,9 @@ pub(super) type TrackNets = BTreeMap<String, (&'static str, String)>;
 /// it, by KIID.
 pub(super) fn read_tracks(
     client: &copperpour_ipc::KiCadIpcClient,
-    document: &copperpour_ipc::gen::kiapi::common::types::DocumentSpecifier,
+    document: &copperpour_ipc::proto::kiapi::common::types::DocumentSpecifier,
 ) -> Result<(Vec<CopperItem>, BTreeMap<String, prost_types::Any>)> {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
     use kiapi::common::types::KiCadObjectType as ObjectType;
 
     let mut tracks = Vec::new();
@@ -1238,9 +1240,9 @@ fn routed_copper(tracks: &[CopperItem], copper: &[CopperItem]) -> BTreeMap<Strin
 /// without a live editor: the planner's own tests build `BoardFootprint`
 /// directly and therefore cannot see a defect that lives in this conversion.
 pub(super) fn board_footprint_from_instance(
-    footprint: &copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+    footprint: &copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
 ) -> Result<BoardFootprint> {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let kiid = footprint
         .id
@@ -1364,7 +1366,7 @@ pub(super) fn board_footprint_from_instance(
 /// must arrive as absence, which is what the rest of this module already
 /// assumes `None` to mean.
 pub(super) fn board_symbol_path(
-    path: Option<&copperpour_ipc::gen::kiapi::common::types::SheetPath>,
+    path: Option<&copperpour_ipc::proto::kiapi::common::types::SheetPath>,
 ) -> Option<String> {
     let path = path?;
     // A path made only of empty KIIDs names no symbol either, so it is absence
@@ -1379,7 +1381,7 @@ pub(super) fn board_symbol_path(
     Some(sheet_path_string(path))
 }
 
-fn sheet_path_string(path: &copperpour_ipc::gen::kiapi::common::types::SheetPath) -> String {
+fn sheet_path_string(path: &copperpour_ipc::proto::kiapi::common::types::SheetPath) -> String {
     format!(
         "/{}",
         path.path
@@ -1391,7 +1393,7 @@ fn sheet_path_string(path: &copperpour_ipc::gen::kiapi::common::types::SheetPath
 }
 
 fn board_layer_name(layer: i32) -> String {
-    use copperpour_ipc::gen::kiapi::board::types::BoardLayer;
+    use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
     match BoardLayer::try_from(layer).ok() {
         Some(BoardLayer::BlFCu) => "F.Cu".to_string(),
         Some(BoardLayer::BlBCu) => "B.Cu".to_string(),
@@ -1614,7 +1616,7 @@ pub(super) fn updates_not_carried(
 
 /// How many reference points KiCad's item read lists in `item`, a footprint.
 fn listed_points(item: &prost_types::Any) -> usize {
-    copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
+    copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
         .ok()
         .and_then(|footprint| footprint.definition)
         .map_or(0, |definition| {
@@ -1670,7 +1672,7 @@ pub(super) fn connected_zone_pads(
     plan: &SyncPlan,
     net_names: &BTreeSet<String>,
 ) -> Result<ZonePads> {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let mut found = ZonePads {
         pads: BTreeMap::new(),
@@ -1734,7 +1736,7 @@ pub(super) fn copper_net_updates(
     plan: &SyncPlan,
     snapshot: &LiveSnapshot,
 ) -> Result<Vec<prost_types::Any>> {
-    use copperpour_ipc::gen::kiapi::board::types::{
+    use copperpour_ipc::proto::kiapi::board::types::{
         zone::Settings, Arc, Net, NetCode, Track, Via, Zone,
     };
 
@@ -1790,7 +1792,7 @@ pub(super) fn footprints_still_on_board(
     items: &[prost_types::Any],
     deletions: &[FootprintWithoutSymbol],
 ) -> Result<Vec<FootprintWithoutSymbol>> {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     if deletions.is_empty() {
         return Ok(Vec::new());
@@ -1853,7 +1855,7 @@ pub(super) fn build_mutation_items(
                             format!("no prepared footprint {} for the replacement", replace.to)
                         })?;
                         let current =
-                            copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+                            copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
                                 item.value.as_slice(),
                             )
                             .context("KiCad returned an invalid footprint item")?;

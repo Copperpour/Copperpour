@@ -32,7 +32,7 @@ use crate::tools::library_footprint::test_margins::{
 };
 use copperpour_ipc::builders;
 pub(super) use copperpour_ipc::builders::field_text;
-use copperpour_ipc::gen::kiapi;
+use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::transform::within_a_turn;
 use kiapi::common::types::ElectricalPinType;
 use prost::Message;

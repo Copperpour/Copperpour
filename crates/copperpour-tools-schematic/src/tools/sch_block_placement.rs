@@ -167,13 +167,13 @@ impl<'a> Request<'a> {
                     "expected a placed symbol",
                 ));
             }
-            if let Some(placed) = copperpour_sexp::schematic::symbol_instance(node) {
-                if placed.unit != id.unit {
-                    return Err(invalid_arg(
-                        &format!("{field}.unit"),
-                        &format!("symbol is placed as unit {}", placed.unit),
-                    ));
-                }
+            if let Some(placed) = copperpour_sexp::schematic::symbol_instance(node)
+                && placed.unit != id.unit
+            {
+                return Err(invalid_arg(
+                    &format!("{field}.unit"),
+                    &format!("symbol is placed as unit {}", placed.unit),
+                ));
             }
             Ok(())
         };
@@ -658,11 +658,11 @@ fn place<'a>(
             .iter()
             .filter(|p| p.net == rail_pin.net && changes.groups.contains_key(&p.drawn))
             .collect();
-        if let [target] = targets.as_slice() {
-            if let Some((supply, _)) = topology.private_supply(rail_pin) {
-                changes.poses.remove(supply.id.uuid);
-                group_rail(topology, request, &mut changes, target, rail_pin)?;
-            }
+        if let [target] = targets.as_slice()
+            && let Some((supply, _)) = topology.private_supply(rail_pin)
+        {
+            changes.poses.remove(supply.id.uuid);
+            group_rail(topology, request, &mut changes, target, rail_pin)?;
         }
     }
     for pairing in &request.connectors {
@@ -1304,10 +1304,10 @@ fn accept_candidate(
         .into_iter()
         .chain(contacts)
         .map(|mut finding| {
-            if let Some(wire) = finding.get_mut("a").filter(|a| a["kind"] == "wire") {
-                if let Some(wire) = wire.as_object_mut() {
-                    wire.remove("uuid");
-                }
+            if let Some(wire) = finding.get_mut("a").filter(|a| a["kind"] == "wire")
+                && let Some(wire) = wire.as_object_mut()
+            {
+                wire.remove("uuid");
             }
             finding.to_string()
         })

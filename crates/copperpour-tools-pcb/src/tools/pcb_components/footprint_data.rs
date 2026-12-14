@@ -364,10 +364,10 @@ fn text_style(node: &copperpour_sexp::SexpNode) -> copperpour_ipc::IpcTextStyle 
         if let Some(spacing) = font.find_f64("line_spacing") {
             style.line_spacing = spacing;
         }
-        if let Some(size) = font.find("size") {
-            if let (Some(height), Some(width)) = (size.get_f64(1), size.get_f64(2)) {
-                style.width = (width != height).then_some(width);
-            }
+        if let Some(size) = font.find("size")
+            && let (Some(height), Some(width)) = (size.get_f64(1), size.get_f64(2))
+        {
+            style.width = (width != height).then_some(width);
         }
     }
     if let Some(justify) = effects.find("justify") {
@@ -968,9 +968,9 @@ pub(crate) struct PreparedFootprintPlacement {
 /// gives a part the same 3D models, attributes and description.
 #[derive(Clone)]
 struct LibraryFootprintData {
-    attributes: copperpour_ipc::gen::kiapi::board::types::FootprintAttributes,
-    description_and_keywords: copperpour_ipc::gen::kiapi::board::types::FootprintAttributes,
-    models: Vec<copperpour_ipc::gen::kiapi::board::types::Footprint3DModel>,
+    attributes: copperpour_ipc::proto::kiapi::board::types::FootprintAttributes,
+    description_and_keywords: copperpour_ipc::proto::kiapi::board::types::FootprintAttributes,
+    models: Vec<copperpour_ipc::proto::kiapi::board::types::Footprint3DModel>,
     /// The library's properties, whose Reference and Value give the placed
     /// fields their layer, visibility and text style. When they cannot be
     /// read, the part keeps the fields every footprint gets, and the response
@@ -982,13 +982,13 @@ struct LibraryFootprintData {
     pad_zones: Vec<crate::tools::library_footprint::PadZoneSettings>,
     pad_margins: Vec<crate::tools::library_footprint::SolderMargins>,
     margins: crate::tools::library_footprint::SolderMargins,
-    copper_clearance: Option<copperpour_ipc::gen::kiapi::common::types::Distance>,
-    zone_connection: Option<copperpour_ipc::gen::kiapi::board::types::ZoneConnectionStyle>,
+    copper_clearance: Option<copperpour_ipc::proto::kiapi::common::types::Distance>,
+    zone_connection: Option<copperpour_ipc::proto::kiapi::board::types::ZoneConnectionStyle>,
     private_layers: Vec<i32>,
     points: Vec<crate::tools::library_footprint::LibraryPoint>,
     /// The library's net-tie pad groups, which KiCad's API keeps from
     /// 10.0.1 (#85).
-    net_ties: Vec<copperpour_ipc::gen::kiapi::board::types::NetTieDefinition>,
+    net_ties: Vec<copperpour_ipc::proto::kiapi::board::types::NetTieDefinition>,
     /// The library's rule areas (#1047).
     rule_areas: Vec<crate::tools::library_footprint::LibraryRuleArea>,
     unsupported: Vec<String>,
@@ -1245,7 +1245,7 @@ impl PreparedFootprintPlacement {
         let Some(library) = &self.library else {
             return Ok(item);
         };
-        let mut footprint = copperpour_ipc::gen::kiapi::board::types::FootprintInstance::decode(
+        let mut footprint = copperpour_ipc::proto::kiapi::board::types::FootprintInstance::decode(
             item.value.as_slice(),
         )?;
         footprint.attributes = Some(library.attributes.clone());
@@ -1350,7 +1350,7 @@ impl PreparedFootprintPlacement {
 /// property, such as `KiLib_Generator`. They are placed with the library
 /// refresh's own transform. The Reference and Value text is the placement's.
 pub(super) fn apply_library_properties(
-    footprint: &mut copperpour_ipc::gen::kiapi::board::types::FootprintInstance,
+    footprint: &mut copperpour_ipc::proto::kiapi::board::types::FootprintInstance,
     properties: &crate::tools::library_footprint::LibraryProperties,
     reference: &str,
     value: &str,
@@ -1372,7 +1372,7 @@ pub(super) fn apply_library_properties(
 }
 
 pub(super) fn set_shown_text(
-    field: &mut Option<copperpour_ipc::gen::kiapi::board::types::Field>,
+    field: &mut Option<copperpour_ipc::proto::kiapi::board::types::Field>,
     text: &str,
 ) {
     if let Some(shown) = field

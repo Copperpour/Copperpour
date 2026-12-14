@@ -367,16 +367,16 @@ impl KiCadIpcClient {
             let layer_name = layer_enum_to_name(track.layer);
 
             // Apply net filter
-            if let Some(nf) = net_filter {
-                if net_name != nf {
-                    continue;
-                }
+            if let Some(nf) = net_filter
+                && net_name != nf
+            {
+                continue;
             }
             // Apply layer filter
-            if let Some(lf) = layer_filter {
-                if layer_name != lf {
-                    continue;
-                }
+            if let Some(lf) = layer_filter
+                && layer_name != lf
+            {
+                continue;
             }
 
             let start = track.start.as_ref();

@@ -1295,7 +1295,7 @@ fn issue_452_two_board_only_footprints_do_not_collide_on_identity() {
 
 #[test]
 fn a_schematic_backed_footprint_still_reads_its_identity() {
-    use copperpour_ipc::gen::kiapi;
+    use copperpour_ipc::proto::kiapi;
 
     let mut instance = board_only_instance("r1-kiid", "R1");
     instance.symbol_path = Some(kiapi::common::types::SheetPath {

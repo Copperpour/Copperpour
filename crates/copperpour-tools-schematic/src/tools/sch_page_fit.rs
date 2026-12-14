@@ -319,10 +319,10 @@ struct Measurement {
 
 impl Measurement {
     fn record(&mut self, result: Result<(), &'static str>) {
-        if let Err(reason) = result {
-            if !self.missing.contains(&reason) {
-                self.missing.push(reason);
-            }
+        if let Err(reason) = result
+            && !self.missing.contains(&reason)
+        {
+            self.missing.push(reason);
         }
     }
 

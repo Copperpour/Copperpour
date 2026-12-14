@@ -35,8 +35,8 @@
 
 use super::footprint_pads::footprint_differences;
 use super::*;
-use crate::gen::kiapi::board::types as board;
-use crate::gen::kiapi::common::types as common;
+use crate::proto::kiapi::board::types as board;
+use crate::proto::kiapi::common::types as common;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

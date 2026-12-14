@@ -3,8 +3,8 @@
 //! GND via and a locked ROW1 via).
 use super::super::pcb_routing_items::tests::*;
 use super::super::pcb_routing_items::Item;
-use copperpour_ipc::gen::kiapi::board::types::{BoardLayer, PadStackType, ViaType};
-use copperpour_ipc::gen::kiapi::common::types::{Kiid, LockedState, Vector2};
+use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, PadStackType, ViaType};
+use copperpour_ipc::proto::kiapi::common::types::{Kiid, LockedState, Vector2};
 use serde_json::{json, Value};
 
 const TOOL: &str = "delete_routing";
@@ -89,7 +89,7 @@ const BURIED_VIA: &str = "b0000000-0000-4000-8000-000000000009";
 const OLD_THROUGH_VIA: &str = "b0000000-0000-4000-8000-00000000000a";
 
 /// KiCad's GND via, moved to x mm on y = 60 and given `uuid`.
-fn gnd_via(uuid: &str, x_mm: i64) -> copperpour_ipc::gen::kiapi::board::types::Via {
+fn gnd_via(uuid: &str, x_mm: i64) -> copperpour_ipc::proto::kiapi::board::types::Via {
     let mut via = captured_via(uuid, LockedState::LsUnlocked);
     via.position = Some(Vector2 {
         x_nm: x_mm * 1_000_000,

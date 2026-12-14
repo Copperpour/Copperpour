@@ -18,15 +18,16 @@ use std::process::Command;
 pub(crate) fn isolate_copperpour_home(command: &mut Command, home: &Path) {
     let inherited =
         std::env::var_os("KICAD_CONFIG_HOME").is_some_and(|value| Path::new(&value).is_absolute());
-    if !cfg!(windows) && !inherited {
-        if let Some(account) = copperpour_core::app_dirs::home_dir() {
-            let base = if cfg!(target_os = "macos") {
-                account.join("Library/Preferences/kicad")
-            } else {
-                account.join(".config/kicad")
-            };
-            command.env("KICAD_CONFIG_HOME", base);
-        }
+    if !cfg!(windows)
+        && !inherited
+        && let Some(account) = copperpour_core::app_dirs::home_dir()
+    {
+        let base = if cfg!(target_os = "macos") {
+            account.join("Library/Preferences/kicad")
+        } else {
+            account.join(".config/kicad")
+        };
+        command.env("KICAD_CONFIG_HOME", base);
     }
     command.env("COPPERPOUR_HOME", home);
 }
