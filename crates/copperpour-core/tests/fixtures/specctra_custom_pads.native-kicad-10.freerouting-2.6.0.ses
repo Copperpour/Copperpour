@@ -1,0 +1,113 @@
+(session "specctra_custom_pads.native-kicad-10"
+  (base_design "specctra_custom_pads.native-kicad-10")
+  (placement
+    (resolution um 10)
+    (component "Resistor_SMD:R_0402"
+      (place R1 1000000 -500000 front 0)
+      (place R2 1100000 -500000 front 0)
+    )
+    (component "VQFN-20-1EP_3x3mm_P0.45mm_EP1.55x1.55mm"
+      (place U1 1150000 -400000 front 0)
+    )
+    (component "InvenSense_ICS-43434-6_3.5x2.65mm"
+      (place MIC1 950000 -400000 front 90)
+    )
+    (component "InvenSense_ICS-43434-6_3.5x2.65mm::1"
+      (place MIC2 950000 -600000 back 0)
+    )
+  )
+  (was_is
+  )
+  (routes 
+    (resolution um 10)
+    (parser
+      (host_cad "KiCad's Pcbnew")
+      (host_version "10.0.8-10.0.8~ubuntu24.04.1")
+    )
+    (library_out 
+      (padstack "Via[0-1]_600:300_um"
+        (shape
+          (circle F.Cu 6000 0 0)
+        )
+        (shape
+          (circle B.Cu 6000 0 0)
+        )
+        (attach off)
+      )
+    )
+    (network_out 
+      (net VCC
+        (wire
+          (path F.Cu 2000
+            1135500 -391000
+            1023000 -391000
+            998983 -415017
+            936360 -415017
+          )
+        )
+        (wire
+          (path B.Cu 2000
+            959000 -505517
+            959000 -586360
+          )
+        )
+        (wire
+          (path B.Cu 2000
+            936360 -415017
+            959000 -437657
+            959000 -505517
+          )
+        )
+        (wire
+          (path B.Cu 2000
+            995000 -505517
+            959000 -505517
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            1105000 -500000
+            1105000 -505517
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            1105000 -505517
+            995000 -505517
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            995000 -500000
+            995000 -505517
+          )
+        )
+        (via "Via[0-1]_600:300_um" 995000 -505517
+        )
+        (wire
+          (path F.Cu 2000
+            936360 -409000
+            936360 -415017
+          )
+        )
+        (via "Via[0-1]_600:300_um" 936360 -415017
+        )
+      )
+      (net GND
+        (wire
+          (path F.Cu 2000
+            1135500 -409000
+            1095000 -449500
+            1095000 -500000
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            1095000 -500000
+            1005000 -500000
+          )
+        )
+      )
+    )
+  )
+)

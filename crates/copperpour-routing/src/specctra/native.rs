@@ -65,6 +65,8 @@ impl RoutingSnapshot {
                         points: oval_spine(key.size_x_um, key.size_y_um).into_iter()
                             .map(|(x,y)| Ok((OrderedF64::new(x)?, OrderedF64::new(y)?))).collect::<Result<_>>()?,
                     },
+                    // Never compared: `pad_geometry_matches` checks only its layers.
+                    PadShape::Custom => DsnShapeIdentity::Polygon { layer: layer.clone(), points: Vec::new() },
                 })
             }).collect::<Result<_>>()?);
         }
@@ -204,16 +206,16 @@ fn adopt_native_with_identity(
 
     let layer_names = correlate_layers(&baseline_identity, &native_identity)?;
     let (class_names, via_names) = correlate_classes(&baseline_identity, &native_identity)?;
-    let roundrect_models = manifest
+    let pad_models = manifest
         .padstacks
         .iter()
-        .filter(|padstack| padstack.shape == PadShape::RoundRect)
+        .filter(|padstack| matches!(padstack.shape, PadShape::RoundRect | PadShape::Custom))
         .map(|padstack| (padstack.name.as_str(), padstack))
         .collect();
     let padstack_names = correlate_components(
         &baseline_identity,
         &native_identity,
-        &roundrect_models,
+        &pad_models,
         &pin_renames,
     )?;
     refuse_merged_padstacks(&manifest, &padstack_names)?;
@@ -924,7 +926,7 @@ fn component_pins<'a>(
 fn correlate_components(
     baseline: &DsnIdentity,
     native: &DsnIdentity,
-    roundrect_models: &BTreeMap<&str, &ManifestPadstack>,
+    pad_models: &BTreeMap<&str, &ManifestPadstack>,
     pin_renames: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
     if baseline.components.len() != native.components.len() {
@@ -980,9 +982,7 @@ fn correlate_components(
                 && !pad_geometry_matches(
                     baseline_shape,
                     native_shape,
-                    roundrect_models
-                        .get(baseline_pin.padstack.as_str())
-                        .copied(),
+                    pad_models.get(baseline_pin.padstack.as_str()).copied(),
                 )
             {
                 bail!("native DSN changed pad geometry for component '{reference}' pin '{pin}'");
@@ -1010,7 +1010,34 @@ fn refuse_merged_padstacks(
     for (baseline, native) in padstack_names {
         by_native.entry(native).or_default().push(baseline);
     }
-    let Some((native, merged)) = by_native.iter().find(|(_, merged)| merged.len() > 1) else {
+    // KiCad exports a back footprint unflipped, so a custom pad on both sides
+    // is two padstacks of the board model and one of KiCad's. They may share
+    // it when their entries differ only in name, which the manifest then
+    // holds once.
+    let entries = manifest
+        .padstacks
+        .iter()
+        .map(|padstack| {
+            let entry = (
+                padstack.shape,
+                &padstack.layers,
+                padstack.size_x_um,
+                padstack.size_y_um,
+                padstack.corner_radius_um,
+                padstack.drill_um,
+            );
+            (padstack.name.as_str(), entry)
+        })
+        .collect::<BTreeMap<_, _>>();
+    let Some((native, merged)) = by_native.iter().find(|(_, merged)| {
+        let kinds = merged
+            .iter()
+            .filter_map(|name| entries.get(name))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        merged.len() > 1 && !matches!(kinds[..], [(PadShape::Custom, ..)])
+    }) else {
         return Ok(());
     };
     let sides = merged
@@ -1046,14 +1073,24 @@ fn refuse_merged_padstacks(
     );
 }
 
-/// A rounded rectangle is judged against its pad; every other shape must be
-/// the one Copperpour wrote.
+/// A rounded rectangle is judged against its pad. A custom pad's copper comes
+/// from primitives the board model does not draw, so it needs one polygon on
+/// each of the pad's layers (#1465). Every other shape must be the one
+/// Copperpour wrote.
 fn pad_geometry_matches(
     baseline: &[DsnShapeIdentity],
     native: &[DsnShapeIdentity],
-    roundrect: Option<&ManifestPadstack>,
+    model: Option<&ManifestPadstack>,
 ) -> bool {
-    match roundrect {
+    match model {
+        Some(model) if model.shape == PadShape::Custom => native
+            .iter()
+            .map(|shape| match shape {
+                DsnShapeIdentity::Polygon { layer, .. } => Some(layer),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .is_some_and(|layers| layers.into_iter().eq(&model.layers)),
         Some(model) => polygons_trace_roundrect(native, model),
         None => baseline == native,
     }
