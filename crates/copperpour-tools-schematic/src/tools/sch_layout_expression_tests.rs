@@ -1,7 +1,7 @@
 use super::*;
 
-// Except for the committed NET_NAME pair, these are served comparator
-// probes. The test inputs do not assert new facts about native exports.
+// The fixture README records native checks for NET_NAME and the qualified
+// Value pair. The other cases are served comparator probes.
 async fn comment(handler: &McpHandler, sheet: &Sheet, value: &str) {
     edit(handler, sheet, json!({"fields": {"BOM Comments": value}})).await;
 }
@@ -220,7 +220,7 @@ async fn a_variant_qualified_lookup_checks_the_override_context() {
 }
 
 #[tokio::test]
-async fn removing_an_equal_variant_override_names_the_reading_field() {
+async fn a_qualified_value_can_inherit_the_same_literal() {
     let handler = handler().await;
     let was = native_sheet("variant-value");
     let now = native_sheet("base");
@@ -237,17 +237,60 @@ async fn removing_an_equal_variant_override_names_the_reading_field() {
         .await;
     }
 
-    let result = compare(&handler, &was, &now, &[]).await;
-    assert_verdict(&result, "blocked");
-    assert_eq!(
-        result["reasons"],
-        json!([format!(
-            r#"symbol {} (R2) changed field "BOM Comments""#,
-            symbol_uuid(&was, "R2"),
-        )]),
-        "{result}"
-    );
     capture_native_pair("equal-variant-override", &was, &now);
+    for (before, after) in [(&was, &now), (&now, &was)] {
+        let result = compare(&handler, before, after, &[]).await;
+        assert_verdict(&result, "unchanged");
+        assert_eq!(result["reasons"], json!([]));
+    }
+
+    let path = format!("(path {PATH:?}\n\t\t\t\t\t(reference \"R1\")");
+    let stale = r#"(path "/51a1b7a4-05e0-4a28-ad40-188cb4a0bd76" (reference "R1") (unit 1))"#;
+    for replacement in [
+        path.replace("R1", "R9"),
+        path.replace(PATH, "/51a1b7a4-05e0-4a28-ad40-188cb4a0bd76"),
+        format!("{stale}\n{path}"),
+        format!(r#"{path} (variant (name "Pro") (field (name "Value") (value "22k")))"#),
+    ] {
+        let before = was.fork();
+        let after = now.fork();
+        for sheet in [&before, &after] {
+            replace_once(sheet, &path, &replacement);
+        }
+        assert_area_refusal(&before, &after, r#"(R2) changed field "BOM Comments""#).await;
+    }
+
+    // A custom field matching the placed Value is not a Value lookup.
+    let custom = was.fork();
+    let base = now.fork();
+    for sheet in [&custom, &base] {
+        edit(&handler, sheet, json!({"fields":{"Part":"10k"}})).await;
+        replace_once(sheet, "${R1:Value:Lite}", "${R1:Part:Lite}");
+    }
+    replace_once(&custom, r#"(name "Value")"#, r#"(name "Part")"#);
+    assert_area_refusal(&custom, &base, r#"(R2) changed field "BOM Comments""#).await;
+
+    let expression = was.fork();
+    let inherited = now.fork();
+    for sheet in [&expression, &inherited] {
+        edit(
+            &handler,
+            sheet,
+            json!({"value":"${Part}","fields":{"Part":"Target"}}),
+        )
+        .await;
+    }
+    replace_once(&expression, r#"(value "10k")"#, r#"(value "${Part}")"#);
+    assert_area_refusal(
+        &expression,
+        &inherited,
+        r#"(R2) changed field "BOM Comments""#,
+    )
+    .await;
+
+    edit(&handler, &now, json!({"value":"22k"})).await;
+    capture_native_pair("changed-variant-override", &was, &now);
+    assert_area_refusal(&was, &now, r#"(R1) changed field "Value""#).await;
 }
 
 #[tokio::test]
