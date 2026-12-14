@@ -1254,6 +1254,43 @@ async fn create_footprint_writes_a_pad_fabrication_property() {
     assert!(!pads[1].contains("(property") && !pads[2].contains("(property"));
 }
 
+/// Ordering pin for #1452: without `replace_existing`, an existing output
+/// refuses `conflict` before the optional read runs, so a non-UTF-8
+/// existing footprint is answered `conflict` (not `malformed_file`) and
+/// left byte-identical. Derived from the KiCad-authored socket fixture.
+#[tokio::test]
+async fn create_footprint_existing_non_utf8_without_replace_returns_conflict() {
+    const SOCKET: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/socket_kicad10.kicad_mod");
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("Socket.kicad_mod");
+    let mut bytes = SOCKET.as_bytes().to_vec();
+    let at = bytes
+        .windows(b"updated description".len())
+        .position(|w| w == b"updated description")
+        .expect("the fixture carries the description this test corrupts");
+    bytes[at] = 0xE9;
+    std::fs::write(&out, &bytes).unwrap();
+
+    let result = handle_create_footprint(
+        &json!({
+            "output": out.to_string_lossy(),
+            "name": "Socket",
+            "pads": [{
+                "number": "1", "type": "thru_hole", "shape": "circle",
+                "x": 0.0, "y": 0.0, "width": 1.7, "height": 1.7, "drill": 1.0
+            }]
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(result.is_error, "{:?}", result.content);
+    let output: serde_json::Value = serde_json::from_str(&result_text(&result)).unwrap();
+    assert_eq!(output["error"]["kind"], "conflict", "{output}");
+    assert_eq!(std::fs::read(&out).unwrap(), bytes, "nothing was replaced");
+}
+
 #[tokio::test]
 async fn create_footprint_passes_on_kicads_padstack_warning() {
     let tmp = tempfile::tempdir().unwrap();

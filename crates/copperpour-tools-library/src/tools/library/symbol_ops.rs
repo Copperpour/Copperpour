@@ -13,9 +13,7 @@ use copperpour_sexp::geometry::round6;
 pub use copperpour_sexp::geometry::SCHEMATIC_PIN_GRID_MM as SYMBOL_GRID;
 #[cfg(test)]
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
-use copperpour_sexp::writer::{
-    find_direct_child_blocks, read_consistent, write_atomic_if_unchanged,
-};
+use copperpour_sexp::writer::{find_direct_child_blocks, write_atomic_if_unchanged};
 use serde_json::json;
 
 // ─── Symbol library tools ─────────────────────────────────────────────────────
@@ -2031,19 +2029,30 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
         units_sexp
     );
 
-    let read = if lib_path.exists() {
-        Some(read_consistent(&lib_path)?)
-    } else {
-        None
-    };
+    // An absent library is a new file; a present one holding non-UTF-8 bytes
+    // refuses as `malformed_file` before any write (#1452), as the sibling
+    // symbol-library readers refuse it.
+    let read =
+        match crate::tools::read_optional_file_or_refusal(&lib_path, "Cannot read symbol library")?
+        {
+            Ok(read) => read,
+            Err(refusal) => return Ok(refusal),
+        };
     let content = match &read {
         Some(source) => {
+            let existing_names = match top_level_symbol_names(source) {
+                Ok(names) => names,
+                Err(error) => {
+                    return Ok(crate::tools::malformed_file_refusal(
+                        &lib_path,
+                        "Cannot parse symbol library",
+                        error.to_string(),
+                    ));
+                }
+            };
             // KiCad keeps one of two same-named symbols on its next save,
             // without saying which (#123); it reads `{slash}` as '/'.
-            if let Some(existing) = top_level_symbol_names(source)?
-                .into_iter()
-                .find(|n| same_symbol(n, name))
-            {
+            if let Some(existing) = existing_names.into_iter().find(|n| same_symbol(n, name)) {
                 return Ok(crate::tools::invalid_arg(
                     "name",
                     &format!(
@@ -2120,7 +2129,17 @@ pub async fn handle_delete_symbol<F: crate::tools::ContextFlavor>(
             format!("Symbol library not found: {}", lib_path.display()),
         ));
     }
-    let content = read_consistent(&lib_path)?;
+    // Non-UTF-8 bytes refuse as `malformed_file` (#1452), matching
+    // `rename_symbol` on the same library; a lock-stage failure still
+    // propagates, as in the shared helpers.
+    let content = match crate::tools::read_file_or_refusal(
+        &lib_path,
+        "Symbol library",
+        "Cannot read symbol library",
+    )? {
+        Ok(content) => content,
+        Err(refusal) => return Ok(refusal),
+    };
     // A library that does not parse, or a file that is not a symbol library,
     // holds no symbols to find, and saying the symbol is absent would answer
     // about a file whose symbols could not be read.
