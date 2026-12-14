@@ -3,11 +3,11 @@
 
 use std::collections::HashMap;
 
-pub(crate) use copperpour_tool_api::tools::lcsc_catalog::LcscPartInfo as JlcpchPartInfo;
+pub use copperpour_tool_api::tools::lcsc_catalog::LcscPartInfo as JlcpchPartInfo;
 
 /// A part's catalog price and library type, as `estimate_cost` prices it.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct CatalogPrice {
+pub struct CatalogPrice {
     /// The catalog's unit price at the first price break, `None` when it is
     /// unknown. A current catalog stores an unknown price as NULL, so its 0 is
     /// a real price the feed rounds to $0.000. One from before #63 stored an
@@ -21,7 +21,7 @@ pub(crate) struct CatalogPrice {
 
 /// What `catalog::query_catalog_prices` read from the local catalog.
 #[derive(Debug, Default)]
-pub(crate) struct CatalogPrices {
+pub struct CatalogPrices {
     /// By LCSC ID. An ID the catalog lacks is absent.
     pub parts: HashMap<String, CatalogPrice>,
     /// Whether the catalog keeps price breaks. One from before #63 does not.

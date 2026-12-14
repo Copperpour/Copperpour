@@ -78,7 +78,7 @@ The board's `(setup …)` holds no minimum track width; the project file holds
 `board.design_settings.rules.min_track_width` (0.2). `validate_for_manufacturing`
 and `run_design_review` read it there:
 `the_project_minimum_track_width_is_compared_with_the_fab` in
-`crates/copperpour-core/src/tools/manufacturing.rs` and
+`crates/copperpour-tools-fab/src/tools/manufacturing.rs` and
 `the_manufacturing_audit_compares_the_project_minimum_track_width` in
 `crates/copperpour-core/src/tools/design_review.rs`.
 

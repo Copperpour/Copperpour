@@ -39,7 +39,7 @@ layer (10 declared, 9 by substring); this fixture makes the gap unmissable.
 
 ## Tests using this fixture
 
-`crates/copperpour-core/src/tools/manufacturing.rs`, module
+`crates/copperpour-tools-fab/src/tools/manufacturing.rs`, module
 `copper_layer_count_tests`.
 
 `crates/copperpour-core/src/tools/board_layer_refusal_tests.rs` uses the board

@@ -19,8 +19,10 @@ fn handler_dirs() -> Vec<PathBuf> {
         "copperpour-tools-library/src/tools",
         "copperpour-tools-schematic/src/tools",
         "copperpour-tools-pcb/src/tools",
+        "copperpour-tools-fab/src/tools",
         "copperpour-routing/src/autorouting",
-        "copperpour-core/src/fab",
+        "copperpour-tools-fab/src/fab",
+        "copperpour-tools-fab/src/sourcing",
         "copperpour-core/src/sourcing",
     ]
     .into_iter()

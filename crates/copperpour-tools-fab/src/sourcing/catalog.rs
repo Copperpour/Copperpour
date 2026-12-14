@@ -2,8 +2,8 @@
 //! the feed, and how its rows are read and ranked. The `integration` tools'
 //! handlers call it.
 
-pub(crate) use super::parts::{CatalogPrice, CatalogPrices, JlcpchPartInfo};
-use crate::sourcing::lcsc_api::get_with_backoff;
+pub use super::parts::{CatalogPrice, CatalogPrices, JlcpchPartInfo};
+use crate::sourcing::retry::get_with_backoff;
 use crate::tools::{lcsc_packages, ToolContext};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -11,19 +11,19 @@ use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use tokio::io::AsyncWriteExt;
 
-pub(crate) const JLCPCB_FEED_BASE_URL: &str = "https://bouni.github.io/kicad-jlcpcb-tools";
+pub const JLCPCB_FEED_BASE_URL: &str = "https://bouni.github.io/kicad-jlcpcb-tools";
 
-pub(crate) const JLCPCB_FEED_SENTINEL: &str = "chunk_num_current_parts_fts5.txt";
+pub const JLCPCB_FEED_SENTINEL: &str = "chunk_num_current_parts_fts5.txt";
 
-pub(crate) const JLCPCB_FEED_ARCHIVE: &str = "current-parts-fts5.db.zip";
+pub const JLCPCB_FEED_ARCHIVE: &str = "current-parts-fts5.db.zip";
 
-pub(crate) const JLCPCB_MAX_CHUNKS: usize = 64;
+pub const JLCPCB_MAX_CHUNKS: usize = 64;
 
-pub(crate) const JLCPCB_MAX_ARCHIVE_BYTES: u64 = 1_073_741_824;
+pub const JLCPCB_MAX_ARCHIVE_BYTES: u64 = 1_073_741_824;
 
-pub(crate) const JLCPCB_MAX_DATABASE_BYTES: u64 = 8_589_934_592;
+pub const JLCPCB_MAX_DATABASE_BYTES: u64 = 8_589_934_592;
 
-pub(crate) fn default_jlcpcb_db_path() -> Option<PathBuf> {
+pub fn default_jlcpcb_db_path() -> Option<PathBuf> {
     crate::app_dirs::user_data_dir().map(|dir| dir.join("jlcpcb.db"))
 }
 
@@ -34,7 +34,10 @@ pub(crate) fn default_jlcpcb_db_path() -> Option<PathBuf> {
 /// `output_path`, and the other callers declare neither and use the configured
 /// or default catalog. Each schema refuses the names it does not declare, so
 /// through served dispatch a tool only ever passes its own.
-pub(crate) fn resolve_db_path(args: &serde_json::Value, ctx: &ToolContext) -> Option<PathBuf> {
+pub fn resolve_db_path(
+    args: &serde_json::Value,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> Option<PathBuf> {
     if let Some(p) = args["db_path"]
         .as_str()
         .or_else(|| args["output_path"].as_str())
@@ -50,10 +53,7 @@ pub(crate) fn resolve_db_path(args: &serde_json::Value, ctx: &ToolContext) -> Op
 /// Prices, price breaks and library types of the given LCSC IDs in the local
 /// catalog, opened read-only. A price that is not a number reads as unknown,
 /// and price breaks that are not text as none.
-pub(crate) fn query_catalog_prices(
-    db_path: &Path,
-    lcsc_ids: &[String],
-) -> anyhow::Result<CatalogPrices> {
+pub fn query_catalog_prices(db_path: &Path, lcsc_ids: &[String]) -> anyhow::Result<CatalogPrices> {
     let conn =
         rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let has_price_breaks = catalog_schema_version(&conn)? >= JLCPCB_CATALOG_SCHEMA_VERSION;
@@ -85,10 +85,7 @@ pub(crate) fn query_catalog_prices(
 
 /// The part with this LCSC number, or `None` when the catalog doesn't have
 /// it. A field the row doesn't hold as text reads as empty.
-pub(crate) fn query_part_info(
-    db_path: &Path,
-    lcsc_id: &str,
-) -> anyhow::Result<Option<JlcpchPartInfo>> {
+pub fn query_part_info(db_path: &Path, lcsc_id: &str) -> anyhow::Result<Option<JlcpchPartInfo>> {
     let conn =
         rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut stmt = conn.prepare(
@@ -108,7 +105,7 @@ pub(crate) fn query_part_info(
 
 /// The datasheet of the part with this LCSC number, or else this MPN. `None`
 /// when the catalog doesn't have the part, or has no datasheet for it.
-pub(crate) fn query_datasheet(
+pub fn query_datasheet(
     db_path: &Path,
     lcsc_id: Option<&str>,
     mpn: Option<&str>,
@@ -136,7 +133,7 @@ pub(crate) fn query_datasheet(
         .filter(|url| !url.is_empty()))
 }
 
-pub(crate) fn parse_jlcpcb_chunk_count(value: &str) -> anyhow::Result<usize> {
+pub fn parse_jlcpcb_chunk_count(value: &str) -> anyhow::Result<usize> {
     let chunk_count = value
         .trim()
         .parse::<usize>()
@@ -149,7 +146,7 @@ pub(crate) fn parse_jlcpcb_chunk_count(value: &str) -> anyhow::Result<usize> {
     Ok(chunk_count)
 }
 
-pub(crate) async fn download_jlcpcb_archive(
+pub async fn download_jlcpcb_archive(
     client: &reqwest::Client,
     archive_path: &Path,
 ) -> anyhow::Result<(usize, u64)> {
@@ -192,10 +189,7 @@ pub(crate) async fn download_jlcpcb_archive(
     Ok((chunk_count, downloaded_bytes))
 }
 
-pub(crate) fn extract_jlcpcb_database(
-    archive_path: &Path,
-    output_path: &Path,
-) -> anyhow::Result<()> {
+pub fn extract_jlcpcb_database(archive_path: &Path, output_path: &Path) -> anyhow::Result<()> {
     let archive_file = std::fs::File::open(archive_path)?;
     let mut archive = zip::ZipArchive::new(archive_file)?;
     if archive.len() != 1 {
@@ -223,7 +217,7 @@ pub(crate) fn extract_jlcpcb_database(
     Ok(())
 }
 
-pub(crate) fn validate_upstream_schema(conn: &rusqlite::Connection) -> anyhow::Result<()> {
+pub fn validate_upstream_schema(conn: &rusqlite::Connection) -> anyhow::Result<()> {
     let mut statement = conn.prepare("PRAGMA table_info(parts)")?;
     let columns: HashSet<String> = statement
         .query_map([], |row| row.get(1))?
@@ -256,9 +250,9 @@ pub(crate) fn validate_upstream_schema(conn: &rusqlite::Connection) -> anyhow::R
 
 /// The `user_version` of a catalog that keeps unknown prices and stock as
 /// NULL (#63). Version 1 stored them as 0, which cannot be told from a real 0.
-pub(crate) const JLCPCB_CATALOG_SCHEMA_VERSION: i64 = 2;
+pub const JLCPCB_CATALOG_SCHEMA_VERSION: i64 = 2;
 
-pub(crate) fn build_konnect_jlcpcb_database(
+pub fn build_konnect_jlcpcb_database(
     upstream_path: &Path,
     output_path: &Path,
 ) -> anyhow::Result<u64> {
@@ -373,7 +367,7 @@ pub(crate) fn build_konnect_jlcpcb_database(
     Ok(part_count.try_into()?)
 }
 
-pub(crate) fn replace_jlcpcb_database(
+pub fn replace_jlcpcb_database(
     staged_path: &Path,
     destination: &Path,
     backup_path: &Path,
@@ -398,12 +392,12 @@ pub(crate) fn replace_jlcpcb_database(
 
 /// Columns `search_jlcpcb_parts` matches every query word against, in the
 /// order they appear in the SQL and in the response's `search_fields`.
-pub(crate) const JLCPCB_SEARCH_FIELDS: [&str; 5] =
+pub const JLCPCB_SEARCH_FIELDS: [&str; 5] =
     ["Description", "MFR_Part", "LCSC", "Package", "Manufacturer"];
 
 /// The query words a part must all contain: the single source for both the
 /// SQL and the `tokens` evidence in the response.
-pub(crate) fn jlcpcb_search_tokens(query: &str) -> Vec<String> {
+pub fn jlcpcb_search_tokens(query: &str) -> Vec<String> {
     query.split_whitespace().map(String::from).collect()
 }
 
@@ -412,7 +406,7 @@ pub(crate) fn jlcpcb_search_tokens(query: &str) -> Vec<String> {
 /// `16V`, `8MHz`, `0402`). Such a word must match as a whole value, so `20pF`
 /// no longer finds `220pF` and `1k` no longer finds `10k` (#786). Any other
 /// word, an MPN prefix like `0603WAF` included, still matches as a substring.
-pub(crate) fn is_jlcpcb_value_token(token: &str) -> bool {
+pub fn is_jlcpcb_value_token(token: &str) -> bool {
     let lower = token.to_lowercase();
     let rest = lower.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
     if rest.len() == lower.len() || !lower.starts_with(|c: char| c.is_ascii_digit()) {
@@ -428,7 +422,7 @@ pub(crate) fn is_jlcpcb_value_token(token: &str) -> bool {
 }
 
 /// `%`, `_` and `\` matched literally by a `LIKE … ESCAPE '\'`.
-pub(crate) fn escape_like(text: &str) -> String {
+pub fn escape_like(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
@@ -436,11 +430,11 @@ pub(crate) fn escape_like(text: &str) -> String {
 
 /// The separator between a category's group and subcategory in the catalog,
 /// as the database build writes it.
-pub(crate) const JLCPCB_CATEGORY_SEPARATOR: &str = " / ";
+pub const JLCPCB_CATEGORY_SEPARATOR: &str = " / ";
 
 /// A catalog text cell, or `None` when it is NULL or cannot be read as text.
 /// A number is read as its text, as a hand-made catalog may store an MPN.
-pub(crate) fn catalog_text(row: &rusqlite::Row, index: usize) -> rusqlite::Result<Option<String>> {
+pub fn catalog_text(row: &rusqlite::Row, index: usize) -> rusqlite::Result<Option<String>> {
     use rusqlite::types::ValueRef;
     Ok(match row.get_ref(index)? {
         ValueRef::Text(text) => std::str::from_utf8(text).ok().map(str::to_owned),
@@ -452,7 +446,7 @@ pub(crate) fn catalog_text(row: &rusqlite::Row, index: usize) -> rusqlite::Resul
 
 /// A catalog price, or `None` when it is NULL or not a number (#63). A text
 /// cell that holds a number is read as that number.
-pub(crate) fn catalog_price(row: &rusqlite::Row, index: usize) -> rusqlite::Result<Option<f64>> {
+pub fn catalog_price(row: &rusqlite::Row, index: usize) -> rusqlite::Result<Option<f64>> {
     use rusqlite::types::ValueRef;
     Ok(match row.get_ref(index)? {
         ValueRef::Real(price) => Some(price),
@@ -466,7 +460,7 @@ pub(crate) fn catalog_price(row: &rusqlite::Row, index: usize) -> rusqlite::Resu
 }
 
 /// A catalog stock count, or `None` when it is NULL or not a whole number.
-pub(crate) fn catalog_stock(row: &rusqlite::Row, index: usize) -> rusqlite::Result<Option<i64>> {
+pub fn catalog_stock(row: &rusqlite::Row, index: usize) -> rusqlite::Result<Option<i64>> {
     use rusqlite::types::ValueRef;
     Ok(match row.get_ref(index)? {
         ValueRef::Integer(stock) => Some(stock),
@@ -481,7 +475,7 @@ pub(crate) fn catalog_stock(row: &rusqlite::Row, index: usize) -> rusqlite::Resu
 /// A part as the catalog tools report it. A value the catalog does not have,
 /// or cannot convert, is null: an unknown price is not free and an unknown
 /// stock is not out of stock (#63). A row without an LCSC number is an error.
-pub(crate) fn row_to_part_json(row: &rusqlite::Row) -> rusqlite::Result<serde_json::Value> {
+pub fn row_to_part_json(row: &rusqlite::Row) -> rusqlite::Result<serde_json::Value> {
     let Some(lcsc) = catalog_text(row, 0)?.filter(|lcsc| !lcsc.trim().is_empty()) else {
         return Err(rusqlite::Error::FromSqlConversionFailure(
             0,
@@ -508,7 +502,7 @@ pub(crate) fn row_to_part_json(row: &rusqlite::Row) -> rusqlite::Result<serde_js
 
 /// Whether every value word matches one of the part's searchable fields as a
 /// whole value. The SQL `LIKE` cannot see value boundaries.
-pub(crate) fn part_has_values(part: &serde_json::Value, value_tokens: &[&String]) -> bool {
+pub fn part_has_values(part: &serde_json::Value, value_tokens: &[&String]) -> bool {
     value_tokens.iter().all(|token| {
         ["description", "mpn", "lcsc", "package", "manufacturer"]
             .iter()
@@ -522,7 +516,7 @@ pub(crate) fn part_has_values(part: &serde_json::Value, value_tokens: &[&String]
 
 /// The parts a catalog query returns that have the value words, up to
 /// `limit`. A row that cannot be read is an error, not a missing result (#63).
-pub(crate) fn collect_catalog_parts(
+pub fn collect_catalog_parts(
     statement: &mut rusqlite::Statement,
     params: &[String],
     value_tokens: &[&String],
@@ -540,13 +534,13 @@ pub(crate) fn collect_catalog_parts(
 
 /// The catalog's `user_version`: 0 for a hand-made catalog, 1 for one built
 /// before #63, [`JLCPCB_CATALOG_SCHEMA_VERSION`] for a current one.
-pub(crate) fn catalog_schema_version(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
+pub fn catalog_schema_version(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
 }
 
 /// The note the catalog tools add for a catalog that stored unknown prices
 /// and stock as 0. Its zeros are reported as they are, not as unknown.
-pub(crate) fn old_catalog_note(schema_version: i64) -> Option<&'static str> {
+pub fn old_catalog_note(schema_version: i64) -> Option<&'static str> {
     (schema_version < JLCPCB_CATALOG_SCHEMA_VERSION).then_some(
         "This JLCPCB catalog was built before unknown prices and stock were kept, so a price or \
          stock of 0 in it may mean unknown. Run download_jlcpcb_database with force: true to rebuild it.",
@@ -556,32 +550,32 @@ pub(crate) fn old_catalog_note(schema_version: i64) -> Option<&'static str> {
 /// JLCPCB library types in order of preference. Basic parts carry no setup
 /// fee, Preferred parts none for economic assembly, and every unique Extended
 /// part adds one.
-pub(crate) const LIBRARY_TYPE_ORDER: [&str; 3] = ["Basic", "Preferred", "Extended"];
+pub const LIBRARY_TYPE_ORDER: [&str; 3] = ["Basic", "Preferred", "Extended"];
 
-pub(crate) const SUGGEST_DEFAULT_MIN_STOCK_COUNT: u64 = 100;
+pub const SUGGEST_DEFAULT_MIN_STOCK_COUNT: u64 = 100;
 
 /// A part that matched both the value and the package, with the columns the
 /// stock floor, price limit and ranking read.
 #[derive(Debug, Clone)]
-pub(crate) struct AlternativeCandidate {
-    pub(crate) part: serde_json::Value,
-    pub(crate) lcsc_id: String,
-    pub(crate) library_type: String,
+pub struct AlternativeCandidate {
+    pub part: serde_json::Value,
+    pub lcsc_id: String,
+    pub library_type: String,
     /// 0 when the price is unknown.
-    pub(crate) price: f64,
+    pub price: f64,
     /// `None` when the catalog does not know the stock (#63).
-    pub(crate) stock_count: Option<i64>,
+    pub stock_count: Option<i64>,
 }
 
 impl AlternativeCandidate {
     /// A catalog from before #63 stored a price the feed did not give as 0,
     /// and no part is free, so 0 or less means the price is unknown, as NULL
     /// does in a current catalog.
-    pub(crate) fn price_known(&self) -> bool {
+    pub fn price_known(&self) -> bool {
         self.price > 0.0
     }
 
-    pub(crate) fn library_rank(&self) -> usize {
+    pub fn library_rank(&self) -> usize {
         LIBRARY_TYPE_ORDER
             .iter()
             .position(|kind| *kind == self.library_type)
@@ -590,22 +584,22 @@ impl AlternativeCandidate {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct AlternativePolicy {
-    pub(crate) min_stock_count: u64,
-    pub(crate) prefer_basic: bool,
-    pub(crate) max_price: Option<f64>,
-    pub(crate) limit: usize,
+pub struct AlternativePolicy {
+    pub min_stock_count: u64,
+    pub prefer_basic: bool,
+    pub max_price: Option<f64>,
+    pub limit: usize,
 }
 
 impl AlternativePolicy {
-    pub(crate) fn criteria(&self) -> Vec<&'static str> {
+    pub fn criteria(&self) -> Vec<&'static str> {
         jlcpcb_ranking_criteria(self.prefer_basic)
     }
 }
 
 /// The ranking `suggest_jlcpcb_alternatives` and `search_jlcpcb_parts` share,
 /// most significant first, as the responses state it.
-pub(crate) fn jlcpcb_ranking_criteria(by_library_type: bool) -> Vec<&'static str> {
+pub fn jlcpcb_ranking_criteria(by_library_type: bool) -> Vec<&'static str> {
     let mut criteria = Vec::new();
     if by_library_type {
         criteria.push("library_type: Basic, Preferred, Extended");
@@ -623,7 +617,7 @@ pub(crate) fn jlcpcb_ranking_criteria(by_library_type: bool) -> Vec<&'static str
 /// [`jlcpcb_ranking_criteria`]. `suggest_jlcpcb_alternatives` needs no stock
 /// tier, because it drops parts below its stock floor; a search with
 /// `in_stock: false` keeps them, and they rank last.
-pub(crate) fn search_ranking_criteria() -> Vec<&'static str> {
+pub fn search_ranking_criteria() -> Vec<&'static str> {
     std::iter::once("in stock before out of stock")
         .chain(jlcpcb_ranking_criteria(true))
         .collect()
@@ -633,12 +627,12 @@ pub(crate) fn search_ranking_criteria() -> Vec<&'static str> {
 /// `components_stock_idx` would make it slower than a scan, and the catalog
 /// has no `ANALYZE` statistics to tell SQLite so. The unary `+` keeps SQLite
 /// from using the index here; the `Stock IS NULL` count still uses it.
-pub(crate) const JLCPCB_IN_STOCK_FILTER: &str = " AND +Stock > 0";
+pub const JLCPCB_IN_STOCK_FILTER: &str = " AND +Stock > 0";
 
 /// [`search_ranking_criteria`] as an `ORDER BY`. A current catalog stores an
 /// unknown price as NULL and one from before #63 as 0. Both rank as unknown
 /// and sort as 0, as [`AlternativeCandidate`] reads them.
-pub(crate) fn jlcpcb_ranking_order_by() -> String {
+pub fn jlcpcb_ranking_order_by() -> String {
     let tiers: String = LIBRARY_TYPE_ORDER
         .iter()
         .enumerate()
@@ -653,19 +647,19 @@ pub(crate) fn jlcpcb_ranking_order_by() -> String {
 /// What filtering removed and what was returned, so an empty or short result
 /// says why.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct AlternativeCounts {
-    pub(crate) matched: usize,
-    pub(crate) unknown_stock: usize,
-    pub(crate) below_min_stock: usize,
-    pub(crate) unknown_price: usize,
-    pub(crate) above_max_price: usize,
-    pub(crate) returned: usize,
+pub struct AlternativeCounts {
+    pub matched: usize,
+    pub unknown_stock: usize,
+    pub below_min_stock: usize,
+    pub unknown_price: usize,
+    pub above_max_price: usize,
+    pub returned: usize,
 }
 
 /// Apply the stock floor and price limit, then rank. Ranking by price alone
 /// put Extended parts with a dozen units in stock, and parts whose price was
 /// unknown, ahead of the Basic part with millions (#785).
-pub(crate) fn rank_alternatives(
+pub fn rank_alternatives(
     candidates: Vec<AlternativeCandidate>,
     policy: &AlternativePolicy,
 ) -> (Vec<AlternativeCandidate>, AlternativeCounts) {
@@ -720,7 +714,7 @@ pub(crate) fn rank_alternatives(
 /// Read every part in one of `packages` whose description or part number
 /// contains `value` as a whole value. SQL narrows by substring; the
 /// whole-value test, which SQLite's LIKE cannot express, runs here.
-pub(crate) fn query_alternative_candidates(
+pub fn query_alternative_candidates(
     db_path: &Path,
     value: &str,
     packages: &[String],
@@ -771,17 +765,17 @@ pub(crate) fn query_alternative_candidates(
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct CatalogRead {
+pub struct CatalogRead {
     /// Non-empty datasheets by LCSC ID.
-    pub(crate) urls: HashMap<String, String>,
+    pub urls: HashMap<String, String>,
     /// IDs whose `Datasheet` can't be read as text: a blob, a number, or text
     /// that isn't valid UTF-8. A catalog from `download_jlcpcb_database` has
     /// none, but a hand-made or older one can; these IDs are looked up through
     /// the LCSC API rather than failing the whole catalog. A NULL `Datasheet` is no datasheet, like an empty one.
-    pub(crate) unreadable_ids: Vec<String>,
+    pub unreadable_ids: Vec<String>,
 }
 
-pub(crate) fn query_catalog_datasheets(
+pub fn query_catalog_datasheets(
     db_path: &Path,
     lcsc_ids: &[String],
 ) -> anyhow::Result<CatalogRead> {
@@ -815,12 +809,12 @@ pub(crate) fn query_catalog_datasheets(
 
 /// The parts found, how many parts with unknown stock `in_stock` left out
 /// (counted only where the catalog can say so), and the catalog's version.
-pub(crate) type SearchOutcome = (Vec<serde_json::Value>, Option<usize>, i64);
+pub type SearchOutcome = (Vec<serde_json::Value>, Option<usize>, i64);
 
 /// `search_jlcpcb_parts`' query: every word in `tokens` must match one of the
 /// searchable columns; with no match, a punctuation-normalised retry of
 /// `query`.
-pub(crate) fn search_parts(
+pub fn search_parts(
     db_path: &Path,
     query: &str,
     tokens: &[String],
@@ -985,7 +979,7 @@ pub(crate) fn search_parts(
 }
 
 /// Every category with its part count and in-stock count, by name.
-pub(crate) fn list_categories(db_path: &Path) -> anyhow::Result<Vec<(String, i64, i64)>> {
+pub fn list_categories(db_path: &Path) -> anyhow::Result<Vec<(String, i64, i64)>> {
     let conn =
         rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut stmt = conn.prepare(
@@ -1000,7 +994,7 @@ pub(crate) fn list_categories(db_path: &Path) -> anyhow::Result<Vec<(String, i64
 
 /// The part with this LCSC number as the catalog tools report it, with a
 /// note for a catalog from before #63, or `None` when the catalog lacks it.
-pub(crate) fn get_part(db_path: &Path, lcsc_id: &str) -> anyhow::Result<Option<serde_json::Value>> {
+pub fn get_part(db_path: &Path, lcsc_id: &str) -> anyhow::Result<Option<serde_json::Value>> {
     let conn =
         rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let schema_version = catalog_schema_version(&conn)?;
@@ -1023,10 +1017,10 @@ pub(crate) fn get_part(db_path: &Path, lcsc_id: &str) -> anyhow::Result<Option<s
 
 /// Parts, categories, schema version, and how many prices and stock counts
 /// are unknown, where the catalog can say.
-pub(crate) type CatalogStats = (i64, i64, i64, Option<(i64, i64)>);
+pub type CatalogStats = (i64, i64, i64, Option<(i64, i64)>);
 
 /// `get_jlcpcb_database_stats`' counts.
-pub(crate) fn catalog_stats(db_path: &Path) -> anyhow::Result<CatalogStats> {
+pub fn catalog_stats(db_path: &Path) -> anyhow::Result<CatalogStats> {
     let conn =
         rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM components", [], |r| r.get(0))?;

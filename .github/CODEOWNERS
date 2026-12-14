@@ -15,9 +15,10 @@
 # JLCPCB and EasyEDA parts, decided by @pauliuszaleckas since 2026-12-02
 # (handed over in #1112). @mn89h stays listed; his review is optional.
 /crates/copperpour-core/src/tools/easyeda.rs          @pauliuszaleckas @mn89h
-/crates/copperpour-core/src/fab/jlcpcb/               @pauliuszaleckas @mn89h
+/crates/copperpour-tools-fab/src/fab/jlcpcb/          @pauliuszaleckas @mn89h
 /crates/copperpour-core/src/sourcing/                 @pauliuszaleckas @mn89h
-/crates/copperpour-core/src/tools/lcsc_packages.rs    @pauliuszaleckas @mn89h
+/crates/copperpour-tools-fab/src/sourcing/            @pauliuszaleckas @mn89h
+/crates/copperpour-tools-fab/src/tools/lcsc_packages.rs @pauliuszaleckas @mn89h
 /docs/JLCPCB_CPL_CORRECTIONS.md                    @pauliuszaleckas @mn89h
 
 # Mixed files, with the same ownership and review policy as above.
@@ -25,4 +26,5 @@
 # the Freerouting tool handlers (integration.rs; the code is in autorouting/freerouting)
 # and fab-neutral export and checks (manufacturing.rs).
 /crates/copperpour-core/src/tools/integration.rs      @pauliuszaleckas @mn89h
-/crates/copperpour-core/src/tools/manufacturing.rs    @pauliuszaleckas @mn89h
+/crates/copperpour-tools-fab/src/tools/manufacturing.rs @pauliuszaleckas @mn89h
+/crates/copperpour-tools-fab/src/order_test_support.rs @pauliuszaleckas @mn89h

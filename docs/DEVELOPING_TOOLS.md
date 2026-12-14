@@ -110,7 +110,7 @@ HTTP client or names a vendor host, it can't be in the offline build.
 ## Adding A Fab House
 
 A fab house that differs only in limits or prices is one `FabProfile` in
-`PROFILES` (`crates/copperpour-core/src/fab/mod.rs`): its `fab_house` id in
+`PROFILES` (`crates/copperpour-tools-fab/src/fab/mod.rs`): its `fab_house` id in
 lower case (a caller's value matches it in any case), its minimum trace width,
 a `CostModel`, and `AssemblyFormat::KicadNative`. Give the `CostModel` a
 `source` naming where its prices come from and when; without one,

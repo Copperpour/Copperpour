@@ -15,7 +15,7 @@
 
 /// How a footprint was turned into LCSC package names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PackageRule {
+pub enum PackageRule {
     /// A two-terminal chip part (`R_0402_1005Metric`): LCSC uses the imperial
     /// size code alone.
     ChipImperial,
@@ -30,7 +30,7 @@ pub(crate) enum PackageRule {
 }
 
 impl PackageRule {
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::ChipImperial => "chip_imperial",
             Self::NamedPackage => "named_package",
@@ -43,7 +43,7 @@ impl PackageRule {
 
 /// The LCSC package names a footprint corresponds to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PackageMatch {
+pub struct PackageMatch {
     pub rule: PackageRule,
     /// LCSC `Package` values, compared case-insensitively and exactly.
     pub packages: Vec<String>,
@@ -52,7 +52,7 @@ pub(crate) struct PackageMatch {
 /// Map a KiCad footprint ID, or a bare LCSC package name, to the LCSC package
 /// names to search. `None` means a library-qualified footprint this table
 /// does not cover; the caller must refuse rather than search for nothing.
-pub(crate) fn lcsc_packages(footprint: &str) -> Option<PackageMatch> {
+pub fn lcsc_packages(footprint: &str) -> Option<PackageMatch> {
     let footprint = footprint.trim();
     let (library, name) = match footprint.split_once(':') {
         Some((library, name)) => (Some(library), name),
@@ -358,7 +358,7 @@ fn body_size(ic: &IcName) -> Option<Vec<String>> {
 /// no digit or decimal point directly before or after it. `10k` matches
 /// `10kΩ` but not `110kΩ`, and `20pF` does not match `220pF`. Unit spellings
 /// are not normalised: `100n` does not match `0.1uF` (#786).
-pub(crate) fn contains_whole_value(text: &str, value: &str) -> bool {
+pub fn contains_whole_value(text: &str, value: &str) -> bool {
     if value.is_empty() {
         return false;
     }

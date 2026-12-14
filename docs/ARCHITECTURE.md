@@ -36,9 +36,10 @@ read-only serving-build, installation, KiCad, and IPC evidence returned by
 `crates/copperpour-tool-api/src/tools/mod.rs` owns the shared `ToolDef`,
 `ToolContext`, `ServerConfig`, and argument, path, and library helpers. Core ties
 its context and tool definitions to its concrete router, so its public fields
-and `tool!` callbacks still use the original core types. Library, schematic and
-PCB handlers live in `crates/copperpour-tools-{library,schematic,pcb}/src/tools`.
-The remaining domain handlers live in `crates/copperpour-core/src/tools`.
+and `tool!` callbacks still use the original core types. Library, schematic,
+PCB and fab handlers live in
+`crates/copperpour-tools-{library,schematic,pcb,fab}/src/tools`. The remaining
+domain handlers live in `crates/copperpour-core/src/tools`.
 
 Tool handlers in `src/tools` delegate vendor and external program logic to
 domain modules.
@@ -46,13 +47,14 @@ domain modules.
 - `autorouting/freerouting`: Freerouting discovery, the Java checks and the
   headless routing session, for the `integration` toolset's
   `check_freerouting` and `route_specctra_dsn`.
-- `fab`: each fab house as a `FabProfile`, with its design-rule limits, price
-  model and assembly format. `fab/jlcpcb` holds JLCPCB's assembly output (the
-  CPL from native pad midpoints, its rotation corrections, and the BOM and CPL
-  designator checks) and its catalog part pricing. The `manufacturing` handlers
-  read the profile instead of naming a fab house.
-- `sourcing`: the LCSC catalog. `sourcing/catalog` builds the local JLCPCB
-  parts database from the feed and queries it; `sourcing/lcsc_api` and
+- `copperpour-tools-fab/src/fab`: each fab house as a `FabProfile`, with its
+  design-rule limits, price model and assembly format. `fab/jlcpcb` holds
+  JLCPCB's assembly output (the CPL from native pad midpoints, its rotation
+  corrections, and the BOM and CPL designator checks) and its catalog part
+  pricing. The `manufacturing` handlers read the profile instead of naming a fab
+  house.
+- `copperpour-tools-fab/src/sourcing/catalog` builds the local JLCPCB
+  parts database from the feed and queries it. In core, `sourcing/lcsc_api` and
   `sourcing/easyeda` reach the LCSC product API and the EasyEDA component API.
   `LcscCatalog` is the one way a tool reads the local catalog, so every tool
   finds it in the same place and reports a missing or unreadable one alike.

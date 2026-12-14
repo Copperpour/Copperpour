@@ -254,7 +254,7 @@ mod tests {
                         .unwrap();
                 assert_eq!(command.document.as_ref(), Some(&document));
                 let mut contents =
-                    include_str!("../../../tests/fixtures/jlcpcb_midpoints/midpoints.kicad_pcb")
+                    include_str!("../../../../copperpour-core/tests/fixtures/jlcpcb_midpoints/midpoints.kicad_pcb")
                         .to_string();
                 if mode == "drift" && reads.fetch_add(1, Ordering::SeqCst) > 0 {
                     contents.push('\n');
@@ -271,8 +271,10 @@ mod tests {
                     kiapi::common::commands::GetItems::decode(command.value.as_slice()).unwrap();
                 assert_eq!(command.header.unwrap().document.as_ref(), Some(&document));
                 let mut items = kiapi::common::commands::GetItemsResponse::decode(
-                    include_bytes!("../../../tests/fixtures/jlcpcb_midpoints/footprints.pb")
-                        .as_slice(),
+                    include_bytes!(
+                        "../../../../copperpour-core/tests/fixtures/jlcpcb_midpoints/footprints.pb"
+                    )
+                    .as_slice(),
                 )
                 .unwrap();
                 if mode == "pad1-last" {
@@ -382,7 +384,10 @@ mod tests {
                         .unwrap();
                 assert_eq!(requested.header.unwrap().document.as_ref(), Some(&document));
                 let captured = kiapi::common::commands::GetBoundingBoxResponse::decode(
-                    include_bytes!("../../../tests/fixtures/jlcpcb_midpoints/boxes.pb").as_slice(),
+                    include_bytes!(
+                        "../../../../copperpour-core/tests/fixtures/jlcpcb_midpoints/boxes.pb"
+                    )
+                    .as_slice(),
                 )
                 .unwrap();
                 let map: BTreeMap<_, _> = captured
@@ -436,7 +441,7 @@ mod tests {
             assert!(snapshot.hand_fitted.is_empty(), "{mode}");
             assert_eq!(
                 snapshot.contents,
-                include_str!("../../../tests/fixtures/jlcpcb_midpoints/midpoints.kicad_pcb")
+                include_str!("../../../../copperpour-core/tests/fixtures/jlcpcb_midpoints/midpoints.kicad_pcb")
             );
         }
         for mode in ["duplicate", "bom-only"] {
@@ -550,17 +555,17 @@ mod tests {
 
     #[tokio::test]
     async fn served_jlcpcb_refuses_closed_drifting_or_missing_geometry_without_output() {
-        use crate::mcp::handler::McpHandler;
         use crate::tools::ServerConfig;
         for mode in ["closed", "drift", "missing-box", "duplicate", "bom-only"] {
             let dir = tempfile::tempdir().unwrap();
             let board = dir.path().join("midpoints.kicad_pcb");
-            let before =
-                include_str!("../../../tests/fixtures/jlcpcb_midpoints/midpoints.kicad_pcb");
+            let before = include_str!(
+                "../../../../copperpour-core/tests/fixtures/jlcpcb_midpoints/midpoints.kicad_pcb"
+            );
             std::fs::write(&board, before).unwrap();
             let output = dir.path().join("package");
             let mock = fixture_server(&board, mode);
-            let handler = McpHandler::new(ServerConfig {
+            let handler = crate::test_handler(ServerConfig {
                 kicad_cli: String::new(),
                 kicad_binary: String::new(),
                 ipc_address: mock.address().into(),
@@ -608,16 +613,19 @@ mod tests {
         stem: &str,
         mode: &'static str,
     ) -> (String, std::path::PathBuf) {
-        use crate::mcp::handler::McpHandler;
         use crate::tools::ServerConfig;
         let board = dir.join(format!("{stem}.kicad_pcb"));
         std::fs::write(
             &board,
-            include_str!("../../../tests/fixtures/jlcpcb_midpoints/midpoints.kicad_pcb"),
+            include_str!(
+                "../../../../copperpour-core/tests/fixtures/jlcpcb_midpoints/midpoints.kicad_pcb"
+            ),
         )
         .unwrap();
         let positions = dir.join("positions.csv");
-        let all_positions = include_str!("../../../tests/fixtures/jlcpcb_midpoints/positions.csv");
+        let all_positions = include_str!(
+            "../../../../copperpour-core/tests/fixtures/jlcpcb_midpoints/positions.csv"
+        );
         std::fs::write(
             &positions,
             all_positions
@@ -672,7 +680,7 @@ mod tests {
         .unwrap();
         let output = dir.join("package");
         let mock = fixture_server(&board, mode);
-        let handler = McpHandler::new(ServerConfig {
+        let handler = crate::test_handler(ServerConfig {
             kicad_cli: cli.display().to_string(),
             kicad_binary: String::new(),
             ipc_address: mock.address().into(),

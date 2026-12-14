@@ -474,7 +474,7 @@ pub(crate) async fn upload(
         // claim that the original request was never sent.
         .redirect(reqwest::redirect::Policy::none());
     // Test endpoints must stay local even when the test runner has a proxy.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let client = if base.starts_with("http://127.0.0.1:") {
         client.no_proxy()
     } else {

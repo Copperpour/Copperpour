@@ -11,6 +11,7 @@ copperpour-tool-api.workspace = true
 copperpour-tools-library.workspace = true
 copperpour-tools-schematic.workspace = true
 copperpour-tools-pcb.workspace = true
+copperpour-tools-fab.workspace = true
 copperpour-routing.workspace = true
 copperpour-sexp.workspace = true
 copperpour-ipc.workspace = true
@@ -23,7 +24,6 @@ serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
 roxmltree.workspace = true
-csv.workspace = true
 jsonschema.workspace = true
 tokio.workspace = true
 axum.workspace = true
@@ -38,7 +38,6 @@ toml = { workspace = true, optional = true }
 dirs.workspace = true
 rusqlite = { workspace = true, optional = true }
 svgtypes = { workspace = true, optional = true }
-zip = { workspace = true, optional = true }
 tempfile = "3"
 
 [features]
@@ -49,7 +48,7 @@ default = ["jlcpcb", "freerouting", "native-bridge", "issue-reporting"]
 # JLCPCB / LCSC parts catalog: the local cache, its download, the LCSC and
 # EasyEDA lookups, and the order upload (#208). JLCPCB fabrication and assembly
 # output don't need it.
-jlcpcb = ["dep:rusqlite", "dep:reqwest", "dep:zip", "dep:svgtypes"]
+jlcpcb = ["dep:rusqlite", "dep:reqwest", "copperpour-tools-fab/jlcpcb", "dep:svgtypes"]
 # Freerouting discovery and headless routing: a Java subprocess, no network.
 freerouting = ["copperpour-routing/freerouting", "copperpour-tools-pcb/freerouting"]
 # The KiCad plugin's native Specctra export bridge: HTTP to localhost only.
@@ -63,6 +62,7 @@ winreg.workspace = true
 [dev-dependencies]
 copperpour-tools-schematic = { workspace = true, features = ["test-support"] }
 copperpour-tools-pcb = { workspace = true, features = ["test-support"] }
+copperpour-tools-fab = { workspace = true, features = ["test-support"] }
 copperpour-tool-api = { workspace = true, features = ["test-support"] }
 copperpour-tools-library = { workspace = true, features = ["test-support"] }
 copperpour-routing = { workspace = true, features = ["test-support"] }
