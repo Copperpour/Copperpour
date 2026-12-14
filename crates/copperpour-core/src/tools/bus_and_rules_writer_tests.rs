@@ -341,7 +341,7 @@ async fn a_failure_after_the_rename_is_an_uncertain_outcome() {
     }
 }
 
-const LAYER_RULE: &str = "konnect:F.Cu:clearance";
+const LAYER_RULE: &str = "copperpour:F.Cu:clearance";
 
 fn rules_arguments(board: &Path) -> Value {
     json!({ "board": board.to_string_lossy(), "layer": "F.Cu", "min_clearance": 0.3 })
@@ -398,5 +398,84 @@ async fn set_layer_constraints_creates_then_updates_its_rules_file() {
 
     let written = std::fs::read_to_string(&rules).unwrap();
     assert!(written.starts_with("(version 1)"), "{written}");
+    assert!(!written.contains("konnect:"), "{written}");
     assert_eq!(written.matches(LAYER_RULE).count(), 1, "{written}");
+}
+
+#[tokio::test]
+async fn set_layer_constraints_migrates_legacy_konnect_rules_through_served_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board.kicad_pcb");
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/specctra_two_resistors.kicad_pcb"
+        ),
+        &board,
+    )
+    .unwrap();
+    let rules = dir.path().join("board.kicad_dru");
+    std::fs::write(
+        &rules,
+        "\
+(version 1)
+
+(rule \"before\"
+  (constraint clearance (min 0.15mm)))
+
+(rule \"konnect:F.Cu:clearance\"
+  (constraint clearance (min 0.25mm))
+  (layer \"F.Cu\"))
+
+(rule \"konnect:F.Cu:track_width\"
+  (constraint track_width (min 0.2mm))
+  (layer \"F.Cu\"))
+
+(rule \"after\"
+  (constraint clearance (min 0.5mm)))
+",
+    )
+    .unwrap();
+    let handler = handler_talking_to("").await;
+
+    let result = served_call(
+        &handler,
+        "set_layer_constraints",
+        json!({
+            "board": board.to_string_lossy(),
+            "layer": "F.Cu",
+            "min_clearance": 0.35,
+            "min_trace_width": 0.3
+        }),
+    )
+    .await;
+    assert!(!result.is_error, "{}", text_of(&result));
+
+    let written = std::fs::read_to_string(&rules).unwrap();
+    assert!(!written.contains("konnect:F.Cu:"), "{written}");
+
+    let listed = served_call(
+        &handler,
+        "list_custom_rules",
+        json!({ "board": board.to_string_lossy() }),
+    )
+    .await;
+    assert!(!listed.is_error, "{}", text_of(&listed));
+    let body = body_of(&listed);
+    assert_eq!(body["faults"], json!([]), "{body}");
+    let names: Vec<&str> = body["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rule| rule["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "before",
+            "copperpour:F.Cu:clearance",
+            "copperpour:F.Cu:track_width",
+            "after",
+        ]
+    );
 }

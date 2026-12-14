@@ -488,50 +488,98 @@ fn rule_holds(project: &Value, rule: &DesignRule, value: f64) -> bool {
     project_rule_value(project, rule.key).is_some_and(|stored| nm(stored) == nm(value))
 }
 
-fn named_rule_range(content: &str, name: &str) -> Option<(usize, usize)> {
-    let needle = format!("(rule \"{name}\"");
-    let start = content.find(&needle)?;
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut in_comment = false;
+/// A malformed `.kicad_dru` refuses the edit before anything is written.
+fn malformed_rules_file(rules_path: &Path, reason: String) -> CallToolResult {
+    let message = format!(
+        "Refusing to set layer constraints: {reason}. \
+         The custom rules file was not modified."
+    );
+    CallToolResult::error_kind(
+        ToolErrorKind::MalformedFile {
+            path: rules_path.display().to_string(),
+            reason,
+        },
+        message,
+    )
+}
 
-    for (offset, character) in content[start..].char_indices() {
-        if in_comment {
-            if character == '\n' {
-                in_comment = false;
-            }
-            continue;
+fn named_rule_range(content: &str, name: &str) -> Result<Option<(usize, usize)>, String> {
+    use copperpour_tool_api::tools::dru_rules::{lex, line_of, Tok};
+
+    let tokens = lex(content)
+        .map_err(|(offset, fault)| format!("line {}: {fault}", line_of(content, offset)))?;
+    // Parentheses must balance over the whole file: a stray `(` ahead of a
+    // rule would otherwise read as "no such rule" and append a duplicate.
+    let mut open_stack: Vec<usize> = Vec::new();
+    for token in &tokens {
+        if matches!(token.tok, Tok::Open) {
+            open_stack.push(token.start);
+        } else if matches!(token.tok, Tok::Close) && open_stack.pop().is_none() {
+            return Err(format!(
+                "line {}: ')' has no matching '('",
+                line_of(content, token.start)
+            ));
         }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if character == '\\' {
-                escaped = true;
-            } else if character == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match character {
-            '#' => in_comment = true,
-            '"' => in_string = true,
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((start, start + offset + character.len_utf8()));
+    }
+    if let Some(start) = open_stack.first() {
+        return Err(format!(
+            "line {}: '(' is never closed",
+            line_of(content, *start)
+        ));
+    }
+    let mut depth = 0usize;
+    for (index, token) in tokens.iter().enumerate() {
+        match &token.tok {
+            Tok::Open => {
+                if depth == 0
+                    && matches!(
+                        tokens.get(index + 1).map(|t| &t.tok),
+                        Some(Tok::Bare(keyword)) if keyword == "rule"
+                    )
+                    && matches!(
+                        tokens.get(index + 2).map(|t| &t.tok),
+                        Some(Tok::Quoted(found) | Tok::Bare(found)) if found == name
+                    )
+                {
+                    let mut rule_depth = 0usize;
+                    for candidate in &tokens[index..] {
+                        match candidate.tok {
+                            Tok::Open => rule_depth += 1,
+                            Tok::Close => {
+                                rule_depth -= 1;
+                                if rule_depth == 0 {
+                                    return Ok(Some((token.start, candidate.end)));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    return Err(format!(
+                        "the rule \"{name}\" opened at line {} is never closed",
+                        line_of(content, token.start)
+                    ));
                 }
+                depth += 1;
             }
+            Tok::Close => depth = depth.saturating_sub(1),
             _ => {}
         }
     }
-    None
+    Ok(None)
 }
 
-fn upsert_named_rule(content: &str, name: &str, rule: &str) -> String {
-    if let Some((start, end)) = named_rule_range(content, name) {
-        return format!("{}{}{}", &content[..start], rule, &content[end..]);
+fn upsert_layer_rule(
+    content: &str,
+    name: &str,
+    legacy_name: &str,
+    rule: &str,
+) -> Result<String, String> {
+    let range = match named_rule_range(content, name)? {
+        Some(range) => Some(range),
+        None => named_rule_range(content, legacy_name)?,
+    };
+    if let Some((start, end)) = range {
+        return Ok(format!("{}{}{}", &content[..start], rule, &content[end..]));
     }
 
     let mut result = content.trim_end().to_string();
@@ -540,7 +588,7 @@ fn upsert_named_rule(content: &str, name: &str, rule: &str) -> String {
     }
     result.push_str(rule);
     result.push('\n');
-    result
+    Ok(result)
 }
 
 fn layer_rule(name: &str, constraint: &str, value: f64, layer: &str) -> String {
@@ -2113,22 +2161,32 @@ async fn handle_set_layer_constraints(
     let mut changed = Vec::new();
 
     if let Some(clearance) = args["min_clearance"].as_f64() {
-        let rule_name = format!("konnect:{layer}:clearance");
-        content = upsert_named_rule(
+        let rule_name = format!("copperpour:{layer}:clearance");
+        let legacy_name = format!("konnect:{layer}:clearance");
+        content = match upsert_layer_rule(
             &content,
             &rule_name,
+            &legacy_name,
             &layer_rule(&rule_name, "clearance", clearance, &layer),
-        );
+        ) {
+            Ok(next) => next,
+            Err(reason) => return Ok(malformed_rules_file(&rules_path, reason)),
+        };
         changed.push(format!("clearance = {} on {}", clearance, layer));
     }
 
     if let Some(trace_width) = args["min_trace_width"].as_f64() {
-        let rule_name = format!("konnect:{layer}:track_width");
-        content = upsert_named_rule(
+        let rule_name = format!("copperpour:{layer}:track_width");
+        let legacy_name = format!("konnect:{layer}:track_width");
+        content = match upsert_layer_rule(
             &content,
             &rule_name,
+            &legacy_name,
             &layer_rule(&rule_name, "track_width", trace_width, &layer),
-        );
+        ) {
+            Ok(next) => next,
+            Err(reason) => return Ok(malformed_rules_file(&rules_path, reason)),
+        };
         changed.push(format!("min_trace_width = {} on {}", trace_width, layer));
     }
 
@@ -2858,14 +2916,377 @@ mod tests {
             .await
             .unwrap();
         assert!(rules.starts_with("(version 1)"));
-        assert_eq!(rules.matches("(rule \"konnect:F.Cu:clearance\"").count(), 1);
+        assert!(!rules.contains("konnect:"), "{rules}");
         assert_eq!(
-            rules.matches("(rule \"konnect:F.Cu:track_width\"").count(),
+            rules.matches("(rule \"copperpour:F.Cu:clearance\"").count(),
+            1
+        );
+        assert_eq!(
+            rules
+                .matches("(rule \"copperpour:F.Cu:track_width\"")
+                .count(),
             1
         );
         assert!(rules.contains("(constraint clearance (min 0.25mm))"));
         assert!(rules.contains("(constraint track_width (min 0.25mm))"));
         assert!(rules.contains("(layer \"F.Cu\")"));
+    }
+
+    #[tokio::test]
+    async fn set_layer_constraints_migrates_legacy_konnect_rules_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"),
+            &board,
+        )
+        .unwrap();
+        let rules_path = dir.path().join("board.kicad_dru");
+        let initial = "\
+(version 1)
+
+(rule \"before\"
+  (constraint clearance (min 0.15mm)))
+
+(rule \"konnect:F.Cu:clearance\"
+  (constraint clearance (min 0.25mm))
+  (layer \"F.Cu\"))
+
+(rule \"between\"
+  (constraint clearance (min 0.2mm)))
+
+(rule \"konnect:F.Cu:track_width\"
+  (constraint track_width (min 0.2mm))
+  (layer \"F.Cu\"))
+
+(rule \"konnect:B.Cu:clearance\"
+  (constraint clearance (min 0.3mm))
+  (layer \"B.Cu\"))
+
+(rule \"after\"
+  (constraint clearance (min 0.5mm)))
+";
+        tokio::fs::write(&rules_path, initial).await.unwrap();
+
+        let result = handle_set_layer_constraints(
+            &json!({ "board": board, "layer": "F.Cu", "min_clearance": 0.4 }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(!result.is_error, "{}", text_of(&result));
+
+        let after_clearance = tokio::fs::read_to_string(&rules_path).await.unwrap();
+        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&after_clearance, &[]);
+        assert!(checked.faults.is_empty(), "{:?}", checked.faults);
+        let names: Vec<&str> = checked.rules.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "before",
+                "copperpour:F.Cu:clearance",
+                "between",
+                "konnect:F.Cu:track_width",
+                "konnect:B.Cu:clearance",
+                "after",
+            ]
+        );
+        assert!(!after_clearance.contains("konnect:F.Cu:clearance"));
+        assert!(after_clearance.contains("(rule \"copperpour:F.Cu:clearance\"\n  (constraint clearance (min 0.4mm))\n  (layer \"F.Cu\"))"));
+        assert!(after_clearance.contains("(rule \"konnect:F.Cu:track_width\"\n  (constraint track_width (min 0.2mm))\n  (layer \"F.Cu\"))"));
+        assert!(after_clearance.contains("(rule \"konnect:B.Cu:clearance\"\n  (constraint clearance (min 0.3mm))\n  (layer \"B.Cu\"))"));
+
+        let result = handle_set_layer_constraints(
+            &json!({ "board": board, "layer": "F.Cu", "min_trace_width": 0.35 }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(!result.is_error, "{}", text_of(&result));
+
+        let after_width = tokio::fs::read_to_string(&rules_path).await.unwrap();
+        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&after_width, &[]);
+        assert!(checked.faults.is_empty(), "{:?}", checked.faults);
+        let names: Vec<&str> = checked.rules.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "before",
+                "copperpour:F.Cu:clearance",
+                "between",
+                "copperpour:F.Cu:track_width",
+                "konnect:B.Cu:clearance",
+                "after",
+            ]
+        );
+        assert!(!after_width.contains("konnect:F.Cu:track_width"));
+        assert!(after_width.contains("(rule \"copperpour:F.Cu:track_width\"\n  (constraint track_width (min 0.35mm))\n  (layer \"F.Cu\"))"));
+        assert!(after_width.contains("(rule \"konnect:B.Cu:clearance\"\n  (constraint clearance (min 0.3mm))\n  (layer \"B.Cu\"))"));
+
+        let result = handle_set_layer_constraints(
+            &json!({
+                "board": board,
+                "layer": "F.Cu",
+                "min_clearance": 0.45,
+                "min_trace_width": 0.4
+            }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(!result.is_error, "{}", text_of(&result));
+
+        let after_both = tokio::fs::read_to_string(&rules_path).await.unwrap();
+        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&after_both, &[]);
+        assert!(checked.faults.is_empty(), "{:?}", checked.faults);
+        let names: Vec<&str> = checked.rules.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "before",
+                "copperpour:F.Cu:clearance",
+                "between",
+                "copperpour:F.Cu:track_width",
+                "konnect:B.Cu:clearance",
+                "after",
+            ]
+        );
+        assert!(after_both.contains("(constraint clearance (min 0.45mm))"));
+        assert!(after_both.contains("(constraint track_width (min 0.4mm))"));
+    }
+
+    #[tokio::test]
+    async fn set_layer_constraints_prefers_copperpour_rule_when_both_prefixes_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"),
+            &board,
+        )
+        .unwrap();
+        let rules_path = dir.path().join("board.kicad_dru");
+        let initial = "\
+(version 1)
+
+(rule \"konnect:F.Cu:clearance\"
+  (constraint clearance (min 0.2mm))
+  (layer \"F.Cu\"))
+
+(rule \"copperpour:F.Cu:clearance\"
+  (constraint clearance (min 0.25mm))
+  (layer \"F.Cu\"))
+
+(rule \"konnect:F.Cu:track_width\"
+  (constraint track_width (min 0.15mm))
+  (layer \"F.Cu\"))
+
+(rule \"copperpour:F.Cu:track_width\"
+  (constraint track_width (min 0.2mm))
+  (layer \"F.Cu\"))
+";
+        tokio::fs::write(&rules_path, initial).await.unwrap();
+
+        let result = handle_set_layer_constraints(
+            &json!({
+                "board": board,
+                "layer": "F.Cu",
+                "min_clearance": 0.4,
+                "min_trace_width": 0.35
+            }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(!result.is_error, "{}", text_of(&result));
+
+        let updated = tokio::fs::read_to_string(&rules_path).await.unwrap();
+        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&updated, &[]);
+        assert!(checked.faults.is_empty(), "{:?}", checked.faults);
+        let names: Vec<&str> = checked.rules.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "konnect:F.Cu:clearance",
+                "copperpour:F.Cu:clearance",
+                "konnect:F.Cu:track_width",
+                "copperpour:F.Cu:track_width",
+            ]
+        );
+        assert!(updated
+            .contains("(rule \"konnect:F.Cu:clearance\"\n  (constraint clearance (min 0.2mm))"));
+        assert!(updated
+            .contains("(rule \"copperpour:F.Cu:clearance\"\n  (constraint clearance (min 0.4mm))"));
+        assert!(updated.contains(
+            "(rule \"konnect:F.Cu:track_width\"\n  (constraint track_width (min 0.15mm))"
+        ));
+        assert!(updated.contains(
+            "(rule \"copperpour:F.Cu:track_width\"\n  (constraint track_width (min 0.35mm))"
+        ));
+    }
+
+    #[tokio::test]
+    async fn set_layer_constraints_ignores_commented_rules_when_migrating() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"),
+            &board,
+        )
+        .unwrap();
+        let rules_path = dir.path().join("board.kicad_dru");
+        let clearance_comment =
+            "# (rule \"copperpour:F.Cu:clearance\" (constraint clearance (min 0.2mm)) (layer \"F.Cu\"))";
+        let width_comment =
+            "# (rule \"copperpour:F.Cu:track_width\" (constraint track_width (min 0.2mm)) (layer \"F.Cu\"))";
+        let initial = format!(
+            "\
+(version 1)
+
+{clearance_comment}
+{width_comment}
+(rule \"konnect:F.Cu:clearance\"
+  (constraint clearance (min 0.2mm))
+  (layer \"F.Cu\"))
+
+(rule \"konnect:F.Cu:track_width\"
+  (constraint track_width (min 0.15mm))
+  (layer \"F.Cu\"))
+"
+        );
+        tokio::fs::write(&rules_path, initial).await.unwrap();
+
+        let result = handle_set_layer_constraints(
+            &json!({
+                "board": board,
+                "layer": "F.Cu",
+                "min_clearance": 0.4,
+                "min_trace_width": 0.35
+            }),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(!result.is_error, "{}", text_of(&result));
+
+        let updated = tokio::fs::read_to_string(&rules_path).await.unwrap();
+        let checked = copperpour_tool_api::tools::dru_rules::check_rules(&updated, &[]);
+        assert!(checked.faults.is_empty(), "{:?}\n{updated}", checked.faults);
+        let names: Vec<&str> = checked.rules.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["copperpour:F.Cu:clearance", "copperpour:F.Cu:track_width"]
+        );
+        assert!(updated.contains(clearance_comment), "{updated}");
+        assert!(updated.contains(width_comment), "{updated}");
+        assert!(!updated.contains("konnect:F.Cu:"), "{updated}");
+        assert!(
+            updated.contains("(constraint clearance (min 0.4mm))"),
+            "{updated}"
+        );
+        assert!(
+            updated.contains("(constraint track_width (min 0.35mm))"),
+            "{updated}"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_layer_constraints_refuses_rules_file_with_open_string() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"),
+            &board,
+        )
+        .unwrap();
+        let rules_path = dir.path().join("board.kicad_dru");
+        let initial = "\
+(version 1)
+
+(rule \"copperpour:F.Cu:clearance\"
+  (constraint clearance (min 0.25mm))
+  (layer \"F.Cu\"))
+
+(rule \"broken
+";
+        tokio::fs::write(&rules_path, initial).await.unwrap();
+
+        // Each constraint arm must refuse on its own: a `min_trace_width`-only
+        // call never reaches the clearance arm, so it needs its own probe.
+        for _ in 0..2 {
+            for arguments in [
+                json!({ "board": board, "layer": "F.Cu", "min_clearance": 0.4 }),
+                json!({ "board": board, "layer": "F.Cu", "min_trace_width": 0.35 }),
+            ] {
+                let result = handle_set_layer_constraints(&arguments, &test_ctx())
+                    .await
+                    .unwrap();
+                assert!(result.is_error, "{}", text_of(&result));
+                let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+                assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+                assert_eq!(
+                    tokio::fs::read_to_string(&rules_path).await.unwrap(),
+                    initial
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn set_layer_constraints_refuses_rules_file_with_unbalanced_parentheses() {
+        let cases = [
+            // A stray `(` ahead of the rule leaves it nested, so a depth-only
+            // lookup would miss it and append a duplicate.
+            "\
+(version 1)
+(
+(rule \"copperpour:F.Cu:clearance\"
+  (constraint clearance (min 0.25mm))
+  (layer \"F.Cu\"))
+",
+            // An extra `)` after the rule.
+            "\
+(version 1)
+
+(rule \"copperpour:F.Cu:clearance\"
+  (constraint clearance (min 0.25mm))
+  (layer \"F.Cu\")))
+",
+        ];
+        for initial in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let board = dir.path().join("board.kicad_pcb");
+            std::fs::copy(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb"),
+                &board,
+            )
+            .unwrap();
+            let rules_path = dir.path().join("board.kicad_dru");
+            tokio::fs::write(&rules_path, initial).await.unwrap();
+
+            // As above, probe each constraint arm on its own.
+            for _ in 0..2 {
+                for arguments in [
+                    json!({ "board": board, "layer": "F.Cu", "min_clearance": 0.4 }),
+                    json!({ "board": board, "layer": "F.Cu", "min_trace_width": 0.35 }),
+                ] {
+                    let result = handle_set_layer_constraints(&arguments, &test_ctx())
+                        .await
+                        .unwrap();
+                    assert!(result.is_error, "{}", text_of(&result));
+                    let body: serde_json::Value = serde_json::from_str(&text_of(&result)).unwrap();
+                    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+                    assert_eq!(
+                        tokio::fs::read_to_string(&rules_path).await.unwrap(),
+                        initial
+                    );
+                }
+            }
+        }
     }
 
     /// #410 stage 1: the number is the distance between two placement
