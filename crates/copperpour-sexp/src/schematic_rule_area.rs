@@ -1,5 +1,6 @@
 //! Saved schematic rule areas and their box collision test.
 
+use crate::geometry::point_segment_distance;
 use crate::schematic::{
     parse_at, parse_lib_pin, parse_subsymbol_unit, rule_area_outline, symbol_instance,
     symbol_local_bounds_for_unit, SymbolBounds,
@@ -56,14 +57,9 @@ impl<'a> RuleArea<'a> {
             .iter()
             .zip(outline.iter().cycle().skip(1))
             .map(|(&(ax, ay), &(bx, by))| {
-                let (dx, dy) = (bx - ax, by - ay);
-                let span = dx * dx + dy * dy;
-                let t = if span == 0.0 {
-                    0.0
-                } else {
-                    (((x - ax) * dx + (y - ay) * dy) / span).clamp(0.0, 1.0)
-                };
-                (x - ax - t * dx).hypot(y - ay - t * dy)
+                // From the edge's start, so the distance rounds as
+                // `p - a - t(b - a)`: near a threshold the last bit decides.
+                point_segment_distance((x - ax, y - ay), (0.0, 0.0), (bx - ax, by - ay))
             })
             .fold(f64::INFINITY, f64::min);
         // KiCad uses five internal units. Allow for rounding of both endpoints
@@ -527,5 +523,30 @@ fn grow(b: SymbolBounds, by: f64) -> SymbolBounds {
         min_y: b.min_y - by,
         max_x: b.max_x + by,
         max_y: b.max_y + by,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse_sexp;
+
+    #[test]
+    fn a_directive_just_inside_seven_units_of_a_corner_is_undecided() {
+        let node = parse_sexp("(rule_area)").unwrap();
+        let area = RuleArea {
+            node: &node,
+            uuid: None,
+            outline: Some(vec![
+                (100.0, 10.0),
+                (10.0, 10.0),
+                (10.0, 50.0),
+                (100.0, 50.0),
+            ]),
+        };
+        // 0.0007 mm past the corner: measured from (100, 10) the distance
+        // rounds just under seven units, from (10, 10) just over.
+        let directive = parse_sexp("(netclass_flag (at 9.9993 10 0))").unwrap();
+        assert_eq!(area.attaches(&directive), None);
     }
 }

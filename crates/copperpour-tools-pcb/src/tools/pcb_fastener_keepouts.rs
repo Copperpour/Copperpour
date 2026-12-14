@@ -32,6 +32,7 @@ use copperpour_ipc::builders::{self, RuleAreaSpec};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::gen::kiapi;
 use copperpour_ipc::gen::kiapi::board::types::BoardLayer;
+use copperpour_sexp::geometry::point_segment_distance;
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
 use copperpour_sexp::title_block::quote;
 use copperpour_sexp::writer::read_consistent;
@@ -401,18 +402,6 @@ pub(crate) struct CirclePolygon {
     pub(crate) inscribed_radius_nm: f64,
 }
 
-/// Distance from `p` to the segment `a`–`b`.
-fn segment_distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let length = dx * dx + dy * dy;
-    let t = if length == 0.0 {
-        0.0
-    } else {
-        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length).clamp(0.0, 1.0)
-    };
-    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
-}
-
 /// The nearest the polygon's boundary comes to `center`, and the farthest a
 /// vertex stands from it.
 pub(crate) fn measure(points_nm: &[(i64, i64)], center: (i64, i64)) -> (f64, f64) {
@@ -421,8 +410,10 @@ pub(crate) fn measure(points_nm: &[(i64, i64)], center: (i64, i64)) -> (f64, f64
     let mut nearest = f64::INFINITY;
     let mut farthest = 0.0_f64;
     for (i, &p) in points_nm.iter().enumerate() {
-        let q = points_nm[(i + 1) % points_nm.len()];
-        nearest = nearest.min(segment_distance(c, f(p), f(q)));
+        let (a, b) = (f(p), f(points_nm[(i + 1) % points_nm.len()]));
+        // From the edge's start, so the distance rounds as `c - a - t(b - a)`.
+        let from_a = |v: (f64, f64)| (v.0 - a.0, v.1 - a.1);
+        nearest = nearest.min(point_segment_distance(from_a(c), (0.0, 0.0), from_a(b)));
         farthest = farthest.max((p.0 as f64 - c.0).hypot(p.1 as f64 - c.1));
     }
     (nearest, farthest)
