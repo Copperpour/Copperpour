@@ -3016,7 +3016,7 @@ pub fn blank_schematic_template_with_paper(size: &str, portrait: bool) -> String
 }
 
 /// Root UUID of a loaded schematic, assigning a fresh one when the file
-/// predates Konnect writing root UUIDs — the file is repaired on its next
+/// predates root UUIDs being written — the file is repaired on its next
 /// overwrite. Instance paths are built as "/<root-uuid>[/<sheet-uuid>…]".
 pub fn ensure_root_uuid(sch: &mut copperpour_schematic_editor::Schematic) -> String {
     match &sch.uuid {

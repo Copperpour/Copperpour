@@ -191,7 +191,7 @@ async fn create_netclass_lets_the_caller_override_the_default_class() {
     assert_eq!(default["wire_width"], json!(6), "{default}");
 }
 
-/// The repair path. A project written by an older Konnect already holds a
+/// The repair path. A project written by an older Copperpour already holds a
 /// four-field Default, and KiCad cannot recover it: `addMissingDefaults`
 /// fills other classes *from* the Default, never the Default itself. So
 /// the update path fills what is absent — and nothing else, or this

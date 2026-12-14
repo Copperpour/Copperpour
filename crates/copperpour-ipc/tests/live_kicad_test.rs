@@ -558,7 +558,7 @@ fn placed_footprint_model_entries_round_trip_through_live_kicad() {
         .expect("initial model snapshot failed");
 
     let added = IpcFootprint3DModel {
-        filename: "${KIPRJMOD}/konnect-305-spike.step".to_string(),
+        filename: "${KIPRJMOD}/copperpour-305-spike.step".to_string(),
         offset_mm: IpcVector3 {
             x: 1.25,
             y: -2.5,
@@ -611,7 +611,7 @@ fn placed_footprint_model_entries_round_trip_through_live_kicad() {
     );
 
     let replacement = IpcFootprint3DModel {
-        filename: "${KIPRJMOD}/konnect-305-replacement.wrl".to_string(),
+        filename: "${KIPRJMOD}/copperpour-305-replacement.wrl".to_string(),
         offset_mm: IpcVector3 {
             x: -4.0,
             y: 5.0,
@@ -906,7 +906,7 @@ fn adding_a_zone_creates_it_on_the_live_board() {
         .clone();
 
     // Distinctive so the read-back cannot pick up a zone the board already had.
-    let name = "konnect live add_zone";
+    let name = "copperpour live add_zone";
 
     // Leftovers from an earlier run of this very test survive in the live
     // session (nothing here saves the board), so a rerun against the same

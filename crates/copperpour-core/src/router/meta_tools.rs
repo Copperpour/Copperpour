@@ -1313,7 +1313,7 @@ mod reload_tests {
     #[test]
     fn reload_preserves_every_original_argument_except_argv_zero() {
         let arguments = reload_arguments([
-            OsString::from("konnect"),
+            OsString::from("copperpour"),
             OsString::from("--config"),
             OsString::from("custom.toml"),
             OsString::from("--stdio"),

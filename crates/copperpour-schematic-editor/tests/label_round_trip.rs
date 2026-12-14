@@ -185,7 +185,7 @@ fn unmodelled_children_survive_on_every_label_type() {
 }
 
 #[test]
-fn labels_konnect_creates_carry_no_token() {
+fn labels_copperpour_creates_carry_no_token() {
     let dir = tempfile::tempdir().expect("tempdir");
     let input = dir.path().join("in.kicad_sch");
     let output = dir.path().join("out.kicad_sch");

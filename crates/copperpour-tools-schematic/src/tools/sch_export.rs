@@ -1818,7 +1818,7 @@ mod tests {
             format!(
                 r#"(kicad_sch
 	(version 20250610)
-	(generator "konnect")
+	(generator "copperpour")
 	(generator_version "10.0")
 	(uuid "00000000-0000-4000-8000-000000000001")
 	(paper "A4")

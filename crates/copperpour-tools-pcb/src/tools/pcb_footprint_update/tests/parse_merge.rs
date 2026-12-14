@@ -11,7 +11,7 @@ use super::*;
 #[test]
 fn a_footprint_kicad_saved_is_accepted_not_refused() {
     let source = KICAD_LIBRARY_FOOTPRINT;
-    let library = parse_library_footprint("Konnect:Socket", source)
+    let library = parse_library_footprint("Copperpour:Socket", source)
         .expect("KiCad's own serialization of the fixture must parse");
     assert_eq!(library.pads.len(), 4, "two '1' variants plus '2' and '3'");
     assert_eq!(
@@ -58,7 +58,7 @@ fn a_footprint_kicad_saved_is_accepted_not_refused() {
     // rebuild cannot represent, so they refuse rather than silently drop.
     let flipped = source.replace("(embedded_fonts no)", "(embedded_fonts yes)");
     assert_ne!(flipped, source);
-    let error = parse_library_footprint("Konnect:Socket", &flipped)
+    let error = parse_library_footprint("Copperpour:Socket", &flipped)
         .expect_err("embedded fonts must be refused")
         .to_string();
     assert!(error.contains("not supported"), "{error}");
@@ -95,7 +95,7 @@ fn visible_property_is_a_field_only_and_clause_order_does_not_change_its_angle()
     );
     assert_ne!(source, KICAD_LIBRARY_FOOTPRINT);
 
-    let library = parse_library_footprint("Konnect:Socket", &source).unwrap();
+    let library = parse_library_footprint("Copperpour:Socket", &source).unwrap();
     let property = library
         .properties
         .iter()

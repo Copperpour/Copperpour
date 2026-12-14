@@ -519,7 +519,7 @@ mod tests {
 
     fn blank_schematic(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
-        let template = "(kicad_sch\n\t(version 20250610)\n\t(generator \"konnect\")\n\t(generator_version \"10.0\")\n\t(paper \"A4\")\n\t(lib_symbols\n\t)\n)\n";
+        let template = "(kicad_sch\n\t(version 20250610)\n\t(generator \"copperpour\")\n\t(generator_version \"10.0\")\n\t(paper \"A4\")\n\t(lib_symbols\n\t)\n)\n";
         std::fs::write(&path, template).unwrap();
         let sch = Schematic::load(&path).unwrap();
         sch.overwrite().unwrap();

@@ -238,7 +238,7 @@ proptest! {
 /// real KiCAD file header (guards the strategies themselves).
 #[test]
 fn strategy_shape_smoke() {
-    let sample = "(kicad_sch (version 20250610) (generator \"konnect\") (uuid \"abc\"))";
+    let sample = "(kicad_sch (version 20250610) (generator \"copperpour\") (uuid \"abc\"))";
     let node = parse_sexp(sample).unwrap();
     assert_eq!(node.head(), Some("kicad_sch"));
     assert!(matches!(node, SexpNode::List(_)));

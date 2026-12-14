@@ -161,7 +161,7 @@ mod tests {
     fn explicit_path_reports_no_skipped_candidates() {
         // The automatic list is not consulted for --config, so reporting entries
         // as "skipped" would claim they took part in a search that never ran.
-        let resolution = ConfigResolution::explicit_path("konnect.toml");
+        let resolution = ConfigResolution::explicit_path("copperpour.toml");
         assert_eq!(resolution.source().as_str(), "explicit_path");
         assert!(resolution.skipped_existing_paths().is_empty());
     }
@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn selected_and_skipped_paths_are_absolute() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let selected = dir.path().join("konnect.toml");
+        let selected = dir.path().join("copperpour.toml");
         let skipped = dir.path().join("settings.json");
         std::fs::write(&selected, "").expect("write selected");
         std::fs::write(&skipped, "").expect("write skipped");
@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn a_relative_path_is_made_absolute_even_when_it_does_not_exist() {
-        let resolution = ConfigResolution::explicit_path("no_such_konnect.toml");
+        let resolution = ConfigResolution::explicit_path("no_such_copperpour.toml");
         assert!(resolution.selected_path().expect("selected").is_absolute());
     }
 }

@@ -375,7 +375,7 @@ async fn handle_download_jlcpcb(
         .tempdir_in(db_parent)?;
     let archive_path = work_dir.path().join(JLCPCB_FEED_ARCHIVE);
     let upstream_path = work_dir.path().join("upstream.db");
-    let staged_path = work_dir.path().join("konnect.db");
+    let staged_path = work_dir.path().join("copperpour.db");
     let backup_path = work_dir.path().join("previous.db");
 
     let (chunk_count, downloaded_bytes) = download_jlcpcb_archive(&client, &archive_path).await?;
@@ -383,7 +383,7 @@ async fn handle_download_jlcpcb(
         let db_path = db_path.clone();
         move || -> anyhow::Result<(u64, u64)> {
             extract_jlcpcb_database(&archive_path, &upstream_path)?;
-            let part_count = build_konnect_jlcpcb_database(&upstream_path, &staged_path)?;
+            let part_count = build_copperpour_jlcpcb_database(&upstream_path, &staged_path)?;
             let size_bytes = std::fs::metadata(&staged_path)?.len();
             replace_jlcpcb_database(&staged_path, &db_path, &backup_path)?;
             Ok((part_count, size_bytes))
@@ -3191,7 +3191,7 @@ mod suggest_alternatives_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("jlcpcb.db");
         let conn = rusqlite::Connection::open(&path).unwrap();
-        // The table `build_konnect_jlcpcb_database` creates.
+        // The table `build_copperpour_jlcpcb_database` creates.
         conn.execute_batch(
             "CREATE TABLE components (
                  LCSC TEXT NOT NULL PRIMARY KEY, MFR_Part TEXT NOT NULL,
@@ -3619,7 +3619,7 @@ mod catalog_unknown_values_tests {
         )
         .unwrap();
         drop(conn);
-        build_konnect_jlcpcb_database(&upstream_path, &output_path).unwrap();
+        build_copperpour_jlcpcb_database(&upstream_path, &output_path).unwrap();
         let conn = rusqlite::Connection::open(&output_path).unwrap();
         let plan = |sql: &str| -> String {
             conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -3666,7 +3666,7 @@ mod catalog_unknown_values_tests {
         drop(conn);
 
         assert_eq!(
-            build_konnect_jlcpcb_database(&upstream_path, &output_path).unwrap(),
+            build_copperpour_jlcpcb_database(&upstream_path, &output_path).unwrap(),
             5
         );
         let conn = rusqlite::Connection::open(&output_path).unwrap();

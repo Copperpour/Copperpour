@@ -2951,7 +2951,11 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("board.kicad_pcb");
-        std::fs::write(&board, "(kicad_pcb (version 20240108) (generator konnect))").unwrap();
+        std::fs::write(
+            &board,
+            "(kicad_pcb (version 20240108) (generator copperpour))",
+        )
+        .unwrap();
         let live = std::fs::read_to_string(FIXTURE).unwrap();
 
         let server = crate::tools::pcb_board::board_mock::spawn_kicad_holding_board(&board, {
@@ -3000,7 +3004,11 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join("board.kicad_pcb");
-        std::fs::write(&board, "(kicad_pcb (version 20240108) (generator konnect))").unwrap();
+        std::fs::write(
+            &board,
+            "(kicad_pcb (version 20240108) (generator copperpour))",
+        )
+        .unwrap();
         let live = std::fs::read_to_string(FIXTURE).unwrap();
         let resolved =
             crate::tools::pcb_board::board_mock::board_document(&board.to_string_lossy());

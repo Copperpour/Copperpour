@@ -11,7 +11,7 @@
 //!
 //! So in KiCad 10 the name sits at index 1; in KiCad ≤ 9 index 1 is the
 //! numeric id and the name is at index 2. Reading index 2 unconditionally —
-//! which is what Konnect did — yields `None` on every KiCad 10 pad.
+//! which older writers did — yields `None` on every KiCad 10 pad.
 //!
 //! These helpers read by **shape** instead: whether child 1 is a quoted string
 //! or a bare atom is what distinguishes the formats, so no version sniffing is

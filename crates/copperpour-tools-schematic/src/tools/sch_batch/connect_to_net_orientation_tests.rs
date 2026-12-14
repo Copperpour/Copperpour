@@ -42,7 +42,7 @@ fn quad_schematic() -> (tempfile::TempDir, std::path::PathBuf) {
     std::fs::write(
         &path,
         format!(
-            "(kicad_sch\n  (version 20250610)\n  (generator \"konnect\")\n  \
+            "(kicad_sch\n  (version 20250610)\n  (generator \"copperpour\")\n  \
                  (uuid \"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\")\n  (paper \"A4\")\n  \
                  (lib_symbols\n    (symbol \"Test:QUAD\"\n      (symbol \"QUAD_1_1\"\n\
                  {body}      )\n    )\n  )\n  (symbol\n    (lib_id \"Test:QUAD\")\n    \

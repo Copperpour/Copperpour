@@ -50,7 +50,7 @@ hyper-util = { version = "0.1", features = ["tokio", "service"] }
 # S-expression parsing
 nom = "8"
 
-# Specctra DSN/SES syntax. Konnect owns the KiCad lowering and manifest;
+# Specctra DSN/SES syntax. Copperpour owns the KiCad lowering and manifest;
 # Topola supplies the format AST and serializer/parser used for parity checks.
 topola_specctra = "0.1.0"
 

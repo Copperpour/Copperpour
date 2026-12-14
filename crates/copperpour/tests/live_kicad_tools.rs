@@ -689,10 +689,10 @@ fn footprint_library_update_apply_then_dry_run_is_noop() {
     );
     let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
     let project_dir = board.parent().unwrap();
-    let library_dir = project_dir.join("konnect-update-fixture.pretty");
+    let library_dir = project_dir.join("copperpour-update-fixture.pretty");
     let footprint_path = library_dir.join("RefreshFixture.kicad_mod");
     let reference = "REFRESH900";
-    let library_id = "konnect-update-fixture:RefreshFixture";
+    let library_id = "copperpour-update-fixture:RefreshFixture";
 
     let ipc = KiCadIpcClient::new(&socket);
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -763,7 +763,7 @@ fn footprint_library_update_apply_then_dry_run_is_noop() {
         "register_footprint_library",
         json!({
             "library_path": library_dir,
-            "nickname": "konnect-update-fixture",
+            "nickname": "copperpour-update-fixture",
             "scope": "project",
             "project": project
         }),
@@ -818,7 +818,7 @@ fn footprint_library_update_apply_then_dry_run_is_noop() {
         json!({
             "footprint_path": footprint_path,
             "description": "revision B",
-            "tags": ["konnect", "refresh"]
+            "tags": ["copperpour", "refresh"]
         }),
     );
     mcp.tool(
@@ -1011,7 +1011,7 @@ fn real_kicad_open_documents_resolve_to_comparable_paths() {
 
     // And a board that is genuinely not open is reported as such, not as an
     // ambiguity — the distinction that decides whether a file write may run.
-    let absent = board.with_file_name("konnect-not-open-probe.kicad_pcb");
+    let absent = board.with_file_name("copperpour-not-open-probe.kicad_pcb");
     let error = ipc
         .find_open_board(&absent)
         .expect_err("that board is not open");

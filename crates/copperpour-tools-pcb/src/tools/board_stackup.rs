@@ -1225,7 +1225,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_answer_konnect_cannot_read_is_its_own_failure_not_kicads() {
+    async fn an_answer_copperpour_cannot_read_is_its_own_failure_not_kicads() {
         let (_dir, board) = absent_board();
         // KiCad answers `AS_OK` with no body: Copperpour's read fails, and the
         // result says so rather than reporting KiCad as having refused.

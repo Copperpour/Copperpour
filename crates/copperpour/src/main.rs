@@ -53,7 +53,7 @@ fn classify(args: &[String]) -> Cli<'_> {
 
     // `--help` is answered wherever it appears, and before anything can write.
     // It used to be one arm of a match the subcommands were listed above, so
-    // `konnect init --help` never reached it: `init` matched first and
+    // `copperpour init --help` never reached it: `init` matched first and
     // `client_from_args` discarded the `--help` (#238). Help is never an
     // action.
     if args
@@ -344,7 +344,7 @@ mod cli_dispatch_tests {
             .collect()
     }
 
-    /// The whole of #238: `konnect init --help` ran the Claude installer and
+    /// The whole of #238: `copperpour init --help` ran the Claude installer and
     /// rewrote `~/.claude`, because the `init` arm was matched before the
     /// `--help` arm and `client_from_args` then discarded the `--help`.
     ///
@@ -363,7 +363,7 @@ mod cli_dispatch_tests {
                 assert_eq!(
                     classify(&cli(&[name, flag])),
                     Cli::Help(Some(name)),
-                    "konnect {name} {flag}"
+                    "copperpour {name} {flag}"
                 );
             }
         }
@@ -402,7 +402,7 @@ mod cli_dispatch_tests {
             Cli::Subcommand("init")
         );
         assert_eq!(
-            classify(&cli(&["skill", "konnect"])),
+            classify(&cli(&["skill", "copperpour"])),
             Cli::Subcommand("skill")
         );
         assert_eq!(
@@ -425,7 +425,7 @@ mod cli_dispatch_tests {
     fn anything_else_starts_the_server() {
         assert_eq!(classify(&cli(&[])), Cli::Server);
         assert_eq!(
-            classify(&cli(&["--config", "C:/konnect.json"])),
+            classify(&cli(&["--config", "C:/copperpour.json"])),
             Cli::Server
         );
         assert_eq!(classify(&cli(&["--client", "codex"])), Cli::Server);

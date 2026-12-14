@@ -106,9 +106,9 @@ pub fn reply_with(inner: prost_types::Any) -> kiapi::common::ApiResponse {
 /// path is not absolute on Windows.
 pub fn mock_project_dir() -> &'static str {
     if cfg!(windows) {
-        r"C:\konnect-mock-project"
+        r"C:\copperpour-mock-project"
     } else {
-        "/konnect-mock-project"
+        "/copperpour-mock-project"
     }
 }
 
@@ -117,7 +117,7 @@ pub fn doc_for(filename: &str) -> kiapi::common::types::DocumentSpecifier {
     kiapi::common::types::DocumentSpecifier {
         r#type: kiapi::common::types::DocumentType::DoctypePcb as i32,
         project: Some(kiapi::common::types::ProjectSpecifier {
-            name: "konnect-mock".to_string(),
+            name: "copperpour-mock".to_string(),
             path: mock_project_dir().to_string(),
         }),
         identifier: Some(

@@ -2590,7 +2590,7 @@ mod atomic_write_tests {
         std::fs::write(&path, "expected").unwrap();
         std::fs::write(
             &lock,
-            r#"{"username":"konnect-test","hostname":"test-host"}"#,
+            r#"{"username":"copperpour-test","hostname":"test-host"}"#,
         )
         .unwrap();
 
@@ -2820,7 +2820,7 @@ mod atomic_write_tests {
     #[cfg(unix)]
     const ORDINARY_PROBE_FILE: &str = "solo.kicad_sch";
     #[cfg(unix)]
-    const PRIVATE_PROBE_FILE: &str = ".konnect-private.json";
+    const PRIVATE_PROBE_FILE: &str = ".copperpour-private.json";
 
     #[cfg(unix)]
     #[test]

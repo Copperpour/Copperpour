@@ -330,7 +330,7 @@ fn multi_point_schematic() -> (tempfile::TempDir, std::path::PathBuf) {
     std::fs::write(
             &path,
             format!(
-                "(kicad_sch\n\t(version 20250610)\n\t(generator \"konnect\")\n\t(uuid \"3af69a4c-1faa-40bd-91dc-c4fc245c4cbd\")\n\t(lib_symbols\n{}\t)\n{}{}{}{}{}{}{}{})\n",
+                "(kicad_sch\n\t(version 20250610)\n\t(generator \"copperpour\")\n\t(uuid \"3af69a4c-1faa-40bd-91dc-c4fc245c4cbd\")\n\t(lib_symbols\n{}\t)\n{}{}{}{}{}{}{}{})\n",
                 lib_sym,
                 label(100.0, 100.0),
                 label(110.0, 100.0),

@@ -141,7 +141,7 @@ fn demo_files_survive_edit_cycle() {
         let original = std::fs::read_to_string(sch).unwrap();
 
         // No-op: insert marker then delete it again.
-        let marker = "(text \"konnect-conformance-probe\")";
+        let marker = "(text \"copperpour-conformance-probe\")";
         let insert_at = original.rfind(')').unwrap();
         let inserted = writer::apply_edits(
             original.clone(),

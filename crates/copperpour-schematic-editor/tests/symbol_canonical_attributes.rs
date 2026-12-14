@@ -83,8 +83,9 @@ fn fields_autoplaced_keeps_its_value() {
     );
 }
 
-/// Konnect itself wrote the bare token until this fix, so files it has already
-/// touched contain one. Reading such a file must recover the flag, not lose it.
+/// This tool itself wrote the bare token until this fix, so files it has
+/// already touched contain one. Reading such a file must recover the flag,
+/// not lose it.
 #[test]
 fn bare_fields_autoplaced_is_read_as_set() {
     let src = SHEET.replace("(fields_autoplaced yes)", "(fields_autoplaced)");

@@ -1244,7 +1244,7 @@ pub fn table_root_element(table_path: &Path) -> &'static str {
 ///
 /// A `sym-lib-table` whose root says `(fp_lib_table` — or the reverse — is
 /// rejected outright: *"Library table … has type FOOTPRINT but expected SYMBOL;
-/// skipping"*. #54 stopped Konnect from **creating** such a file, but a table
+/// skipping"*. #54 stopped this tool from **creating** such a file, but a table
 /// an older build already wrote stays broken forever, because every later
 /// registration appends into whatever root it finds. Repairing on write is what
 /// makes the earlier fix reach existing projects.

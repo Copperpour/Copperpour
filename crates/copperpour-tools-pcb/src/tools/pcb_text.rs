@@ -1744,7 +1744,7 @@ mod tests {
             let board = dir.path().join("silk.kicad_pcb");
             std::fs::write(&board, "(kicad_pcb\n\t(version 20250114)\n)\n").unwrap();
             let held = Arc::new(Mutex::new(Held {
-                texts: vec![held_text("title", "Konnect rev A", "B.SilkS", false)],
+                texts: vec![held_text("title", "Copperpour rev A", "B.SilkS", false)],
                 footprints: vec![held_footprint("fp-r1", "R1")],
                 keep_mirror_flag,
                 ..Default::default()
@@ -1807,7 +1807,7 @@ mod tests {
         assert_eq!(body["before"]["mirrored"], false);
         assert_eq!(body["after"]["mirrored"], true);
         assert_eq!(body["after"]["layer"], "B.SilkS");
-        assert_eq!(body["after"]["text"], "Konnect rev A");
+        assert_eq!(body["after"]["text"], "Copperpour rev A");
 
         let (is_error, listing) = scene.call("list_board_texts", json!({})).await;
         assert!(!is_error, "{listing}");

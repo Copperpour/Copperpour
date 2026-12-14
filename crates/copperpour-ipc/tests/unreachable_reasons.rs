@@ -54,7 +54,7 @@ mod windows {
     /// A pipe name unique to this test and process, and the address NNG maps
     /// onto it: `ipc://<path>` is the pipe `\\.\pipe\<path>`.
     fn endpoint(tag: &str) -> (String, String) {
-        let path = format!(r"C:\konnect-test-{tag}-{}\api.sock", std::process::id());
+        let path = format!(r"C:\copperpour-test-{tag}-{}\api.sock", std::process::id());
         (format!(r"\\.\pipe\{path}"), format!("ipc://{path}"))
     }
 

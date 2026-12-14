@@ -166,7 +166,7 @@ pub(super) async fn handle_create_netclass(
             }
         }
         // KiCad backfills from the Default, never into it, so a Default left
-        // incomplete by an older Konnect can only be repaired here. Absent
+        // incomplete by an older Copperpour can only be repaired here. Absent
         // keys only: overwriting one already set is #220.
         if is_default {
             let complete = kicad_default_class();

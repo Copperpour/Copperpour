@@ -771,7 +771,7 @@ mod tests {
         use tokio::net::windows::named_pipe::ServerOptions;
 
         let path = std::env::temp_dir()
-            .join(format!("konnect-529-{}", std::process::id()))
+            .join(format!("copperpour-529-{}", std::process::id()))
             .join("kicad")
             .join("api.sock");
         let pipe_name = format!(r"{PIPE_NAMESPACE}\{}", path.display());

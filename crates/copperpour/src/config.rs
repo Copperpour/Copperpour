@@ -973,7 +973,10 @@ mod tests {
     #[test]
     fn no_candidate_exists_selects_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let candidates = vec![dir.path().join("konnect.toml"), dir.path().join("a.json")];
+        let candidates = vec![
+            dir.path().join("copperpour.toml"),
+            dir.path().join("a.json"),
+        ];
 
         let (selected, skipped) = select_config_candidate(&candidates);
 
@@ -985,7 +988,7 @@ mod tests {
     fn first_missing_second_existing_selects_the_second() {
         let dir = tempfile::tempdir().unwrap();
         let second = touch(dir.path(), "settings.json");
-        let candidates = vec![dir.path().join("konnect.toml"), second.clone()];
+        let candidates = vec![dir.path().join("copperpour.toml"), second.clone()];
 
         let (selected, skipped) = select_config_candidate(&candidates);
 
@@ -996,7 +999,7 @@ mod tests {
     #[test]
     fn first_wins_and_a_later_existing_file_is_reported_as_skipped() {
         let dir = tempfile::tempdir().unwrap();
-        let first = touch(dir.path(), "konnect.toml");
+        let first = touch(dir.path(), "copperpour.toml");
         let missing = dir.path().join("settings.json");
         let third = touch(dir.path(), "config.toml");
         let candidates = vec![first.clone(), missing, third.clone()];
@@ -1017,7 +1020,7 @@ mod tests {
         // over to a later valid one, which would load settings the user never
         // pointed at while their real file sat unreported.
         let dir = tempfile::tempdir().unwrap();
-        let broken = dir.path().join("konnect.toml");
+        let broken = dir.path().join("copperpour.toml");
         std::fs::write(&broken, "this is not = valid toml [[[").unwrap();
         let valid = dir.path().join("settings.json");
         std::fs::write(&valid, "{}").unwrap();

@@ -252,7 +252,7 @@ pub fn validate_upstream_schema(conn: &rusqlite::Connection) -> anyhow::Result<(
 /// NULL (#63). Version 1 stored them as 0, which cannot be told from a real 0.
 pub const JLCPCB_CATALOG_SCHEMA_VERSION: i64 = 2;
 
-pub fn build_konnect_jlcpcb_database(
+pub fn build_copperpour_jlcpcb_database(
     upstream_path: &Path,
     output_path: &Path,
 ) -> anyhow::Result<u64> {
@@ -1115,10 +1115,10 @@ mod jlcpcb_database_tests {
     fn builds_stable_components_database_from_current_feed_schema() {
         let dir = tempfile::tempdir().expect("tempdir");
         let upstream_path = dir.path().join("upstream.db");
-        let output_path = dir.path().join("konnect.db");
+        let output_path = dir.path().join("copperpour.db");
         seed_upstream_database(&upstream_path);
 
-        let part_count = build_konnect_jlcpcb_database(&upstream_path, &output_path).unwrap();
+        let part_count = build_copperpour_jlcpcb_database(&upstream_path, &output_path).unwrap();
         assert_eq!(part_count, 1);
 
         let conn = rusqlite::Connection::open(output_path).expect("open generated database");
@@ -1139,13 +1139,13 @@ mod jlcpcb_database_tests {
     fn rejects_an_upstream_schema_missing_required_columns() {
         let dir = tempfile::tempdir().expect("tempdir");
         let upstream_path = dir.path().join("upstream.db");
-        let output_path = dir.path().join("konnect.db");
+        let output_path = dir.path().join("copperpour.db");
         let conn = rusqlite::Connection::open(&upstream_path).expect("open upstream database");
         conn.execute("CREATE TABLE parts (\"LCSC Part\" TEXT)", [])
             .unwrap();
         drop(conn);
 
-        let error = build_konnect_jlcpcb_database(&upstream_path, &output_path)
+        let error = build_copperpour_jlcpcb_database(&upstream_path, &output_path)
             .unwrap_err()
             .to_string();
         assert!(error.contains("missing required columns"));

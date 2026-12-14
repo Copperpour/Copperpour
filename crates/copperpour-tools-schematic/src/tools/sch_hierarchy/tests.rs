@@ -514,7 +514,7 @@ async fn move_sheet_accepts_the_position_the_sheet_already_has() {
 }
 
 #[tokio::test]
-async fn edit_sheet_is_idempotent_on_a_sheet_konnect_already_wrote() {
+async fn edit_sheet_is_idempotent_on_a_sheet_copperpour_already_wrote() {
     let tmp = TempDir::new().unwrap();
     let ctx = test_ctx();
     let root = sheet_at(&tmp, &ctx, 20.0, 20.0).await;
@@ -847,14 +847,14 @@ fn regenerating_uuids_leaves_a_document_without_any_alone() {
 fn regenerating_uuids_survives_escaped_quotes_in_text() {
     let source = r#"(kicad_sch
   (text "a \"b\" c" (uuid "text-a"))
-  (generator "konnect")
+  (generator "copperpour")
 )
 "#;
 
     let out = regenerate_item_uuids(source);
 
     assert!(
-        out.contains("(generator \"konnect\")"),
+        out.contains("(generator \"copperpour\")"),
         "a later string was corrupted by the escape:\n{out}"
     );
     assert!(out.contains(r#""a \"b\" c""#), "{out}");
@@ -2676,7 +2676,7 @@ async fn import_sheet_pins_blocks_the_slot_a_stranded_pin_will_be_clamped_onto()
 #[tokio::test]
 async fn import_sheet_pins_survives_a_sheet_with_a_negative_size() {
     // A backwards span is no longer reachable through `edit_sheet` — it
-    // refuses a non-positive size — but a file written by an older Konnect,
+    // refuses a non-positive size — but a file written by an older Copperpour,
     // by hand, or by another tool can still carry one, so the guard still
     // has a job. Turning a coordinate into a slot must not assert on the
     // bound order: a panic here takes the server down, where an error or a
