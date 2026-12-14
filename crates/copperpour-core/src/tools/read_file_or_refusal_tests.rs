@@ -719,7 +719,7 @@ fn assert_refusal_not_captured(
     );
 }
 
-fn placement_calls(path: &Path) -> Vec<(&'static str, Value)> {
+fn sheet_reader_calls(path: &Path) -> Vec<(&'static str, Value)> {
     let sch = path.display().to_string();
     vec![
         (
@@ -742,19 +742,21 @@ fn placement_calls(path: &Path) -> Vec<(&'static str, Value)> {
             "batch_add_power_symbol",
             json!({"schematic": sch, "power_net": "GND", "pins": [{"reference": "R1", "pin_number": "1"}]}),
         ),
+        ("list_schematic_components", json!({"schematic": sch})),
     ]
 }
 
-/// #1416: the component placers read the target sheet through
-/// `load_schematic_or_refusal`, so a sheet that is missing, unreadable, or
-/// not a schematic refuses by kind instead of the generic `handler_error`
-/// the raw `read_consistent`/`from_source` propagation produced. Damaged
-/// sheets are derived from the committed KiCad-saved pin-contact fixture.
+/// #1416, #1419: the component placers and `list_schematic_components`
+/// read the target sheet through `load_schematic_or_refusal`. A missing
+/// sheet is `file_not_found`, a directory `invalid_argument`, and a
+/// non-UTF-8, truncated, empty or non-`kicad_sch` sheet `malformed_file`.
+/// Damaged sheets are derived from the committed KiCad-saved pin-contact
+/// fixture.
 /// An isolated issue reporter (capture on, automatic sending off) proves
 /// each refusal stays out of issue capture, so none is a new report or an
 /// increment of an existing one.
 #[tokio::test]
-async fn placement_tools_refuse_unreadable_sheets_by_kind_via_served_dispatch() {
+async fn component_tools_refuse_unreadable_sheets_by_kind_via_served_dispatch() {
     let handler = make_handler().await;
     #[cfg(feature = "issue-reporting")]
     let (_report_store, reporter, _sent) = crate::test_support::isolated_issue_reporter(&handler);
@@ -783,7 +785,7 @@ async fn placement_tools_refuse_unreadable_sheets_by_kind_via_served_dispatch() 
     let board_bytes = std::fs::read(sexp_fixture("ecc83-pp.kicad_pcb")).unwrap();
     std::fs::write(&wrong_root, &board_bytes).unwrap();
 
-    for (tool, args) in placement_calls(&missing) {
+    for (tool, args) in sheet_reader_calls(&missing) {
         let result = call_tool(&handler, tool, args).await;
         assert!(result.is_error, "{tool} should refuse");
         let body = parse_body(&result);
@@ -793,13 +795,15 @@ async fn placement_tools_refuse_unreadable_sheets_by_kind_via_served_dispatch() 
             missing.display().to_string(),
             "{tool}: {body}"
         );
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(message.contains("Schematic not found"), "{tool}: {body}");
         assert_add_outcome(tool, &body);
         #[cfg(feature = "issue-reporting")]
         assert_refusal_not_captured(&reporter, &pending_before, tool);
     }
     assert!(!missing.exists());
 
-    for (tool, args) in placement_calls(&non_utf8) {
+    for (tool, args) in sheet_reader_calls(&non_utf8) {
         let result = call_tool(&handler, tool, args).await;
         assert!(result.is_error, "{tool} should refuse");
         let body = parse_body(&result);
@@ -809,20 +813,15 @@ async fn placement_tools_refuse_unreadable_sheets_by_kind_via_served_dispatch() 
             non_utf8.display().to_string(),
             "{tool}: {body}"
         );
-        assert!(
-            !body["error"]["reason"]
-                .as_str()
-                .unwrap_or_default()
-                .is_empty(),
-            "{tool}: {body}"
-        );
+        let reason = body["error"]["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains("UTF-8"), "{tool}: {body}");
         assert_add_outcome(tool, &body);
         #[cfg(feature = "issue-reporting")]
         assert_refusal_not_captured(&reporter, &pending_before, tool);
     }
     assert_eq!(std::fs::read(&non_utf8).unwrap(), bad_utf8);
 
-    for (tool, args) in placement_calls(&truncated) {
+    for (tool, args) in sheet_reader_calls(&truncated) {
         let result = call_tool(&handler, tool, args).await;
         assert!(result.is_error, "{tool} should refuse");
         let body = parse_body(&result);
@@ -848,7 +847,7 @@ async fn placement_tools_refuse_unreadable_sheets_by_kind_via_served_dispatch() 
 
     // A board file named as a schematic must refuse, never be rewritten as
     // an empty sheet with a component placed on it.
-    for (tool, args) in placement_calls(&wrong_root) {
+    for (tool, args) in sheet_reader_calls(&wrong_root) {
         let result = call_tool(&handler, tool, args).await;
         assert!(result.is_error, "{tool} should refuse");
         let body = parse_body(&result);
@@ -860,8 +859,8 @@ async fn placement_tools_refuse_unreadable_sheets_by_kind_via_served_dispatch() 
         );
         let reason = body["error"]["reason"].as_str().unwrap_or_default();
         assert!(
-            reason.contains("kicad_sch"),
-            "{tool}: expected kicad_sch mention: {body}"
+            reason.contains("expected a (kicad_sch ...) document"),
+            "{tool}: {body}"
         );
         assert_add_outcome(tool, &body);
         #[cfg(feature = "issue-reporting")]
@@ -871,7 +870,7 @@ async fn placement_tools_refuse_unreadable_sheets_by_kind_via_served_dispatch() 
 
     let empty = dir.path().join("empty.kicad_sch");
     std::fs::write(&empty, "").unwrap();
-    for (tool, args) in placement_calls(&empty) {
+    for (tool, args) in sheet_reader_calls(&empty) {
         let result = call_tool(&handler, tool, args).await;
         assert!(result.is_error, "{tool} should refuse");
         let body = parse_body(&result);
@@ -881,13 +880,15 @@ async fn placement_tools_refuse_unreadable_sheets_by_kind_via_served_dispatch() 
             empty.display().to_string(),
             "{tool}: {body}"
         );
+        let reason = body["error"]["reason"].as_str().unwrap_or_default();
+        assert!(reason.contains("Cannot parse schematic"), "{tool}: {body}");
         assert_add_outcome(tool, &body);
         #[cfg(feature = "issue-reporting")]
         assert_refusal_not_captured(&reporter, &pending_before, tool);
     }
     assert_eq!(std::fs::read(&empty).unwrap(), b"");
 
-    for (tool, args) in placement_calls(dir.path()) {
+    for (tool, args) in sheet_reader_calls(dir.path()) {
         let result = call_tool(&handler, tool, args).await;
         assert!(result.is_error, "{tool} should refuse");
         let body = parse_body(&result);
@@ -910,24 +911,29 @@ async fn placement_tools_refuse_unreadable_sheets_by_kind_via_served_dispatch() 
 /// report captured. An unusable lock state root fails `create_dir_all`
 /// with ENOENT before the document is read, deterministically on Linux
 /// under `/proc`; a child process carries the env override so the
-/// parallel suite never sees it. A placer, an analysis reader, and a
-/// batch mutation reader go through the one shared loader, so all are
-/// checked.
+/// parallel suite never sees it. The test covers a placer, two read-only
+/// tools, and a batch mutation, which share the one loader.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn schematic_lock_failure_propagates_instead_of_file_not_found() {
     const CHILD: &str = "COPPERPOUR_TEST_SHEET_LOCK_FAILURE_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "tools::read_file_or_refusal_tests::schematic_lock_failure_propagates_instead_of_file_not_found",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env("COPPERPOUR_STATE_DIR", "/proc/copperpour-no-such-state-dir")
-            .output()
-            .unwrap();
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tools::read_file_or_refusal_tests::schematic_lock_failure_propagates_instead_of_file_not_found",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("COPPERPOUR_STATE_DIR", "/proc/copperpour-no-such-state-dir")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("test subprocess timed out")
+        .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("1 passed"),
@@ -956,6 +962,7 @@ async fn schematic_lock_failure_propagates_instead_of_file_not_found() {
             json!({"schematic": sch, "lib_id": "Device:R", "x": 100.0, "y": 100.0}),
         ),
         ("list_schematic_wires", json!({"schematic": sch})),
+        ("list_schematic_components", json!({"schematic": sch})),
         (
             "batch_connect_to_net",
             json!({
