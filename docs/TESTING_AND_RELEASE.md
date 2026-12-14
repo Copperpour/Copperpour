@@ -31,12 +31,14 @@ smoke tests are separate evidence; HTTP header tests do not substitute for them.
 When a tool returns a count, success state, or verdict, test the evidence behind
 that field. Reference cases include:
 
-- complete DRC category parsing in `tools/cli.rs`;
-- DRC-backed review/readiness decisions in `tools/design_review.rs` and
-  `tools/manufacturing.rs`;
+- complete DRC category parsing in `crates/copperpour-tool-api/src/tools/cli.rs`;
+- DRC-backed review/readiness decisions in
+  `crates/copperpour-tools-design/src/tools/design_review.rs` and
+  `crates/copperpour-tools-fab/src/tools/manufacturing.rs`;
 - footprint-type discrimination in `copperpour-ipc/src/builders.rs` and
-  post-commit read-back in `tools/pcb_sync/live_board.rs`;
-- closed-board placement and flip refusal cases in
+  post-commit read-back in
+  `crates/copperpour-tools-design/src/tools/pcb_sync/live_board.rs`;
+- closed-board placement and flip refusal cases under `crates/copperpour-tools-pcb/src/`:
   `tools/pcb_components/closed_board.rs` (tested in
   `tools/pcb_components/tests/`).
 

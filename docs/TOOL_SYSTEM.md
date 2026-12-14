@@ -75,9 +75,9 @@ and arrays, and unknown keys only where an object declares
 `additionalProperties: false`. Failures return structured `invalid_argument`
 responses naming the nested field.
 
-Handlers must still use checked helpers from `tools/mod.rs`. Most unit tests and
-some internal paths call handlers directly, so dispatch validation is a shared
-boundary, not a substitute for domain validation.
+Handlers must still use checked helpers from `crates/copperpour-tool-api/src/tools/mod.rs`.
+Most unit tests and some internal paths call handlers directly, so dispatch validation
+is a shared boundary, not a substitute for domain validation.
 
 Use the appropriate helper, including:
 
@@ -98,11 +98,14 @@ A response must describe what the backend observed or committed, not merely echo
 what the caller requested. This rule is especially important across IPC and CLI
 boundaries:
 
-- `tools/pcb_sync/live_board.rs` compares the post-commit board with the
-  footprint shapes sent to the editor and identifies mismatches.
-- `tools/cli.rs` derives DRC results from every category KiCad reports rather
-  than treating an absent finding in one category as a clean board.
-- `tools/design_review.rs` and `tools/manufacturing.rs` require DRC evidence for
+- `crates/copperpour-tools-design/src/tools/pcb_sync/live_board.rs` compares the
+  post-commit board with the footprint shapes sent to the editor and identifies
+  mismatches.
+- `crates/copperpour-tool-api/src/tools/cli.rs` derives DRC results from every
+  category KiCad reports rather than treating an absent finding in one category as
+  a clean board.
+- `crates/copperpour-tools-design/src/tools/design_review.rs` and
+  `crates/copperpour-tools-fab/src/tools/manufacturing.rs` require DRC evidence for
   a positive verdict and distinguish "not checked" from "none found."
 
 When a successful write cannot be trusted from the immediate return value,

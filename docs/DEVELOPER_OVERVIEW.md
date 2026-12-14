@@ -41,7 +41,8 @@ MCP client
 The backend is selected per operation, not merely by file type. The write-path
 decision and its safety gates are described in
 [`KICAD_INTEGRATION.md`](KICAD_INTEGRATION.md) and implemented principally in
-`tools/pcb_board/`, `tools/pcb_components.rs`, `tools/pcb_sync.rs`, and
+`tools/pcb_board/` and `tools/pcb_components.rs` under `crates/copperpour-tools-pcb/src/`,
+`crates/copperpour-tools-design/src/tools/pcb_sync.rs`, and
 `copperpour-ipc/src/client.rs` with its `client/` submodules.
 
 ## Reading Order

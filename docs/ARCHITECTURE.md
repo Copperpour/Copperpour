@@ -205,15 +205,16 @@ Board writes use three distinct patterns:
    identities and reached-and-rejected requests fail closed. A board observed
    live earlier in the server process also remains protected if it disappears.
 3. File-only board handlers call `refuse_if_board_open_in_kicad` in
-   `tools/pcb_board/write_gate.rs` so KiCad cannot later overwrite an
-   invisible file edit.
+   `crates/copperpour-tools-pcb/src/tools/pcb_board/write_gate.rs` so KiCad cannot
+   later overwrite an invisible file edit.
 
 Closed-board move, rotate, and flip behavior is implemented in
-`tools/pcb_components/closed_board.rs`. These paths preserve rigid-body
-footprint geometry and refuse inputs whose geometry cannot be transformed
-safely.
+`crates/copperpour-tools-pcb/src/tools/pcb_components/closed_board.rs`. These paths
+preserve rigid-body footprint geometry and refuse inputs whose geometry cannot be
+transformed safely.
 
-`update_pcb_from_schematic` is a special live-only path in `tools/pcb_sync.rs`.
+`update_pcb_from_schematic` is a special live-only path in
+`crates/copperpour-tools-design/src/tools/pcb_sync.rs`.
 It exports the saved schematic hierarchy through the CLI wrapper, creates a dry
 run plan, requires that plan's revision for apply, performs one IPC commit, and
 reads the result back, including the footprint child types.
@@ -226,6 +227,6 @@ checks and exports. Domain-facing handlers in `verification.rs`,
 interpret those results.
 
 Positive review and manufacturing verdicts are evidence-gated. In particular,
-the DRC model in `tools/cli.rs` preserves KiCad's design-rule,
+the DRC model in `crates/copperpour-tool-api/src/tools/cli.rs` preserves KiCad's design-rule,
 unconnected-item, and schematic-parity categories; `design_review.rs` and
 `manufacturing.rs` treat unavailable evidence as incomplete rather than clean.
