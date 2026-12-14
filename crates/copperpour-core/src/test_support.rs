@@ -98,7 +98,7 @@ pub(crate) async fn served_tool(
 
 #[cfg(test)]
 mod tests {
-    /// `docs/TESTING_AND_RELEASE.md`: IPC doubles in core and tool-api use
+    /// `docs/TESTING_AND_RELEASE.md`: IPC doubles in core and its tool crates use
     /// `test_support::MockIpcServer`.
     #[test]
     fn no_other_kicad_double_listens_in_this_crate() {
@@ -118,6 +118,33 @@ mod tests {
         sources(&crate_dir.join("tests"), &mut files);
         let shared = crate_dir.join("../copperpour-tool-api/src");
         sources(&shared, &mut files);
+        let crates_dir = crate_dir.parent().unwrap();
+        let mut tool_crates = Vec::new();
+        for entry in std::fs::read_dir(crates_dir).expect("read crates dir") {
+            let entry = entry.expect("crate dir entry");
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("copperpour-tools-")
+                && entry.file_type().expect("read crate entry type").is_dir()
+            {
+                tool_crates.push(entry.path());
+            }
+        }
+        assert!(
+            !tool_crates.is_empty(),
+            "no copperpour-tools-* crate directories found in {crates_dir:?}"
+        );
+        for extracted in tool_crates
+            .into_iter()
+            .chain([crates_dir.join("copperpour-routing")])
+        {
+            sources(&extracted.join("src"), &mut files);
+            let tests = extracted.join("tests");
+            if tests.try_exists().expect("check integration test dir") {
+                sources(&tests, &mut files);
+            }
+        }
         let mock = shared.join("test_support.rs");
         let hand_rolled: Vec<_> = files
             .iter()
