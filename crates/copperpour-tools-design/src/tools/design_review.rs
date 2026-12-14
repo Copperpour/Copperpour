@@ -896,8 +896,10 @@ fn collect_hierarchy(
     traversal: &mut SchematicHierarchyTraversal,
 ) {
     traversal.sheet_instances += 1;
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    if traversal.seen_files.insert(canonical) {
+    if traversal
+        .seen_files
+        .insert(crate::tools::canonical_or_raw(path))
+    {
         traversal.schematic_files.push(path.to_path_buf());
     }
 
@@ -1235,11 +1237,7 @@ async fn handle_run_design_review(
 ) -> anyhow::Result<CallToolResult> {
     info!(target: "copperpour_core::tools::design_review", "[BETA] Running full design review");
     let severity_filter = args["severity_filter"].as_str().unwrap_or("warning");
-    let min_rank = match severity_filter {
-        "error" => 2,
-        "warning" => 1,
-        _ => 0,
-    };
+    let min_rank = crate::tools::severity_rank(severity_filter);
 
     let root_path = get_path(args, "schematic")?;
     let traversal = inspect_hierarchy(&root_path)?;
@@ -1430,27 +1428,14 @@ async fn handle_run_design_review(
         }
     }
     all_findings.retain(|finding| {
-        let rank = match finding["severity"].as_str().unwrap_or("info") {
-            "error" => 2,
-            "warning" => 1,
-            _ => 0,
-        };
-        rank >= min_rank
+        crate::tools::severity_rank(finding["severity"].as_str().unwrap_or("info")) >= min_rank
     });
 
     // Sort by severity (errors first)
-    all_findings.sort_by(|a, b| {
-        let rank_a = match a["severity"].as_str().unwrap_or("") {
-            "error" => 0,
-            "warning" => 1,
-            _ => 2,
-        };
-        let rank_b = match b["severity"].as_str().unwrap_or("") {
-            "error" => 0,
-            "warning" => 1,
-            _ => 2,
-        };
-        rank_a.cmp(&rank_b)
+    all_findings.sort_by_key(|finding| {
+        std::cmp::Reverse(crate::tools::severity_rank(
+            finding["severity"].as_str().unwrap_or(""),
+        ))
     });
 
     let status = if completed_audits == 0 {
@@ -3031,6 +3016,22 @@ mod review_completion_tests {
         assert_eq!(
             rail_issues(&report["design_review"]["findings"]),
             expected[..1],
+            "{report}"
+        );
+
+        // The review lists its errors before its warnings.
+        let severities: Vec<&str> = report["design_review"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| finding["severity"].as_str().unwrap())
+            .collect();
+        assert!(
+            severities.contains(&"error") && severities.contains(&"warning"),
+            "{report}"
+        );
+        assert!(
+            severities.is_sorted_by_key(|severity| *severity != "error"),
             "{report}"
         );
     }

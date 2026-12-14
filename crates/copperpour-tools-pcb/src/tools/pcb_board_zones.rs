@@ -9,7 +9,7 @@ use crate::tools::pcb_board::{IslandRemoval, PadConnection, MAX_MIN_ISLAND_AREA_
 use crate::tools::{get_path, require_str, ToolContext, ToolDef};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi;
-use copperpour_sexp::{parse_sexp, read_consistent, transact_atomic, SexpNode};
+use copperpour_sexp::{parse_sexp, read_consistent, transact_atomic, writer::block_tag, SexpNode};
 use prost::Message;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -737,13 +737,6 @@ fn zone_invariant(zone: &ZoneRecord) -> (&str, &str, &str, &Option<String>, &Vec
         &zone.net,
         &zone.layers,
     )
-}
-
-fn block_tag(block: &str) -> Option<&str> {
-    let open = block.find('(')?;
-    let tail = &block[open + 1..];
-    let end = tail.find(|ch: char| ch.is_whitespace() || ch == ')')?;
-    Some(&tail[..end])
 }
 
 fn decode_ipc_zones(items: &[prost_types::Any]) -> anyhow::Result<Vec<ZoneRecord>> {

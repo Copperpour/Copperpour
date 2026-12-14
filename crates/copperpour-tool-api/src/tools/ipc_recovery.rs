@@ -51,6 +51,14 @@ fn redact_opt_address(address: Option<&str>) -> Option<String> {
         .map(copperpour_ipc::redact_endpoint)
 }
 
+/// `evidence` with the redacted `address`, when there is one.
+fn with_address(mut evidence: serde_json::Value, address: Option<&str>) -> serde_json::Value {
+    if let Some(addr) = redact_opt_address(address) {
+        evidence["address"] = json!(addr);
+    }
+    evidence
+}
+
 fn redact_candidates(candidates: &[String]) -> Vec<String> {
     candidates
         .iter()
@@ -67,7 +75,6 @@ pub fn for_unreachable(
     candidates: &[String],
     message: &str,
 ) -> RecoveryGuidance {
-    let redacted_address = redact_opt_address(address);
     let redacted_candidates = redact_candidates(candidates);
 
     match reason {
@@ -109,13 +116,8 @@ pub fn for_unreachable(
             troubleshooting_url: Some(troubleshooting_url("kicad-ipc-socket-path-not-configured")),
         },
         UnreachableReason::NoListener => {
-            let mut evidence = json!({
-                "kind": reason.as_str(),
-                "message": message,
-            });
-            if let Some(addr) = redacted_address {
-                evidence["address"] = json!(addr);
-            }
+            let evidence =
+                with_address(json!({ "kind": reason.as_str(), "message": message }), address);
             RecoveryGuidance {
                 cause: "no_listener".to_string(),
                 observed: "Nothing is listening at the configured or discovered KiCad IPC endpoint.".to_string(),
@@ -133,13 +135,8 @@ pub fn for_unreachable(
             }
         }
         UnreachableReason::AccessDenied => {
-            let mut evidence = json!({
-                "kind": reason.as_str(),
-                "message": message,
-            });
-            if let Some(addr) = redacted_address {
-                evidence["address"] = json!(addr);
-            }
+            let evidence =
+                with_address(json!({ "kind": reason.as_str(), "message": message }), address);
             RecoveryGuidance {
                 cause: "access_denied".to_string(),
                 observed: "The operating system refused this account access to the KiCad IPC endpoint.".to_string(),
@@ -157,13 +154,8 @@ pub fn for_unreachable(
             }
         }
         UnreachableReason::HandshakeFailed => {
-            let mut evidence = json!({
-                "kind": reason.as_str(),
-                "message": message,
-            });
-            if let Some(addr) = redacted_address {
-                evidence["address"] = json!(addr);
-            }
+            let evidence =
+                with_address(json!({ "kind": reason.as_str(), "message": message }), address);
             RecoveryGuidance {
                 cause: "handshake_failed".to_string(),
                 observed: "A listener accepted the connection at the IPC endpoint but did not complete NNG's handshake.".to_string(),
@@ -181,13 +173,8 @@ pub fn for_unreachable(
             }
         }
         UnreachableReason::TransportError => {
-            let mut evidence = json!({
-                "kind": reason.as_str(),
-                "message": message,
-            });
-            if let Some(addr) = redacted_address {
-                evidence["address"] = json!(addr);
-            }
+            let evidence =
+                with_address(json!({ "kind": reason.as_str(), "message": message }), address);
             RecoveryGuidance {
                 cause: "unknown".to_string(),
                 observed: "The IPC connection failed before a request reached KiCad for an unclassified transport reason.".to_string(),
@@ -230,14 +217,14 @@ pub fn for_ping_outcome(
             message,
             status: Some(ApiStatusCode::AsNotReady),
         } => {
-            let mut evidence = json!({
-                "kind": "request_failed",
-                "status": "AS_NOT_READY",
-                "message": message,
-            });
-            if let Some(addr) = redact_opt_address(address) {
-                evidence["address"] = json!(addr);
-            }
+            let evidence = with_address(
+                json!({
+                    "kind": "request_failed",
+                    "status": "AS_NOT_READY",
+                    "message": message,
+                }),
+                address,
+            );
             Some(RecoveryGuidance {
                 cause: "kicad_not_ready".to_string(),
                 observed: "KiCad received the Ping and answered AS_NOT_READY; it may still be loading or may be held by a blocking modal dialog.".to_string(),
@@ -255,15 +242,12 @@ pub fn for_ping_outcome(
             })
         }
         PingOutcome::RequestFailed { message, status } => {
-            let mut evidence = json!({
-                "kind": "request_failed",
-                "message": message,
-            });
+            let mut evidence = with_address(
+                json!({ "kind": "request_failed", "message": message }),
+                address,
+            );
             if let Some(code) = status {
                 evidence["status"] = json!(format!("{code:?}"));
-            }
-            if let Some(addr) = redact_opt_address(address) {
-                evidence["address"] = json!(addr);
             }
             Some(RecoveryGuidance {
                 cause: "unknown".to_string(),

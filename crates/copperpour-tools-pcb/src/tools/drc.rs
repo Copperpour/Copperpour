@@ -296,14 +296,6 @@ impl DrcSourceEvidence {
     }
 }
 
-pub(crate) fn drc_severity_rank(severity: &str) -> u8 {
-    match severity {
-        "error" => 2,
-        "warning" => 1,
-        _ => 0,
-    }
-}
-
 pub(crate) fn drc_finding_json(v: &cli::DrcViolation) -> Value {
     json!({
         "severity": v.severity,
@@ -670,10 +662,10 @@ pub(crate) async fn serve(
     }
 
     let severity_filter = args["severity"].as_str().unwrap_or("warning");
-    let min_rank = drc_severity_rank(severity_filter);
+    let min_rank = crate::tools::severity_rank(severity_filter);
     let filtered: Vec<_> = report
         .all()
-        .filter(|finding| drc_severity_rank(&finding.severity) >= min_rank)
+        .filter(|finding| crate::tools::severity_rank(&finding.severity) >= min_rank)
         .filter(|finding| {
             rules_filter
                 .as_ref()

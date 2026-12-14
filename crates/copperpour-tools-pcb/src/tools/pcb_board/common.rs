@@ -4,14 +4,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::invalid_arg;
 use copperpour_sexp::{geometry::round6, parser::SexpNode};
 
-/// The head tag of a `(tag …)` block, without parsing it.
-pub(crate) fn block_tag(block: &str) -> Option<&str> {
-    let after_paren = block.strip_prefix('(')?;
-    let end = after_paren
-        .find(|c: char| c.is_whitespace() || c == '(' || c == ')')
-        .unwrap_or(after_paren.len());
-    Some(&after_paren[..end])
-}
+pub(crate) use copperpour_sexp::writer::block_tag;
 
 /// The first defining point of a graphic block: a segment's `start`, a
 /// circle's `center`, a text's `at`, or a polygon's first vertex.

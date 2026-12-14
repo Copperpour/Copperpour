@@ -39,7 +39,8 @@ use crate::tools::pcb_board::{
 };
 use crate::tools::pcb_board_outline::mm_text;
 use crate::tools::pcb_components::{
-    escape_sexp_string, normalize_root_angle, place_closed_board_footprints,
+    escape_sexp_string, normalize_root_angle, persist_board_replacement,
+    place_closed_board_footprints,
 };
 use crate::tools::pcb_copper_check::{
     self, flatten_arc, segment_distance, via_diameter_nm, CheckOptions, Checked, Point,
@@ -59,7 +60,7 @@ use copperpour_sexp::bounds::board_item_bounds;
 use copperpour_sexp::net::net_name;
 use copperpour_sexp::writer::{
     apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, new_uuid,
-    read_consistent, write_atomic_if_unchanged, SexpEdit,
+    read_consistent, SexpEdit,
 };
 use prost::Message;
 use serde_json::{json, Value};
@@ -1860,7 +1861,7 @@ fn repeat_in_file(
         }
         return Ok(body);
     }
-    if let Err(error) = write_atomic_if_unchanged(board, &content, &updated) {
+    if let Err(error) = persist_board_replacement(board, &content, &updated) {
         return refuse(ClosedBoardError::Io(error.into()));
     }
     let mut body = json!({

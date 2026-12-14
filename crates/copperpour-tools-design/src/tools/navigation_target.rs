@@ -4,6 +4,7 @@
 //! performed separately by `editor_navigation` so results never blur file
 //! evidence with IPC evidence.
 
+use crate::tools::{canonical_or_raw, extension_is};
 use copperpour_ipc::{IpcEditorKind, IpcProjectIdentity, IpcSheetInstancePath};
 use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::SexpNode;
@@ -102,7 +103,7 @@ pub(crate) fn resolve_navigation_target(
 
     let (tree, instance_path) = match request.editor {
         IpcEditorKind::Schematic => {
-            if !has_extension(&request.document_path, "kicad_sch") {
+            if !extension_is(&request.document_path, "kicad_sch") {
                 return Err(wrong_document(request, "expected a .kicad_sch document"));
             }
             let requested_instance = request.sheet_instance_path.as_ref().ok_or_else(|| {
@@ -126,7 +127,7 @@ pub(crate) fn resolve_navigation_target(
             (tree, Some(requested_instance.clone()))
         }
         IpcEditorKind::Pcb => {
-            if !has_extension(&request.document_path, "kicad_pcb") {
+            if !extension_is(&request.document_path, "kicad_pcb") {
                 return Err(wrong_document(request, "expected a .kicad_pcb document"));
             }
             if request.sheet_instance_path.is_some() {
@@ -185,7 +186,7 @@ fn validate_schematic_context(
     let ownership = super::resolve_schematic_ownership(&request.document_path)
         .map_err(|error| map_schematic_ownership_error(&request.document_path, error))?;
     if let Some(owner) = &ownership {
-        if canonical(&owner.project_file) != canonical(project_file) {
+        if canonical_or_raw(&owner.project_file) != canonical_or_raw(project_file) {
             return Err(target_error(
                 NavigationTargetErrorKind::WrongProject,
                 &request.project.name,
@@ -193,8 +194,8 @@ fn validate_schematic_context(
                 "the saved hierarchy belongs to another project".to_string(),
             ));
         }
-    } else if canonical(&project_file.with_extension("kicad_sch"))
-        != canonical(&request.document_path)
+    } else if canonical_or_raw(&project_file.with_extension("kicad_sch"))
+        != canonical_or_raw(&request.document_path)
     {
         return Err(wrong_document(
             request,
@@ -446,16 +447,6 @@ fn target_error(
         candidates,
         reason,
     }
-}
-
-fn has_extension(path: &Path, extension: &str) -> bool {
-    path.extension()
-        .and_then(|value| value.to_str())
-        .is_some_and(|value| value.eq_ignore_ascii_case(extension))
-}
-
-fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 #[cfg(test)]
