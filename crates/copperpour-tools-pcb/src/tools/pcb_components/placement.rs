@@ -235,6 +235,13 @@ pub(super) async fn handle_place_component(
     let requested_board = board.clone();
     let prepared_ipc = prepared.clone();
     let attempt = attempt_ipc_write(ctx, &board, "placement", move |c| {
+        let mut prepared_ipc = prepared_ipc;
+        // KiCad's flip folds the layers the board lacks onto In1.Cu.
+        if on_back && prepared_ipc.has_custom_padstack() {
+            let document = c.find_open_board(&requested_board)?;
+            let copper = c.get_enabled_layers_in(document)?.copper_layer_count;
+            prepared_ipc.keep_board_copper(copperpour_sexp::layers::CopperStack::new(copper)?);
+        }
         let (carried, older_kicad) = prepared_ipc.resolve_kicad_carried(c)?;
         let item = prepared_ipc.ipc_item(&footprint_ipc, &reference_ipc, x, y, carried)?;
         let open_polygon = crate::tools::pcb_footprint_update::sends_open_polygon(&item);

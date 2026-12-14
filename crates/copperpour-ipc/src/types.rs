@@ -360,7 +360,7 @@ pub struct IpcPadDefinition {
 
 /// Native pad metadata carried by the pad's padstack: the front copper's
 /// offset, trapezoid and chamfer, and the other layers of a front/inner/back
-/// padstack.
+/// or custom padstack.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IpcPadMetadata {
     /// Copper offset from the drill centre in unrotated pad-local coordinates.
@@ -376,6 +376,9 @@ pub struct IpcPadMetadata {
     /// (`PADSTACK::MODE::FRONT_INNER_BACK`); `None` for a normal padstack,
     /// whose copper is the same on every layer.
     pub front_inner_back: Option<IpcFrontInnerBack>,
+    /// The copper of a custom padstack (`PADSTACK::MODE::CUSTOM`) on each
+    /// layer it names besides the pad's own; `None` for other padstacks.
+    pub custom_stack: Option<IpcCustomPadStack>,
 }
 
 /// What a front/inner/back padstack holds besides the front copper, which is
@@ -389,6 +392,18 @@ pub struct IpcFrontInnerBack {
     /// The pad is on a flipped footprint. KiCad's `PADSTACK::FlipLayers`
     /// swaps the front's copper with the back's, so the builder sends the
     /// pad's own shape as the back and `back` as the front.
+    pub flipped: bool,
+}
+
+/// What a custom padstack holds besides the pad's own shape, size and
+/// metadata, which are its F_Cu copper: one entry per other copper layer, as
+/// KiCad's `PADSTACK::unpackCopperLayer` reads it, with its `layer` set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IpcCustomPadStack {
+    pub layers: Vec<crate::proto::kiapi::board::types::PadStackLayer>,
+    /// The pad is on a flipped footprint. KiCad's `PADSTACK::FlipLayers`
+    /// moves each layer's copper to its flipped layer, so the builder sends
+    /// the pad's own shape as B_Cu, and `layers` holds the F_Cu copper.
     pub flipped: bool,
 }
 

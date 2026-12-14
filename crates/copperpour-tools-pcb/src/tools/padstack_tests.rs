@@ -52,11 +52,24 @@ fn refresh(
     BTreeSet<ChangedDomain>,
     bool,
 )> {
+    refresh_on(capture, source, 4)
+}
+
+/// [`refresh`] on a board with `copper` copper layers.
+fn refresh_on(
+    capture: &[u8],
+    source: &str,
+    copper: u32,
+) -> anyhow::Result<(
+    kiapi::board::types::FootprintInstance,
+    BTreeSet<ChangedDomain>,
+    bool,
+)> {
     let library = parse_library_footprint(LIBRARY_ID, source)?;
     let prepared = build_updated_instance(
         &decode(capture),
         &library,
-        CopperStack::new(4).unwrap(),
+        CopperStack::new(copper).unwrap(),
         &BTreeMap::new(),
         &BTreeSet::new(),
         Resets::default(),
@@ -251,12 +264,10 @@ fn a_padstack_layer_angle_is_overwritten_as_kicad_overwrites_it() {
 }
 
 /// What a pad stack cannot carry is refused by the refresh and left out of
-/// placement, with the reason: the custom mode, a layer's own clearance or
-/// zone settings, and custom-shaped copper.
+/// placement, with the reason: a layer's own clearance or zone settings, and
+/// custom-shaped copper.
 #[test]
 fn what_a_padstack_cannot_carry_is_refused() {
-    let custom_mode =
-        include_str!("../../../copperpour-core/tests/fixtures/padstacks_custom_kicad10.kicad_mod");
     let layer_clearance = SOURCE.replace("(size 1.2 1.2)", "(size 1.2 1.2) (clearance 0.2)");
     let layer_zone = SOURCE.replace("(size 1.2 1.2)", "(size 1.2 1.2) (zone_connect 2)");
     let custom_layer = SOURCE
@@ -276,7 +287,6 @@ fn what_a_padstack_cannot_carry_is_refused() {
             1,
         );
     for (source, reason) in [
-        (custom_mode, "pad stack mode 'custom'"),
         (custom_front.as_str(), "a custom pad with a pad stack"),
         (
             layer_clearance.as_str(),
@@ -291,14 +301,19 @@ fn what_a_padstack_cannot_carry_is_refused() {
             format!("{reason} is not supported by typed library refresh")
         );
         let root = copperpour_sexp::parse_sexp(source).unwrap();
-        // KiCad writes a custom-mode stack with an entry, and here a zone
-        // connection, for every copper layer, so that one lists more.
         let left_out = crate::tools::library_footprint::unsupported_features(&root).unwrap();
         assert_eq!(
             left_out.first(),
             Some(&format!("{reason} is not carried by typed placement"))
         );
     }
+    // Placement reads the pads first, and the reader refuses a layer's own
+    // zone connection, only `(zone_connect -1)` passing.
+    let refused = crate::tools::pcb_components::extract_pad_definitions(&layer_zone).unwrap_err();
+    assert_eq!(
+        format!("{refused:#}"),
+        "pad '1': pad stack layer clause 'zone_connect' is not supported"
+    );
 }
 
 /// A trapezoid layer without `rect_delta` has a zero delta, which KiCad's API
@@ -349,6 +364,14 @@ fn a_malformed_padstack_is_refused_with_the_pad_named() {
             "pad stack layer 'Middle' is not supported",
         ),
         (
+            CUSTOM.replacen("(layer \"In5.Cu\"", "(layer \"In99.Cu\"", 1),
+            "pad stack layer 'In99.Cu' is not supported",
+        ),
+        (
+            CUSTOM.replacen("(layer \"In5.Cu\"", "(layer \"In4.Cu\"", 1),
+            "duplicate pad stack layer 'In4.Cu'",
+        ),
+        (
             SOURCE.replacen("(roundrect_rratio 0.25)", "", 1),
             "rounded pad stack layer requires 'roundrect_rratio'",
         ),
@@ -380,4 +403,212 @@ fn a_malformed_padstack_is_refused_with_the_pad_named() {
         );
         assert!(error.contains("pad '") && error.contains(reason), "{error}");
     }
+}
+
+/// The stock 3-pin header with pad 1 in KiCad's custom pad stack mode, saved
+/// by KiCad: In1.Cu a 1.2 mm circle, every other copper layer the pad's own
+/// 1.7 mm square, most of them with `(zone_connect -1)` (#1180).
+const CUSTOM: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/padstacks_custom_kicad10.kicad_mod");
+
+/// `source` placed on the front by placement, with the KIID KiCad gives it.
+fn placed_custom(source: &str) -> kiapi::board::types::FootprintInstance {
+    let prepared = PreparedFootprintPlacement::from_library(
+        source, LIBRARY_ID, "J1", None, 100.0, 100.0, 0.0, "F.Cu", None,
+    )
+    .unwrap();
+    assert_eq!(prepared.not_carried(None), Vec::<String>::new());
+    let item = prepared
+        .ipc_item(
+            LIBRARY_ID,
+            "J1",
+            100.0,
+            100.0,
+            crate::tools::library_footprint::CarriedByKiCad::ALL,
+        )
+        .unwrap();
+    let mut placed = decode(&item.value);
+    placed.id = Some(kiapi::common::types::Kiid {
+        value: "11111111-1111-1111-1111-111111111111".to_string(),
+    });
+    placed
+}
+
+/// Each copper entry of `pad`'s stack: its layer, shape and width in nm.
+fn copper(pad: &kiapi::board::types::Pad) -> Vec<(i32, i32, i64)> {
+    pad.pad_stack
+        .as_ref()
+        .unwrap()
+        .copper_layers
+        .iter()
+        .map(|layer| (layer.layer, layer.shape, layer.size.unwrap().x_nm))
+        .collect()
+}
+
+use kiapi::board::types::BoardLayer::{BlBCu, BlFCu, BlIn1Cu, BlIn2Cu};
+use kiapi::board::types::PadStackShape::{PssCircle, PssRectangle};
+
+/// Placement sends pad 1 as a `PST_CUSTOM` stack: the pad's own square on
+/// F_Cu and an entry for each layer the library names, In1_Cu its circle, as
+/// KiCad keeps a footprint it placed from the library until the board is
+/// saved. Its `(zone_connect -1)` layers leave nothing out.
+#[test]
+fn placement_carries_a_custom_padstack_on_every_layer_it_names() {
+    let placed = pads(&placed_custom(CUSTOM));
+    assert_eq!(
+        placed[0].pad_stack.as_ref().unwrap().r#type,
+        kiapi::board::types::PadStackType::PstCustom as i32
+    );
+    let layers = copper(&placed[0]);
+    assert_eq!(layers.len(), 32);
+    assert_eq!(layers[0], (BlFCu as i32, PssRectangle as i32, 1_700_000));
+    assert_eq!(layers[1], (BlIn1Cu as i32, PssCircle as i32, 1_200_000));
+    assert!(layers[2..]
+        .iter()
+        .all(|&(_, shape, width)| (shape, width) == (PssRectangle as i32, 1_700_000)));
+    assert_eq!(layers[31].0, BlBCu as i32);
+    assert!(placed[1..].iter().all(|pad| {
+        pad.pad_stack.as_ref().unwrap().r#type
+            == kiapi::board::types::PadStackType::PstNormal as i32
+    }));
+
+    // Before KiCad flips it to the back of a 4-layer board, the board's
+    // copper layers alone.
+    let mut prepared = PreparedFootprintPlacement::from_library(
+        CUSTOM, LIBRARY_ID, "J1", None, 100.0, 100.0, 0.0, "B.Cu", None,
+    )
+    .unwrap();
+    assert!(prepared.has_custom_padstack());
+    prepared.keep_board_copper(CopperStack::new(4).unwrap());
+    let item = prepared
+        .ipc_item(
+            LIBRARY_ID,
+            "J1",
+            100.0,
+            100.0,
+            crate::tools::library_footprint::CarriedByKiCad::ALL,
+        )
+        .unwrap();
+    let layers = copper(&pads(&decode(&item.value))[0]);
+    assert_eq!(
+        layers.iter().map(|layer| layer.0).collect::<Vec<_>>(),
+        [BlFCu as i32, BlIn1Cu as i32, BlIn2Cu as i32, BlBCu as i32]
+    );
+}
+
+/// The refresh of that footprint plans nothing, whatever order KiCad reports
+/// its copper in, and sends the copper of the board's layers alone, as KiCad
+/// holds the footprint once it has saved and loaded the board. A changed
+/// inner layer plans `pads`, and the update is read back.
+#[test]
+fn a_custom_padstack_refreshes_on_the_board_layers() {
+    let mut placed = placed_custom(CUSTOM);
+    for item in &mut placed.definition.as_mut().unwrap().items {
+        if item.type_url.ends_with("kiapi.board.types.Pad") {
+            let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap();
+            pad.pad_stack.as_mut().unwrap().copper_layers.reverse();
+            *item = copperpour_ipc::builders::pack_any(&pad, "kiapi.board.types.Pad");
+        }
+    }
+    let placed = placed.encode_to_vec();
+    let (updated, changed, reads_pads_back) = refresh(&placed, CUSTOM).unwrap();
+    assert!(changed.is_empty(), "{changed:?}");
+    assert!(reads_pads_back);
+    assert_eq!(
+        copper(&pads(&updated)[0]),
+        [
+            (BlFCu as i32, PssRectangle as i32, 1_700_000),
+            (BlIn1Cu as i32, PssCircle as i32, 1_200_000),
+            (BlIn2Cu as i32, PssRectangle as i32, 1_700_000),
+            (BlBCu as i32, PssRectangle as i32, 1_700_000),
+        ]
+    );
+
+    assert_eq!(CUSTOM.matches("(size 1.2 1.2)").count(), 1);
+    let smaller = CUSTOM.replace("(size 1.2 1.2)", "(size 1.1 1.1)");
+    let (_, changed, _) = refresh(&placed, &smaller).unwrap();
+    assert_eq!(changed, BTreeSet::from([ChangedDomain::Pads]));
+}
+
+/// On a footprint flipped to the back of a 4-layer board, each layer's copper
+/// moves to its flipped layer (`PADSTACK::FlipLayers` with
+/// `BOARD::FlipLayer`): In1.Cu's circle to In2.Cu, the back's copper, here
+/// made 1.6 mm, to F_Cu, and the pad's own to B_Cu, each mirrored (In1.Cu's
+/// offset here). The layers the board lacks hold no copper and are left
+/// out. The pad's clearance and thermal zone connection go to the back with
+/// its own copper, so it has none and inherits on the front.
+#[test]
+fn a_flipped_custom_padstack_moves_each_layer_to_its_flipped_layer() {
+    let back = CUSTOM.find("(layer \"B.Cu\"").unwrap();
+    let mut source = CUSTOM.to_string();
+    source.replace_range(
+        back..,
+        &CUSTOM[back..].replacen("(size 1.7 1.7)", "(size 1.6 1.6)", 1),
+    );
+    let source = source
+        .replacen(
+            "(remove_unused_layers no)",
+            "(remove_unused_layers no) (clearance 0.25) (zone_connect 2)",
+            1,
+        )
+        .replace("(size 1.2 1.2)", "(size 1.2 1.2) (offset 0 0.2)");
+    let mut placed = placed_custom(&source);
+    placed.layer = BlBCu as i32;
+    let (updated, _, _) = refresh(&placed.encode_to_vec(), &source).unwrap();
+    let pad = &pads(&updated)[0];
+    assert_eq!(
+        copper(pad),
+        [
+            (BlFCu as i32, PssRectangle as i32, 1_600_000),
+            (BlIn1Cu as i32, PssRectangle as i32, 1_700_000),
+            (BlIn2Cu as i32, PssCircle as i32, 1_200_000),
+            (BlBCu as i32, PssRectangle as i32, 1_700_000),
+        ]
+    );
+    let in2 = &pad.pad_stack.as_ref().unwrap().copper_layers[2];
+    assert_eq!(in2.offset.unwrap().y_nm, -200_000);
+    assert_eq!(pad.copper_clearance_override, None);
+    assert_eq!(
+        pad.pad_stack
+            .as_ref()
+            .unwrap()
+            .zone_settings
+            .as_ref()
+            .unwrap()
+            .zone_connection,
+        kiapi::board::types::ZoneConnectionStyle::ZcsInherited as i32
+    );
+}
+
+/// On a two-layer board a custom stack keeps its F_Cu and B_Cu copper alone,
+/// while a front/inner/back stack keeps its inner entry, which KiCad reports
+/// whatever the board: the first half guards the trim's custom-only rule.
+#[test]
+fn on_two_layers_only_a_custom_padstack_drops_its_inner_copper() {
+    let (updated, changed, _) = refresh_on(CAPTURES[0].1, SOURCE, 2).unwrap();
+    assert!(changed.is_empty(), "{changed:?}");
+    assert!(pads(&updated).iter().all(|pad| copper(pad).len() == 3));
+
+    let (updated, _, _) = refresh_on(&placed_custom(CUSTOM).encode_to_vec(), CUSTOM, 2).unwrap();
+    assert_eq!(
+        copper(&pads(&updated)[0]),
+        [
+            (BlFCu as i32, PssRectangle as i32, 1_700_000),
+            (BlBCu as i32, PssRectangle as i32, 1_700_000),
+        ]
+    );
+}
+
+/// A custom stack that leaves out a copper layer, as a footprint saved from a
+/// board with fewer layers does, has the pad's own copper there, as KiCad
+/// reads it (`PADSTACK::CopperLayer` falls back to F_Cu): without In1.Cu's
+/// circle, In1_Cu holds the pad's square.
+#[test]
+fn a_layer_a_custom_padstack_leaves_out_holds_the_pads_own_copper() {
+    let start = CUSTOM.find("(layer \"In1.Cu\"").unwrap();
+    let end = CUSTOM.find("(layer \"In2.Cu\"").unwrap();
+    let source = format!("{}{}", &CUSTOM[..start], &CUSTOM[end..]);
+    let layers = copper(&pads(&placed_custom(&source))[0]);
+    assert_eq!(layers.len(), 32);
+    assert_eq!(layers[1], (BlIn1Cu as i32, PssRectangle as i32, 1_700_000));
 }

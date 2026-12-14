@@ -12,6 +12,9 @@ Used by the `GetBoardStackup` client tests
 - `live_kicad_test.rs`, the ignored `the_live_stackup_is_the_one_the_board_file_declares`, which
   asks a running KiCad and makes the same check.
 
+`live_kicad_tools.rs`'s ignored `custom_padstack_places_and_refreshes_on_both_sides` also uses a
+copy of the board, for its four copper layers ([#1180](https://github.com/Copperpour/Copperpour/issues/1180)).
+
 ## The board
 
 Made by hand in KiCad 10.0.6's Board Setup on a new board. It has no outline, footprints, nets or

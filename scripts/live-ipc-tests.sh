@@ -43,6 +43,7 @@ tools::pcb_teardrops::tests::live_teardrop_tools_change_settings_and_copper|-p c
 place_component_loads_real_library_geometry|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 add_mounting_hole_round_trips_through_live_kicad|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|
 footprint_library_update_apply_then_dry_run_is_noop|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|PRO
+custom_padstack_places_and_refreshes_on_both_sides|-p copperpour --test live_kicad_tools|four_layer_stackup_kicad10.kicad_pcb|PRO
 schematic_sync_refuses_staging_past_the_coordinate_limit|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|PRO
 schematic_sync_leaves_copper_where_kicad_update_pcb_leaves_it|-p copperpour --test live_kicad_tools|crates/copperpour-core/tests/fixtures/pcb_sync_unused_net_kicad10/t1224b.kicad_pcb|PRO
 real_kicad_open_documents_resolve_to_comparable_paths|-p copperpour --test live_kicad_tools|live_ipc.kicad_pcb|

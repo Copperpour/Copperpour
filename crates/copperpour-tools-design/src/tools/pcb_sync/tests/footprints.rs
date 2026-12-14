@@ -4447,3 +4447,23 @@ async fn an_added_footprint_is_staged_clear_of_the_board_with_its_rule_areas() {
         }
     }
 }
+
+/// An added footprint's staged box takes in a custom pad stack's copper on
+/// every layer (#1180): pad 1's B.Cu, made a 6 mm square here, reaches past
+/// the front copper and the courtyard.
+#[test]
+fn a_custom_padstack_layer_widens_the_staged_box() {
+    let source = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/padstacks_custom_kicad10.kicad_mod"
+    );
+    let back = source.find("(layer \"B.Cu\"").unwrap();
+    let mut wide = source.to_string();
+    wide.replace_range(
+        back..,
+        &source[back..].replacen("(size 1.7 1.7)", "(size 6 6)", 1),
+    );
+    assert_ne!(wide, source, "the edit must land");
+    let extent = prepare_footprint_source(&wide).unwrap().extent;
+    // Pad 1 is at the origin; the 6 mm square reaches 3√2 mm at any rotation.
+    assert!(extent.min_x <= -4.24 && extent.min_y <= -4.24, "{extent:?}");
+}
