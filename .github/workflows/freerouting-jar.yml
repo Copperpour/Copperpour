@@ -7,7 +7,9 @@ name: Freerouting (real JAR)
 # failing (#982). This workflow runs the `#[ignore]` tests that start a real
 # Java on the released JARs.
 #
-# It runs for a PR that touches the bridge or this file, weekly, and on demand.
+# It runs for PRs that touch the bridge, Java runtime, routing crate's lib.rs
+# (which builds the test handler), Specctra code, round-trip inputs, or this
+# file. It also runs weekly and on demand.
 # The tests run one at a time: each starts a Freerouting server, and every
 # server listens on the same fixed ports.
 
@@ -17,6 +19,11 @@ on:
     paths:
       - "crates/copperpour-routing/src/autorouting/freerouting/**"
       - "crates/copperpour-routing/src/java_runtime.rs"
+      - "crates/copperpour-routing/src/lib.rs"
+      - "crates/copperpour-routing/src/specctra*.rs"
+      - "crates/copperpour-routing/src/specctra/**"
+      - "crates/copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.kicad_pcb"
+      - "crates/copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.native-kicad-10.dsn"
       - ".github/workflows/freerouting-jar.yml"
   schedule:
     - cron: "41 6 * * 1" # Mondays 06:41 UTC
