@@ -7,12 +7,14 @@
 #[cfg(test)]
 use copperpour_tool_api::mcp::error::extract_error_kind;
 #[cfg(test)]
+use copperpour_tool_api::mcp::handler::editor_lock_result;
+pub(crate) use copperpour_tool_api::mcp::handler::ToolFailureCapture;
+#[cfg(test)]
 use copperpour_tool_api::mcp::handler::{
     attach_guidance_notice, board_lock_reason, call_status, classify_transaction_conflict,
     client_caches_tool_list, first_missing_required, kicad_editor_lock, schema_validation_error,
     with_request_progress,
 };
-pub(crate) use copperpour_tool_api::mcp::handler::{editor_lock_result, ToolFailureCapture};
 
 use super::protocol::*;
 use crate::observability::CallObserver;

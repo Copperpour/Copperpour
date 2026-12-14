@@ -11,6 +11,7 @@ use super::{
 };
 use crate::tools::library::PadFabricationProperty;
 use crate::tools::library_footprint::{reported_fab_property, CarriedByKiCad};
+use crate::tools::pcb_footprint_update::{zone_net_from_settings, ZoneNet};
 use anyhow::bail;
 use anyhow::{Context, Result};
 use copperpour_ipc::gen::kiapi::common::types::{
@@ -1406,34 +1407,6 @@ fn board_layer_name(layer: i32) -> String {
         Some(BoardLayer::BlBCu) => "B.Cu".to_string(),
         Some(layer) => layer.as_str_name().to_string(),
         None => format!("layer_{layer}"),
-    }
-}
-
-/// What a zone pours: a copper zone its own net (`Zone.copper_settings.net`,
-/// empty for a zone on no net), a rule area nothing (#779). Shared with
-/// `update_footprints_from_library`'s routed-net snapshot (#102).
-#[derive(Debug, PartialEq)]
-pub(crate) enum ZoneNet {
-    Copper(copperpour_ipc::gen::kiapi::board::types::Net),
-    RuleArea,
-    Unreadable,
-}
-
-pub(crate) fn zone_net(bytes: &[u8]) -> ZoneNet {
-    use copperpour_ipc::gen::kiapi::board::types::Zone;
-    zone_net_from_settings(Zone::decode(bytes).ok().and_then(|zone| zone.settings))
-}
-
-fn zone_net_from_settings(
-    settings: Option<copperpour_ipc::gen::kiapi::board::types::zone::Settings>,
-) -> ZoneNet {
-    use copperpour_ipc::gen::kiapi::board::types::zone::Settings;
-    match settings {
-        Some(Settings::CopperSettings(copper)) => {
-            copper.net.map_or(ZoneNet::Unreadable, ZoneNet::Copper)
-        }
-        Some(Settings::RuleAreaSettings(_)) => ZoneNet::RuleArea,
-        _ => ZoneNet::Unreadable,
     }
 }
 

@@ -61,7 +61,7 @@ New UUIDs come out of each run, so the tests' UUIDs change with the file.
 
 ## Tests using this fixture
 
-`crates/copperpour-core/src/tools/pcb_board_outline.rs`: the saved-board tests,
+`crates/copperpour-tools-pcb/src/tools/pcb_board_outline.rs`: the saved-board tests,
 the board KiCad holds in the live tests, and the `kicad-cli` test.
 
 `crates/copperpour-core/src/tools/manufacturing.rs`: `board_outline_size_tests`,

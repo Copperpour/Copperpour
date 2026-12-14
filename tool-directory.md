@@ -289,7 +289,7 @@ import/add/edit/delete sheet pins, net label renames and moves, pin/label sync v
 
 ### `pcb_board` · 20 tools
 **Purpose:** Board outline, layers, physical stackup, zones, mounting holes, board text, SVG logo import, custom fields on placed footprints.
-**Source:** [`crates/copperpour-core/src/tools/pcb_board.rs`](crates/copperpour-core/src/tools/pcb_board.rs)
+**Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_board.rs`](crates/copperpour-tools-pcb/src/tools/pcb_board.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -316,7 +316,7 @@ import/add/edit/delete sheet pins, net label renames and moves, pin/label sync v
 
 ### `pcb_text` · 5 tools
 **Purpose:** List and edit placed board text and footprint reference/value fields in place.
-**Source:** [`crates/copperpour-core/src/tools/pcb_text.rs`](crates/copperpour-core/src/tools/pcb_text.rs)
+**Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_text.rs`](crates/copperpour-tools-pcb/src/tools/pcb_text.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -328,7 +328,7 @@ import/add/edit/delete sheet pins, net label renames and moves, pin/label sync v
 
 ### `pcb_rule_areas` · 2 tools
 **Purpose:** Create and manage KiCad rule areas (keep-out zones), and keep-outs round fastener holes.
-**Source:** [`crates/copperpour-core/src/tools/pcb_board_rule_area.rs`](crates/copperpour-core/src/tools/pcb_board_rule_area.rs)
+**Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_board_rule_area.rs`](crates/copperpour-tools-pcb/src/tools/pcb_board_rule_area.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -337,7 +337,7 @@ import/add/edit/delete sheet pins, net label renames and moves, pin/label sync v
 
 ### `pcb_components` · 20 tools
 **Purpose:** Place, refresh, move, rotate, flip, align, duplicate and repair PCB footprints; inspect pads; inspect and edit a placed footprint's graphics and 3D models.
-**Source:** [`crates/copperpour-core/src/tools/pcb_components.rs`](crates/copperpour-core/src/tools/pcb_components.rs)
+**Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_components.rs`](crates/copperpour-tools-pcb/src/tools/pcb_components.rs)
 
 Live `move_component`, `rotate_component`, `set_component_placements`, `align_components`, and `repeat_layout` can [drop footprint unit metadata before KiCad 10.0.8](docs/TROUBLESHOOTING.md#footprint-unit-metadata-disappears-after-a-live-pcb-edit).
 
@@ -366,7 +366,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 
 ### `pcb_routing` · 20 tools
 **Purpose:** Traces, vias, pad nets, copper pours, net classes, differential pairs, and strict Specctra SES import.
-**Source:** [`crates/copperpour-core/src/tools/pcb_routing.rs`](crates/copperpour-core/src/tools/pcb_routing.rs)
+**Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_routing.rs`](crates/copperpour-tools-pcb/src/tools/pcb_routing.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -393,7 +393,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 
 ### `pcb_copper` · 9 tools
 **Purpose:** Copper edits on the board open in KiCad: create tracks and vias, batch-move existing vias, list the footprints, vias, tracks, arcs and zones in a region, move or turn board items and groups as one rigid block, read or set native pad and via teardrops, and plan stitching for cut-off pour islands.
-**Source:** [`crates/copperpour-core/src/tools/pcb_copper.rs`](crates/copperpour-core/src/tools/pcb_copper.rs)
+**Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_copper.rs`](crates/copperpour-tools-pcb/src/tools/pcb_copper.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -409,7 +409,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 
 ### `placement` · 8 tools
 **Purpose:** Placement quality and automation — score, plan decoupling rows, plan BGA fanouts; every plan reports its own before/after score.
-**Source:** [`crates/copperpour-core/src/tools/placement.rs`](crates/copperpour-core/src/tools/placement.rs)
+**Source:** [`crates/copperpour-tools-pcb/src/tools/placement.rs`](crates/copperpour-tools-pcb/src/tools/placement.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -426,7 +426,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 
 ### `pcb_export` · 15 tools
 **Purpose:** Gerber, PDF, SVG, 3D model, BOM, revision-bound Specctra DSN, pick-and-place, DRC, DXF/GenCAD/IPC-2581/ODB++.
-**Source:** [`crates/copperpour-core/src/tools/pcb_export.rs`](crates/copperpour-core/src/tools/pcb_export.rs)
+**Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_export.rs`](crates/copperpour-tools-pcb/src/tools/pcb_export.rs)
 
 | Tool | Description |
 |------|-------------|
@@ -538,7 +538,7 @@ the router or relying on the KiCad ActionPlugin workflow.
 
 ### `verification` · 18 tools
 **Purpose:** DRC and its checks' severities, design rules, layer constraints, clearance checks, KiCAD UI control. ERC lives in `sch_export` (`run_erc`), not here.
-**Source:** [`crates/copperpour-core/src/tools/verification.rs`](crates/copperpour-core/src/tools/verification.rs)
+**Source:** [`crates/copperpour-tools-pcb/src/tools/verification.rs`](crates/copperpour-tools-pcb/src/tools/verification.rs)
 
 | Tool | Description |
 |------|-------------|

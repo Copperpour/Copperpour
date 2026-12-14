@@ -238,8 +238,7 @@ async fn move_labels_by_offset_accepts_both_spellings_of_an_escaped_name() {
 
     // Move lookup keeps the line breaks that the rename strips.
     #[cfg(feature = "issue-reporting")]
-    let reporter =
-        crate::tools::pcb_routing_items::tests::isolated_reporter(&handler, path.parent().unwrap());
+    let (_store, reporter, _sent) = crate::test_support::isolated_issue_reporter(&handler);
     let refused = served_call(
         &handler,
         "move_labels_by_offset",

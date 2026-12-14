@@ -15,6 +15,7 @@ pub mod kicad_install {
     };
 }
 pub mod mcp;
+#[cfg(all(test, unix, feature = "native-bridge"))]
 pub(crate) use copperpour_routing::native_specctra_bridge;
 pub use copperpour_tool_api::observability;
 pub use copperpour_tool_api::outcome;
@@ -22,8 +23,6 @@ pub use copperpour_tool_api::progress;
 pub mod router;
 pub(crate) mod runtime_info;
 pub(crate) mod sourcing;
-pub(crate) use copperpour_routing::specctra;
-pub(crate) use copperpour_routing::specctra_ses;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod tools;

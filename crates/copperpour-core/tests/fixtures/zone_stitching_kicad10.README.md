@@ -1,7 +1,7 @@
 # Two-layer board with cut-off GND pour pieces
 
 `zone_stitching_kicad10.kicad_pcb` is the board behind the `plan_zone_stitching`
-tests (`crates/copperpour-core/src/tools/pcb_zone_stitching_tests.rs`). Its zone
+tests (`crates/copperpour-tools-pcb/src/tools/pcb_zone_stitching_tests.rs`). Its zone
 fills are KiCad's own: kicad-cli filled every zone and saved the board.
 
 ## What is on it

@@ -27,6 +27,6 @@ The fixture is that report, byte for byte.
 
 ## Tests using this fixture
 
-- `crates/copperpour-core/src/tools/drc.rs`,
+- `crates/copperpour-core/src/tools/drc_host_tests.rs`,
   `drc_tools_name_the_rules_whose_count_reached_kicads_limit`: the stand-in kicad-cli
   returns this report, and both DRC tools name `silk_overlap` at 199.

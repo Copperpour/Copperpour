@@ -2,7 +2,7 @@
 
 Netclasses live in `.kicad_pro` under `net_settings.classes`. Copperpour writes them
 from `create_netclass`
-(`crates/copperpour-core/src/tools/pcb_routing/netclasses.rs`).
+(`crates/copperpour-tools-pcb/src/tools/pcb_routing/netclasses.rs`).
 
 This file records what KiCad itself considers a complete netclass, and which
 fields may safely be omitted. The values below are taken from KiCad 10 source and

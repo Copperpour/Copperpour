@@ -64,7 +64,7 @@ set `COPPERPOUR_LIVE_SPECCTRA_BOARD`, `KICAD_API_SOCKET`, and (when it is not on
 JAR, then run:
 
 ```text
-cargo test -p copperpour-core --locked one_undo_restores_the_exact_pre_import_board_snapshot -- --ignored --nocapture
+cargo test -p copperpour-tools-pcb --features freerouting --locked one_undo_restores_the_exact_pre_import_board_snapshot -- --ignored --nocapture
 ```
 
 When the test prints `LIVE_UNDO_READY`, press Ctrl+Z once in PCB Editor. The
@@ -77,7 +77,7 @@ IPC API. Set `COPPERPOUR_ZONE_TEST_BOARD` to that copy and
 `COPPERPOUR_ZONE_TEST_IPC_ADDRESS` to the endpoint serving it, then run:
 
 ```text
-cargo test -p copperpour-core --locked live_zone_delete_on_configured_disposable_board --lib -- --ignored --nocapture
+cargo test -p copperpour-tools-pcb --locked live_zone_delete_on_configured_disposable_board --lib -- --ignored --nocapture
 ```
 
 This deletes one observed zone, waits through KiCad's asynchronous refill, and
@@ -209,7 +209,7 @@ served as resources. The normal workspace gates cover catalog/installer sharing.
 
 ## Native/Rust Specctra selection
 
-`cargo test -p copperpour-routing -p copperpour-core --locked --lib specctra` covers the shared model,
+`cargo test -p copperpour-routing -p copperpour-tools-pcb -p copperpour-core --locked --lib specctra` covers the shared model,
 existing parser/adoption corpus and exporter selection. The native-profile mode
 matrix uses a child process with an isolated bridge directory, an authenticated
 HTTP bridge double serving KiCad-authored DSNs and a bound IPC double. It checks
@@ -222,7 +222,7 @@ Freerouting. Its manifest-bound SES apply is served with an IPC double and a
 native-import board oracle; created geometry/layers/nets are compared with that
 oracle. The default test uses a DRC stub only for control-flow evidence. For real
 KiCad DRC on the resulting candidate, run
-`cargo test -p copperpour-core --locked --lib native_profile_circle_manifest_apply_with_native_drc -- --ignored --nocapture`.
+`cargo test -p copperpour-tools-pcb --features native-bridge --locked --lib native_profile_circle_manifest_apply_with_native_drc -- --ignored --nocapture`.
 This does not claim a real GUI IPC transaction; native bridge/UI observations
 on other platforms remain separate evidence. Fixture provenance is recorded
 beside the board.
