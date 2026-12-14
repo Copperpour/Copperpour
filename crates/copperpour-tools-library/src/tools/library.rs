@@ -353,7 +353,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     let mut tools = vec![
         tool!(
             "create_footprint",
-            "Create a new footprint (.kicad_mod) file at `output` using footprint `name` and a `pads` layout.",
+            "Create a new footprint (.kicad_mod) file at `output` using footprint `name` and a `pads` layout. \
+             With `replace_existing`, an existing output holding non-UTF-8 bytes returns \
+             `malformed_file` and is not replaced.",
             json!({
                 "type": "object",
                 "properties": {
@@ -486,7 +488,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "register_footprint_library",
-            "Register a local footprint library directory in the KiCAD global or project library table.",
+            "Register a local footprint library directory in the KiCAD global or project library table. \
+             A library table holding non-UTF-8 bytes returns `malformed_file` and nothing is \
+             written; an absent table is created.",
             json!({
                 "type": "object",
                 "properties": {
@@ -537,7 +541,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              Set `glyph` (symbol-level and/or per \
              unit) to draw a conventional op-amp triangle or logic-gate body instead. With a \
              glyph, pins auto-place by their `type` (inputs left in the order listed top-to- \
-             bottom, output right, power top/bottom) and their x/y are ignored.",
+             bottom, output right, power top/bottom) and their x/y are ignored. A `library_path` \
+             that exists but holds non-UTF-8 bytes or does not parse returns `malformed_file` and \
+             nothing is written; an absent path creates a new library.",
             super::symbol_fields::with_field_schema(json!({
                 "type": "object",
                 "properties": {
@@ -592,7 +598,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "delete_symbol",
-            "Delete a symbol definition from a .kicad_sym library file.",
+            "Delete a symbol definition from a .kicad_sym library file. A library holding \
+             non-UTF-8 bytes returns `malformed_file` and nothing is deleted.",
             json!({
                 "type": "object",
                 "properties": {
@@ -622,7 +629,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "register_symbol_library",
             "Register a .kicad_sym library file in the KiCAD global or project symbol table. \
              Reports whether the entry was inserted, left unchanged, or updated — an existing \
-             nickname is kept as-is unless replace_existing is set.",
+             nickname is kept as-is unless replace_existing is set. A library table holding \
+             non-UTF-8 bytes returns `malformed_file` and nothing is written; an absent table \
+             is created.",
             json!({
                 "type": "object",
                 "properties": {
@@ -792,7 +801,9 @@ pub fn unregister_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "Remove a footprint library entry from the KiCAD global or project library table. \
              Reports whether the entry was removed or the nickname was absent. Refuses, \
              writing nothing, while the given project's saved schematic or board still \
-             references the nickname.",
+             references the nickname. A library table holding non-UTF-8 bytes returns \
+             `malformed_file` and nothing is written; an absent table reports the nickname \
+             absent (`unchanged`).",
             json!({
                 "type": "object",
                 "properties": {
@@ -813,7 +824,9 @@ pub fn unregister_tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "Remove a .kicad_sym library entry from the KiCAD global or project symbol table. \
              Reports whether the entry was removed or the nickname was absent. Refuses, \
              writing nothing, while the given project's saved schematic or board still \
-             references the nickname.",
+             references the nickname. A library table holding non-UTF-8 bytes returns \
+             `malformed_file` and nothing is written; an absent table reports the nickname \
+             absent (`unchanged`).",
             json!({
                 "type": "object",
                 "properties": {

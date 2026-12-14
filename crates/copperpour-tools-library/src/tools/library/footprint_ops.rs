@@ -10,7 +10,7 @@ use copperpour_ipc::builders::mm_to_nm;
 use copperpour_sexp::bounds::{pad_bbox, Bbox};
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
 use copperpour_sexp::writer::{
-    apply_edits, find_direct_child_blocks, read_consistent, write_atomic_if_unchanged, SexpEdit,
+    apply_edits, find_direct_child_blocks, write_atomic_if_unchanged, SexpEdit,
 };
 use serde_json::json;
 
@@ -737,8 +737,17 @@ pub async fn create_footprint_with_source(
             ),
         ));
     }
-    let read = if replace_existing && output.exists() {
-        Some(read_consistent(&output)?)
+    // Only with `replace_existing` is an existing file read as the revision
+    // `write_if_unchanged` must still see, refusing non-UTF-8 bytes as
+    // `malformed_file` (#1452) before any write. Without it the write must
+    // stay create-only (`read=None`): reading unconditionally would let a
+    // file another process creates after the conflict check above be
+    // picked up as the revision and replaced instead of refused.
+    let read = if replace_existing {
+        match crate::tools::read_optional_file_or_refusal(&output, "Cannot read footprint file")? {
+            Ok(read) => read,
+            Err(refusal) => return Ok(refusal),
+        }
     } else {
         None
     };

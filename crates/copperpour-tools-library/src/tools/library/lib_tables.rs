@@ -6,7 +6,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::{get_path, require_str, ToolContext};
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
 use copperpour_sexp::writer::{
-    apply_edits, find_balanced_block, find_block_starts, find_direct_child_blocks, read_consistent,
+    apply_edits, find_balanced_block, find_block_starts, find_direct_child_blocks,
     write_atomic_if_unchanged, write_new_atomic, SexpEdit,
 };
 use serde_json::json;
@@ -821,7 +821,7 @@ pub async fn handle_register_footprint_library<F: crate::tools::ContextFlavor>(
     .await?
     {
         Ok(registration) => registration,
-        Err(error) => return Ok(invalid_library_argument(&error.field, error.reason)),
+        Err(error) => return Ok(error.refusal()),
     };
 
     Ok(CallToolResult::text(
@@ -1153,7 +1153,7 @@ pub async fn handle_register_symbol_library<F: crate::tools::ContextFlavor>(
     .await?
     {
         Ok(registration) => registration,
-        Err(error) => return Ok(invalid_library_argument(&error.field, error.reason)),
+        Err(error) => return Ok(error.refusal()),
     };
 
     Ok(CallToolResult::text(
@@ -1294,10 +1294,47 @@ struct LibTableRegistration {
     repaired_root: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LibTableEditError {
-    field: String,
-    reason: String,
+/// Why a lib-table edit refused before any write. The table-content
+/// refusals are the caller's wrong argument (`invalid_argument` naming
+/// `field`); a table that cannot even be read as UTF-8 keeps the typed
+/// `malformed_file` refusal the shared optional read produced (#1452),
+/// path included, instead of flattening into that argument error.
+#[derive(Debug, Clone)]
+pub enum LibTableEditError {
+    InvalidArgument { field: String, reason: String },
+    Refusal(CallToolResult),
+}
+
+impl LibTableEditError {
+    fn invalid(field: &str, reason: String) -> Self {
+        Self::InvalidArgument {
+            field: field.to_string(),
+            reason,
+        }
+    }
+
+    /// The refusal the caller returns, unchanged for the read failure and
+    /// as an `invalid_argument` for the content refusals.
+    fn refusal(&self) -> CallToolResult {
+        match self {
+            Self::InvalidArgument { field, reason } => {
+                invalid_library_argument(field, reason.clone())
+            }
+            Self::Refusal(refusal) => refusal.clone(),
+        }
+    }
+
+    /// The reason text, for the anyhow-shaped test helper.
+    #[cfg(test)]
+    fn reason(&self) -> String {
+        match self {
+            Self::InvalidArgument { reason, .. } => reason.clone(),
+            Self::Refusal(refusal) => match refusal.content.first() {
+                Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
+                _ => "library table could not be read".to_string(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1322,7 +1359,7 @@ pub(super) async fn register_in_lib_table(
     let registration =
         register_in_lib_table_with_policy(table_path, nickname, uri, lib_type, false)
             .await?
-            .map_err(|error| anyhow::anyhow!(error.reason))?;
+            .map_err(|error| anyhow::anyhow!(error.reason()))?;
     Ok(registration.repaired_root)
 }
 
@@ -1334,12 +1371,17 @@ async fn register_in_lib_table_with_policy(
     replace_existing: bool,
 ) -> anyhow::Result<Result<LibTableRegistration, LibTableEditError>> {
     let root = table_root_element(table_path);
-    let existing = table_path.exists();
-    let source = if existing {
-        read_consistent(table_path)?
-    } else {
-        format!("({root}\n  (version 7)\n)\n")
-    };
+    // An absent table is created below; a present one holding non-UTF-8
+    // bytes refuses as `malformed_file` (#1452) instead of escaping as a
+    // generic handler failure.
+    let read =
+        match crate::tools::read_optional_file_or_refusal(table_path, "Cannot read library table")?
+        {
+            Ok(read) => read,
+            Err(refusal) => return Ok(Err(LibTableEditError::Refusal(refusal))),
+        };
+    let existing = read.is_some();
+    let source = read.unwrap_or_else(|| format!("({root}\n  (version 7)\n)\n"));
     let prepared = match prepare_lib_table_registration(
         &source,
         root,
@@ -1390,33 +1432,34 @@ fn locate_lib_table_entries(
     nickname: &str,
 ) -> Result<LocatedLibTableEntries, LibTableEditError> {
     let (content, repaired_root) = repair_table_root(source.to_string(), expected_root);
-    let parsed = parse_sexp(&content).map_err(|error| LibTableEditError {
-        field: "table".to_string(),
-        reason: format!("invalid library table S-expression: {error}"),
+    let parsed = parse_sexp(&content).map_err(|error| {
+        LibTableEditError::invalid(
+            "table",
+            format!("invalid library table S-expression: {error}"),
+        )
     })?;
     if parsed.head() != Some(expected_root) {
-        return Err(LibTableEditError {
-            field: "table".to_string(),
-            reason: format!("root must be {expected_root}"),
-        });
+        return Err(LibTableEditError::invalid(
+            "table",
+            format!("root must be {expected_root}"),
+        ));
     }
 
     let mut matches = Vec::new();
     for (start, end) in find_direct_child_blocks(&content, expected_root) {
         let block = &content[start..end];
-        let node = parse_sexp(block).map_err(|_| LibTableEditError {
-            field: "table".to_string(),
-            reason: "contains a malformed direct child".to_string(),
+        let node = parse_sexp(block).map_err(|_| {
+            LibTableEditError::invalid("table", "contains a malformed direct child".to_string())
         })?;
         if node.head() == Some("lib") && node.find_str("name") == Some(nickname) {
             matches.push((start, end));
         }
     }
     if matches.len() > 1 {
-        return Err(LibTableEditError {
-            field: "nickname".to_string(),
-            reason: format!("library table contains duplicate nickname '{nickname}'"),
-        });
+        return Err(LibTableEditError::invalid(
+            "nickname",
+            format!("library table contains duplicate nickname '{nickname}'"),
+        ));
     }
     Ok(LocatedLibTableEntries {
         content,
@@ -1448,9 +1491,11 @@ fn prepare_lib_table_registration(
             let current_uri = parse_sexp(block)
                 .ok()
                 .and_then(|node| node.find_str("uri").map(str::to_string))
-                .ok_or_else(|| LibTableEditError {
-                    field: "table".to_string(),
-                    reason: format!("entry '{nickname}' has no valid uri"),
+                .ok_or_else(|| {
+                    LibTableEditError::invalid(
+                        "table",
+                        format!("entry '{nickname}' has no valid uri"),
+                    )
                 })?;
             if current_uri == uri {
                 (content, LibTableRegistrationState::Unchanged)
@@ -1461,9 +1506,11 @@ fn prepare_lib_table_registration(
                         parse_sexp(&block[*child_start..*child_end])
                             .is_ok_and(|node| node.head() == Some("uri"))
                     })
-                    .ok_or_else(|| LibTableEditError {
-                        field: "table".to_string(),
-                        reason: format!("entry '{nickname}' has no uri block"),
+                    .ok_or_else(|| {
+                        LibTableEditError::invalid(
+                            "table",
+                            format!("entry '{nickname}' has no uri block"),
+                        )
                     })?;
                 let replacement = format!("(uri {})", quote_lib_table_string(uri));
                 let updated = apply_edits(
@@ -1480,9 +1527,8 @@ fn prepare_lib_table_registration(
     } else {
         let root_end = find_balanced_block(&content, 0)
             .map(|range| range.1 - 1)
-            .ok_or_else(|| LibTableEditError {
-                field: "table".to_string(),
-                reason: "unbalanced library table root".to_string(),
+            .ok_or_else(|| {
+                LibTableEditError::invalid("table", "unbalanced library table root".to_string())
             })?;
         let entry = format!(
             "\n  (lib (name {}) (type {}) (uri {}) (options \"\") (descr \"\"))",
@@ -1496,9 +1542,11 @@ fn prepare_lib_table_registration(
         )
     };
 
-    parse_sexp(&content).map_err(|error| LibTableEditError {
-        field: "table".to_string(),
-        reason: format!("updated library table does not parse: {error}"),
+    parse_sexp(&content).map_err(|error| {
+        LibTableEditError::invalid(
+            "table",
+            format!("updated library table does not parse: {error}"),
+        )
     })?;
     Ok(PreparedLibTableRegistration {
         content,
@@ -1590,9 +1638,11 @@ fn prepare_lib_table_removal(
     }
     let updated = apply_edits(content, vec![SexpEdit::delete(line_start, span_end)]);
 
-    parse_sexp(&updated).map_err(|error| LibTableEditError {
-        field: "table".to_string(),
-        reason: format!("updated library table does not parse: {error}"),
+    parse_sexp(&updated).map_err(|error| {
+        LibTableEditError::invalid(
+            "table",
+            format!("updated library table does not parse: {error}"),
+        )
     })?;
     Ok(PreparedLibTableRemoval {
         content: updated,
@@ -1621,10 +1671,15 @@ pub(super) async fn plan_lib_table_removal(
     table_path: &Path,
     nickname: &str,
 ) -> anyhow::Result<Result<Option<LibTableRemovalPlan>, LibTableEditError>> {
-    if !table_path.exists() {
-        return Ok(Ok(None));
-    }
-    let source = read_consistent(table_path)?;
+    // Optional read: an absent table is an absent nickname (`Ok(None)`),
+    // and non-UTF-8 bytes refuse as `malformed_file` (#1452) before any write.
+    let source =
+        match crate::tools::read_optional_file_or_refusal(table_path, "Cannot read library table")?
+        {
+            Ok(Some(source)) => source,
+            Ok(None) => return Ok(Ok(None)),
+            Err(refusal) => return Ok(Err(LibTableEditError::Refusal(refusal))),
+        };
     let prepared =
         match prepare_lib_table_removal(&source, table_root_element(table_path), nickname) {
             Ok(prepared) => prepared,
@@ -1831,7 +1886,7 @@ async fn unregister_library_table_entry(
             state: LibTableRemovalState::Unchanged,
             repaired_root: false,
         },
-        Err(error) => return Ok(invalid_library_argument(&error.field, error.reason)),
+        Err(error) => return Ok(error.refusal()),
     };
 
     Ok(CallToolResult::text(

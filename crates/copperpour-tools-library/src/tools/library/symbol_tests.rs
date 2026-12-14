@@ -2035,6 +2035,135 @@ async fn delete_symbol_finds_tab_indented_kicad_saved_symbols() {
     );
 }
 
+/// #1452: a symbol library holding non-UTF-8 bytes refused as
+/// `handler_error` where its sibling `rename_symbol` answers
+/// `malformed_file`. Derived from the KiCad-saved
+/// `symbol_fields_kicad10` fixture with one Latin-1 byte in its text, as
+/// the issue reproduced over served dispatch; nothing is rewritten.
+#[tokio::test]
+async fn delete_symbol_non_utf8_library_returns_malformed_file_without_writing() {
+    const SOURCE: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/symbol_fields_kicad10.kicad_sym");
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("Parts.kicad_sym");
+    let mut bytes = SOURCE.as_bytes().to_vec();
+    let at = bytes
+        .windows(b"CH347F".len())
+        .position(|w| w == b"CH347F")
+        .expect("the fixture carries the value this test corrupts");
+    bytes[at] = 0xE9;
+    std::fs::write(&lib, &bytes).unwrap();
+
+    let res = handle_delete_symbol(
+        &json!({"library_path": lib.to_string_lossy(), "symbol_name": "FIELDS_BARE"}),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(res.is_error, "{:?}", res.content);
+    let out: serde_json::Value = serde_json::from_str(&result_text(&res)).unwrap();
+    assert_eq!(out["error"]["kind"], "malformed_file", "{out}");
+    assert_eq!(out["error"]["path"], lib.display().to_string(), "{out}");
+    assert!(
+        out["error"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("UTF-8"),
+        "{out}"
+    );
+    assert_eq!(std::fs::read(&lib).unwrap(), bytes, "nothing was deleted");
+}
+
+/// The sibling branch in the same handler: a present library that does not
+/// parse refuses `create_symbol` as `malformed_file` (as the
+/// `list_symbols_in_library` reader already does for the same error)
+/// instead of escaping as `handler_error`, and writes nothing. Served,
+/// with no issue report captured. The broken library is the KiCad-saved
+/// `symbol_fields_kicad10` fixture truncated mid-document, not a
+/// hand-authored file.
+#[tokio::test]
+async fn create_symbol_unparseable_library_returns_malformed_file_without_writing() {
+    const SOURCE: &str =
+        include_str!("../../../../copperpour-core/tests/fixtures/symbol_fields_kicad10.kicad_sym");
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("Parts.kicad_sym");
+    let truncated = &SOURCE[..SOURCE.len() - 20];
+    std::fs::write(&lib, truncated).unwrap();
+
+    let (is_error, body, captured) = crate::test_support::served_tool(
+        "create_symbol",
+        json!({
+            "library_path": lib,
+            "name": "NEW1452",
+            "reference_prefix": "U",
+            "pins": [{"number": "1", "name": "A", "type": "passive", "x": 0, "y": 0}]
+        }),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "malformed_file", "{body}");
+    assert_eq!(body["error"]["path"], lib.display().to_string(), "{body}");
+    assert_eq!(captured, 0, "{body}");
+    assert_eq!(std::fs::read_to_string(&lib).unwrap(), truncated);
+}
+
+/// `delete_symbol`'s pre-existing missing/directory answers are unchanged
+/// by the read migration (#1452): both stay `file_not_found` naming the
+/// path, from the `is_file` guard ahead of the read.
+#[tokio::test]
+async fn delete_symbol_missing_or_directory_library_returns_file_not_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("Missing.kicad_sym");
+    let directory = tmp.path().join("Library.kicad_sym");
+    std::fs::create_dir(&directory).unwrap();
+    for lib in [&missing, &directory] {
+        let res = handle_delete_symbol(
+            &json!({"library_path": lib.to_string_lossy(), "symbol_name": "R"}),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(res.is_error, "{lib:?}");
+        let out: serde_json::Value = serde_json::from_str(&result_text(&res)).unwrap();
+        assert_eq!(out["error"]["kind"], "file_not_found", "{out}");
+        assert_eq!(out["error"]["path"], lib.display().to_string(), "{out}");
+    }
+    assert!(!missing.exists());
+    assert!(directory.is_dir());
+}
+
+/// The optional read behind `create_symbol` must keep its absent meaning
+/// when the library's parent directory does not exist yet (#1452): the
+/// read classifies the missing parent as absent, then the handler creates
+/// the directory and the library.
+#[tokio::test]
+async fn create_symbol_into_an_absent_parent_directory_creates_the_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp
+        .path()
+        .join("no")
+        .join("such")
+        .join("dir")
+        .join("Parts.kicad_sym");
+    let res = handle_create_symbol(
+        &json!({
+            "library_path": lib.to_string_lossy(),
+            "name": "NEW1452",
+            "reference_prefix": "U",
+            "pins": [{"number": "1", "name": "A", "type": "passive", "x": 0, "y": 0}]
+        }),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!res.is_error, "{:?}", res.content);
+    let content = std::fs::read_to_string(&lib).unwrap();
+    assert!(
+        top_level_symbol_names(&content).unwrap() == ["NEW1452"],
+        "{content}"
+    );
+}
+
 #[tokio::test]
 async fn glyph_falls_back_to_rectangle_on_incompatible_pins() {
     // A NAND glyph given 3 inputs can't be drawn as a 2-input gate; it falls

@@ -259,6 +259,12 @@ fn sexp_read_refusal_in_chain_classifies_not_found_invalid_data_and_ignores_othe
 #[tokio::test]
 async fn migrated_tools_refuse_non_utf8_files_as_malformed_file_via_served_dispatch() {
     let handler = make_handler().await;
+    // Capture on, automatic sending off: each typed refusal below must stay
+    // out of issue capture (#1452), not merely carry the right kind.
+    #[cfg(feature = "issue-reporting")]
+    let (_report_store, reporter, _sent) = crate::test_support::isolated_issue_reporter(&handler);
+    #[cfg(feature = "issue-reporting")]
+    let pending_before = reporter.list_pending();
     let dir = tempfile::tempdir().unwrap();
 
     let sym = dir.path().join("bad.kicad_sym");
@@ -295,6 +301,20 @@ async fn migrated_tools_refuse_non_utf8_files_as_malformed_file_via_served_dispa
         "(fp_lib_table\n  (version 7)\n  (lib (name \"LocalLib1127\")(type \"KiCad\")(uri \"${KIPRJMOD}/LocalLib1127.pretty\")(options \"\")(descr \"\"))\n)\n",
     )
     .unwrap();
+
+    // A project whose sym-lib-table holds non-UTF-8 bytes (#1452): the
+    // register/unregister tools read the table optionally (an absent table
+    // is created / an absent nickname), so only the classification of a
+    // present-but-unreadable table is exercised.
+    let proj_dir = dir.path().join("proj");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+    let sym_table = proj_dir.join("sym-lib-table");
+    std::fs::write(&sym_table, NON_UTF8_BYTES).unwrap();
+    let sym_table_s = sym_table.display().to_string();
+    let fp_table = proj_dir.join("fp-lib-table");
+    std::fs::write(&fp_table, NON_UTF8_BYTES).unwrap();
+    let fp_table_s = fp_table.display().to_string();
+    let proj_s = proj_dir.join("board.kicad_pro").display().to_string();
 
     // Valid KiCad fixture board with a non-UTF-8 sibling .kicad_dru file.
     let valid_pcb = dir.path().join("rules_board.kicad_pcb");
@@ -372,6 +392,62 @@ async fn migrated_tools_refuse_non_utf8_files_as_malformed_file_via_served_dispa
                 "new_name": "R_NEW"
             }),
             &sym_s,
+        ),
+        (
+            "delete_symbol",
+            json!({ "library_path": sym_s, "symbol_name": "R" }),
+            &sym_s,
+        ),
+        (
+            "create_symbol",
+            json!({
+                "library_path": sym_s,
+                "name": "NEW1452",
+                "reference_prefix": "U",
+                "pins": [{ "number": "1", "name": "A", "type": "passive", "x": 0, "y": 0 }]
+            }),
+            &sym_s,
+        ),
+        (
+            "create_footprint",
+            json!({
+                "output": fp_s,
+                "name": "NEW1452",
+                "replace_existing": true,
+                "pads": [{
+                    "number": "1", "type": "thru_hole", "shape": "circle",
+                    "x": 0.0, "y": 0.0, "width": 1.7, "height": 1.7, "drill": 1.0
+                }]
+            }),
+            &fp_s,
+        ),
+        (
+            "register_symbol_library",
+            json!({
+                "library_path": sym_s,
+                "nickname": "Parts1452",
+                "project": proj_s
+            }),
+            &sym_table_s,
+        ),
+        (
+            "unregister_symbol_library",
+            json!({ "nickname": "Parts1452", "project": proj_s }),
+            &sym_table_s,
+        ),
+        (
+            "register_footprint_library",
+            json!({
+                "library_path": dir.path().join("Parts1452.pretty").display().to_string(),
+                "nickname": "Parts1452",
+                "project": proj_s
+            }),
+            &fp_table_s,
+        ),
+        (
+            "unregister_footprint_library",
+            json!({ "nickname": "Parts1452", "project": proj_s }),
+            &fp_table_s,
         ),
         (
             "set_footprint_graphics",
@@ -506,10 +582,19 @@ async fn migrated_tools_refuse_non_utf8_files_as_malformed_file_via_served_dispa
             body["error"]["path"], expected_path,
             "{name} reported wrong path: {body}"
         );
+        assert!(
+            !body["error"]["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .is_empty(),
+            "{name} malformed_file must carry a reason: {body}"
+        );
+        #[cfg(feature = "issue-reporting")]
+        assert_refusal_not_captured(&reporter, &pending_before, name);
     }
 
     // Refusals must leave every non-UTF-8 file untouched on disk.
-    for path in [&sym, &fp, &sch, &pcb, &dru] {
+    for path in [&sym, &fp, &sch, &pcb, &dru, &sym_table, &fp_table] {
         assert_eq!(std::fs::read(path).unwrap(), NON_UTF8_BYTES);
     }
     assert!(!step_out.exists());
