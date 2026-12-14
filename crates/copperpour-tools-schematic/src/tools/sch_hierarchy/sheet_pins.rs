@@ -98,7 +98,7 @@ fn sheet_pin_rotation_for(side: &str) -> Result<f64, CallToolResult> {
     rotation_for_sheet_pin_side(side).ok_or_else(|| {
         invalid_arg(
             "side",
-            &format!(
+            format!(
                 "'{}' is not a sheet edge — must be one of: {}",
                 side,
                 SHEET_PIN_SIDES.join(", ")

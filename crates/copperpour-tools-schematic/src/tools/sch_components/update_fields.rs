@@ -71,13 +71,13 @@ pub(super) fn parse_update_fields(args: &serde_json::Value) -> Result<Vec<String
         if name.starts_with("ki_") {
             return Err(invalid_arg(
                 "update_fields",
-                &format!("'{name}' is library metadata, not a field of a placed symbol"),
+                format!("'{name}' is library metadata, not a field of a placed symbol"),
             ));
         }
         if parsed.iter().any(|seen| seen == name) {
             return Err(invalid_arg(
                 "update_fields",
-                &format!("'{name}' is listed twice"),
+                format!("'{name}' is listed twice"),
             ));
         }
         parsed.push(name.to_string());

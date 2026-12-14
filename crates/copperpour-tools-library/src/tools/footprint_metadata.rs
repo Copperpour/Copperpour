@@ -3,7 +3,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::footprint_field_placements::FieldPlacement;
 use crate::tools::solder_margins::{self, Margin, Setting};
-use crate::tools::{ToolContext, ToolDef};
+use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_sexp::writer::{
     apply_edits, find_balanced_block, find_block_with_leading_whitespace, find_direct_child_blocks,
     write_atomic_if_unchanged, SexpEdit,
@@ -114,10 +114,10 @@ async fn handle_set_footprint_metadata<F: crate::tools::ContextFlavor>(
         .as_str()
         .map(std::path::PathBuf::from)
     else {
-        return Ok(invalid_result("footprint_path", "missing or not a string"));
+        return Ok(invalid_arg("footprint_path", "missing or not a string"));
     };
     if path.extension().and_then(|extension| extension.to_str()) != Some("kicad_mod") {
-        return Ok(invalid_result("footprint_path", "must end in .kicad_mod"));
+        return Ok(invalid_arg("footprint_path", "must end in .kicad_mod"));
     }
     let metadata = match std::fs::metadata(&path) {
         Ok(metadata) => metadata,
@@ -130,12 +130,12 @@ async fn handle_set_footprint_metadata<F: crate::tools::ContextFlavor>(
         Err(error) => return Err(error.into()),
     };
     if !metadata.is_file() {
-        return Ok(invalid_result("footprint_path", "must name a regular file"));
+        return Ok(invalid_arg("footprint_path", "must name a regular file"));
     }
 
     let update = match parse_update(args) {
         Ok(update) => update,
-        Err(error) => return Ok(invalid_result(&error.field, error.reason)),
+        Err(error) => return Ok(invalid_arg(&error.field, error.reason)),
     };
     let source =
         match super::read_file_or_refusal(&path, "Footprint file", "Cannot read footprint file")? {
@@ -144,7 +144,7 @@ async fn handle_set_footprint_metadata<F: crate::tools::ContextFlavor>(
         };
     let prepared = match prepare_mutation(&source, &update) {
         Ok(prepared) => prepared,
-        Err(error) => return Ok(invalid_result(&error.field, error.reason)),
+        Err(error) => return Ok(invalid_arg(&error.field, error.reason)),
     };
     if let Err(error) = persist_replacement(&path, &source, &prepared.replacement) {
         return match error {
@@ -587,17 +587,6 @@ fn invalid(field: &str, reason: impl Into<String>) -> MetadataError {
         field: field.to_string(),
         reason: reason.into(),
     }
-}
-
-fn invalid_result(field: &str, reason: impl Into<String>) -> CallToolResult {
-    let reason = reason.into();
-    CallToolResult::error_kind(
-        ToolErrorKind::InvalidArgument {
-            field: field.to_string(),
-            reason: reason.clone(),
-        },
-        format!("Argument '{field}' is invalid: {reason}"),
-    )
 }
 
 fn conflict_result(path: &Path) -> CallToolResult {

@@ -124,7 +124,7 @@ async fn handle_rename_footprint<F: crate::tools::ContextFlavor>(
         };
         return Ok(invalid_arg(
             "footprint_name",
-            &format!("no footprint '{old_name}' in the library.{hint}"),
+            format!("no footprint '{old_name}' in the library.{hint}"),
         ));
     }
 

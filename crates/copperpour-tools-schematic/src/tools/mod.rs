@@ -127,7 +127,7 @@ pub fn load_schematic_tree_or_refusal(
         {
             return Ok(Err(invalid_arg(
                 "schematic",
-                &format!(
+                format!(
                     "expected a schematic file, got a directory: '{}'",
                     path.display()
                 ),

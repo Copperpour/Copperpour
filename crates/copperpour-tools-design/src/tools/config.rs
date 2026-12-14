@@ -308,7 +308,7 @@ fn set_key(
 ) -> impl FnOnce(&mut serde_json::Value) -> Result<(), CallToolResult> + '_ {
     move |config| {
         set_dot_path(config, key_path, value)
-            .map_err(|error| invalid_arg("key_path", &error.to_string()))
+            .map_err(|error| invalid_arg("key_path", error.to_string()))
     }
 }
 

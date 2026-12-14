@@ -403,7 +403,7 @@ fn enum_arg(
     } else {
         Err(invalid_arg(
             key,
-            &format!("'{value}' is not one of {}", allowed.join(", ")),
+            format!("'{value}' is not one of {}", allowed.join(", ")),
         ))
     }
 }
@@ -422,7 +422,7 @@ fn measure_arg(
             .ok_or_else(|| invalid_arg(key, "must be a number of mm"))?,
     };
     if mm < minimum {
-        Err(invalid_arg(key, &format!("must be at least {minimum}")))
+        Err(invalid_arg(key, format!("must be at least {minimum}")))
     } else if (mm * UNITS_PER_MM).abs() > UNITS_LIMIT {
         Err(invalid_arg(key, "is beyond the 151848 mm KiCad reads"))
     } else {
@@ -730,7 +730,7 @@ fn prepare_batch<'a>(
         if let Some(earlier) = chosen.iter().position(|&other| other == at) {
             return Err(invalid_arg(
                 &format!("pins[{index}]"),
-                &format!(
+                format!(
                     "chooses pin '{}' in {}, as pins[{earlier}] does; give each pin one entry",
                     pin.number,
                     pin.place()
@@ -791,7 +791,7 @@ fn keeping_the_body<'a>(pin: &Pin, request: &Request<'a>) -> Result<Request<'a>,
         value.ok_or_else(|| {
             invalid_arg(
                 "keep",
-                &format!(
+                format!(
                     "pin '{}' in {} writes no {what}, which KiCad then defaults; add it in KiCad \
                      before keeping the body",
                     pin.number,
@@ -811,7 +811,7 @@ fn keeping_the_body<'a>(pin: &Pin, request: &Request<'a>) -> Result<Request<'a>,
         _ => {
             return Err(invalid_arg(
                 "keep",
-                &format!(
+                format!(
                     "pin '{}' in {} points at angle '{}', not one of the directions KiCad reads",
                     pin.number,
                     pin.place(),
@@ -1053,7 +1053,7 @@ fn choose_pin<'p>(
     if numbered.is_empty() {
         return Err(invalid_arg(
             "pin_number",
-            &format!("symbol '{symbol}' has no pin numbered '{number}'"),
+            format!("symbol '{symbol}' has no pin numbered '{number}'"),
         ));
     }
     let places = |pins: &[&Pin]| pins.iter().map(|pin| pin.place()).collect::<Vec<_>>();
@@ -1066,7 +1066,7 @@ fn choose_pin<'p>(
             } else {
                 "body_style"
             },
-            &format!(
+            format!(
                 "pin '{number}' of symbol '{symbol}' is in {}",
                 places(&numbered).join(", ")
             ),
@@ -1098,7 +1098,7 @@ fn choose_pin<'p>(
     if named.is_empty() {
         return Err(invalid_arg(
             "pin_name",
-            &format!(
+            format!(
                 "no pin numbered '{number}' of symbol '{symbol}' is named '{}'; the pins are {}",
                 request.pin_name.as_deref().unwrap_or_default(),
                 described(&in_style).join(", ")
@@ -1117,7 +1117,7 @@ fn choose_pin<'p>(
         let (x, y) = request.pin_at.unwrap_or_default();
         return Err(invalid_arg(
             "pin_x",
-            &format!(
+            format!(
                 "no pin numbered '{number}' of symbol '{symbol}' has its connection point at \
                  ({}, {}); the pins are {}",
                 mm_text(x),
@@ -1217,7 +1217,7 @@ fn editable_pins(
     if let Some(parent) = extends(source, start, end) {
         return Err(invalid_arg(
             "symbol_name",
-            &format!(
+            format!(
                 "symbol '{symbol}' extends '{parent}', whose pins it uses; {action} '{parent}'"
             ),
         ));
@@ -1288,7 +1288,7 @@ fn renumber_collision(
                 entry,
                 invalid_arg(
                     "new_number",
-                    &format!(
+                    format!(
                         "{holder} for number '{shared}', so KiCad's symbol checker would report \
                          the two as duplicates"
                     ),
@@ -1318,7 +1318,7 @@ fn pin_edits(
         let Some((start, end)) = pin.spans[index] else {
             return Err(invalid_arg(
                 key,
-                &format!(
+                format!(
                     "pin '{}' in {} writes no {}, which KiCad then defaults; add it in KiCad \
                      before changing it",
                     pin.number,
@@ -1538,7 +1538,7 @@ fn prepare_delete(
     if let Some(parent) = extends(source, start, end) {
         return Err(invalid_arg(
             "symbol_name",
-            &format!(
+            format!(
                 "symbol '{}' extends '{parent}', whose pins it uses; remove the pin from \
                  '{parent}'",
                 request.symbol

@@ -178,7 +178,7 @@ pub async fn handle_set_drc_severity(
         known.dedup();
         return Ok(invalid_arg(
             "severities",
-            &format!(
+            format!(
                 "neither KiCad 10.0.6 nor this project file has a DRC check {}. The checks \
                  are: {}",
                 unknown.join(", "),

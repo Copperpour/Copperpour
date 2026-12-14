@@ -100,7 +100,7 @@ fn handle_exchange_schematic_wires_and_labels(args: &Value) -> anyhow::Result<Ca
     let edit_value = &args["edit"];
     let edit: Edit = match serde_json::from_value(edit_value.clone()) {
         Ok(edit) => edit,
-        Err(error) => return Ok(invalid_arg("edit", &error.to_string())),
+        Err(error) => return Ok(invalid_arg("edit", error.to_string())),
     };
     let supplied = match args.get("revision") {
         None => None,
@@ -212,7 +212,7 @@ fn handle_exchange_schematic_wires_and_labels(args: &Value) -> anyhow::Result<Ca
         match prepare_candidate(&path, &source, &before, &measured, &edit, &inputs, notation) {
             Ok(plan) => plan,
             Err(PlanRefusal::Selection(error)) => {
-                return Ok(invalid_arg("edit", &error.to_string()))
+                return Ok(invalid_arg("edit", error.to_string()))
             }
             Err(PlanRefusal::Unsafe(error)) => {
                 let reason = error.to_string();

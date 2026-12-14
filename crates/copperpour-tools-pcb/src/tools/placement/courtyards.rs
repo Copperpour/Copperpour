@@ -114,7 +114,7 @@ fn courtyard_report(
     if !missing.is_empty() {
         return Err(invalid_arg(
             "references",
-            &format!("not on this board: {}", missing.join(", ")),
+            format!("not on this board: {}", missing.join(", ")),
         ));
     }
 

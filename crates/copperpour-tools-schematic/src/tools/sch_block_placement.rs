@@ -107,7 +107,7 @@ struct Request<'a> {
 impl<'a> Request<'a> {
     fn parse(args: &'a Value) -> Result<Self, CallToolResult> {
         fn field<'a, T: Deserialize<'a>>(args: &'a Value, key: &str) -> Result<T, CallToolResult> {
-            T::deserialize(&args[key]).map_err(|e| invalid_arg(key, &e.to_string()))
+            T::deserialize(&args[key]).map_err(|e| invalid_arg(key, e.to_string()))
         }
         fn optional<'a, T: Default + Deserialize<'a>>(
             args: &'a Value,
@@ -172,7 +172,7 @@ impl<'a> Request<'a> {
             {
                 return Err(invalid_arg(
                     &format!("{field}.unit"),
-                    &format!("symbol is placed as unit {}", placed.unit),
+                    format!("symbol is placed as unit {}", placed.unit),
                 ));
             }
             Ok(())
@@ -212,7 +212,7 @@ impl<'a> Request<'a> {
             if part.pin(number).is_none() {
                 return Err(invalid_arg(
                     field,
-                    &format!(
+                    format!(
                         "{} has no pin '{number}' in the selected unit",
                         part.inst.reference
                     ),

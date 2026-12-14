@@ -45,7 +45,7 @@ pub(super) async fn handle_find_tools(args: &Value, ctx: &ToolContext) -> CallTo
     if query.chars().nth(MAX_QUERY_CHARS).is_some() {
         return invalid_arg(
             "query",
-            &format!("must be at most {MAX_QUERY_CHARS} characters"),
+            format!("must be at most {MAX_QUERY_CHARS} characters"),
         );
     }
     let query = query.trim();
@@ -58,7 +58,7 @@ pub(super) async fn handle_find_tools(args: &Value, ctx: &ToolContext) -> CallTo
         Ok(_) => {
             return invalid_arg(
                 "limit",
-                &format!("must be between {MIN_LIMIT} and {MAX_LIMIT}"),
+                format!("must be between {MIN_LIMIT} and {MAX_LIMIT}"),
             )
         }
         Err(error) => return error,

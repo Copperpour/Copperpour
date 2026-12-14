@@ -472,7 +472,7 @@ fn design_rule_arg(args: &Value, rule: &DesignRule) -> Result<Option<f64>, CallT
     match rule.range_mm {
         Some((min, max)) if !(min..=max).contains(&value) => Err(crate::tools::invalid_arg(
             rule.arg,
-            &format!(
+            format!(
                 "must be between {min} and {max} mm, got {value}; KiCad replaces a value \
                  outside that range with its default"
             ),
@@ -730,7 +730,7 @@ fn finite_positive(value: f64, field: &str) -> Result<f64, CallToolResult> {
     } else {
         Err(invalid_arg(
             field,
-            &format!("must be a finite number greater than 0 mm, got {value}"),
+            format!("must be a finite number greater than 0 mm, got {value}"),
         ))
     }
 }
@@ -782,7 +782,7 @@ fn parse_via_dimensions(raw: &[Value]) -> Result<Vec<Value>, CallToolResult> {
         if diameter <= drill {
             return Err(invalid_arg(
                 &format!("via_dimensions[{i}]"),
-                &format!("diameter ({diameter} mm) must be greater than drill ({drill} mm)"),
+                format!("diameter ({diameter} mm) must be greater than drill ({drill} mm)"),
             ));
         }
         let encoded = json!({ "diameter": diameter, "drill": drill });
@@ -1796,7 +1796,7 @@ async fn handle_copy_routing_pattern(
         if high < low {
             return Ok(invalid_arg(
                 field,
-                &format!("{high} is less than the region's minimum {low}"),
+                format!("{high} is less than the region's minimum {low}"),
             ));
         }
     }
@@ -1924,7 +1924,7 @@ pub(crate) fn plan_routing_copy(
         if let Some((from, to)) = map.into_iter().find(|(_, to)| !nets.contains(*to)) {
             return Err(invalid_arg(
                 &format!("net_map.{from}"),
-                &format!("net '{to}' is not on this board"),
+                format!("net '{to}' is not on this board"),
             ));
         }
     }

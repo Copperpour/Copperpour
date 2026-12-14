@@ -123,7 +123,7 @@ fn distinct_list<T: PartialEq>(
     let items = match &args[key] {
         Value::Null => return Ok(None),
         Value::Array(items) => items,
-        _ => return Err(invalid_arg(key, &format!("must be an array of {expected}"))),
+        _ => return Err(invalid_arg(key, format!("must be an array of {expected}"))),
     };
     if items.is_empty() {
         return Err(invalid_arg(
@@ -136,9 +136,9 @@ fn distinct_list<T: PartialEq>(
         let parsed = item
             .as_str()
             .and_then(&parse)
-            .ok_or_else(|| invalid_arg(key, &format!("every entry must be {expected}")))?;
+            .ok_or_else(|| invalid_arg(key, format!("every entry must be {expected}")))?;
         if out.contains(&parsed) {
-            return Err(invalid_arg(key, &format!("names {item} more than once")));
+            return Err(invalid_arg(key, format!("names {item} more than once")));
         }
         out.push(parsed);
     }
@@ -173,7 +173,7 @@ fn parse_request(args: &Value) -> Result<Request, CallToolResult> {
             None => None,
             Some(layer) => {
                 if let Err(error) = copperpour_ipc::builders::try_layer_from_name(layer) {
-                    return Err(invalid_arg("layer", &format!("{error:#}")));
+                    return Err(invalid_arg("layer", format!("{error:#}")));
                 }
                 Some(layer.to_string())
             }
@@ -777,7 +777,7 @@ fn live_refusal(error: anyhow::Error) -> CallToolResult {
     match error.downcast_ref::<FlipLayerError>() {
         Some(flip) => invalid_arg(
             "layer",
-            &format!(
+            format!(
                 "has no flipped counterpart for a footprint on the back of this board: {flip}. \
                  Nothing was changed."
             ),

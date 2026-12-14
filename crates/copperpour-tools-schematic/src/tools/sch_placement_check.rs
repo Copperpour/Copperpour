@@ -86,7 +86,7 @@ fn handle_check_placement(args: &Value) -> anyhow::Result<CallToolResult> {
         match serde_json::from_value::<Option<Vec<AlignmentPair>>>(args["alignment_pairs"].clone())
         {
             Ok(pairs) => pairs.unwrap_or_default(),
-            Err(err) => return Ok(invalid_arg("alignment_pairs", &err.to_string())),
+            Err(err) => return Ok(invalid_arg("alignment_pairs", err.to_string())),
         };
     Ok(match check_placement(&path, &pairs) {
         Ok(report) => CallToolResult::json(&report),

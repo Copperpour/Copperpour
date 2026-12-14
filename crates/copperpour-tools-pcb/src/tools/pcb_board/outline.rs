@@ -5,7 +5,7 @@ use super::graphics::{format_gr_arc, format_gr_line};
 use super::write_gate::{attempt_ipc_write, write_board_edits, BoardWrite};
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::{get_path, require_f64, ToolContext};
+use crate::tools::{get_path, invalid_arg, require_f64, ToolContext};
 use copperpour_ipc::builders;
 use copperpour_sexp::writer::{
     find_block_with_leading_whitespace, find_direct_child_blocks, read_consistent, SexpEdit,
@@ -407,15 +407,7 @@ pub(super) async fn handle_add_board_outline(
     };
     let primitives = match rounded_rectangle_outline(x1, y1, x2, y2, corner_radius) {
         Ok(primitives) => primitives,
-        Err((field, reason)) => {
-            return Ok(CallToolResult::error_kind(
-                crate::mcp::error::ToolErrorKind::InvalidArgument {
-                    field: field.to_string(),
-                    reason: reason.clone(),
-                },
-                format!("Argument '{field}' is invalid: {reason}"),
-            ));
-        }
+        Err((field, reason)) => return Ok(invalid_arg(field, reason)),
     };
     let w = 0.05_f64;
     let line_count = primitives

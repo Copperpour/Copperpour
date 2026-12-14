@@ -290,12 +290,12 @@ fn handle_preview_block_order(args: &Value) -> anyhow::Result<CallToolResult> {
     let path = get_path(args, "schematic")?;
     let request = match Request::deserialize(args) {
         Ok(request) => request,
-        Err(error) => return Ok(invalid_arg(invalid_section(args), &error.to_string())),
+        Err(error) => return Ok(invalid_arg(invalid_section(args), error.to_string())),
     };
     if request.blocks.is_empty() || request.blocks.len() + request.connectors.len() > MAX_NODES {
         return Ok(invalid_arg(
             "blocks",
-            &format!("select 1 to {MAX_NODES} nodes in total"),
+            format!("select 1 to {MAX_NODES} nodes in total"),
         ));
     }
     let (source, tree) = match read_saved_sheet(&path) {

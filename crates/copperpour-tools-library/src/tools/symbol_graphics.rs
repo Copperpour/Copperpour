@@ -547,7 +547,7 @@ fn parse_request(args: &Value) -> Result<Request<'_>, CallToolResult> {
         (other, ..) => {
             return Err(invalid_arg(
                 "mode",
-                &format!("'{other}' is not append, replace or delete"),
+                format!("'{other}' is not append, replace or delete"),
             ))
         }
     };
@@ -834,7 +834,7 @@ fn prepare(path: &Path, source: &str, request: &Request<'_>) -> Result<Plan, Cal
     if let Some(parent) = extends(source, symbol.0, symbol.1) {
         return Err(invalid_arg(
             "symbol_name",
-            &format!(
+            format!(
                 "symbol '{}' extends '{parent}', whose graphics it shows; edit '{parent}'",
                 request.symbol
             ),
@@ -891,7 +891,7 @@ fn prepare(path: &Path, source: &str, request: &Request<'_>) -> Result<Plan, Cal
         (None, Edit::Replace(index, _) | Edit::Delete(index)) => {
             return Err(invalid_arg(
                 "unit",
-                &format!(
+                format!(
                     "symbol '{}' has no block for unit {} body style {} (index {index}); {}",
                     request.symbol,
                     request.unit,
@@ -962,7 +962,7 @@ fn prepare(path: &Path, source: &str, request: &Request<'_>) -> Result<Plan, Cal
                     if request.unit > unit_count {
                         return Err(invalid_arg(
                             "unit",
-                            &format!(
+                            format!(
                                 "symbol '{}' has {unit_count} unit(s); unit {} would add one, which \
                                  this tool does not do",
                                 request.symbol, request.unit
@@ -974,7 +974,7 @@ fn prepare(path: &Path, source: &str, request: &Request<'_>) -> Result<Plan, Cal
                     {
                         return Err(invalid_arg(
                             "body_style",
-                            &format!(
+                            format!(
                                 "symbol '{}' has no body style {}; {}",
                                 request.symbol,
                                 request.body_style,
@@ -1125,7 +1125,7 @@ fn prepare(path: &Path, source: &str, request: &Request<'_>) -> Result<Plan, Cal
 fn out_of_range(request: &Request<'_>, index: usize, count: usize) -> CallToolResult {
     invalid_arg(
         "index",
-        &format!(
+        format!(
             "unit {} body style {} of symbol '{}' has {count} graphic(s){}; index {index} is not one",
             request.unit,
             request.body_style,

@@ -207,7 +207,7 @@ async fn handle_set_board_stackup(
     {
         return Ok(invalid_arg(
             "board_thickness_mm",
-            &format!(
+            format!(
                 "the stack sums to {} mm, not {} mm. The written thickness is always the \
                      stack's sum; change a layer, or the assertion",
                 mm_text(thickness),
@@ -394,7 +394,7 @@ impl Request {
         if let Some(finish) = finish.filter(|finish| !FINISHES.contains(finish)) {
             return Err(invalid_arg(
                 "finish",
-                &format!(
+                format!(
                     "'{finish}' is not one of KiCad's finishes: {}",
                     FINISHES.join(", ")
                 ),
@@ -487,7 +487,7 @@ fn color(field: &str, value: &str) -> Result<String, CallToolResult> {
         }
         _ => Err(invalid_arg(
             field,
-            &format!(
+            format!(
                 "'{value}' is not one of KiCad's colors ({}), nor #RRGGBB or #RRGGBBAA",
                 COLORS.join(", ")
             ),
@@ -740,7 +740,7 @@ fn build(
     if request.copper_nm.len() != copper.len() {
         return Err(invalid_arg(
             "copper_layers",
-            &format!(
+            format!(
                 "the board has {} copper layers ({}), and {} were given. This tool does not \
                  change the copper-layer count; KiCad's Board Setup does, to an even count, \
                  then retry",
@@ -753,7 +753,7 @@ fn build(
     if request.dielectrics.len() + 1 != copper.len() {
         return Err(invalid_arg(
             "dielectrics",
-            &format!(
+            format!(
                 "{} copper layers need {} dielectrics between them, and {} were given",
                 copper.len(),
                 copper.len().saturating_sub(1),
@@ -791,7 +791,7 @@ fn build(
         if given && !layers.iter().any(|layer| enabled(layer)) {
             return Err(invalid_arg(
                 field,
-                &format!(
+                format!(
                     "the board enables neither {}, so there is none to set",
                     layers.join(" nor ")
                 ),

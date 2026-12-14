@@ -439,10 +439,7 @@ fn requested_layer_names(
             }
             let mut seen = BTreeSet::new();
             if let Some(twice) = names.iter().find(|name| !seen.insert(name.as_str())) {
-                return Err(invalid_arg(
-                    "layer_names",
-                    &format!("names '{twice}' twice"),
-                ));
+                return Err(invalid_arg("layer_names", format!("names '{twice}' twice")));
             }
             Ok(("layer_names", names))
         }
@@ -875,7 +872,7 @@ pub(super) fn board_layer_arg(
         }
         _ => Err(invalid_arg(
             "layer",
-            &format!(
+            format!(
                 "'{layer}' is not a KiCad board layer; use one such as F.Cu, B.Cu, \
                  In1.Cu..In30.Cu, F.SilkS, B.SilkS, Edge.Cuts or User.1..User.45"
             ),
@@ -918,7 +915,7 @@ pub(in crate::tools) fn copper_layer_arg(
     } else {
         Err(invalid_arg(
             "layer",
-            &format!("'{layer}' is not a KiCad copper layer; use F.Cu, B.Cu or In1.Cu..In30.Cu"),
+            format!("'{layer}' is not a KiCad copper layer; use F.Cu, B.Cu or In1.Cu..In30.Cu"),
         ))
     }
 }

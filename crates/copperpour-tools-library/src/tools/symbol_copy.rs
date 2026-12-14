@@ -144,7 +144,7 @@ fn source_of<F: crate::tools::ContextFlavor>(
                 .ok_or_else(|| {
                     invalid_arg(
                         "lib_id",
-                        &format!(
+                        format!(
                             "no library '{nick}' in the project or global sym-lib-table, nor in \
                              the installed KiCad symbol libraries"
                         ),
@@ -842,7 +842,7 @@ async fn handle_copy_symbol<F: crate::tools::ContextFlavor>(
     let Some(leaf) = leaf else {
         return Ok(invalid_arg(
             source_at.field,
-            &format!(
+            format!(
                 "no symbol '{}' in {}",
                 source_at.symbol,
                 source_at.path.display()

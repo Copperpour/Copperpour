@@ -278,7 +278,7 @@ impl Sheet {
             }
             Some([kind]) => Err(invalid_arg(
                 "uuid",
-                &format!("'{uuid}' is a {kind}, not a text item"),
+                format!("'{uuid}' is a {kind}, not a text item"),
             )),
             Some(kinds) if kinds.len() > 1 => Err(CallToolResult::error_kind(
                 ToolErrorKind::AmbiguousTarget {
@@ -324,7 +324,7 @@ pub(super) fn read_parsed<T>(
     Ok(parse(content).map_err(|reason| {
         invalid_arg(
             "schematic",
-            &format!("'{}' is not a readable sheet: {reason}", path.display()),
+            format!("'{}' is not a readable sheet: {reason}", path.display()),
         )
     }))
 }
@@ -641,7 +641,7 @@ async fn handle_edit_schematic_text(
             Ok(_) => {
                 return Ok(invalid_arg(
                     "size",
-                    &format!(
+                    format!(
                         "must be from {MIN_SIZE_MM} to {MAX_SIZE_MM} mm, the sizes KiCad holds"
                     ),
                 ))
@@ -665,7 +665,7 @@ async fn handle_edit_schematic_text(
     if size.is_some() && item.size_tokens.is_none() {
         return Ok(invalid_arg(
             "size",
-            &format!("text '{uuid}' has no (size …) in its font to change"),
+            format!("text '{uuid}' has no (size …) in its font to change"),
         ));
     }
     let wanted = Wanted {
@@ -688,7 +688,7 @@ async fn handle_edit_schematic_text(
         };
         return Ok(invalid_arg(
             field,
-            &format!("'{uuid}' already reads so; nothing would change"),
+            format!("'{uuid}' already reads so; nothing would change"),
         ));
     }
     let mut edits = Vec::new();

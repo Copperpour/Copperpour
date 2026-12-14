@@ -53,7 +53,7 @@ fn handle_check_schematic_page_fit(args: &Value) -> anyhow::Result<CallToolResul
     };
     let (_, tree) = match read_schematic(&path) {
         Err(error @ SexpError::Parse { .. }) => {
-            return Ok(invalid_arg("schematic", &error.to_string()));
+            return Ok(invalid_arg("schematic", error.to_string()));
         }
         result => result?,
     };

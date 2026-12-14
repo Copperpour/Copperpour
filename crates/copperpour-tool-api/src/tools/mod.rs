@@ -1945,13 +1945,15 @@ mod ipc_target_error_tests {
 /// Build a structured `InvalidArgument` CallToolResult. Used by the
 /// `require_*` helpers so every handler that uses them emits structured
 /// errors the client / observer can match on — no per-handler change needed.
-pub fn invalid_arg(field: &str, reason: &str) -> CallToolResult {
+pub fn invalid_arg(field: &str, reason: impl Into<String>) -> CallToolResult {
+    let reason = reason.into();
+    let message = format!("Argument '{field}' is invalid: {reason}");
     CallToolResult::error_kind(
         crate::mcp::error::ToolErrorKind::InvalidArgument {
             field: field.to_string(),
-            reason: reason.to_string(),
+            reason,
         },
-        format!("Argument '{}' is invalid: {}", field, reason),
+        message,
     )
 }
 

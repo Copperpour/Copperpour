@@ -276,13 +276,13 @@ fn plan_repointed_sheet_relinks(
     if !new_child_path.exists() {
         return Ok(Err(invalid_arg(
             "new_file",
-            &format!("'{new_file}' does not exist; edit_sheet only repoints to an existing file"),
+            format!("'{new_file}' does not exist; edit_sheet only repoints to an existing file"),
         )));
     }
     if !new_child_path.is_file() {
         return Ok(Err(invalid_arg(
             "new_file",
-            &format!("'{new_file}' is not a regular file"),
+            format!("'{new_file}' is not a regular file"),
         )));
     }
 

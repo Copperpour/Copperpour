@@ -520,7 +520,7 @@ fn parse(args: &Value) -> Refusal<Query> {
             Err(_) => {
                 return Err(invalid_arg(
                     &format!("layers[{index}]"),
-                    &format!("'{name}' is not a KiCad board layer name"),
+                    format!("'{name}' is not a KiCad board layer name"),
                 ))
             }
         }
@@ -608,7 +608,7 @@ fn copper_of_board(layers: &[BoardLayer], enabled: &IpcEnabledLayers) -> Refusal
                 .collect();
             return Err(invalid_arg(
                 &format!("layers[{index}]"),
-                &format!(
+                format!(
                     "the board has no copper layer {}: its copper layers are {}",
                     layer_name(*layer).unwrap_or_default(),
                     names.join(", ")

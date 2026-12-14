@@ -183,7 +183,7 @@ pub async fn handle_set_erc_severity(
         known.dedup();
         return Ok(invalid_arg(
             "severities",
-            &format!(
+            format!(
                 "neither KiCad 10.0.6 nor this project file has an ERC check {}. The checks \
                  are: {}",
                 unknown.join(", "),

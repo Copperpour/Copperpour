@@ -355,7 +355,7 @@ async fn handle_score_placement(
             let repeated: Vec<&str> = repeated.into_iter().collect();
             return Ok(invalid_arg(
                 "references",
-                &format!("listed more than once: {}", repeated.join(", ")),
+                format!("listed more than once: {}", repeated.join(", ")),
             ));
         }
     }
@@ -414,7 +414,7 @@ async fn handle_score_placement(
         if !missing.is_empty() {
             return Ok(invalid_arg(
                 "references",
-                &format!("not on this board: {}", missing.join(", ")),
+                format!("not on this board: {}", missing.join(", ")),
             ));
         }
     }
@@ -429,7 +429,7 @@ async fn handle_score_placement(
     {
         return Ok(invalid_arg(
             "sheet_name",
-            &format!("no footprint on this board is on {sheet_name} or a sheet below it"),
+            format!("no footprint on this board is on {sheet_name} or a sheet below it"),
         ));
     }
     // Whether 'references' and 'sheet_name' choose a footprint, both when both

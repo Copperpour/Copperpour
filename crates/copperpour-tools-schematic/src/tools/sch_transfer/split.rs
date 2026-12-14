@@ -111,7 +111,7 @@ fn quarter_turn<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u16
 impl Boundary {
     pub(super) fn from_args(args: &Value) -> Result<Self, CallToolResult> {
         serde_json::from_value(args["boundary"].clone())
-            .map_err(|error| invalid_arg("boundary", &error.to_string()))
+            .map_err(|error| invalid_arg("boundary", error.to_string()))
     }
 }
 

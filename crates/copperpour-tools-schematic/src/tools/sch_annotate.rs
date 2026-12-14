@@ -1340,7 +1340,7 @@ impl DesignatorsInUse {
         };
         Err(crate::tools::invalid_arg(
             self.argument,
-            &format!(
+            format!(
                 "'{reference}' is already placed: {held}. Only another unit of that multi-unit \
                  part, with its value, may share it, and {lib_id} unit {unit} value '{value}' is \
                  not one. {remedy}"

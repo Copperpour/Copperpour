@@ -221,7 +221,7 @@ impl PowerSelector {
             if let Some(field) = ["x", "y"].into_iter().find(|key| given(key)) {
                 return Err(crate::tools::invalid_arg(
                     field,
-                    &format!("{EITHER}, not both"),
+                    format!("{EITHER}, not both"),
                 ));
             }
             let reference = text(args, "reference")?;
@@ -982,7 +982,7 @@ pub(super) async fn handle_add_power_symbol(
             let Some(power_pin) = power_symbol_pin(&sch, &lib_id) else {
                 return Ok(crate::tools::invalid_arg(
                     "power_net",
-                    &format!("'{lib_id}' does not have exactly one pin; give x + y instead"),
+                    format!("'{lib_id}' does not have exactly one pin; give x + y instead"),
                 ));
             };
             let segment = if length == 0.0 {
@@ -1703,7 +1703,7 @@ pub(crate) async fn handle_batch_add_power_symbol(
     let Some(power_pin) = power_symbol_pin(&sch, &lib_id) else {
         return Ok(crate::tools::invalid_arg(
             "power_net",
-            &format!("'{lib_id}' does not have exactly one pin"),
+            format!("'{lib_id}' does not have exactly one pin"),
         ));
     };
 

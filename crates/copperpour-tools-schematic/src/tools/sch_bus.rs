@@ -239,7 +239,7 @@ async fn handle_add_bus_entry(
     let Some(direction) = parse_direction(raw) else {
         return Ok(invalid_arg(
             "direction",
-            &format!("Unknown direction '{raw}'. Valid: down_right, down_left, up_right, up_left"),
+            format!("Unknown direction '{raw}'. Valid: down_right, down_left, up_right, up_left"),
         ));
     };
 

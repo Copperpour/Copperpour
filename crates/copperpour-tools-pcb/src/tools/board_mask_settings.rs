@@ -264,7 +264,7 @@ impl Request {
                     if !(min..=max).contains(&mm) {
                         return Err(invalid_arg(
                             field,
-                            &format!("must be between {min} and {max} mm, got {mm}"),
+                            format!("must be between {min} and {max} mm, got {mm}"),
                         ));
                     }
                     Ok(Some(mm_to_nm(mm)))

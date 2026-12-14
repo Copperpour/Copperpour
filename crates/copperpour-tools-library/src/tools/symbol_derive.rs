@@ -369,7 +369,7 @@ async fn handle_derive_symbol<F: crate::tools::ContextFlavor>(
     if let Some(taken) = named(&library, &name) {
         return Ok(invalid_arg(
             "name",
-            &format!(
+            format!(
                 "the library already has a symbol named {}",
                 quoted_as_stored(&name, &taken.name)
             ),
@@ -381,7 +381,7 @@ async fn handle_derive_symbol<F: crate::tools::ContextFlavor>(
         Ok(None) => {
             return Ok(invalid_arg(
                 "parent",
-                &format!("no symbol named '{parent}' in the library"),
+                format!("no symbol named '{parent}' in the library"),
             ))
         }
         Err(refusal) => return Ok(refusal),
@@ -393,7 +393,7 @@ async fn handle_derive_symbol<F: crate::tools::ContextFlavor>(
     if let Some(cycle) = extends_loop(&library, &parent) {
         return Ok(invalid_arg(
             "parent",
-            &format!(
+            format!(
                 "the chain of symbols '{parent}' extends loops ({cycle}), so it has no root \
                  symbol to draw from; fix the (extends ...) entries first"
             ),

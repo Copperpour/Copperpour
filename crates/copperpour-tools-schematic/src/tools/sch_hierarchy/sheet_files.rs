@@ -722,7 +722,7 @@ impl SheetParent {
             [path] => Ok(path.clone()),
             paths => Err(invalid_arg(
                 "schematic",
-                &format!(
+                format!(
                     "'{}' is placed {} times in its hierarchy; {operation} on a reused \
                      sheet is not supported",
                     parent_path.display(),
@@ -770,7 +770,7 @@ fn check_project_name(
     if requested.is_some_and(|name| name != owner_name) {
         return Err(invalid_arg(
             "project_name",
-            &format!(
+            format!(
                 "'{}' belongs to project '{owner_name}'; omit project_name or pass that name",
                 parent_path.display()
             ),

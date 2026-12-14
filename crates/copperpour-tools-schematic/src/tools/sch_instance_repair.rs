@@ -225,14 +225,14 @@ fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResul
         Err(error) => {
             return Ok(Err(invalid_arg(
                 "schematic",
-                &format!("'{}' is not a readable sheet: {error}", path.display()),
+                format!("'{}' is not a readable sheet: {error}", path.display()),
             )))
         }
     };
     let Some(own_uuid) = schematic.uuid.clone() else {
         return Ok(Err(invalid_arg(
             "schematic",
-            &format!(
+            format!(
                 "'{}' has no (uuid …), which every instance path of its symbols starts from",
                 path.display()
             ),
@@ -311,7 +311,7 @@ fn plan(path: &Path, content: &str) -> anyhow::Result<Result<Plan, CallToolResul
         Err(error) => {
             return Ok(Err(invalid_arg(
                 "schematic",
-                &format!("its instance records cannot be repaired: {error}"),
+                format!("its instance records cannot be repaired: {error}"),
             )))
         }
     };

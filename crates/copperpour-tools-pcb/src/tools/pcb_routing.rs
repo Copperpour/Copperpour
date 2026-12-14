@@ -498,7 +498,7 @@ fn routing_preflight(
                 .collect();
             return Ok(Some(invalid_arg(
                 "layer",
-                &format!(
+                format!(
                     "the board has no copper layer '{layer}'; it has {}. The board is unchanged.",
                     copper.join(", ")
                 ),
@@ -518,7 +518,7 @@ fn routing_preflight(
         if !available.iter().any(|net| net.name == name) {
             return Ok(Some(invalid_arg(
                 field,
-                &format!("the board has no net '{name}'. The board is unchanged."),
+                format!("the board has no net '{name}'. The board is unchanged."),
             )));
         }
     }

@@ -285,7 +285,7 @@ fn positive_length_nm(
     {
         return Err(invalid_arg(
             key,
-            &format!("must not exceed {max_mm} mm, KiCad's largest text size"),
+            format!("must not exceed {max_mm} mm, KiCad's largest text size"),
         ));
     }
     let nm = mm_to_nm(key, mm)?;
@@ -336,7 +336,7 @@ fn parse_text_edit(
         None => None,
         Some(layer) => {
             if let Err(error) = copperpour_ipc::builders::try_layer_from_name(layer) {
-                return Err(invalid_arg("layer", &format!("{error:#}")));
+                return Err(invalid_arg("layer", format!("{error:#}")));
             }
             Some(layer.to_string())
         }
@@ -423,7 +423,7 @@ fn parse_text_edit(
         };
         return Err(invalid_arg(
             "edit",
-            &format!("name at least one property to change: {properties}"),
+            format!("name at least one property to change: {properties}"),
         ));
     }
     Ok(edit)

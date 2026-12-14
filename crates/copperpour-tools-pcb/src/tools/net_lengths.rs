@@ -111,7 +111,7 @@ async fn handle_list_net_lengths(
         .filter_map(|net| condition_fault(net, &names))
         .collect();
     if !faults.is_empty() {
-        return Ok(invalid_arg("nets", &faults.join("; ")));
+        return Ok(invalid_arg("nets", faults.join("; ")));
     }
     let unknown: Vec<&str> = nets
         .iter()
@@ -121,7 +121,7 @@ async fn handle_list_net_lengths(
     if !unknown.is_empty() {
         return Ok(invalid_arg(
             "nets",
-            &format!("the board has no net named {}", quoted(&unknown)),
+            format!("the board has no net named {}", quoted(&unknown)),
         ));
     }
     let project_path = board_path.with_extension("kicad_pro");
@@ -159,7 +159,7 @@ async fn handle_list_net_lengths(
     if !missing.is_empty() {
         return Ok(invalid_arg(
             "nets",
-            &format!(
+            format!(
                 "KiCad's DRC gave no length for {}: it gives none for a net with no track, \
                  arc, via or pad, nor for one of 2000 mm or more",
                 quoted(&missing)
@@ -200,7 +200,7 @@ fn net_groups(args: &Value, nets: &[String]) -> Result<Vec<(String, Vec<String>)
     let mut groups = Vec::new();
     for (name, members) in args["net_groups"].as_object().into_iter().flatten() {
         let members: Vec<String> = serde_json::from_value(members.clone())
-            .map_err(|error| invalid_arg(&format!("net_groups.{name}"), &error.to_string()))?;
+            .map_err(|error| invalid_arg(&format!("net_groups.{name}"), error.to_string()))?;
         let outside: Vec<&str> = members
             .iter()
             .filter(|member| !nets.contains(*member))
@@ -209,7 +209,7 @@ fn net_groups(args: &Value, nets: &[String]) -> Result<Vec<(String, Vec<String>)
         if !outside.is_empty() {
             return Err(invalid_arg(
                 "net_groups",
-                &format!(
+                format!(
                     "group '{name}' names nets not in `nets`: {}",
                     quoted(&outside)
                 ),

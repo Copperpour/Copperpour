@@ -50,7 +50,7 @@ pub(super) async fn handle_batch_edit(
         {
             return Ok(invalid_arg(
                 &format!("edits[{index}].fields"),
-                &dnp_property_refusal(name),
+                dnp_property_refusal(name),
             ));
         }
     }

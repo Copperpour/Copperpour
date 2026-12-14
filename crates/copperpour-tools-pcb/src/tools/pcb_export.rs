@@ -7,24 +7,15 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{extension_is, get_path, require_array, with_ipc, ToolContext, ToolDef};
+use crate::tools::{
+    extension_is, get_path, invalid_arg, require_array, with_ipc, ToolContext, ToolDef,
+};
 use anyhow::Context;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use tokio::task;
 
 use super::cli;
-
-fn invalid_export_argument(field: &str, reason: impl Into<String>) -> CallToolResult {
-    let reason = reason.into();
-    CallToolResult::error_kind(
-        crate::mcp::error::ToolErrorKind::InvalidArgument {
-            field: field.to_string(),
-            reason: reason.clone(),
-        },
-        format!("Argument '{field}' is invalid: {reason}"),
-    )
-}
 
 pub fn optional_string_array(
     args: &serde_json::Value,
@@ -34,14 +25,14 @@ pub fn optional_string_array(
         return Ok(Vec::new());
     };
     let Some(values) = value.as_array() else {
-        return Err(invalid_export_argument(field, "must be an array"));
+        return Err(invalid_arg(field, "must be an array"));
     };
     values
         .iter()
         .enumerate()
         .map(|(index, value)| {
             value.as_str().map(String::from).ok_or_else(|| {
-                invalid_export_argument(&format!("{field}[{index}]"), "must be a layer name string")
+                invalid_arg(&format!("{field}[{index}]"), "must be a layer name string")
             })
         })
         .collect()
@@ -856,13 +847,7 @@ async fn handle_export_bom(
     let format = args["format"].as_str().unwrap_or("csv");
     if format != "csv" {
         let reason = format!("only 'csv' is supported, got '{format}'");
-        return Ok(CallToolResult::error_kind(
-            crate::mcp::error::ToolErrorKind::InvalidArgument {
-                field: "format".to_string(),
-                reason: reason.clone(),
-            },
-            format!("Argument 'format' is invalid: {reason}"),
-        ));
+        return Ok(invalid_arg("format", reason));
     }
     let options = cli::BomOptions {
         fields: args["fields"].as_str(),
@@ -969,7 +954,7 @@ fn netlist_source(input: &Path, format: &str) -> Result<NetlistSource, CallToolR
     let is_board = extension_is(input, "kicad_pcb");
     if is_ipcd356_format(format) {
         if extension_is(input, "kicad_sch") {
-            return Err(invalid_export_argument(
+            return Err(invalid_arg(
                 "board",
                 "an IPC-D-356 netlist is exported from the board; pass the .kicad_pcb file",
             ));
@@ -979,7 +964,7 @@ fn netlist_source(input: &Path, format: &str) -> Result<NetlistSource, CallToolR
     // kicad-cli answered a name it does not know with "Invalid format" only
     // after it ran; refuse it here, naming the formats there are (#155).
     if cli::netlist_cli_format(format).is_none() {
-        return Err(invalid_export_argument(
+        return Err(invalid_arg(
             "format",
             format!(
                 "unknown netlist format '{format}'; use 'ipc' (IPC-D-356, from the board) or a \
@@ -995,7 +980,7 @@ fn netlist_source(input: &Path, format: &str) -> Result<NetlistSource, CallToolR
     if schematic.is_file() {
         return Ok(NetlistSource::Schematic(schematic));
     }
-    Err(invalid_export_argument(
+    Err(invalid_arg(
         "board",
         format!(
             "a '{format}' netlist is exported from the schematic, not the board, and no \
@@ -1065,7 +1050,7 @@ fn resolve_native_bridge_mode(args: &serde_json::Value) -> Result<&str, CallTool
     match args.get("native_bridge_mode") {
         None => Ok("disable"),
         Some(value) => value.as_str().ok_or_else(|| {
-            invalid_export_argument(
+            invalid_arg(
                 "native_bridge_mode",
                 "must be 'prefer', 'require', or 'disable'",
             )
@@ -1099,25 +1084,19 @@ async fn handle_export_specctra_dsn(
     };
 
     if !extension_is(&board_path, "kicad_pcb") {
-        return Ok(invalid_export_argument(
-            "board",
-            "must have the .kicad_pcb extension",
-        ));
+        return Ok(invalid_arg("board", "must have the .kicad_pcb extension"));
     }
     if !extension_is(&output_path, "dsn") {
-        return Ok(invalid_export_argument(
-            "output",
-            "must have the .dsn extension",
-        ));
+        return Ok(invalid_arg("output", "must have the .dsn extension"));
     }
     if output_path == manifest_output_path {
-        return Ok(invalid_export_argument(
+        return Ok(invalid_arg(
             "manifest_output_path",
             "must not name the DSN output path",
         ));
     }
     if !matches!(native_bridge_mode, "prefer" | "require" | "disable") {
-        return Ok(invalid_export_argument(
+        return Ok(invalid_arg(
             "native_bridge_mode",
             "must be 'prefer', 'require', or 'disable'",
         ));
@@ -1369,7 +1348,7 @@ async fn handle_export_position_file(
     let units = args["units"].as_str().unwrap_or("mm");
 
     if let Err((field, reason)) = validate_position_values(format, side, units) {
-        return Ok(invalid_export_argument(field, reason));
+        return Ok(invalid_arg(field, reason));
     }
 
     let cli = &ctx.config.kicad_cli;
@@ -1420,7 +1399,7 @@ async fn handle_export_dxf(
     // In1.Cu on a two-layer board, and exits 0 when it skipped them all. It
     // drops unknown names and exits non-zero only when none resolve.
     if files.is_empty() {
-        return Ok(invalid_export_argument(
+        return Ok(invalid_arg(
             "layers",
             format!(
                 "KiCad wrote no DXF file for {}; it skips copper layers the board does not enable.",

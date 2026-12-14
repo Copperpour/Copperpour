@@ -33,7 +33,7 @@ pub(super) fn schematic_text_font(
         if thickness <= 0.0 {
             return Err(invalid_arg(
                 "thickness",
-                &format!("must be a positive number, got {thickness}"),
+                format!("must be a positive number, got {thickness}"),
             ));
         }
         font.push_str(&format!(" (thickness {thickness})"));

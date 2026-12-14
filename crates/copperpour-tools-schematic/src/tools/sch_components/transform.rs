@@ -352,7 +352,7 @@ fn select_units(
             .collect::<BTreeSet<_>>();
         return Err(crate::tools::invalid_arg(
             "unit",
-            &format!(
+            format!(
                 "'{reference}' has no placed unit {} on this sheet (placed: {})",
                 only_unit.unwrap_or_default(),
                 placed

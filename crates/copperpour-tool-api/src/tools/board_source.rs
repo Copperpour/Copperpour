@@ -52,7 +52,7 @@ impl BoardSource {
                 "saved" => Ok(Self::Saved),
                 other => Err(invalid_arg(
                     "board_source",
-                    &format!("must be 'auto', 'live' or 'saved'; got '{other}'"),
+                    format!("must be 'auto', 'live' or 'saved'; got '{other}'"),
                 )),
             },
             Some(_) => Err(invalid_arg(
