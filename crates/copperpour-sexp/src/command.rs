@@ -6,7 +6,9 @@
 //! can be safely rebased when only unrelated items changed, while concurrent
 //! changes to the same item fail explicitly.
 
-use crate::writer::{apply_edits, find_direct_child_blocks, transact_atomic, SexpEdit};
+use crate::writer::{
+    apply_edits, find_direct_child_blocks, line_ending, transact_atomic, with_line_ending, SexpEdit,
+};
 use crate::{parse_sexp, SexpError, SexpNode};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -771,6 +773,11 @@ pub fn commit_command(
 /// [`commit_command`] for callers that need to include the resulting document
 /// in a durable multi-file transaction.
 ///
+/// Every block is written with `current`'s line ending, so a block built
+/// with `\n` goes into a CRLF file as CRLF, as KiCad would save it; a file
+/// that mixes both gets blocks as they are ([`line_ending`]). The inverse
+/// command holds the blocks as written, so it matches them exactly.
+///
 /// # Errors
 ///
 /// Returns a document or item conflict when the command preconditions do not
@@ -787,9 +794,15 @@ pub fn prepare_command(
         });
     }
     let items = document_items(current)?;
+    // Decided once: each change's text is converted, not the document.
+    let eol = line_ending(current);
+    let as_written =
+        |text: &str| eol.map_or_else(|| text.to_owned(), |eol| with_line_ending(text, eol));
     let mut edits = Vec::with_capacity(command.changes.len());
+    let mut written = Vec::with_capacity(command.changes.len());
 
     for change in &command.changes {
+        let after = change.after.as_deref().map(as_written);
         let found = items
             .iter()
             .find(|item| item.id.as_ref() == Some(&change.id));
@@ -803,20 +816,21 @@ pub fn prepare_command(
                 edits.push(SexpEdit::replace(
                     start,
                     end,
-                    change.after.as_deref().unwrap_or_default(),
+                    after.as_deref().unwrap_or_default(),
                 ));
             }
             (None, None) => {
-                let replacement = change.after.as_deref().ok_or_else(|| {
+                let replacement = after.as_deref().ok_or_else(|| {
                     SexpError::InvalidValue(format!(
                         "item {} cannot be absent before and after a command",
                         change.id
                     ))
                 })?;
+                // The prefix is indentation only; the suffix ends the line.
                 let (offset, prefix, suffix) = insertion_point(current, &items, &change.anchor)?;
                 edits.push(SexpEdit::insert(
                     offset,
-                    format!("{prefix}{replacement}{suffix}"),
+                    format!("{prefix}{replacement}{}", as_written(&suffix)),
                 ));
             }
             (Some(_), None) => {
@@ -829,6 +843,7 @@ pub fn prepare_command(
                 return Err(item_conflict(path, &change.id, "target item was modified"))
             }
         }
+        written.push(after);
     }
 
     let next = apply_edits(current.to_owned(), edits);
@@ -841,9 +856,10 @@ pub fn prepare_command(
         changes: command
             .changes
             .iter()
-            .map(|change| ItemChange {
+            .zip(written)
+            .map(|(change, written)| ItemChange {
                 id: change.id.clone(),
-                before: change.after.clone(),
+                before: written,
                 after: change.before.clone(),
                 anchor: change.anchor.clone(),
             })
@@ -1986,5 +2002,149 @@ mod tests {
             .expect("the item parses")
             .expect("the rule area has an ID");
         assert_eq!(id.as_str(), "rule-own");
+    }
+
+    /// An eeschema 10.0 save with one sheet, its instance and the footer.
+    const HIERARCHY: &str = include_str!("../tests/fixtures/kicad10_repaired_hierarchy.kicad_sch");
+    const HIERARCHY_SHEET: &str = "69438399-b031-4c68-b689-4f022e07126c";
+
+    /// KiCad's CRLF save of an LF fixture. On Windows, `kicad-cli sch upgrade
+    /// --force` writes every line of these fixtures with CRLF (checked
+    /// 2026-12-14): 10.0.9 re-saves `instance_repair/leaf.kicad_sch` as exactly
+    /// this form; 10.0.8 and 10.0.9 re-save `HIERARCHY` as this form with two
+    /// changes of their own (the project name blanked outside its project,
+    /// `(embedded_fonts no)` dropped).
+    fn crlf(text: &str) -> String {
+        text.replace('\n', "\r\n")
+    }
+
+    fn bare_lf_count(text: &str) -> usize {
+        text.match_indices('\n')
+            .filter(|(index, _)| *index == 0 || text.as_bytes()[index - 1] != b'\r')
+            .count()
+    }
+
+    /// `command`, prepared for `lf` and for its CRLF save, writes the same
+    /// text in each file's line ending, and its inverse restores the CRLF file
+    /// byte for byte.
+    fn assert_writes_crlf_into_crlf(lf: &str, command: impl Fn(&str) -> SchematicCommand) {
+        let path = Path::new("design.kicad_sch");
+        let (lf_result, _) = prepare_command(path, lf, &command(lf)).expect("LF prepares");
+        let source = crlf(lf);
+        let (result, outcome) =
+            prepare_command(path, &source, &command(&source)).expect("CRLF prepares");
+        assert_eq!(bare_lf_count(&result), 0, "{result:?}");
+        assert_eq!(result, crlf(&lf_result));
+        let (restored, _) = prepare_command(path, &result, &outcome.inverse).expect("undo applies");
+        assert_eq!(restored, source);
+    }
+
+    #[test]
+    fn an_inserted_item_takes_the_files_line_ending_at_every_anchor() {
+        assert_eq!(crate::writer::line_ending(&crlf(HIERARCHY)), Some("\r\n"));
+        let wire = crate::schematic::format_wire_with_uuid(10.0, 10.0, 20.0, 10.0, "wire-new");
+        for anchor in [
+            ItemAnchor::Before(ItemId::new(HIERARCHY_SHEET).unwrap()),
+            ItemAnchor::BeforeFooter,
+            ItemAnchor::EndOfDocument,
+        ] {
+            assert_writes_crlf_into_crlf(HIERARCHY, |source| {
+                // A formatter's leading and trailing line breaks, as callers pass them.
+                SchematicCommand::insert_item(
+                    source,
+                    format!("\n\t{wire}\n"),
+                    anchor.clone(),
+                    "Add",
+                )
+                .unwrap()
+            });
+        }
+    }
+
+    #[test]
+    fn a_sheet_pin_takes_the_files_line_ending() {
+        let pin = crate::schematic::format_sheet_pin(
+            "DATA",
+            crate::schematic::SheetPinType::Input,
+            50.0,
+            60.0,
+            180.0,
+        );
+        assert_writes_crlf_into_crlf(HIERARCHY, |source| {
+            SchematicCommand::insert_sheet_pin(
+                source,
+                ItemId::new(HIERARCHY_SHEET).unwrap(),
+                &pin,
+                "Add pin",
+            )
+            .unwrap()
+        });
+    }
+
+    #[test]
+    fn symbol_instance_paths_take_the_files_line_ending() {
+        let leaf = include_str!("../tests/fixtures/instance_repair/leaf.kicad_sch");
+        assert_writes_crlf_into_crlf(leaf, |source| {
+            SchematicCommand::ensure_symbol_instance_path(source, "demo", "/a/b", "Link")
+                .unwrap()
+                .expect("both symbols need the path")
+        });
+    }
+
+    /// A replacement built with LF that restates a CRLF item is the item as
+    /// it stands: nothing changes.
+    #[test]
+    fn an_lf_restatement_of_a_crlf_item_changes_nothing() {
+        let source = crlf(HIERARCHY);
+        let id = ItemId::new(HIERARCHY_SHEET).unwrap();
+        let items = document_items(HIERARCHY).unwrap();
+        let lf_block = require_item(&items, &id).unwrap().source.to_owned();
+        let command = SchematicCommand::replace_item(&source, id, lf_block, "Restate").unwrap();
+
+        let (result, outcome) =
+            prepare_command(Path::new("design.kicad_sch"), &source, &command).unwrap();
+        assert!(!outcome.changed);
+        assert_eq!(result, source);
+    }
+
+    /// A sheet an older writer left with both line endings: its CRLF save with
+    /// one LF line.
+    fn mixed_hierarchy() -> String {
+        let mixed = crlf(HIERARCHY).replacen("(paper \"A4\")\r\n", "(paper \"A4\")\n", 1);
+        assert_eq!(crate::writer::line_ending(&mixed), None);
+        mixed
+    }
+
+    /// A mixed sheet gets blocks as they are: an item restated as it stands is
+    /// no change, and an edit and its undo touch nothing else, byte for byte.
+    #[test]
+    fn a_mixed_sheet_is_written_as_before() {
+        let source = mixed_hierarchy();
+        let path = Path::new("design.kicad_sch");
+        let id = ItemId::new(HIERARCHY_SHEET).unwrap();
+        let items = document_items(&source).unwrap();
+        let block = require_item(&items, &id).unwrap().source.to_owned();
+
+        let restated =
+            SchematicCommand::replace_item(&source, id.clone(), block, "Restate").unwrap();
+        let (result, outcome) = prepare_command(path, &source, &restated).unwrap();
+        assert!(!outcome.changed);
+        assert_eq!(result, source);
+
+        let renamed =
+            SchematicCommand::set_property(&source, id, "Sheetname", "Renamed", "Rename").unwrap();
+        let wire = crate::schematic::format_wire_with_uuid(10.0, 10.0, 20.0, 10.0, "wire-new");
+        let inserted = SchematicCommand::insert_item(
+            &source,
+            format!("\n\t{wire}\n"),
+            ItemAnchor::BeforeFooter,
+            "Add",
+        )
+        .unwrap();
+        for command in [renamed, inserted] {
+            let (edited, outcome) = prepare_command(path, &source, &command).unwrap();
+            let (restored, _) = prepare_command(path, &edited, &outcome.inverse).unwrap();
+            assert_eq!(restored, source);
+        }
     }
 }

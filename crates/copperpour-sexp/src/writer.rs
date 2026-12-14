@@ -90,6 +90,63 @@ pub fn apply_edits(mut content: String, mut edits: Vec<SexpEdit>) -> String {
     content
 }
 
+// ─── Line Endings ────────────────────────────────────────────────────────────
+
+/// The line ending every line break of `content` uses: `"\r\n"` or `"\n"`,
+/// or `None` when it uses both. Text without a line break counts as LF.
+///
+/// KiCad on Windows saves through a text-mode stream, so every line it writes
+/// ends in CRLF (`FILE_OUTPUTFORMATTER` opens `"wt"`, `richio.h`;
+/// `OpenUniqueSiblingTempFile` honours it with `_O_TEXT`,
+/// `libs/kiplatform/os/windows/io.cpp`); elsewhere every line ends in LF.
+/// Writers give inserted text this line ending. A mixed file, which only an
+/// older writer or a hand edit leaves, gets text as it is, so its other
+/// blocks, and an undo, stay byte for byte as they were.
+pub fn line_ending(content: &str) -> Option<&'static str> {
+    let bytes = content.as_bytes();
+    let (mut crlf, mut lf) = (false, false);
+    for (index, _) in content.match_indices('\n') {
+        if index > 0 && bytes[index - 1] == b'\r' {
+            crlf = true;
+        } else {
+            lf = true;
+        }
+        if crlf && lf {
+            return None;
+        }
+    }
+    Some(if crlf { "\r\n" } else { "\n" })
+}
+
+/// `text` with every line break, `\n` or `\r\n`, written as `eol`.
+///
+/// Text built for insertion breaks its lines with `\n`; this makes it match
+/// the file it goes into, as KiCad's own save would. A raw line break is
+/// always between tokens: KiCad writes one inside a quoted string as `\n`
+/// (`OUTPUTFORMATTER::Quotes`, `common/richio.cpp`). Carriage returns before
+/// a line break go with it, so applying this twice gives the same text; any
+/// other `\r` is left as it is.
+pub fn with_line_ending(text: &str, eol: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 16);
+    let mut rest = text;
+    while let Some(newline) = rest.find('\n') {
+        out.push_str(rest[..newline].trim_end_matches('\r'));
+        out.push_str(eol);
+        rest = &rest[newline + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` as a writer puts it into `document`: with `document`'s line ending
+/// ([`line_ending`]), or unchanged when `document` mixes both.
+pub fn as_written_into(text: &str, document: &str) -> String {
+    match line_ending(document) {
+        Some(eol) => with_line_ending(text, eol),
+        None => text.to_owned(),
+    }
+}
+
 // ─── Atomic File Write ────────────────────────────────────────────────────────
 
 /// Write `content` to `path` atomically with fsync.
@@ -1359,6 +1416,39 @@ pub(crate) mod mode_probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_has_a_line_ending_only_when_every_break_uses_it() {
+        assert_eq!(line_ending("(a\n\t(b)\n)\n"), Some("\n"));
+        assert_eq!(line_ending("(a\r\n\t(b)\r\n)\r\n"), Some("\r\n"));
+        assert_eq!(line_ending("(a)"), Some("\n"));
+        assert_eq!(line_ending("\n(a\r\n)"), None);
+        assert_eq!(line_ending("(a\r\n\t(b)\n)\r\n"), None);
+        assert_eq!(as_written_into("(a\n)", "(x\r\n)"), "(a\r\n)");
+        assert_eq!(as_written_into("(a\n)", "(x\r\n\n)"), "(a\n)");
+    }
+
+    #[test]
+    fn every_line_break_takes_the_files_line_ending() {
+        let mixed = "\n\t(a\r\n\t\t(b \"x\\ny\")\n\t)\n";
+        assert_eq!(
+            with_line_ending(mixed, "\r\n"),
+            "\r\n\t(a\r\n\t\t(b \"x\\ny\")\r\n\t)\r\n"
+        );
+        assert_eq!(
+            with_line_ending(mixed, "\n"),
+            "\n\t(a\n\t\t(b \"x\\ny\")\n\t)\n"
+        );
+        // A lone CR is not a line break, and text without one is unchanged.
+        assert_eq!(with_line_ending("(a \r b)", "\r\n"), "(a \r b)");
+        assert_eq!(with_line_ending("(a)", "\r\n"), "(a)");
+        // Every CR before a break goes with it, so a second pass changes nothing.
+        for eol in ["\n", "\r\n"] {
+            let once = with_line_ending("(a\r\r\n\t(b)\r\n)", eol);
+            assert_eq!(once, format!("(a{eol}\t(b){eol})"));
+            assert_eq!(with_line_ending(&once, eol), once);
+        }
+    }
 
     #[test]
     fn a_file_is_removed_only_while_it_holds_what_was_read() {
