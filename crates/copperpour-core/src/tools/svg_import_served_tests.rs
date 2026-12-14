@@ -438,3 +438,113 @@ async fn multi_polygon_svg_partial_ipc_rejection_fails_without_touching_file() {
     );
     assert_eq!(std::fs::read(&board).unwrap(), before);
 }
+
+/// #148's even-odd square with a centred opening, imported 20 mm wide at
+/// (40, 40): 20 x 20 mm of ink around a 10 x 10 mm opening.
+const HOLE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><path fill-rule="evenodd" d="M0 0H100V100H0Z M25 25H75V75H25Z"/></svg>"#;
+
+/// The area an outline encloses, by the shoelace formula, in mm².
+fn enclosed_area(ring: &[(f64, f64)]) -> f64 {
+    let n = ring.len();
+    (0..n)
+        .map(|i| ring[i].0 * ring[(i + 1) % n].1 - ring[(i + 1) % n].0 * ring[i].1)
+        .sum::<f64>()
+        .abs()
+        / 2.0
+}
+
+/// #148: the opening stays open in the saved `gr_poly` and in the polygon
+/// sent to KiCad, the same single outline on both paths.
+#[tokio::test]
+async fn a_compound_path_keeps_its_hole_in_the_file_and_over_ipc() {
+    let (file, file_source) = import("hole", HOLE_SVG, None).await;
+    let (ipc, ipc_source) = import("hole", HOLE_SVG, Some(RecordedShapes::default())).await;
+    assert_eq!((file_source.as_str(), ipc_source.as_str()), ("file", "ipc"));
+    assert_eq!(file.len(), 1, "{file:?}");
+    assert!(
+        (enclosed_area(&file[0]) - 300.0).abs() < 1e-6,
+        "{file:?} encloses {} mm², expected 300",
+        enclosed_area(&file[0])
+    );
+    assert_eq!(ipc.len(), file.len());
+    assert_eq!(ipc[0].len(), file[0].len(), "ipc {ipc:?} != file {file:?}");
+    for (g, w) in ipc[0].iter().zip(&file[0]) {
+        assert!(
+            (g.0 - w.0).abs() < 1e-4 && (g.1 - w.1).abs() < 1e-4,
+            "ipc {ipc:?} != file {file:?}"
+        );
+    }
+}
+
+/// #148: a path whose painted area the import cannot keep is refused before
+/// anything is written, to the file or to KiCad, as an expected refusal: two
+/// overlapping even-odd squares, an unnamed bow tie, and a line, which
+/// encloses no area and so paints nothing.
+#[tokio::test]
+async fn a_path_whose_fill_cannot_be_kept_is_refused_before_writing() {
+    let cases = [
+        (
+            r#"<path id="overlap" fill-rule="evenodd" d="M0 0H60V60H0Z M40 40H100V100H40Z"/>"#,
+            "SVG path 1 (id \"overlap\") has contours that cross, overlap or coincide, which \
+             only a nonzero path whose contours all wind the same way can keep, so its filled \
+             area cannot be imported; nothing was written.",
+        ),
+        (
+            r#"<path d="M0 0H100V100H0Z"/><path d="M0 0L100 100H0L100 0Z"/>"#,
+            "SVG path 2 has a contour that crosses itself, so its filled area cannot be \
+             imported; nothing was written.",
+        ),
+        (
+            r#"<path d="M0 0L100 100" stroke="black" fill="none"/>"#,
+            "No fillable paths found in the SVG: only <path> elements that enclose an area are imported.",
+        ),
+    ];
+    for (paths, reason) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb"),
+            &board,
+        )
+        .unwrap();
+        let before = std::fs::read(&board).unwrap();
+        let svg_path = dir.path().join("refused.svg");
+        std::fs::write(
+            &svg_path,
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{paths}</svg>"#
+            ),
+        )
+        .unwrap();
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "import_svg_logo",
+            json!({ "board": board, "svg": svg_path, "width_mm": 20.0 }),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(captured, 0, "expected refusal adds no report: {body}");
+        assert_eq!(
+            body["error"],
+            json!({ "kind": "invalid_argument", "field": "svg", "reason": reason }),
+            "{body}"
+        );
+        assert_eq!(std::fs::read(&board).unwrap(), before);
+
+        let shapes = RecordedShapes::default();
+        let double = kicad_recording(&board, shapes.clone());
+        let result = call_import_svg_logo(
+            &board,
+            &svg_path,
+            double.address().to_string(),
+            20.0,
+            0.0,
+            0.0,
+        )
+        .await;
+        assert!(result.is_error, "{:?}", result.content);
+        assert!(shapes.lock().unwrap().is_empty(), "KiCad was sent items");
+        assert_eq!(std::fs::read(&board).unwrap(), before);
+    }
+}

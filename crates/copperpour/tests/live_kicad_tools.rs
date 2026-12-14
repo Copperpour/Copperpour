@@ -407,6 +407,151 @@ fn add_mounting_hole_round_trips_through_live_kicad() {
     assert!((pad.find("drill").unwrap().get_f64(1).unwrap() - 3.2).abs() < 1e-6);
 }
 
+/// The area a closed outline encloses, in mm², by the shoelace formula, and
+/// its bounding box `[xmin, ymin, xmax, ymax]`.
+fn area_and_bounds(ring: &[(f64, f64)]) -> (f64, [f64; 4]) {
+    let n = ring.len();
+    let area = (0..n)
+        .map(|i| ring[i].0 * ring[(i + 1) % n].1 - ring[(i + 1) % n].0 * ring[i].1)
+        .sum::<f64>()
+        .abs()
+        / 2.0;
+    let bounds = ring.iter().fold(
+        [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+        |[x0, y0, x1, y1], &(x, y)| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
+    );
+    (area, bounds)
+}
+
+/// The two filled polygons a 20 mm import at (40, 40) of a square with a
+/// 12 mm hole and a 4 mm island in it must give: the frame, its outline
+/// passing through the hole's corners, and the island.
+fn assert_frame_and_island(source: &str, mut polygons: Vec<Vec<(f64, f64)>>) {
+    assert_eq!(polygons.len(), 2, "{source}: {polygons:?}");
+    polygons.sort_by(|a, b| area_and_bounds(a).0.total_cmp(&area_and_bounds(b).0));
+    let expected = [
+        (16.0, [48.0, 48.0, 52.0, 52.0]),
+        (400.0 - 144.0, [40.0, 40.0, 60.0, 60.0]),
+    ];
+    for (polygon, (area, bounds)) in polygons.iter().zip(expected) {
+        let (got_area, got_bounds) = area_and_bounds(polygon);
+        assert!(
+            (got_area - area).abs() < 1e-3
+                && got_bounds
+                    .iter()
+                    .zip(bounds)
+                    .all(|(g, w)| (g - w).abs() < 1e-4),
+            "{source}: {polygon:?} has area {got_area} and bounds {got_bounds:?}, \
+             expected {area} and {bounds:?}"
+        );
+    }
+    for corner in [(44.0, 44.0), (56.0, 44.0), (56.0, 56.0), (44.0, 56.0)] {
+        assert!(
+            polygons[1]
+                .iter()
+                .any(|p| (p.0 - corner.0).abs() < 1e-4 && (p.1 - corner.1).abs() < 1e-4),
+            "{source}: the frame's outline misses the hole corner {corner:?}: {:?}",
+            polygons[1]
+        );
+    }
+}
+
+/// #148: a compound path's hole, and the island inside it, survive a live
+/// import and KiCad's save. Every polygon KiCad holds on the layer, and every
+/// `gr_poly` it saves there, is a filled single outline with the hole cut in.
+#[test]
+#[ignore = "requires a running KiCad GUI, API socket, and disposable open board"]
+fn import_svg_logo_keeps_holes_through_live_kicad() {
+    let board = std::path::PathBuf::from(
+        test_env("LIVE_KICAD_BOARD")
+            .expect("COPPERPOUR_LIVE_KICAD_BOARD must name the disposable open board"),
+    );
+    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let ipc = KiCadIpcClient::new(&socket);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let document = loop {
+        match ipc.find_open_board(&board) {
+            Ok(document) => break document,
+            Err(error)
+                if error.to_string().contains("AS_NOT_READY")
+                    && std::time::Instant::now() < deadline => {}
+            Err(error) => panic!("KiCad did not open the disposable board: {error:#}"),
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    let svg = tempfile::Builder::new().suffix(".svg").tempfile().unwrap();
+    std::fs::write(
+        svg.path(),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><path fill-rule="evenodd" d="M0 0H100V100H0Z M20 20H80V80H20Z M40 40H60V60H40Z"/></svg>"#,
+    )
+    .unwrap();
+
+    let mut mcp = McpProcess::spawn(&socket);
+    mcp.tool("load_toolset", json!({"name": "pcb_board"}));
+    let body = tool_body(&mcp.tool(
+        "import_svg_logo",
+        json!({"board": board, "svg": svg.path(), "width_mm": 20.0, "x": 40.0, "y": 40.0, "layer": "B.SilkS"}),
+    ));
+    assert_eq!(body["source"], "ipc", "{body}");
+    assert_eq!(body["polygon_count"], 2, "{body}");
+
+    let live: Vec<Vec<(f64, f64)>> = ipc
+        .get_items_in(document, kiapi::common::types::KiCadObjectType::KotPcbShape)
+        .unwrap()
+        .into_iter()
+        .map(|item| kiapi::board::types::BoardGraphicShape::decode(item.value.as_slice()).unwrap())
+        .filter(|shape| shape.layer == kiapi::board::types::BoardLayer::BlBSilkS as i32)
+        .map(|shape| {
+            let shape = shape.shape.unwrap();
+            assert_eq!(
+                shape.attributes.and_then(|a| a.fill).map(|f| f.fill_type),
+                Some(kiapi::common::types::GraphicFillType::GftFilled as i32)
+            );
+            let Some(kiapi::common::types::graphic_shape::Geometry::Polygon(set)) = shape.geometry
+            else {
+                panic!("expected only the imported polygons on B.SilkS")
+            };
+            assert_eq!(set.polygons.len(), 1, "one outline per item: {set:?}");
+            let polygon = &set.polygons[0];
+            assert!(polygon.holes.is_empty(), "{polygon:?}");
+            polygon
+                .outline
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .map(|node| match &node.geometry {
+                    Some(kiapi::common::types::poly_line_node::Geometry::Point(p)) => (
+                        copperpour_ipc::builders::nm_to_mm(p.x_nm),
+                        copperpour_ipc::builders::nm_to_mm(p.y_nm),
+                    ),
+                    other => panic!("expected a point, got {other:?}"),
+                })
+                .collect()
+        })
+        .collect();
+    assert_frame_and_island("live", live);
+
+    ipc.save_board().expect("failed to save live board");
+    let tree = parse_sexp(&std::fs::read_to_string(&board).unwrap()).unwrap();
+    let saved: Vec<Vec<(f64, f64)>> = tree
+        .find_all("gr_poly")
+        .into_iter()
+        .filter(|poly| poly.find("layer").and_then(|l| l.get(1)?.as_str()) == Some("B.SilkS"))
+        .map(|poly| {
+            let fill = poly.find("fill").and_then(|f| f.get(1)?.as_str());
+            assert!(matches!(fill, Some("yes" | "solid")), "unfilled: {fill:?}");
+            poly.find("pts")
+                .unwrap()
+                .find_all("xy")
+                .iter()
+                .map(|xy| (xy.get_f64(1).unwrap(), xy.get_f64(2).unwrap()))
+                .collect()
+        })
+        .collect();
+    assert_frame_and_island("saved", saved);
+}
+
 #[test]
 #[ignore = "requires a running KiCad GUI, API socket, saved schematic, and matching open board"]
 fn schematic_sync_apply_then_dry_run_is_noop() {

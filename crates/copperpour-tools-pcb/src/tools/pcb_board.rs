@@ -351,7 +351,12 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "import_svg_logo",
             "Import an SVG file as filled silkscreen or copper artwork (a logo, icon, or other \
              graphic). Curved paths are flattened into polygon outlines since KiCAD's board \
-             format doesn't support Bezier curves in filled shapes. Tries KiCAD IPC first, \
+             format doesn't support Bezier curves in filled shapes. Each path paints by its \
+             fill-rule, with holes cut into their outline. A path is refused if a contour \
+             crosses itself or has touching lobes that do not form an outline and an \
+             opposite-winding hole, or if its contours cross, overlap or coincide and it \
+             is not nonzero with one winding. \
+             Tries KiCAD IPC first, \
              falls back to a direct file edit if KiCAD isn't running.",
             json!({
                 "type": "object",

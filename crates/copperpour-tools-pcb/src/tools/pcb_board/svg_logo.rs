@@ -30,19 +30,43 @@ pub(super) async fn handle_import_svg_logo(
 
     let svg_content = std::fs::read_to_string(&svg_path)?;
     let logo = crate::tools::svg_import::extract_polygons(&svg_content)?;
-    if logo.polygons.is_empty() {
+    let mut polygons = Vec::new();
+    for (index, path) in logo.paths.iter().enumerate() {
+        match crate::tools::svg_import::painted_outlines(path) {
+            Ok(painted) => polygons.extend(painted),
+            Err(problem) => {
+                let id = if path.id.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (id \"{}\")", path.id)
+                };
+                let reason = format!(
+                    "SVG path {}{id} {problem}, so its filled area cannot be imported; \
+                     nothing was written.",
+                    index + 1
+                );
+                return Ok(CallToolResult::error_kind(
+                    ToolErrorKind::InvalidArgument {
+                        field: "svg".to_string(),
+                        reason: reason.clone(),
+                    },
+                    reason,
+                ));
+            }
+        }
+    }
+    if polygons.is_empty() {
         return Ok(CallToolResult::error_kind(
             ToolErrorKind::InvalidArgument {
                 field: "svg".to_string(),
-                reason: "No fillable paths found in the SVG (only <path> elements are supported)."
+                reason: "No fillable paths found in the SVG: only <path> elements that enclose an area are imported."
                     .to_string(),
             },
-            "No fillable paths found in the SVG (only <path> elements are supported).".to_string(),
+            "No fillable paths found in the SVG: only <path> elements that enclose an area are imported.".to_string(),
         ));
     }
 
-    let placed =
-        crate::tools::svg_import::scale_and_place(&logo.polygons, logo.width, width_mm, x, y);
+    let placed = crate::tools::svg_import::scale_and_place(&polygons, logo.width, width_mm, x, y);
 
     let layer_ipc = layer.clone();
     let placed_ipc = placed.clone();
