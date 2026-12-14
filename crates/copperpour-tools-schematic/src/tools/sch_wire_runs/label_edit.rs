@@ -359,6 +359,7 @@ fn ordered_insertions(
                 before: None,
                 after: Some(write_schematic_item(&item.node, &indent)),
                 anchor,
+                line_break: None,
             },
         ));
     }

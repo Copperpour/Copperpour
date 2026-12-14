@@ -130,6 +130,12 @@ pub struct ItemChange {
     pub after: Option<String>,
     /// Location used when `before` is `None`.
     pub anchor: ItemAnchor,
+    /// For an insertion, the line break written after the block, exactly:
+    /// `"\n"` or `"\r\n"`. `None` writes `\n` in the document's line ending.
+    /// The inverse of a deletion records the line break it removed, so undo
+    /// puts it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_break: Option<String>,
 }
 
 /// An atomic, invertible group of schematic item changes.
@@ -146,6 +152,13 @@ pub struct SchematicCommand {
     /// invariants such as a unique hierarchical-sheet name or page number.
     #[serde(default)]
     pub require_unchanged_document: bool,
+    /// Write every block exactly as given, not in the document's line ending.
+    ///
+    /// Set on the inverse that [`prepare_command`] returns: its blocks are
+    /// bytes the command found in the file or wrote there, and undo restores
+    /// those bytes even when the document's line ending has changed since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verbatim: bool,
     /// UUID-targeted changes committed as one durable replacement.
     pub changes: Vec<ItemChange>,
 }
@@ -171,11 +184,13 @@ impl SchematicCommand {
             label: label.into(),
             base_revision: DocumentRevision::of(source),
             require_unchanged_document: false,
+            verbatim: false,
             changes: vec![ItemChange {
                 id,
                 before: Some(current),
                 after: Some(replacement),
                 anchor: ItemAnchor::EndOfDocument,
+                line_break: None,
             }],
         })
     }
@@ -216,6 +231,7 @@ impl SchematicCommand {
                     before: Some(before),
                     after: Some(after),
                     anchor: ItemAnchor::EndOfDocument,
+                    line_break: None,
                 })
             })
             .collect::<Result<Vec<_>, SexpError>>()?;
@@ -464,6 +480,7 @@ impl SchematicCommand {
                 before: Some(item.source.to_owned()),
                 after: Some(replacement),
                 anchor: ItemAnchor::EndOfDocument,
+                line_break: None,
             });
         }
         if changes.is_empty() {
@@ -625,6 +642,7 @@ impl SchematicCommand {
                         before: Some(item.source.to_owned()),
                         after: None,
                         anchor,
+                        line_break: None,
                     }
                 })
             })
@@ -658,11 +676,13 @@ impl SchematicCommand {
             label: label.into(),
             base_revision: DocumentRevision::of(source),
             require_unchanged_document: false,
+            verbatim: false,
             changes: vec![ItemChange {
                 id,
                 before: None,
                 after: Some(item),
                 anchor,
+                line_break: None,
             }],
         })
     }
@@ -685,6 +705,7 @@ impl SchematicCommand {
             label: label.into(),
             base_revision: DocumentRevision::of(source),
             require_unchanged_document: false,
+            verbatim: false,
             changes,
         };
         command.validate_against(source)?;
@@ -776,7 +797,12 @@ pub fn commit_command(
 /// Every block is written with `current`'s line ending, so a block built
 /// with `\n` goes into a CRLF file as CRLF, as KiCad would save it; a file
 /// that mixes both gets blocks as they are ([`line_ending`]). The inverse
-/// command holds the blocks as written, so it matches them exactly.
+/// command holds the blocks as written, so it matches them exactly, and is
+/// [`verbatim`](SchematicCommand::verbatim): undo writes the blocks it
+/// restores byte for byte, even when this command changed the document's
+/// line ending (by replacing the only block of a mixed file that used the
+/// other one). A deletion that removes the item's whole line records that
+/// line's break in the inverse ([`ItemChange::line_break`]).
 ///
 /// # Errors
 ///
@@ -798,18 +824,33 @@ pub fn prepare_command(
     let eol = line_ending(current);
     let as_written =
         |text: &str| eol.map_or_else(|| text.to_owned(), |eol| with_line_ending(text, eol));
+    let block_as_written = |text: &str| {
+        if command.verbatim {
+            text.to_owned()
+        } else {
+            as_written(text)
+        }
+    };
     let mut edits = Vec::with_capacity(command.changes.len());
     let mut written = Vec::with_capacity(command.changes.len());
+    let mut removed_breaks = Vec::with_capacity(command.changes.len());
 
     for change in &command.changes {
-        let after = change.after.as_deref().map(as_written);
+        let after = change.after.as_deref().map(block_as_written);
+        let mut removed_break = None;
         let found = items
             .iter()
             .find(|item| item.id.as_ref() == Some(&change.id));
         match (&change.before, found) {
             (Some(expected), Some(item)) if item.source == expected => {
                 let (start, end) = if change.after.is_none() {
-                    deletion_span(current, item.start, item.end)
+                    let (start, end) = deletion_span(current, item.start, item.end);
+                    if end > item.end {
+                        // The whole line went, with its break.
+                        let crlf = current[..end].ends_with("\r\n");
+                        removed_break = Some(if crlf { "\r\n" } else { "\n" }.to_owned());
+                    }
+                    (start, end)
                 } else {
                     (item.start, item.end)
                 };
@@ -826,11 +867,29 @@ pub fn prepare_command(
                         change.id
                     ))
                 })?;
-                // The prefix is indentation only; the suffix ends the line.
+                // The prefix is indentation only; the suffix ends the line,
+                // with the break the change records or `\n` as written.
                 let (offset, prefix, suffix) = insertion_point(current, &items, &change.anchor)?;
+                let suffix = match change.line_break.as_deref() {
+                    Some(line_break @ ("\n" | "\r\n")) => {
+                        format!(
+                            "{line_break}{}",
+                            suffix.strip_prefix('\n').unwrap_or(&suffix)
+                        )
+                    }
+                    // `validate_changes` refuses it too; a command built
+                    // field by field reaches here without it.
+                    Some(_) => {
+                        return Err(SexpError::InvalidValue(format!(
+                            "schematic item {} has a line break that is neither LF nor CRLF",
+                            change.id
+                        )))
+                    }
+                    None => as_written(&suffix),
+                };
                 edits.push(SexpEdit::insert(
                     offset,
-                    format!("{prefix}{replacement}{}", as_written(&suffix)),
+                    format!("{prefix}{replacement}{suffix}"),
                 ));
             }
             (Some(_), None) => {
@@ -844,6 +903,7 @@ pub fn prepare_command(
             }
         }
         written.push(after);
+        removed_breaks.push(removed_break);
     }
 
     let next = apply_edits(current.to_owned(), edits);
@@ -853,15 +913,17 @@ pub fn prepare_command(
         label: inverse_label(&command.label),
         base_revision: revision,
         require_unchanged_document: false,
+        verbatim: true,
         changes: command
             .changes
             .iter()
-            .zip(written)
-            .map(|(change, written)| ItemChange {
+            .zip(written.into_iter().zip(removed_breaks))
+            .map(|(change, (written, removed_break))| ItemChange {
                 id: change.id.clone(),
                 before: written,
                 after: change.before.clone(),
                 anchor: change.anchor.clone(),
+                line_break: removed_break,
             })
             .collect(),
     };
@@ -978,6 +1040,12 @@ fn validate_changes(changes: &[ItemChange]) -> Result<(), SexpError> {
         if change.before.is_none() && change.after.is_none() {
             return Err(SexpError::InvalidValue(format!(
                 "schematic item {} is absent before and after the command",
+                change.id
+            )));
+        }
+        if !matches!(change.line_break.as_deref(), None | Some("\n" | "\r\n")) {
+            return Err(SexpError::InvalidValue(format!(
+                "schematic item {} has a line break that is neither LF nor CRLF",
                 change.id
             )));
         }
@@ -1409,6 +1477,7 @@ mod tests {
                 before: None,
                 after: None,
                 anchor: ItemAnchor::BeforeFooter,
+                line_break: None,
             }],
         )
         .expect_err("a change that is absent on both sides cannot be applied");
@@ -2105,6 +2174,95 @@ mod tests {
             prepare_command(Path::new("design.kicad_sch"), &source, &command).unwrap();
         assert!(!outcome.changed);
         assert_eq!(result, source);
+    }
+
+    /// An item given with a raw line break inside a quoted string keeps it:
+    /// it is part of the value. The lines around it take the file's ending.
+    #[test]
+    fn a_line_break_inside_a_string_stays_as_given() {
+        let source = crlf(HIERARCHY);
+        let path = Path::new("design.kicad_sch");
+        let text = "(text \"first\nsecond\"\n\t\t(exclude_from_sim no)\n\t\t(at 10 10 0)\n\t\t(effects\n\t\t\t(font\n\t\t\t\t(size 1.27 1.27)\n\t\t\t)\n\t\t)\n\t\t(uuid \"text-new\")\n\t)";
+        let command = SchematicCommand::insert_item(
+            &source,
+            format!("\n\t{text}\n"),
+            ItemAnchor::BeforeFooter,
+            "Add",
+        )
+        .unwrap();
+        let (result, outcome) = prepare_command(path, &source, &command).unwrap();
+        assert!(result.contains("(text \"first\nsecond\"\r\n\t\t(exclude_from_sim no)\r\n"));
+        assert_eq!(bare_lf_count(&result), 1);
+        assert_eq!(crate::writer::line_ending(&result), Some("\r\n"));
+        let items = document_items(&result).unwrap();
+        let id = ItemId::new("text-new").unwrap();
+        let written = parse_sexp(require_item(&items, &id).unwrap().source).unwrap();
+        assert_eq!(
+            written.children().unwrap()[1].as_str(),
+            Some("first\nsecond")
+        );
+        let (restored, _) = prepare_command(path, &result, &outcome.inverse).unwrap();
+        assert_eq!(restored, source);
+    }
+
+    /// Replacing the only LF block of a mixed sheet leaves it all CRLF; undo
+    /// still puts that block back with its LF lines.
+    #[test]
+    fn undo_restores_the_bytes_when_the_edit_changed_the_files_line_ending() {
+        let path = Path::new("design.kicad_sch");
+        let id = ItemId::new(HIERARCHY_SHEET).unwrap();
+        let crlf_source = crlf(HIERARCHY);
+        let items = document_items(&crlf_source).unwrap();
+        let crlf_block = require_item(&items, &id).unwrap().source.to_owned();
+        let source = crlf_source.replacen(&crlf_block, &crlf_block.replace("\r\n", "\n"), 1);
+        assert_eq!(crate::writer::line_ending(&source), None);
+
+        let one_line = crlf_block.replace("\r\n", " ");
+        let command = SchematicCommand::replace_item(&source, id, one_line, "Flatten").unwrap();
+        let (edited, outcome) = prepare_command(path, &source, &command).unwrap();
+        assert_eq!(crate::writer::line_ending(&edited), Some("\r\n"));
+        assert!(outcome.inverse.verbatim);
+        let (restored, _) = prepare_command(path, &edited, &outcome.inverse).unwrap();
+        assert_eq!(restored, source);
+    }
+
+    /// Undo of a deletion puts the item's line back with the line break it
+    /// had: in a CRLF sheet, in a sheet where that line was the only LF one,
+    /// and in a mixed sheet that stays mixed.
+    #[test]
+    fn undo_of_a_deletion_restores_the_lines_break() {
+        let path = Path::new("design.kicad_sch");
+        let id = ItemId::new(HIERARCHY_SHEET).unwrap();
+        let crlf_source = crlf(HIERARCHY);
+        let items = document_items(&crlf_source).unwrap();
+        let crlf_block = require_item(&items, &id).unwrap().source.to_owned();
+        let lf_line = crlf_source.replacen(
+            &format!("{crlf_block}\r\n"),
+            &format!("{}\n", crlf_block.replace("\r\n", "\n")),
+            1,
+        );
+        assert_eq!(crate::writer::line_ending(&lf_line), None);
+        for source in [crlf_source.clone(), lf_line, mixed_hierarchy()] {
+            let command = SchematicCommand::delete_items(&source, [id.clone()], "Delete").unwrap();
+            let (edited, outcome) = prepare_command(path, &source, &command).unwrap();
+            assert!(!edited.contains(HIERARCHY_SHEET));
+            let (restored, _) = prepare_command(path, &edited, &outcome.inverse).unwrap();
+            assert_eq!(restored, source);
+        }
+    }
+
+    #[test]
+    fn a_line_break_other_than_lf_or_crlf_is_refused() {
+        let wire = crate::schematic::format_wire_with_uuid(10.0, 10.0, 20.0, 10.0, "wire-new");
+        let mut command =
+            SchematicCommand::insert_item(HIERARCHY, wire, ItemAnchor::BeforeFooter, "Add")
+                .unwrap();
+        command.changes[0].line_break = Some("\n)(".to_owned());
+        let path = Path::new("never-written.kicad_sch");
+        let error = commit_command(path, &command).unwrap_err();
+        assert!(matches!(error, SexpError::InvalidValue(_)), "{error:?}");
+        let error = prepare_command(path, HIERARCHY, &command).unwrap_err();
+        assert!(matches!(error, SexpError::InvalidValue(_)), "{error:?}");
     }
 
     /// A sheet an older writer left with both line endings: its CRLF save with

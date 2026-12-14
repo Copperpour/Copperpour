@@ -1071,6 +1071,7 @@ async fn handle_add_schematic_shapes(
                 before: None,
                 after: Some(block.clone()),
                 anchor: anchor.clone(),
+                line_break: None,
             })
         })
         .collect::<Result<Vec<_>, copperpour_sexp::SexpError>>()?;

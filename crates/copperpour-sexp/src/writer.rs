@@ -101,11 +101,13 @@ pub fn apply_edits(mut content: String, mut edits: Vec<SexpEdit>) -> String {
 /// `libs/kiplatform/os/windows/io.cpp`); elsewhere every line ends in LF.
 /// Writers give inserted text this line ending. A mixed file, which only an
 /// older writer or a hand edit leaves, gets text as it is, so its other
-/// blocks, and an undo, stay byte for byte as they were.
+/// blocks keep their line endings, and an undo puts back the ones it had. A line break inside
+/// a quoted string is part of the string's value, not a line ending
+/// ([`breaks_between_tokens`]).
 pub fn line_ending(content: &str) -> Option<&'static str> {
     let bytes = content.as_bytes();
     let (mut crlf, mut lf) = (false, false);
-    for (index, _) in content.match_indices('\n') {
+    for index in breaks_between_tokens(content) {
         if index > 0 && bytes[index - 1] == b'\r' {
             crlf = true;
         } else {
@@ -118,24 +120,53 @@ pub fn line_ending(content: &str) -> Option<&'static str> {
     Some(if crlf { "\r\n" } else { "\n" })
 }
 
-/// `text` with every line break, `\n` or `\r\n`, written as `eol`.
+/// `text` with every line break between tokens, `\n` or `\r\n`, written as
+/// `eol`.
 ///
 /// Text built for insertion breaks its lines with `\n`; this makes it match
-/// the file it goes into, as KiCad's own save would. A raw line break is
-/// always between tokens: KiCad writes one inside a quoted string as `\n`
-/// (`OUTPUTFORMATTER::Quotes`, `common/richio.cpp`). Carriage returns before
-/// a line break go with it, so applying this twice gives the same text; any
-/// other `\r` is left as it is.
+/// the file it goes into, as KiCad's own save would. KiCad writes a line break
+/// inside a quoted string as the escape `\n` (`OUTPUTFORMATTER::Quotes`,
+/// `common/richio.cpp`), but the parser also reads a raw one there, and it
+/// is then part of the value: such a break is left as it is
+/// ([`breaks_between_tokens`]). KiCad itself cannot load that value, since
+/// its lexer ends a string within its line (`DSNLEXER::NextTok`,
+/// `common/dsnlexer.cpp`); this keeps what the caller gave. Carriage returns before a line break go with
+/// it, so applying this twice gives the same text; any other `\r` is left as
+/// it is.
 pub fn with_line_ending(text: &str, eol: &str) -> String {
     let mut out = String::with_capacity(text.len() + text.len() / 16);
-    let mut rest = text;
-    while let Some(newline) = rest.find('\n') {
-        out.push_str(rest[..newline].trim_end_matches('\r'));
+    let mut copied = 0;
+    for newline in breaks_between_tokens(text) {
+        out.push_str(text[copied..newline].trim_end_matches('\r'));
         out.push_str(eol);
-        rest = &rest[newline + 1..];
+        copied = newline + 1;
     }
-    out.push_str(rest);
+    out.push_str(&text[copied..]);
     out
+}
+
+/// The byte offsets of the `\n`s in `text` that are not inside a quoted
+/// string. A string runs from a `"` to the next `"` that no backslash
+/// escapes, as `parser::parse_quoted_string` reads it; an atom cannot hold a
+/// `"`.
+fn breaks_between_tokens(text: &str) -> impl Iterator<Item = usize> + '_ {
+    let (mut quoted, mut escaped) = (false, false);
+    text.bytes().enumerate().filter_map(move |(index, byte)| {
+        if quoted {
+            match byte {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => quoted = false,
+                _ => {}
+            }
+            None
+        } else if byte == b'"' {
+            quoted = true;
+            None
+        } else {
+            (byte == b'\n').then_some(index)
+        }
+    })
 }
 
 /// `text` as a writer puts it into `document`: with `document`'s line ending
@@ -1426,6 +1457,26 @@ mod tests {
         assert_eq!(line_ending("(a\r\n\t(b)\n)\r\n"), None);
         assert_eq!(as_written_into("(a\n)", "(x\r\n)"), "(a\r\n)");
         assert_eq!(as_written_into("(a\n)", "(x\r\n\n)"), "(a\n)");
+        // A break inside a string is part of its value.
+        assert_eq!(line_ending("(a \"x\ny\")\r\n"), Some("\r\n"));
+        assert_eq!(line_ending("(a \"x\r\ny\")\n"), Some("\n"));
+    }
+
+    #[test]
+    fn a_line_break_inside_a_string_is_kept() {
+        assert_eq!(
+            with_line_ending("(a \"x\ny\"\n\t(b \"\\\"\n\" c)\n)", "\r\n"),
+            "(a \"x\ny\"\r\n\t(b \"\\\"\n\" c)\r\n)"
+        );
+        // An escaped backslash ends the escape; the string closes after it.
+        assert_eq!(
+            with_line_ending("(a \"x\\\\\"\n(b \"\r\n\"))", "\r\n"),
+            "(a \"x\\\\\"\r\n(b \"\r\n\"))"
+        );
+        assert_eq!(
+            with_line_ending("(a \"x\\\\\"\r\n(b))", "\n"),
+            "(a \"x\\\\\"\n(b))"
+        );
     }
 
     #[test]
