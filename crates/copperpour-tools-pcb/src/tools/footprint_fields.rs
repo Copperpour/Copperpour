@@ -70,7 +70,7 @@ async fn handle_set_footprint_field(
     {
         return Ok(invalid_arg(
             "name",
-            &format!(
+            format!(
                 "'{mandatory}' is a mandatory footprint field, not a custom one{}",
                 if *mandatory == "Value" {
                     "; use edit_component to change the value"

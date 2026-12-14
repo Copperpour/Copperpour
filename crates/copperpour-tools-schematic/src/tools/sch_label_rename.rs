@@ -1152,7 +1152,7 @@ fn selection(args: &Value) -> Result<Selection, CallToolResult> {
             }),
             other => Err(invalid_arg(
                 "scope",
-                &format!("must be 'sheet' or 'hierarchy', got '{other}'"),
+                format!("must be 'sheet' or 'hierarchy', got '{other}'"),
             )),
         };
     }
@@ -1182,19 +1182,19 @@ fn checked_name(field: &str, name: &str) -> Result<String, CallToolResult> {
     if brace_depth(&stored) > MAX_BRACE_DEPTH {
         return Err(invalid_arg(
             field,
-            &format!("nests braces more than {MAX_BRACE_DEPTH} deep"),
+            format!("nests braces more than {MAX_BRACE_DEPTH} deep"),
         ));
     }
     if stored.contains("${") {
         return Err(invalid_arg(
             field,
-            &format!("'{stored}' holds a text variable, which KiCad resolves per sheet; it is not renamed"),
+            format!("'{stored}' holds a text variable, which KiCad resolves per sheet; it is not renamed"),
         ));
     }
     if is_bus_name(&stored) {
         return Err(invalid_arg(
             field,
-            &format!("'{stored}' is a bus name; this tool renames net labels only"),
+            format!("'{stored}' is a bus name; this tool renames net labels only"),
         ));
     }
     Ok(stored)
@@ -1772,7 +1772,7 @@ async fn handle_rename_schematic_net_label(
     if new_name == old_name {
         return Ok(invalid_arg(
             "new_name",
-            &format!("'{new_name}' is the label's name already"),
+            format!("'{new_name}' is the label's name already"),
         ));
     }
     // Under 'hierarchy' the sheet pins of the name go with their labels.

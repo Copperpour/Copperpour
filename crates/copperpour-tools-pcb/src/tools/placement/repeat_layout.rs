@@ -643,11 +643,11 @@ fn named<'a>(
         (Some(footprint), None) => Ok(footprint),
         (None, _) => Err(invalid_arg(
             field,
-            &format!("no footprint '{reference}' on this board"),
+            format!("no footprint '{reference}' on this board"),
         )),
         (Some(_), Some(_)) => Err(invalid_arg(
             field,
-            &format!("'{reference}' appears more than once on this board"),
+            format!("'{reference}' appears more than once on this board"),
         )),
     }
 }
@@ -719,7 +719,7 @@ fn plan(
                 } else {
                     Err(invalid_arg(
                         "target_references",
-                        &format!(
+                        format!(
                             "{name} is not {}'s symbol on another placement of its sheet",
                             anchor.reference
                         ),
@@ -731,7 +731,7 @@ fn plan(
     if target_anchors.is_empty() {
         return Err(invalid_arg(
             "anchor_reference",
-            &format!(
+            format!(
                 "{}'s symbol has no footprint on another placement of its sheet",
                 anchor.reference
             ),
@@ -757,7 +757,7 @@ fn plan(
     if reasons.is_empty() && reference.len() < 2 {
         return Err(invalid_arg(
             "anchor_reference",
-            &format!(
+            format!(
                 "{} is the only footprint on its sheet and the sheets below it, so there is \
                  nothing to place",
                 anchor.reference
@@ -1504,7 +1504,7 @@ fn parse_targets(args: &Value) -> Result<Option<Vec<String>>, CallToolResult> {
         if targets.iter().any(|seen| seen == reference) {
             return Err(invalid_arg(
                 "target_references",
-                &format!("names {reference} more than once"),
+                format!("names {reference} more than once"),
             ));
         }
         targets.push(reference.to_string());

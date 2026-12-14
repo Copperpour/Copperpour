@@ -183,7 +183,7 @@ fn string_set(args: &Value, field: &str) -> Refusal<BTreeSet<String>> {
                 invalid_arg(&format!("{field}[{index}]"), "must be a nonempty string")
             })?;
         if !set.insert(text.to_string()) {
-            return Err(invalid_arg(field, &format!("repeats '{text}'")));
+            return Err(invalid_arg(field, format!("repeats '{text}'")));
         }
     }
     Ok(set)

@@ -465,7 +465,7 @@ pub(super) fn parse_layers(args: &Value) -> Result<LayerSelection, CallToolResul
         let Some(layer) = canonical_copper_layer(name) else {
             return Err(invalid_arg(
                 &format!("layers[{index}]"),
-                &format!(
+                format!(
                     "'{name}' is not a KiCad copper layer; use F.Cu, B.Cu, In1.Cu..In30.Cu, or '*.Cu'"
                 ),
             ));
@@ -569,7 +569,7 @@ fn parse_mm_coord(value: &Value, field: &str) -> Result<i64, CallToolResult> {
     let Some(mm) = value.as_f64() else {
         return Err(invalid_arg(field, "must be a number of millimetres"));
     };
-    board_coordinate_nm(mm).ok_or_else(|| invalid_arg(field, &beyond_board_limit(mm)))
+    board_coordinate_nm(mm).ok_or_else(|| invalid_arg(field, beyond_board_limit(mm)))
 }
 
 fn twice_signed_area(points: &[(i64, i64)]) -> i128 {
@@ -743,7 +743,7 @@ fn resolve_enabled_layers(
             let name = builders::layer_name(requested).unwrap_or("unknown");
             return Err(invalid_arg(
                 "layers",
-                &format!(
+                format!(
                     "copper layer '{name}' is not enabled on this board; enabled copper layers are {}",
                     enabled_names()
                 ),

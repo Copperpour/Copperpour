@@ -176,12 +176,9 @@ pub(crate) async fn handle_update_footprints_from_library(
     let filters = match parse_filters(args) {
         Ok(filters) => filters,
         Err(error) => {
-            return Ok(refused(CallToolResult::error_kind(
-                ToolErrorKind::InvalidArgument {
-                    field: error.field.clone(),
-                    reason: error.reason.clone(),
-                },
-                format!("Argument '{}' is invalid: {}", error.field, error.reason),
+            return Ok(refused(crate::tools::invalid_arg(
+                &error.field,
+                error.reason,
             )))
         }
     };

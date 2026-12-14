@@ -349,7 +349,7 @@ pub(crate) fn mirror_arg<'a>(
             "none" => Ok(None),
             other => Err(crate::tools::invalid_arg(
                 key,
-                &format!("expected \"x\", \"y\" or \"none\", got {other:?}"),
+                format!("expected \"x\", \"y\" or \"none\", got {other:?}"),
             )),
         },
         _ => Err(crate::tools::invalid_arg(
@@ -403,7 +403,7 @@ pub fn place_one_component(
         if let Some(field @ ("Reference" | "Value" | "Footprint")) = mandatory {
             return Err(invalid_arg(
                 "fields",
-                &format!(
+                format!(
                     "'{name}' is reserved; use the placement's '{}' argument",
                     field.to_ascii_lowercase()
                 ),
@@ -412,7 +412,7 @@ pub fn place_one_component(
         if super::properties::is_dnp_property(name) {
             return Err(invalid_arg(
                 "fields",
-                &format!(
+                format!(
                     "'{name}' is reserved; set DNP with the 'dnp' argument of \
                      edit_schematic_component"
                 ),
@@ -420,7 +420,7 @@ pub fn place_one_component(
         }
         let value = value
             .as_str()
-            .ok_or_else(|| invalid_arg("fields", &format!("'{name}' must have a string value")))?;
+            .ok_or_else(|| invalid_arg("fields", format!("'{name}' must have a string value")))?;
         custom_fields.push((mandatory.unwrap_or(name.as_str()), value));
     }
 

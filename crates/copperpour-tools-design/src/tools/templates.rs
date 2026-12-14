@@ -409,7 +409,7 @@ async fn handle_get_template(
 fn template_not_found(template_id: &str) -> CallToolResult {
     invalid_arg(
         "template_id",
-        &format!(
+        format!(
             "Template '{template_id}' not found. Use search_templates to find available templates."
         ),
     )

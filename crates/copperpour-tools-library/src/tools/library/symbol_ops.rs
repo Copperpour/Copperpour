@@ -1,12 +1,11 @@
 //! Symbol creation and deletion tools (`create_symbol`, `delete_symbol`).
 
-use super::footprint_ops::invalid_library_argument;
 use super::search_and_info::top_level_symbol_names;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::footprint_metadata::quote_string;
 use crate::tools::symbol_fields::{quoted_as_stored, same_symbol};
-use crate::tools::{get_path, require_str, ToolContext};
+use crate::tools::{get_path, invalid_arg, require_str, ToolContext};
 use copperpour_schematic_editor::types::fmt_f64;
 pub use copperpour_sexp::geometry::is_on_schematic_pin_grid as is_on_symbol_grid;
 use copperpour_sexp::geometry::round6;
@@ -275,7 +274,7 @@ fn parse_symbol_items(args: &serde_json::Value) -> Result<SymbolItems, CallToolR
             Some(value) => value
                 .as_array()
                 .cloned()
-                .ok_or_else(|| invalid_library_argument(field, "must be an array when provided")),
+                .ok_or_else(|| invalid_arg(field, "must be an array when provided")),
         }
     }
 
@@ -287,11 +286,11 @@ fn parse_symbol_items(args: &serde_json::Value) -> Result<SymbolItems, CallToolR
         for (index, pin) in pins.iter().enumerate() {
             let pin_path = format!("{path}[{index}]");
             if !pin.is_object() {
-                return Err(invalid_library_argument(&pin_path, "must be an object"));
+                return Err(invalid_arg(&pin_path, "must be an object"));
             }
             for field in ["number", "name", "type"] {
                 if pin[field].as_str().is_none() {
-                    return Err(invalid_library_argument(
+                    return Err(invalid_arg(
                         &format!("{pin_path}.{field}"),
                         "missing or not a string",
                     ));
@@ -300,7 +299,7 @@ fn parse_symbol_items(args: &serde_json::Value) -> Result<SymbolItems, CallToolR
             if require_xy {
                 for field in ["x", "y"] {
                     if pin[field].as_f64().is_none() {
-                        return Err(invalid_library_argument(
+                        return Err(invalid_arg(
                             &format!("{pin_path}.{field}"),
                             "missing or not a number",
                         ));
@@ -318,11 +317,11 @@ fn parse_symbol_items(args: &serde_json::Value) -> Result<SymbolItems, CallToolR
     for (index, unit) in units.iter().enumerate() {
         let unit_path = format!("units[{index}]");
         if !unit.is_object() {
-            return Err(invalid_library_argument(&unit_path, "must be an object"));
+            return Err(invalid_arg(&unit_path, "must be an object"));
         }
-        let unit_pins = unit["pins"].as_array().ok_or_else(|| {
-            invalid_library_argument(&format!("{unit_path}.pins"), "missing or not an array")
-        })?;
+        let unit_pins = unit["pins"]
+            .as_array()
+            .ok_or_else(|| invalid_arg(&format!("{unit_path}.pins"), "missing or not an array"))?;
         validate_pins(unit_pins, &format!("{unit_path}.pins"), false)?;
     }
 
@@ -1111,7 +1110,7 @@ fn validate_drawn_pin_coordinates(
     for (index, pin) in pins.iter().enumerate() {
         for field in ["x", "y"] {
             if pin[field].as_f64().is_none() {
-                return Err(invalid_library_argument(
+                return Err(invalid_arg(
                     &format!("{path}[{index}].{field}"),
                     "missing or not a number; a drawn body writes pin coordinates exactly as supplied",
                 ));
@@ -1934,7 +1933,7 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
                     })
                     .map(|second| (first, second))
             }) {
-                return Ok(invalid_library_argument(
+                return Ok(invalid_arg(
                     "power_pins",
                     format!(
                         "pins {} ({}) and {} ({}) resolve to the same connection point ({:.4}, {:.4}); provide distinct angles or positions",
@@ -2054,7 +2053,7 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
             if let Some(existing) = existing_names.into_iter().find(|n| same_symbol(n, name)) {
                 return Ok(crate::tools::invalid_arg(
                     "name",
-                    &format!(
+                    format!(
                         "'{}' already defines symbol {}; pick another name or delete_symbol \
                          it first",
                         lib_path.display(),
@@ -2176,7 +2175,7 @@ pub async fn handle_delete_symbol<F: crate::tools::ContextFlavor>(
             crate::tools::lib_symbol_name(&content[s..e]).as_deref() == Some(symbol_name)
         })
     else {
-        return Ok(invalid_library_argument(
+        return Ok(invalid_arg(
             "symbol_name",
             format!(
                 "Symbol '{symbol_name}' not found in library '{}'; nothing was deleted. \

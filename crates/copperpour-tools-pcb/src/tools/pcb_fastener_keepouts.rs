@@ -270,7 +270,7 @@ fn coordinate(value: &Value, field: &str) -> Result<i64, CallToolResult> {
     if nm.abs() > COORDINATE_LIMIT_NM as f64 {
         return Err(invalid_arg(
             field,
-            &format!("{mm} mm is beyond the coordinates KiCad keeps on a board"),
+            format!("{mm} mm is beyond the coordinates KiCad keeps on a board"),
         ));
     }
     Ok(nm as i64)
@@ -286,7 +286,7 @@ fn parse_request(args: &Value) -> Result<Request, CallToolResult> {
     if items.len() > MAX_CENTERS {
         return Err(invalid_arg(
             "centers",
-            &format!("at most {MAX_CENTERS} centres per call"),
+            format!("at most {MAX_CENTERS} centres per call"),
         ));
     }
     let mut centers = Vec::with_capacity(items.len());
@@ -320,7 +320,7 @@ fn parse_request(args: &Value) -> Result<Request, CallToolResult> {
             None => {
                 return Err(invalid_arg(
                     "fastener",
-                    &format!(
+                    format!(
                         "'{id}' is not a known fastener; use one of {}",
                         FASTENERS
                             .iter()
@@ -363,7 +363,7 @@ fn parse_request(args: &Value) -> Result<Request, CallToolResult> {
     if !(MIN_MAX_ERROR_MM..=MAX_MAX_ERROR_MM).contains(&max_error_mm) {
         return Err(invalid_arg(
             "max_error_mm",
-            &format!(
+            format!(
                 "must be between {MIN_MAX_ERROR_MM} and {MAX_MAX_ERROR_MM} mm; below \
                  {MIN_MAX_ERROR_MM} mm the micrometre grid alone can exceed it"
             ),
@@ -561,7 +561,7 @@ fn resolve_layers(
         if !enabled.iter().any(|enabled| enabled == name) {
             return Err(invalid_arg(
                 "layers",
-                &format!(
+                format!(
                     "copper layer '{name}' is not enabled on this board; enabled copper layers \
                      are {}",
                     enabled.join(", ")
@@ -607,7 +607,7 @@ fn build_plan(
         let Some(polygon) = circle_polygon(at, radius, request.max_error_mm * 1e6) else {
             return Ok(Err(invalid_arg(
                 "max_error_mm",
-                &format!(
+                format!(
                     "no polygon of up to {MAX_VERTICES} vertices on the micrometre grid stays \
                      within {} mm of a {} mm circle",
                     request.max_error_mm,
@@ -755,7 +755,7 @@ async fn handle_add_fastener_keepouts(
 ) -> anyhow::Result<CallToolResult> {
     let board_path = match get_path(args, "board") {
         Ok(path) => path,
-        Err(error) => return Ok(invalid_arg("board", &error.to_string())),
+        Err(error) => return Ok(invalid_arg("board", error.to_string())),
     };
     let dry_run = match opt_bool_flag(args, "dry_run") {
         Ok(value) => value.unwrap_or(true),

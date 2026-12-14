@@ -1,9 +1,9 @@
 //! KiCad footprint and symbol library table resolution, listing, and registration.
 
-use super::footprint_ops::{escape_library_string, invalid_library_argument};
+use super::footprint_ops::escape_library_string;
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::{get_path, require_str, ToolContext};
+use crate::tools::{get_path, invalid_arg, require_str, ToolContext};
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
 use copperpour_sexp::writer::{
     apply_edits, find_balanced_block, find_block_starts, find_direct_child_blocks,
@@ -791,7 +791,7 @@ pub async fn handle_register_footprint_library<F: crate::tools::ContextFlavor>(
         Some(value) => match value.as_bool() {
             Some(value) => value,
             None => {
-                return Ok(invalid_library_argument(
+                return Ok(invalid_arg(
                     "replace_existing",
                     "must be a boolean when supplied",
                 ))
@@ -1120,7 +1120,7 @@ pub async fn handle_register_symbol_library<F: crate::tools::ContextFlavor>(
         Some(value) => match value.as_bool() {
             Some(value) => value,
             None => {
-                return Ok(invalid_library_argument(
+                return Ok(invalid_arg(
                     "replace_existing",
                     "must be a boolean when supplied",
                 ))
@@ -1317,9 +1317,7 @@ impl LibTableEditError {
     /// as an `invalid_argument` for the content refusals.
     fn refusal(&self) -> CallToolResult {
         match self {
-            Self::InvalidArgument { field, reason } => {
-                invalid_library_argument(field, reason.clone())
-            }
+            Self::InvalidArgument { field, reason } => invalid_arg(field, reason.clone()),
             Self::Refusal(refusal) => refusal.clone(),
         }
     }

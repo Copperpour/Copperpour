@@ -284,7 +284,7 @@ fn refuse_impossible_dimensions(
     if let Some(width) = resolved("track_width").filter(|w| *w <= 0.0) {
         return Some(invalid_arg(
             "trace_width",
-            &format!(
+            format!(
                 "the class would have a track width of {width} mm; it must be greater than zero"
             ),
         ));
@@ -292,13 +292,13 @@ fn refuse_impossible_dimensions(
     if let Some(clearance) = resolved("clearance").filter(|c| *c < 0.0) {
         return Some(invalid_arg(
             "clearance",
-            &format!("the class would have a clearance of {clearance} mm; it must not be negative"),
+            format!("the class would have a clearance of {clearance} mm; it must not be negative"),
         ));
     }
     match (resolved("via_drill"), resolved("via_diameter")) {
         (Some(drill), Some(diameter)) if drill >= diameter => Some(invalid_arg(
             "via_drill",
-            &format!(
+            format!(
                 "the class would have a {drill} mm via drill in a {diameter} mm via; \
                  pass a smaller via_drill or a larger via_diameter"
             ),

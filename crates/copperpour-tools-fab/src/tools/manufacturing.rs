@@ -5,7 +5,7 @@
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{get_path, ToolContext, ToolDef};
+use crate::tools::{get_path, invalid_arg, ToolContext, ToolDef};
 use anyhow::Context;
 use serde_json::json;
 use std::path::PathBuf;
@@ -291,14 +291,14 @@ pub(crate) async fn build_package(
             "units" => "position_units",
             other => other,
         };
-        return Ok(Err(invalid_manufacturing_argument(public_field, reason)));
+        return Ok(Err(invalid_arg(public_field, reason)));
     }
     if let Err((field, reason)) = assembly.check_arguments(
         include_assembly,
         position_units,
         jlcpcb_cpl_corrections_path.is_some(),
     ) {
-        return Ok(Err(invalid_manufacturing_argument(field, reason)));
+        return Ok(Err(invalid_arg(field, reason)));
     }
 
     // Establish native geometry before creating/publishing any output. Keep the
@@ -876,7 +876,7 @@ async fn handle_generate_jlcpcb_order_link(
     let skip_drc = args["skip_drc"].as_bool().unwrap_or(false);
     let schematic = args["schematic"].as_str().map(PathBuf::from);
     if include_assembly && schematic.is_none() {
-        return Ok(invalid_manufacturing_argument(
+        return Ok(invalid_arg(
             "schematic",
             "assembly needs the schematic for its BOM; pass it, or include_assembly: false for a PCB-only order",
         ));
@@ -1230,17 +1230,6 @@ fn midpoint_failure(error: copperpour_ipc::IpcFailure) -> CallToolResult {
     }
 }
 
-fn invalid_manufacturing_argument(field: &str, reason: impl Into<String>) -> CallToolResult {
-    let reason = reason.into();
-    CallToolResult::error_kind(
-        crate::mcp::error::ToolErrorKind::InvalidArgument {
-            field: field.to_string(),
-            reason: reason.clone(),
-        },
-        format!("Argument '{field}' is invalid: {reason}"),
-    )
-}
-
 async fn handle_validate_for_manufacturing(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
@@ -1258,7 +1247,7 @@ async fn handle_validate_for_manufacturing(
             |error| anyhow::anyhow!("could not resolve report destination {output}: {error}"),
         )?
     {
-        return Ok(invalid_manufacturing_argument(
+        return Ok(invalid_arg(
             "output",
             "destination overlaps the board or its project or custom-rules file, is a \
                  schematic file or a directory, has a non-directory ancestor, or cannot be \

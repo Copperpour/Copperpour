@@ -99,7 +99,7 @@ fn opt_nonempty_str_list(
         let repeated: Vec<&str> = repeated.into_iter().collect();
         return Err(invalid_arg(
             field,
-            &format!("listed more than once: {}", repeated.join(", ")),
+            format!("listed more than once: {}", repeated.join(", ")),
         ));
     }
     Ok(Some(listed))
@@ -128,7 +128,7 @@ fn scope_pads(
         if !absent.is_empty() {
             return Err(invalid_arg(
                 "pad_numbers",
-                &format!("not on {reference}: {}", absent.join(", ")),
+                format!("not on {reference}: {}", absent.join(", ")),
             ));
         }
     }
@@ -137,7 +137,7 @@ fn scope_pads(
         if !absent.is_empty() {
             return Err(invalid_arg(
                 "nets",
-                &format!("no pad of {reference} is on: {}", absent.join(", ")),
+                format!("no pad of {reference} is on: {}", absent.join(", ")),
             ));
         }
     }
@@ -496,7 +496,7 @@ pub(super) async fn handle_get_component_list(
         if !missing.is_empty() {
             return Ok(invalid_arg(
                 "references",
-                &format!("not on this board: {}", missing.join(", ")),
+                format!("not on this board: {}", missing.join(", ")),
             ));
         }
     }
@@ -512,7 +512,7 @@ pub(super) async fn handle_get_component_list(
     {
         return Ok(invalid_arg(
             "sheet_name",
-            &format!("no footprint on this board is on {sheet_name} or a sheet below it"),
+            format!("no footprint on this board is on {sheet_name} or a sheet below it"),
         ));
     }
     let items: Vec<serde_json::Value> = fps

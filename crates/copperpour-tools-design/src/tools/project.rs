@@ -566,7 +566,7 @@ async fn handle_get_project_info(
         {
             return Ok(invalid_arg(
                 "path",
-                &format!(
+                format!(
                     "expected a .kicad_pro project file, got a directory: '{}'",
                     path.display()
                 ),

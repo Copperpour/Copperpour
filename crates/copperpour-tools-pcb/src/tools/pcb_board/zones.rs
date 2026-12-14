@@ -45,7 +45,7 @@ impl PadConnection {
                 "none" => Ok(Self::None),
                 other => Err(invalid_arg(
                     "pad_connection",
-                    &format!(
+                    format!(
                         "Unknown pad_connection '{other}'. Expected 'solid', 'thermal', \
                          'thermal_pth' or 'none'."
                     ),
@@ -138,7 +138,7 @@ impl IslandRemoval {
                 "area" => Ok(Self::Area),
                 other => Err(invalid_arg(
                     "island_removal",
-                    &format!("unknown value '{other}'; expected 'always', 'never' or 'area'"),
+                    format!("unknown value '{other}'; expected 'always', 'never' or 'area'"),
                 )),
             },
             _ => Err(invalid_arg(
@@ -234,7 +234,7 @@ impl ZoneFill {
             {
                 return Err(invalid_arg(
                     "thermal_spoke_width",
-                    &format!(
+                    format!(
                         "{width} mm is narrower than min_width ({min_width} mm); KiCad's fill \
                          draws no spoke narrower than a zone's minimum width. Pass a \
                          thermal_spoke_width of at least min_width."
@@ -251,7 +251,7 @@ impl ZoneFill {
                 _ => {
                     return Err(invalid_arg(
                         "min_island_area_mm2",
-                        &format!(
+                        format!(
                             "must be a number of mm² from 0 to {MAX_MIN_ISLAND_AREA_MM2}, the \
                              largest island area a KiCad board file holds"
                         ),
@@ -408,7 +408,7 @@ fn optional_non_negative_mm(
                 return Err(invalid_arg(field, "must be zero or greater"));
             }
             if board_coordinate_nm(v).is_none() {
-                return Err(invalid_arg(field, &beyond_board_limit(v)));
+                return Err(invalid_arg(field, beyond_board_limit(v)));
             }
             Ok(Some(v))
         }
@@ -531,7 +531,7 @@ pub(crate) async fn add_zone_impl(
                 .as_f64()
                 .ok_or_else(|| invalid_arg(&field, "missing or not a number"))?;
             let nm = board_coordinate_nm(mm)
-                .ok_or_else(|| invalid_arg(&field, &beyond_board_limit(mm)))?;
+                .ok_or_else(|| invalid_arg(&field, beyond_board_limit(mm)))?;
             Ok((mm, nm))
         };
         let (x, x_nm) = match coordinate("x") {
@@ -644,7 +644,7 @@ pub(crate) async fn add_zone_impl(
         BoardWrite::Ipc(Err(enabled)) => {
             return Ok(crate::tools::invalid_arg(
                 "layer",
-                &format!(
+                format!(
                     "layer '{layer}' is not enabled on the board; enabled: {}",
                     enabled.join(", ")
                 ),

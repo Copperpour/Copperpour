@@ -166,7 +166,7 @@ fn library_kind(path: &Path) -> Result<Kind, CallToolResult> {
     } else {
         Err(invalid_arg(
             "library_path",
-            &format!(
+            format!(
                 "'{}' is neither a .kicad_sym file nor a .pretty directory",
                 path.display()
             ),
@@ -1478,7 +1478,7 @@ async fn handle_upgrade_library<F: crate::tools::ContextFlavor>(
     if files.is_empty() {
         return Ok(invalid_arg(
             "library_path",
-            &format!("'{}' holds no .kicad_mod footprint", path.display()),
+            format!("'{}' holds no .kicad_mod footprint", path.display()),
         ));
     }
     // kicad-cli refuses a whole library it cannot load and names no file

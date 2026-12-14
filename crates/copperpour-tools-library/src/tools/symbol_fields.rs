@@ -240,7 +240,7 @@ pub fn parse_symbol_fields(args: &serde_json::Value) -> Result<SymbolFields, Cal
     {
         return Err(invalid_arg(
             "fp_filters",
-            &format!("'{bad}' must be one non-empty pattern without whitespace"),
+            format!("'{bad}' must be one non-empty pattern without whitespace"),
         ));
     }
     let mut custom = Vec::new();
@@ -261,7 +261,7 @@ pub fn parse_symbol_fields(args: &serde_json::Value) -> Result<SymbolFields, Cal
                 if let Some(owner) = reserved_owner(name) {
                     return Err(invalid_arg(
                         &field,
-                        &format!("'{name}' is not a custom field; {owner}"),
+                        format!("'{name}' is not a custom field; {owner}"),
                     ));
                 }
                 let value = value
@@ -339,7 +339,7 @@ pub fn parse_mandatory_fields(
     {
         return Err(invalid_arg(
             "reference_prefix",
-            &format!(
+            format!(
                 "'{reference}' has no prefix once trailing digits and '?' are removed, and \
                      KiCad refuses such a Reference: references must start with a letter"
             ),
@@ -583,13 +583,13 @@ fn parse_rename_fields(
         if let Some((other, _)) = renames[..index].iter().find(|(_, earlier)| earlier == new) {
             return Err(invalid_arg(
                 &field,
-                &format!("'{new}' is also the new name of '{other}'; a symbol carries one field per name"),
+                format!("'{new}' is also the new name of '{other}'; a symbol carries one field per name"),
             ));
         }
         if new != old && renames.iter().any(|(current, _)| current == new) {
             return Err(invalid_arg(
                 &field,
-                &format!(
+                format!(
                     "'{new}' is also a current name in rename_fields; a chain or swap of names \
                      takes one call per step"
                 ),
@@ -1105,7 +1105,7 @@ fn prepare_edit(
         if exact(&properties, new).is_some() {
             return Err(invalid_arg(
                 &argument,
-                &format!(
+                format!(
                     "symbol '{symbol}' already has a field '{new}', and KiCad refuses a field \
                      name already in use"
                 ),
@@ -1233,7 +1233,7 @@ fn set_flags(
     if let Some(parent) = parent {
         return Err(invalid_arg(
             flags[0].0,
-            &format!(
+            format!(
                 "symbol '{symbol}' extends '{parent}'; KiCad keeps these attributes on the root \
                  symbol only and a derived symbol takes them from its parent, so set them there"
             ),
@@ -1459,7 +1459,7 @@ fn place_fields(
                 .join(", ");
             return Err(invalid_arg(
                 &format!("field_placements.{name}"),
-                &format!("symbol '{symbol}' has no field '{name}'; its fields are {names}"),
+                format!("symbol '{symbol}' has no field '{name}'; its fields are {names}"),
             ));
         };
         let layout = field_layout(text, property.block).map_err(|reason| {
@@ -1574,7 +1574,7 @@ fn reorder_fields(
     if let Some(missing) = order.iter().find(|name| !previous.contains(name)) {
         return Err(invalid_arg(
             "field_order",
-            &format!(
+            format!(
                 "symbol '{symbol}' has no custom field '{missing}'; its custom fields are {}",
                 if previous.is_empty() {
                     "none".to_string()
@@ -1661,7 +1661,7 @@ pub(super) fn symbol_block(source: &str, symbol: &str) -> Result<(usize, usize),
         [block] => Ok(*block),
         [] => Err(invalid_arg(
             "symbol_name",
-            &format!("no symbol named '{symbol}' in the library"),
+            format!("no symbol named '{symbol}' in the library"),
         )),
         _ => Err(CallToolResult::error_kind(
             ToolErrorKind::AmbiguousTarget {

@@ -95,7 +95,7 @@ async fn handle_rename_symbol<F: crate::tools::ContextFlavor>(
     if let Some(taken) = super::symbol_derive::named(&library, &new_name) {
         return Ok(invalid_arg(
             "new_name",
-            &format!(
+            format!(
                 "a symbol {} is already in the library; rename_symbol does not overwrite one",
                 quoted_as_stored(&new_name, &taken.name)
             ),

@@ -244,7 +244,7 @@ impl Request {
             {
                 return Err(invalid_arg(
                     &format!("constraints[{index}].{key}"),
-                    &format!(
+                    format!(
                         "{kind} takes no min, opt or max; KiCad reads only the rule's severity"
                     ),
                 ));
@@ -266,7 +266,7 @@ impl Request {
                 if items.is_none() {
                     return Err(invalid_arg(
                         &format!("constraints[{index}].items"),
-                        &format!(
+                        format!(
                             "disallow needs items, one or more of the item types it disallows: {}",
                             DISALLOW_ITEMS.join(", ")
                         ),
@@ -275,7 +275,7 @@ impl Request {
             } else if items.is_some() {
                 return Err(invalid_arg(
                     &format!("constraints[{index}].items"),
-                    &format!("{kind} takes no items; only disallow does"),
+                    format!("{kind} takes no items; only disallow does"),
                 ));
             }
             constraints.push(Constraint {

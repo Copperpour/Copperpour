@@ -1092,7 +1092,7 @@ pub(super) async fn handle_batch_rotate_labels(
         if let Some(first) = turned.iter().position(|&start| start == turn.start) {
             return Ok(crate::tools::invalid_arg(
                 &format!("labels[{i}]"),
-                &format!("names the same label as labels[{first}]"),
+                format!("names the same label as labels[{first}]"),
             ));
         }
         turned.push(turn.start);

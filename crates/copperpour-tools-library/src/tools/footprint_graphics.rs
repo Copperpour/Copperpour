@@ -1,7 +1,7 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::{ToolContext, ToolDef};
+use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::writer::{
     apply_edits, find_balanced_block, find_block_with_leading_whitespace, find_direct_child_blocks,
@@ -187,13 +187,13 @@ pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
 
 fn parse_selector(args: &serde_json::Value) -> Result<GraphicsSelector<'_>, CallToolResult> {
     let Some(obj) = args.get("selector").and_then(serde_json::Value::as_object) else {
-        return Err(invalid_result("selector", "missing or not an object"));
+        return Err(invalid_arg("selector", "missing or not an object"));
     };
     if let Some(unknown) = obj
         .keys()
         .find(|key| !matches!(key.as_str(), "layer" | "item_id"))
     {
-        return Err(invalid_result(
+        return Err(invalid_arg(
             &format!("selector.{unknown}"),
             "unknown selector key",
         ));
@@ -201,29 +201,26 @@ fn parse_selector(args: &serde_json::Value) -> Result<GraphicsSelector<'_>, Call
     let has_layer = obj.contains_key("layer");
     let has_item_id = obj.contains_key("item_id");
     match (has_layer, has_item_id) {
-        (true, true) => Err(invalid_result(
+        (true, true) => Err(invalid_arg(
             "selector",
             "specify either 'layer' or 'item_id', not both",
         )),
-        (false, false) => Err(invalid_result(
+        (false, false) => Err(invalid_arg(
             "selector",
             "must specify either 'layer' or 'item_id'",
         )),
         (true, false) => {
             let Some(layer) = obj["layer"].as_str() else {
-                return Err(invalid_result("selector.layer", "missing or not a string"));
+                return Err(invalid_arg("selector.layer", "missing or not a string"));
             };
             Ok(GraphicsSelector::Layer(layer))
         }
         (false, true) => {
             let Some(item_id) = obj["item_id"].as_str() else {
-                return Err(invalid_result(
-                    "selector.item_id",
-                    "missing or not a string",
-                ));
+                return Err(invalid_arg("selector.item_id", "missing or not a string"));
             };
             if item_id.trim().is_empty() {
-                return Err(invalid_result("selector.item_id", "must not be empty"));
+                return Err(invalid_arg("selector.item_id", "must not be empty"));
             }
             Ok(GraphicsSelector::ItemId(item_id))
         }
@@ -238,10 +235,10 @@ pub async fn handle_set_footprint_graphics<F: crate::tools::ContextFlavor>(
         .as_str()
         .map(std::path::PathBuf::from)
     else {
-        return Ok(invalid_result("footprint_path", "missing or not a string"));
+        return Ok(invalid_arg("footprint_path", "missing or not a string"));
     };
     if path.extension().and_then(|extension| extension.to_str()) != Some("kicad_mod") {
-        return Ok(invalid_result("footprint_path", "must end in .kicad_mod"));
+        return Ok(invalid_arg("footprint_path", "must end in .kicad_mod"));
     }
     let metadata = match std::fs::metadata(&path) {
         Ok(metadata) => metadata,
@@ -254,7 +251,7 @@ pub async fn handle_set_footprint_graphics<F: crate::tools::ContextFlavor>(
         Err(error) => return Err(error.into()),
     };
     if !metadata.is_file() {
-        return Ok(invalid_result("footprint_path", "must name a regular file"));
+        return Ok(invalid_arg("footprint_path", "must name a regular file"));
     }
 
     let selector = match parse_selector(args) {
@@ -263,10 +260,10 @@ pub async fn handle_set_footprint_graphics<F: crate::tools::ContextFlavor>(
     };
     let mode: GraphicsMode = match serde_json::from_value(args["mode"].clone()) {
         Ok(mode) => mode,
-        Err(error) => return Ok(invalid_result("mode", error.to_string())),
+        Err(error) => return Ok(invalid_arg("mode", error.to_string())),
     };
     if matches!(selector, GraphicsSelector::ItemId(_)) && matches!(mode, GraphicsMode::Append) {
-        return Ok(invalid_result(
+        return Ok(invalid_arg(
             "mode",
             "append is not supported with selector.item_id; use replace or delete",
         ));
@@ -275,7 +272,7 @@ pub async fn handle_set_footprint_graphics<F: crate::tools::ContextFlavor>(
         match args.get("graphics") {
             Some(value) if value.as_array().is_some_and(Vec::is_empty) => Vec::new(),
             Some(_) => {
-                return Ok(invalid_result(
+                return Ok(invalid_arg(
                     "graphics",
                     "must be omitted or empty in delete mode",
                 ));
@@ -284,7 +281,7 @@ pub async fn handle_set_footprint_graphics<F: crate::tools::ContextFlavor>(
         }
     } else {
         let Some(value) = args.get("graphics") else {
-            return Ok(invalid_result(
+            return Ok(invalid_arg(
                 "graphics",
                 "is required for append and replace modes",
             ));
@@ -292,12 +289,12 @@ pub async fn handle_set_footprint_graphics<F: crate::tools::ContextFlavor>(
         match parse_graphics(value) {
             Ok(graphics) if !graphics.is_empty() => graphics,
             Ok(_) => {
-                return Ok(invalid_result(
+                return Ok(invalid_arg(
                     "graphics",
                     "must contain at least one primitive",
                 ));
             }
-            Err(reason) => return Ok(invalid_result("graphics", reason)),
+            Err(reason) => return Ok(invalid_arg("graphics", reason)),
         }
     };
 
@@ -353,7 +350,7 @@ fn apply_graphics_change(
     let prepared = match prepare_mutation(source, selector, mode, graphics) {
         Ok(prepared) => prepared,
         Err(FootprintGraphicsError::InvalidArgument { field, reason }) => {
-            return Ok(Err(invalid_result(&field, reason)));
+            return Ok(Err(invalid_arg(&field, reason)));
         }
         Err(FootprintGraphicsError::Conflict(reason)) => {
             return Ok(Err(conflict_result(path, reason)));
@@ -379,17 +376,6 @@ fn apply_graphics_change(
     }
 
     Ok(Ok(prepared))
-}
-
-fn invalid_result(field: &str, reason: impl Into<String>) -> CallToolResult {
-    let reason = reason.into();
-    CallToolResult::error_kind(
-        ToolErrorKind::InvalidArgument {
-            field: field.to_string(),
-            reason: reason.clone(),
-        },
-        format!("Argument '{field}' is invalid: {reason}"),
-    )
 }
 
 fn conflict_result(path: &std::path::Path, reason: impl Into<String>) -> CallToolResult {

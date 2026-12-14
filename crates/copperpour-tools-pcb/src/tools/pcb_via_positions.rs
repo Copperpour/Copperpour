@@ -83,7 +83,7 @@ fn coordinate(args: &Value, field: &str) -> Refusal<i64> {
     if (mm * 1e6).round().abs() > LIMIT as f64 {
         return Err(invalid_arg(
             field,
-            &format!(
+            format!(
                 "must be a finite board coordinate within ±{} mm",
                 nm_to_mm(LIMIT)
             ),

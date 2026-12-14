@@ -240,13 +240,7 @@ fn extract_result_message(result: &CallToolResult, capture: ToolFailureCapture) 
 /// An `invalid_argument` refusal for `field`.
 fn invalid_argument(field: &str, reason: &str) -> (CallToolResult, CallStatus, Option<String>) {
     (
-        CallToolResult::error_kind(
-            ToolErrorKind::InvalidArgument {
-                field: field.to_string(),
-                reason: reason.to_string(),
-            },
-            format!("Argument '{field}' is invalid: {reason}"),
-        ),
+        crate::tools::invalid_arg(field, reason),
         CallStatus::Error,
         Some("invalid_argument".to_string()),
     )
@@ -821,18 +815,7 @@ impl<F: ContextFlavor> McpHandler<F> {
         args: &Value,
     ) -> (CallToolResult, CallStatus, Option<String>) {
         if let Some(missing) = first_missing_required(&tool_def.input_schema, args) {
-            let reason = "missing".to_string();
-            return (
-                CallToolResult::error_kind(
-                    ToolErrorKind::InvalidArgument {
-                        field: missing.clone(),
-                        reason: reason.clone(),
-                    },
-                    format!("Argument '{missing}' is invalid: {reason}"),
-                ),
-                CallStatus::Error,
-                Some("invalid_argument".to_string()),
-            );
+            return invalid_argument(&missing, "missing");
         }
         if let Err(error) = tool_def.input_validator.validate(args) {
             return schema_argument_error(&tool_def.input_schema, &error);
@@ -851,21 +834,8 @@ impl<F: ContextFlavor> McpHandler<F> {
             // call sites — so it carries the distinction in the error chain
             // instead, and this is where it is read back out (#194).
             Err(e) if crate::tools::MissingArgument::field_in(&e).is_some() => {
-                let field = crate::tools::MissingArgument::field_in(&e)
-                    .expect("guard matched")
-                    .to_string();
-                let reason = "missing or not a string".to_string();
-                (
-                    CallToolResult::error_kind(
-                        ToolErrorKind::InvalidArgument {
-                            field: field.clone(),
-                            reason: reason.clone(),
-                        },
-                        format!("Argument '{field}' is invalid: {reason}"),
-                    ),
-                    CallStatus::Error,
-                    Some("invalid_argument".to_string()),
-                )
+                let field = crate::tools::MissingArgument::field_in(&e).expect("guard matched");
+                invalid_argument(field, "missing or not a string")
             }
             // The write replaced the file, so whatever the handler made of
             // the error, the caller must reload before retrying (#418).

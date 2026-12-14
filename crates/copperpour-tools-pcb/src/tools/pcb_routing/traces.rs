@@ -347,14 +347,14 @@ pub(super) async fn handle_modify_trace(
         ),
         IpcTraceModify::LayerNotOnBoard { copper } => invalid_arg(
             "layer",
-            &format!(
+            format!(
                 "the board has no copper layer '{layer}'; it has {}. {unchanged}",
                 copper.join(", ")
             ),
         ),
         IpcTraceModify::UnknownNet => invalid_arg(
             "net_name",
-            &format!("the board has no net '{net_name}'. {unchanged}"),
+            format!("the board has no net '{net_name}'. {unchanged}"),
         ),
         // A live edit, not a file one: the saved board was never touched.
         IpcTraceModify::Unproven(reason) => crate::tools::ipc_uncertain_result(&format!(
@@ -378,7 +378,7 @@ pub(super) async fn handle_route_diff_pair(
     if net_neg == net_pos {
         return Ok(invalid_arg(
             "net_neg",
-            &format!("must differ from net_pos ('{net_pos}'). The board is unchanged."),
+            format!("must differ from net_pos ('{net_pos}'). The board is unchanged."),
         ));
     }
     let layer = match crate::tools::pcb_board::copper_layer_arg(args, Some("F.Cu")) {

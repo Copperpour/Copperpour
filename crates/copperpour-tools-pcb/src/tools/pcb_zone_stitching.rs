@@ -3536,7 +3536,7 @@ fn isolation(model: &Model, group: &Group, net: &str) -> Value {
 /// The board argument, resolved: a path that does not resolve is
 /// `file_not_found`, and one that is not a regular file is `invalid_argument`.
 fn canonical_board(args: &Value) -> Result<PathBuf, CallToolResult> {
-    let path = get_path(args, "board").map_err(|error| invalid_arg("board", &error.to_string()))?;
+    let path = get_path(args, "board").map_err(|error| invalid_arg("board", error.to_string()))?;
     let resolved = path.canonicalize().map_err(|error| {
         CallToolResult::error_kind(
             ToolErrorKind::file_not_found(&path),
@@ -3546,7 +3546,7 @@ fn canonical_board(args: &Value) -> Result<PathBuf, CallToolResult> {
     if !resolved.is_file() {
         return Err(invalid_arg(
             "board",
-            &format!(
+            format!(
                 "expected a .kicad_pcb file, got a directory or other non-regular file: '{}'",
                 path.display()
             ),

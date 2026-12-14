@@ -280,11 +280,11 @@ fn footprint_rectangle(path: &Path) -> Result<([f64; 2], [f64; 2], Value), CallT
             ));
         }
     };
-    let root = parse_sexp(&text).map_err(|e| invalid_arg("footprint_path", &e.to_string()))?;
+    let root = parse_sexp(&text).map_err(|e| invalid_arg("footprint_path", e.to_string()))?;
     if root.head() != Some("footprint") {
         return Err(invalid_arg(
             "footprint_path",
-            &crate::tools::footprint_root_reason(root.head()),
+            crate::tools::footprint_root_reason(root.head()),
         ));
     }
     for layer in ["F.Fab", "F.CrtYd"] {

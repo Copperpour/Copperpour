@@ -94,7 +94,7 @@ fn parse_new_pin(args: &serde_json::Value) -> Result<NewPin, CallToolResult> {
         Some(angle) => {
             return Err(invalid_arg(
                 "angle",
-                &format!("{angle} is not one of 0, 90, 180, 270, the directions KiCad reads"),
+                format!("{angle} is not one of 0, 90, 180, 270, the directions KiCad reads"),
             ))
         }
     };
@@ -186,7 +186,7 @@ fn prepare_add(
     if let Some(parent) = extends(source, start, end) {
         return Err(invalid_arg(
             "symbol_name",
-            &format!(
+            format!(
                 "symbol '{symbol}' extends '{parent}', whose pins it uses; add the pin to \
                  '{parent}'"
             ),
@@ -205,7 +205,7 @@ fn prepare_add(
     }) {
         return Err(invalid_arg(
             "number",
-            &format!(
+            format!(
                 "pin '{}' in {} of symbol '{symbol}' already stands for number '{shared}', so \
                  KiCad's symbol checker would report the two as duplicates",
                 other.number,
@@ -236,7 +236,7 @@ fn prepare_add(
             .collect();
         return Err(invalid_arg(
             "unit",
-            &format!(
+            format!(
                 "symbol '{symbol}' draws no unit {} body style {}; it draws {}. add_symbol_pin \
                  adds to a unit and body style the symbol already has",
                 pin.unit,

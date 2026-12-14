@@ -60,7 +60,7 @@ pub(super) async fn handle_add_component_annotation(
         if is_dnp_property(&key) {
             return Ok(crate::tools::invalid_arg(
                 "key",
-                &format!(
+                format!(
                     "{} on edit_schematic_component, not as an annotation",
                     dnp_property_refusal(&key)
                 ),

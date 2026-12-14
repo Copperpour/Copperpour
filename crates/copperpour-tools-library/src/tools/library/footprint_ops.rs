@@ -1,11 +1,10 @@
 //! Footprint creation and pad editing tools (`create_footprint`, `edit_footprint_pad`).
 
 use super::{footprint_drill_sexp, parse_drill_offset_request, DrillOffsetRequest};
-use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::footprint_kicad10;
 use crate::tools::solder_margins;
-use crate::tools::{get_path, require_array, require_str, ToolContext};
+use crate::tools::{get_path, invalid_arg, require_array, require_str, ToolContext};
 use copperpour_ipc::builders::mm_to_nm;
 use copperpour_sexp::bounds::{pad_bbox, Bbox};
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
@@ -694,7 +693,7 @@ pub async fn create_footprint_with_source(
         Some(value) => match value.as_bool() {
             Some(value) => value,
             None => {
-                return Ok(invalid_library_argument(
+                return Ok(invalid_arg(
                     "replace_existing",
                     "must be a boolean when supplied",
                 ))
@@ -709,7 +708,7 @@ pub async fn create_footprint_with_source(
             Some("pin1_only") => Silkscreen::Pin1Only,
             Some("none") => Silkscreen::None,
             _ => {
-                return Ok(invalid_library_argument(
+                return Ok(invalid_arg(
                     "silkscreen",
                     "must be outline, pin1_only, or none",
                 ));
@@ -1047,14 +1046,11 @@ pub async fn create_footprint_with_source(
 fn validate_footprint_pad_items(pads: &[serde_json::Value]) -> Result<(), CallToolResult> {
     for (index, pad) in pads.iter().enumerate() {
         if !pad.is_object() {
-            return Err(invalid_library_argument(
-                &format!("pads[{index}]"),
-                "must be an object",
-            ));
+            return Err(invalid_arg(&format!("pads[{index}]"), "must be an object"));
         }
         for field in ["number", "type", "shape"] {
             if pad[field].as_str().is_none() {
-                return Err(invalid_library_argument(
+                return Err(invalid_arg(
                     &format!("pads[{index}].{field}"),
                     "missing or not a string",
                 ));
@@ -1062,7 +1058,7 @@ fn validate_footprint_pad_items(pads: &[serde_json::Value]) -> Result<(), CallTo
         }
         for field in ["x", "y", "width", "height"] {
             if pad[field].as_f64().is_none() {
-                return Err(invalid_library_argument(
+                return Err(invalid_arg(
                     &format!("pads[{index}].{field}"),
                     "missing or not a number",
                 ));
@@ -1072,22 +1068,19 @@ fn validate_footprint_pad_items(pads: &[serde_json::Value]) -> Result<(), CallTo
             Some(value) => match parse_drill_offset_request(value) {
                 Ok(DrillOffsetRequest::Set { x, y }) => Some((x, y)),
                 Ok(DrillOffsetRequest::Clear) => {
-                    return Err(invalid_library_argument(
+                    return Err(invalid_arg(
                         &format!("pads[{index}].drill_offset"),
                         "\"none\" removes a saved offset; create_footprint has nothing to clear",
                     ));
                 }
                 Err(reason) => {
-                    return Err(invalid_library_argument(
-                        &format!("pads[{index}].drill_offset"),
-                        reason,
-                    ));
+                    return Err(invalid_arg(&format!("pads[{index}].drill_offset"), reason));
                 }
             },
             None => None,
         };
         if drill_offset.is_some() && pad.get("drill").is_none() {
-            return Err(invalid_library_argument(
+            return Err(invalid_arg(
                 &format!("pads[{index}].drill_offset"),
                 "requires a drill",
             ));
@@ -1101,10 +1094,7 @@ fn validate_footprint_pad_items(pads: &[serde_json::Value]) -> Result<(), CallTo
                 pad["height"].as_f64().expect("validated"),
             )
             .map_err(|refusal| {
-                invalid_library_argument(
-                    &format!("pads[{index}].{}", refusal.field),
-                    refusal.reason,
-                )
+                invalid_arg(&format!("pads[{index}].{}", refusal.field), refusal.reason)
             })?;
         }
         let shape = pad["shape"].as_str().expect("validated");
@@ -1113,7 +1103,7 @@ fn validate_footprint_pad_items(pads: &[serde_json::Value]) -> Result<(), CallTo
             pad.get("custom_shape").filter(|value| !value.is_null()),
         ) {
             ("custom", None) => {
-                return Err(invalid_library_argument(
+                return Err(invalid_arg(
                     &format!("pads[{index}].custom_shape"),
                     "shape 'custom' needs custom_shape, the pad's anchor and primitives",
                 ))
@@ -1127,11 +1117,11 @@ fn validate_footprint_pad_items(pads: &[serde_json::Value]) -> Result<(), CallTo
                     } else {
                         format!("pads[{index}].custom_shape.{field}")
                     };
-                    return Err(invalid_library_argument(&field, reason));
+                    return Err(invalid_arg(&field, reason));
                 }
             }
             (other, Some(_)) => {
-                return Err(invalid_library_argument(
+                return Err(invalid_arg(
                     &format!("pads[{index}].custom_shape"),
                     format!("applies to a custom pad, but shape is '{other}'"),
                 ))
@@ -1143,7 +1133,7 @@ fn validate_footprint_pad_items(pads: &[serde_json::Value]) -> Result<(), CallTo
             .filter(|value| !value.is_null())
             && let Err(reason) = PadFabricationProperty::from_argument(value)
         {
-            return Err(invalid_library_argument(
+            return Err(invalid_arg(
                 &format!("pads[{index}].fabrication_property"),
                 reason,
             ));
@@ -1165,24 +1155,14 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
         None | Some(serde_json::Value::Null) => None,
         Some(value) => match value.as_str() {
             Some(number) => Some(number),
-            None => {
-                return Ok(invalid_library_argument(
-                    "new_number",
-                    "must be a string when supplied",
-                ))
-            }
+            None => return Ok(invalid_arg("new_number", "must be a string when supplied")),
         },
     };
     let match_all = match args.get("match_all") {
         None | Some(serde_json::Value::Null) => false,
         Some(value) => match value.as_bool() {
             Some(match_all) => match_all,
-            None => {
-                return Ok(invalid_library_argument(
-                    "match_all",
-                    "must be a boolean when supplied",
-                ))
-            }
+            None => return Ok(invalid_arg("match_all", "must be a boolean when supplied")),
         },
     };
     let shape = match args.get("shape") {
@@ -1194,7 +1174,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
                 Some(shape)
             }
             Some(shape) => {
-                return Ok(invalid_library_argument(
+                return Ok(invalid_arg(
                     "shape",
                     format!(
                         "unsupported shape '{shape}'; expected circle, rect, oval, roundrect, or custom"
@@ -1202,7 +1182,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
                 ))
             }
             None => {
-                return Ok(invalid_library_argument(
+                return Ok(invalid_arg(
                     "shape",
                     "must be a string when supplied",
                 ))
@@ -1216,7 +1196,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
             Some(name) => match PadZoneConnect::parse(name) {
                 Some(zone_connect) => Some(zone_connect),
                 None => {
-                    return Ok(invalid_library_argument(
+                    return Ok(invalid_arg(
                         "zone_connect",
                         format!(
                             "unsupported zone connection '{name}'; expected inherited, solid, thermal, or none"
@@ -1225,7 +1205,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
                 }
             },
             None => {
-                return Ok(invalid_library_argument(
+                return Ok(invalid_arg(
                     "zone_connect",
                     "must be a string when supplied",
                 ))
@@ -1239,30 +1219,30 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
         .transpose()
     {
         Ok(property) => property,
-        Err(reason) => return Ok(invalid_library_argument("fabrication_property", reason)),
+        Err(reason) => return Ok(invalid_arg("fabrication_property", reason)),
     };
     let margins = match solder_margins::requested(args) {
         Ok(margins) => margins,
-        Err(refusal) => return Ok(invalid_library_argument(refusal.field, refusal.reason)),
+        Err(refusal) => return Ok(invalid_arg(refusal.field, refusal.reason)),
     };
     let drill_offset = match args.get("drill_offset").filter(|value| !value.is_null()) {
         Some(value) => match parse_drill_offset_request(value) {
             Ok(request) => Some(request),
-            Err(reason) => return Ok(invalid_library_argument("drill_offset", reason)),
+            Err(reason) => return Ok(invalid_arg("drill_offset", reason)),
         },
         None => None,
     };
     let roundrect_rratio = match args.get("roundrect_rratio").map(corner_ratio).transpose() {
         Ok(ratio) => ratio,
-        Err(reason) => return Ok(invalid_library_argument("roundrect_rratio", reason)),
+        Err(reason) => return Ok(invalid_arg("roundrect_rratio", reason)),
     };
     let layers = match args.get("layers") {
         None => None,
         Some(value) => match value.as_array().map(|layers| pad_layer_names(layers)) {
             Some(Ok(names)) => Some(kicad_pad_layers(&names)),
-            Some(Err(reason)) => return Ok(invalid_library_argument("layers", reason)),
+            Some(Err(reason)) => return Ok(invalid_arg("layers", reason)),
             None => {
-                return Ok(invalid_library_argument(
+                return Ok(invalid_arg(
                     "layers",
                     "must be an array of layer names when supplied",
                 ))
@@ -1281,18 +1261,18 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
             } else {
                 format!("custom_shape.{field}")
             };
-            return Ok(invalid_library_argument(&field, reason));
+            return Ok(invalid_arg(&field, reason));
         }
     };
     match (shape, &custom_shape) {
         (Some("custom"), None) => {
-            return Ok(invalid_library_argument(
+            return Ok(invalid_arg(
                 "custom_shape",
                 "shape 'custom' needs custom_shape, the pad's anchor and primitives",
             ))
         }
         (Some(shape), Some(_)) if shape != "custom" => {
-            return Ok(invalid_library_argument(
+            return Ok(invalid_arg(
                 "custom_shape",
                 format!("applies to a custom pad, but shape is '{shape}'"),
             ))
@@ -1302,7 +1282,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
     if let (Some(shape), Some(_)) = (shape, roundrect_rratio)
         && shape != "roundrect"
     {
-        return Ok(invalid_library_argument(
+        return Ok(invalid_arg(
             "roundrect_rratio",
             format!("applies to a roundrect pad, but shape is '{shape}'"),
         ));
@@ -1316,10 +1296,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
     if let Ok(metadata) = std::fs::metadata(&path)
         && !metadata.is_file()
     {
-        return Ok(invalid_library_argument(
-            "footprint_path",
-            "must name a regular file",
-        ));
+        return Ok(invalid_arg("footprint_path", "must name a regular file"));
     }
     let content = match crate::tools::read_file_or_refusal(
         &path,
@@ -1332,20 +1309,20 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
     let file_version = match parse_sexp(&content) {
         Ok(root) if root.head() == Some("footprint") => solder_margins::file_version(&root),
         Ok(root) => {
-            return Ok(invalid_library_argument(
+            return Ok(invalid_arg(
                 "footprint_path",
                 crate::tools::footprint_root_reason(root.head()),
             ))
         }
         Err(error) => {
-            return Ok(invalid_library_argument(
+            return Ok(invalid_arg(
                 "footprint_path",
                 format!("footprint is malformed: {error}"),
             ))
         }
     };
     if let Err(refusal) = solder_margins::refuse_zero_in_older_file(file_version, &margins) {
-        return Ok(invalid_library_argument(refusal.field, refusal.reason));
+        return Ok(invalid_arg(refusal.field, refusal.reason));
     }
 
     let mut edits = Vec::new();
@@ -1361,7 +1338,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
     for (start, end) in find_direct_child_blocks(&content, "footprint") {
         let block = &content[start..end];
         let Ok(node) = parse_sexp(block) else {
-            return Ok(invalid_library_argument(
+            return Ok(invalid_arg(
                 "footprint_path",
                 "footprint contains a malformed direct child",
             ));
@@ -1377,7 +1354,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
         // (and chamfered) pads, and primitives only for custom ones.
         let current_shape = node.get(3).and_then(SexpNode::as_str).unwrap_or("?");
         if shape.is_none() && roundrect_rratio.is_some() && current_shape != "roundrect" {
-            return Ok(invalid_library_argument(
+            return Ok(invalid_arg(
                 "roundrect_rratio",
                 format!(
                     "pad '{pad_number}' is {current_shape}, not roundrect; pass shape 'roundrect' to change it"
@@ -1385,7 +1362,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
             ));
         }
         if shape.is_none() && custom_shape.is_some() && current_shape != "custom" {
-            return Ok(invalid_library_argument(
+            return Ok(invalid_arg(
                 "custom_shape",
                 format!(
                     "pad '{pad_number}' is {current_shape}, not custom; pass shape 'custom' to change it"
@@ -1395,7 +1372,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
         let mut edited =
             match edit_footprint_pad_block(block, args, new_number, shape, drill_offset.as_ref()) {
                 Ok(edited) => edited,
-                Err((field, reason)) => return Ok(invalid_library_argument(&field, reason)),
+                Err((field, reason)) => return Ok(invalid_arg(&field, reason)),
             };
         if drill_offset.is_some() {
             let written = parse_sexp(&edited)?;
@@ -1492,7 +1469,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
     }
 
     if matched_count == 0 {
-        return Ok(invalid_library_argument(
+        return Ok(invalid_arg(
             "pad_number",
             format!("pad '{pad_number}' was not found"),
         ));
@@ -1923,17 +1900,6 @@ fn pad_has_round_hole(pad: &SexpNode) -> bool {
     crate::tools::pad_primitives::file_pad_drill(pad)
         .and_then(|drill| drill.size)
         .is_some_and(|size| size.x > 0.0 && size.x == size.y)
-}
-
-pub fn invalid_library_argument(field: &str, reason: impl Into<String>) -> CallToolResult {
-    let reason = reason.into();
-    CallToolResult::error_kind(
-        ToolErrorKind::InvalidArgument {
-            field: field.to_string(),
-            reason: reason.clone(),
-        },
-        format!("Argument '{field}' is invalid: {reason}"),
-    )
 }
 
 pub use copperpour_tool_api::tools::skip_sexp_token;

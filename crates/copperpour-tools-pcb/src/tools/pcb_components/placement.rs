@@ -16,8 +16,8 @@ use crate::tools::pcb_board::{
 };
 use crate::tools::pcb_copper_check::{self, CheckOptions, Checked, PoseRequest};
 use crate::tools::{
-    get_path, require_array, require_f64, require_str, require_u64, with_board_ipc_classified,
-    with_bound_board_ipc_classified, BoardBinding, ToolContext,
+    get_path, invalid_arg, require_array, require_f64, require_str, require_u64,
+    with_board_ipc_classified, with_bound_board_ipc_classified, BoardBinding, ToolContext,
 };
 use anyhow::Context;
 use copperpour_ipc::client::KiCadIpcClient;
@@ -31,28 +31,18 @@ use std::path::Path;
 /// numeric 'x'" on a twelve-vertex courtyard tells the caller nothing about
 /// which vertex to fix.
 pub(super) fn parse_points(value: &serde_json::Value) -> Result<Vec<(f64, f64)>, CallToolResult> {
-    let invalid = |field: &str, reason: String| {
-        CallToolResult::error_kind(
-            crate::mcp::error::ToolErrorKind::InvalidArgument {
-                field: field.to_string(),
-                reason: reason.clone(),
-            },
-            format!("Argument '{field}' is invalid: {reason}"),
-        )
-    };
-
     let array = value
         .as_array()
-        .ok_or_else(|| invalid("points", "missing or not an array of {x, y}".to_string()))?;
+        .ok_or_else(|| invalid_arg("points", "missing or not an array of {x, y}"))?;
 
     let mut points = Vec::with_capacity(array.len());
     for (i, p) in array.iter().enumerate() {
         let x = p["x"]
             .as_f64()
-            .ok_or_else(|| invalid("points", format!("point {i} has no numeric 'x'")))?;
+            .ok_or_else(|| invalid_arg("points", format!("point {i} has no numeric 'x'")))?;
         let y = p["y"]
             .as_f64()
-            .ok_or_else(|| invalid("points", format!("point {i} has no numeric 'y'")))?;
+            .ok_or_else(|| invalid_arg("points", format!("point {i} has no numeric 'y'")))?;
         points.push((x, y));
     }
     Ok(points)
@@ -182,7 +172,7 @@ pub(super) async fn handle_place_component(
         other => {
             return Ok(crate::tools::invalid_arg(
                 "layer",
-                &format!("footprints are placed on F.Cu or B.Cu, got '{other}'"),
+                format!("footprints are placed on F.Cu or B.Cu, got '{other}'"),
             ))
         }
     };
@@ -435,7 +425,7 @@ pub(super) async fn handle_list_board_footprint_graphics(
         other => {
             return Ok(crate::tools::invalid_arg(
                 "coordinates",
-                &format!("must be footprint or board, got {other}"),
+                format!("must be footprint or board, got {other}"),
             ))
         }
     };
@@ -640,24 +630,13 @@ fn closed_board_result(mut fields: serde_json::Value, reason: &NoLiveBoard) -> C
     CallToolResult::json(&fields)
 }
 
-fn invalid_placement(field: String, reason: impl Into<String>) -> CallToolResult {
-    let reason = reason.into();
-    CallToolResult::error_kind(
-        crate::mcp::error::ToolErrorKind::InvalidArgument {
-            field: field.clone(),
-            reason: reason.clone(),
-        },
-        format!("Argument '{field}' is invalid: {reason}"),
-    )
-}
-
 fn parse_component_placements(
     args: &serde_json::Value,
 ) -> Result<Vec<copperpour_ipc::types::IpcFootprintPlacement>, CallToolResult> {
     let values = require_array(args, "placements")?;
     if values.is_empty() {
-        return Err(invalid_placement(
-            "placements".to_string(),
+        return Err(invalid_arg(
+            "placements",
             "must contain at least one placement",
         ));
     }
@@ -667,8 +646,8 @@ fn parse_component_placements(
     for (index, value) in values.iter().enumerate() {
         let field = |name: &str| format!("placements[{index}].{name}");
         let Some(object) = value.as_object() else {
-            return Err(invalid_placement(
-                format!("placements[{index}]"),
+            return Err(invalid_arg(
+                &format!("placements[{index}]"),
                 "must be an object",
             ));
         };
@@ -676,11 +655,11 @@ fn parse_component_placements(
             .get("reference")
             .and_then(serde_json::Value::as_str)
             .filter(|reference| !reference.is_empty())
-            .ok_or_else(|| invalid_placement(field("reference"), "missing or empty"))?
+            .ok_or_else(|| invalid_arg(&field("reference"), "missing or empty"))?
             .to_string();
         if !references.insert(reference.clone()) {
-            return Err(invalid_placement(
-                field("reference"),
+            return Err(invalid_arg(
+                &field("reference"),
                 format!("duplicate footprint reference '{reference}'"),
             ));
         }
@@ -688,7 +667,7 @@ fn parse_component_placements(
             object
                 .get(name)
                 .and_then(serde_json::Value::as_f64)
-                .ok_or_else(|| invalid_placement(field(name), "missing or not a number"))
+                .ok_or_else(|| invalid_arg(&field(name), "missing or not a number"))
         };
         placements.push(copperpour_ipc::types::IpcFootprintPlacement {
             reference,

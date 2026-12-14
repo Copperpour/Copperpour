@@ -234,7 +234,7 @@ fn remove_field_names(args: &serde_json::Value) -> Result<Vec<String>, CallToolR
         if mandatory_field_name(name).is_some() {
             return Err(crate::tools::invalid_arg(
                 "remove_fields",
-                &format!(
+                format!(
                     "'{name}' is one of KiCad's mandatory symbol fields (Reference, Value, \
                      Footprint, Datasheet, Description), which cannot be removed"
                 ),
@@ -244,7 +244,7 @@ fn remove_field_names(args: &serde_json::Value) -> Result<Vec<String>, CallToolR
             if args[argument].get(name).is_some() {
                 return Err(crate::tools::invalid_arg(
                     "remove_fields",
-                    &format!("'{name}' is also named in {argument}; a call cannot both change and remove a field"),
+                    format!("'{name}' is also named in {argument}; a call cannot both change and remove a field"),
                 ));
             }
         }
@@ -498,7 +498,7 @@ fn plan_property_removal(
             if property.private {
                 return Err(invalid_arg(
                     "remove_fields",
-                    &format!(
+                    format!(
                         "'{field}' is a private field on '{reference}', which this tool does \
                          not remove; nothing was changed"
                     ),
@@ -742,7 +742,7 @@ pub(crate) fn validate_field_placement_unit_scope(
     {
         return Err(crate::tools::invalid_arg(
             "unit",
-            &format!(
+            format!(
                 "selects the unit for field_placements only; {flag} is set on every placed unit"
             ),
         ));
@@ -1139,7 +1139,7 @@ pub(super) async fn handle_edit_schematic_component(
     {
         return Ok(crate::tools::invalid_arg(
             "fields",
-            &dnp_property_refusal(name),
+            dnp_property_refusal(name),
         ));
     }
     let remove_names = match remove_field_names(args) {

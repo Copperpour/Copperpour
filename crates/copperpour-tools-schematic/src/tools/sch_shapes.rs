@@ -293,7 +293,7 @@ pub(super) fn millimetres(value: &Value, field: &str) -> Result<f64, CallToolRes
     if !rounded.is_finite() || rounded.abs() > MAX_MM {
         return Err(invalid_arg(
             field,
-            &format!("must be a finite number of millimetres within ±{MAX_MM}"),
+            format!("must be a finite number of millimetres within ±{MAX_MM}"),
         ));
     }
     Ok(rounded)
@@ -345,7 +345,7 @@ fn stroke(shape: &Value, at: &str) -> Result<Stroke, CallToolResult> {
             .ok_or_else(|| {
                 invalid_arg(
                     &format!("{at}.stroke_type"),
-                    &format!("must be one of {}", LINE_STYLES.join(", ")),
+                    format!("must be one of {}", LINE_STYLES.join(", ")),
                 )
             })?,
     };
@@ -367,7 +367,7 @@ fn fill(shape: &Value, at: &str) -> Result<Fill, CallToolResult> {
             .ok_or_else(|| {
                 invalid_arg(
                     &format!("{at}.fill"),
-                    &format!("must be one of {}", FILLS.join(", ")),
+                    format!("must be one of {}", FILLS.join(", ")),
                 )
             })?,
     };
@@ -407,13 +407,13 @@ fn parse_shape(shape: &Value, index: usize) -> Result<Shape, CallToolResult> {
     if let Some(unknown) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
         return Err(invalid_arg(
             &format!("{at}.{unknown}"),
-            &format!("is not a key of a {kind}"),
+            format!("is not a key of a {kind}"),
         ));
     }
     if let Some(missing) = required.iter().find(|key| !object.contains_key(**key)) {
         return Err(invalid_arg(
             &format!("{at}.{missing}"),
-            &format!("is required for a {kind}"),
+            format!("is required for a {kind}"),
         ));
     }
     let stroke = stroke(shape, &at)?;

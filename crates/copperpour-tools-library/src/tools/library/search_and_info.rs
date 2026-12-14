@@ -670,13 +670,7 @@ pub(super) async fn handle_get_footprint_info<F: crate::tools::ContextFlavor>(
                         reason,
                     },
                 ) => {
-                    return Ok(CallToolResult::error_kind(
-                        ToolErrorKind::InvalidArgument {
-                            field: field.clone(),
-                            reason: reason.clone(),
-                        },
-                        format!("Argument '{field}' is invalid: {reason}"),
-                    ));
+                    return Ok(crate::tools::invalid_arg(&field, reason));
                 }
                 Err(crate::tools::footprint_graphics::FootprintGraphicsError::Conflict(reason)) => {
                     return Ok(CallToolResult::error_kind(
@@ -980,7 +974,7 @@ pub(super) async fn handle_get_symbol_info<F: crate::tools::ContextFlavor>(
         if path.extension().and_then(|extension| extension.to_str()) != Some("kicad_sym") {
             return Ok(crate::tools::invalid_arg(
                 "library_path",
-                &format!("'{}' is not a .kicad_sym library file", path.display()),
+                format!("'{}' is not a .kicad_sym library file", path.display()),
             ));
         }
         if !path.is_file() {

@@ -525,7 +525,7 @@ fn parse_request(args: &Value) -> Result<RuleAreaRequest<'_>, CallToolResult> {
     }
 
     let mode: RuleAreaMode = serde_json::from_value(args["mode"].clone())
-        .map_err(|error| invalid_arg("mode", &error.to_string()))?;
+        .map_err(|error| invalid_arg("mode", error.to_string()))?;
 
     let item_id = match obj.get("item_id") {
         None | Some(Value::Null) => None,
@@ -670,7 +670,7 @@ fn parse_rule_area_spec(value: &Value, index: usize) -> Result<RuleAreaSpec, Cal
                 return Err(invalid_arg(&field, "must be a positive finite number"));
             }
             let nm = board_coordinate_nm(mm)
-                .ok_or_else(|| invalid_arg(&field, &beyond_board_limit(mm)))?;
+                .ok_or_else(|| invalid_arg(&field, beyond_board_limit(mm)))?;
             if !(MIN_HATCH_PITCH_NM..=MAX_HATCH_PITCH_NM).contains(&nm) {
                 return Err(invalid_arg(&field, "must be between 0.1 and 2.0 mm"));
             }
@@ -745,7 +745,7 @@ fn parse_spec_layers(value: Option<&Value>, field: &str) -> Result<Vec<String>, 
             other => {
                 return Err(invalid_arg(
                     &item_field,
-                    &format!(
+                    format!(
                         "'{other}' is not a canonical KiCad layer or copper wildcard \
                          ('*.Cu', '*In.Cu', 'F&B.Cu')"
                     ),
@@ -879,7 +879,7 @@ fn parse_mm_coord(value: &Value, field: &str) -> Result<i64, CallToolResult> {
     let Some(mm) = value.as_f64() else {
         return Err(invalid_arg(field, "must be a number of millimetres"));
     };
-    board_coordinate_nm(mm).ok_or_else(|| invalid_arg(field, &beyond_board_limit(mm)))
+    board_coordinate_nm(mm).ok_or_else(|| invalid_arg(field, beyond_board_limit(mm)))
 }
 
 fn twice_signed_area(points: &[(i64, i64)]) -> i128 {

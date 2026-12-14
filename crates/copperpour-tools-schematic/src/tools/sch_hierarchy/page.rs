@@ -221,7 +221,7 @@ pub(super) async fn handle_set_schematic_title_block(
     if !matches!(scope, "sheet" | "hierarchy") {
         return Ok(invalid_arg(
             "scope",
-            &format!("must be 'sheet' or 'hierarchy', got '{scope}'"),
+            format!("must be 'sheet' or 'hierarchy', got '{scope}'"),
         ));
     }
     let update = match TitleBlockUpdate::from_arguments(args) {
