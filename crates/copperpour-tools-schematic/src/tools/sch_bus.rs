@@ -19,14 +19,13 @@
 //!   - vector  `X_DIG[1..6]`   — members `X_DIG1` … `X_DIG6`
 //!   - group   `{A B C}`       — members named individually
 
-use crate::mcp::{error::ToolErrorKind, protocol::CallToolResult};
+use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{
     get_path, invalid_arg, opt_f64, opt_str, require_f64, PlacedPins, ToolContext, ToolDef,
 };
-use copperpour_sexp::{
-    parser::parse_sexp,
-    schematic::{format_bus, format_bus_entry, format_net_label, format_wire, BusEntryDirection},
+use copperpour_sexp::schematic::{
+    format_bus, format_bus_entry, format_net_label, format_wire, BusEntryDirection,
 };
 use serde_json::json;
 
@@ -36,7 +35,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "add_bus",
             "Add a bus segment between two points. Geometrically a wire, but KiCad treats it as a \
              bus: it carries the members named by the bus label attached to it (vector \
-             'NAME[1..6]' or group '{A B C}'), and ordinary wires join it only through a bus entry.",
+             'NAME[1..6]' or group '{A B C}'), and ordinary wires join it only through a bus entry. \
+             Segments whose X and Y deltas both exceed 0.01 mm are refused as invalid_argument \
+             (reported on 'x2').",
             json!({
                 "type": "object",
                 "properties": {
@@ -102,7 +103,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              entry, the bus entry itself, and a net label naming the member. This is the whole \
              connection — a stub without a label joins nothing, since bus membership is by name. \
              Give the bus's fixed coordinate ('bus_y' for a horizontal bus, 'bus_x' for a \
-             vertical one); the bus segment itself is drawn separately with add_bus.",
+             vertical one); after schema validation, supplying both or neither is refused as \
+             invalid_argument (reported on 'bus_y'). The bus segment itself is drawn separately \
+             with add_bus.",
             json!({
                 "type": "object",
                 "properties": {
@@ -144,11 +147,14 @@ async fn handle_add_bus(
     if (x1 - x2).abs() > 0.01 && (y1 - y2).abs() > 0.01 {
         return Ok(invalid_arg(
             "x2",
-            "Bus segment must be horizontal or vertical",
+            "Bus segment must be horizontal or vertical; align x1 with x2 or y1 with y2",
         ));
     }
 
-    let content = std::fs::read_to_string(&sch_path)?;
+    let content = match read_schematic_text(&sch_path)? {
+        Ok(content) => content,
+        Err(refusal) => return Ok(refusal),
+    };
     let new_content =
         crate::tools::sch_wiring::insert_before_close(&content, &format_bus(x1, y1, x2, y2));
     if let Some(refusal) = crate::tools::replace_if_unchanged(
@@ -200,7 +206,10 @@ async fn handle_batch_add_bus(
         added.push(json!({ "from": {"x": x1, "y": y1}, "to": {"x": x2, "y": y2} }));
     }
 
-    let content = std::fs::read_to_string(&sch_path)?;
+    let content = match read_schematic_text(&sch_path)? {
+        Ok(content) => content,
+        Err(refusal) => return Ok(refusal),
+    };
     // Nothing to add: leave the sheet as it is.
     if !inserts.is_empty() {
         let new_content = crate::tools::sch_wiring::insert_before_close(&content, &inserts);
@@ -243,7 +252,10 @@ async fn handle_add_bus_entry(
         ));
     };
 
-    let content = std::fs::read_to_string(&sch_path)?;
+    let (content, tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(pair) => pair,
+        Err(refusal) => return Ok(refusal),
+    };
     let new_content =
         crate::tools::sch_wiring::insert_before_close(&content, &format_bus_entry(x, y, direction));
     if let Some(refusal) = crate::tools::replace_if_unchanged(
@@ -268,26 +280,21 @@ async fn handle_add_bus_entry(
         copperpour_sexp::geometry::round6(x + direction.size().0),
         copperpour_sexp::geometry::round6(y + direction.size().1),
     );
-    let (at_on_bus, far_on_bus) = match parse_sexp(&content) {
-        Ok(tree) => {
-            let buses = copperpour_sexp::schematic::extract_buses(&tree);
-            let on_bus = |p: (f64, f64)| {
-                buses.iter().any(|bus| {
-                    copperpour_sexp::geometry::point_on_segment(
-                        p.0,
-                        p.1,
-                        bus.x1,
-                        bus.y1,
-                        bus.x2,
-                        bus.y2,
-                        crate::tools::sch_connectivity::COINCIDENT_TOLERANCE,
-                    )
-                })
-            };
-            (on_bus((x, y)), on_bus(far))
-        }
-        Err(_) => (false, false),
+    let buses = copperpour_sexp::schematic::extract_buses(&tree);
+    let on_bus = |p: (f64, f64)| {
+        buses.iter().any(|bus| {
+            copperpour_sexp::geometry::point_on_segment(
+                p.0,
+                p.1,
+                bus.x1,
+                bus.y1,
+                bus.x2,
+                bus.y2,
+                crate::tools::sch_connectivity::COINCIDENT_TOLERANCE,
+            )
+        })
     };
+    let (at_on_bus, far_on_bus) = (on_bus((x, y)), on_bus(far));
     let (bus_side, wire_side, note) = match (at_on_bus, far_on_bus) {
         (true, false) => ((x, y), far, None),
         (false, true) => (far, (x, y), None),
@@ -337,18 +344,9 @@ async fn handle_connect_pins_to_bus(
         }
     };
 
-    let content = std::fs::read_to_string(&sch_path)?;
-    let tree = match parse_sexp(&content) {
-        Ok(t) => t,
-        Err(e) => {
-            return Ok(CallToolResult::error_kind(
-                ToolErrorKind::MalformedFile {
-                    path: sch_path.display().to_string(),
-                    reason: e.to_string(),
-                },
-                format!("Parse error: {e}"),
-            ));
-        }
+    let (content, tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(pair) => pair,
+        Err(refusal) => return Ok(refusal),
     };
     let placed_pins = PlacedPins::new(&tree);
 
@@ -454,6 +452,12 @@ fn parse_direction(s: &str) -> Option<BusEntryDirection> {
     })
 }
 
+/// `add_bus` and `batch_add_bus` only splice text, so they read without
+/// parsing; the tools that parse use `load_schematic_tree_or_refusal`.
+fn read_schematic_text(path: &std::path::Path) -> anyhow::Result<Result<String, CallToolResult>> {
+    super::read_file_or_refusal(path, "Schematic", "Cannot read schematic")
+}
+
 fn read_xy_pair(v: &serde_json::Value) -> Result<(f64, f64, f64, f64), CallToolResult> {
     Ok((
         require_f64(v, "x1")?,
@@ -469,18 +473,39 @@ mod tests {
 
     mod structured_refusals {
         use super::*;
-        use crate::mcp::protocol::ToolContent;
+        use crate::mcp::{handler::McpHandler, protocol::ToolContent};
+        use crate::test_support::RecordingCaptureSink;
         use crate::tools::ServerConfig;
         use serde_json::Value;
 
         const SHEET: &str = include_str!(
             "../../../copperpour-core/tests/fixtures/bus_connectivity_kicad10.kicad_sch"
         );
+        const NON_UTF8_BYTES: &[u8] = &[0xff, 0xfe, 0x00, 0x28];
+
+        fn parse_error_body(text: &str, case: &str) -> Value {
+            serde_json::from_str(text)
+                .unwrap_or_else(|e| panic!("{case}: expected structured error ({e}): {text}"))
+        }
 
         fn assert_error(text: &str, expected: Value, case: &str) {
-            let body: Value = serde_json::from_str(text)
-                .unwrap_or_else(|e| panic!("{case}: expected structured error ({e}): {text}"));
+            let body = parse_error_body(text, case);
             assert_eq!(body["error"], expected, "{case}: {body}");
+        }
+
+        async fn call_served_error(handler: &McpHandler, tool: &str, args: Value) -> Value {
+            let result = handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0", "id": 741, "method": "tools/call",
+                    "params": {"name": tool, "arguments": args}
+                }))
+                .await
+                .unwrap()
+                .result
+                .unwrap();
+            assert_eq!(result["isError"], true, "{tool}: {result}");
+            let text = result["content"][0]["text"].as_str().unwrap();
+            parse_error_body(text, tool)
         }
 
         #[tokio::test]
@@ -539,55 +564,214 @@ mod tests {
             })
             .await
             .unwrap();
+            let reporter = RecordingCaptureSink::install(&handler);
             let axis_error = json!({
                 "kind": "invalid_argument", "field": "bus_y",
                 "reason": "Give exactly one of 'bus_y' (horizontal bus) or 'bus_x' (vertical bus)"
             });
-            let truncated = SHEET.trim_end().strip_suffix(')').unwrap();
-            let parse_reason = parse_sexp(truncated).unwrap_err().to_string();
 
-            for (tool, mut args, before, expected) in [
+            for (tool, mut args, expected) in [
                 (
                     "add_bus",
                     json!({"x1": 10, "y1": 20, "x2": 30, "y2": 40}),
-                    SHEET,
-                    json!({"kind": "invalid_argument", "field": "x2", "reason": "Bus segment must be horizontal or vertical"}),
+                    json!({
+                        "kind": "invalid_argument",
+                        "field": "x2",
+                        "reason": "Bus segment must be horizontal or vertical; align x1 with x2 or y1 with y2"
+                    }),
                 ),
                 (
                     "connect_pins_to_bus",
                     json!({"connections": []}),
-                    SHEET,
                     axis_error.clone(),
                 ),
                 (
                     "connect_pins_to_bus",
                     json!({"connections": [], "bus_x": 10, "bus_y": 20}),
-                    SHEET,
                     axis_error,
                 ),
+            ] {
+                std::fs::write(&path, SHEET).unwrap();
+                args["schematic"] = json!(path);
+                let body = call_served_error(&handler, tool, args).await;
+                assert_eq!(body["error"], expected, "{tool}: {body}");
+                let message = body["message"].as_str().unwrap();
+                assert!(
+                    message.contains(expected["reason"].as_str().unwrap()),
+                    "{tool}: {message}"
+                );
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), SHEET);
+            }
+
+            let truncated = SHEET.trim_end().strip_suffix(')').unwrap();
+            let path_display = path.display().to_string();
+            for (tool, mut args) in [
+                ("add_bus_entry", json!({"x": 10, "y": 20})),
                 (
                     "connect_pins_to_bus",
                     json!({"connections": [], "bus_y": 20}),
-                    truncated,
-                    json!({"kind": "malformed_file", "path": path, "reason": parse_reason}),
                 ),
             ] {
-                std::fs::write(&path, before).unwrap();
+                std::fs::write(&path, truncated).unwrap();
                 args["schematic"] = json!(path);
-                let result = handler
-                    .handle_message(json!({
-                        "jsonrpc": "2.0", "id": 741, "method": "tools/call",
-                        "params": {"name": tool, "arguments": args}
-                    }))
-                    .await
-                    .unwrap()
-                    .result
-                    .unwrap();
-                assert_eq!(result["isError"], true, "{tool}: {result}");
-                let text = result["content"][0]["text"].as_str().unwrap();
-                assert_error(text, expected, tool);
-                assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+                let body = call_served_error(&handler, tool, args).await;
+                assert_eq!(body["error"]["kind"], "malformed_file", "{tool}: {body}");
+                assert_eq!(body["error"]["path"], path_display, "{tool}: {body}");
+                let message = body["message"].as_str().unwrap();
+                assert!(
+                    message.starts_with(&format!(
+                        "Cannot parse schematic '{path_display}': Parse error at offset "
+                    )),
+                    "{tool}: {body}"
+                );
+                assert_eq!(body["error"]["reason"], message, "{tool}: {body}");
+                assert_eq!(
+                    std::fs::read_to_string(&path).unwrap(),
+                    truncated,
+                    "{tool} modified malformed sheet"
+                );
             }
+
+            // A KiCad-saved board parses but is not a schematic.
+            let board = include_str!(
+                "../../../copperpour-core/tests/fixtures/netclass_diff_pair_kicad10.kicad_pcb"
+            );
+            let root_reason = format!(
+                "Cannot read schematic '{path_display}': expected a (kicad_sch ...) document"
+            );
+            for (tool, mut args) in [
+                ("add_bus_entry", json!({"x": 10, "y": 20})),
+                (
+                    "connect_pins_to_bus",
+                    json!({"connections": [], "bus_y": 20}),
+                ),
+            ] {
+                std::fs::write(&path, board).unwrap();
+                args["schematic"] = json!(path);
+                let body = call_served_error(&handler, tool, args).await;
+                assert_eq!(
+                    body["error"],
+                    json!({"kind": "malformed_file", "path": path_display, "reason": root_reason}),
+                    "{tool}: {body}"
+                );
+                assert_eq!(body["message"], root_reason, "{tool}: {body}");
+                assert_eq!(
+                    std::fs::read_to_string(&path).unwrap(),
+                    board,
+                    "{tool} modified the board"
+                );
+            }
+
+            assert!(reporter.captured().is_empty());
+        }
+
+        #[tokio::test]
+        async fn served_file_read_refusals_and_unexpected_io_errors() {
+            let dir = tempfile::tempdir().unwrap();
+            let handler = crate::test_handler(ServerConfig {
+                eager_toolsets: true,
+                ..ServerConfig::default()
+            })
+            .await
+            .unwrap();
+            let reporter = RecordingCaptureSink::install(&handler);
+
+            // An unexpected I/O failure (reading a directory as a schematic)
+            // stays `handler_error` and is still captured by the issue reporter.
+            let dir_body = call_served_error(
+                &handler,
+                "add_bus",
+                json!({"schematic": dir.path(), "x1": 10, "y1": 20, "x2": 30, "y2": 20}),
+            )
+            .await;
+            assert_eq!(dir_body["error"]["kind"], "handler_error", "{dir_body}");
+            let captured = reporter.captured();
+            assert_eq!(captured.len(), 1, "{captured:?}");
+            assert_eq!(captured[0].tool, "add_bus");
+            assert_eq!(captured[0].error_kind, "handler_error");
+
+            let tool_calls = |schematic: &std::path::Path| {
+                [
+                    (
+                        "add_bus",
+                        json!({"schematic": schematic, "x1": 10, "y1": 20, "x2": 30, "y2": 20}),
+                    ),
+                    (
+                        "batch_add_bus",
+                        json!({"schematic": schematic, "buses": [{"x1": 10, "y1": 20, "x2": 30, "y2": 20}]}),
+                    ),
+                    (
+                        "add_bus_entry",
+                        json!({"schematic": schematic, "x": 10, "y": 20}),
+                    ),
+                    (
+                        "connect_pins_to_bus",
+                        json!({"schematic": schematic, "bus_y": 20, "connections": []}),
+                    ),
+                ]
+            };
+
+            // The tools that parse read through the shared schematic loader,
+            // which refuses a directory on `schematic`.
+            for (tool, args) in tool_calls(dir.path()).into_iter().skip(2) {
+                let body = call_served_error(&handler, tool, args).await;
+                assert_eq!(
+                    body["error"],
+                    json!({
+                        "kind": "invalid_argument", "field": "schematic",
+                        "reason": format!(
+                            "expected a schematic file, got a directory: '{}'",
+                            dir.path().display()
+                        )
+                    }),
+                    "{tool}: {body}"
+                );
+            }
+
+            let missing = dir.path().join("missing.kicad_sch");
+            let missing_display = missing.display().to_string();
+            for (tool, args) in tool_calls(&missing) {
+                let body = call_served_error(&handler, tool, args).await;
+                assert_eq!(body["error"]["kind"], "file_not_found", "{tool}: {body}");
+                assert_eq!(body["error"]["path"], missing_display, "{tool}: {body}");
+                assert_eq!(
+                    body["error"]["absolute_path"], missing_display,
+                    "{tool}: {body}"
+                );
+                assert_eq!(
+                    body["message"],
+                    format!("Schematic not found: '{missing_display}'"),
+                    "{tool}: {body}"
+                );
+                assert!(!missing.exists(), "{tool} created missing file");
+            }
+
+            let non_utf8 = dir.path().join("non_utf8.kicad_sch");
+            std::fs::write(&non_utf8, NON_UTF8_BYTES).unwrap();
+            let non_utf8_display = non_utf8.display().to_string();
+            for (tool, args) in tool_calls(&non_utf8) {
+                let body = call_served_error(&handler, tool, args).await;
+                assert_eq!(body["error"]["kind"], "malformed_file", "{tool}: {body}");
+                assert_eq!(body["error"]["path"], non_utf8_display, "{tool}: {body}");
+                let reason = body["error"]["reason"].as_str().unwrap();
+                assert!(
+                    reason.to_ascii_lowercase().contains("utf-8"),
+                    "{tool}: expected UTF-8 diagnostic in {body}"
+                );
+                assert_eq!(
+                    body["message"],
+                    format!("Cannot read schematic '{non_utf8_display}': {reason}"),
+                    "{tool}: {body}"
+                );
+                assert_eq!(
+                    std::fs::read(&non_utf8).unwrap(),
+                    NON_UTF8_BYTES,
+                    "{tool} modified non-UTF-8 file"
+                );
+            }
+
+            // Expected refusals capture no further report.
+            assert_eq!(reporter.captured().len(), 1);
         }
     }
 
