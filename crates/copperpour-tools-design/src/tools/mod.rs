@@ -31,4 +31,5 @@ pub(crate) mod pcb_board {
 pub(crate) use copperpour_tools_schematic::tools::sch_analysis;
 pub(crate) use copperpour_tools_schematic::tools::{
     sch_annotate, sch_batch, sch_components, sch_connectivity, sch_hierarchy,
+    schematic_drawing_area,
 };

@@ -66,6 +66,12 @@ different positions. A newly placed U9 connects them to separate resistors as
 U9_24 and U9_36, with distinct saved net roots. A stock USB-C stdio case similarly
 keeps A6 and B6 (both named D+) separate as J1_A6 and J1_B6.
 
+The page-fit regressions add twenty resistors to this A4 sheet. From the
+default position they must wrap into columns that `check_schematic_page_fit`
+reports inside the frame and clear of the title block. The served refusal
+applies `i2c_pullups` by each edge of the frame and must be refused without a
+write.
+
 Malformed/unsupported routing cases reuse the original two-resistor fixture.
 Each case adds one new resistor with a valid R3.2→GOOD entry and one invalid
 entry: series-to-pin, numeric/blank routing fields, missing/blank source, or
