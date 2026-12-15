@@ -1131,47 +1131,58 @@ pub(super) async fn handle_align_components(
         Err(e) => return Ok(e),
     };
 
+    let options = match CheckOptions::from_args(args) {
+        Ok(options) => options,
+        Err(e) => return Ok(e),
+    };
+
     let named = references.clone();
-    let aligned = match with_board_ipc_classified(ctx, &board, move |c, document| {
-        let targets: Vec<&str> = references.iter().map(String::as_str).collect();
-        if let Some(refused) = crate::tools::pcb_footprint_update::refuse_owned_groups(
-            c,
-            &document,
-            "align_components",
-            "move",
-            Some(&targets),
-        )? {
-            return Ok(Err(refused));
-        }
-        c.run_commit("Align footprints", |c| {
-            references
-                .iter()
-                .map(|reference| {
-                    let footprint = c.get_footprint(reference)?.ok_or_else(|| {
-                        copperpour_ipc::PreflightRefusal::new(
-                            copperpour_ipc::PreflightCause::MissingReferences {
-                                references: vec![reference.clone()],
-                            },
-                            format!("footprint '{reference}' not found"),
-                        )
-                    })?;
-                    let (x, y) = if axis == "y" {
-                        (footprint.position.x, value)
-                    } else {
-                        (value, footprint.position.y)
-                    };
-                    c.move_footprint(reference, x, y)?;
-                    Ok(json!({ "reference": reference, "x": x, "y": y }))
-                })
-                .collect::<anyhow::Result<Vec<_>>>()
+    let requests: Vec<_> = references
+        .iter()
+        .map(|reference| PoseRequest::Align {
+            reference: reference.clone(),
+            y: axis == "y",
+            value_mm: value,
         })
-        .map(Ok)
+        .collect();
+    let checked = match with_board_ipc_classified(ctx, &board, move |c, document| {
+        pcb_copper_check::check_then_apply(
+            c,
+            document,
+            "align_components",
+            &requests,
+            options,
+            |c| {
+                c.run_commit("Align footprints", |c| {
+                    references
+                        .iter()
+                        .map(|reference| {
+                            let footprint = c.get_footprint(reference)?.ok_or_else(|| {
+                                copperpour_ipc::PreflightRefusal::new(
+                                    copperpour_ipc::PreflightCause::MissingReferences {
+                                        references: vec![reference.clone()],
+                                    },
+                                    format!("footprint '{reference}' not found"),
+                                )
+                            })?;
+                            let (x, y) = if axis == "y" {
+                                (footprint.position.x, value)
+                            } else {
+                                (value, footprint.position.y)
+                            };
+                            c.move_footprint(reference, x, y)?;
+                            Ok(json!({ "reference": reference, "x": x, "y": y }))
+                        })
+                        .collect::<anyhow::Result<Vec<_>>>()
+                })
+            },
+        )
     })
     .await?
     {
-        Ok(Ok(aligned)) => aligned,
-        Ok(Err(refused)) => return Ok(refused),
-        // Copperpour's own refusal, inside the commit it then dropped (#240).
+        Ok(checked) => checked,
+        // Copperpour's own refusal, in the check or inside the commit it
+        // then dropped (#240).
         Err(copperpour_ipc::IpcFailure::Preflight(refusal)) => {
             let kind = crate::tools::pcb_board::preflight_refusal_kind(
                 "align_components",
@@ -1189,9 +1200,14 @@ pub(super) async fn handle_align_components(
         }
         Err(failure) => return Ok(crate::tools::ipc_failure_result(failure)),
     };
-    Ok(CallToolResult::json(
-        &json!({ "aligned_count": aligned.len(), "components": aligned }),
-    ))
+    Ok(match checked {
+        Checked::Applied { applied, check } => {
+            check.applied_result(json!({ "aligned_count": applied.len(), "components": applied }))
+        }
+        Checked::Blocked(check) => check.blocked_result("align_components"),
+        Checked::DryRun(check) => check.dry_run_result(),
+        Checked::Refused(refused) => refused,
+    })
 }
 
 pub(super) async fn handle_duplicate_component(

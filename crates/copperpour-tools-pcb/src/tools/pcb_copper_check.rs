@@ -1,5 +1,6 @@
-//! The copper check `set_component_placements`, `move_component` and
-//! `rotate_component` run on a live board before they move anything (#96).
+//! The copper check `set_component_placements`, `move_component`,
+//! `rotate_component` and `align_components` run on a live board before they
+//! move anything (#96, #261).
 //!
 //! KiCad gives a via the net of the copper it lands on, and a pad dropped on
 //! another net's track shorts it; neither shows up as an error on the move,
@@ -18,7 +19,7 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::{CallToolResult, ToolContent};
 use anyhow::Context;
-use copperpour_ipc::builders::{any_is, is_copper_layer, nm_to_mm, vec2};
+use copperpour_ipc::builders::{any_is, is_copper_layer, mm_to_nm, nm_to_mm, vec2};
 use copperpour_ipc::client::KiCadIpcClient;
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::transform::{placement_xforms, transform_polygon, Xform};
@@ -41,7 +42,7 @@ pub(crate) const ARC_CHORD_ERROR_NM: f64 = 100.0;
 /// nanometre is never read as touching.
 const TOUCH_TOLERANCE_NM: f64 = 0.5;
 
-/// The schema description of the `dry_run` argument the three tools share.
+/// The schema description of the `dry_run` argument the placement tools share.
 pub(crate) const DRY_RUN_DESCRIPTION: &str =
     "Report the copper check and each footprint's current and target pose without moving \
      anything. Default false.";
@@ -98,12 +99,21 @@ pub(crate) enum PoseRequest {
     },
     /// `set_component_placements`: both.
     Set(copperpour_ipc::types::IpcFootprintPlacement),
+    /// `align_components`: Y (when `y`) or X set to `value_mm`, the other
+    /// coordinate and the rotation held.
+    Align {
+        reference: String,
+        y: bool,
+        value_mm: f64,
+    },
 }
 
 impl PoseRequest {
     fn reference(&self) -> &str {
         match self {
-            Self::Move { reference, .. } | Self::Rotate { reference, .. } => reference,
+            Self::Move { reference, .. }
+            | Self::Rotate { reference, .. }
+            | Self::Align { reference, .. } => reference,
             Self::Set(placement) => &placement.reference,
         }
     }
@@ -832,8 +842,8 @@ fn staying_poses(
 
 /// Resolve each request against the footprint it names, as the placement
 /// that follows will: a batch refuses a reference the board holds twice,
-/// while a single move or rotation takes the first, as `move_footprint` and
-/// `rotate_footprint` do.
+/// while a single move or rotation and an alignment take the first, as
+/// `move_footprint`, `rotate_footprint` and `get_footprint` do.
 fn plan_poses(
     footprints: &[kiapi::board::types::FootprintInstance],
     requests: &[PoseRequest],
@@ -872,6 +882,18 @@ fn plan_poses(
                 position: vec2(placement.x, placement.y),
                 rotation_deg: placement.rotation,
             },
+            PoseRequest::Align { y, value_mm, .. } => {
+                let mut position = current.position;
+                if *y {
+                    position.y_nm = mm_to_nm(*value_mm);
+                } else {
+                    position.x_nm = mm_to_nm(*value_mm);
+                }
+                Pose {
+                    position,
+                    rotation_deg: current.rotation_deg,
+                }
+            }
         };
         poses.push(PlannedPose {
             reference: reference.to_string(),
@@ -1880,7 +1902,7 @@ mod transform_evidence_tests {
     }
 }
 
-/// The three tools through served `tools/call`, against a KiCad double that
+/// The placement tools through served `tools/call`, against a KiCad double that
 /// replays KiCad 10.0.8's recorded answers for the #96 repro board
 /// (`issue_96_ipc.README.md`).
 #[cfg(test)]
@@ -2517,6 +2539,89 @@ mod served_tests {
         kicad.assert_untouched();
     }
 
+    /// Aligning R1 (110, 95) and R2 (100, 110) to y = 106 puts R1's pads at
+    /// 109.175 and 110.825, and R2's NET_D pad 2 at 100.825, on the tied
+    /// track along y = 106, clear of its via at x = 115 (#261). R2's NET_C
+    /// pad 1 lands on its own net's copper.
+    #[tokio::test]
+    async fn align_components_refuses_the_same_way() {
+        let kicad = kicad().await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
+        let (is_error, body) = kicad
+            .call(
+                "align_components",
+                json!({ "references": ["R1", "R2"], "axis": "y", "value": 106.0 }),
+            )
+            .await;
+        assert!(is_error, "{body:#}");
+        assert_refused(
+            &body,
+            "align_components",
+            &[
+                conflict("R1", "1", "NET_A", "track", TIED_TRACK),
+                conflict("R1", "2", "NET_B", "track", TIED_TRACK),
+                conflict("R2", "2", "NET_D", "track", TIED_TRACK),
+            ],
+        );
+        assert!(reporter.captured().is_empty(), "{body:#}");
+        kicad.assert_untouched();
+        assert_eq!(kicad.held("R1"), (110_000_000, 95_000_000, 0.0));
+        assert_eq!(kicad.held("R2"), (100_000_000, 110_000_000, 0.0));
+    }
+
+    /// Aligning R2 (100, 110) to x = 98.35 puts pad 2 (NET_D) on the end of
+    /// pad 1's NET_C track at (99.175, 110): a dry run reports it and the
+    /// held and target poses, and moves nothing. R1 to y = 106 applies with
+    /// its conflicts allowed.
+    #[tokio::test]
+    async fn align_components_dry_runs_and_applies_allowed_conflicts() {
+        let kicad = kicad().await;
+        let (is_error, body) = kicad
+            .call(
+                "align_components",
+                json!({ "references": ["R2"], "axis": "x", "value": 98.35, "dry_run": true }),
+            )
+            .await;
+        assert!(!is_error, "{body:#}");
+        assert_eq!(body["dry_run"], true, "{body:#}");
+        assert_eq!(
+            body["copper_check"]["conflicts"],
+            json!([conflict("R2", "2", "NET_D", "track", R2_TRACK)]),
+            "{body:#}"
+        );
+        assert_eq!(
+            body["placements"],
+            json!([{
+                "reference": "R2",
+                "current": { "x": 100.0, "y": 110.0, "rotation": 0.0 },
+                "target": { "x": 98.35, "y": 110.0, "rotation": 0.0 },
+            }]),
+            "{body:#}"
+        );
+        kicad.assert_untouched();
+
+        let (is_error, body) = kicad
+            .call(
+                "align_components",
+                json!({
+                    "references": ["R1"], "axis": "y", "value": 106.0,
+                    "allow_copper_conflicts": true,
+                }),
+            )
+            .await;
+        assert!(!is_error, "{body:#}");
+        assert_eq!(kicad.held("R1"), (110_000_000, 106_000_000, 0.0));
+        assert_eq!(body["aligned_count"], 1, "{body:#}");
+        assert_eq!(body["copper_check"]["conflict_count"], 2, "{body:#}");
+        assert!(
+            body["warning"]
+                .as_str()
+                .unwrap()
+                .contains("allow_copper_conflicts"),
+            "{body:#}"
+        );
+    }
+
     #[tokio::test]
     async fn move_and_rotate_report_a_clear_check_when_they_apply() {
         let kicad = kicad().await;
@@ -2568,6 +2673,11 @@ mod served_tests {
                 "rotation",
                 json!({ "reference": "R1", "rotation": 90.0 }),
             ),
+            (
+                "align_components",
+                "alignment",
+                json!({ "references": ["R1"], "axis": "y", "value": 90.0 }),
+            ),
         ] {
             let kicad = kicad_with(|command| {
                 if any_type_name(command) == "kiapi.board.commands.GetPadShapeAsPolygon" {
@@ -2579,8 +2689,10 @@ mod served_tests {
                 replay(command)
             })
             .await;
+            let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
             let (is_error, body) = kicad.call(tool, arguments).await;
             assert!(is_error, "{tool}: {body:#}");
+            assert!(reporter.captured().is_empty(), "{tool}: {body:#}");
             kicad.assert_own_refusal(
                 &body,
                 what,
@@ -3320,13 +3432,11 @@ mod served_tests {
         }
     }
 
-    /// A reference no footprint carries: the three placement tools refuse
-    /// it in the check, before any commit, and `align_components` inside its
-    /// commit, which it drops. Each names its own argument.
+    /// A reference no footprint carries: the placement tools refuse it in
+    /// the check, before any commit, each naming its own argument.
     #[tokio::test]
     async fn a_missing_reference_is_refused_as_copperpours_own() {
         let in_check = "footprint R9 not found on board";
-        let in_align = "footprint 'R9' not found";
         for (tool, what, arguments, reason, field, commits) in [
             (
                 "move_component",
@@ -3361,14 +3471,16 @@ mod served_tests {
                 "align_components",
                 "alignment",
                 json!({ "references": ["R9"], "axis": "x", "value": 110.0 }),
-                in_align,
+                in_check,
                 "references[0]",
-                DROPPED,
+                &[][..],
             ),
         ] {
             let kicad = kicad().await;
+            let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
             let (is_error, body) = kicad.call(tool, arguments).await;
             assert!(is_error, "{tool}: {body:#}");
+            assert!(reporter.captured().is_empty(), "{tool}: {body:#}");
             kicad.assert_own_refusal(
                 &body,
                 what,
@@ -3481,11 +3593,14 @@ mod served_tests {
             _server: server,
         };
 
+        let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
         let (is_error, body) = kicad
             .call("set_component_placements", r1_to(110.0, 90.0))
             .await;
         assert!(is_error, "{body:#}");
         assert_eq!(body["error"]["kind"], "handler_error", "{body:#}");
+        // The sink the refusals above find empty does capture a failure.
+        assert_eq!(reporter.captured().len(), 1, "{body:#}");
         assert!(body["recovery"].is_object(), "{body:#}");
         assert_eq!(
             body["message"],
