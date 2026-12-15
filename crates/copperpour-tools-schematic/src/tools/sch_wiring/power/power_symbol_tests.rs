@@ -2,7 +2,6 @@ use crate::tools::sch_wiring::power::*;
 use crate::tools::sch_wiring::test_support::{handler, serve};
 use crate::tools::ToolContext;
 use copperpour_schematic_editor as cse;
-use copperpour_sexp::writer::find_balanced_block;
 use serde_json::json;
 
 use crate::router::ToolRouter;
@@ -277,20 +276,161 @@ async fn add_power_symbol_fills_a_freed_number_instead_of_duplicating() {
 const ECC83: &str =
     include_str!("../../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
 
-/// A copy of the ecc83 sheet that can take a `power:GND` without a KiCad
-/// install. The sheet draws ground from its own `ecc83-pp:GND`, so that
-/// eeschema-written definition is spliced in a second time under the name
-/// `power:GND`. Every other byte of the copy is as eeschema wrote it.
-fn ecc83_with_power_gnd(dir: &std::path::Path) -> std::path::PathBuf {
-    let opening = "(symbol \"ecc83-pp:GND\"";
-    let start = ECC83.find(opening).expect("the sheet's own GND definition");
-    let (_, end) = find_balanced_block(ECC83, start).expect("balanced block");
-    let renamed = ECC83[start..end].replacen("ecc83-pp:GND", "power:GND", 1);
-    let mut content = ECC83.to_string();
-    content.insert_str(start, &format!("{renamed}\n\t\t"));
+/// A copy of the ecc83 sheet. It draws ground from its own `ecc83-pp:GND`,
+/// which a `GND` placement takes without a KiCad install (#854).
+fn ecc83_sheet(dir: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("ecc83-pp.kicad_sch");
-    std::fs::write(&path, content).unwrap();
+    std::fs::write(&path, ECC83).unwrap();
     path
+}
+
+/// The placed symbol with `uuid` in the saved file: its library symbol and
+/// Value.
+fn saved_lib_id_and_value(path: &std::path::Path, uuid: &str) -> (String, String) {
+    let sch = cse::Schematic::load(path).unwrap();
+    let symbol = sch.symbols.iter().find(|s| s.uuid == uuid).unwrap();
+    let value = symbol
+        .properties
+        .iter()
+        .find(|p| p.name == "Value")
+        .unwrap();
+    (symbol.lib_id.clone(), value.value.clone())
+}
+
+#[tokio::test]
+async fn default_selection_does_not_swap_a_flag_and_a_rail() {
+    let dir = lay_out(&[(
+        "single_pin_nets.kicad_sch",
+        include_str!("../../../../../copperpour-core/tests/fixtures/single_pin_nets.kicad_sch"),
+    )]);
+    let path = dir.path().join("single_pin_nets.kicad_sch");
+    let handler = handler().await;
+    for (reference, value) in [("#PWR001", "PWR_FLAG"), ("#FLG01", "VCC")] {
+        let edited = serve(
+            &handler,
+            "edit_schematic_component",
+            &path,
+            json!({"reference": reference, "value": value}),
+        )
+        .await;
+        assert_eq!(edited["is_error"], false, "{edited}");
+    }
+
+    for (power_net, lib_id) in [("PWR_FLAG", "power:PWR_FLAG"), ("VCC", "power:VCC")] {
+        let placed = serve(
+            &handler,
+            "add_power_symbol",
+            &path,
+            json!({"power_net": power_net, "x": 25.4, "y": 25.4}),
+        )
+        .await;
+        assert_eq!(placed["is_error"], false, "{placed}");
+        assert_eq!(placed["lib_id_source"], "default", "{placed}");
+        assert_eq!(
+            saved_lib_id_and_value(&path, placed["uuid"].as_str().unwrap()),
+            (lib_id.to_owned(), power_net.to_owned())
+        );
+    }
+}
+
+/// With no `lib_id`, a `GND` or `PWR_FLAG` symbol comes from the library the
+/// sheet's own power symbols of that Value use, not from KiCad's stock
+/// `power` library. The sheet's `PWR_FLAG` comes first in the file, and its
+/// connector valued `POWER` is no power symbol, so it lends nothing.
+#[tokio::test]
+async fn a_power_net_already_on_the_sheet_lends_its_library_symbol() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = ecc83_sheet(dir.path());
+    let handler = handler().await;
+    for (power_net, lib_id) in [("GND", "ecc83-pp:GND"), ("PWR_FLAG", "ecc83-pp:PWR_FLAG")] {
+        let placed = serve(
+            &handler,
+            "add_power_symbol",
+            &path,
+            json!({"power_net": power_net, "x": 25.4, "y": 25.4}),
+        )
+        .await;
+        assert_eq!(placed["is_error"], json!(false), "{placed}");
+        assert_eq!(placed["lib_id_source"], "existing_symbol", "{placed}");
+        let uuid = placed["uuid"].as_str().unwrap();
+        assert_eq!(
+            saved_lib_id_and_value(&path, uuid),
+            (lib_id.to_string(), power_net.to_string())
+        );
+    }
+    let before = std::fs::read_to_string(&path).unwrap();
+    let refused = serve(
+        &handler,
+        "add_power_symbol",
+        &path,
+        json!({"power_net": "POWER", "x": 25.4, "y": 25.4}),
+    )
+    .await;
+    assert_eq!(refused["is_error"], json!(true), "{refused}");
+    assert_eq!(refused["error"]["kind"], "plan_blocked", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Could not resolve or prepare library symbol 'power:POWER'"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+/// The sheet's only `VCC` symbol is drawn from a sheet-local copy
+/// (`lib_name` `VCC_1`, global) of `power:VCC`, whose own definition is
+/// local. Its `lib_id` would name that other definition, so it lends
+/// nothing and the reply says the stock default was used.
+#[tokio::test]
+async fn a_symbol_drawn_from_a_sheet_local_copy_lends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .join("ERC_same_name_local_global_power_port.kicad_sch");
+    std::fs::write(
+        &path,
+        include_str!(
+            "../../../../../copperpour-core/tests/fixtures/power_driver_priority_kicad10/passive_alternate/ERC_same_name_local_global_power_port.kicad_sch"
+        ),
+    )
+    .unwrap();
+    let placed = serve(
+        &handler().await,
+        "add_power_symbol",
+        &path,
+        json!({"power_net": "VCC", "x": 25.4, "y": 25.4}),
+    )
+    .await;
+    assert_eq!(placed["is_error"], json!(false), "{placed}");
+    assert_eq!(placed["lib_id_source"], "default", "{placed}");
+    let uuid = placed["uuid"].as_str().unwrap();
+    assert_eq!(
+        saved_lib_id_and_value(&path, uuid),
+        ("power:VCC".to_string(), "VCC".to_string())
+    );
+}
+
+/// A given `lib_id` names the symbol and `power_net` its Value, so a rail
+/// with a name no library symbol has is drawn with one that exists.
+#[tokio::test]
+async fn a_given_lib_id_is_placed_with_power_net_as_its_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = ecc83_sheet(dir.path());
+    let placed = serve(
+        &handler().await,
+        "add_power_symbol",
+        &path,
+        json!({"power_net": "GND_ISO", "lib_id": "ecc83-pp:GND", "x": 25.4, "y": 25.4}),
+    )
+    .await;
+    assert_eq!(placed["is_error"], json!(false), "{placed}");
+    assert_eq!(placed["lib_id_source"], "argument", "{placed}");
+    let uuid = placed["uuid"].as_str().unwrap();
+    assert_eq!(
+        saved_lib_id_and_value(&path, uuid),
+        ("ecc83-pp:GND".to_string(), "GND_ISO".to_string())
+    );
 }
 
 async fn add_gnd(path: &std::path::Path, x: f64) -> serde_json::Value {
@@ -337,7 +477,7 @@ fn designator_spellings(content: &str, designator: &str) -> (usize, usize) {
 #[tokio::test]
 async fn a_sheet_eeschema_numbered_is_continued_in_eeschemas_spelling() {
     let dir = tempfile::tempdir().unwrap();
-    let path = ecc83_with_power_gnd(dir.path());
+    let path = ecc83_sheet(dir.path());
 
     let mut reported = Vec::new();
     for x in [25.4, 38.1, 50.8] {
@@ -374,7 +514,7 @@ async fn a_sheet_eeschema_numbered_is_continued_in_eeschemas_spelling() {
 #[tokio::test]
 async fn the_served_dispatch_reports_the_spelling_it_wrote() {
     let dir = tempfile::tempdir().unwrap();
-    let path = ecc83_with_power_gnd(dir.path());
+    let path = ecc83_sheet(dir.path());
     let placed = serve(
         &handler().await,
         "add_power_symbol",
@@ -576,6 +716,7 @@ async fn a_batch_numbers_each_symbol_after_the_previous_one() {
     )
     .await;
     assert_eq!(body["is_error"], json!(false), "{body}");
+    assert_eq!(body["lib_id_source"], "existing_symbol", "{body}");
     let groups = body["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 2, "{body}");
     // The first symbol takes 17..20, the second 21..24, each in page order.
@@ -586,6 +727,40 @@ async fn a_batch_numbers_each_symbol_after_the_previous_one() {
         assert_eq!(property, format!("#PWR0{first}"));
     }
     assert_eq!(body["other_sheets_unreadable"], json!([]), "{body}");
+}
+
+/// `batch_add_power_symbol` places a given `lib_id` with `power_net` as the
+/// Value of every symbol.
+#[tokio::test]
+async fn a_batch_places_a_given_lib_id_with_power_net_as_its_value() {
+    let dir = nested_project();
+    let cell = dir.path().join("cell.kicad_sch");
+    let body = serve(
+        &handler().await,
+        "batch_add_power_symbol",
+        &cell,
+        json!({
+            "power_net": "+3V3_AUX",
+            "lib_id": "power:+3V3",
+            "pins": [
+                {"reference": "R6", "pin_number": "1"},
+                {"reference": "R7", "pin_number": "1"},
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(body["is_error"], json!(false), "{body}");
+    assert_eq!(body["lib_id_source"], "argument", "{body}");
+    let groups = body["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 2, "{body}");
+    for group in groups {
+        let uuid = group["symbol"]["uuid"].as_str().unwrap();
+        assert_eq!(
+            saved_lib_id_and_value(&cell, uuid),
+            ("power:+3V3".to_string(), "+3V3_AUX".to_string())
+        );
+        assert_eq!(group["symbol"]["lib_id"], "power:+3V3", "{body}");
+    }
 }
 
 #[tokio::test]

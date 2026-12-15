@@ -403,6 +403,86 @@ impl ExistingPower {
     }
 }
 
+/// The power symbol to place for `power_net`, and where it came from, as the
+/// reply's `lib_id_source` names it: the caller's `lib_id`, else the library
+/// symbol of the first power symbol on the sheet with the requested Value and
+/// pin role, else KiCad's stock `power:<power_net>` (#854). An instance drawn from a
+/// sheet-local copy (`lib_name`) is passed over: its `lib_id` names another
+/// definition than the one it shows.
+fn power_lib_id(
+    lib_id: Option<String>,
+    tree: &copperpour_sexp::SexpNode,
+    power_net: &str,
+) -> (String, &'static str) {
+    if let Some(lib_id) = lib_id {
+        return (lib_id, "argument");
+    }
+    // The stock PWR_FLAG supplies power without naming the net. Other rail
+    // names (including custom names) need a net-naming power input.
+    let pin_role = if power_net == "PWR_FLAG" {
+        "power_out"
+    } else {
+        "power_in"
+    };
+    let lib_symbols = tree
+        .find("lib_symbols")
+        .map(|node| node.find_all("symbol"))
+        .unwrap_or_default();
+    extract_symbol_instances(tree)
+        .into_iter()
+        .find(|instance| {
+            instance.value == power_net
+                && instance.lib_name.is_none()
+                && find_lib_symbol(&lib_symbols, instance).is_some_and(|symbol| {
+                    symbol.find("power").is_some()
+                        && matches!(
+                            copperpour_sexp::schematic::extract_lib_pins_for_unit(symbol, 1)
+                                .as_slice(),
+                            [pin] if pin.electrical_type == pin_role
+                        )
+                })
+        })
+        .map(|instance| (instance.lib_id, "existing_symbol"))
+        .unwrap_or_else(|| (format!("power:{power_net}"), "default"))
+}
+
+fn power_symbol_field(lib_id_source: &str) -> &'static str {
+    if lib_id_source == "argument" {
+        "lib_id"
+    } else {
+        "power_net"
+    }
+}
+
+/// Embed `lib_id`'s definition in `sch`. A `lib_id` the caller gave must be
+/// a power symbol: anything else would put a part, not a net, on the pin.
+fn embed_power_symbol(
+    sch_path: &std::path::Path,
+    sch: &mut cse::Schematic,
+    lib_id: &str,
+    lib_id_source: &str,
+    operation: &str,
+) -> Result<(), CallToolResult> {
+    let src = crate::tools::library::KiCadSymbolSource::for_file(sch_path)
+        .map_err(|error| error.into_tool_result())?;
+    if !cse::library::ensure_lib_symbol(sch, lib_id, &src) {
+        return Err(crate::tools::lib_symbol_not_found_error(
+            lib_id, &src, operation,
+        ));
+    }
+    if lib_id_source == "argument"
+        && cse::library::embedded_lib_symbol(sch, lib_id)
+            .and_then(|symbol| symbol.find("power"))
+            .is_none()
+    {
+        return Err(crate::tools::invalid_arg(
+            "lib_id",
+            format!("'{lib_id}' is not a power symbol: its definition has no (power) flag"),
+        ));
+    }
+    Ok(())
+}
+
 /// Add a `power_net` symbol at (x, y), numbered with the next free number of
 /// its prefix series (`#PWR`, `#FLG`) for each sheet instance. Returns its
 /// reference and the placement the readback is checked against.
@@ -434,7 +514,7 @@ pub(super) fn add_power_symbol_to(
     );
 
     // Build the Symbol struct
-    let mut sym = cse::Symbol::new(format!("power:{}", power_net), x, y);
+    let mut sym = cse::Symbol::new(lib_id, x, y);
     sym.at.rotation = Some(rotation);
     sym.normalize_orientation();
     sym.unit = 1;
@@ -854,6 +934,10 @@ pub(super) async fn handle_add_power_symbol(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
+    let lib_id = match crate::tools::opt_string(args, "lib_id") {
+        Ok(lib_id) => lib_id,
+        Err(e) => return Ok(e),
+    };
     let selector = match PowerSelector::from_args(args) {
         Ok(selector) => selector,
         Err(e) => return Ok(e),
@@ -888,6 +972,7 @@ pub(super) async fn handle_add_power_symbol(
         Ok(loaded) => loaded,
         Err(refusal) => return Ok(refusal),
     };
+    let (lib_id, lib_id_source) = power_lib_id(lib_id, &tree, &power_net);
     let mut pin_tree = None;
     let mut pin_obstacles = None;
     let site = match selector {
@@ -941,18 +1026,14 @@ pub(super) async fn handle_add_power_symbol(
         return Ok(error.into_tool_result());
     }
 
-    // Embed the power symbol definition in lib_symbols
-    let lib_id = format!("power:{}", power_net);
-    let src = match crate::tools::library::KiCadSymbolSource::for_file(&sch_path) {
-        Ok(source) => source,
-        Err(error) => return Ok(error.into_tool_result()),
-    };
-    if !cse::library::ensure_lib_symbol(&mut sch, &lib_id, &src) {
-        return Ok(crate::tools::lib_symbol_not_found_error(
-            &lib_id,
-            &src,
-            "add_power_symbol",
-        ));
+    if let Err(refusal) = embed_power_symbol(
+        &sch_path,
+        &mut sch,
+        &lib_id,
+        lib_id_source,
+        "add_power_symbol",
+    ) {
+        return Ok(refusal);
     }
     let mut numbering = PwrNumbering::for_sheet(&sch_path, &sch, &lib_id, &context);
     let (pwr_ref, placement, pin_placement) = match site {
@@ -981,7 +1062,7 @@ pub(super) async fn handle_add_power_symbol(
         PowerSite::Pin { endpoint, outward } => {
             let Some(power_pin) = power_symbol_pin(&sch, &lib_id) else {
                 return Ok(crate::tools::invalid_arg(
-                    "power_net",
+                    power_symbol_field(lib_id_source),
                     format!("'{lib_id}' does not have exactly one pin; give x + y instead"),
                 ));
             };
@@ -1103,6 +1184,7 @@ pub(super) async fn handle_add_power_symbol(
         observed = compact;
     }
     observed["added_power"] = observed["value"].clone();
+    observed["lib_id_source"] = json!(lib_id_source);
     numbering.disclose(&mut observed);
     observed["junctions_added"] = json!(junctions_added
         .iter()
@@ -1449,6 +1531,10 @@ pub(crate) async fn handle_batch_add_power_symbol(
         Ok(v) => v.to_string(),
         Err(e) => return Ok(e),
     };
+    let lib_id = match crate::tools::opt_string(args, "lib_id") {
+        Ok(lib_id) => lib_id,
+        Err(e) => return Ok(e),
+    };
     let requested = match require_array(args, "pins") {
         Ok(v) => v.clone(),
         Err(e) => return Ok(e),
@@ -1688,21 +1774,19 @@ pub(crate) async fn handle_batch_add_power_symbol(
         return Ok(CallToolResult::json(&reply));
     }
 
-    let lib_id = format!("power:{power_net}");
-    let src = match crate::tools::library::KiCadSymbolSource::for_file(&sch_path) {
-        Ok(source) => source,
-        Err(error) => return Ok(error.into_tool_result()),
-    };
-    if !cse::library::ensure_lib_symbol(&mut sch, &lib_id, &src) {
-        return Ok(crate::tools::lib_symbol_not_found_error(
-            &lib_id,
-            &src,
-            "batch_add_power_symbol",
-        ));
+    let (lib_id, lib_id_source) = power_lib_id(lib_id, &tree, &power_net);
+    if let Err(refusal) = embed_power_symbol(
+        &sch_path,
+        &mut sch,
+        &lib_id,
+        lib_id_source,
+        "batch_add_power_symbol",
+    ) {
+        return Ok(refusal);
     }
     let Some(power_pin) = power_symbol_pin(&sch, &lib_id) else {
         return Ok(crate::tools::invalid_arg(
-            "power_net",
+            power_symbol_field(lib_id_source),
             format!("'{lib_id}' does not have exactly one pin"),
         ));
     };
@@ -1888,6 +1972,7 @@ pub(crate) async fn handle_batch_add_power_symbol(
             "joined": plan.points.len() > 1,
             "symbol": {
                 "reference": observed["reference"],
+                "lib_id": observed["lib_id"],
                 "uuid": observed["uuid"],
                 "x": observed["x"],
                 "y": observed["y"],
@@ -1922,6 +2007,7 @@ pub(crate) async fn handle_batch_add_power_symbol(
 
     let mut reply = json!({
         "power_net": power_net,
+        "lib_id_source": lib_id_source,
         "groups": groups,
         "already_connected": already_connected,
         "placed_count": placed.len(),

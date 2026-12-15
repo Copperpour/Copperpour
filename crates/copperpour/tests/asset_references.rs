@@ -1008,10 +1008,11 @@ fn backticked_tool_names_in_prose_exist_in_the_registry() {
         "not_found",
         "unavailable",
         "ambiguous",
-        // Power-symbol placement response fields, not callable tools (#856).
+        // Power-symbol placement response fields, not callable tools (#856, #854).
         "already_connected",
         "existing_reference",
         "not_joined_reason",
+        "lib_id_source",
         // Nested `set_teardrop_settings` target selectors and settings, not
         // callable tools (#555).
         "all_pads",
