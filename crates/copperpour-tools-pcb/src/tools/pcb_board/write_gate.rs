@@ -5,7 +5,7 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::live_board::{self, LiveBoard};
 use crate::tools::ToolContext;
-use copperpour_sexp::writer::{apply_edits, line_ending, with_line_ending, SexpEdit};
+use copperpour_sexp::writer::{apply_edits, edits_as_written_into, SexpEdit};
 use serde_json::json;
 use std::path::Path;
 
@@ -395,18 +395,14 @@ pub(super) use crate::tools::live_board::{board_lock_refusal_from, project_lock_
 /// Each edit's text goes in in the board's line ending: pcbnew saves a board
 /// in CRLF on Windows, and a block written in LF would leave it mixed
 /// (#1513). A board that already mixes both gets the text as given
-/// ([`line_ending`]).
+/// ([`edits_as_written_into`]).
 pub(crate) fn write_board_edits(
     board_path: &Path,
     operation: &str,
     content: String,
-    mut edits: Vec<SexpEdit>,
+    edits: Vec<SexpEdit>,
 ) -> anyhow::Result<Option<CallToolResult>> {
-    if let Some(eol) = line_ending(&content) {
-        for edit in &mut edits {
-            edit.replacement = with_line_ending(&edit.replacement, eol);
-        }
-    }
+    let edits = edits_as_written_into(edits, &content);
     let next = apply_edits(content.clone(), edits);
     crate::tools::replace_if_unchanged(board_path, "board", operation, &content, next)
 }
