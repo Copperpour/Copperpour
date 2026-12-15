@@ -10,7 +10,7 @@ stack, so the footprint is a stock one changed through KiCad's own setters.
 | File | What |
 |------|------|
 | `padstacks_kicad10.kicad_mod` | `Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical` with every pad turned into a front/inner/back pad stack (below), saved by `PCB_IO_KICAD_SEXPR().FootprintSave` (CRLF, as written on Windows) |
-| `padstacks_custom_kicad10.kicad_mod` | the same stock footprint with pad 1 in KiCad's `custom` pad stack mode (In1.Cu smaller), which the refresh refuses |
+| `padstacks_custom_kicad10.kicad_mod` | the same stock footprint with pad 1 in KiCad's `custom` pad stack mode (In1.Cu smaller), which `padstack_tests.rs` and the live test `custom_padstack_places_and_refreshes_on_both_sides` place and refresh (#1180) |
 | `padstacks_front_0_ipc.bin` | J1, F.Cu, 0°, at 100/100 mm |
 | `padstacks_front_90_ipc.bin` | J2, F.Cu, 90°, at 110/100 mm |
 | `padstacks_back_0_ipc.bin` | J3, flipped to B.Cu, 0°, at 120/100 mm |

@@ -1110,13 +1110,22 @@ fn footprint_extent(
             });
         }
         let mut reach = length(&pad.metadata.offset) + reach;
-        if let Some(layers) = &pad.metadata.front_inner_back {
-            for layer in [&layers.inner, &layers.back] {
-                let part = |vector: &Option<_>| vector.as_ref().map_or(0.0, length);
-                reach = reach.max(
-                    part(&layer.offset) + (part(&layer.size) + part(&layer.trapezoid_delta)) / 2.0,
-                );
-            }
+        let stack_layers = pad
+            .metadata
+            .front_inner_back
+            .iter()
+            .flat_map(|layers| [&layers.inner, &layers.back])
+            .chain(
+                pad.metadata
+                    .custom_stack
+                    .iter()
+                    .flat_map(|stack| &stack.layers),
+            );
+        for layer in stack_layers {
+            let part = |vector: &Option<_>| vector.as_ref().map_or(0.0, length);
+            reach = reach.max(
+                part(&layer.offset) + (part(&layer.size) + part(&layer.trapezoid_delta)) / 2.0,
+            );
         }
         let drill = pad.drill_x.unwrap_or(0.0).hypot(pad.drill_y.unwrap_or(0.0)) / 2.0;
         let reach = reach.max(drill);

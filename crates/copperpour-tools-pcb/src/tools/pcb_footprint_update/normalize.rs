@@ -146,6 +146,10 @@ pub(super) fn normalized_items(
                 pad.zone_layer_overrides.clear();
                 if let Some(stack) = pad.pad_stack.as_mut() {
                     stack.layers.sort_unstable();
+                    // KiCad reports a custom stack's copper in no set order
+                    // (`PADSTACK::ForEachUniqueLayer`); F_Cu, whose shape
+                    // gives the default spoke angle below, sorts first.
+                    stack.copper_layers.sort_by_key(|layer| layer.layer);
                     if let Some(angle) = stack.angle.as_mut() {
                         angle.value_degrees = within_a_turn(angle.value_degrees);
                     }

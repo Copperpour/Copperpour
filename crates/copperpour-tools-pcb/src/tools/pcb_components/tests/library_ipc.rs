@@ -1077,9 +1077,8 @@ async fn place_component_refuses_a_side_that_is_not_f_cu_or_b_cu() {
 #[tokio::test]
 async fn place_component_reaches_b_cu_through_kicads_native_flip() {
     use crate::tools::pcb_board::board_mock::{
-        ctx_talking_to, item_kiid, spawn_kicad_holding_items, ItemStore,
+        ctx_talking_to, spawn_kicad_holding_items, ItemStore,
     };
-    use copperpour_ipc::proto::kiapi;
     use std::sync::{Arc, Mutex};
 
     let tmp = tempfile::tempdir().unwrap();
@@ -1102,40 +1101,7 @@ async fn place_component_reaches_b_cu_through_kicads_native_flip() {
                 return None;
             }
             *flips_in_mock.lock().unwrap() += 1;
-            let request =
-                kiapi::board::commands::FlipItems::decode(command.value.as_slice()).unwrap();
-            let mut flipped_items = Vec::new();
-            for id in request.items {
-                let slot = held
-                    .items
-                    .iter_mut()
-                    .find(|item| item_kiid(item).as_deref() == Some(id.value.as_str()))
-                    .unwrap();
-                let mut fp =
-                    kiapi::board::types::FootprintInstance::decode(slot.value.as_slice()).unwrap();
-                fp.layer = kiapi::board::types::BoardLayer::BlBCu as i32;
-                let angle = fp.orientation.unwrap_or_default().value_degrees;
-                fp.orientation = Some(kiapi::common::types::Angle {
-                    value_degrees: -angle,
-                });
-                *slot =
-                    copperpour_ipc::builders::pack_any(&fp, "kiapi.board.types.FootprintInstance");
-                flipped_items.push(kiapi::board::commands::ItemFlipResult {
-                    status: Some(kiapi::common::commands::ItemStatus {
-                        code: kiapi::common::commands::ItemStatusCode::IscOk as i32,
-                        error_message: String::new(),
-                    }),
-                    item: Some(slot.clone()),
-                });
-            }
-            Some(copperpour_ipc::builders::pack_any(
-                &kiapi::board::commands::FlipItemsResponse {
-                    header: None,
-                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
-                    flipped_items,
-                },
-                "kiapi.board.commands.FlipItemsResponse",
-            ))
+            Some(flip_mock_footprints(command, held))
         },
     );
 
@@ -1162,6 +1128,173 @@ async fn place_component_reaches_b_cu_through_kicads_native_flip() {
         EMPTY_BOARD,
         "a live placement must never touch the board file"
     );
+}
+
+fn flip_mock_footprints(
+    command: &prost_types::Any,
+    held: &mut crate::tools::pcb_board::board_mock::ItemStore,
+) -> prost_types::Any {
+    use crate::tools::pcb_board::board_mock::item_kiid;
+    use copperpour_ipc::{builders::pack_any, proto::kiapi};
+
+    let request = kiapi::board::commands::FlipItems::decode(command.value.as_slice()).unwrap();
+    let mut flipped_items = Vec::new();
+    for id in request.items {
+        let slot = held
+            .items
+            .iter_mut()
+            .find(|item| item_kiid(item).as_deref() == Some(id.value.as_str()))
+            .unwrap();
+        let mut fp = kiapi::board::types::FootprintInstance::decode(slot.value.as_slice()).unwrap();
+        fp.layer = kiapi::board::types::BoardLayer::BlBCu as i32;
+        fp.orientation = Some(kiapi::common::types::Angle {
+            value_degrees: -fp.orientation.unwrap_or_default().value_degrees,
+        });
+        *slot = pack_any(&fp, "kiapi.board.types.FootprintInstance");
+        flipped_items.push(kiapi::board::commands::ItemFlipResult {
+            status: Some(kiapi::common::commands::ItemStatus {
+                code: kiapi::common::commands::ItemStatusCode::IscOk as i32,
+                error_message: String::new(),
+            }),
+            item: Some(slot.clone()),
+        });
+    }
+    pack_any(
+        &kiapi::board::commands::FlipItemsResponse {
+            header: None,
+            status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+            flipped_items,
+        },
+        "kiapi.board.commands.FlipItemsResponse",
+    )
+}
+
+#[tokio::test]
+async fn served_back_side_custom_padstack_reads_layers_before_writing() {
+    use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
+    use copperpour_ipc::{builders::pack_any, proto::kiapi};
+    use kiapi::board::types::{BoardLayer, FootprintInstance, Pad, PadStackType};
+    use std::sync::{Arc, Mutex};
+
+    const ENTRY: &str = "PinHeader_1x03_P2.54mm_Vertical";
+    let copper = [
+        BoardLayer::BlFCu,
+        BoardLayer::BlIn1Cu,
+        BoardLayer::BlIn2Cu,
+        BoardLayer::BlBCu,
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let pretty = dir.path().join("PadStacks.pretty");
+    std::fs::create_dir(&pretty).unwrap();
+    std::fs::write(
+        pretty.join(format!("{ENTRY}.kicad_mod")),
+        include_bytes!(
+            "../../../../../copperpour-core/tests/fixtures/padstacks_custom_kicad10.kicad_mod"
+        ),
+    )
+    .unwrap();
+    let board = library_fixture(dir.path(), "PadStacks", &pretty);
+
+    for layer_query_succeeds in [true, false] {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let observed = sent.clone();
+        let store = Arc::new(Mutex::new(ItemStore::default()));
+        let server = spawn_kicad_holding_items(
+            &board,
+            vec![],
+            store.clone(),
+            |_| {},
+            move |command, held| {
+                let name = command.type_url.rsplit('.').next().unwrap();
+                if matches!(
+                    name,
+                    "GetBoardEnabledLayers" | "BeginCommit" | "CreateItems"
+                ) {
+                    observed.lock().unwrap().push(name.to_string());
+                }
+                match name {
+                    "GetBoardEnabledLayers" if layer_query_succeeds => Some(pack_any(
+                        &kiapi::board::commands::BoardEnabledLayersResponse {
+                            layers: copper.map(|layer| layer as i32).to_vec(),
+                            copper_layer_count: 4,
+                        },
+                        "kiapi.board.commands.BoardEnabledLayersResponse",
+                    )),
+                    "FlipItems" => Some(flip_mock_footprints(command, held)),
+                    _ => None,
+                }
+            },
+        );
+        let handler = crate::test_handler(crate::tools::ServerConfig {
+            ipc_address: server.address().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+        let reply = handler
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "place_component", "arguments": {
+                    "board": board, "footprint": format!("PadStacks:{ENTRY}"),
+                    "reference": "J1", "x": 20.0, "y": 30.0, "layer": "B.Cu"
+                }}
+            }))
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+        let sent = sent.lock().unwrap();
+        if layer_query_succeeds {
+            assert_ne!(reply["isError"], true, "{body}");
+            assert_eq!(body["layer"], "B.Cu", "{body}");
+            assert_eq!(
+                &*sent,
+                &["GetBoardEnabledLayers", "CreateItems", "BeginCommit"],
+                "read the layers before creating the footprint"
+            );
+            // The mock flip only changes the pose, so these are the pads from CreateItems.
+            let held = store.lock().unwrap();
+            let footprint = FootprintInstance::decode(held.items[0].value.as_slice()).unwrap();
+            let stack = footprint
+                .definition
+                .unwrap()
+                .items
+                .iter()
+                .filter(|item| item.type_url.ends_with("kiapi.board.types.Pad"))
+                .map(|item| Pad::decode(item.value.as_slice()).unwrap())
+                .find(|pad| pad.number == "1")
+                .unwrap()
+                .pad_stack
+                .unwrap();
+            assert_eq!(stack.r#type, PadStackType::PstCustom as i32);
+            assert_eq!(
+                stack
+                    .copper_layers
+                    .iter()
+                    .map(|layer| layer.layer())
+                    .collect::<Vec<_>>(),
+                copper
+            );
+            assert!(reporter.captured().is_empty());
+        } else {
+            assert_eq!(reply["isError"], true, "{body}");
+            assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no enabled-layer set"),
+                "{body}"
+            );
+            assert_eq!(*sent, ["GetBoardEnabledLayers"]);
+            assert_eq!(reporter.captured().len(), 1);
+        }
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), EMPTY_BOARD);
+    }
 }
 
 #[test]

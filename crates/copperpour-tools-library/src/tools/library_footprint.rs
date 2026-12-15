@@ -9,7 +9,7 @@
 
 use super::library::PadFabricationProperty;
 use super::solder_margins::Margin;
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use copperpour_ipc::proto::kiapi;
 use copperpour_sexp::layers::{flip_layer, CopperStack};
 use copperpour_sexp::SexpNode;
@@ -911,16 +911,18 @@ impl PadZoneSettings {
         Ok(settings)
     }
 
-    /// What KiCad holds for a front/inner/back pad of a footprint flipped to
-    /// the back, whose front copper now has the shape `front_shape`: none of
-    /// the pad's settings, and the padstack's default spoke angle for that
-    /// shape. `PADSTACK::FlipLayers` moves the front copper's settings, the
-    /// pad's own, to the back with the rest of its copper, where KiCad's API
-    /// does not report them; once the board is saved and loaded, the front
-    /// holds the angle `PADSTACK::DefaultThermalSpokeAngleForShape` gives,
-    /// which `formatPadLayer` writes when it differs from the parser's
-    /// default (`padstacks_ipc.README.md`).
-    pub fn of_flipped_front_inner_back(front_shape: i32) -> Self {
+    /// What KiCad holds for a front/inner/back or custom pad of a footprint
+    /// flipped to the back, whose front copper now has the shape
+    /// `front_shape`: none of the pad's settings, and the padstack's default
+    /// spoke angle for that shape. `PADSTACK::FlipLayers` moves the front
+    /// copper's settings, the pad's own, to the back with the rest of its
+    /// copper, where KiCad's API does not report them, and the back's, which
+    /// a layer carried here can only inherit, to the front. Once the board is
+    /// saved and loaded, the front holds the angle
+    /// `PADSTACK::DefaultThermalSpokeAngleForShape` gives, which
+    /// `formatPadLayer` writes when it differs from the parser's default
+    /// (`padstacks_ipc.README.md`).
+    pub fn of_flipped_padstack(front_shape: i32) -> Self {
         use kiapi::board::types::PadStackShape;
         let ninety = [
             PadStackShape::PssOval,
@@ -2247,8 +2249,8 @@ fn check_graphic(
 
 /// Read the native metadata the typed padstack carries. KiCad stores the
 /// nested drill offset on the copper geometry, in pad-local axes. A
-/// `(padstack …)` gives the inner and back copper of a front/inner/back
-/// padstack (#1047).
+/// `(padstack …)` gives the other copper of a front/inner/back (#1047) or
+/// custom (#1180) padstack.
 pub fn pad_metadata(
     pad: &SexpNode,
     shape: &str,
@@ -2334,7 +2336,7 @@ pub fn pad_metadata(
     }
     match pad.find_all("padstack").as_slice() {
         [] => {}
-        [padstack] => metadata.front_inner_back = Some(front_inner_back(padstack)?),
+        [padstack] => read_padstack(padstack, &mut metadata)?,
         _ => bail!("duplicate pad clause 'padstack'"),
     }
     if shape == "trapezoid" {
@@ -2378,13 +2380,15 @@ fn chamfered_corners(
     Ok((corners != Default::default()).then_some(corners))
 }
 
-/// The inner and back copper of a `(padstack (mode front_inner_back) …)`, as
-/// KiCad 10 writes it (`PCB_IO_KICAD_SEXPR::format( const PAD* )`: one
-/// `(layer "Inner" …)` and one `(layer "B.Cu" …)`, each from
-/// `formatPadLayer`). `check_padstack` reports what placement and the refresh
-/// do not carry; what is left and malformed is refused here.
-fn front_inner_back(padstack: &SexpNode) -> Result<copperpour_ipc::IpcFrontInnerBack> {
-    let (mut mode, mut inner, mut back) = (None, None, None);
+/// The copper a `(padstack …)` gives besides the pad's own, as KiCad 10
+/// writes it (`PCB_IO_KICAD_SEXPR::format( const PAD* )`, each layer from
+/// `formatPadLayer`): for `front_inner_back`, one `(layer "Inner" …)` and one
+/// `(layer "B.Cu" …)`; for `custom`, one `(layer …)` for each copper layer
+/// after F.Cu (#1180). `check_padstack` reports what placement and the
+/// refresh do not carry; what is left and malformed is refused here.
+fn read_padstack(padstack: &SexpNode, metadata: &mut copperpour_ipc::IpcPadMetadata) -> Result<()> {
+    let mut mode = None;
+    let mut layers = Vec::new();
     for child in padstack.children().unwrap_or_default().iter().skip(1) {
         match child.head() {
             Some("mode") => {
@@ -2400,28 +2404,64 @@ fn front_inner_back(padstack: &SexpNode) -> Result<copperpour_ipc::IpcFrontInner
                     .get(1)
                     .and_then(SexpNode::as_str)
                     .context("pad stack layer has no name")?;
-                let slot = match name {
-                    "Inner" => &mut inner,
-                    "B.Cu" => &mut back,
-                    other => bail!("pad stack layer '{other}' is not supported"),
-                };
-                if slot.replace(padstack_layer(child)?).is_some() {
+                if layers.iter().any(|(seen, _)| *seen == name) {
                     bail!("duplicate pad stack layer '{name}'");
                 }
+                layers.push((name, padstack_layer(child)?));
             }
             _ => bail!("pad stack contains an unsupported clause"),
         }
     }
+    let unsupported = |name: &str| anyhow!("pad stack layer '{name}' is not supported");
     match mode {
-        Some(Some("front_inner_back")) => {}
+        Some(Some("front_inner_back")) => {
+            let (mut inner, mut back) = (None, None);
+            for (name, layer) in layers {
+                match name {
+                    "Inner" => inner = Some(layer),
+                    "B.Cu" => back = Some(layer),
+                    other => return Err(unsupported(other)),
+                }
+            }
+            metadata.front_inner_back = Some(copperpour_ipc::IpcFrontInnerBack {
+                inner: inner.context("front/inner/back pad stack has no 'Inner' layer")?,
+                back: back.context("front/inner/back pad stack has no 'B.Cu' layer")?,
+                flipped: false,
+            });
+        }
+        Some(Some("custom")) => {
+            use kiapi::board::types::BoardLayer;
+            let layers = layers
+                .into_iter()
+                .map(|(name, mut layer)| {
+                    let id = copperpour_ipc::builders::layer_from_name(name);
+                    if !(BoardLayer::BlIn1Cu..=BoardLayer::BlBCu).contains(&id) {
+                        return Err(unsupported(name));
+                    }
+                    layer.layer = id as i32;
+                    Ok(layer)
+                })
+                .collect::<Result<_>>()?;
+            metadata.custom_stack = Some(copperpour_ipc::IpcCustomPadStack {
+                layers,
+                flipped: false,
+            });
+        }
         Some(Some(other)) => bail!("pad stack mode '{other}' is not supported"),
         _ => bail!("pad stack has no mode"),
     }
-    Ok(copperpour_ipc::IpcFrontInnerBack {
-        inner: inner.context("front/inner/back pad stack has no 'Inner' layer")?,
-        back: back.context("front/inner/back pad stack has no 'B.Cu' layer")?,
-        flipped: false,
-    })
+    Ok(())
+}
+
+/// Whether a pad stack layer is one of the board's copper layers. KiCad
+/// keeps a custom stack's entry for each layer the library names until it
+/// has saved the board and loaded it, since it writes the board's alone
+/// (`PCB_IO_KICAD_SEXPR::format( const PAD* )`), and its flip folds the
+/// others onto In1.Cu in no set order (`BOARD::FlipLayer`,
+/// `PADSTACK::FlipLayers`), so a flip and the refresh keep these alone.
+pub fn on_board(layer: &kiapi::board::types::PadStackLayer, stack: CopperStack) -> bool {
+    copperpour_ipc::builders::layer_name(layer.layer())
+        .is_some_and(|name| stack.checked_inner_copper_index(name).is_ok())
 }
 
 /// One `(layer …)` of a pad stack, as KiCad's `parsePadstack` reads it: the
@@ -2462,6 +2502,7 @@ fn padstack_layer(layer: &SexpNode) -> Result<kiapi::board::types::PadStackLayer
             "thermal_bridge_angle" => {
                 pad_metadata_scalar(clause, tag)?;
             }
+            "zone_connect" if inherits_zone_connection(clause) => {}
             other => bail!("pad stack layer clause '{other}' is not supported"),
         }
     }
@@ -2518,6 +2559,11 @@ fn padstack_layer(layer: &SexpNode) -> Result<kiapi::board::types::PadStackLayer
         offset: Some(offset.unwrap_or_default()),
         ..Default::default()
     })
+}
+
+/// A pad stack layer's `(zone_connect -1)`: `ZONE_CONNECTION::INHERITED`.
+fn inherits_zone_connection(clause: &SexpNode) -> bool {
+    pad_metadata_scalar(clause, "zone_connect").is_ok_and(|value| value == -1.0)
 }
 
 fn pad_metadata_scalar(clause: &SexpNode, tag: &str) -> Result<f64> {
@@ -2667,12 +2713,13 @@ fn check_pad(
 }
 
 /// Report what of a pad's `(padstack …)` placement and the refresh leave out.
-/// They carry the front/inner/back mode, and each layer's shape, size,
-/// offset, trapezoid delta, rounding and chamfer (`front_inner_back`). KiCad's
-/// API holds one set of zone, thermal and clearance settings per pad, the
-/// front copper's (`PADSTACK::Serialize`; `PadStackLayer.zone_settings` is
-/// reserved), so a layer with its own is left out, and so are the custom
-/// mode, which names each copper layer, and custom-shaped copper.
+/// They carry the front/inner/back and custom modes, and each layer's shape,
+/// size, offset, trapezoid delta, rounding and chamfer (`read_padstack`).
+/// KiCad's API holds one set of zone, thermal and clearance settings per pad,
+/// the front copper's (`PADSTACK::Serialize`; `PadStackLayer.zone_settings`
+/// is reserved), so a layer with its own is left out, and so is custom-shaped
+/// copper. A layer's `(zone_connect -1)`, which KiCad writes on the layers of
+/// a custom stack, inherits the pad's and carries nothing.
 fn check_padstack(
     padstack: &SexpNode,
     custom_front: bool,
@@ -2690,7 +2737,7 @@ fn check_padstack(
     for child in padstack.children().unwrap_or_default().iter().skip(1) {
         match child.head() {
             Some("mode") => match child.get(1).and_then(SexpNode::as_str) {
-                Some("front_inner_back") => {}
+                Some("front_inner_back" | "custom") => {}
                 mode => report(&format!("pad stack mode '{}'", mode.unwrap_or("")))?,
             },
             Some("layer") => {
@@ -2711,6 +2758,7 @@ fn check_padstack(
                             | "chamfer"
                             | "thermal_bridge_angle",
                         ) => {}
+                        Some("zone_connect") if inherits_zone_connection(clause) => {}
                         Some("options" | "primitives") => {
                             report("a custom-shaped pad stack layer")?
                         }

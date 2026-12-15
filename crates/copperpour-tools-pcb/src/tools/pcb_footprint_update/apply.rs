@@ -2,7 +2,8 @@ use super::library_footprint::{LibraryFootprint, ReplacementFootprint};
 use super::normalize::{normalized_field_for_compare, normalized_items, planned_changed_domains};
 use super::plan::{ChangedDomain, PreservedState};
 use crate::tools::library_footprint::{
-    apply_pad_margins, apply_reference_points, apply_rule_areas, fab_property, PadZoneSettings,
+    apply_pad_margins, apply_reference_points, apply_rule_areas, fab_property, on_board,
+    PadZoneSettings,
 };
 use anyhow::{bail, Context, Result};
 use copperpour_ipc::proto::kiapi;
@@ -412,6 +413,7 @@ pub(super) fn build_updated_instance(
         .iter()
         .zip(&library.pad_zones)
         .zip(&library.pad_margins);
+    let board_stack = stack;
     for item in &mut definition.items {
         if item.type_url.ends_with("kiapi.board.types.Pad") {
             let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice())?;
@@ -423,15 +425,16 @@ pub(super) fn build_updated_instance(
                 .pad_stack
                 .as_mut()
                 .context("typed footprint builder returned a pad without a pad stack")?;
+            trim_to_board(stack, board_stack);
             let layer = stack
                 .copper_layers
                 .first()
                 .context("typed footprint builder returned a pad without a copper layer")?;
             let (shape, anchor) = (layer.shape, layer.custom_anchor_shape);
-            let flipped_front_inner_back = is_back
-                && stack.r#type == kiapi::board::types::PadStackType::PstFrontInnerBack as i32;
-            let zone = if flipped_front_inner_back {
-                PadZoneSettings::of_flipped_front_inner_back(shape)
+            let flipped_padstack =
+                is_back && stack.r#type != kiapi::board::types::PadStackType::PstNormal as i32;
+            let zone = if flipped_padstack {
+                PadZoneSettings::of_flipped_padstack(shape)
             } else {
                 *zone
             };
@@ -566,7 +569,32 @@ pub(super) fn build_updated_instance(
         let had = normalized_items(current_definition, "Zone")?;
         (!expected.is_empty() || !had.is_empty()).then_some(expected)
     };
-    let (changed_domains, verify_reloaded_graphics) = planned_changed_domains(current, &updated)?;
+    // The board's footprint as KiCad holds it once it has saved the board
+    // and loaded it, when the library has a custom stack to compare with.
+    let mut compared = current.clone();
+    let custom = library
+        .pads
+        .iter()
+        .any(|pad| pad.metadata.custom_stack.is_some());
+    if custom {
+        for item in compared
+            .definition
+            .iter_mut()
+            .flat_map(|definition| definition.items.iter_mut())
+        {
+            if item.type_url.ends_with("kiapi.board.types.Pad") {
+                let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice())?;
+                if pad
+                    .pad_stack
+                    .as_mut()
+                    .is_some_and(|pad_stack| trim_to_board(pad_stack, stack))
+                {
+                    *item = copperpour_ipc::builders::pack_any(&pad, "kiapi.board.types.Pad");
+                }
+            }
+        }
+    }
+    let (changed_domains, verify_reloaded_graphics) = planned_changed_domains(&compared, &updated)?;
     let preserved = PreservedState::derive(current, &updated, &old_nets);
     Ok(PreparedUpdate {
         item: copperpour_ipc::builders::pack_any(&updated, "kiapi.board.types.FootprintInstance"),
@@ -824,20 +852,43 @@ pub(super) fn mirror_pad(
     // back's, which the builder does. The pad's clearance lives on the front
     // copper and goes to the back with it, where KiCad's API does not report
     // it (`padstacks_ipc.README.md`).
-    if let Some(layers) = &mut mirrored.metadata.front_inner_back {
-        for layer in [&mut layers.inner, &mut layers.back] {
-            if let Some(offset) = &mut layer.offset {
-                offset.y_nm = -offset.y_nm;
-            }
-            if let Some(delta) = &mut layer.trapezoid_delta {
-                delta.y_nm = -delta.y_nm;
-            }
-            if let Some(corners) = &mut layer.chamfered_corners {
-                std::mem::swap(&mut corners.top_left, &mut corners.bottom_left);
-                std::mem::swap(&mut corners.top_right, &mut corners.bottom_right);
-            }
+    let mirror_copper = |layer: &mut kiapi::board::types::PadStackLayer| {
+        if let Some(offset) = &mut layer.offset {
+            offset.y_nm = -offset.y_nm;
         }
+        if let Some(delta) = &mut layer.trapezoid_delta {
+            delta.y_nm = -delta.y_nm;
+        }
+        if let Some(corners) = &mut layer.chamfered_corners {
+            std::mem::swap(&mut corners.top_left, &mut corners.bottom_left);
+            std::mem::swap(&mut corners.top_right, &mut corners.bottom_right);
+        }
+    };
+    if let Some(layers) = &mut mirrored.metadata.front_inner_back {
+        mirror_copper(&mut layers.inner);
+        mirror_copper(&mut layers.back);
         layers.flipped = true;
+        mirrored.metadata.clearance = None;
+    }
+    // A custom stack's copper moves to each layer's flipped layer
+    // (`PADSTACK::FlipLayers` with `BOARD::FlipLayer`), the pad's own to B_Cu
+    // with its clearance, as for front/inner/back. A layer the board lacks
+    // holds no copper and is left out ([`on_board`]).
+    if let Some(custom) = &mut mirrored.metadata.custom_stack {
+        let mut flipped = Vec::new();
+        for mut layer in std::mem::take(&mut custom.layers) {
+            if !on_board(&layer, stack) {
+                continue;
+            }
+            let name = copperpour_ipc::builders::layer_name(layer.layer())
+                .context("custom pad stack layer has no name")?;
+            mirror_copper(&mut layer);
+            layer.layer =
+                copperpour_ipc::builders::layer_from_name(&flip_layer(name, stack)?) as i32;
+            flipped.push(layer);
+        }
+        custom.layers = flipped;
+        custom.flipped = true;
         mirrored.metadata.clearance = None;
     }
     mirrored.layers = mirrored
@@ -846,6 +897,20 @@ pub(super) fn mirror_pad(
         .map(|layer| flip_layer(layer, stack))
         .collect::<Result<_, _>>()?;
     Ok(mirrored)
+}
+
+/// Drop the copper a custom pad stack holds for copper layers the board
+/// lacks ([`on_board`]), and say whether any went. The refresh sends and
+/// compares the board's alone.
+fn trim_to_board(pad_stack: &mut kiapi::board::types::PadStack, stack: CopperStack) -> bool {
+    if pad_stack.r#type != kiapi::board::types::PadStackType::PstCustom as i32 {
+        return false;
+    }
+    let before = pad_stack.copper_layers.len();
+    pad_stack
+        .copper_layers
+        .retain(|layer| on_board(layer, stack));
+    pad_stack.copper_layers.len() != before
 }
 
 pub(super) fn mirror_graphic(

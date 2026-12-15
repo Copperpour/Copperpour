@@ -940,6 +940,67 @@ impl KiCadIpcClient {
             }),
         }
     }
+
+    /// A pad's own copper, as the builder sends it on F_Cu: its shape, size,
+    /// rounding, offset, trapezoid, chamfer and a custom pad's anchor and
+    /// primitives.
+    pub fn pad_copper(pad: &IpcPadDefinition) -> kiapi::board::types::PadStackLayer {
+        let shape = match pad.shape.as_str() {
+            _ if pad.custom.is_some() => kiapi::board::types::PadStackShape::PssCustom,
+            "circle" => kiapi::board::types::PadStackShape::PssCircle,
+            "rect" => kiapi::board::types::PadStackShape::PssRectangle,
+            "oval" => kiapi::board::types::PadStackShape::PssOval,
+            "trapezoid" => kiapi::board::types::PadStackShape::PssTrapezoid,
+            "roundrect"
+                if pad.metadata.chamfer_ratio > 0.0 || pad.metadata.chamfered_corners.is_some() =>
+            {
+                kiapi::board::types::PadStackShape::PssChamferedrect
+            }
+            "roundrect" => kiapi::board::types::PadStackShape::PssRoundrect,
+            "chamfered_rect" => kiapi::board::types::PadStackShape::PssChamferedrect,
+            _ => kiapi::board::types::PadStackShape::PssRectangle,
+        };
+        // A custom pad's anchor and primitives, pad-local and
+        // unrotated, as KiCad's own GetItems reports them
+        // (`custom_pads_ipc.README.md`).
+        let (anchor, custom_shapes) = match &pad.custom {
+            Some(custom) => (
+                match custom.anchor {
+                    crate::IpcCustomPadAnchor::Circle => {
+                        kiapi::board::types::PadStackShape::PssCircle
+                    }
+                    crate::IpcCustomPadAnchor::Rect => {
+                        kiapi::board::types::PadStackShape::PssRectangle
+                    }
+                },
+                custom
+                    .primitives
+                    .iter()
+                    .map(crate::builders::pad_primitive)
+                    .collect(),
+            ),
+            None => (shape, Vec::new()),
+        };
+        // Always F_Cu: it is KiCad's ALL_LAYERS sentinel for a
+        // PST_NORMAL stack, not a statement about which side the pad
+        // is on (that is `layers`). PADSTACK::unpackCopperLayer
+        // rejects any other value while the mode is NORMAL, failing
+        // the whole deserialization — see #117.
+        kiapi::board::types::PadStackLayer {
+            layer: kiapi::board::types::BoardLayer::BlFCu as i32,
+            shape: shape as i32,
+            size: Some(crate::builders::vec2(pad.size_x, pad.size_y)),
+            corner_rounding_ratio: pad.roundrect_ratio,
+            custom_anchor_shape: anchor as i32,
+            custom_shapes,
+            offset: Some(pad.metadata.offset),
+            trapezoid_delta: pad.metadata.trapezoid_delta,
+            chamfer_ratio: pad.metadata.chamfer_ratio,
+            chamfered_corners: pad.metadata.chamfered_corners,
+            ..Default::default()
+        }
+    }
+
     /// Build a typed footprint item suitable for [`Self::create_items`].
     ///
     /// Children (pads and graphics) are emitted in ABSOLUTE board
@@ -1075,61 +1136,7 @@ impl KiCadIpcClient {
                 layers.sort_unstable();
                 layers.dedup();
 
-                let shape = match pad.shape.as_str() {
-                    _ if pad.custom.is_some() => kiapi::board::types::PadStackShape::PssCustom,
-                    "circle" => kiapi::board::types::PadStackShape::PssCircle,
-                    "rect" => kiapi::board::types::PadStackShape::PssRectangle,
-                    "oval" => kiapi::board::types::PadStackShape::PssOval,
-                    "trapezoid" => kiapi::board::types::PadStackShape::PssTrapezoid,
-                    "roundrect"
-                        if pad.metadata.chamfer_ratio > 0.0
-                            || pad.metadata.chamfered_corners.is_some() =>
-                    {
-                        kiapi::board::types::PadStackShape::PssChamferedrect
-                    }
-                    "roundrect" => kiapi::board::types::PadStackShape::PssRoundrect,
-                    "chamfered_rect" => kiapi::board::types::PadStackShape::PssChamferedrect,
-                    _ => kiapi::board::types::PadStackShape::PssRectangle,
-                };
-                // A custom pad's anchor and primitives, pad-local and
-                // unrotated, as KiCad's own GetItems reports them
-                // (`custom_pads_ipc.README.md`).
-                let (anchor, custom_shapes) = match &pad.custom {
-                    Some(custom) => (
-                        match custom.anchor {
-                            crate::IpcCustomPadAnchor::Circle => {
-                                kiapi::board::types::PadStackShape::PssCircle
-                            }
-                            crate::IpcCustomPadAnchor::Rect => {
-                                kiapi::board::types::PadStackShape::PssRectangle
-                            }
-                        },
-                        custom
-                            .primitives
-                            .iter()
-                            .map(crate::builders::pad_primitive)
-                            .collect(),
-                    ),
-                    None => (shape, Vec::new()),
-                };
-                // Always F_Cu: it is KiCad's ALL_LAYERS sentinel for a
-                // PST_NORMAL stack, not a statement about which side the pad
-                // is on (that is `layers`). PADSTACK::unpackCopperLayer
-                // rejects any other value while the mode is NORMAL, failing
-                // the whole deserialization — see #117.
-                let copper = kiapi::board::types::PadStackLayer {
-                    layer: kiapi::board::types::BoardLayer::BlFCu as i32,
-                    shape: shape as i32,
-                    size: Some(crate::builders::vec2(pad.size_x, pad.size_y)),
-                    corner_rounding_ratio: pad.roundrect_ratio,
-                    custom_anchor_shape: anchor as i32,
-                    custom_shapes,
-                    offset: Some(pad.metadata.offset),
-                    trapezoid_delta: pad.metadata.trapezoid_delta,
-                    chamfer_ratio: pad.metadata.chamfer_ratio,
-                    chamfered_corners: pad.metadata.chamfered_corners,
-                    ..Default::default()
-                };
+                let copper = Self::pad_copper(pad);
                 // Every pad gets a drill, a pad without a hole a zero-size
                 // one from F.Cu to B.Cu, as KiCad reports it for SMD pads on
                 // either side (`c_0603_ipc.README.md`). `PAD::Deserialize`
@@ -1164,8 +1171,24 @@ impl KiCadIpcClient {
                 // A front/inner/back stack names its three entries F_Cu,
                 // In1_Cu and B_Cu, in that order, as KiCad's
                 // `PADSTACK::Serialize` reports them (`ForEachUniqueLayer`).
+                // A custom stack's entries go in layer order, F_Cu first,
+                // which is where KiCad keeps the pad's own settings.
                 let (stack_type, copper_layers) = match &pad.metadata.front_inner_back {
-                    None => (kiapi::board::types::PadStackType::PstNormal, vec![copper]),
+                    None => match &pad.metadata.custom_stack {
+                        None => (kiapi::board::types::PadStackType::PstNormal, vec![copper]),
+                        Some(stack) => {
+                            let mut own = copper;
+                            own.layer = if stack.flipped {
+                                kiapi::board::types::BoardLayer::BlBCu
+                            } else {
+                                kiapi::board::types::BoardLayer::BlFCu
+                            } as i32;
+                            let mut layers = stack.layers.clone();
+                            layers.push(own);
+                            layers.sort_by_key(|layer| layer.layer);
+                            (kiapi::board::types::PadStackType::PstCustom, layers)
+                        }
+                    },
                     Some(layers) => {
                         let (mut front, mut back) = if layers.flipped {
                             (layers.back.clone(), copper)

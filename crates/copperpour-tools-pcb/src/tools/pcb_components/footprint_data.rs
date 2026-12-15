@@ -230,7 +230,7 @@ pub fn extract_pad_definitions(
             };
             let metadata = crate::tools::library_footprint::pad_metadata(pad, &shape, file_version)
                 .map_err(|error| anyhow::anyhow!("pad '{number}': {error:#}"))?;
-            Ok(copperpour_ipc::IpcPadDefinition {
+            let mut definition = copperpour_ipc::IpcPadDefinition {
                 number: number.to_string(),
                 pad_type: pad_type.to_string(),
                 shape,
@@ -254,9 +254,33 @@ pub fn extract_pad_definitions(
                 metadata,
                 layers,
                 roundrect_ratio: pad.find_f64("roundrect_rratio").unwrap_or(0.0),
-            })
+            };
+            fill_custom_stack(&mut definition);
+            Ok(definition)
         })
         .collect()
+}
+
+/// Give a custom pad stack the pad's own copper on each copper layer it does
+/// not name, as KiCad reads such a layer (`PADSTACK::CopperLayer` falls back
+/// to the F_Cu copper). A footprint saved from a board names that board's
+/// layers alone (`PCB_IO_KICAD_SEXPR::format( const PAD* )`), and may be
+/// placed on a board with more.
+fn fill_custom_stack(pad: &mut copperpour_ipc::IpcPadDefinition) {
+    let Some(mut custom) = pad.metadata.custom_stack.take() else {
+        return;
+    };
+    let own = KiCadIpcClient::pad_copper(pad);
+    use copperpour_ipc::proto::kiapi::board::types::{BoardLayer, PadStackLayer};
+    for layer in BoardLayer::BlIn1Cu as i32..=BoardLayer::BlBCu as i32 {
+        if !custom.layers.iter().any(|named| named.layer == layer) {
+            custom.layers.push(PadStackLayer {
+                layer,
+                ..own.clone()
+            });
+        }
+    }
+    pad.metadata.custom_stack = Some(custom);
 }
 
 // ─── Footprint graphics extraction ───────────────────────────────────────────
@@ -1134,6 +1158,30 @@ impl PreparedFootprintPlacement {
             front_rotation: 0.0,
             on_back: false,
             board_sexp: Some(board_sexp),
+        }
+    }
+
+    /// Whether a pad has a custom pad stack, whose copper a back-side
+    /// placement keeps on the board's layers alone ([`Self::keep_board_copper`]).
+    pub(crate) fn has_custom_padstack(&self) -> bool {
+        self.pads
+            .iter()
+            .any(|pad| pad.metadata.custom_stack.is_some())
+    }
+
+    /// Keep each custom pad stack's copper on the board's layers alone, as
+    /// the refresh does, before KiCad flips the footprint: its flip folds the
+    /// others onto In1.Cu in no set order
+    /// ([`crate::tools::library_footprint::on_board`]).
+    pub(crate) fn keep_board_copper(&mut self, stack: CopperStack) {
+        for custom in self
+            .pads
+            .iter_mut()
+            .filter_map(|pad| pad.metadata.custom_stack.as_mut())
+        {
+            custom
+                .layers
+                .retain(|layer| crate::tools::library_footprint::on_board(layer, stack));
         }
     }
 
