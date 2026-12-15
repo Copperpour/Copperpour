@@ -2360,8 +2360,12 @@ mod direct_children_tests {
         }
     }
 
-    /// The `.kicad_pcb` and `.kicad_sch` fixtures of this crate, all written
-    /// by KiCad.
+    /// The `.kicad_pcb` and `.kicad_sch` fixtures of this crate that KiCad
+    /// wrote: those whose header names `eeschema` or `pcbnew` as generator,
+    /// less `variants/ecc83-pp.kicad_sch`, whose variant clause was typed by
+    /// hand into KiCad's file (`variants/README.md`). A test about KiCad's
+    /// serialization must read KiCad's bytes, so a file another writer made
+    /// (`placement_fixture.kicad_sch`) stays out too.
     fn kicad_fixtures() -> Vec<(std::path::PathBuf, String)> {
         let mut pending =
             vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")];
@@ -2376,7 +2380,19 @@ mod direct_children_tests {
                     Some("kicad_pcb" | "kicad_sch")
                 ) {
                     let content = std::fs::read_to_string(&path).unwrap();
-                    files.push((path, content));
+                    let generator = content
+                        .find("(generator ")
+                        .map(|at| &content[at..])
+                        .and_then(|rest| rest.split_once(')'))
+                        .map(|(head, _)| head);
+                    let edited_by_hand = path.ends_with("variants/ecc83-pp.kicad_sch");
+                    if matches!(
+                        generator,
+                        Some("(generator \"eeschema\"" | "(generator \"pcbnew\"")
+                    ) && !edited_by_hand
+                    {
+                        files.push((path, content));
+                    }
                 }
             }
         }
