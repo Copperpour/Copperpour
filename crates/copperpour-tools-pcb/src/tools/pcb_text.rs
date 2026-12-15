@@ -1541,6 +1541,8 @@ mod tests {
         busy: bool,
         busy_at: Option<&'static str>,
         busy_after_publish: bool,
+        unverified_drop: bool,
+        drops: usize,
     }
 
     fn held_text(
@@ -1603,6 +1605,15 @@ mod tests {
         let asked = held.clone();
         let busy = move |command: &prost_types::Any| {
             let mut held = asked.lock().unwrap();
+            if held.busy_at == Some("UpdateItems")
+                && command.type_url.ends_with("EndCommit")
+                && commands::EndCommit::decode(command.value.as_slice())
+                    .unwrap()
+                    .action()
+                    == commands::CommitAction::CmaDrop
+            {
+                return None;
+            }
             if held
                 .busy_at
                 .is_some_and(|name| command.type_url.ends_with(name))
@@ -1665,14 +1676,21 @@ mod tests {
                     ))
                 }
                 "EndCommit" => {
-                    if held.busy_after_publish {
-                        let end = commands::EndCommit::decode(command.value.as_slice()).unwrap();
-                        assert_eq!(end.action(), commands::CommitAction::CmaCommit);
+                    let end = commands::EndCommit::decode(command.value.as_slice()).unwrap();
+                    let dropped = end.action() == commands::CommitAction::CmaDrop;
+                    held.drops += usize::from(dropped);
+                    let reply_type = if dropped && held.unverified_drop {
+                        "kiapi.common.commands.PingResponse"
+                    } else {
+                        "kiapi.common.commands.EndCommitResponse"
+                    };
+                    if held.busy_after_publish && end.action() == commands::CommitAction::CmaCommit
+                    {
                         held.busy = true;
                     }
                     Some(copperpour_ipc::builders::pack_any(
                         &commands::EndCommitResponse {},
-                        "kiapi.common.commands.EndCommitResponse",
+                        reply_type,
                     ))
                 }
                 "GetBoardEnabledLayers" => {
@@ -1934,6 +1952,122 @@ mod tests {
         );
         assert_eq!(scene.held.lock().unwrap().updates, 1);
         assert_eq!(reporter.captured().len(), 1, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_busy_kicad_blocks_served_field_edits_at_binding_and_read() {
+        for (tool, args) in [
+            (
+                "edit_footprint_field",
+                json!({"reference": "R1", "visible": false}),
+            ),
+            ("set_footprint_field_style", json!({"visible": false})),
+        ] {
+            for command in ["GetOpenDocuments", "GetItems"] {
+                let scene = LiveScene::new(false).await;
+                scene.held.lock().unwrap().busy_at = Some(command);
+                let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+                let (is_error, body) = scene.call(tool, args.clone()).await;
+                assert!(is_error, "{tool} {command}: {body}");
+                assert_eq!(
+                    body["error"]["kind"], "plan_blocked",
+                    "{tool} {command}: {body}"
+                );
+                assert_eq!(body["error"]["operation"], tool);
+                assert!(
+                    body["message"].as_str().unwrap().contains("AS_BUSY"),
+                    "{body}"
+                );
+                assert_eq!(body["recovery"]["mutation_outcome"], "none");
+                assert_eq!(scene.held.lock().unwrap().updates, 0);
+                assert!(reporter.captured().is_empty(), "{body}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn served_text_lists_distinguish_busy_binding_from_busy_read() {
+        for tool in ["list_footprint_fields", "list_board_texts"] {
+            for (command, kind, message, outcome) in [
+                (
+                    "GetOpenDocuments",
+                    "editor_unavailable",
+                    "Could not identify the requested live board",
+                    "unknown",
+                ),
+                (
+                    "GetItems",
+                    "plan_blocked",
+                    "KiCad is busy (AS_BUSY), so nothing was applied",
+                    "none",
+                ),
+            ] {
+                let scene = LiveScene::new(false).await;
+                scene.held.lock().unwrap().busy_at = Some(command);
+                let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+                let (is_error, body) = scene.call(tool, json!({})).await;
+                assert!(is_error, "{tool} {command}: {body}");
+                assert_eq!(body["error"]["kind"], kind, "{tool} {command}: {body}");
+                if command == "GetItems" {
+                    assert_eq!(body["error"]["operation"], tool, "{body}");
+                } else {
+                    assert_eq!(body["error"]["editor"], "pcb", "{body}");
+                }
+                assert!(
+                    body["message"].as_str().unwrap().starts_with(message),
+                    "{body}"
+                );
+                assert_eq!(body["recovery"]["evidence"]["status"], "AS_BUSY");
+                assert_eq!(body["recovery"]["mutation_outcome"], outcome);
+                assert_eq!(scene.held.lock().unwrap().updates, 0);
+                assert!(reporter.captured().is_empty(), "{body}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn served_field_edit_busy_with_unverified_drop_stays_reported() {
+        for unverified_drop in [false, true] {
+            let scene = LiveScene::new(false).await;
+            {
+                let mut held = scene.held.lock().unwrap();
+                held.busy_at = Some("UpdateItems");
+                held.unverified_drop = unverified_drop;
+            }
+            let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+            let (is_error, body) = scene
+                .call(
+                    "edit_footprint_field",
+                    json!({"reference": "R1", "visible": false}),
+                )
+                .await;
+            assert!(is_error, "{body}");
+            assert_eq!(body["error"]["operation"], "edit_footprint_field", "{body}");
+            let message = body["message"].as_str().unwrap();
+            if unverified_drop {
+                assert_eq!(
+                    body["error"]["kind"], "mutation_outcome_uncertain",
+                    "{body}"
+                );
+                assert!(
+                    message.contains("drop reply did not carry an EndCommitResponse"),
+                    "{body}"
+                );
+                assert!(message.contains("Inspect before retrying"), "{body}");
+                assert_eq!(reporter.captured().len(), 1, "{body}");
+            } else {
+                assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+                assert!(
+                    message.starts_with("KiCad is busy (AS_BUSY), so nothing was applied"),
+                    "{body}"
+                );
+                assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
+                assert!(reporter.captured().is_empty(), "{body}");
+            }
+            let held = scene.held.lock().unwrap();
+            assert_eq!(held.drops, 1, "{body}");
+            assert_eq!(held.updates, 0, "{body}");
+        }
     }
 
     #[tokio::test]
