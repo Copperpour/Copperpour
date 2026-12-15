@@ -424,11 +424,12 @@ async fn every_row_keeps_a_crlf_file_crlf() {
     }
 }
 
-/// A rules file from KiCad's own DRC regression data, committed in LF
-/// (`crlf_rules_kicad10.README.md`).
+/// A rules file as pcbnew's Custom Rules page saves it, in LF and without a
+/// final line break (`crlf_rules_kicad10.README.md`).
 const RULES: &str = "copperpour-core/tests/fixtures/crlf_rules_kicad10.kicad_dru";
 
-/// That file in CRLF, as a text editor or git's `autocrlf` leaves one.
+/// That file in CRLF, as git's `autocrlf` checks it out: still without a final
+/// line break, so the writers append after the closing `)`.
 fn crlf_rules() -> String {
     crlf_fixture(RULES)
 }
