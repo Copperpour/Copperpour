@@ -1,6 +1,6 @@
 use super::registry;
 use crate::mcp::protocol::{CallToolResult, McpToolDescription};
-use crate::tools::{invalid_arg, require_str, response_limit, BoundedList, ToolContext};
+use crate::tools::{invalid_arg, opt_bool, require_str, response_limit, BoundedList, ToolContext};
 use serde_json::{json, Value};
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -15,7 +15,8 @@ pub(super) fn description() -> McpToolDescription {
         name: "find_tools".to_string(),
         description: "Search registered KiCad tools by name or capability, including tools in \
                       unloaded toolsets. Returns each match's tool name, description, toolset and \
-                      load state. Call load_toolset with the reported toolset to expose its tools."
+                      load state, and with include_schema=true its input schema. Call \
+                      load_toolset with the reported toolset to expose its tools."
             .to_string(),
         input_schema: json!({
             "type": "object",
@@ -30,6 +31,11 @@ pub(super) fn description() -> McpToolDescription {
                     "minimum": MIN_LIMIT,
                     "maximum": MAX_LIMIT,
                     "default": DEFAULT_LIMIT
+                },
+                "include_schema": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Also return each match's input_schema, as tools/list advertises it."
                 }
             },
             "required": ["query"]
@@ -63,6 +69,10 @@ pub(super) async fn handle_find_tools(args: &Value, ctx: &ToolContext) -> CallTo
         }
         Err(error) => return error,
     };
+    let include_schema = match opt_bool(args, "include_schema") {
+        Ok(include_schema) => include_schema,
+        Err(error) => return error,
+    };
 
     let query = query.to_lowercase();
     let query_words = words(&query).collect::<HashSet<_>>();
@@ -82,12 +92,16 @@ pub(super) async fn handle_find_tools(args: &Value, ctx: &ToolContext) -> CallTo
         .items
         .iter()
         .map(|(_, toolset, def)| {
-            json!({
+            let mut entry = json!({
                 "tool": def.name,
                 "toolset": toolset,
                 "description": def.description,
                 "loaded": active.contains(*toolset)
-            })
+            });
+            if include_schema {
+                entry["input_schema"] = def.input_schema.clone();
+            }
+            entry
         })
         .collect();
     CallToolResult::json(&json!({"matches": matches, "truncated": results.truncated}))

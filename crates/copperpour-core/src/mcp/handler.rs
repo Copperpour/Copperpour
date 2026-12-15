@@ -5570,6 +5570,34 @@ mod call_tool_tests {
     }
 
     #[tokio::test]
+    async fn find_tools_returns_the_listed_input_schema_on_request() {
+        let handler = lazy_handler().await;
+        let (is_error, found) = find_tools_call(
+            &handler,
+            json!({"query": "update_pcb_from_schematic", "limit": 1, "include_schema": true}),
+        )
+        .await;
+        assert!(!is_error, "{found}");
+        assert_eq!(found["matches"][0]["loaded"], false, "{found}");
+
+        find_tools_request(
+            &handler,
+            "tools/call",
+            json!({"name": "load_toolset", "arguments": {"name": "sch_export"}}),
+        )
+        .await;
+        let listed = find_tools_request(&handler, "tools/list", json!({})).await;
+        let listed = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "update_pcb_from_schematic")
+            .expect("listed after load_toolset");
+        assert!(listed["inputSchema"]["properties"].is_object(), "{listed}");
+        assert_eq!(found["matches"][0]["input_schema"], listed["inputSchema"]);
+    }
+
+    #[tokio::test]
     async fn find_tools_ties_follow_toolset_order_then_tool_name() {
         let handler = lazy_handler().await;
         let (is_error, body) = find_tools_call(&handler, json!({"query": "project"})).await;
@@ -5662,6 +5690,10 @@ mod call_tool_tests {
             (json!({"query": "π".repeat(201)}), "query"),
             (json!({"query": "board", "limit": 0}), "limit"),
             (json!({"query": "board", "limit": 51}), "limit"),
+            (
+                json!({"query": "board", "include_schema": "yes"}),
+                "include_schema",
+            ),
         ] {
             let result = meta_tools::handle_meta_tool("find_tools", &args, handler.inner.context())
                 .await

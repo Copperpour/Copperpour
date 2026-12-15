@@ -706,10 +706,11 @@ of `tools/list`. The server behaves the same for every client:
   anything, unless `auto_load_toolsets` is `true`: then the owning toolset loads
   and the named tool runs.
 - `find_tools` searches every registered tool, loaded or not, and returns its
-  name, toolset, description and load state, but no schema. It was added after
-  v0.17.0. `call_tool` runs a tool by name whether or not it is loaded or
-  listed, with that tool's own argument checks, and by default only read-only
-  tools (see [`call_tool`](TOOL_SYSTEM.md#call_tool)). Neither changes
+  name, toolset, description and load state, and with `include_schema: true`
+  its `input_schema`. It was added after v0.17.0. `call_tool` runs a tool by
+  name whether or not it is loaded or listed, with that tool's own argument
+  checks, and by default only read-only tools (see
+  [`call_tool`](TOOL_SYSTEM.md#call_tool)). Neither changes
   `tools/list`, and both are in every first listing, so neither needs a refresh.
 
 A loaded toolset becomes callable in the same session when the client fetches
@@ -870,9 +871,9 @@ Current options are:
    full catalog.
 3. Keep `eager_toolsets` off and call tools through `call_tool`, using
    `find_tools` to look up names. This is the proxy's pattern built into the
-   server, but it has not been observed in Copilot. `find_tools` returns no
-   schema, and `call_tool` runs only read-only tools unless the operator sets
-   `call_tool_allow_writes = true`.
+   server, but it has not been observed in Copilot. `find_tools` returns a
+   tool's argument schema with `include_schema: true`, and `call_tool` runs only
+   read-only tools unless the operator sets `call_tool_allow_writes = true`.
 4. Use the community two-tool proxy pattern demonstrated in
    [the #325 follow-up](https://github.com/mixelpixx/Konnect/issues/325#issuecomment-5407317596):
    expose only `copperpour_help` and `copperpour_call` to Copilot, let
