@@ -627,22 +627,26 @@ impl Sheet {
         let (start, end) = self.items[index].2;
         &self.content[start..end]
     }
+}
 
-    /// Where a new shape goes: before the first placed symbol, where
-    /// `add_schematic_text` puts a text, or before KiCad's trailing instance
-    /// tables on a sheet without one.
-    fn anchor(&self) -> anyhow::Result<ItemAnchor> {
-        let first = find_first_symbol_instance(&self.content).and_then(|start| {
-            self.items
-                .iter()
-                .find(|(_, _, (at, _))| *at == start)
-                .and_then(|(_, uuid, _)| uuid.clone())
-        });
-        Ok(match first {
-            Some(uuid) => ItemAnchor::Before(ItemId::new(uuid)?),
-            None => ItemAnchor::BeforeFooter,
-        })
-    }
+/// Where a new item of `content`, whose top-level items are `items`, goes:
+/// before the first placed symbol, where `add_schematic_text` puts a text, or
+/// before KiCad's trailing instance tables on a sheet without one.
+/// `add_schematic_table` places a table here too.
+pub(super) fn new_item_anchor(
+    content: &str,
+    items: &[(String, Option<String>, (usize, usize))],
+) -> anyhow::Result<ItemAnchor> {
+    let first = find_first_symbol_instance(content).and_then(|start| {
+        items
+            .iter()
+            .find(|(_, _, (at, _))| *at == start)
+            .and_then(|(_, uuid, _)| uuid.clone())
+    });
+    Ok(match first {
+        Some(uuid) => ItemAnchor::Before(ItemId::new(uuid)?),
+        None => ItemAnchor::BeforeFooter,
+    })
 }
 
 fn xy(node: Option<&SexpNode>) -> Option<(f64, f64)> {
@@ -1059,7 +1063,7 @@ async fn handle_add_schematic_shapes(
             (uuid, block)
         })
         .collect();
-    let anchor = before.anchor()?;
+    let anchor = new_item_anchor(&before.content, &before.items)?;
     // Inserts at one place land in reverse order of the changes, so they are
     // listed last first to come out in the order asked for.
     let changes = added

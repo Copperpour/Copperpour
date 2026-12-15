@@ -1012,6 +1012,27 @@ impl UnitNotation {
         })
     }
 
+    /// `SCH_SYMBOL::GetRef` with the unit: `reference`, and for library
+    /// symbol `lib` of several units, unit `unit`'s suffix.
+    pub(crate) fn reference(self, lib: &SexpNode, reference: &str, unit: u32) -> String {
+        use copperpour_sexp::schematic::parse_subsymbol_unit;
+        let units = lib.find_all("symbol");
+        let unit_count = units
+            .iter()
+            .filter_map(|unit| parse_subsymbol_unit(unit.get(1)?.as_str()?))
+            .max()
+            .unwrap_or(1);
+        if unit_count < 2 {
+            return reference.to_owned();
+        }
+        let display_name = units.iter().find_map(|named| {
+            (named.get(1)?.as_str().and_then(parse_subsymbol_unit)? == unit)
+                .then(|| named.find_str("unit_name"))
+                .flatten()
+        });
+        format!("{reference}{}", self.suffix(unit, display_name))
+    }
+
     /// `SCH_SYMBOL::SubReference`: the library's display name for the unit
     /// when it gives one, else `SCHEMATIC_SETTINGS::SubReference`.
     fn suffix(self, unit: u32, display_name: Option<&str>) -> String {
@@ -1199,7 +1220,7 @@ impl PinNetNames {
         pins_for_symbol: impl Fn(usize, &SexpNode, &SexpNode, u32) -> Vec<NamingPin>,
     ) -> Self {
         use super::symbol_pins::{stacked, Stacked, TILDE_IS_TEXT};
-        use copperpour_sexp::schematic::{find_lib_symbol, parse_subsymbol_unit, symbol_instance};
+        use copperpour_sexp::schematic::{find_lib_symbol, symbol_instance};
         // KiCad reads a pin named `~` in an older file as unnamed.
         let tilde_is_empty = tree
             .find_str("version")
@@ -1224,26 +1245,7 @@ impl PinNetNames {
                 .find(|property| property.get(1).and_then(SexpNode::as_str) == Some("Reference"))
                 .and_then(|property| property.get(2).and_then(SexpNode::as_str))
                 .unwrap_or_default();
-            let units = lib.find_all("symbol");
-            let unit_count = units
-                .iter()
-                .filter_map(|unit| parse_subsymbol_unit(unit.get(1)?.as_str()?))
-                .max()
-                .unwrap_or(1);
-            let unit_reference = if unit_count > 1 {
-                let display_name = units.iter().find_map(|unit| {
-                    (unit.get(1)?.as_str().and_then(parse_subsymbol_unit)? == instance.unit)
-                        .then(|| unit.find_str("unit_name"))
-                        .flatten()
-                });
-                format!(
-                    "{}{}",
-                    instance.reference,
-                    notation.suffix(instance.unit, display_name)
-                )
-            } else {
-                instance.reference.clone()
-            };
+            let unit_reference = notation.reference(lib, &instance.reference, instance.unit);
             let unannotated = instance.reference.is_empty() || instance.reference.ends_with('?');
             let pins: Vec<_> = pins_for_symbol(i, node, lib, instance.unit)
                 .into_iter()

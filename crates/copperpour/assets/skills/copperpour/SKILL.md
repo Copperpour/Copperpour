@@ -137,7 +137,7 @@ unload_toolset("name")  → Remove a toolset when done
 | Category | Toolsets |
 |----------|----------|
 | Project | project |
-| Schematic | sch_components, sch_wiring, sch_bus, sch_analysis, sch_readability, sch_batch, sch_export, sch_hierarchy |
+| Schematic | sch_components, sch_wiring, sch_bus, sch_analysis, sch_readability, sch_batch, sch_tables, sch_export, sch_hierarchy |
 | PCB | pcb_board, pcb_text, pcb_rule_areas, pcb_components, pcb_routing, pcb_copper, pcb_export, placement |
 | Library | library, library_maintenance, model_3d |
 | Integration | integration (JLCPCB parts, Freerouting installation checks, datasheets) |

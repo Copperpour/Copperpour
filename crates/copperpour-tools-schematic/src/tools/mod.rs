@@ -29,6 +29,7 @@ mod sch_shapes;
 mod sch_split_plan;
 #[cfg(test)]
 mod sch_split_plan_tests;
+pub mod sch_tables;
 mod sch_texts;
 pub mod sch_transfer;
 mod sch_wire_runs;

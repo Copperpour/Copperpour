@@ -139,7 +139,7 @@ impl SavedText {
 
 /// The span of the `count` number tokens after the head of the block at
 /// `open`, or `None` when there are fewer or one is not a number.
-fn number_tokens(content: &str, open: usize, count: usize) -> Option<(usize, usize)> {
+pub(super) fn number_tokens(content: &str, open: usize, count: usize) -> Option<(usize, usize)> {
     let (_, mut end) = skip_sexp_token(content, open + 1)?;
     let mut first = None;
     for _ in 0..count {
@@ -153,7 +153,7 @@ fn number_tokens(content: &str, open: usize, count: usize) -> Option<(usize, usi
 
 /// The absolute span of the one direct `(tag …)` child of the block at
 /// `block`, whose head is `parent`.
-fn only_child(
+pub(super) fn only_child(
     content: &str,
     block: (usize, usize),
     parent: &str,
