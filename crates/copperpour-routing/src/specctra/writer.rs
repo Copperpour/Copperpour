@@ -349,6 +349,7 @@ fn padstack(name: &str, key: &PadstackKey) -> dsn::Padstack {
                 .map(|(x, y)| dsn::Point { x, y })
                 .collect(),
             }),
+            PadShape::Custom => unreachable!("export_rust refuses a custom pad before writing"),
         })
         .collect();
     dsn::Padstack {
@@ -565,8 +566,16 @@ pub(super) fn build_manifest(
                 .context("copper layer count does not fit the manifest")?,
             component_side: component_side(footprints).to_string(),
             pad_shapes: ["circle", "rect", "roundrect", "oval"]
+                .into_iter()
+                // Only an adopted native DSN carries custom pads (#1465).
+                .chain(
+                    padstack_names
+                        .keys()
+                        .any(|key| key.shape == PadShape::Custom)
+                        .then_some("custom"),
+                )
                 .map(String::from)
-                .to_vec(),
+                .collect(),
             existing_routing: !locked_routing.tracks.is_empty() || !locked_routing.vias.is_empty(),
             locked_track_count: locked_routing.tracks.len(),
             locked_via_count: locked_routing.vias.len(),

@@ -372,7 +372,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              such an area is removed and counted in `native_keepouts_dropped`. Locked \
              straight tracks and through vias are preserved. The default 'disable' uses only the \
              Rust writer, requiring one closed Edge.Cuts loop of lines/circular arcs (flattened \
-             within board max_error). The Rust writer reads max_error and the minimum hole \
+             within board max_error), and no custom-shape pad (refused as `plan_blocked`); \
+             the native exporter writes custom pads, and adoption checks that each is one \
+             polygon on each of its layers. The Rust writer reads max_error and the minimum hole \
              clearance from the saved .kicad_pro, so save the project after a Board Setup \
              change. On KiCad 10, 'prefer'/'require' first try the \
              authenticated ActionPlugin native exporter and validate its identities against the \
@@ -399,7 +401,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                         "type": "string",
                         "enum": ["prefer", "require", "disable"],
                         "default": "disable",
-                        "description": "KiCad 10 native-export policy after shared import-safety checks: default 'disable' uses Rust only; 'prefer' tries the authenticated native bridge first, then Rust if native is unavailable/invalid; 'require' tries native and never falls back. Rust-only outline geometry limits apply only when Rust is used."
+                        "description": "KiCad 10 native-export policy after shared import-safety checks: default 'disable' uses Rust only; 'prefer' tries the authenticated native bridge first, then Rust if native is unavailable/invalid; 'require' tries native and never falls back. Rust-only limits (outline geometry and custom-shape pads) apply only when Rust is used."
                     }
                 },
                 "required": ["board", "output"]
@@ -1058,7 +1060,7 @@ fn resolve_native_bridge_mode(args: &serde_json::Value) -> Result<&str, CallTool
     }
 }
 
-fn required_native_export_blocked(message: String, reasons: Vec<String>) -> CallToolResult {
+fn specctra_export_blocked(message: String, reasons: Vec<String>) -> CallToolResult {
     CallToolResult::error_kind(
         ToolErrorKind::PlanBlocked {
             operation: "export_specctra_dsn".into(),
@@ -1192,12 +1194,12 @@ async fn handle_export_specctra_dsn(
                     diagnostics.join("; ")
                 )
             };
-            CallToolResult::error_kind(
-                ToolErrorKind::HandlerError {
-                    reason: reason.clone(),
-                },
-                format!("Specctra export refused: {reason}"),
-            )
+            let message = format!("Specctra export refused: {reason}");
+            // An expected refusal the caller can act on, not a defect to report.
+            if error.is::<crate::specctra::NativeExportOnly>() {
+                return specctra_export_blocked(message, vec![reason]);
+            }
+            CallToolResult::error_kind(ToolErrorKind::HandlerError { reason }, message)
         })
     };
     let export = if native_bridge_mode == "disable" {
@@ -1251,14 +1253,14 @@ async fn handle_export_specctra_dsn(
                 }
                 Err(error) => {
                     let reason = format!("{error:#}");
-                    return Ok(required_native_export_blocked(
+                    return Ok(specctra_export_blocked(
                         format!("KiCad native Specctra export was required but its semantic validation failed: {reason}"),
                         vec![reason],
                     ));
                 }
             }
         } else if native_bridge_mode == "require" {
-            return Ok(required_native_export_blocked(
+            return Ok(specctra_export_blocked(
                 format!(
                     "KiCad 10 native Specctra bridge was required but unavailable: {}",
                     bridge_diagnostics.join("; ")

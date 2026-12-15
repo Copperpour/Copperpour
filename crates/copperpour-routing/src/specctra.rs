@@ -129,6 +129,9 @@ enum PadShape {
     RoundRect,
     /// An obround: a stadium whose width is the pad's shorter side (#384).
     Oval,
+    /// Copper drawn from primitives around an anchor, which only KiCad's
+    /// native exporter writes (#1465).
+    Custom,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -139,7 +142,24 @@ struct PadstackKey {
     size_y_um: i64,
     corner_radius_um: Option<i64>,
     drill_um: Option<i64>,
+    /// A custom pad's anchor options and primitives as read, so pads that
+    /// share an anchor size but not a shape keep apart, as KiCad's native
+    /// exporter keeps their padstacks apart.
+    custom_copper: Option<String>,
 }
+
+/// The Rust writer's refusal of a board only KiCad's native exporter can
+/// write, through `native_bridge_mode` 'prefer' or 'require'.
+#[derive(Debug)]
+pub struct NativeExportOnly(pub String);
+
+impl std::fmt::Display for NativeExportOnly {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NativeExportOnly {}
 
 #[derive(Debug, Clone)]
 struct PadModel {
@@ -664,6 +684,20 @@ pub fn export_dsn(
 
 impl RoutingSnapshot {
     pub fn export_rust(&self) -> Result<ExportBundle> {
+        if let Some((reference, pad)) = self.footprints.iter().find_map(|footprint| {
+            footprint
+                .pads
+                .iter()
+                .find(|pad| pad.padstack.shape == PadShape::Custom)
+                .map(|pad| (&footprint.reference, pad))
+        }) {
+            return Err(NativeExportOnly(format!(
+                "pad {reference}-{} has a custom shape, which only KiCad's native Specctra \
+                 exporter writes",
+                pad.number
+            ))
+            .into());
+        }
         let outline = simple_closed_outline(
             &self.tree,
             outline_arc_error_um(&self.board_path, &self.tree)?,

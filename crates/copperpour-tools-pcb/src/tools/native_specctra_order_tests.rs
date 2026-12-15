@@ -65,6 +65,17 @@ const SAME_FP_BOTH_SIDES_SES: &str = include_str!(
 const SAME_FP_BOTH_SIDES_APPLIED: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.native-kicad-10.applied.kicad_pcb"
 );
+/// Stock footprints with custom-shape pads, a microphone's ground ring and a
+/// VQFN's corner pads, and KiCad's native DSN of them (#1465).
+const CUSTOM_PADS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_custom_pads.kicad_pcb");
+const CUSTOM_PADS_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_custom_pads.native-kicad-10.dsn"
+);
+/// Freerouting 2.6.0's session for that DSN: wires end on U1's custom pads.
+const CUSTOM_PADS_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_custom_pads.native-kicad-10.freerouting-2.6.0.ses"
+);
 /// A clearance rule binds tracks and vias, so the export refuses it.
 const BREAKABLE_RULES: &str = "(version 1)\n(rule \"wide\" (constraint clearance (min 0.3mm)))\n";
 /// JLCPCB's pad-only floors, which bind nothing a route creates.
@@ -225,12 +236,19 @@ async fn scenario(
     })
     .await
     .unwrap();
+    let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
     let (error, body) = call(
         &handler,
         "export_specctra_dsn",
         json!({"board":board,"output":output,"native_bridge_mode":mode}),
     )
     .await;
+    // Only an unexpected failure is reported, never a typed refusal.
+    assert_eq!(
+        reporter.captured().len(),
+        usize::from(body["error"]["kind"] == "handler_error"),
+        "{body}"
+    );
     let manifest = output.with_extension("dsn.copperpour.json");
     if !error {
         assert_eq!(
@@ -323,6 +341,8 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                 )
                 .await;
                 assert!(error && body.to_string().contains("gr_circle"), "{body}");
+                // An unexpected Rust writer failure stays reportable.
+                assert_eq!(body["error"]["kind"], "handler_error", "{body}");
                 assert_eq!(count, 0);
                 assert!(!dsn && !manifest);
             }
@@ -679,6 +699,120 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     }
                 }
             }
+            "custom-pads" => {
+                // KiCad's padstack for each custom pad, from its native DSN.
+                let ring = "Cust[T]Pad_300.000000x300.000000_1625.002000x1625.002000_35_um_E46537D40370FB5E1C38ED69ADFEA023";
+                let custom_pins = [
+                    ("U1", "1", "Cust[T]Pad_143.934000x143.934000_850.000000x250.000000_14_um_58BBD37BE4630ADC2946774BFA4BE1AC"),
+                    ("U1", "5", "Cust[T]Pad_143.934000x143.934000_850.000000x250.000000_14_um_C0A698506197181F4B2383E203F9A601"),
+                    ("MIC1", "3", ring),
+                    // The back copy, whose primitives the board stores mirrored.
+                    ("MIC2", "3", ring),
+                ];
+                for mode in ["require", "prefer"] {
+                    let label = format!("custom-pads-{mode}");
+                    let (error, body, count, dsn, manifest) = scenario(
+                        &root,
+                        &label,
+                        CUSTOM_PADS,
+                        Some(CUSTOM_PADS_DSN),
+                        mode,
+                        None,
+                        false,
+                    )
+                    .await;
+                    assert!(!error, "{body}");
+                    assert_eq!(body["method"], "kicad10_native_actionplugin", "{body}");
+                    assert_eq!(count, 1);
+                    assert!(dsn && manifest);
+                    let case = root.join(&label);
+                    let manifest_text =
+                        std::fs::read_to_string(case.join("board.dsn.copperpour.json")).unwrap();
+                    // Freerouting's session for KiCad's DSN plans through
+                    // this manifest: its 14 segments and 2 vias.
+                    let plan = crate::specctra_ses::parse_import_plan(
+                        &case.join("board.kicad_pcb"),
+                        CUSTOM_PADS,
+                        &manifest_text,
+                        CUSTOM_PADS_SES,
+                    )
+                    .unwrap();
+                    assert_eq!((plan.tracks.len(), plan.vias.len()), (14, 2));
+                    let written: Value = serde_json::from_str(&manifest_text).unwrap();
+                    let components = written["components"].as_array().unwrap();
+                    for (reference, number, padstack) in custom_pins {
+                        let pin = components
+                            .iter()
+                            .find(|component| component["reference"] == reference)
+                            .and_then(|component| {
+                                component["pads"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .find(|pin| pin["pad_number"] == number)
+                            })
+                            .unwrap();
+                        assert_eq!(pin["padstack_name"], padstack, "{reference}-{number}");
+                    }
+                    assert!(
+                        written["supported_profile"]["pad_shapes"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&json!("custom")),
+                        "{written}"
+                    );
+                    let entry = written["padstacks"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|padstack| padstack["name"] == ring)
+                        .unwrap();
+                    assert_eq!(entry["shape"], "custom", "{entry}");
+                    assert_eq!(entry["layers"], json!(["F.Cu"]), "{entry}");
+                    assert_eq!((&entry["size_x_um"], &entry["size_y_um"]), (&json!(300), &json!(300)));
+                }
+                // A custom pad's polygon on another layer is not its copper.
+                let moved: &'static str = Box::leak(
+                    CUSTOM_PADS_DSN
+                        .replacen("(polygon F.Cu 0  -808.588 742.139", "(polygon B.Cu 0  -808.588 742.139", 1)
+                        .into_boxed_str(),
+                );
+                assert_ne!(moved, CUSTOM_PADS_DSN);
+                let (error, body, count, dsn, manifest) = scenario(
+                    &root, "custom-pads-moved", CUSTOM_PADS, Some(moved), "require", None, false,
+                )
+                .await;
+                let reason = "native DSN changed pad geometry for component 'MIC1' pin '3'";
+                assert!(error, "{body}");
+                assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+                assert_eq!(body["error"]["reasons"], json!([reason]), "{body}");
+                assert_eq!(count, 1);
+                assert!(!dsn && !manifest);
+                // The Rust writer cannot draw them: an expected refusal that
+                // names the pad.
+                let rust =
+                    "pad MIC1-3 has a custom shape, which only KiCad's native Specctra exporter writes";
+                let unavailable = "no enabled KiCad 10 native bridge registration was found";
+                for (label, dsn, mode, reason) in [
+                    ("custom-pads-disable", Some(CUSTOM_PADS_DSN), "disable", rust.to_string()),
+                    (
+                        "custom-pads-prefer-unavailable",
+                        None,
+                        "prefer",
+                        format!("Rust fallback refused: {rust}; native bridge: {unavailable}"),
+                    ),
+                ] {
+                    let (error, body, count, dsn, manifest) =
+                        scenario(&root, label, CUSTOM_PADS, dsn, mode, None, false).await;
+                    assert!(error, "{body}");
+                    assert_eq!(body["message"], format!("Specctra export refused: {reason}"));
+                    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+                    assert_eq!(body["error"]["operation"], "export_specctra_dsn", "{body}");
+                    assert_eq!(body["error"]["reasons"], json!([reason]), "{body}");
+                    assert_eq!(count, 0);
+                    assert!(!dsn && !manifest);
+                }
+            }
             _ => panic!("unknown native-profile test group"),
         }
     });
@@ -745,6 +879,13 @@ fn native_profile_repeated_pad_numbers_adopt_kicads_names() {
         "native_profile_repeated_pad_numbers_adopt_kicads_names",
         "repeated-pads",
     );
+}
+
+/// Custom-shape pads export through KiCad's native exporter and are an
+/// expected refusal of the Rust writer (#1465).
+#[test]
+fn native_profile_custom_pads_export_natively() {
+    run_isolated_native_profile("native_profile_custom_pads_export_natively", "custom-pads");
 }
 
 #[tokio::test]
