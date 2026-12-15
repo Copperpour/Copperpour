@@ -1,5 +1,142 @@
 # yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit is the first reviewer: it checks the mechanical parts of
+# CONTRIBUTING.md's pull request checklist and the recurring code rules, and
+# approves once its comments are resolved and no `error` check fails. A
+# maintainer then reviews that head for evidence (fixtures, negative controls).
+# The `PR shape` CI job already checks the issue reference and the tool-code
+# migration note, so those are not repeated here.
+language: en-US
+tone_instructions: >-
+  Be brief. One finding per comment: file:line, the rule broken (link the repo
+  doc), and the fix. No praise, no restating the diff, no optional style nits.
 reviews:
-  profile: quiet
+  profile: chill
+  request_changes_workflow: true
+  high_level_summary: false
+  poem: false
+  in_progress_fortune: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  assess_linked_issues: true
   auto_review:
-    auto_incremental_review: false
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 0
+  path_filters:
+    - "!**/tests/fixtures/**"
+    - "!**/*.kicad_sch"
+    - "!**/*.kicad_pcb"
+    - "!**/*.kicad_pro"
+    - "!**/*.kicad_sym"
+    - "!**/*.kicad_mod"
+    - "!**/*.kicad_dru"
+    - "!**/*.dsn"
+    - "!**/*.ses"
+    - "!Cargo.lock"
+  path_instructions:
+    - path: "crates/**/*.rs"
+      instructions: |
+        Review against DEV.md and docs/RELIABILITY_CONTRACT.md. Report only
+        defects you can show with a concrete input or a rule from those docs;
+        skip style preferences, renames of existing public API, and anything
+        rustfmt or clippy -D warnings would catch (CI runs both).
+        - Expected refusals return a specific ToolErrorKind (DEV.md, "Structured
+          Errors"), never the handler_error catch-all; a missing file is
+          file_not_found, a changed file conflict, several matches
+          ambiguous_target with candidates.
+        - Existing-file edits use the revision-checked writers; never delete the
+          destination or turn save() into an unconditional overwrite. A write
+          is followed by a readback with parse_sexp/parse_at; a readback
+          mismatch after replacement maps to mutation_outcome_uncertain.
+        - IPC writes validate layers with builders::try_layer_from_name; a read
+          path using the infallible mapper filters BL_UNDEFINED.
+        - Live PCB writes bind the requested board (board_source.rs,
+          live_board.rs) and never substitute another open board.
+        - Every new or changed refusal or failure path has a test that reaches
+          it through the served tool; name the path that has none.
+        - Tests never touch the real KiCad profile or kill unrelated KiCad
+          processes (CONTRIBUTING.md, Tests and fixtures).
+        - New identifiers follow docs/NAMING_CONVENTIONS.md.
+    - path: "crates/copperpour-tools-schematic/src/**/*.rs"
+      instructions: |
+        Net identity: compare NetGraph roots with root_at; report names with
+        name_of_root and net_at (AGENTS.md, "Schematic nets").
+    - path: "**/*.md"
+      instructions: |
+        Check only that commands, paths, tool names and arguments match the
+        code in this PR. Never flag the documented tool counts: they move at
+        release.
+  pre_merge_checks:
+    docstrings:
+      mode: "off"
+    title:
+      mode: warning
+      requirements: >-
+        Conventional Commit style with an imperative subject, for example
+        `fix(schematic): preserve tab-indented wire blocks`
+        (docs/NAMING_CONVENTIONS.md).
+    description:
+      mode: "off"
+    issue_assessment:
+      mode: warning
+    custom_checks:
+      - name: Changed tool behavior table
+        mode: error
+        instructions: >-
+          When the diff changes something a tool's caller can observe (an
+          argument, a response field, a refusal, a file it writes, timing or
+          partial effects) in crates/*/src, the PR body must contain the
+          `### Changed tool behavior` table from .github/pull_request_template.md
+          with all six rows filled from docs/RELIABILITY_CONTRACT.md; a row may
+          say N/A only with a reason. Pass when the table is complete, or when
+          the change is documentation, tests, CI or refactoring with no
+          caller-visible effect.
+      - name: Tool directory row
+        mode: error
+        instructions: >-
+          When the diff adds, removes or renames an MCP tool, or changes what a
+          tool does, tool-directory.md must gain, lose or update that tool's
+          row in the same PR. Fail if the PR edits the documented tool counts
+          (they move at release). Pass otherwise.
+      - name: Validation results
+        mode: error
+        instructions: >-
+          When the diff changes Rust, Python or workflow code, the PR body's
+          Validation section must list the commands run with their results
+          (pass counts or output), and say which checks were not run and why.
+          Unticked template boxes with no results fail. Pass for
+          documentation-only changes.
+      - name: Migration note outside tool code
+        mode: error
+        instructions: >-
+          When the diff changes a CLI flag, environment variable, config key,
+          JSON key or the KiCad plugin in a way a user can observe, it must add
+          a file under docs/api-migrations/, or update the pending note there
+          of a tool that is not yet released (see that directory's README).
+          Never accept an edit to docs/API_MIGRATIONS.md itself. Pass when no
+          such change is made.
+      - name: Tests for new refusals
+        mode: error
+        instructions: >-
+          Every new or changed refusal, error kind or failure path in
+          crates/*/src must be exercised by a test in this PR or an existing
+          one, reached through the served tool where one exists. Name each path
+          that no test reaches. Pass when every one is covered.
+chat:
+  auto_reply: true
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - AGENTS.md
+      - DEV.md
+      - CONTRIBUTING.md
+      - docs/RELIABILITY_CONTRACT.md
+      - docs/NAMING_CONVENTIONS.md
+  learnings:
+    scope: local
