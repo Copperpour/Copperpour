@@ -1272,12 +1272,17 @@ pub fn find_block_with_leading_whitespace(
 /// while this crate's writer uses two spaces, so a fixed-width literal silently
 /// finds nothing in eeschema-saved files.
 pub fn find_block_starts(content: &str, tag: &str) -> Vec<usize> {
+    block_starts(content, tag).collect()
+}
+
+/// [`find_block_starts`] as an iterator, so that a caller that needs only the
+/// first block stops reading there.
+fn block_starts<'a>(content: &'a str, tag: &'a str) -> impl Iterator<Item = usize> + 'a {
     let bytes = content.as_bytes();
-    let mut out = Vec::new();
     let mut in_string = false;
     let mut escape_next = false;
 
-    for i in 0..bytes.len() {
+    (0..bytes.len()).filter(move |&i| {
         let b = bytes[i];
         if escape_next {
             escape_next = false;
@@ -1293,7 +1298,7 @@ pub fn find_block_starts(content: &str, tag: &str) -> Vec<usize> {
             // The tag must be followed by a delimiter, not more identifier
             // characters: `(symbol` must not match inside `(symbol_instances`.
             let after = bytes.get(i + 1 + tag.len()).copied();
-            let delimited = matches!(
+            return matches!(
                 after,
                 None | Some(b' ')
                     | Some(b'\t')
@@ -1302,12 +1307,9 @@ pub fn find_block_starts(content: &str, tag: &str) -> Vec<usize> {
                     | Some(b'(')
                     | Some(b')')
             );
-            if delimited {
-                out.push(i);
-            }
         }
-    }
-    out
+        false
+    })
 }
 
 /// Byte range of the innermost `(tag …)` block enclosing `pos`.
@@ -1336,23 +1338,23 @@ pub fn block_tag(block: &str) -> Option<&str> {
 ///
 /// This is indentation-agnostic and string-aware. It is intended for KiCAD
 /// root files where callers need to distinguish top-level schematic/board
-/// items from nested library definitions or properties.
+/// items from nested library definitions or properties. An unbalanced parent
+/// has no children.
+///
+/// The file is read once up to the parent's closing parenthesis, and each
+/// child once more by [`find_balanced_block`] (#1479).
 pub fn find_direct_child_blocks(content: &str, parent_tag: &str) -> Vec<(usize, usize)> {
-    let Some(parent_start) = find_block_starts(content, parent_tag).into_iter().next() else {
-        return Vec::new();
-    };
-    let Some((_, parent_end)) = find_balanced_block(content, parent_start) else {
+    let Some(parent_start) = block_starts(content, parent_tag).next() else {
         return Vec::new();
     };
 
     let bytes = content.as_bytes();
     let mut out = Vec::new();
-    let mut depth = 0usize;
     let mut in_string = false;
     let mut escape_next = false;
-    let mut i = parent_start;
+    let mut i = parent_start + 1;
 
-    while i < parent_end {
+    while i < bytes.len() {
         let b = bytes[i];
         if escape_next {
             escape_next = false;
@@ -1365,40 +1367,120 @@ pub fn find_direct_child_blocks(content: &str, parent_tag: &str) -> Vec<(usize, 
         } else {
             match b {
                 b'"' => in_string = true,
-                b'(' if depth == 1 => {
+                b'(' => {
+                    // A child that does not close leaves the parent open too.
                     let Some(range) = find_balanced_block(content, i) else {
-                        break;
+                        return Vec::new();
                     };
                     out.push(range);
                     i = range.1;
                     continue;
                 }
-                b'(' => depth += 1,
-                b')' => {
-                    if depth == 0 {
-                        break;
-                    }
-                    depth -= 1;
-                }
+                b')' => return out,
                 _ => {}
             }
         }
         i += 1;
     }
-    out
+    Vec::new()
 }
 
 /// Byte ranges of the direct `(tag …)` children of the first `(parent_tag …)`
 /// block in `content`.
+///
+/// A child counts when [`parse_sexp`](crate::parser::parse_sexp) reads it and
+/// its head, an atom or a quoted string, is `tag`; a child the parser refuses
+/// is left out. The head is read here without building the child's tree
+/// (#1479). A child whose head matches is then checked for what the parser
+/// might refuse ([`parses_as_scanned`]); such a child still goes through the
+/// parser.
 pub fn direct_children_with_tag(content: &str, parent_tag: &str, tag: &str) -> Vec<(usize, usize)> {
     find_direct_child_blocks(content, parent_tag)
         .into_iter()
         .filter(|&(start, end)| {
-            crate::parser::parse_sexp(&content[start..end])
-                .ok()
-                .is_some_and(|node| node.head() == Some(tag))
+            let child = &content[start..end];
+            head_is(child, tag)
+                && (parses_as_scanned(child)
+                    || crate::parser::parse_sexp(child)
+                        .ok()
+                        .is_some_and(|node| node.head() == Some(tag)))
         })
         .collect()
+}
+
+/// Whether the head of `list`, a balanced `(…)` block, is `tag`, read as the
+/// parser reads it (`parser.rs`): after the `(` and any space, tab, CR or LF
+/// (`multispace0`), either a quoted string, unescaped
+/// (`parse_quoted_string`), or an atom, which runs up to whitespace, a
+/// parenthesis or a quote (`parse_atom`). A list that starts with a list, or
+/// with nothing, has no head.
+fn head_is(list: &str, tag: &str) -> bool {
+    let rest = list[1..].trim_start_matches([' ', '\t', '\r', '\n']);
+    if let Some(quoted) = rest.strip_prefix('"') {
+        let mut escaped = false;
+        let close = quoted.bytes().position(|b| {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                return true;
+            }
+            false
+        });
+        let Some(close) = close else {
+            return false;
+        };
+        let raw = &quoted[..close];
+        return if raw.contains('\\') {
+            crate::parser::unescape(raw) == tag
+        } else {
+            raw == tag
+        };
+    }
+    let atom = rest
+        .find(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"'))
+        .map_or(rest, |end| &rest[..end]);
+    !atom.is_empty() && atom == tag
+}
+
+/// Whether [`parse_sexp`](crate::parser::parse_sexp) surely reads `list`, a
+/// balanced `(…)` block, as the scanners here bracket it. Outside strings it
+/// may hold only printable ASCII, space, tab, CR and LF: the parser skips just
+/// those four between tokens (`multispace0`) and ends an atom at any other
+/// whitespace too (`char::is_whitespace`), so a list with, say, a no-break
+/// space between tokens fails to parse. Lists must also stay below
+/// [`MAX_NESTING_DEPTH`](crate::parser::MAX_NESTING_DEPTH) levels. A list
+/// that is not plain this way is not decided here.
+fn parses_as_scanned(list: &str) -> bool {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escape_next = false;
+    for &b in list.as_bytes() {
+        if escape_next {
+            escape_next = false;
+        } else if in_string {
+            match b {
+                b'\\' => escape_next = true,
+                b'"' => in_string = false,
+                _ => {}
+            }
+        } else {
+            match b {
+                b'"' => in_string = true,
+                b'(' => {
+                    depth += 1;
+                    if depth >= crate::parser::MAX_NESTING_DEPTH {
+                        return false;
+                    }
+                }
+                b')' => depth = depth.saturating_sub(1),
+                b' ' | b'\t' | b'\r' | b'\n' | b'!'..=b'~' => {}
+                _ => return false,
+            }
+        }
+    }
+    true
 }
 
 /// Byte range of the direct child of `(parent_tag …)` that encloses `pos`.
@@ -2031,6 +2113,507 @@ mod block_start_tests {
         let (start, end) = find_enclosing_direct_child_block(content, "kicad_sch", pos).unwrap();
         assert!(content[start..end].starts_with("(wire"));
         assert!(!content[start..end].contains("sheet_instances"));
+    }
+}
+
+#[cfg(test)]
+mod direct_children_tests {
+    use super::*;
+
+    /// `find_block_starts` as it was before #1479, kept to check the new one
+    /// against.
+    fn find_block_starts_before_1479(content: &str, tag: &str) -> Vec<usize> {
+        let bytes = content.as_bytes();
+        let mut out = Vec::new();
+        let mut in_string = false;
+        let mut escape_next = false;
+
+        for i in 0..bytes.len() {
+            let b = bytes[i];
+            if escape_next {
+                escape_next = false;
+            } else if in_string {
+                if b == b'\\' {
+                    escape_next = true;
+                } else if b == b'"' {
+                    in_string = false;
+                }
+            } else if b == b'"' {
+                in_string = true;
+            } else if b == b'(' && content[i + 1..].starts_with(tag) {
+                let after = bytes.get(i + 1 + tag.len()).copied();
+                let delimited = matches!(
+                    after,
+                    None | Some(b' ')
+                        | Some(b'\t')
+                        | Some(b'\n')
+                        | Some(b'\r')
+                        | Some(b'(')
+                        | Some(b')')
+                );
+                if delimited {
+                    out.push(i);
+                }
+            }
+        }
+        out
+    }
+
+    /// `find_direct_child_blocks` as it was before #1479, kept to check the
+    /// new one against.
+    fn find_direct_child_blocks_before_1479(
+        content: &str,
+        parent_tag: &str,
+    ) -> Vec<(usize, usize)> {
+        let Some(parent_start) = find_block_starts_before_1479(content, parent_tag)
+            .into_iter()
+            .next()
+        else {
+            return Vec::new();
+        };
+        let Some((_, parent_end)) = find_balanced_block(content, parent_start) else {
+            return Vec::new();
+        };
+
+        let bytes = content.as_bytes();
+        let mut out = Vec::new();
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut escape_next = false;
+        let mut i = parent_start;
+
+        while i < parent_end {
+            let b = bytes[i];
+            if escape_next {
+                escape_next = false;
+            } else if in_string {
+                if b == b'\\' {
+                    escape_next = true;
+                } else if b == b'"' {
+                    in_string = false;
+                }
+            } else {
+                match b {
+                    b'"' => in_string = true,
+                    b'(' if depth == 1 => {
+                        let Some(range) = find_balanced_block(content, i) else {
+                            break;
+                        };
+                        out.push(range);
+                        i = range.1;
+                        continue;
+                    }
+                    b'(' => depth += 1,
+                    b')' => {
+                        if depth == 0 {
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// `direct_children_with_tag` as it was before #1479: it parsed every
+    /// child to read its head.
+    fn direct_children_with_tag_before_1479(
+        content: &str,
+        parent_tag: &str,
+        tag: &str,
+    ) -> Vec<(usize, usize)> {
+        find_direct_child_blocks_before_1479(content, parent_tag)
+            .into_iter()
+            .filter(|&(start, end)| {
+                crate::parser::parse_sexp(&content[start..end])
+                    .ok()
+                    .is_some_and(|node| node.head() == Some(tag))
+            })
+            .collect()
+    }
+
+    /// Asserts that both functions give what they gave before #1479, and
+    /// returns how many children have the tag.
+    fn assert_as_before(content: &str, parent_tag: &str, tag: &str) -> usize {
+        assert_eq!(
+            find_block_starts(content, parent_tag),
+            find_block_starts_before_1479(content, parent_tag),
+            "{parent_tag:?} in {content:?}"
+        );
+        assert_eq!(
+            find_direct_child_blocks(content, parent_tag),
+            find_direct_child_blocks_before_1479(content, parent_tag),
+            "children of {parent_tag:?} in {content:?}"
+        );
+        let now = direct_children_with_tag(content, parent_tag, tag);
+        assert_eq!(
+            now,
+            direct_children_with_tag_before_1479(content, parent_tag, tag),
+            "{tag:?} children of {parent_tag:?} in {content:?}"
+        );
+        now.len()
+    }
+
+    /// `depth` lists, one inside the other, around `inner`.
+    fn nested(depth: usize, inner: &str) -> String {
+        format!("{}{inner}{}", "(x ".repeat(depth), ")".repeat(depth))
+    }
+
+    #[test]
+    fn heads_are_read_as_the_parser_reads_them() {
+        let cases: &[(&str, &str, usize)] = &[
+            // Quoted heads count, and whitespace after the parenthesis.
+            (
+                "(r (at 1) (\"at\" 2) ( at 3) (at\t4) (\r\nat 5) (at))",
+                "at",
+                6,
+            ),
+            ("(r (at\"x\") (at(x)) (at)(at 1))", "at", 4),
+            // An atom ends at whitespace, a parenthesis or a quote, not before.
+            ("(r (atx 1) (a t) (\"at \" 1))", "at", 0),
+            // Escapes in a quoted head are read; an unknown one is kept.
+            ("(r (\"a\\\"t\" 1) (\"a\\\\t\" 2))", "a\"t", 1),
+            ("(r (\"a\\\"t\" 1) (\"a\\\\t\" 2))", "a\\t", 1),
+            ("(r (\"a\\qt\" 1))", "a\\qt", 1),
+            ("(r (\"a\\nt\" 1))", "a\nt", 1),
+            // An empty quoted head is the empty tag; an empty list or a list
+            // head is no head at all.
+            ("(r (\"\" 1) () (() 1) ( ))", "", 1),
+            ("(r (\"\" 1) () (() 1) ( ))", "x", 0),
+            // A tag that is no atom never matches an atom head.
+            ("(r (a b) (\"a b\"))", "a b", 1),
+        ];
+        for &(content, tag, count) in cases {
+            assert_eq!(
+                assert_as_before(content, "r", tag),
+                count,
+                "{tag:?} in {content:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_child_the_parser_refuses_stays_out() {
+        let cases: &[(&str, usize)] = &[
+            // A no-break space or another non-ASCII space between tokens: the
+            // parser fails; inside a string it is data.
+            (
+                "(r (at 1\u{a0}2) (at \"1\u{a0}2\") (at\u{a0}1) (\u{a0}at 1) (at 1\u{3000}) (at \"x\" 1\u{a0}2) (at \"\\\"\" 1\u{a0}2))",
+                1,
+            ),
+            // Vertical tab and form feed are whitespace that the parser does
+            // not skip between tokens.
+            ("(r (at 1\u{b}2) (at 1\u{c}2) (at \"\u{b}\u{c}\"))", 1),
+            // Non-ASCII atoms and control characters that are no whitespace
+            // parse; they are only not decided by the scan.
+            ("(r (at \u{b5}) (at a\u{1f}b) (at \u{7f}) (at\u{b5} 1))", 3),
+        ];
+        for &(content, count) in cases {
+            assert_eq!(assert_as_before(content, "r", "at"), count, "{content:?}");
+        }
+        assert_eq!(assert_as_before("(r (at\u{b5} 1))", "r", "at\u{b5}"), 1);
+    }
+
+    #[test]
+    fn a_child_nested_past_the_parsers_limit_stays_out() {
+        let limit = crate::parser::MAX_NESTING_DEPTH;
+        // The child is the first level of its own parse.
+        for (levels, count) in [(limit - 2, 1), (limit - 1, 1), (limit, 1), (limit + 1, 0)] {
+            let content = format!("(r (at {}) (at 1))", nested(levels - 1, "end"));
+            assert_eq!(
+                assert_as_before(&content, "r", "at"),
+                count + 1,
+                "{levels} levels"
+            );
+        }
+    }
+
+    #[test]
+    fn strings_parents_and_nesting_are_scanned_as_before() {
+        let cases: &[(&str, &str, usize)] = &[
+            // Parentheses and tags inside strings, escaped quotes, a child
+            // inside a child with the same tag.
+            (
+                "(r (p \"x (at 1)\" (at 2)) (at \"\\\" (at\" 3) (at (at 4)) \"(at 5)\")",
+                "at",
+                2,
+            ),
+            // Only the first parent counts; a parent inside a string does not.
+            ("(r (at 1)) (r (at 2) (at 3))", "at", 1),
+            ("(q \"(r (at 1))\") (r(at 2)(at 3))", "at", 2),
+            ("(r_x (at 1)) (r (at 2))", "at", 1),
+            // An unbalanced parent or child gives nothing, as does no parent.
+            ("(r (at 1)", "at", 0),
+            ("(r (at 1) (at \"2)))", "at", 0),
+            ("(r (at 1) (at 2)", "at", 0),
+            ("(q (at 1))", "at", 0),
+            ("", "at", 0),
+            ("(r)", "at", 0),
+            // Text after the parent's end is not read.
+            ("(r (at 1)) (at 2) )", "at", 1),
+        ];
+        for &(content, tag, count) in cases {
+            assert_eq!(assert_as_before(content, "r", tag), count, "{content:?}");
+        }
+    }
+
+    /// The `.kicad_pcb` and `.kicad_sch` fixtures of this crate that KiCad
+    /// wrote: those whose header names `eeschema` or `pcbnew` as generator,
+    /// less `variants/ecc83-pp.kicad_sch`, whose variant clause was typed by
+    /// hand into KiCad's file (`variants/README.md`). A test about KiCad's
+    /// serialization must read KiCad's bytes, so a file another writer made
+    /// (`placement_fixture.kicad_sch`) stays out too.
+    fn kicad_fixtures() -> Vec<(std::path::PathBuf, String)> {
+        let mut pending =
+            vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")];
+        let mut files = Vec::new();
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("kicad_pcb" | "kicad_sch")
+                ) {
+                    let content = std::fs::read_to_string(&path).unwrap();
+                    let generator = content
+                        .find("(generator ")
+                        .map(|at| &content[at..])
+                        .and_then(|rest| rest.split_once(')'))
+                        .map(|(head, _)| head);
+                    let edited_by_hand = path.ends_with("variants/ecc83-pp.kicad_sch");
+                    if matches!(
+                        generator,
+                        Some("(generator \"eeschema\"" | "(generator \"pcbnew\"")
+                    ) && !edited_by_hand
+                    {
+                        files.push((path, content));
+                    }
+                }
+            }
+        }
+        files.sort();
+        assert!(files.len() >= 30, "{} fixtures", files.len());
+        files
+    }
+
+    /// The tag of the first list in `content`.
+    fn root_tag(content: &str) -> &str {
+        let rest = &content[content.find('(').unwrap() + 1..];
+        &rest[..rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap()]
+    }
+
+    /// Every tag that opens a list in `content`.
+    fn list_tags(content: &str) -> std::collections::BTreeSet<&str> {
+        content
+            .match_indices('(')
+            .filter_map(|(at, _)| {
+                let rest = &content[at + 1..];
+                let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
+                (end > 0).then(|| &rest[..end])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn kicad_files_give_what_the_parse_before_1479_gives() {
+        let mut matched = 0;
+        for (path, content) in kicad_fixtures() {
+            for parent in list_tags(&content) {
+                let children = find_direct_child_blocks_before_1479(&content, parent);
+                let mut tags: std::collections::BTreeSet<String> = children
+                    .iter()
+                    .filter_map(|&(start, end)| {
+                        crate::parser::parse_sexp(&content[start..end])
+                            .ok()?
+                            .head()
+                            .map(str::to_owned)
+                    })
+                    .collect();
+                tags.extend(["".to_owned(), "no_such_tag".to_owned()]);
+                for tag in &tags {
+                    let count = assert_as_before(&content, parent, tag);
+                    assert!(
+                        tag.is_empty() || tag == "no_such_tag" || count > 0,
+                        "{}: no {tag:?} in {parent:?}",
+                        path.display()
+                    );
+                    matched += count;
+                }
+            }
+        }
+        assert!(matched > 5_000, "{matched}");
+    }
+
+    /// KiCad's own files never need the parser: every direct child of every
+    /// fixture's root is plain enough for the scan alone.
+    #[test]
+    fn kicad_files_take_the_scan_alone() {
+        for (path, content) in kicad_fixtures() {
+            let root = root_tag(&content);
+            let children = find_direct_child_blocks(&content, root);
+            assert!(children.len() > 3, "{}", path.display());
+            for (start, end) in children {
+                assert!(
+                    parses_as_scanned(&content[start..end]),
+                    "{}: {}",
+                    path.display(),
+                    &content[start..(start + 80).min(end)]
+                );
+            }
+        }
+    }
+
+    /// The children of a generated `(r …)` and a tag to look for. Each child
+    /// is a list whose head is an atom, a quoted string or a list, and whose
+    /// items are atoms, strings and lists. One child in eight also holds a
+    /// byte the parser treats specially, which may leave it or the parent
+    /// unbalanced.
+    fn generated_case() -> impl proptest::strategy::Strategy<Value = (Vec<String>, &'static str)> {
+        use proptest::prelude::*;
+        use proptest::string::string_regex;
+        let leaf = string_regex("[ar]{1,2}|\"[ar() ]{0,3}\"|\"a\\\\\"r\"").unwrap();
+        let odd =
+            string_regex("[ \t\n\u{b}\u{a0}\u{b5}()\"\\\\]|\"[ar\\\\\"\u{a0}]{0,3}\"").unwrap();
+        let item = leaf.prop_recursive(3, 24, 4, |inner| {
+            (proptest::collection::vec(inner, 0..4), "[ \n]{0,2}")
+                .prop_map(|(items, gap)| format!("({gap}{})", items.join(" ")))
+        });
+        let head = prop_oneof![
+            4 => string_regex("a|r|ar").unwrap(),
+            2 => string_regex("\"(a|r|ar)\"").unwrap(),
+            1 => string_regex("\"a\\\\\"r\"|\"\"|\\(a\\)").unwrap(),
+        ];
+        let child = (
+            head,
+            "[ \n]{0,1}",
+            proptest::collection::vec(item, 0..4),
+            proptest::option::weighted(0.125, (odd, 0usize..5)),
+        )
+            .prop_map(|(head, gap, mut items, odd)| {
+                if let Some((odd, at)) = odd {
+                    items.insert(at.min(items.len()), odd);
+                }
+                format!("({gap}{head} {})", items.join(" "))
+            });
+        (
+            proptest::collection::vec(child, 1..6),
+            prop_oneof![
+                3 => proptest::sample::select(vec!["a", "r", "ar"]),
+                1 => proptest::sample::select(vec!["a\"r", ""]),
+            ],
+        )
+    }
+
+    /// The generated cases reach the head scan: many of them (107 of 256
+    /// when written) have a child with the tag.
+    #[test]
+    fn generated_cases_mostly_find_the_tag() {
+        use proptest::strategy::{Strategy, ValueTree};
+        let mut runner = proptest::test_runner::TestRunner::deterministic();
+        let strategy = generated_case();
+        let found = (0..256)
+            .filter(|_| {
+                let (children, tag) = strategy.new_tree(&mut runner).unwrap().current();
+                let content = format!("(r {})", children.join(" "));
+                !direct_children_with_tag(&content, "r", tag).is_empty()
+            })
+            .count();
+        assert!(found >= 80, "{found} of 256");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(1024))]
+        #[test]
+        fn any_text_gives_what_the_parse_before_1479_gives((children, tag) in generated_case()) {
+            let content = format!("(r {})", children.join(" "));
+            assert_as_before(&content, "r", tag);
+        }
+    }
+
+    /// Times both functions against their copies from before #1479 on the
+    /// file named by `COPPERPOUR_DIRECT_CHILDREN_BENCH`, for its root's
+    /// `footprint` children (a `.kicad_pcb`) or `symbol` children (a
+    /// `.kicad_sch`), or `COPPERPOUR_DIRECT_CHILDREN_TAG`'s, and prints
+    /// Markdown table rows:
+    ///
+    /// ```text
+    /// COPPERPOUR_DIRECT_CHILDREN_BENCH=<file> cargo test -p copperpour-sexp --release --lib \
+    ///     direct_children_timing -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "timing: set COPPERPOUR_DIRECT_CHILDREN_BENCH to a file and build with --release"]
+    fn direct_children_timing() {
+        let Some(path) = std::env::var("COPPERPOUR_DIRECT_CHILDREN_BENCH")
+            .ok()
+            .filter(|path| !path.is_empty())
+        else {
+            eprintln!("direct_children_timing: set COPPERPOUR_DIRECT_CHILDREN_BENCH to a file");
+            return;
+        };
+        if cfg!(debug_assertions) {
+            eprintln!("direct_children_timing: this is a debug build; time with --release");
+        }
+        let content = std::fs::read_to_string(&path).unwrap();
+        let root = root_tag(&content);
+        let tag = std::env::var("COPPERPOUR_DIRECT_CHILDREN_TAG")
+            .ok()
+            .filter(|tag| !tag.is_empty())
+            .unwrap_or_else(|| {
+                if root == "kicad_sch" {
+                    "symbol"
+                } else {
+                    "footprint"
+                }
+                .to_owned()
+            });
+        // The fastest of five runs, or of fewer when one takes over a second.
+        let time = |run: &dyn Fn() -> Vec<(usize, usize)>| {
+            let mut best = std::time::Duration::MAX;
+            let mut result = Vec::new();
+            for _ in 0..5 {
+                let started = std::time::Instant::now();
+                let output = run();
+                best = best.min(started.elapsed());
+                result = output;
+                if best.as_secs() >= 1 {
+                    break;
+                }
+            }
+            (best, result)
+        };
+        println!(
+            "| `{path}` ({} bytes) | call | blocks | before | after |",
+            content.len()
+        );
+        println!("|---|---|---|---|---|");
+        let (before, expected) = time(&|| find_direct_child_blocks_before_1479(&content, root));
+        let (after, result) = time(&|| find_direct_child_blocks(&content, root));
+        assert!(
+            result == expected,
+            "find_direct_child_blocks: the output differs"
+        );
+        println!(
+            "| | `find_direct_child_blocks` `{root}` | {} | {before:.1?} | {after:.1?} |",
+            result.len()
+        );
+        let (before, expected) =
+            time(&|| direct_children_with_tag_before_1479(&content, root, &tag));
+        let (after, result) = time(&|| direct_children_with_tag(&content, root, &tag));
+        assert!(
+            result == expected,
+            "direct_children_with_tag: the output differs"
+        );
+        println!(
+            "| | `direct_children_with_tag` `{root}` / `{tag}` | {} | {before:.1?} | {after:.1?} |",
+            result.len()
+        );
     }
 }
 
