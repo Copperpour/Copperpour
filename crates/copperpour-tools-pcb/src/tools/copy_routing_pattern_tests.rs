@@ -9,7 +9,7 @@
 //! literals from those files, not read from the code under test.
 
 use crate::mcp::handler::McpHandler;
-use crate::mcp::protocol::{CallToolResult, ToolContent};
+use crate::mcp::protocol::CallToolResult;
 use crate::tools::pcb_board::board_mock::spawn_kicad_holding_boards;
 use crate::tools::ServerConfig;
 use copperpour_sexp::writer::find_direct_child_blocks;
@@ -109,16 +109,9 @@ async fn call(board: &Path, arguments: &Value) -> CallToolResult {
     call_with(&handler_talking_to("").await, board, arguments).await
 }
 
-fn text_of(result: &CallToolResult) -> &str {
-    match result.content.first() {
-        Some(ToolContent::Text { text }) => text,
-        other => panic!("expected text content, got {other:?}"),
-    }
-}
+use copperpour_tool_api::test_support::result_text as text_of;
 
-fn json_of(result: &CallToolResult) -> Value {
-    serde_json::from_str(text_of(result)).expect("JSON result")
-}
+use copperpour_tool_api::test_support::result_json as json_of;
 
 /// The issue's region: it holds the segment and the via, and the destination
 /// shifts everything by (+2.54, +5.08).

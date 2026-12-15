@@ -7,6 +7,25 @@ pub(crate) use copperpour_tool_api::test_support::{resolved_dir, MockIpcServer};
 #[cfg(feature = "issue-reporting")]
 use std::sync::atomic::Ordering;
 
+pub(crate) fn test_ctx_arc() -> std::sync::Arc<crate::tools::ToolContext> {
+    std::sync::Arc::new(ctx_talking_to(String::new()))
+}
+
+pub(crate) fn ctx_talking_to(address: String) -> crate::tools::ToolContext {
+    crate::tools::ToolContext::new(
+        copperpour_tool_api::test_support::board_mock::mock_board_config(address),
+        std::sync::Arc::new(crate::router::ToolRouter::new()),
+    )
+}
+
+pub(crate) async fn served_call(
+    handler: &crate::mcp::handler::McpHandler,
+    tool: &str,
+    arguments: serde_json::Value,
+) -> crate::mcp::protocol::CallToolResult {
+    copperpour_tool_api::test_support::served_call(handler.as_shared(), tool, arguments).await
+}
+
 /// Give `handler` an issue reporter with capture on, automatic sending off,
 /// an empty store of its own and a transport that counts what it would send.
 #[cfg(feature = "issue-reporting")]
@@ -73,25 +92,14 @@ pub(crate) async fn served_tool(
     .unwrap();
     #[cfg(feature = "issue-reporting")]
     let (_store, reporter, _sent) = isolated_issue_reporter(&handler);
-    let result = handler
-        .handle_message(serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": { "name": tool, "arguments": arguments }
-        }))
-        .await
-        .unwrap()
-        .result
-        .expect("tools/call returned a JSON-RPC result");
+    let result = served_call(&handler, tool, arguments).await;
     #[cfg(feature = "issue-reporting")]
     let captured = reporter.list_pending().len();
     #[cfg(not(feature = "issue-reporting"))]
     let captured = 0;
-    let text = result["content"][0]["text"].as_str().unwrap();
     (
-        result["isError"] == true,
-        serde_json::from_str(text).unwrap(),
+        result.is_error,
+        copperpour_tool_api::test_support::result_json(&result),
         captured,
     )
 }

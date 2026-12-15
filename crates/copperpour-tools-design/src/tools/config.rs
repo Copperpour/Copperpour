@@ -962,24 +962,15 @@ mod dot_path_and_merge_tests {
 mod config_state_tests {
     use super::*;
     use crate::mcp::error::extract_error_kind;
-    use crate::mcp::protocol::ToolContent;
 
     /// A truncated document that still visibly holds the user's settings.
     const TRUNCATED: &str =
         r#"{"kicad_cli": "D:/tools/kicad-cli.exe", "sourcing": {"avl": ["Vishay", "Murata"]},"#;
 
-    fn body(result: &CallToolResult) -> serde_json::Value {
-        match result.content.first() {
-            Some(ToolContent::Text { text }) => serde_json::from_str(text).unwrap(),
-            other => panic!("expected text content, got {other:?}"),
-        }
-    }
+    use copperpour_tool_api::test_support::result_json as body;
 
     fn text(result: &CallToolResult) -> String {
-        match result.content.first() {
-            Some(ToolContent::Text { text }) => text.clone(),
-            other => panic!("expected text content, got {other:?}"),
-        }
+        copperpour_tool_api::test_support::result_text(result).to_owned()
     }
 
     fn config_in(dir: &Path) -> PathBuf {

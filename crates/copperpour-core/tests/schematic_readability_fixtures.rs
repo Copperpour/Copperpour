@@ -293,14 +293,7 @@ const DIRECTORIES: &[&str] = &[
     "worked_example_kicad10",
 ];
 
-fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
-}
-
-fn read(relative: &str) -> String {
-    let path = fixtures().join(relative);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
+use copperpour_tool_api::test_support::{core_fixtures_dir as fixtures, read_fixture as read};
 
 fn file_name(relative: &str) -> &str {
     relative.rsplit('/').next().unwrap()

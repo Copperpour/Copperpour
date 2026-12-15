@@ -1691,10 +1691,7 @@ mod tests {
     }
 
     fn library_with(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("74xx.kicad_sym");
-        std::fs::write(&path, content).unwrap();
-        (dir, path)
+        copperpour_tool_api::test_support::temp_file("74xx.kicad_sym", content)
     }
 
     /// The index, old text and new text of each line of `a` that `b` changes;
@@ -2883,14 +2880,7 @@ mod tests {
         (result, std::fs::read_to_string(&path).unwrap())
     }
 
-    fn body_of(result: &CallToolResult) -> serde_json::Value {
-        match result.content.first() {
-            Some(crate::mcp::protocol::ToolContent::Text { text }) => {
-                serde_json::from_str(text).unwrap()
-            }
-            other => panic!("expected text, got {other:?}"),
-        }
-    }
+    use copperpour_tool_api::test_support::result_json as body_of;
 
     /// The library without the chosen pin is byte for byte what KiCad saves
     /// for that library: removing the duplicate pin 2 of DUP, chosen by its

@@ -7,19 +7,13 @@ use super::{
     read_optional_file_or_refusal, sexp_read_refusal_in_chain, ServerConfig,
 };
 use crate::mcp::handler::McpHandler;
-use crate::mcp::protocol::{CallToolResult, ToolContent};
+use crate::mcp::protocol::CallToolResult;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 const NON_UTF8_BYTES: &[u8] = &[0xff, 0xfe, 0x00, 0x28];
 
-fn parse_body(result: &CallToolResult) -> Value {
-    let text = match result.content.first() {
-        Some(ToolContent::Text { text }) => text,
-        other => panic!("expected text content block, got {other:?}"),
-    };
-    serde_json::from_str(text).unwrap_or_else(|error| panic!("invalid JSON body ({error}): {text}"))
-}
+use copperpour_tool_api::test_support::result_json as parse_body;
 
 fn sexp_fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

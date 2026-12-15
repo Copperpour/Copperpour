@@ -262,19 +262,7 @@ impl Scene {
     }
 
     async fn call_with(&self, tool: &str, arguments: Value) -> CallToolResult {
-        let response = self
-            .handler
-            .handle_message(json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": { "name": tool, "arguments": arguments }
-            }))
-            .await
-            .expect("tools/call receives a response");
-        assert!(response.error.is_none(), "tool errors are MCP results");
-        serde_json::from_value(response.result.expect("a result"))
-            .expect("result uses the advertised MCP shape")
+        crate::test_support::served_call(&self.handler, tool, arguments).await
     }
 
     /// The parsed body of a call that must succeed.
@@ -285,13 +273,7 @@ impl Scene {
     }
 }
 
-fn body_of(result: &CallToolResult) -> Value {
-    let text = match result.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-        other => panic!("expected text content, got {other:?}"),
-    };
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"))
-}
+use copperpour_tool_api::test_support::result_json as body_of;
 
 fn kind_of(result: &CallToolResult) -> Option<String> {
     crate::mcp::error::extract_error_kind(result)
@@ -1997,10 +1979,7 @@ async fn omitting_the_selector_reads_the_saved_board_and_says_so() {
 
 /// The text of a result, which for a plain refusal is prose rather than JSON.
 fn text_of(result: &CallToolResult) -> String {
-    match result.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-        other => panic!("expected text content, got {other:?}"),
-    }
+    copperpour_tool_api::test_support::result_text(result).to_owned()
 }
 
 /// Two writers that share the live-write gate: one naming its document

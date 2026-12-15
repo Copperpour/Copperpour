@@ -14,30 +14,13 @@ const SHEET_UUID: &str = "afdd538f-650b-442f-9e9d-dcbd035eb96c";
 const GLOBAL_PWR_UUID: &str = "c6653f40-dca2-48f0-85fa-e9e371c6a1b0";
 const MISSING_UUID: &str = "00000000-0000-0000-0000-000000000741";
 
-fn fixture(name: &str) -> String {
-    std::fs::read_to_string(
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
-            .join("tests/fixtures")
-            .join(name),
-    )
-    .unwrap()
-}
+use copperpour_tool_api::test_support::read_fixture as fixture;
 
 fn sheet(source: &str) -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("sheet.kicad_sch");
-    std::fs::write(&path, source).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file("sheet.kicad_sch", source)
 }
 
-async fn handler() -> McpHandler {
-    crate::test_handler(ServerConfig {
-        eager_toolsets: true,
-        ..ServerConfig::default()
-    })
-    .await
-    .unwrap()
-}
+use crate::tools::sch_wiring::test_support::handler;
 
 /// The body of a refused `tools/call`, after checking that the sheet still
 /// holds `before`.

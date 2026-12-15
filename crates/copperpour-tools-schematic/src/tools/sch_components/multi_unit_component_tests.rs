@@ -1,7 +1,6 @@
 use super::*;
 use crate::mcp::{error::extract_error_kind, protocol::ToolContent};
 use crate::tools::ServerConfig;
-use std::sync::Arc;
 
 const SCHEMATIC: &str = r#"(kicad_sch
   (version 20260306)
@@ -65,26 +64,10 @@ const SCHEMATIC: &str = r#"(kicad_sch
 )
 "#;
 
-fn context() -> ToolContext {
-    ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(crate::router::ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx as context;
 
 fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("multi.kicad_sch");
-    std::fs::write(&path, SCHEMATIC).unwrap();
-    (directory, path)
+    copperpour_tool_api::test_support::temp_file("multi.kicad_sch", SCHEMATIC)
 }
 
 /// A real eeschema save (KiCad's ecc83 demo): tabs, CRLF, and U1 placed
@@ -93,14 +76,10 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
 /// habits, so only this file exercises the indentation- and
 /// dialect-matching branches against what KiCad actually writes.
 fn eeschema_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("ecc83.kicad_sch");
-    std::fs::write(
-        &path,
+    copperpour_tool_api::test_support::temp_file(
+        "ecc83.kicad_sch",
         include_str!("../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch"),
     )
-    .unwrap();
-    (directory, path)
 }
 
 fn native_readback_intent_mismatch(field: &str) {
@@ -308,16 +287,12 @@ fn native_readback_instance_conflicts() {
 /// property from the first instance in page order, so R3's property shows
 /// south's R3 while its north record names R10.
 fn sheet_placed_twice() -> (tempfile::TempDir, std::path::PathBuf) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("bank.kicad_sch");
-    std::fs::write(
-        &path,
+    copperpour_tool_api::test_support::temp_file(
+        "bank.kicad_sch",
         include_str!(
             "../../../../copperpour-core/tests/fixtures/annotate_nested_hierarchy/bank.kicad_sch"
         ),
     )
-    .unwrap();
-    (directory, path)
 }
 
 #[tokio::test]
@@ -787,10 +762,7 @@ async fn annotating_a_real_eeschema_file_reaches_every_unit_in_its_own_dialect()
 
 fn body(result: CallToolResult) -> serde_json::Value {
     assert!(!result.is_error, "mutation unexpectedly failed: {result:?}");
-    let ToolContent::Text { text } = &result.content[0] else {
-        panic!("expected text result");
-    };
-    serde_json::from_str(text).unwrap()
+    copperpour_tool_api::test_support::result_json(&result)
 }
 
 fn instances(path: &std::path::Path) -> Vec<copperpour_sexp::schematic::SymbolInstance> {
@@ -1837,14 +1809,10 @@ async fn rotate_preserves_the_units_relative_orientation() {
 /// preflights the project name against those paths and rightly refuses a
 /// mismatch, so a placement test needs the two to agree.
 fn eeschema_placement_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("ecc83-pp.kicad_sch");
-    std::fs::write(
-        &path,
+    copperpour_tool_api::test_support::temp_file(
+        "ecc83-pp.kicad_sch",
         include_str!("../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch"),
     )
-    .unwrap();
-    (directory, path)
 }
 
 /// A misspelled axis is a caller asking for a reflection. Placing the
@@ -2067,16 +2035,12 @@ async fn edit_updates_shared_fields_on_every_unit() {
 /// #679's fixture, as eeschema 10.0.6 saved it: R1 and all three units of
 /// U1 carry `LCSC` and `MPN`.
 fn fields_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("component_fields.kicad_sch");
-    std::fs::write(
-        &path,
+    copperpour_tool_api::test_support::temp_file(
+        "component_fields.kicad_sch",
         include_str!(
             "../../../../copperpour-core/tests/fixtures/component_fields_kicad10.kicad_sch"
         ),
     )
-    .unwrap();
-    (directory, path)
 }
 
 #[tokio::test]

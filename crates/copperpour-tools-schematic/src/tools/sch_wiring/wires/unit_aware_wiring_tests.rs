@@ -1,28 +1,10 @@
 use crate::tools::sch_wiring::connections::*;
 use crate::tools::sch_wiring::tools;
 use crate::tools::sch_wiring::wires::*;
-use crate::tools::ToolContext;
 use copperpour_sexp::parser::parse_sexp;
 use serde_json::json;
 
-use crate::router::ToolRouter;
-use crate::tools::ServerConfig;
-use std::sync::Arc;
-
-fn test_ctx() -> ToolContext {
-    ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 /// A schematic with an embedded LM2904-style dual op-amp (unit 1 = pins
 /// 1-3, unit 2 = pins 5-7) placed twice: U1 as unit 1, U2 as unit 2.
@@ -634,16 +616,12 @@ async fn the_label_carries_a_justify_matching_its_rotation() {
 }
 
 fn written_coordinates_schematic() -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("written_coordinates_kicad10.kicad_sch");
-    std::fs::write(
-        &path,
+    copperpour_tool_api::test_support::temp_file(
+        "written_coordinates_kicad10.kicad_sch",
         include_str!(
             "../../../../../copperpour-core/tests/fixtures/written_coordinates_kicad10.kicad_sch"
         ),
     )
-    .unwrap();
-    (dir, path)
 }
 
 /// stub_length 0 puts the label on the pin and writes no wire (#143).

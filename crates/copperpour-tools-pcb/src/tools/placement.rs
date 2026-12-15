@@ -2770,12 +2770,7 @@ mod tests {
         "/../copperpour-sexp/tests/fixtures/placement/placement_fixture.kicad_pcb"
     );
 
-    fn test_ctx() -> ToolContext {
-        ToolContext::new(
-            crate::tools::ServerConfig::default(),
-            std::sync::Arc::new(crate::router::ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx;
 
     async fn score(board: &std::path::Path) -> serde_json::Value {
         let result = handle_score_placement(&json!({ "board": board }), &test_ctx())
@@ -4104,18 +4099,10 @@ mod tests {
     }
 
     async fn text_of(result: &CallToolResult) -> serde_json::Value {
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text");
-        };
-        serde_json::from_str(text).unwrap()
+        copperpour_tool_api::test_support::result_json(result)
     }
 
-    fn result_text(result: &CallToolResult) -> &str {
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text");
-        };
-        text
-    }
+    use copperpour_tool_api::test_support::result_text;
 
     fn fixture_copy(dir: &tempfile::TempDir) -> std::path::PathBuf {
         let path = dir.path().join("board.kicad_pcb");

@@ -2,34 +2,17 @@
 //! (#415), and its Exclude from BOM and Exclude from board flags (#34).
 //! The fixture is KiCad-saved; see its README.
 use super::*;
-use crate::mcp::{error::extract_error_kind, protocol::ToolContent};
+use crate::mcp::error::extract_error_kind;
 use crate::tools::ServerConfig;
 use copperpour_sexp::SexpNode;
-use std::sync::Arc;
 
 const SHEET: &str =
     include_str!("../../../../copperpour-core/tests/fixtures/dnp_kicad10.kicad_sch");
 
-fn context() -> Arc<ToolContext> {
-    Arc::new(ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(crate::tools::ToolRouter::empty()),
-    ))
-}
+use copperpour_tool_api::test_support::test_ctx_arc as context;
 
 fn fixture(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("dnp.kicad_sch");
-    std::fs::write(&path, content).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file("dnp.kicad_sch", content)
 }
 
 /// A call straight into the handler, for the fault hooks (thread-local)
@@ -76,16 +59,10 @@ async fn call(tool: &str, path: &std::path::Path, mut args: serde_json::Value) -
 }
 
 fn text(result: &CallToolResult) -> String {
-    match result.content.first() {
-        Some(ToolContent::Text { text }) => text.clone(),
-        other => panic!("expected text, got {other:?}"),
-    }
+    copperpour_tool_api::test_support::result_text(result).to_owned()
 }
 
-fn body(result: &CallToolResult) -> serde_json::Value {
-    assert!(!result.is_error, "{}", text(result));
-    serde_json::from_str(&text(result)).unwrap()
-}
+use copperpour_tool_api::test_support::ok_json as body;
 
 /// Each placed unit of `reference` as (unit, the value of its direct
 /// `(dnp …)` child), read with the generic S-expression parser rather than

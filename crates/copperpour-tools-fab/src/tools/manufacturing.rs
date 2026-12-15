@@ -2652,14 +2652,7 @@ mod package_export_option_tests {
     use super::*;
     use crate::order_test_support::board_files_cli;
 
-    fn result_json(result: &CallToolResult) -> serde_json::Value {
-        match result.content.first() {
-            Some(crate::mcp::protocol::ToolContent::Text { text }) => {
-                serde_json::from_str(text).unwrap()
-            }
-            other => panic!("expected text result, got {other:?}"),
-        }
-    }
+    use copperpour_tool_api::test_support::result_json;
 
     #[test]
     fn package_schema_exposes_applied_gerber_and_position_options() {
@@ -3234,20 +3227,7 @@ mod net_track_count_tests {
 
     // ─── End to end through the tool ─────────────────────────────────────────
 
-    fn test_ctx() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            crate::tools::ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            std::sync::Arc::new(crate::router::ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx;
 
     async fn validate(board_text: &str) -> serde_json::Value {
         let dir = tempfile::tempdir().unwrap();
@@ -3312,20 +3292,7 @@ mod readiness_evidence_tests {
     use serde_json::json;
 
     /// No kicad-cli, so DRC cannot run — the point of these tests.
-    fn ctx_without_kicad_cli() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            crate::tools::ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            std::sync::Arc::new(crate::router::ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx as ctx_without_kicad_cli;
 
     async fn validate(board_text: &str) -> serde_json::Value {
         let dir = tempfile::tempdir().unwrap();
@@ -3888,28 +3855,10 @@ mod copper_layer_count_tests {
         \t(gr_line (start 0 0) (end 50 0) (layer \"Edge.Cuts\") (width 0.1))\n\
         )\n";
 
-    fn ctx() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            crate::tools::ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            std::sync::Arc::new(crate::router::ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx as ctx;
 
     fn text_of(result: CallToolResult) -> serde_json::Value {
-        match result.content.first() {
-            Some(crate::mcp::protocol::ToolContent::Text { text }) => {
-                serde_json::from_str(text).unwrap()
-            }
-            other => panic!("expected text content, got {other:?}"),
-        }
+        copperpour_tool_api::test_support::result_json(&result)
     }
 
     pub(super) async fn estimate(board_text: &str, extra: serde_json::Value) -> serde_json::Value {

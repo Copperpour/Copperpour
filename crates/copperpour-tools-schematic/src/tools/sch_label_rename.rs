@@ -1796,7 +1796,6 @@ mod tests {
     use super::*;
     use crate::mcp::error::extract_error_kind;
 
-    use crate::mcp::protocol::ToolContent;
     use crate::tools::ServerConfig;
 
     /// KiCad 10.0.5's single-pin-net pair: see its README for the nets.
@@ -1809,14 +1808,7 @@ mod tests {
     const CHILD_LOCAL: &str = "81427a13-8c2e-4fc2-9eb9-db88c28cbbb1";
     const CHILD_SHEET_NET: &str = "27f62676-1284-4dbb-a2f6-b74c4a504c15";
 
-    fn fixture(name: &str) -> String {
-        std::fs::read_to_string(
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
-                .join("tests/fixtures")
-                .join(name),
-        )
-        .expect("the fixture is committed")
-    }
+    use copperpour_tool_api::test_support::read_fixture as fixture;
 
     /// `names` copied into a fresh directory, with `project` as its
     /// `.kicad_pro` when given, so a child sheet resolves to its root.
@@ -1879,17 +1871,9 @@ mod tests {
         call("rename_schematic_net_label", sheet, args).await
     }
 
-    fn text(result: &CallToolResult) -> &str {
-        let ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text content");
-        };
-        text
-    }
+    use copperpour_tool_api::test_support::result_text as text;
 
-    fn body(result: &CallToolResult) -> Value {
-        assert!(!result.is_error, "{}", text(result));
-        serde_json::from_str(text(result)).unwrap()
-    }
+    use copperpour_tool_api::test_support::ok_json as body;
 
     fn refused(result: &CallToolResult, kind: &str) -> String {
         assert_eq!(

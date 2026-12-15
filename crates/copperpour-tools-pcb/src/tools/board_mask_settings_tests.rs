@@ -13,10 +13,7 @@ const ZERO: &str = include_str!(
 );
 
 fn board_from(text: &str) -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let board = dir.path().join("board.kicad_pcb");
-    std::fs::write(&board, text).unwrap();
-    (dir, board)
+    copperpour_tool_api::test_support::temp_file("board.kicad_pcb", text)
 }
 
 /// The lines of `(setup …)` before `(tenting`, which follows the three values.

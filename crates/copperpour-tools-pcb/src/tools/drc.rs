@@ -1010,12 +1010,7 @@ mod tests {
         }
     }
 
-    fn body_of(result: &CallToolResult) -> Value {
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected a JSON text result");
-        };
-        serde_json::from_str(text).unwrap()
-    }
+    use copperpour_tool_api::test_support::result_json as body_of;
 
     #[test]
     fn snapshot_normalization_only_ignores_embedded_library_metadata() {

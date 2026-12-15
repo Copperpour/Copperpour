@@ -314,42 +314,18 @@ mod schematic_view_tests {
 
 pub(super) mod component_delete_connectivity_tests {
     use super::super::*;
-    use crate::mcp::{error::extract_error_kind, protocol::ToolContent};
-    use crate::tools::ServerConfig;
-    use std::sync::Arc;
+    use crate::mcp::error::extract_error_kind;
 
     const CONNECTIVITY: &str =
         include_str!("../../../../copperpour-core/tests/fixtures/junction_reconcile.kicad_sch");
 
-    fn context() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(crate::router::ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx as context;
 
     fn fixture(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("delete.kicad_sch");
-        std::fs::write(&path, content).unwrap();
-        (directory, path)
+        copperpour_tool_api::test_support::temp_file("delete.kicad_sch", content)
     }
 
-    fn body(result: &CallToolResult) -> serde_json::Value {
-        assert!(!result.is_error, "{result:?}");
-        let ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text result");
-        };
-        serde_json::from_str(text).unwrap()
-    }
+    use copperpour_tool_api::test_support::ok_json as body;
 
     pub(in crate::tools::sch_components) fn has_junction(content: &str, x: f64, y: f64) -> bool {
         let tree = parse_sexp(content).unwrap();
@@ -767,28 +743,14 @@ mod designator_in_use_tests {
 mod private_field_tests {
     use super::super::*;
     use crate::mcp::error::extract_error_kind;
-    use crate::mcp::protocol::ToolContent;
+
     use crate::tools::ServerConfig;
-    use std::sync::Arc;
 
     const SHEET: &str = include_str!(
         "../../../../copperpour-core/tests/fixtures/component_fields_kicad10.kicad_sch"
     );
 
-    fn context() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(crate::router::ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx as context;
 
     /// The fixture with R1's MPN and LCSC fields marked private, the way
     /// KiCad writes them: a bare `private` token before the name.
@@ -809,13 +771,7 @@ mod private_field_tests {
         (directory, path)
     }
 
-    fn body(result: &CallToolResult) -> serde_json::Value {
-        assert!(!result.is_error, "{result:?}");
-        let ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text result");
-        };
-        serde_json::from_str(text).unwrap()
-    }
+    use copperpour_tool_api::test_support::ok_json as body;
 
     #[tokio::test]
     async fn get_reports_private_fields_under_their_names() {
@@ -1243,11 +1199,7 @@ mod structured_error_kind_tests {
     }
 
     fn ecc83_multiunit_source() -> String {
-        std::fs::read_to_string(
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
-                .join("tests/fixtures/ecc83_multiunit.kicad_sch"),
-        )
-        .unwrap()
+        copperpour_tool_api::test_support::read_fixture("ecc83_multiunit.kicad_sch")
     }
 
     fn setup_workspace_with_device_lib() -> (tempfile::TempDir, PathBuf) {

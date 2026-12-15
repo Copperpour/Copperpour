@@ -29,9 +29,7 @@ fn args(path: &Path) -> Value {
         {"axis":"x","count":3,"pitch_mm":1.5,"width_mm":0.4,"length_mm":0.8,"height_mm":0.3,"center_x_mm":0.,"center_y_mm":3.4}]})
 }
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/model-3d")
-        .join(name)
+    copperpour_tool_api::test_support::fixture_path(Path::new("model-3d").join(name))
 }
 
 #[tokio::test]

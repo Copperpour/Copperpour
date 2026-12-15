@@ -776,15 +776,12 @@ mod tests {
     }
 
     fn sheet_with_bus() -> (tempfile::TempDir, std::path::PathBuf) {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("bus.kicad_sch");
         let mut content = String::from(
             "(kicad_sch\n  (version 20260306)\n  (uuid \"11111111-1111-4111-8111-111111111111\")\n",
         );
         content.push_str(&format_bus(100.33, 100.33, 150.11, 100.33));
         content.push_str("\n)\n");
-        std::fs::write(&path, content).unwrap();
-        (directory, path)
+        copperpour_tool_api::test_support::temp_file("bus.kicad_sch", content)
     }
 
     async fn entry_response(path: &std::path::Path, x: f64, y: f64) -> serde_json::Value {

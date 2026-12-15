@@ -73,20 +73,10 @@ async fn call(handler: &McpHandler, name: &str, arguments: Value) -> Value {
 }
 
 /// The JSON body of a result the handler's own parsing returned.
-fn body_of(result: &CallToolResult) -> Value {
-    match result.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => {
-            serde_json::from_str(text).unwrap()
-        }
-        other => panic!("expected text, got {other:?}"),
-    }
-}
+use copperpour_tool_api::test_support::result_json as body_of;
 
 fn library_with(source: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("graphics.kicad_sym");
-    std::fs::write(&path, source).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file("graphics.kicad_sym", source)
 }
 
 async fn info(handler: &McpHandler, path: &Path, symbol: &str) -> Value {

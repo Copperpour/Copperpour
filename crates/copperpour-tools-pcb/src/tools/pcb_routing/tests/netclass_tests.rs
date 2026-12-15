@@ -5,29 +5,10 @@
 use super::super::tools;
 use super::*;
 use crate::mcp::handler::McpHandler;
-use crate::router::ToolRouter;
 use crate::tools::pcb_board::board_mock::spawn_kicad_holding_boards;
 use crate::tools::ServerConfig;
-use std::sync::Arc;
 
-fn test_ctx() -> ToolContext {
-    ctx_talking_to("")
-}
-
-fn ctx_talking_to(address: &str) -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: address.to_string(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::{ctx_talking_to, test_ctx};
 
 const BOARD: &str = "(kicad_pcb\n\t(version 20250610)\n\t(generator \"pcbnew\")\n)\n";
 
@@ -51,10 +32,7 @@ fn fixture(with_project: bool) -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 fn text_of(r: &CallToolResult) -> String {
-    match r.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-        other => panic!("expected text, got {other:?}"),
-    }
+    copperpour_tool_api::test_support::result_text(r).to_owned()
 }
 
 fn project_json(board: &std::path::Path) -> serde_json::Value {

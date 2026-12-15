@@ -1,29 +1,11 @@
 use crate::tools::sch_wiring::wires::*;
-use crate::tools::ToolContext;
 use copperpour_sexp::schematic::extract_wires;
 use serde_json::json;
-
-use crate::router::ToolRouter;
-use crate::tools::ServerConfig;
-use std::sync::Arc;
 
 const WIRE_1: &str = "11111111-1111-1111-1111-111111111111";
 const WIRE_2: &str = "22222222-2222-2222-2222-222222222222";
 
-fn test_ctx() -> ToolContext {
-    ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 fn tab_indented_schematic() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();

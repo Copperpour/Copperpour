@@ -55,9 +55,7 @@ pub use symbol_ops::{
 #[cfg(test)]
 use crate::mcp::protocol::CallToolResult;
 #[cfg(test)]
-use crate::router::ToolRouter;
-#[cfg(test)]
-use crate::tools::{ServerConfig, ToolContext};
+use crate::tools::ToolContext;
 #[cfg(test)]
 use copperpour_sexp::geometry::round6;
 #[cfg(test)]
@@ -95,8 +93,6 @@ use search_and_info::{
 };
 #[cfg(test)]
 use std::path::{Path, PathBuf};
-#[cfg(test)]
-use std::sync::Arc;
 #[cfg(test)]
 use symbol_ops::{
     build_symbol_unit, graphics_primitive_keys, grow_to, names_span, pin_name_width, pin_root,

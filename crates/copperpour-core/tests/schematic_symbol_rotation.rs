@@ -21,10 +21,7 @@ async fn handler() -> McpHandler {
 }
 
 fn sheet(source: &str, name: &str) -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(name);
-    fs::write(&path, source).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file(name, source)
 }
 
 async fn serve(handler: &McpHandler, path: &Path, tool: &str, mut args: Value) -> (bool, Value) {

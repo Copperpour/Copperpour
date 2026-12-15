@@ -2365,7 +2365,6 @@ fn refused_unchanged(
 mod tests {
     use super::*;
     use crate::mcp::error::extract_error_kind;
-    use crate::mcp::protocol::ToolContent;
 
     /// A readback mismatch came after the rename, so the outcome is uncertain;
     /// a revision conflict came before it and wrote nothing (#427).
@@ -2467,18 +2466,10 @@ mod tests {
     }
 
     fn write_fixture(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("annotate.kicad_sch");
-        std::fs::write(&path, content).unwrap();
-        (dir, path)
+        copperpour_tool_api::test_support::temp_file("annotate.kicad_sch", content)
     }
 
-    fn response_json(result: &CallToolResult) -> Value {
-        match result.content.first() {
-            Some(ToolContent::Text { text }) => serde_json::from_str(text).unwrap(),
-            other => panic!("expected text content, got {other:?}"),
-        }
-    }
+    use copperpour_tool_api::test_support::result_json as response_json;
 
     #[test]
     fn designators_split_and_spell_the_way_eeschema_does() {
@@ -2944,10 +2935,7 @@ mod tests {
     }
 
     fn text_of(result: &CallToolResult) -> String {
-        match result.content.first() {
-            Some(ToolContent::Text { text }) => text.clone(),
-            other => panic!("expected text content, got {other:?}"),
-        }
+        copperpour_tool_api::test_support::result_text(result).to_owned()
     }
 
     #[test]

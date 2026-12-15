@@ -61,14 +61,7 @@ fn routing_rules() -> IpcEffectiveRoutingRules {
         .collect()
 }
 
-fn response_json(result: &CallToolResult) -> serde_json::Value {
-    match &result.content[0] {
-        crate::mcp::protocol::ToolContent::Text { text } => {
-            serde_json::from_str(text).expect("handler returned JSON text")
-        }
-        other => panic!("expected text content, got {other:?}"),
-    }
-}
+use copperpour_tool_api::test_support::result_json as response_json;
 
 /// What one served `apply_specctra_ses` call returned and what kicad-cli
 /// was given.

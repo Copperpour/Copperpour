@@ -34,10 +34,7 @@ async fn info(symbol: &str) -> serde_json::Value {
 }
 
 fn result_text(result: &CallToolResult) -> String {
-    match result.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-        other => panic!("expected text, got {other:?}"),
-    }
+    copperpour_tool_api::test_support::result_text(result).to_owned()
 }
 
 fn pins_numbered<'a>(body: &'a serde_json::Value, number: &str) -> Vec<&'a serde_json::Value> {

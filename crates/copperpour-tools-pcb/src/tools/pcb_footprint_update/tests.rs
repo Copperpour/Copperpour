@@ -300,28 +300,8 @@ pub(super) fn plan_fixture() -> (tempfile::TempDir, std::path::PathBuf, Vec<pros
     (temp, board, items)
 }
 
-pub(super) fn test_context(ipc_address: &str) -> crate::tools::ToolContext {
-    crate::tools::ToolContext::new(
-        crate::tools::ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: ipc_address.to_string(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        std::sync::Arc::new(crate::router::ToolRouter::empty()),
-    )
-}
-
-pub(super) fn result_json(result: &crate::mcp::protocol::CallToolResult) -> serde_json::Value {
-    let text = match result.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => text,
-        other => panic!("expected text result, got {other:?}"),
-    };
-    serde_json::from_str(text).expect("tool result must be JSON")
-}
+pub(super) use copperpour_tool_api::test_support::ctx_talking_to as test_context;
+pub(super) use copperpour_tool_api::test_support::result_json;
 
 /// Stock `Capacitor_SMD:C_0603_1608Metric` instances as KiCad 10.0.6
 /// reported them over IPC: placed from the library, then after this tool

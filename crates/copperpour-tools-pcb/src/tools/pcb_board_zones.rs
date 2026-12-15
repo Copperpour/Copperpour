@@ -1294,36 +1294,10 @@ mod tests {
     const REAL_RULE_AREA_BOARD: &str =
         include_str!("../../../copperpour-ipc/tests/fixtures/live_ipc.kicad_pcb");
 
-    fn ctx() -> ToolContext {
-        use crate::router::ToolRouter;
-        use crate::tools::ServerConfig;
-        use std::sync::Arc;
-        ToolContext::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(ToolRouter::empty()),
-        )
-    }
-
-    fn body(result: &CallToolResult) -> Value {
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("text result expected")
-        };
-        serde_json::from_str(text).expect("JSON response")
-    }
+    use copperpour_tool_api::test_support::{result_json as body, test_ctx as ctx};
 
     fn path_with(content: &str) -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("board.kicad_pcb");
-        std::fs::write(&path, content).unwrap();
-        (dir, path)
+        copperpour_tool_api::test_support::temp_file("board.kicad_pcb", content)
     }
 
     fn rewrite_saved_zone(

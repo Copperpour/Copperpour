@@ -239,13 +239,7 @@ fn answer_what_the_store_does_not(
     }
 }
 
-fn body(result: &CallToolResult) -> Value {
-    match result.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => serde_json::from_str(text)
-            .unwrap_or_else(|_| panic!("expected a JSON body, got {text}")),
-        other => panic!("expected text content, got {other:?}"),
-    }
-}
+use copperpour_tool_api::test_support::result_json as body;
 
 #[tokio::test]
 async fn modify_trace_updates_the_track_in_place_in_one_commit() {

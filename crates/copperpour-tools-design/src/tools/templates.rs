@@ -1198,7 +1198,7 @@ fn find_next_ref_number(content: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::router::ToolRouter;
+
     use crate::tools::{ServerConfig, KICAD_ENV_LOCK};
     use std::collections::BTreeSet;
     use std::path::Path;
@@ -1265,20 +1265,7 @@ mod tests {
         false
     }
 
-    fn test_ctx() -> Arc<ToolContext> {
-        Arc::new(ToolContext::<crate::tools::Standalone>::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(ToolRouter::empty()),
-        ))
-    }
+    use copperpour_tool_api::test_support::test_ctx_arc as test_ctx;
 
     /// Run only inside [`in_isolated_home`], since it writes a user template.
     fn template_fixture() -> (tempfile::TempDir, std::path::PathBuf) {

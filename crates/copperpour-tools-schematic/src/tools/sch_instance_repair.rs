@@ -527,7 +527,6 @@ mod tests {
     use super::*;
     use crate::mcp::error::extract_error_kind;
 
-    use crate::mcp::protocol::ToolContent;
     use crate::tools::ServerConfig;
 
     /// The `dead` and `shared` leaf's own uuid: the path of the record it keeps
@@ -544,13 +543,11 @@ mod tests {
         bdff1d21-81be-45f6-8bc4-79b6cdf6dc49/75a3c0c9-a81d-4a69-ae60-c93bcb839c87";
 
     fn fixture(case: &str, name: &str) -> String {
-        std::fs::read_to_string(
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
-                .join("tests/fixtures/instance_repair")
+        copperpour_tool_api::test_support::read_fixture(
+            std::path::Path::new("instance_repair")
                 .join(case)
                 .join(name),
         )
-        .expect("the fixture is committed")
     }
 
     /// The case's files in `directory`, and its `leaf.kicad_sch`.
@@ -611,17 +608,9 @@ mod tests {
         .await
     }
 
-    fn text(result: &CallToolResult) -> &str {
-        let ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text content");
-        };
-        text
-    }
+    use copperpour_tool_api::test_support::result_text as text;
 
-    fn body(result: &CallToolResult) -> Value {
-        assert!(!result.is_error, "{}", text(result));
-        serde_json::from_str(text(result)).unwrap()
-    }
+    use copperpour_tool_api::test_support::ok_json as body;
 
     fn refused(result: &CallToolResult, kind: &str) -> String {
         assert_eq!(

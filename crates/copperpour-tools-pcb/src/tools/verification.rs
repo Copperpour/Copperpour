@@ -2519,24 +2519,8 @@ fn find_footprint_position(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::router::ToolRouter;
-    use crate::tools::ServerConfig;
-    use std::sync::Arc;
 
-    fn test_ctx() -> ToolContext {
-        ToolContext::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx;
 
     #[test]
     fn health_timeout_is_bounded_and_typed() {
@@ -2728,10 +2712,7 @@ mod tests {
     }
 
     fn text_of(result: &CallToolResult) -> String {
-        match result.content.first() {
-            Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-            other => panic!("expected text, got {other:?}"),
-        }
+        copperpour_tool_api::test_support::result_text(result).to_owned()
     }
 
     fn project_json(project: &std::path::Path) -> serde_json::Value {
@@ -3515,24 +3496,10 @@ mod tests {
 #[cfg(test)]
 mod required_coordinate_tests {
     use super::*;
-    use crate::tools::ServerConfig;
-    use serde_json::json;
-    use std::sync::Arc;
 
-    fn ctx() -> Arc<ToolContext> {
-        Arc::new(ToolContext::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(crate::router::ToolRouter::empty()),
-        ))
-    }
+    use serde_json::json;
+
+    use copperpour_tool_api::test_support::test_ctx_arc as ctx;
 
     #[tokio::test]
     async fn every_missing_coordinate_is_refused_by_name_without_writing() {
@@ -4167,10 +4134,7 @@ mod open_board_tests {
     }
 
     fn text_of(result: &crate::mcp::protocol::CallToolResult) -> String {
-        match &result.content[0] {
-            crate::mcp::protocol::ToolContent::Text { text } => text.clone(),
-            other => panic!("not text: {other:?}"),
-        }
+        copperpour_tool_api::test_support::result_text(result).to_owned()
     }
 
     #[tokio::test]

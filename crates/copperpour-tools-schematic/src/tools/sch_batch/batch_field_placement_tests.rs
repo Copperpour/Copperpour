@@ -7,10 +7,7 @@ const ECC83: &str =
     include_str!("../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
 
 fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("batch.kicad_sch");
-    std::fs::write(&path, ECC83).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file("batch.kicad_sch", ECC83)
 }
 
 async fn handler() -> McpHandler {

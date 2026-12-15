@@ -79,21 +79,11 @@ fn cell_uuids(table: &str) -> impl Iterator<Item = String> + '_ {
     })
 }
 
-fn fixture(name: &str) -> String {
-    std::fs::read_to_string(
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
-            .join("tests/fixtures")
-            .join(name),
-    )
-    .expect("the fixture is committed")
-}
+use copperpour_tool_api::test_support::read_fixture as fixture;
 
 /// `content` under the fixture's name, in a directory of its own.
 fn sheet_with(content: &str) -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(SHEET);
-    std::fs::write(&path, content).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file(SHEET, content)
 }
 
 fn read(path: &Path) -> String {
@@ -585,7 +575,7 @@ fn symbols_are_found_under_the_projects_root_uuid() {
         ("baseline", "sparse.kicad_sch"),
         ("override-a", "sparse.kicad_pro"),
     ] {
-        let source = fixture(&format!("{fixtures}/{from}/{name}"));
+        let source = fixture(format!("{fixtures}/{from}/{name}"));
         std::fs::write(dir.path().join(name), source).unwrap();
     }
     let sheet = dir.path().join("sparse.kicad_sch");
@@ -638,7 +628,7 @@ fn a_sheet_placed_twice_shows_each_instances_reference() {
         "complex_hierarchy.kicad_sch",
         "ampli_ht.kicad_sch",
     ] {
-        let source = fixture(&format!("title_block_hierarchy/{name}"));
+        let source = fixture(format!("title_block_hierarchy/{name}"));
         std::fs::write(dir.path().join(name), source).unwrap();
     }
     let references = symbol_references(&dir.path().join("ampli_ht.kicad_sch")).unwrap();

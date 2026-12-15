@@ -18,9 +18,8 @@ const CHILD: &str =
     include_str!("../../../../copperpour-core/tests/fixtures/sheet_pin_resize/child.kicad_sch");
 
 fn sheet() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("sheet_pin_resize.kicad_sch");
-    std::fs::write(&root, ROOT).unwrap();
+    let (dir, root) =
+        copperpour_tool_api::test_support::temp_file("sheet_pin_resize.kicad_sch", ROOT);
     std::fs::write(dir.path().join("child.kicad_sch"), CHILD).unwrap();
     (dir, root)
 }

@@ -1193,10 +1193,8 @@ fn prepare_mutation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::router::ToolRouter;
-    use crate::tools::ServerConfig;
+
     use serde_json::json;
-    use std::sync::Arc;
 
     const OLD_FOOTPRINT: &str = r#"(footprint "Fixture" (version 20221018) (generator pcbnew)
   (layer "F.Cu")
@@ -1224,27 +1222,9 @@ mod tests {
 )
 "#;
 
-    fn test_ctx() -> ToolContext {
-        ToolContext::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx;
 
-    fn result_body(result: &CallToolResult) -> serde_json::Value {
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text response");
-        };
-        serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
-    }
+    use copperpour_tool_api::test_support::result_json as result_body;
 
     #[test]
     fn serializes_every_supported_primitive_as_a_footprint_graphic() {

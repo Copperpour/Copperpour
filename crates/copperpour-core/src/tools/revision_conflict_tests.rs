@@ -119,10 +119,7 @@ async fn call(handler: &McpHandler, tool: &str, arguments: Value) -> (Value, Val
     (result, body)
 }
 
-fn fixture(name: &str) -> String {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    std::fs::read_to_string(fixtures.join(name)).unwrap()
-}
+use copperpour_tool_api::test_support::read_fixture as fixture;
 
 /// What `tool` answered, or `None` when it is the `conflict` refusal naming
 /// the file, with the other program's save left as it saved it.

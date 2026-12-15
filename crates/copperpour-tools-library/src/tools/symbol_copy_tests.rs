@@ -4,11 +4,9 @@
 //! library holding stock `Device:R`; see the README.
 
 use super::*;
-use crate::router::ToolRouter;
 use crate::test_support::spelled;
 use crate::tools::symbol_fields::symbol_block;
 use crate::tools::ServerConfig;
-use std::sync::Arc;
 
 const SOURCE: &str =
     include_str!("../../../copperpour-core/tests/fixtures/copy_symbol_kicad10.source.kicad_sym");
@@ -19,20 +17,7 @@ const TARGET: &str =
 const COPIED: &str =
     include_str!("../../../copperpour-core/tests/fixtures/copy_symbol_kicad10.copied.kicad_sym");
 
-fn ctx() -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx as ctx;
 
 /// A project directory with `Src.kicad_sym` (the source, nickname `Src` in
 /// its sym-lib-table) and `Parts.kicad_sym` (the target).

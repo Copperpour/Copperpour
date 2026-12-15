@@ -8,25 +8,10 @@
 #![allow(clippy::await_holding_lock)]
 
 use super::*;
-use crate::router::ToolRouter;
 use crate::tools::sch_hierarchy::handle_create_schematic;
 use crate::tools::ServerConfig;
-use std::sync::Arc;
 
-fn test_ctx() -> ToolContext {
-    ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 /// Serializes tests that set KICAD10_SYMBOL_DIR (process-wide env), shared
 /// with every other module that does so.
@@ -631,10 +616,7 @@ async fn direct_add_component_refuses_a_malformed_unit_without_writing() {
 }
 
 fn content_text(res: &CallToolResult) -> String {
-    match res.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-        other => panic!("expected text content, got {other:?}"),
-    }
+    copperpour_tool_api::test_support::result_text(res).to_owned()
 }
 
 #[tokio::test]
@@ -2185,13 +2167,7 @@ async fn update_symbols_from_library_refuses_a_removed_pin() {
     );
 }
 
-fn update_body(result: &CallToolResult) -> serde_json::Value {
-    assert!(!result.is_error, "{result:?}");
-    let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-        panic!("expected text")
-    };
-    serde_json::from_str(text).unwrap()
-}
+use copperpour_tool_api::test_support::ok_json as update_body;
 
 /// Names of the definitions embedded in the sheet's `lib_symbols`.
 fn embedded_names(sheet: &str) -> Vec<String> {

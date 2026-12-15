@@ -31,12 +31,9 @@ fn edit() -> Value {
 }
 
 fn fixture(name: &str) -> String {
-    std::fs::read_to_string(
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
-            .join("tests/fixtures/title_block_hierarchy")
-            .join(name),
+    copperpour_tool_api::test_support::read_fixture(
+        std::path::Path::new("title_block_hierarchy").join(name),
     )
-    .expect("the hierarchy fixture is committed")
 }
 
 fn project(dir: &Path) -> PathBuf {

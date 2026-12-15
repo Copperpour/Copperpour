@@ -69,16 +69,9 @@ fn remove_one_new_saved_item(
 }
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("power_orientation.kicad_sch");
-    std::fs::write(
-        &path,
-        include_bytes!(
+    copperpour_tool_api::test_support::temp_file("power_orientation.kicad_sch", include_bytes!(
             "../../../../../copperpour-core/tests/fixtures/power_orientation_kicad10/power_orientation.kicad_sch"
-        ),
-    )
-    .unwrap();
-    (dir, path)
+        ))
 }
 
 #[test]

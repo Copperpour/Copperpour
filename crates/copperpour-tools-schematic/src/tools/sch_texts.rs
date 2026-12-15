@@ -802,7 +802,6 @@ mod tests {
     use super::*;
     use crate::mcp::error::extract_error_kind;
 
-    use crate::mcp::protocol::ToolContent;
     use crate::tools::ServerConfig;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -820,21 +819,11 @@ mod tests {
     const FILTER: &str = "4fee597b-5b3d-4d5f-9246-cb5aaa802827";
     const GROUP: &str = "0f6a8c1e-5b2d-4c3e-9a7f-1d2e3f4a5b6c";
 
-    fn fixture(name: &str) -> String {
-        std::fs::read_to_string(
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
-                .join("tests/fixtures")
-                .join(name),
-        )
-        .expect("the fixture is committed")
-    }
+    use copperpour_tool_api::test_support::read_fixture as fixture;
 
     /// `content` under the fixture's name, in a directory of its own.
     fn sheet_with(content: &str) -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(SHEET);
-        std::fs::write(&path, content).unwrap();
-        (dir, path)
+        copperpour_tool_api::test_support::temp_file(SHEET, content)
     }
 
     fn read(path: &Path) -> String {
@@ -879,17 +868,9 @@ mod tests {
         .await
     }
 
-    fn text(result: &CallToolResult) -> &str {
-        let ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text content");
-        };
-        text
-    }
+    use copperpour_tool_api::test_support::result_text as text;
 
-    fn body(result: &CallToolResult) -> Value {
-        assert!(!result.is_error, "{}", text(result));
-        serde_json::from_str(text(result)).unwrap()
-    }
+    use copperpour_tool_api::test_support::ok_json as body;
 
     fn refused(result: &CallToolResult, kind: &str) -> String {
         assert_eq!(
@@ -1422,7 +1403,7 @@ mod tests {
             "complex_hierarchy.kicad_sch",
             "ampli_ht.kicad_sch",
         ] {
-            let source = fixture(&format!("title_block_hierarchy/{name}"));
+            let source = fixture(format!("title_block_hierarchy/{name}"));
             std::fs::write(dir.path().join(name), source).unwrap();
         }
         let child = dir.path().join("ampli_ht.kicad_sch");

@@ -29,10 +29,7 @@ const U1_PADS: [P; 2] = [(124.2, 62.5), (125.8, 62.5)];
 const U2_PADS: [P; 2] = [(144.0, 65.0), (144.0, 68.0)];
 
 fn board_in_temp_dir() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("zone_stitching.kicad_pcb");
-    std::fs::write(&path, FIXTURE).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file("zone_stitching.kicad_pcb", FIXTURE)
 }
 
 /// An IPC address no KiCad listens on. Left empty, the client would read

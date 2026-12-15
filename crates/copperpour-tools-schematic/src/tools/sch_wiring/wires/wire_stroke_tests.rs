@@ -16,11 +16,8 @@ const RESAVED: &str =
 const STROKE: &str = "\t\t(stroke\n\t\t\t(width 0)\n\t\t\t(type default)\n\t\t)\n";
 
 fn sheet() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
     // The sheet's instance records name this project.
-    let path = dir.path().join("power_orientation.kicad_sch");
-    std::fs::write(&path, SHEET).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file("power_orientation.kicad_sch", SHEET)
 }
 
 /// Each top-level wire of `text` as (uuid, block), the block from `(wire` to

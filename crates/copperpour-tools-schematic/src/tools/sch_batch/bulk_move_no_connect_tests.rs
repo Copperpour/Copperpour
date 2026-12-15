@@ -1,41 +1,17 @@
 use super::*;
-use crate::mcp::{error::extract_error_kind, protocol::ToolContent};
-use crate::router::ToolRouter;
-use crate::tools::{ServerConfig, ToolContext};
-use std::sync::Arc;
+use crate::mcp::error::extract_error_kind;
 
 const CARRY: &str =
     include_str!("../../../../copperpour-core/tests/fixtures/no_connect_carry_kicad10.kicad_sch");
 const R2_MARKER: &str = "1a251b9a-30be-43fa-bf5f-04706ed82788";
 
-fn test_ctx() -> ToolContext {
-    ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("carry.kicad_sch");
-    std::fs::write(&path, CARRY).unwrap();
-    (directory, path)
+    copperpour_tool_api::test_support::temp_file("carry.kicad_sch", CARRY)
 }
 
-fn text(result: &CallToolResult) -> serde_json::Value {
-    let ToolContent::Text { text } = &result.content[0] else {
-        panic!("expected text result");
-    };
-    serde_json::from_str(text).unwrap()
-}
+use copperpour_tool_api::test_support::result_json as text;
 
 /// A bulk shift reconciles junctions like the single-component move, so it
 /// owes the markers the same trip (#626).

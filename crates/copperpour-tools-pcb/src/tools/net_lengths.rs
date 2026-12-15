@@ -419,11 +419,7 @@ mod tests {
 
     use crate::tools::ServerConfig;
 
-    fn fixture(name: &str) -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../copperpour-core/tests/fixtures")
-            .join(name)
-    }
+    use copperpour_tool_api::test_support::fixture_path as fixture;
 
     /// The fixture board, built by pcbnew 10.0.8 (see its README), in a
     /// directory of its own.

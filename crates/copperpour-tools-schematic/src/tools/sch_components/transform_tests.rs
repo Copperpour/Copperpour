@@ -37,9 +37,8 @@ mod move_connected_tests {
 
 mod no_connect_carry_tests {
     use super::super::*;
-    use crate::mcp::{error::extract_error_kind, protocol::ToolContent};
-    use crate::tools::{sch_wiring::NoConnectCarry, ServerConfig};
-    use std::sync::Arc;
+    use crate::mcp::error::extract_error_kind;
+    use crate::tools::sch_wiring::NoConnectCarry;
 
     use super::super::component_ops_tests::component_delete_connectivity_tests::has_junction;
 
@@ -52,36 +51,15 @@ mod no_connect_carry_tests {
     const DANGLING_MARKER: &str = "493fbe64-0015-4848-87bd-797fff8aa3fd";
     const STACKED_MARKER: &str = "3627efa6-e463-4121-ac35-b9056319db36";
 
-    fn context() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(crate::router::ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx as context;
 
     fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("carry.kicad_sch");
-        std::fs::write(&path, CARRY).unwrap();
-        (directory, path)
+        copperpour_tool_api::test_support::temp_file("carry.kicad_sch", CARRY)
     }
 
     /// The tool's JSON body, whether it succeeded or refused — the caller
     /// asserts which it expected.
-    fn body(result: &CallToolResult) -> serde_json::Value {
-        let ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text result");
-        };
-        serde_json::from_str(text).unwrap()
-    }
+    use copperpour_tool_api::test_support::result_json as body;
 
     /// Where the file now has the marker with this UUID.
     pub(super) fn marker_at(content: &str, uuid: &str) -> (f64, f64) {
@@ -391,9 +369,6 @@ mod no_connect_carry_tests {
 /// expectation KiCad wrote into the fixture, not one this crate computed.
 mod rotate_field_text_tests {
     use super::super::*;
-    use crate::mcp::protocol::ToolContent;
-    use crate::tools::ServerConfig;
-    use std::sync::Arc;
 
     const SHEET: &str =
         include_str!("../../../../copperpour-core/tests/fixtures/rotate_fields_kicad10.kicad_sch");
@@ -401,35 +376,13 @@ mod rotate_field_text_tests {
     /// How far below its unrotated twin each pre-rotated symbol sits.
     const TWIN_OFFSET_MM: f64 = 25.4;
 
-    fn context() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(crate::router::ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx as context;
 
     fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("rotate-fields.kicad_sch");
-        std::fs::write(&path, SHEET).unwrap();
-        (directory, path)
+        copperpour_tool_api::test_support::temp_file("rotate-fields.kicad_sch", SHEET)
     }
 
-    fn body(result: &CallToolResult) -> serde_json::Value {
-        assert!(!result.is_error, "{result:?}");
-        let ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text result");
-        };
-        serde_json::from_str(text).unwrap()
-    }
+    use copperpour_tool_api::test_support::ok_json as body;
 
     async fn rotate(path: &std::path::Path, reference: &str, rotation: f64) -> CallToolResult {
         handle_rotate_schematic_component(
@@ -823,9 +776,7 @@ mod mirror_field_text_tests {
 /// netlist KiCad answers with, which is where these expectations come from.
 mod rotate_junction_reconciliation_tests {
     use super::super::*;
-    use crate::mcp::{error::extract_error_kind, protocol::ToolContent};
-    use crate::tools::ServerConfig;
-    use std::sync::Arc;
+    use crate::mcp::error::extract_error_kind;
 
     const SHEET: &str = include_str!(
         "../../../../copperpour-core/tests/fixtures/rotate_junctions_kicad10.kicad_sch"
@@ -839,35 +790,13 @@ mod rotate_junction_reconciliation_tests {
     /// The wire T in the corner of the sheet, which no turn here goes near.
     const UNRELATED_DOT: (f64, f64) = (190.5, 88.9);
 
-    fn context() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(crate::router::ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx as context;
 
     fn fixture(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("rotate.kicad_sch");
-        std::fs::write(&path, content).unwrap();
-        (directory, path)
+        copperpour_tool_api::test_support::temp_file("rotate.kicad_sch", content)
     }
 
-    fn body(result: &CallToolResult) -> serde_json::Value {
-        assert!(!result.is_error, "{result:?}");
-        let ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text result");
-        };
-        serde_json::from_str(text).unwrap()
-    }
+    use copperpour_tool_api::test_support::ok_json as body;
 
     fn has_junction(content: &str, (x, y): (f64, f64)) -> bool {
         let tree = parse_sexp(content).unwrap();
@@ -1156,8 +1085,6 @@ mod mirror_component_tests {
     use super::super::*;
     use super::rotate_field_text_tests::{field_positions, to_nanometres};
     use crate::mcp::protocol::ToolContent;
-    use crate::tools::ServerConfig;
-    use std::sync::Arc;
 
     /// KiCad-saved twins (#613): each symbol, and the same symbol placed with
     /// the target reflection 25.4mm below it.
@@ -1165,26 +1092,10 @@ mod mirror_component_tests {
         include_str!("../../../../copperpour-core/tests/fixtures/mirror_fields_kicad10.kicad_sch");
     const TWIN_OFFSET_MM: f64 = 25.4;
 
-    fn context() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(crate::router::ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx as context;
 
     fn sheet(source: &str, name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join(name);
-        std::fs::write(&path, source).unwrap();
-        (directory, path)
+        copperpour_tool_api::test_support::temp_file(name, source)
     }
 
     /// A real eeschema save placing U1 as all three units of the dual triode
@@ -1204,10 +1115,7 @@ mod mirror_component_tests {
 
     fn body(result: &CallToolResult) -> serde_json::Value {
         assert!(!result.is_error, "mirror unexpectedly failed: {result:?}");
-        let ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text result");
-        };
-        serde_json::from_str(text).unwrap()
+        copperpour_tool_api::test_support::result_json(result)
     }
 
     /// Each placed unit's mirror token, by unit number, read from the file.
@@ -1657,10 +1565,7 @@ mod orientation_normalization_tests {
     ];
 
     fn sheet(source: &str, name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join(name);
-        std::fs::write(&path, source).unwrap();
-        (directory, path)
+        copperpour_tool_api::test_support::temp_file(name, source)
     }
 
     async fn call(

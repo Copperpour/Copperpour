@@ -33,24 +33,8 @@ mod field_placement_tests {
 #[cfg(test)]
 mod pad_net_shape_tests {
     use super::*;
-    use crate::router::ToolRouter;
-    use crate::tools::ServerConfig;
-    use std::sync::Arc;
 
-    fn test_ctx() -> ToolContext {
-        ToolContext::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx;
 
     async fn pads_of(board: &str) -> serde_json::Value {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -637,20 +621,7 @@ mod required_count_tests {
     /// No IPC address configured, so any handler that reaches the IPC layer
     /// fails with the socket-path error — a different error therefore proves
     /// the handler refused before attempting anything.
-    fn test_ctx_arc() -> std::sync::Arc<ToolContext> {
-        std::sync::Arc::new(ToolContext::new(
-            crate::tools::ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            std::sync::Arc::new(crate::router::ToolRouter::empty()),
-        ))
-    }
+    use copperpour_tool_api::test_support::test_ctx_arc;
 
     fn def(name: &str) -> ToolDef {
         tools()
@@ -659,13 +630,7 @@ mod required_count_tests {
             .unwrap_or_else(|| panic!("{name} is registered"))
     }
 
-    fn error_of(result: &CallToolResult) -> serde_json::Value {
-        let text = match result.content.first() {
-            Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-            other => panic!("expected text, got {other:?}"),
-        };
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"))
-    }
+    use copperpour_tool_api::test_support::result_json as error_of;
 
     #[tokio::test]
     async fn place_component_array_refuses_a_missing_count_x() {

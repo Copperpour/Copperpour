@@ -1510,12 +1510,7 @@ mod connectivity_edit_tests {
         (result, file)
     }
 
-    fn response(result: &CallToolResult) -> serde_json::Value {
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text response");
-        };
-        serde_json::from_str(text).unwrap()
-    }
+    use copperpour_tool_api::test_support::result_json as response;
 
     /// R1's pin 1 sits at `101.6 - 3.81` = `97.78999999999999`, and R2's
     /// rotated pin 2 at `120.65 + 3.81` = `124.46000000000001`. Each wire must
@@ -1757,12 +1752,7 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    fn render_ctx() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            crate::tools::ServerConfig::default(),
-            std::sync::Arc::new(crate::router::ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx as render_ctx;
 
     #[tokio::test]
     async fn render_png_refuses_an_out_of_range_width() {

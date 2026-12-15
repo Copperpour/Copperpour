@@ -18,10 +18,7 @@ fn aged() -> SystemTime {
 }
 
 fn sheet() -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("junction_reconcile.kicad_sch");
-    std::fs::write(&path, SHEET).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file("junction_reconcile.kicad_sch", SHEET)
 }
 
 fn dots_at(path: &std::path::Path, x: f64, y: f64) -> usize {
@@ -45,14 +42,7 @@ fn age(path: &std::path::Path) {
         .unwrap();
 }
 
-async fn handler() -> McpHandler {
-    crate::test_handler(ServerConfig {
-        eager_toolsets: true,
-        ..Default::default()
-    })
-    .await
-    .expect("handler builds")
-}
+use crate::tools::sch_wiring::test_support::handler;
 
 async fn call(handler: &McpHandler, tool: &str, arguments: Value) -> Value {
     let result = served_call(handler, tool, arguments).await;

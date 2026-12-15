@@ -30,11 +30,8 @@ pub(crate) use tool;
 pub(crate) async fn test_handler(
     config: copperpour_tool_api::tools::ServerConfig,
 ) -> anyhow::Result<copperpour_tool_api::mcp::handler::McpHandler> {
-    use copperpour_tool_api::hooks::NoopServerHooks;
-    use copperpour_tool_api::mcp::handler::McpHandler;
-    use copperpour_tool_api::router::{DynamicCatalogue, ToolRouter, ToolsetMeta};
-    use copperpour_tool_api::tools::ToolContext;
-    use std::sync::Arc;
+    use copperpour_tool_api::router::ToolsetMeta;
+    use copperpour_tool_api::test_support::served_handler;
 
     let mut sync = copperpour_tools_schematic::tools::sch_export::tools();
     sync.push(tools::pcb_sync::tool());
@@ -60,7 +57,8 @@ pub(crate) async fn test_handler(
             copperpour_tools_fab::tools::manufacturing::tools(),
         ),
     ];
-    let catalogue = Arc::new(DynamicCatalogue::from_toolsets(
+    served_handler(
+        config,
         areas
             .into_iter()
             .map(|(name, tools)| {
@@ -75,7 +73,6 @@ pub(crate) async fn test_handler(
             })
             .collect(),
         vec!["project", "config"],
-    )?);
-    let router = Arc::new(ToolRouter::from_catalogue(catalogue));
-    McpHandler::with_hooks(ToolContext::new(config, router), Arc::new(NoopServerHooks)).await
+    )
+    .await
 }
