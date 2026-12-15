@@ -11,7 +11,7 @@ use crate::tools::{get_path, require_str, ToolContext};
 use copperpour_sexp::{
     parser::{parse_sexp, SexpNode},
     title_block::{self, TitleBlock},
-    writer::{find_block_starts, find_direct_child_blocks, read_consistent},
+    writer::{as_written_into, find_block_starts, find_direct_child_blocks, read_consistent},
     SexpError,
 };
 use serde_json::json;
@@ -251,7 +251,11 @@ fn with_paper(source: &str, token: &str) -> Result<Option<String>, SexpError> {
         .first()
         .and_then(|&root| entry_indent(source, root))
         .unwrap_or_else(|| "\t".to_string());
-    out.insert_str(anchor_end, &format!("\n{indent}{token}"));
+    // On its own line in the board's line ending (#1513).
+    out.insert_str(
+        anchor_end,
+        &as_written_into(&format!("\n{indent}{token}"), source),
+    );
     Ok(Some(out))
 }
 

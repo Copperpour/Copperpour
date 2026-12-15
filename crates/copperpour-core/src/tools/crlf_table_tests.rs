@@ -22,6 +22,10 @@ const POWER: &str = "copperpour-core/tests/fixtures/power_on_pin_kicad10.kicad_s
 /// pcbnew's save; its CRLF form is KiCad's own Windows save
 /// (`title_block/README.md`, "Line endings").
 const BOARD: &str = "copperpour-sexp/tests/fixtures/title_block/board.kicad_pcb";
+/// A KiCad 10.99 board, whose footprints hold their place in a multi-line
+/// `(transform …)` (`kicad_10_99_transform_footprints.README.md`).
+const TRANSFORM_BOARD: &str =
+    "copperpour-sexp/tests/fixtures/kicad_10_99_transform_footprints.kicad_pcb";
 
 pub(super) struct Row {
     pub(super) tool: &'static str,
@@ -198,6 +202,79 @@ const ROWS: &[Row] = &[
         },
         edited: |after| assert!(!j1_field(after, "Footprint").contains("(hide yes)")),
     },
+    // The board tools that splice text into the board (#1513, part 4).
+    Row {
+        tool: "add_layer",
+        fixture: BOARD,
+        arguments: |path| json!({ "board": path, "layer_name": "User.5" }),
+        edited: |after| assert!(after.contains("\"User.5\""), "{after}"),
+    },
+    Row {
+        tool: "add_board_text",
+        fixture: BOARD,
+        arguments: |path| json!({ "board": path, "text": "CRLF", "x": 5.0, "y": 5.0 }),
+        edited: |after| assert!(after.contains("(gr_text \"CRLF\""), "{after}"),
+    },
+    Row {
+        tool: "add_board_outline",
+        fixture: BOARD,
+        arguments: |path| json!({ "board": path, "x1": 30.0, "y1": 0.0, "x2": 40.0, "y2": 10.0 }),
+        edited: |after| assert_eq!(board_items(after, "gr_line"), 4, "{after}"),
+    },
+    // This board has no outline yet; the other's is a `gr_rect`, which
+    // `set_board_size` refuses to replace.
+    Row {
+        tool: "set_board_size",
+        fixture: TRANSFORM_BOARD,
+        arguments: |path| json!({ "board": path, "width": 50.0, "height": 40.0 }),
+        edited: |after| assert_eq!(board_items(after, "gr_line"), 4, "{after}"),
+    },
+    Row {
+        tool: "add_zone",
+        fixture: BOARD,
+        arguments: |path| {
+            json!({
+                "board": path, "net_name": "", "layer": "F.Cu",
+                "points": [{ "x": 0, "y": 0 }, { "x": 10, "y": 0 }, { "x": 10, "y": 10 }],
+            })
+        },
+        edited: |after| assert_eq!(board_items(after, "zone"), 1, "{after}"),
+    },
+    Row {
+        tool: "import_svg_logo",
+        fixture: BOARD,
+        arguments: |path| {
+            let svg = Path::new(path).with_file_name("logo.svg");
+            std::fs::write(
+                &svg,
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#,
+            )
+            .unwrap();
+            json!({ "board": path, "svg": svg.to_string_lossy(), "width_mm": 4.0 })
+        },
+        edited: |after| assert!(board_items(after, "gr_poly") > 0, "{after}"),
+    },
+    Row {
+        tool: "move_component",
+        fixture: TRANSFORM_BOARD,
+        arguments: |path| json!({ "board": path, "reference": "C1", "x": 10.0, "y": 20.0 }),
+        edited: |after| assert!(after.contains("(translate 10 20)"), "{after}"),
+    },
+    // C1 sits on the back; flipping it to the front writes its
+    // `(transform …)` again.
+    Row {
+        tool: "flip_component",
+        fixture: TRANSFORM_BOARD,
+        arguments: |path| json!({ "board": path, "reference": "C1", "layer": "F.Cu" }),
+        edited: |after| {
+            let start = after.find("(property \"Reference\" \"C1\"").unwrap();
+            let footprint = after[..start].rfind("(footprint ").unwrap();
+            assert!(
+                after[footprint..start].contains("(layer \"F.Cu\")"),
+                "{after}"
+            );
+        },
+    },
 ];
 
 /// J1's own `field` property: the last one, after the library symbols.
@@ -210,6 +287,16 @@ fn j1_field<'a>(after: &'a str, field: &str) -> &'a str {
 fn j1_value_hidden(after: &str) {
     let value = j1_field(after, "Value");
     assert!(value.contains("(hide yes)"), "{value}");
+}
+
+/// The number of top-level `(tag …)` items of a board.
+fn board_items(source: &str, tag: &str) -> usize {
+    let tree = parse_sexp(source).expect("the written board parses");
+    tree.children()
+        .unwrap()
+        .iter()
+        .filter(|item| item.head() == Some(tag))
+        .count()
 }
 
 /// The `(at …)` of each top-level `(tag …)` item of a sheet.
@@ -335,4 +422,225 @@ async fn every_row_keeps_a_crlf_file_crlf() {
             row.tool
         );
     }
+}
+
+/// A rules file as pcbnew's Custom Rules page saves it, in LF and without a
+/// final line break (`crlf_rules_kicad10.README.md`).
+const RULES: &str = "copperpour-core/tests/fixtures/crlf_rules_kicad10.kicad_dru";
+
+/// That file in CRLF, as git's `autocrlf` checks it out: still without a final
+/// line break, so the writers append after the closing `)`.
+fn crlf_rules() -> String {
+    crlf_fixture(RULES)
+}
+
+/// The same file opened by a comment with an inch mark: the `"` opens no
+/// string, since KiCad skips a comment line whole (`common/dsnlexer.cpp`).
+fn crlf_rules_commented() -> String {
+    format!("# 0.1\" grid rules\r\n{}", crlf_rules())
+}
+
+/// The CRLF board without its outline, its only item: `set_custom_rule` asks
+/// kicad-cli about a rule only on a board with items, and these tests run
+/// without it.
+fn board_without_items() -> String {
+    let mut board = crlf_fixture(BOARD);
+    let start = board.find("\t(gr_rect").unwrap();
+    let (_, end) = find_balanced_block(&board, start + 1).unwrap();
+    board.replace_range(start..end + 2, "");
+    assert_eq!(board_items(&board, "gr_rect"), 0);
+    board
+}
+
+/// A rules tool, its arguments for a board and a `min` in mm, and the head
+/// of the rule it writes.
+type RuleCall = (&'static str, fn(&str, f64) -> Value, &'static str);
+
+/// The `.kicad_dru` writers keep a CRLF rules file CRLF, both when they add a
+/// rule and when they replace it (#1513, part 4).
+#[tokio::test]
+async fn rule_writers_keep_a_crlf_rules_file_crlf() {
+    let handler = McpHandler::new(ServerConfig {
+        ipc_address: String::new(),
+        eager_toolsets: true,
+        ..ServerConfig::default()
+    })
+    .await
+    .expect("handler builds");
+    let calls: [RuleCall; 2] = [
+        (
+            "set_custom_rule",
+            |board, min| {
+                json!({
+                    "board": board, "name": "crlf_rule",
+                    "constraints": [{ "type": "clearance", "min": min }],
+                })
+            },
+            "(rule \"crlf_rule\"",
+        ),
+        (
+            "set_layer_constraints",
+            |board, min| json!({ "board": board, "layer": "F.Cu", "min_clearance": min, "min_trace_width": min }),
+            "(rule \"copperpour:F.Cu:track_width\"",
+        ),
+    ];
+    for ((tool, arguments, rule), file) in calls
+        .into_iter()
+        .flat_map(|call| [(call, crlf_rules()), (call, crlf_rules_commented())])
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let board = directory.path().join("board.kicad_pcb");
+        let rules = directory.path().join("board.kicad_dru");
+        std::fs::write(&board, board_without_items()).unwrap();
+        std::fs::write(&rules, &file).unwrap();
+        // The first call adds the rule, the second replaces it.
+        for min in [0.2, 0.25] {
+            let result = call(&handler, tool, arguments(&board.to_string_lossy(), min)).await;
+            assert_ne!(result["isError"], json!(true), "{tool}: {result}");
+            let after = std::fs::read_to_string(&rules).unwrap();
+            assert_eq!(after.matches(rule).count(), 1, "{tool}: {after:?}");
+            assert!(
+                after.contains(&format!("(min {min}mm)")),
+                "{tool}: {after:?}"
+            );
+            assert!(after.contains("(rule oval_clearance"), "{tool}: {after:?}");
+            assert_eq!(breaks_other_than_crlf(&after), 0, "{tool}: {after:?}");
+        }
+    }
+}
+
+/// A rules file holding only a CRLF line break gets the rule, and the header
+/// `set_custom_rule` starts it with, in CRLF; without a rules file both tools
+/// write LF.
+#[tokio::test]
+async fn rule_writers_keep_a_blank_crlf_rules_file_crlf() {
+    let handler = McpHandler::new(ServerConfig {
+        ipc_address: String::new(),
+        eager_toolsets: true,
+        ..ServerConfig::default()
+    })
+    .await
+    .expect("handler builds");
+    let calls = [
+        (
+            "set_custom_rule",
+            json!({ "name": "crlf_rule", "constraints": [{ "type": "clearance", "min": 0.2 }] }),
+        ),
+        (
+            "set_layer_constraints",
+            json!({ "layer": "F.Cu", "min_clearance": 0.2 }),
+        ),
+    ];
+    for ((tool, mut arguments), file) in calls
+        .into_iter()
+        .flat_map(|call| [(call.clone(), Some("\r\n")), (call, None)])
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let board = directory.path().join("board.kicad_pcb");
+        let rules = directory.path().join("board.kicad_dru");
+        std::fs::write(&board, board_without_items()).unwrap();
+        if let Some(file) = file {
+            std::fs::write(&rules, file).unwrap();
+        }
+        arguments["board"] = json!(board.to_string_lossy());
+        let result = call(&handler, tool, arguments).await;
+        assert_ne!(result["isError"], json!(true), "{tool}: {result}");
+        let after = std::fs::read_to_string(&rules).unwrap();
+        assert!(after.contains("(rule \""), "{tool}: {after:?}");
+        if file.is_some() {
+            assert_eq!(breaks_other_than_crlf(&after), 0, "{tool}: {after:?}");
+        } else {
+            assert!(!after.contains('\r'), "{tool}: {after:?}");
+        }
+    }
+}
+
+/// A footprint written on one line of a CRLF board, as a hand edit leaves it,
+/// gets its multi-line `(transform …)` in the board's line ending too: the
+/// footprint alone has no line break to take it from (#1513, part 4).
+#[tokio::test]
+async fn a_footprint_on_one_line_moves_and_flips_in_the_boards_line_ending() {
+    let handler = McpHandler::new(ServerConfig {
+        ipc_address: String::new(),
+        eager_toolsets: true,
+        ..ServerConfig::default()
+    })
+    .await
+    .expect("handler builds");
+    let mut board = crlf_fixture(TRANSFORM_BOARD);
+    let start = board
+        .find("\t(footprint \"Capacitor_SMD:C_1206_3216Metric\"")
+        .unwrap()
+        + 1;
+    let (_, end) = find_balanced_block(&board, start).unwrap();
+    let one_line = board[start..end]
+        .split("\r\n")
+        .map(|line| line.trim_start_matches('\t'))
+        .collect::<Vec<_>>()
+        .join(" ");
+    board.replace_range(start..end, &one_line);
+    assert!(
+        board.contains("(transform (translate 116.25 144)"),
+        "{board}"
+    );
+    let calls = [
+        (
+            "move_component",
+            json!({ "reference": "C1", "x": 10.0, "y": 20.0 }),
+        ),
+        (
+            "flip_component",
+            json!({ "reference": "C1", "layer": "F.Cu" }),
+        ),
+    ];
+    for (tool, mut arguments) in calls {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("board.kicad_pcb");
+        std::fs::write(&path, &board).unwrap();
+        arguments["board"] = json!(path.to_string_lossy());
+        let result = call(&handler, tool, arguments).await;
+        assert_ne!(result["isError"], json!(true), "{tool}: {result}");
+        let after = std::fs::read_to_string(&path).unwrap();
+        // C1's own block now spans lines, rewritten by the tool.
+        let c1 = after.find("(property \"Reference\" \"C1\"").unwrap();
+        let c1 = after[..c1].rfind("(footprint ").unwrap();
+        assert!(after[c1..].starts_with("(footprint \"Capacitor_SMD:C_1206_3216Metric\""));
+        let (_, c1_end) = find_balanced_block(&after, c1).unwrap();
+        assert!(
+            after[c1..c1_end].contains("(transform\r\n"),
+            "{tool}: {after}"
+        );
+        assert_eq!(breaks_other_than_crlf(&after), 0, "{tool}: {after:?}");
+    }
+}
+
+/// A board that already mixes both line endings, as an older writer leaves
+/// it, gets new text as the tool built it, and its other lines keep theirs
+/// (#1515's rule for mixed files).
+#[tokio::test]
+async fn a_mixed_board_gets_new_text_as_given() {
+    let handler = McpHandler::new(ServerConfig {
+        ipc_address: String::new(),
+        eager_toolsets: true,
+        ..ServerConfig::default()
+    })
+    .await
+    .expect("handler builds");
+    let mixed = crlf_fixture(BOARD).replacen("\t(paper \"A4\")\r\n", "\t(paper \"A4\")\n", 1);
+    assert_eq!(breaks_other_than_crlf(&mixed), 1);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("board.kicad_pcb");
+    std::fs::write(&path, &mixed).unwrap();
+    let arguments = json!({ "board": path.to_string_lossy(), "text": "MIXED", "x": 5.0, "y": 5.0 });
+    let result = call(&handler, "add_board_text", arguments).await;
+    assert_ne!(result["isError"], json!(true), "{result}");
+    let after = std::fs::read_to_string(&path).unwrap();
+    let start = after.find("(gr_text \"MIXED\"").unwrap();
+    let (_, end) = find_balanced_block(&after, start).unwrap();
+    assert!(!after[start..end].contains('\r'), "{after:?}");
+    assert!(after[start..end].contains('\n'), "{after:?}");
+    assert!(
+        after.contains("\t(paper \"A4\")\n\t(title_block"),
+        "{after:?}"
+    );
 }

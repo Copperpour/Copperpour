@@ -30,7 +30,7 @@ use crate::tools::{
 use anyhow::Context;
 #[cfg(test)]
 use copperpour_sexp::parser::MAX_NESTING_DEPTH;
-use copperpour_sexp::writer::read_consistent;
+use copperpour_sexp::writer::{read_consistent, with_line_ending};
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -347,9 +347,11 @@ async fn handle_set_custom_rule(
             Ok(text) => text,
             Err(refusal) => return Ok(refusal),
         };
+    // A new file, or one holding only whitespace, starts with KiCad's header,
+    // in the line ending of what was read (#1513); a new file is LF.
     let base = match &read {
         Some(text) if !text.trim().is_empty() => text.clone(),
-        _ => "(version 1)\n".to_string(),
+        _ => as_written_into_rules("(version 1)\n", read.as_deref().unwrap_or("")),
     };
 
     let named: Vec<RuleSpan> = check_rules(&base, &user_layers)
@@ -366,7 +368,8 @@ async fn handle_set_custom_rule(
             "replace",
         ));
     }
-    let rule = request.text();
+    // In the file's line ending; the readback below compares this text.
+    let rule = as_written_into_rules(&request.text(), &base);
     let previous = named
         .first()
         .map(|span| base[span.start..span.end].to_string());
@@ -374,9 +377,7 @@ async fn handle_set_custom_rule(
         Some(span) => format!("{}{}{}", &base[..span.start], rule, &base[span.end..]),
         None => {
             let mut next = base.trim_end().to_string();
-            next.push_str("\n\n");
-            next.push_str(&rule);
-            next.push('\n');
+            next.push_str(&as_written_into_rules(&format!("\n\n{rule}\n"), &base));
             next
         }
     };
@@ -624,6 +625,25 @@ async fn handle_list_custom_rules(
         evidence,
     );
     Ok(CallToolResult::json(&body))
+}
+
+/// `text` as written into the rules file `rules`: in the file's line ending,
+/// or as given when the file mixes CRLF and LF (#1513).
+///
+/// KiCad's rules editor writes LF (`common/scintilla_tricks.cpp`,
+/// `SetEOLMode( wxSTC_EOL_LF )`); a CRLF rules file comes from a text editor
+/// or git's `autocrlf`, and keeps its CRLF. Every `\n` of the file counts:
+/// KiCad's lexer ends a string within its line and skips a `#` comment line
+/// whole (`common/dsnlexer.cpp`, `DSNLEXER::NextTok`), so a `"` in a comment
+/// opens no string, as `writer::line_ending` would take it to.
+pub(crate) fn as_written_into_rules(text: &str, rules: &str) -> String {
+    let breaks = rules.matches('\n').count();
+    let crlf = rules.matches("\r\n").count();
+    match (crlf, breaks - crlf) {
+        (0, _) => with_line_ending(text, "\n"),
+        (_, 0) => with_line_ending(text, "\r\n"),
+        _ => text.to_owned(),
+    }
 }
 
 /// `text` without the rule at `span`. A rule that ends its line goes with the

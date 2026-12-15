@@ -61,8 +61,16 @@ async fn the_served_dispatch_writes_the_coordinates_kicad_writes() {
         "{}",
         &after[start..end]
     );
-    // The splice adds a newline and indent before the block.
-    let rest = format!("{}{}", &after[..start - "\n  ".len()], &after[end..]);
+    // KiCad saved this board in CRLF (the fixture is stored as written), and
+    // the block goes in in CRLF too: a line break and an indent before it,
+    // and no other kind of line break anywhere (#1513).
+    let prefix = "\r\n  ";
+    assert!(after[..start].ends_with(prefix), "{after:?}");
+    assert!(
+        !after.replace("\r\n", "").contains(['\n', '\r']),
+        "a line break other than CRLF: {after:?}"
+    );
+    let rest = format!("{}{}", &after[..start - prefix.len()], &after[end..]);
     assert_eq!(rest, KICAD_BOARD, "KiCad's own content is unchanged");
 }
 

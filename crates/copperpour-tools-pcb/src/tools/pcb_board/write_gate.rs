@@ -5,7 +5,7 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::live_board::{self, LiveBoard};
 use crate::tools::ToolContext;
-use copperpour_sexp::writer::{apply_edits, SexpEdit};
+use copperpour_sexp::writer::{apply_edits, edits_as_written_into, SexpEdit};
 use serde_json::json;
 use std::path::Path;
 
@@ -391,12 +391,18 @@ pub(super) use crate::tools::live_board::{board_lock_refusal_from, project_lock_
 /// board that KiCad's autosave, an editor or another call saved in between is
 /// refused as `conflict` instead of being overwritten with an edit of the
 /// older read.
+///
+/// Each edit's text goes in in the board's line ending: pcbnew saves a board
+/// in CRLF on Windows, and a block written in LF would leave it mixed
+/// (#1513). A board that already mixes both gets the text as given
+/// ([`edits_as_written_into`]).
 pub(crate) fn write_board_edits(
     board_path: &Path,
     operation: &str,
     content: String,
     edits: Vec<SexpEdit>,
 ) -> anyhow::Result<Option<CallToolResult>> {
+    let edits = edits_as_written_into(edits, &content);
     let next = apply_edits(content.clone(), edits);
     crate::tools::replace_if_unchanged(board_path, "board", operation, &content, next)
 }
