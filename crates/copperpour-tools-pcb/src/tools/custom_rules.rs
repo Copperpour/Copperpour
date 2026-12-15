@@ -30,7 +30,7 @@ use crate::tools::{
 use anyhow::Context;
 #[cfg(test)]
 use copperpour_sexp::parser::MAX_NESTING_DEPTH;
-use copperpour_sexp::writer::read_consistent;
+use copperpour_sexp::writer::{read_consistent, with_line_ending};
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -366,7 +366,8 @@ async fn handle_set_custom_rule(
             "replace",
         ));
     }
-    let rule = request.text();
+    // In the file's line ending; the readback below compares this text.
+    let rule = as_written_into_rules(&request.text(), &base);
     let previous = named
         .first()
         .map(|span| base[span.start..span.end].to_string());
@@ -374,9 +375,7 @@ async fn handle_set_custom_rule(
         Some(span) => format!("{}{}{}", &base[..span.start], rule, &base[span.end..]),
         None => {
             let mut next = base.trim_end().to_string();
-            next.push_str("\n\n");
-            next.push_str(&rule);
-            next.push('\n');
+            next.push_str(&as_written_into_rules(&format!("\n\n{rule}\n"), &base));
             next
         }
     };
@@ -630,6 +629,25 @@ async fn handle_list_custom_rules(
 /// blank space before it, so a rule `set_custom_rule` added goes as it came;
 /// one that shares its line with what follows goes with the spaces after it,
 /// so that the rest of its line does not join a comment line above it.
+/// `text` as written into the rules file `rules`: in the file's line ending,
+/// or as given when the file mixes CRLF and LF (#1513).
+///
+/// KiCad's rules editor writes LF (`common/scintilla_tricks.cpp`,
+/// `SetEOLMode( wxSTC_EOL_LF )`); a CRLF rules file comes from a text editor
+/// or git's `autocrlf`, and keeps its CRLF. Every `\n` of the file counts:
+/// KiCad's lexer ends a string within its line and skips a `#` comment line
+/// whole (`common/dsnlexer.cpp`, `DSNLEXER::NextTok`), so a `"` in a comment
+/// opens no string, as `writer::line_ending` would take it to.
+pub(crate) fn as_written_into_rules(text: &str, rules: &str) -> String {
+    let breaks = rules.matches('\n').count();
+    let crlf = rules.matches("\r\n").count();
+    match (crlf, breaks - crlf) {
+        (0, _) => with_line_ending(text, "\n"),
+        (_, 0) => with_line_ending(text, "\r\n"),
+        _ => text.to_owned(),
+    }
+}
+
 fn without_rule(text: &str, span: &RuleSpan) -> String {
     let rest = text[span.end..].trim_start_matches([' ', '\t']);
     if rest.is_empty() || rest.starts_with(['\n', '\r']) {

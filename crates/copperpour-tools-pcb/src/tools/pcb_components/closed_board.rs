@@ -11,7 +11,7 @@ use anyhow::Context;
 use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::layers::{flip_layer, CopperStack, FlipLayerError};
 use copperpour_sexp::writer::{
-    apply_edits, find_balanced_block, find_direct_child_blocks, read_consistent,
+    apply_edits, as_written_into, find_balanced_block, find_direct_child_blocks, read_consistent,
     write_atomic_if_unchanged,
 };
 use copperpour_sexp::SexpEdit;
@@ -328,9 +328,15 @@ pub(super) fn prepare_closed_board_footprint_update(
         matched.ok_or_else(|| ClosedBoardError::ReferenceNotFound(reference.to_string()))?;
     let replacement = update_footprint_placement(&content[start..end], update)
         .map_err(|error| ClosedBoardError::Unusable(format!("{error:#}")))?;
+    // A KiCad 10.99 `(transform …)` spans lines: in the board's line ending,
+    // as `write_board_edits` writes (#1513).
     let updated = apply_edits(
         content.to_string(),
-        vec![SexpEdit::replace(start, end, replacement)],
+        vec![SexpEdit::replace(
+            start,
+            end,
+            as_written_into(&replacement, content),
+        )],
     );
     // Defensive, and deliberately kept despite having no reachable trigger:
     // `update_footprint_placement` already refuses anything whose root is not
@@ -1032,9 +1038,14 @@ pub(super) fn prepare_closed_board_footprint_side(
             "flipping '{reference}' did not produce target layer '{target_layer}'"
         )));
     }
+    // In the board's line ending, as the placement update above (#1513).
     let updated = apply_edits(
         content.to_string(),
-        vec![SexpEdit::replace(start, end, flipped)],
+        vec![SexpEdit::replace(
+            start,
+            end,
+            as_written_into(&flipped, content),
+        )],
     );
     if let Err(reason) = check_single_board_form(&updated) {
         return Err(ClosedBoardError::Unusable(format!(

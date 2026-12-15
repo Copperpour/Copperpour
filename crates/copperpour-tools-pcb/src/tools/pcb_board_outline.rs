@@ -21,8 +21,8 @@ use copperpour_ipc::transform::rotate_point;
 use copperpour_sexp::board::footprint_reference;
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
 use copperpour_sexp::writer::{
-    apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, read_consistent,
-    SexpEdit,
+    apply_edits, as_written_into, find_block_with_leading_whitespace, find_direct_child_blocks,
+    read_consistent, SexpEdit,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1542,7 +1542,9 @@ fn replace_in_file(
         .map(|shape| SexpEdit::delete(shape.span.0, shape.span.1))
         .collect();
     let close = content.rfind(')').unwrap_or(content.len());
-    edits.push(SexpEdit::insert(close, format_primitives(contours)));
+    // In the board's line ending, as pcbnew saved it (#1513).
+    let primitives = as_written_into(&format_primitives(contours), &content);
+    edits.push(SexpEdit::insert(close, primitives));
     let next = apply_edits(content.clone(), edits);
     if let Some(conflict) = crate::tools::replace_if_unchanged(
         board_path,
@@ -2348,6 +2350,34 @@ mod tests {
         assert_eq!(edge.shapes.len(), 4);
         assert_eq!(edge.footprint_shapes, 1);
         parse_sexp(&after).expect("the board still parses");
+    }
+
+    /// On a board pcbnew saved in CRLF, the new outline goes in in CRLF too
+    /// (#1513).
+    #[tokio::test]
+    async fn an_apply_on_a_crlf_board_writes_crlf() {
+        let (_dir, board) = board_file(&BOARD.replace("\r\n", "\n").replace('\n', "\r\n"));
+        let ctx = file_ctx();
+        let contours = json!([half_disc(0.0, 100.0, 0.0), circle(20.0, 20.0, 0.3)]);
+        let plan = body(&call(json!({"board": board, "contours": contours}), &ctx).await);
+        let result = call(
+            json!({
+                "board": board,
+                "contours": contours,
+                "dry_run": false,
+                "expected_plan_revision": plan["plan_revision"]
+            }),
+            &ctx,
+        )
+        .await;
+        assert!(!result.is_error, "{}", body(&result));
+        let after = std::fs::read_to_string(&board).unwrap();
+        assert_eq!(read_edge_cuts(&after).shapes.len(), 4);
+        let other_breaks = after.replace("\r\n", "");
+        assert!(
+            !other_breaks.contains(['\n', '\r']),
+            "a line break other than CRLF: {after:?}"
+        );
     }
 
     #[tokio::test]

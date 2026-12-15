@@ -579,16 +579,18 @@ fn upsert_layer_rule(
         Some(range) => Some(range),
         None => named_rule_range(content, legacy_name)?,
     };
+    // In the rules file's line ending, as `set_custom_rule` writes (#1513).
+    let rule = super::custom_rules::as_written_into_rules(rule, content);
     if let Some((start, end)) = range {
         return Ok(format!("{}{}{}", &content[..start], rule, &content[end..]));
     }
 
     let mut result = content.trim_end().to_string();
-    if !result.is_empty() {
-        result.push_str("\n\n");
-    }
-    result.push_str(rule);
-    result.push('\n');
+    let separator = if result.is_empty() { "" } else { "\n\n" };
+    result.push_str(&super::custom_rules::as_written_into_rules(
+        &format!("{separator}{rule}\n"),
+        content,
+    ));
     Ok(result)
 }
 

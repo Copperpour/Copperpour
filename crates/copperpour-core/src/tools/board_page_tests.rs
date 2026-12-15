@@ -195,6 +195,18 @@ async fn a_board_without_a_paper_token_gets_one_after_general() {
     assert_eq!(body(&result)["paper"], "A3");
 }
 
+/// On a board pcbnew saved in CRLF, the token goes in in CRLF too (#1513).
+#[tokio::test]
+async fn a_crlf_board_without_a_paper_token_gets_it_in_crlf() {
+    let crlf = |text: &str| text.replace("\r\n", "\n").replace('\n', "\r\n");
+    let dir = tempfile::tempdir().unwrap();
+    let handler = handler("").await;
+    let board = board_with(dir.path(), &crlf(&without_paper()));
+    let result = call(&handler, &board, json!({ "size": "A4" })).await;
+    assert!(!result.is_error, "{}", body(&result));
+    assert!(read(&board) == crlf(A4), "KiCad's A4 save, in CRLF");
+}
+
 /// A KiCad 5 board names its page `(page …)`; writing `(paper …)` beside it
 /// would leave the old node to win in KiCad. Derived from the A4 save.
 #[tokio::test]
