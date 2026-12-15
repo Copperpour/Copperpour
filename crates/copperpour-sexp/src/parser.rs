@@ -295,6 +295,113 @@ pub(crate) fn unescape(s: &str) -> String {
     out
 }
 
+/// The second item of each direct `(tag …)` child of `input`'s root list, in
+/// document order, read without building the tree (#1481): for a
+/// `.kicad_sym` library and `"symbol"`, the names of its symbols.
+///
+/// `Some` only when `input` is one list, with nothing around it but space,
+/// tab, CR and LF, that [`parse_sexp`] surely reads: outside its strings it
+/// holds only printable ASCII and those four whitespace bytes (the parser
+/// skips only these between tokens and ends an atom at any other whitespace),
+/// its strings are closed, and it nests no deeper than [`MAX_NESTING_DEPTH`].
+/// The names are then what `parse_sexp(input)` gives through
+/// `find_all(tag)` and `get(1)` as a string: a child counts when its head, an
+/// atom or a quoted string, is `tag` and its second item is an atom or a
+/// quoted string, unescaped as the parser does. Lists inside the children,
+/// such as a symbol's units, are skipped.
+///
+/// `None` for anything else, which the caller hands to [`parse_sexp`]: more
+/// than one top-level node, which the parser wraps in a list of its own, and
+/// any input the parser refuses or might read differently.
+pub fn direct_child_names(input: &str, tag: &str) -> Option<Vec<String>> {
+    let is_space = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+    let bytes = input.as_bytes();
+    let start = bytes.iter().position(|b| !is_space(b))?;
+    if bytes[start] != b'(' {
+        return None;
+    }
+    let mut names = Vec::new();
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escape_next = false;
+    for (i, &b) in bytes.iter().enumerate().skip(start) {
+        if escape_next {
+            escape_next = false;
+        } else if in_string {
+            match b {
+                b'\\' => escape_next = true,
+                b'"' => in_string = false,
+                _ => {}
+            }
+        } else {
+            match b {
+                b'"' => in_string = true,
+                b'(' => {
+                    depth += 1;
+                    if depth > MAX_NESTING_DEPTH {
+                        return None;
+                    }
+                    if depth == 2 {
+                        names.extend(tagged_child_name(&input[i + 1..], tag));
+                    }
+                }
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return bytes[i + 1..].iter().all(is_space).then_some(names);
+                    }
+                }
+                b' ' | b'\t' | b'\r' | b'\n' | b'!'..=b'~' => {}
+                _ => return None,
+            }
+        }
+    }
+    // The root list or a string in it never closes.
+    None
+}
+
+/// The second item of the list whose text follows its `(` in `rest`, when
+/// its head is `tag` and that item is an atom or a quoted string.
+fn tagged_child_name(rest: &str, tag: &str) -> Option<String> {
+    let (head, rest) = next_string_item(rest)?;
+    if head != tag {
+        return None;
+    }
+    next_string_item(rest).map(|(name, _)| name.into_owned())
+}
+
+/// The atom or quoted string that starts `text` after any space, tab, CR or
+/// LF, as [`parse_quoted_string`] and [`parse_atom`] read it, and the text
+/// after it; `None` when a list, the end of a list or the end of `text`
+/// comes first, or a string does not close.
+fn next_string_item(text: &str) -> Option<(std::borrow::Cow<'_, str>, &str)> {
+    let text = text.trim_start_matches([' ', '\t', '\r', '\n']);
+    if let Some(quoted) = text.strip_prefix('"') {
+        let mut escaped = false;
+        let close = quoted.bytes().position(|b| {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                return true;
+            }
+            false
+        })?;
+        let raw = &quoted[..close];
+        let value = if raw.contains('\\') {
+            std::borrow::Cow::Owned(unescape(raw))
+        } else {
+            std::borrow::Cow::Borrowed(raw)
+        };
+        return Some((value, &quoted[close + 1..]));
+    }
+    let end = text
+        .find(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"'))
+        .unwrap_or(text.len());
+    (end > 0).then(|| (std::borrow::Cow::Borrowed(&text[..end]), &text[end..]))
+}
+
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -630,5 +737,229 @@ mod tests {
             node.get(1).and_then(SexpNode::as_str),
             Some(format!("{parens} \" {parens}").as_str())
         );
+    }
+}
+
+#[cfg(test)]
+mod direct_child_names_tests {
+    use super::*;
+
+    /// What the scan must give: the parse, `find_all(tag)` and `get(1)` as
+    /// a string, as `top_level_symbol_names` read a library before #1481.
+    fn parsed_names(input: &str, tag: &str) -> Result<Vec<String>, SexpError> {
+        Ok(parse_sexp(input)?
+            .find_all(tag)
+            .into_iter()
+            .filter_map(|child| child.get(1).and_then(SexpNode::as_str).map(str::to_owned))
+            .collect())
+    }
+
+    /// Asserts that a scan that decides agrees with the parse, and returns
+    /// whether it decided.
+    fn assert_as_parsed(input: &str, tag: &str) -> bool {
+        let Some(names) = direct_child_names(input, tag) else {
+            return false;
+        };
+        let parsed = parsed_names(input, tag)
+            .unwrap_or_else(|error| panic!("scanned, but the parse fails: {error} in {input:?}"));
+        assert_eq!(names, parsed, "{tag:?} in {input:?}");
+        true
+    }
+
+    #[test]
+    fn a_library_gives_its_symbol_names_and_not_its_units() {
+        let library = "(kicad_symbol_lib\r\n\t(version 20251024)\r\n\t(symbol \"R_Small\"\r\n\t\t(property \"Reference\" \"R\")\r\n\t\t(symbol \"R_Small_0_1\"\r\n\t\t\t(rectangle (start -0.762 1.778) (end 0.762 -1.778))\r\n\t\t)\r\n\t)\r\n\t(symbol \"C\" (symbol \"C_1_1\"))\r\n)\r\n";
+        assert_eq!(
+            direct_child_names(library, "symbol"),
+            Some(vec!["R_Small".to_owned(), "C".to_owned()])
+        );
+        assert!(assert_as_parsed(library, "symbol"));
+    }
+
+    #[test]
+    fn names_and_heads_are_read_as_the_parser_reads_them() {
+        for (input, names) in [
+            // An escaped name is unescaped; an empty one is kept.
+            (
+                r#"(lib (symbol "a\"b\\c") (symbol ""))"#,
+                &["a\"b\\c", ""][..],
+            ),
+            // A quoted head counts, an atom name counts, a list or no name
+            // does not.
+            (
+                r#"(lib ("symbol" X) (symbol (x)) (symbol) (symbol_x "Y"))"#,
+                &["X"],
+            ),
+            // An atom ends at a quote and a parenthesis.
+            (
+                r#"(lib (symbol"A") (symbol B(x)) (symbol C"D"))"#,
+                &["A", "B", "C"],
+            ),
+            // A child that starts with a list has no head.
+            (r#"(lib ((symbol "A")) (x (symbol "B")))"#, &[]),
+            // Parentheses and quotes inside strings are text.
+            (r#"(lib (symbol "(\"") (x "(symbol \"Z\")"))"#, &["(\""]),
+            // The root's own head is not looked at.
+            (r#"((symbol "A") (symbol "B"))"#, &["A", "B"]),
+        ] {
+            assert_eq!(
+                direct_child_names(input, "symbol"),
+                Some(names.iter().map(|name| name.to_string()).collect()),
+                "{input}"
+            );
+            assert!(assert_as_parsed(input, "symbol"), "{input}");
+        }
+    }
+
+    #[test]
+    fn input_the_parser_may_read_otherwise_is_left_to_it() {
+        for input in [
+            // More than one top-level node: the parser wraps them in a list.
+            "(lib (symbol \"A\")) (symbol \"B\")",
+            // Whitespace after the root that the parser trims but does not
+            // skip as space.
+            "(lib (symbol \"A\"))\u{a0}",
+            // Not a list, or not closed.
+            "symbol",
+            "",
+            "(lib (symbol \"A\")",
+            "(lib (symbol \"A))",
+            "(lib (symbol \"A\")))",
+            // Whitespace the parser does not skip between tokens.
+            "(lib\u{a0}(symbol \"A\"))",
+            "(lib (symbol\u{b}\"A\"))",
+            "\u{feff}(lib (symbol \"A\"))",
+        ] {
+            assert_eq!(direct_child_names(input, "symbol"), None, "{input:?}");
+        }
+        // Text outside ASCII in a string is fine.
+        assert!(assert_as_parsed("(lib (symbol \"Ω\u{a0}µ\"))", "symbol"));
+    }
+
+    #[test]
+    fn nesting_is_decided_up_to_the_parsers_limit() {
+        let nested = |depth: usize| {
+            format!(
+                "(lib (symbol \"A\" {}end{}))",
+                "(x ".repeat(depth),
+                ")".repeat(depth)
+            )
+        };
+        // The root and the symbol are two levels.
+        let at_limit = nested(MAX_NESTING_DEPTH - 2);
+        assert!(parse_sexp(&at_limit).is_ok());
+        assert_eq!(
+            direct_child_names(&at_limit, "symbol"),
+            Some(vec!["A".to_owned()])
+        );
+        let past_limit = nested(MAX_NESTING_DEPTH - 1);
+        assert!(parse_sexp(&past_limit).is_err());
+        assert_eq!(direct_child_names(&past_limit, "symbol"), None);
+    }
+
+    /// Every `.kicad_sym` fixture, in subfolders too: KiCad's own libraries
+    /// take the scan alone and give what the parse gives.
+    #[test]
+    fn kicad_libraries_take_the_scan_and_give_what_the_parse_gives() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../copperpour-core/tests/fixtures");
+        let mut libraries = 0;
+        let mut names = 0;
+        let mut pending = vec![fixtures];
+        let mut paths = Vec::new();
+        while let Some(directory) = pending.pop() {
+            for entry in std::fs::read_dir(&directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == "kicad_sym")
+                {
+                    paths.push(path);
+                }
+            }
+        }
+        for path in paths {
+            let content = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                assert_as_parsed(&content, "symbol"),
+                "{} was left to the parser",
+                path.display()
+            );
+            libraries += 1;
+            names += direct_child_names(&content, "symbol").unwrap().len();
+        }
+        assert!(libraries >= 50, "{libraries} libraries");
+        assert!(names >= libraries, "{names} names");
+    }
+
+    /// A generated document: a root list of children whose items are atoms,
+    /// quoted strings (some escaped, some with text outside ASCII) and lists. One child in ten also holds a
+    /// byte the parser treats specially, which may unbalance the document or
+    /// end it early, and one document in five has something other than
+    /// whitespace after the root.
+    fn generated_document() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        use proptest::string::string_regex;
+        let leaf = string_regex(
+            "[as]{1,2}|\"[as() ]{0,3}\"|\"a\\\\\"s\"|\"\"|\"[aΩ\u{a0}]\\\\[ntr\\\\]µ\"",
+        )
+        .unwrap();
+        let odd = string_regex("[ \t\r\n\u{b}\u{a0}\u{b5}()\"\\\\]").unwrap();
+        let list = leaf.prop_recursive(4, 32, 4, |inner| {
+            (proptest::collection::vec(inner, 0..4), "[ \t\r\n]{0,2}")
+                .prop_map(|(items, gap)| format!("({gap}{})", items.join(" ")))
+        });
+        let head = string_regex("s|a|\"s\"|\"a\\\\\"s\"|\\(s\\)").unwrap();
+        let name = string_regex("a|s|\"a\"|\"a\\\\\\\\b\"|\"\"|\\(a\\)|").unwrap();
+        let child = (
+            head,
+            name,
+            proptest::collection::vec(list, 0..3),
+            proptest::option::weighted(0.1, odd),
+        )
+            .prop_map(|(head, name, mut items, odd)| {
+                items.extend(odd);
+                format!("({head} {name} {})", items.join(" "))
+            });
+        (
+            "[ \r\n]{0,2}",
+            proptest::collection::vec(child, 0..5),
+            prop_oneof![4 => string_regex("[ \r\n]{0,2}").unwrap(), 1 => string_regex("\u{a0}|\\(s\\)").unwrap()],
+        )
+            .prop_map(|(before, children, after)| {
+                format!("{before}(r {}){after}", children.join("\r\n\t"))
+            })
+    }
+
+    /// The generated documents reach both ways: many are decided, and many
+    /// of those have names, but not all are decided.
+    #[test]
+    fn generated_documents_are_mostly_decided() {
+        use proptest::strategy::{Strategy, ValueTree};
+        let mut runner = proptest::test_runner::TestRunner::deterministic();
+        let strategy = generated_document();
+        let (mut decided, mut named) = (0, 0);
+        for _ in 0..256 {
+            let document = strategy.new_tree(&mut runner).unwrap().current();
+            if let Some(names) = direct_child_names(&document, "s") {
+                decided += 1;
+                named += usize::from(!names.is_empty());
+            }
+        }
+        eprintln!("decided {decided}, with names {named}, of 256");
+        assert!((128..256).contains(&decided), "{decided} of 256 decided");
+        assert!(named >= 64, "{named} of 256 with names");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(2048))]
+        #[test]
+        fn any_document_the_scan_decides_gives_what_the_parse_gives(
+            document in generated_document()
+        ) {
+            assert_as_parsed(&document, "s");
+        }
     }
 }

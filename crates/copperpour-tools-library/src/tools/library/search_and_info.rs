@@ -9,7 +9,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::symbol_fields::{kicad_name, same_symbol};
 use crate::tools::{get_path, require_str, ToolContext};
 use copperpour_schematic_editor::types::fmt_f64;
-use copperpour_sexp::parser::{parse_sexp, SexpNode};
+use copperpour_sexp::parser::{direct_child_names, parse_sexp, SexpNode};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -25,14 +25,21 @@ use std::path::{Path, PathBuf};
 /// level deeper, so they are excluded automatically — no name-pattern
 /// heuristics required, and names containing underscores are preserved
 /// verbatim.
+///
+/// `search_symbols` reads the names of every library it searches, so they
+/// are read without building the tree ([`direct_child_names`], #1481). A file
+/// the scan does not decide goes through [`parse_sexp`], which also gives the
+/// error for a malformed one.
 pub(super) fn top_level_symbol_names(content: &str) -> anyhow::Result<Vec<String>> {
-    let root = parse_sexp(content)
-        .map_err(|e| anyhow::anyhow!("failed to parse .kicad_sym library: {e}"))?;
-    let mut names: Vec<String> = root
-        .find_all("symbol")
-        .into_iter()
-        .filter_map(|sym| sym.get(1).and_then(|n| n.as_str()).map(str::to_owned))
-        .collect();
+    let mut names = match direct_child_names(content, "symbol") {
+        Some(names) => names,
+        None => parse_sexp(content)
+            .map_err(|e| anyhow::anyhow!("failed to parse .kicad_sym library: {e}"))?
+            .find_all("symbol")
+            .into_iter()
+            .filter_map(|sym| sym.get(1).and_then(|n| n.as_str()).map(str::to_owned))
+            .collect(),
+    };
     names.sort();
     names.dedup();
     Ok(names)
