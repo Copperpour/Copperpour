@@ -325,7 +325,8 @@ pub(super) fn ensure_source_root_uuid(source: &str) -> anyhow::Result<(String, S
     if !indent.chars().all(char::is_whitespace) {
         anyhow::bail!("parent schematic metadata is not line-oriented");
     }
-    let replacement = format!("{indent}(uuid \"{uuid}\")\n");
+    let replacement =
+        copperpour_sexp::writer::as_written_into(&format!("{indent}(uuid \"{uuid}\")\n"), source);
     let updated = copperpour_sexp::writer::apply_edits(
         source.to_owned(),
         vec![copperpour_sexp::writer::SexpEdit::insert(
@@ -374,14 +375,16 @@ pub(super) fn ensure_hierarchy_root_footer(source: &str) -> anyhow::Result<Strin
             .map(|(start, _)| line_start(&updated, start))
             .map(Ok)
             .unwrap_or_else(|| root_close_line(&updated))?;
-        updated.insert_str(
-            anchor,
+        let footer = copperpour_sexp::writer::as_written_into(
             "  (sheet_instances\n    (path \"/\"\n      (page \"1\")\n    )\n  )\n",
+            &updated,
         );
+        updated.insert_str(anchor, &footer);
     }
     if direct_child(&updated, "embedded_fonts").is_none() {
         let anchor = root_close_line(&updated)?;
-        updated.insert_str(anchor, "  (embedded_fonts no)\n");
+        let footer = copperpour_sexp::writer::as_written_into("  (embedded_fonts no)\n", &updated);
+        updated.insert_str(anchor, &footer);
     }
     Ok(updated)
 }

@@ -56,7 +56,8 @@ pub(super) async fn handle_set_page(
                 .find("(uuid ")
                 .and_then(|p| content[p..].find(')').map(|q| p + q + 1))
                 .unwrap_or_else(|| content.find('\n').map(|p| p + 1).unwrap_or(0));
-            content.insert_str(anchor, &format!("\n  {node}"));
+            let paper = copperpour_sexp::writer::as_written_into(&format!("\n  {node}"), &content);
+            content.insert_str(anchor, &paper);
         }
     }
     write_atomic_if_unchanged(&sch_path, &expected, &content)?;

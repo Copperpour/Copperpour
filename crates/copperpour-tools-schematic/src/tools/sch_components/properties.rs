@@ -1011,7 +1011,13 @@ fn set_property_placement(
                     // file keeps the shape its writer gave it (#210).
                     let line_start = content[..at_start].rfind('\n').map_or(0, |nl| nl + 1);
                     let indent = &content[line_start..at_start];
-                    edits.push(SexpEdit::insert(at_end, format!("\n{indent}(hide yes)")));
+                    edits.push(SexpEdit::insert(
+                        at_end,
+                        copperpour_sexp::writer::as_written_into(
+                            &format!("\n{indent}(hide yes)"),
+                            content,
+                        ),
+                    ));
                 }
                 (false, Some(at)) => {
                     let token_end =
@@ -1024,7 +1030,9 @@ fn set_property_placement(
                     // too *only* if the token had the line to itself. Deleting
                     // back to the newline unconditionally eats whatever shares
                     // the line — on a file that writes `(at …) (hide yes)`
-                    // together, that is the field's own position.
+                    // together, that is the field's own position. A CRLF
+                    // newline goes whole, as `find_block_with_leading_whitespace`
+                    // takes it, so no lone CR is left (#1513).
                     let bytes = content.as_bytes();
                     let mut from = at;
                     while from > 0 && matches!(bytes[from - 1], b' ' | b'\t') {
@@ -1035,6 +1043,9 @@ fn set_property_placement(
                         from = at;
                     } else {
                         from -= 1;
+                        if from > 0 && bytes[from - 1] == b'\r' {
+                            from -= 1;
+                        }
                     }
                     edits.push(SexpEdit::replace(from, token_end, String::new()));
                 }

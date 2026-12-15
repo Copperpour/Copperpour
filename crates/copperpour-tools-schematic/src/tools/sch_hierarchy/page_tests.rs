@@ -55,6 +55,15 @@ async fn inserts_when_absent_and_stays_in_the_header() {
     assert!(out.find("(paper").unwrap() < out.find("(symbol").unwrap());
 }
 
+/// The same in a CRLF sheet: the new line ends in CRLF too (#1513).
+#[tokio::test]
+async fn inserts_in_the_line_ending_of_a_crlf_sheet() {
+    use crate::test_support::{breaks_other_than_crlf, crlf};
+    let out = set_page(&crlf(NO_PAPER), "A3", false).await;
+    assert!(out.contains("(paper \"A3\")"), "got {out}");
+    assert_eq!(breaks_other_than_crlf(&out), 0, "{out:?}");
+}
+
 #[tokio::test]
 async fn portrait_is_marked_on_the_node() {
     let out = set_page(WITH_PAPER, "A3", true).await;

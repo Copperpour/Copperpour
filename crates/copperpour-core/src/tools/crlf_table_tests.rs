@@ -73,16 +73,7 @@ const ROWS: &[Row] = &[
                 "field_placements": { "Value": { "hide": true } },
             })
         },
-        edited: |after| {
-            // J1's own Value field: the last one, after the library symbols.
-            let start = after.rfind("(property \"Value\"").unwrap();
-            let (start, end) = find_balanced_block(after, start).unwrap();
-            assert!(
-                after[start..end].contains("(hide yes)"),
-                "{}",
-                &after[start..end]
-            );
-        },
+        edited: j1_value_hidden,
     },
     Row {
         tool: "add_schematic_shapes",
@@ -159,7 +150,67 @@ const ROWS: &[Row] = &[
             )
         },
     },
+    // The schematic tools that splice text into the sheet (#1513, part 3).
+    Row {
+        tool: "add_bus",
+        fixture: SCHEMATIC,
+        arguments: |path| json!({ "schematic": path, "x1": 50.8, "y1": 71.12, "x2": 76.2, "y2": 71.12 }),
+        edited: |after| {
+            let tree = parse_sexp(after).expect("the written sheet parses");
+            assert_eq!(tree.find_all("bus").len(), 1, "{after}");
+        },
+    },
+    Row {
+        tool: "add_schematic_text",
+        fixture: SCHEMATIC,
+        arguments: |path| json!({ "schematic": path, "text": "CRLF", "x": 50.8, "y": 81.28 }),
+        edited: |after| assert!(after.contains("(text \"CRLF\""), "{after}"),
+    },
+    // The sheet's wire from J1's pin 2 to pin 1, split between them into two
+    // segments; two ends meeting need no dot.
+    Row {
+        tool: "split_wire_at_point",
+        fixture: SCHEMATIC,
+        arguments: |path| json!({ "schematic": path, "x": 161.29, "y": 110.49 }),
+        edited: |after| assert_eq!(after.matches("(xy 161.29 110.49)").count(), 2, "{after}"),
+    },
+    Row {
+        tool: "batch_edit_schematic_components",
+        fixture: SCHEMATIC,
+        arguments: |path| {
+            json!({
+                "schematic": path,
+                "edits": [{ "reference": "J1", "field_placements": { "Value": { "hide": true } } }],
+            })
+        },
+        edited: j1_value_hidden,
+    },
+    // KiCad hid J1's Footprint inside its `(effects …)`; showing it takes the
+    // token's whole line out.
+    Row {
+        tool: "batch_edit_schematic_components",
+        fixture: SCHEMATIC,
+        arguments: |path| {
+            json!({
+                "schematic": path,
+                "edits": [{ "reference": "J1", "field_placements": { "Footprint": { "hide": false } } }],
+            })
+        },
+        edited: |after| assert!(!j1_field(after, "Footprint").contains("(hide yes)")),
+    },
 ];
+
+/// J1's own `field` property: the last one, after the library symbols.
+fn j1_field<'a>(after: &'a str, field: &str) -> &'a str {
+    let start = after.rfind(&format!("(property \"{field}\"")).unwrap();
+    let (start, end) = find_balanced_block(after, start).unwrap();
+    &after[start..end]
+}
+
+fn j1_value_hidden(after: &str) {
+    let value = j1_field(after, "Value");
+    assert!(value.contains("(hide yes)"), "{value}");
+}
 
 /// The `(at …)` of each top-level `(tag …)` item of a sheet.
 fn top_level(source: &str, tag: &str) -> Vec<String> {

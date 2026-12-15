@@ -1015,6 +1015,9 @@ impl Plan {
                 .values()
                 .map(|block| format!("\n\t\t{block}"))
                 .collect::<String>();
+            // The blocks keep the source's line breaks; they take the
+            // destination's line ending, as the new lines do (#1513).
+            let additions = copperpour_sexp::writer::as_written_into(&additions, destination);
             destination_after = apply_edits(
                 destination_after,
                 vec![SexpEdit::insert(lib_range.1 - 1, additions)],
@@ -1055,6 +1058,7 @@ impl Plan {
         } else {
             anchor
         };
+        let blocks = copperpour_sexp::writer::as_written_into(&blocks, &destination_after);
         destination_after = apply_edits(destination_after, vec![SexpEdit::insert(anchor, blocks)]);
         check_boundary(&parse_sexp(&destination_after)?, &selected, true, None)?;
         let mut source_after = apply_edits(source.to_owned(), source_edits);

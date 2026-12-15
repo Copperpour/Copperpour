@@ -127,6 +127,29 @@ async fn crowded_reroute_writes_only_the_previewed_items_then_noops() {
     assert_crowded_apply(&[], &[(63.5, 105.41), (119.38, 105.41), (119.38, 76.2)]).await;
 }
 
+/// A sheet KiCad saved on Windows: the moved symbol and the new route are
+/// written in CRLF, as the rest of the sheet (#1513).
+#[tokio::test]
+async fn crowded_placement_keeps_a_crlf_sheet_crlf() {
+    use crate::test_support::{breaks_other_than_crlf, crlf};
+    let sheet = SavedSheet::from_source("crowded", crlf(&fixture("crowded", "kicad_sch"))).await;
+    let (_, args) = sheet.preview(&["C1"]).await;
+    let (result, applied) = sheet.apply(args).await;
+    assert!(!result.is_error, "{applied}");
+    assert_eq!(applied["unchanged"], false, "{applied}");
+    let source = sheet.written();
+    let (before, after) = (
+        parse_sexp(&sheet.original).unwrap(),
+        parse_sexp(&source).unwrap(),
+    );
+    assert_ne!(
+        parse_at(symbols(&before)["C1"]),
+        parse_at(symbols(&after)["C1"])
+    );
+    assert_ne!(wires(&before), wires(&after));
+    assert_eq!(breaks_other_than_crlf(&source), 0, "{source:?}");
+}
+
 async fn assert_crowded_apply(movable: &[&str], expected_path: &[(f64, f64)]) {
     let sheet = SavedSheet::new("crowded").await;
     let (preview, args) = sheet.preview(movable).await;

@@ -31,7 +31,11 @@ pub fn insert_before_close(content: &str, new_sexp: &str) -> String {
     } else {
         item_pos
     };
-    let insertion = format!("{}\n", new_sexp.trim_matches('\n'));
+    // In the sheet's line ending: a CRLF sheet stays CRLF (#1513).
+    let insertion = copperpour_sexp::writer::as_written_into(
+        &format!("{}\n", new_sexp.trim_matches('\n')),
+        content,
+    );
     let edits = vec![SexpEdit::insert(insert_pos, insertion)];
     apply_edits(content.to_string(), edits)
 }
