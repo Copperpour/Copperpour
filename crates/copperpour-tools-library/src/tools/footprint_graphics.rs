@@ -2892,6 +2892,64 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), fixture);
     }
 
+    #[tokio::test]
+    async fn served_refuses_a_blank_text_selector() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Jack.kicad_mod");
+        let fixture =
+            include_bytes!("../../../copperpour-core/tests/fixtures/cui_ujc_hp_3_kicad7.kicad_mod");
+        std::fs::write(&path, fixture).unwrap();
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({"footprint_path": path, "selector": {"text": " \t"}, "mode": "delete"}),
+        )
+        .await;
+
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument");
+        assert_eq!(body["error"]["field"], "selector.text");
+        assert_eq!(body["error"]["reason"], "must not be empty");
+        assert_eq!(captured, 0);
+        assert_eq!(std::fs::read(path).unwrap(), fixture.as_slice());
+    }
+
+    #[tokio::test]
+    async fn served_refuses_a_text_selector_matching_multiple_user_texts() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Switch.kicad_mod");
+        std::fs::copy(
+            crate::test_support::core_fixture("issue_300_omron_b3f_100x_kicad10.kicad_mod"),
+            &path,
+        )
+        .unwrap();
+        let (is_error, body, _) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({
+                "footprint_path": path, "selector": {"layer": "F.SilkS"}, "mode": "append",
+                "graphics": [{"type": "text", "text": "${REFERENCE}", "at": {"x": 0, "y": 2}}]
+            }),
+        )
+        .await;
+        assert!(!is_error, "{body}");
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(before.matches(r#"(fp_text user "${REFERENCE}""#).count(), 2);
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({"footprint_path": path, "selector": {"text": "${REFERENCE}"}, "mode": "delete"}),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "conflict");
+        assert_eq!(
+            body["message"],
+            "Footprint graphics were not changed: multiple graphics match text '${REFERENCE}'"
+        );
+        assert_eq!(captured, 0);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), before);
+    }
+
     /// #106: a user text without an ID, as KiCad's own library footprints
     /// write it, is moved by its text, keeping the angle, size and thickness
     /// the item leaves out; the result passes Copperpour's placement and
