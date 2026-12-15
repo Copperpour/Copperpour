@@ -63,8 +63,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "save_project",
-            "Save the currently open PCB board file via KiCAD IPC. \
-             Requires KiCAD to be running with IPC enabled.",
+            "Save the currently open PCB board file via KiCAD IPC, then check the saved file \
+             against the open board. Requires KiCAD to be running with IPC enabled and the board \
+             open in the PCB Editor; saves only the board, not schematics.",
             json!({
                 "type": "object",
                 "properties": {},
@@ -462,24 +463,36 @@ async fn handle_save_project(
         // The board is named before the save is sent, so a save whose reply
         // is lost can still be checked, or reported, against it when KiCad
         // stops answering afterwards. A failure here sends no save.
-        let open = ipc.get_open_board_paths()?;
-        let Err(error) = ipc.save_board() else {
-            return Ok(CallToolResult::text("Board saved successfully."));
+        let open = match ipc.get_open_board_paths() {
+            Ok(open) => open,
+            Err(error) => return unsaved_result(error),
         };
-        // Only the save's own reply: a lost reply to the lookup before it
-        // means no save was sent.
-        let Some(unknown) = error
-            .downcast_ref::<copperpour_ipc::client::IpcOutcomeUnknown>()
-            .filter(|unknown| unknown.command == "kiapi.common.commands.SaveDocument")
-        else {
-            return Err(error);
+        // KiCad acknowledges a save whose write failed (`handleSaveDocument`
+        // ignores `SaveBoard()`'s result), and answers a save once the file
+        // is written, so a reply that never came may still be a save that
+        // happened: either way the saved file is what shows the save.
+        let lost_reply = match ipc.save_board() {
+            Ok(()) => None,
+            // Only the save's own reply: a lost reply to the lookup before
+            // it means no save was sent.
+            Err(error) => match error
+                .downcast_ref::<copperpour_ipc::client::IpcOutcomeUnknown>()
+                .filter(|unknown| unknown.command == "kiapi.common.commands.SaveDocument")
+            {
+                Some(unknown) => Some(unknown.reason.clone()),
+                None => return unsaved_result(error),
+            },
         };
-        // KiCad answers a save once the file is written, so a reply that
-        // never came may still be a save that happened: a slow disk can
-        // outlast the wait.
-        let lost_reply = unknown.reason.clone();
+        let answer = lost_reply.as_ref().map_or_else(
+            || {
+                "KiCad acknowledged the save (it also does when it could not write the file, \
+                 and shows its own error then)"
+                    .to_string()
+            },
+            |lost| format!("KiCad's reply to the save did not arrive ({lost})"),
+        );
         let uncertain = |path: String, why: String| {
-            let reason = format!("KiCad's reply to the save did not arrive ({lost_reply}), {why}");
+            let reason = format!("{answer}, {why}");
             CallToolResult::error_kind(
                 ToolErrorKind::MutationOutcomeUncertain {
                     operation: "save_project".to_string(),
@@ -512,10 +525,13 @@ async fn handle_save_project(
             }
         };
         Ok(match super::drc::verify_saved_board(&ipc, &board) {
-            Ok(_) => CallToolResult::text(format!(
-                "Board saved successfully. KiCad's reply to the save did not arrive \
-                 ({lost_reply}), but the saved file matches the open board."
-            )),
+            Ok(_) => CallToolResult::text(match &lost_reply {
+                None => "Board saved successfully.".to_string(),
+                Some(lost) => format!(
+                    "Board saved successfully. KiCad's reply to the save did not arrive \
+                     ({lost}), but the saved file matches the open board."
+                ),
+            }),
             Err(reason) => uncertain(
                 board.display().to_string(),
                 format!(
@@ -525,6 +541,54 @@ async fn handle_save_project(
         })
     })
     .await?
+}
+
+/// The refusal for a save KiCad did not write: the board lookup failed, the
+/// save never reached KiCad, KiCad has no PCB editor at the endpoint, or KiCad
+/// is busy or still starting, which it answers before handling a request
+/// (`checkForBusy` in `handleSaveDocument`, KiCad 10's
+/// `pcbnew/api/api_handler_pcb.cpp`). Any other error, including a lost or
+/// unreadable reply to a board lookup and an unexpected status, stays
+/// reportable.
+fn unsaved_result(error: anyhow::Error) -> anyhow::Result<CallToolResult> {
+    if error.is::<copperpour_ipc::client::IpcOutcomeUnknown>() {
+        return Err(error);
+    }
+    Ok(match copperpour_ipc::IpcFailure::from_error(error) {
+        copperpour_ipc::IpcFailure::Rejected {
+            message,
+            status: Some(status),
+        } if status == "AS_UNHANDLED" => crate::tools::ipc_unserved_result(
+            crate::tools::BoardEditorAbsence::NoPcbEditor,
+            &message,
+        ),
+        copperpour_ipc::IpcFailure::Rejected {
+            message,
+            status: Some(status),
+        } if crate::tools::pcb_board::UNREADY_STATUSES.contains(&status.as_str()) => {
+            let (cause, advice) = crate::tools::pcb_board::unready(&status);
+            let not_ready = status == "AS_NOT_READY";
+            let failure = copperpour_ipc::IpcFailure::Rejected {
+                message: message.clone(),
+                status: Some(status),
+            };
+            let mut recovery = crate::tools::ipc_recovery::for_ipc_failure(&failure);
+            if not_ready {
+                recovery.cause = "kicad_not_ready".to_string();
+            }
+            recovery.mutation_outcome = "none".to_string();
+            recovery.retry_prerequisites = vec![advice.to_string()];
+            CallToolResult::error_kind_with_recovery(
+                ToolErrorKind::EditorUnavailable {
+                    editor: "pcb".to_string(),
+                    reason: message.clone(),
+                },
+                format!("{cause}, so the board was not saved: {message}. {advice}"),
+                recovery,
+            )
+        }
+        failure => crate::tools::ipc_failure_result(failure),
+    })
 }
 
 async fn handle_get_project_info(
@@ -1860,6 +1924,149 @@ mod tests {
             ),
             "a KiCad that answered must not be reported as unreachable: {response}"
         );
+    }
+
+    /// #1467: a save KiCad did not write is refused with its cause, and no
+    /// report is captured. Any other KiCad status stays a reported failure.
+    #[tokio::test]
+    async fn save_project_refuses_a_save_kicad_did_not_write() {
+        use copperpour_ipc::proto::kiapi::common::{
+            commands::GetOpenDocumentsResponse, ApiResponse, ApiResponseStatus, ApiStatusCode,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        // KiCad 10's own texts (`api_server.cpp`, `api_handler_editor.cpp`).
+        let unhandled = "no handler available for request of type \
+                         kiapi.common.commands.GetOpenDocuments";
+        let busy = "KiCad is busy and cannot respond to API requests right now";
+        let not_ready = "KiCad is not ready to reply";
+        // The board closed between the lookup and the save.
+        let closed = "the requested document board.kicad_pcb is not open";
+        for (case, kind, cause, diagnostic, saves_sent) in [
+            (
+                "no listener",
+                "editor_unavailable",
+                "no_listener",
+                "Nothing is listening",
+                0,
+            ),
+            (
+                "no pcb editor",
+                "editor_unavailable",
+                "no_pcb_editor_at_endpoint",
+                unhandled,
+                0,
+            ),
+            // KiCad 10 names a board never saved with an empty file name.
+            (
+                "untitled board",
+                "ambiguous_open_board",
+                "unresolved_document_identities",
+                "a PCB document with an empty board filename",
+                0,
+            ),
+            (
+                "not ready",
+                "editor_unavailable",
+                "kicad_not_ready",
+                not_ready,
+                0,
+            ),
+            ("busy", "editor_unavailable", "kicad_api_rejection", busy, 1),
+            ("closed", "handler_error", "kicad_api_rejection", closed, 1),
+        ] {
+            let saves = Arc::new(AtomicUsize::new(0));
+            let kicad = (case != "no listener").then(|| {
+                let saves = saves.clone();
+                let open = vec![crate::tools::pcb_board::board_mock::board_document(
+                    &board.to_string_lossy(),
+                )];
+                crate::test_support::MockIpcServer::spawn("save-project", move |request| {
+                    let command = request.message.expect("a command").type_url;
+                    let reply = |status: ApiStatusCode, error: &str, message| ApiResponse {
+                        status: Some(ApiResponseStatus {
+                            status: status as i32,
+                            error_message: error.to_string(),
+                        }),
+                        header: None,
+                        message,
+                    };
+                    if command.ends_with("SaveDocument") {
+                        saves.fetch_add(1, Ordering::SeqCst);
+                        return if case == "closed" {
+                            reply(ApiStatusCode::AsBadRequest, closed, None)
+                        } else {
+                            reply(ApiStatusCode::AsBusy, busy, None)
+                        };
+                    }
+                    assert!(command.ends_with("GetOpenDocuments"), "{case}: {command}");
+                    if case == "no pcb editor" {
+                        return reply(ApiStatusCode::AsUnhandled, unhandled, None);
+                    }
+                    if case == "not ready" {
+                        return reply(ApiStatusCode::AsNotReady, not_ready, None);
+                    }
+                    let documents = if case == "untitled board" {
+                        vec![crate::tools::pcb_board::board_mock::board_document("")]
+                    } else {
+                        open.clone()
+                    };
+                    reply(
+                        ApiStatusCode::AsOk,
+                        "",
+                        Some(copperpour_ipc::builders::pack_any(
+                            &GetOpenDocumentsResponse { documents },
+                            "kiapi.common.commands.GetOpenDocumentsResponse",
+                        )),
+                    )
+                })
+            });
+            let address = kicad.as_ref().map_or_else(
+                || format!("ipc://{}", dir.path().join("no-kicad-here.sock").display()),
+                |kicad| kicad.address().to_string(),
+            );
+            let handler = crate::test_handler(ServerConfig {
+                ipc_address: address,
+                auto_load_toolsets: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+
+            let result =
+                crate::test_support::served_call(&handler, "save_project", json!({})).await;
+            assert!(result.is_error, "{case}: {result:?}");
+            let body = response_json(&result);
+            assert_eq!(body["error"]["kind"], kind, "{case}: {body}");
+            assert_eq!(body["recovery"]["cause"], cause, "{case}: {body}");
+            let reported = kind == "handler_error";
+            assert_eq!(
+                body["recovery"]["mutation_outcome"],
+                if reported { "unknown" } else { "none" },
+                "{case}: {body}"
+            );
+            assert!(
+                body["message"].as_str().unwrap().contains(diagnostic),
+                "{case}: {body}"
+            );
+            if let Some(status) = match case {
+                "no pcb editor" => Some("AS_UNHANDLED"),
+                "not ready" => Some("AS_NOT_READY"),
+                "busy" => Some("AS_BUSY"),
+                "closed" => Some("AS_BAD_REQUEST"),
+                _ => None,
+            } {
+                assert_eq!(
+                    body["recovery"]["evidence"]["status"], status,
+                    "{case}: {body}"
+                );
+            }
+            assert_eq!(saves.load(Ordering::SeqCst), saves_sent, "{case}");
+            assert_eq!(reporter.captured().len(), usize::from(reported), "{case}");
+        }
     }
 
     #[test]
