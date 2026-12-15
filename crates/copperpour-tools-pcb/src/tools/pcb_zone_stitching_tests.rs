@@ -3855,8 +3855,8 @@ fn a_kicad_10_99_board_reads_like_its_kicad_10_original() {
 }
 
 /// `zone_stitching_footprint_keepout` as KiCad 10.99 saved it, with MK1's
-/// placement made unreadable (`(scale 2 1)`) and given an Edge.Cuts line and
-/// a copy of the board's `gnd_front` zone, fills included.
+/// placement made unreadable (`(scale 2 1)`) and given an Edge.Cuts line, an
+/// F.Cu line and a copy of the board's `gnd_front` zone, fills included.
 fn kicad_10_99_board_with_an_unplaced_footprint() -> String {
     let board = include_str!(
         "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/zone_stitching_footprint_keepout.kicad_pcb"
@@ -3867,7 +3867,8 @@ fn kicad_10_99_board_with_an_unplaced_footprint() -> String {
     let header = "\t(footprint \"Symbol:LayerMarker_2_3.81x2.54mm_TextH1mm_P1.27mm\"\n";
     let fp = board.find(header).unwrap() + header.len();
     let scale = fp + board[fp..].find("(scale 1 1)").unwrap();
-    let edge = "\t\t(fp_line (start 0 0) (end 2 0) (stroke (width 0.1) (type solid)) (layer \"Edge.Cuts\") (uuid \"6d0c9b7e-3f43-4d9a-9a43-55b4f1c1e001\"))\n";
+    let edge = "\t\t(fp_line (start 0 0) (end 2 0) (stroke (width 0.1) (type solid)) (layer \"Edge.Cuts\") (uuid \"6d0c9b7e-3f43-4d9a-9a43-55b4f1c1e001\"))\n\
+                \t\t(fp_line (start 0 1) (end 2 1) (stroke (width 0.2) (type solid)) (layer \"F.Cu\") (uuid \"6d0c9b7e-3f43-4d9a-9a43-55b4f1c1e002\"))\n";
     format!(
         "{}{edge}{zone}{}(scale 2 1){}",
         &board[..fp],
@@ -3902,7 +3903,11 @@ fn a_footprint_whose_placement_does_not_read_keeps_its_fills_and_counts_what_it_
     assert!(before.skipped.is_empty(), "{:?}", before.skipped);
     assert_eq!(
         model.skipped,
-        BTreeMap::from([("board edge", 1), ("footprint rule area", 1)])
+        BTreeMap::from([
+            ("board edge", 1),
+            ("copper shape", 1),
+            ("footprint rule area", 1)
+        ])
     );
 }
 
@@ -3917,7 +3922,45 @@ async fn a_footprint_whose_placement_does_not_read_leaves_coverage_partial() {
     assert_eq!(body["coverage"]["status"], "partial", "{body:#}");
     assert_eq!(
         body["skipped_items"],
-        json!({ "board edge": 1, "footprint rule area": 1 }),
+        json!({ "board edge": 1, "copper shape": 1, "footprint rule area": 1 }),
+        "{body:#}"
+    );
+}
+
+#[tokio::test]
+async fn a_footprint_placed_beyond_the_boards_range_is_skipped_and_counted() {
+    // `zone_stitching_footprint_keepout` as KiCad 10.99 saved it, with MK1
+    // (a footprint rule area) moved to x = 3000 mm and J2 (one pad) to
+    // y = 3000 mm, beyond the ±2147 mm KiCad keeps on a board.
+    let original = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/zone_stitching_footprint_keepout.kicad_pcb"
+    );
+    let mut board = original.to_string();
+    for (from, to) in [
+        ("(translate 123.73 60.6)", "(translate 3000 60.6)"),
+        ("(translate 147 77)", "(translate 147 3000)"),
+    ] {
+        assert_eq!(board.matches(from).count(), 1, "{from}");
+        board = board.replace(from, to);
+    }
+    let before = saved_model(original, "GND").unwrap();
+    assert!(before.skipped.is_empty(), "{:?}", before.skipped);
+    let model = saved_model(&board, "GND").unwrap();
+    assert!(model.keepouts.is_empty(), "{:?}", model.keepouts);
+    assert_eq!(model.pads.len(), before.pads.len() - 1);
+    assert!(model.pads.iter().all(|pad| pad.reference != "J2"));
+    assert_eq!(model.fills.len(), before.fills.len());
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("beyond_range.kicad_pcb");
+    std::fs::write(&path, &board).unwrap();
+    let (is_error, body) =
+        served(json!({ "board": path, "net": "GND", "board_source": "saved" })).await;
+    assert!(!is_error, "{body:#}");
+    assert_eq!(body["coverage"]["status"], "partial", "{body:#}");
+    assert_eq!(
+        body["skipped_items"],
+        json!({ "footprint rule area": 1, "pad": 1 }),
         "{body:#}"
     );
 }

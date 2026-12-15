@@ -3248,39 +3248,115 @@ mod tests {
         );
     }
 
+    /// MECH1 as KiCad 10.99 saved it, its placement made one the tool cannot
+    /// follow, each with the reason the refusal gives.
+    fn mech1_unplaced() -> [(&'static str, String, &'static str); 7] {
+        let transform = "\t\t(transform\n\t\t\t(translate 100 100)\n\t\t\t(rotate 30)\n\t\t\t(scale 1 1)\n\t\t)\n";
+        let edit = |from: &str, to: &str| {
+            assert_eq!(MECH1_ROTATED_10_99.matches(from).count(), 1, "{from}");
+            MECH1_ROTATED_10_99.replace(from, to)
+        };
+        [
+            (
+                "a stretch",
+                edit("(scale 1 1)", "(scale 2 1)"),
+                "MECH1 owns Edge.Cuts shapes but its placement does not read: footprint transform scale 2 1 is not supported",
+            ),
+            (
+                "beyond the board's range",
+                edit("(translate 100 100)", "(translate 1e300 100)"),
+                "mm is beyond the",
+            ),
+            (
+                "not a number",
+                edit("(translate 100 100)", "(translate nan 100)"),
+                "MECH1 owns Edge.Cuts shapes but its placement does not read: footprint x is not a finite number",
+            ),
+            (
+                "no placement",
+                edit(transform, ""),
+                "MECH1 owns Edge.Cuts shapes but its placement does not read: footprint has no position",
+            ),
+            (
+                "a flip",
+                edit(transform, &format!("{transform}\t\t(flip yes)\n")),
+                "MECH1 owns Edge.Cuts shapes but its placement does not read: footprint (flip ...) placement is not supported",
+            ),
+            (
+                "both forms",
+                edit(transform, &format!("\t\t(at 100 100 30)\n{transform}")),
+                "MECH1 owns Edge.Cuts shapes but its placement does not read: footprint has both (at ...) and (transform ...)",
+            ),
+            (
+                "no reference",
+                edit("(property \"Reference\" \"MECH1\"", "(property \"Ref\" \"MECH1\"")
+                    .replace("(scale 1 1)", "(scale 2 1)"),
+                "footprint without a reference owns Edge.Cuts shapes but its placement does not read",
+            ),
+        ]
+    }
+
     #[tokio::test]
     async fn footprint_edge_cuts_whose_placement_does_not_read_refuse_the_plan() {
-        // MECH1 as KiCad 10.99 saved it, its placement made one this tool
-        // cannot follow (a stretch), then one beyond the board's range.
-        for (from, to, reason) in [
-            ("(scale 1 1)", "(scale 2 1)", "scale 2 1 is not supported"),
-            ("(translate 100 100)", "(translate 1e300 100)", "beyond"),
-        ] {
-            assert_eq!(MECH1_ROTATED_10_99.matches(from).count(), 1, "{from}");
-            let edited = MECH1_ROTATED_10_99.replace(from, to);
+        for (case, edited, reason) in mech1_unplaced() {
             let existing = read_edge_cuts(&edited);
-            assert_eq!(existing.footprint_shapes, 27, "{to}");
-            assert!(existing.footprint_edges.is_empty(), "{to}");
-            assert_eq!(existing.unplaced_footprints.len(), 1, "{to}");
+            assert_eq!(existing.footprint_shapes, 27, "{case}");
+            assert!(existing.footprint_edges.is_empty(), "{case}");
+            assert_eq!(existing.unplaced_footprints.len(), 1, "{case}");
 
             let (_dir, board) = board_file(&edited);
-            let result = call(
+            let (is_error, answer, captured) = crate::test_support::served_tool(
+                "replace_board_outline",
                 json!({"board": board, "contours": [half_disc(0.0, 100.0, 0.0)]}),
-                &file_ctx(),
             )
             .await;
-            assert!(result.is_error, "{to}: {}", body(&result));
-            assert_eq!(
-                crate::mcp::error::extract_error_kind(&result).as_deref(),
-                Some("plan_blocked"),
-                "{to}: {}",
-                body(&result)
-            );
-            let text = body(&result).to_string();
-            assert!(
-                text.contains("MECH1") && text.contains(reason),
-                "{to}: {text}"
-            );
+            assert!(is_error, "{case}: {answer}");
+            assert_eq!(answer["error"]["kind"], "plan_blocked", "{case}: {answer}");
+            assert!(answer.to_string().contains(reason), "{case}: {answer}");
+            assert_eq!(captured, 0, "{case}: {answer}");
+            assert_eq!(std::fs::read_to_string(&board).unwrap(), edited, "{case}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_live_footprint_unplaced_after_the_dry_run_refuses_the_apply() {
+        let live = live_holding(MECH1_ROTATED_10_99, 0);
+        let contours = json!([half_disc(0.0, 100.0, 0.0)]);
+        let plan = call(
+            json!({"board": live.board, "contours": contours}),
+            &live.ctx,
+        )
+        .await;
+        assert!(!plan.is_error, "{}", body(&plan));
+        let (_, edited, reason) = mech1_unplaced().into_iter().next().unwrap();
+        live.held.lock().unwrap().text = edited.clone();
+        let result = call(
+            json!({
+                "board": live.board,
+                "contours": contours,
+                "dry_run": false,
+                "expected_plan_revision": body(&plan)["plan_revision"]
+            }),
+            &live.ctx,
+        )
+        .await;
+        assert!(result.is_error, "{}", body(&result));
+        assert_eq!(
+            crate::mcp::error::extract_error_kind(&result).as_deref(),
+            Some("plan_blocked"),
+            "{}",
+            body(&result)
+        );
+        assert!(
+            body(&result).to_string().contains(reason),
+            "{}",
+            body(&result)
+        );
+        let log = live.log.lock().unwrap();
+        assert!(
+            !log.iter().any(|command| command == "BeginCommit"),
+            "{log:?}"
+        );
+        assert_eq!(live.held.lock().unwrap().text, edited);
     }
 }

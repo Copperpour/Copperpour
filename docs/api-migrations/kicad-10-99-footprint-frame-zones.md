@@ -20,10 +20,11 @@ position beyond the board's range) is no longer passed over in silence:
 - `replace_board_outline` refuses with `plan_blocked`, naming the footprint
   and the reason, when such a footprint owns Edge.Cuts shapes, instead of
   checking contours without them;
-- `plan_zone_stitching` counts the footprint's Edge.Cuts and copper shapes it
-  skips (`board edge`, `copper shape`) and, on a KiCad 10.99 board, the
-  footprint rule areas (`footprint rule area`), so coverage is `partial`; the
-  fills of the footprint's zones, in board coordinates, are still read.
+- `plan_zone_stitching` counts the footprint's pads, Edge.Cuts and copper
+  shapes it skips (`pad`, `board edge`, `copper shape`) and, on a KiCad 10.99
+  board, the footprint rule areas (`footprint rule area`), so coverage is
+  `partial`; the fills of the footprint's zones, in board coordinates, are
+  still read.
 
 KiCad writes none of these placements, so KiCad 10 boards read as before;
 nothing for callers to change.

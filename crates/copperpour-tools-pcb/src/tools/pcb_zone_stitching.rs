@@ -1505,8 +1505,15 @@ fn read_saved_footprint(
     net: &str,
     footprint_frame: bool,
 ) {
-    // `(at x y [rot])`, or KiCad 10.99's `(transform …)`.
-    let root = copperpour_sexp::board::footprint_placement(fp).ok();
+    // `(at x y [rot])`, or KiCad 10.99's `(transform …)`. A position beyond
+    // the board's range does not read either: what it would place is skipped
+    // and counted rather than drawn kilometres away.
+    let root = copperpour_sexp::board::footprint_placement(fp)
+        .ok()
+        .filter(|&(x, y, _)| {
+            super::pcb_board_outline::board_coordinate_nm(x).is_some()
+                && super::pcb_board_outline::board_coordinate_nm(y).is_some()
+        });
     let reference = copperpour_sexp::board::footprint_reference(fp).unwrap_or_default();
     for pad in fp.find_all("pad") {
         let parsed = (|| {
