@@ -435,7 +435,7 @@ impl KiCadIpcClient {
                 )
             })
             .map_err(|error| format!("{error:#}"));
-        Ok(match settle(mutation, evidence) {
+        Ok(match settle(mutation, evidence)? {
             Settled::Applied => IpcFootprintEditOutcome::Applied {
                 before,
                 after: observed.context("readback proved the edit but lost the footprint")?,

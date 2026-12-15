@@ -1098,10 +1098,77 @@ pub fn ipc_recovered_result(message: &str) -> CallToolResult {
     )
 }
 
+/// The statuses KiCad answers before it handles a command at all: `AS_BUSY`
+/// while a modal dialog, an interactive tool or a zone refill holds the
+/// editor, `AS_NOT_READY` while KiCad starts.
+pub const UNREADY_STATUSES: [&str; 2] = ["AS_BUSY", "AS_NOT_READY"];
+
+/// Why KiCad cannot take requests, and what the caller does about it, for one
+/// of [`UNREADY_STATUSES`].
+pub fn unready(status: &str) -> (&'static str, &'static str) {
+    if status == "AS_BUSY" {
+        (
+            "KiCad is busy",
+            "Finish the dialog, tool or zone fill that holds it, then retry.",
+        )
+    } else {
+        (
+            "KiCad is not ready",
+            "Wait until it has started, closing any startup dialog, then retry.",
+        )
+    }
+}
+
+/// The refusal's reason when KiCad answered `status`, one of
+/// [`UNREADY_STATUSES`], with `message` before the call had any change
+/// accepted. [`copperpour_ipc::IpcFailure::from_error`] reports one after an
+/// accepted change as uncertain instead, so a rejection with such a status
+/// applied nothing (#1282).
+pub fn unready_reason(status: &str, message: &str) -> String {
+    let (cause, advice) = unready(status);
+    format!("{cause} ({status}), so nothing was applied: {message}. {advice}")
+}
+
+/// KiCad's status and message when `failure` is KiCad answering one of
+/// [`UNREADY_STATUSES`] before the call had any change accepted, directly or
+/// under a check Copperpour could not complete.
+pub fn unready_status(failure: &copperpour_ipc::IpcFailure) -> Option<(&str, &str)> {
+    let (status, message) = match failure {
+        copperpour_ipc::IpcFailure::Rejected {
+            message,
+            status: Some(status),
+        } => (status, message),
+        copperpour_ipc::IpcFailure::Preflight(refusal) => {
+            (refusal.kicad_status.as_ref()?, &refusal.reason)
+        }
+        _ => return None,
+    };
+    UNREADY_STATUSES
+        .contains(&status.as_str())
+        .then_some((status.as_str(), message.as_str()))
+}
+
+/// `plan_blocked` for `operation` with [`unready_reason`]'s reason.
+pub fn ipc_unready_result(operation: &str, status: &str, message: &str) -> CallToolResult {
+    let reason = unready_reason(status, message);
+    CallToolResult::error_kind_with_recovery(
+        crate::mcp::error::ToolErrorKind::PlanBlocked {
+            operation: operation.to_string(),
+            reasons: vec![reason.clone()],
+        },
+        reason,
+        ipc_recovery::for_unready(status, message),
+    )
+}
+
 /// The result for an IPC failure, classified from the typed [`IpcFailure`]
 /// without matching message text: unreachable transports report the actual
 /// [`UnreachableReason`](copperpour_ipc::UnreachableReason) and recovery steps.
 pub fn ipc_failure_result(failure: copperpour_ipc::IpcFailure) -> CallToolResult {
+    if let Some((status, message)) = unready_status(&failure) {
+        // The caller's tool is not known here.
+        return ipc_unready_result("live_board_request", status, message);
+    }
     match failure {
         copperpour_ipc::IpcFailure::Unreachable {
             reason,

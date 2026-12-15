@@ -38,6 +38,8 @@ mod design_rules_tests;
 mod drc_host_tests;
 #[cfg(test)]
 mod drc_severity;
+#[cfg(all(test, feature = "issue-reporting"))]
+mod live_write_unready_tests;
 #[cfg(test)]
 mod pcb_gate_tests;
 #[cfg(all(test, feature = "issue-reporting"))]

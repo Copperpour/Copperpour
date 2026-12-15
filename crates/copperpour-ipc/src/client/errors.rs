@@ -248,11 +248,32 @@ pub struct ApiStatusError {
     pub code: i32,
     pub code_name: String,
     pub message: String,
+    /// The command KiCad answered with this status, such as `GetItems`.
+    pub command: String,
+    /// The first command that can change state which KiCad had accepted from
+    /// the same client before this answer, if any (#1282).
+    pub accepted_change: Option<String>,
 }
 
 impl ApiStatusError {
     pub fn from_error(error: &anyhow::Error) -> Option<&Self> {
         error.chain().find_map(|cause| cause.downcast_ref::<Self>())
+    }
+
+    /// `AS_BUSY` or `AS_NOT_READY`: KiCad did not handle the command at all.
+    pub fn is_unready(&self) -> bool {
+        self.code == kiapi::common::ApiStatusCode::AsBusy as i32
+            || self.code == kiapi::common::ApiStatusCode::AsNotReady as i32
+    }
+
+    /// KiCad refused before a change stood, with no unresolved mutation
+    /// or rollback failure in the error chain.
+    pub fn refused_before_any_change(error: &anyhow::Error) -> Option<&Self> {
+        if error.is::<IpcOutcomeUnknown>() {
+            return None;
+        }
+        Self::from_error(error)
+            .filter(|status| status.is_unready() && status.accepted_change.is_none())
     }
 
     pub fn is_unsupported(&self) -> bool {
@@ -550,6 +571,25 @@ impl IpcFailure {
                 message,
                 candidates: unreachable_candidates(&error),
             }
+        } else if let Some(status) = ApiStatusError::from_error(&error)
+            && status.is_unready()
+            && let Some(change) = &status.accepted_change
+        {
+            // KiCad turned a command away only after it had taken a change:
+            // not a refusal, and as reportable as any other failure (#1282).
+            let change = match change.as_str() {
+                "EndCommit" => "a published commit",
+                command => command,
+            };
+            IpcFailure::Rejected {
+                message: format!(
+                    "{message}; KiCad answered {} with {} after it had accepted {change} in this \
+                     call, so part of the change may already be applied. Inspect the board \
+                     before retrying",
+                    status.command, status.code_name
+                ),
+                status: None,
+            }
         } else {
             let status = ApiStatusError::from_error(&error)
                 .map(|status| status.code_name.as_str())
@@ -846,6 +886,8 @@ mod preflight_refusal_tests {
             code: kiapi::common::ApiStatusCode::AsBusy as i32,
             code_name: "AS_BUSY".into(),
             message: "busy".into(),
+            command: "GetItems".into(),
+            accepted_change: None,
         }
         .into()
     }

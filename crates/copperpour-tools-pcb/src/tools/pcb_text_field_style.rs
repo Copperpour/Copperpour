@@ -802,9 +802,12 @@ pub(super) async fn handle_set_footprint_field_style(
         // live KiCad holding the board this refuses, as edit_footprint_field
         // does.
         return Ok(
-            match on_live_board(ctx, &board, move |client, document| {
-                edit_live(client, document, &live)
-            })
+            match on_live_board(
+                ctx,
+                &board,
+                Some("set_footprint_field_style"),
+                move |client, document| edit_live(client, document, &live),
+            )
             .await?
             {
                 Ok(Ok(Ok(outcome))) => live_result(outcome, &board),

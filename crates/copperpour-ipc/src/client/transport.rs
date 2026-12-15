@@ -96,6 +96,18 @@ pub struct KiCadIpcClient {
     pub(super) client_name: String,
     pub(super) bound_board: std::sync::Mutex<Option<BoundBoardTarget>>,
     pub(super) recovery: Option<std::sync::Mutex<RecoveryWindow>>,
+    /// The first command KiCad accepted from this client whose change
+    /// stands: one outside a commit, or `EndCommit` publishing one. For
+    /// [`ApiStatusError::accepted_change`]. A recovering commit's scoped
+    /// client shares it.
+    pub(super) accepted_change: std::sync::Arc<std::sync::OnceLock<String>>,
+    /// Between an accepted `BeginCommit` and the next `EndCommit`.
+    pub(super) commit_open: std::sync::atomic::AtomicBool,
+}
+
+/// `kiapi.common.commands.GetItems` → `GetItems`.
+fn command_name(type_name: &str) -> &str {
+    type_name.rsplit('.').next().unwrap_or(type_name)
 }
 
 #[derive(Clone)]
@@ -148,6 +160,8 @@ impl KiCadIpcClient {
             client_name: format!("copperpour-{}", std::process::id()),
             bound_board: std::sync::Mutex::new(None),
             recovery: None,
+            accepted_change: Default::default(),
+            commit_open: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -481,10 +495,28 @@ impl KiCadIpcClient {
                 code: code as i32,
                 code_name: code.as_str_name().to_string(),
                 message: msg,
+                command: command_name(type_name).to_string(),
+                accepted_change: self.accepted_change.get().cloned(),
             }));
         }
 
         debug!("[BETA] IPC ← OK");
+        let command = command_name(type_name);
+        // A change staged in an open commit lands only when the commit is
+        // published, which `end_commit_reply` records.
+        if !self.commit_open.load(std::sync::atomic::Ordering::SeqCst)
+            && !command.starts_with("Get")
+            && !matches!(
+                command,
+                "Ping"
+                    | "BeginCommit"
+                    | "EndCommit"
+                    | "SaveDocumentToString"
+                    | "CheckPadstackPresenceOnLayers"
+            )
+        {
+            let _ = self.accepted_change.set(command.to_string());
+        }
         Ok(response.message)
     }
     /// Check if KiCAD is reachable.
@@ -750,5 +782,220 @@ mod diagnostic_tests {
             format!("{error:#}"),
             "Cannot connect to KiCad: KiCad IPC transport unreachable"
         );
+    }
+}
+
+#[cfg(test)]
+mod accepted_change_tests {
+    use super::*;
+    use kiapi::common::commands::{CommitAction, Ping};
+    use kiapi::common::ApiStatusCode::{self, AsBadRequest, AsBusy, AsNotReady, AsOk};
+
+    const END_COMMIT_RESPONSE: &str = "kiapi.common.commands.EndCommitResponse";
+
+    /// A KiCad answering each command in `refused` with its status
+    /// (`EndCommit` only when it publishes) and everything else with `AS_OK`.
+    /// Close the socket to stop it.
+    fn kicad(
+        name: &str,
+        refused: &'static [(&'static str, ApiStatusCode)],
+        drop_reply_type: &'static str,
+    ) -> (String, nng::Socket) {
+        let address = format!("inproc://accepted-change-{}-{name}", std::process::id());
+        let socket = nng::Socket::new(nng::Protocol::Rep0).unwrap();
+        socket.listen(&address).unwrap();
+        // Bounds the worker, should a test stop before it closes the socket.
+        use nng::options::Options;
+        socket
+            .set_opt::<nng::options::RecvTimeout>(Some(std::time::Duration::from_secs(30)))
+            .unwrap();
+        let worker = socket.clone();
+        std::thread::spawn(move || {
+            while let Ok(message) = worker.recv() {
+                let request = kiapi::common::ApiRequest::decode(message.as_slice()).unwrap();
+                let command = request.message.unwrap();
+                let name = command_name(&command.type_url).to_owned();
+                let publishing = name != "EndCommit"
+                    || kiapi::common::commands::EndCommit::decode(command.value.as_slice())
+                        .unwrap()
+                        .action()
+                        == CommitAction::CmaCommit;
+                let refusal = refused
+                    .iter()
+                    .find(|(command, _)| *command == name && publishing)
+                    .map(|(_, status)| *status);
+                let body = match name.as_str() {
+                    "BeginCommit" => Some(pack_any(
+                        &kiapi::common::commands::BeginCommitResponse {
+                            id: Some(kiapi::common::types::Kiid { value: "c".into() }),
+                        },
+                        "kiapi.common.commands.BeginCommitResponse",
+                    )),
+                    "EndCommit" => Some(pack_any(
+                        &kiapi::common::commands::EndCommitResponse {},
+                        if publishing {
+                            END_COMMIT_RESPONSE
+                        } else {
+                            drop_reply_type
+                        },
+                    )),
+                    _ => None,
+                };
+                let reply = kiapi::common::ApiResponse {
+                    status: Some(kiapi::common::ApiResponseStatus {
+                        status: refusal.unwrap_or(AsOk) as i32,
+                        error_message: String::new(),
+                    }),
+                    header: None,
+                    message: body.filter(|_| refusal.is_none()),
+                };
+                let reply = nng::Message::from(reply.encode_to_vec().as_slice());
+                if worker.send(reply).is_err() {
+                    break;
+                }
+            }
+        });
+        (address, socket)
+    }
+
+    fn send(client: &KiCadIpcClient, command: &str) -> Result<()> {
+        client
+            .send_command(&Ping {}, &format!("kiapi.common.commands.{command}"))
+            .map(|_| ())
+    }
+
+    /// KiCad's busy answer to `command`, as a refusal of a call that
+    /// changed nothing.
+    fn refused(client: &KiCadIpcClient, command: &str) {
+        let error = send(client, command).unwrap_err();
+        assert!(ApiStatusError::refused_before_any_change(&error).is_some());
+        assert!(matches!(
+            IpcFailure::from_error(error),
+            IpcFailure::Rejected { status: Some(status), .. } if status == "AS_BUSY"
+        ));
+    }
+
+    /// KiCad's busy answer to `command` after a change stood: no status a
+    /// caller could type as a refusal, and a message naming the change.
+    fn after_change(client: &KiCadIpcClient, command: &str) -> String {
+        let error = send(client, command).unwrap_err();
+        assert!(ApiStatusError::refused_before_any_change(&error).is_none());
+        let IpcFailure::Rejected {
+            message,
+            status: None,
+        } = IpcFailure::from_error(error)
+        else {
+            panic!("a busy answer after a standing change must not read as a refusal");
+        };
+        message
+    }
+
+    /// KiCad answering busy is a refusal until a change of the same client
+    /// stands, and a failure naming that change after it (#1282). A change
+    /// staged in a commit KiCad would not publish, and that was dropped, does
+    /// not stand; one made after that commit does.
+    #[test]
+    fn a_busy_answer_is_a_refusal_only_until_a_change_stands() {
+        let (address, kicad_socket) = kicad(
+            "outside",
+            &[
+                ("GetItems", AsBusy),
+                ("GetNets", AsNotReady),
+                ("GetVersion", AsBadRequest),
+            ],
+            END_COMMIT_RESPONSE,
+        );
+        let client = KiCadIpcClient::new(&address);
+        for read in [
+            "Ping",
+            "GetOpenDocuments",
+            "SaveDocumentToString",
+            "CheckPadstackPresenceOnLayers",
+        ] {
+            send(&client, read).unwrap();
+        }
+        refused(&client, "GetItems");
+        send(&client, "UpdateItems").unwrap();
+        let message = after_change(&client, "GetItems");
+        assert!(
+            message
+                .contains("KiCad answered GetItems with AS_BUSY after it had accepted UpdateItems"),
+            "{message}"
+        );
+        assert!(after_change(&client, "GetNets").contains("with AS_NOT_READY"));
+        // Any other answer keeps its status, as before.
+        assert!(matches!(
+            IpcFailure::from_error(send(&client, "GetVersion").unwrap_err()),
+            IpcFailure::Rejected { status: Some(status), .. } if status == "AS_BAD_REQUEST"
+        ));
+        kicad_socket.close();
+
+        let (address, kicad_socket) = kicad(
+            "dropped",
+            &[("EndCommit", AsBusy), ("GetItems", AsBusy)],
+            END_COMMIT_RESPONSE,
+        );
+        let client = KiCadIpcClient::new(&address);
+        let dropped = client
+            .run_commit("staged", |client| send(client, "UpdateItems"))
+            .unwrap_err();
+        assert!(matches!(
+            IpcFailure::from_error(dropped),
+            IpcFailure::Rejected { status: Some(status), .. } if status == "AS_BUSY"
+        ));
+        refused(&client, "GetItems");
+        send(&client, "UpdateItems").unwrap();
+        assert!(after_change(&client, "GetItems").contains("accepted UpdateItems"));
+        kicad_socket.close();
+
+        let (address, kicad_socket) =
+            kicad("published", &[("GetItems", AsBusy)], END_COMMIT_RESPONSE);
+        let client = KiCadIpcClient::new(&address);
+        client
+            .run_commit("published", |client| send(client, "UpdateItems"))
+            .unwrap();
+        assert!(after_change(&client, "GetItems").contains("accepted a published commit"));
+        kicad_socket.close();
+    }
+
+    #[test]
+    fn an_unverified_drop_does_not_turn_busy_into_a_safe_refusal() {
+        for (case, refused, is_busy) in [
+            ("before-publish", &[("GetItems", AsBusy)][..], true),
+            ("publish", &[("EndCommit", AsBusy)][..], true),
+            (
+                "other-operation-error",
+                &[("GetItems", AsBadRequest)][..],
+                false,
+            ),
+            (
+                "other-publish-error",
+                &[("EndCommit", AsBadRequest)][..],
+                false,
+            ),
+        ] {
+            let (address, socket) = kicad(case, refused, "kiapi.common.commands.PingResponse");
+            let client = KiCadIpcClient::new(address);
+            let error = client
+                .run_commit("staged", |client| {
+                    send(client, "UpdateItems")?;
+                    send(client, "GetItems")
+                })
+                .unwrap_err();
+            assert!(ApiStatusError::refused_before_any_change(&error).is_none());
+            match IpcFailure::from_error(error) {
+                IpcFailure::Uncertain(reason) if is_busy => {
+                    assert!(reason.contains("drop reply did not carry an EndCommitResponse"));
+                }
+                IpcFailure::Rejected {
+                    status: Some(status),
+                    ..
+                } if !is_busy => {
+                    assert_eq!(status, "AS_BAD_REQUEST");
+                }
+                failure => panic!("{case}: unexpected failure {failure:?}"),
+            }
+            socket.close();
+        }
     }
 }

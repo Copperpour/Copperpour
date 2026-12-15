@@ -1000,7 +1000,7 @@ async fn sync_inspects_a_started_batch_after_a_rejected_update() {
 
 #[tokio::test]
 async fn sync_captures_started_update_rejections() {
-    use ApiStatusCode::{AsBadRequest, AsBusy, AsUnhandled};
+    use ApiStatusCode::{AsBadRequest, AsUnhandled};
 
     let reject_update = |status, wrong_create_reply_type| SyncReplyFault::UpdateRejected {
         status,
@@ -1027,8 +1027,6 @@ async fn sync_captures_started_update_rejections() {
             1,
             r1_on_beside_c1(STOCK_0603),
         ),
-        // Busy after the commit began stays uncertain, never a refusal.
-        (reject_update(AsBusy, false), 0, r1_on(STOCK_0603)),
     ] {
         let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
         let reporter = isolated_sync_reporter(&served);
@@ -1892,6 +1890,47 @@ fn assert_no_new_report(reporter: &RecordingCaptureSink, reply: &serde_json::Val
     assert_eq!(reports[0].tool, "capture_control");
 }
 
+/// KiCad answering `AS_BUSY` to the update inside the commit, then
+/// acknowledging the drop, keeps nothing of the sync: refused as
+/// `plan_blocked`, not reported, and the plan the caller holds stays current
+/// (#1282).
+#[tokio::test]
+async fn a_busy_update_with_an_acknowledged_drop_is_refused_without_a_report() {
+    let netlist = r1_on(STOCK_0603);
+    let served = ServedSync::holding(held_with_footprints_without_symbols(false)).await;
+    let reporter = capturing_sync_reporter(&served);
+    let plan = served.dry_run(&netlist).await;
+    assert_eq!(plan["status"], "ready", "{plan:#}");
+    *served.reply_fault.lock().unwrap() = Some(SyncReplyFault::UpdateRejected {
+        status: ApiStatusCode::AsBusy,
+        wrong_create_reply_type: false,
+    });
+    let (is_error, refused) = served
+        .sync(
+            &netlist,
+            json!({"dry_run": false, "expected_plan_revision": plan["plan_revision"]}),
+        )
+        .await;
+
+    assert!(is_error, "{refused:#}");
+    assert_eq!(refused["error"]["kind"], "plan_blocked", "{refused:#}");
+    assert_eq!(refused["error"]["operation"], "update_pcb_from_schematic");
+    let message = refused["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("KiCad is busy (AS_BUSY), so the sync was not applied: ")
+            && message.ends_with("Finish the dialog, tool or zone fill that holds it, then retry."),
+        "{refused:#}"
+    );
+    assert_eq!(refused["recovery"]["mutation_outcome"], "none");
+    assert_eq!(refused["recovery"]["evidence"]["status"], "AS_BUSY");
+    assert_eq!(refused["outcome"]["status"], "failed");
+    assert_eq!(served.sent("UpdateItems"), 1);
+    assert_no_new_report(&reporter, &refused);
+    *served.reply_fault.lock().unwrap() = None;
+    let again = served.dry_run(&netlist).await;
+    assert_eq!(again["plan_revision"], plan["plan_revision"]);
+}
+
 /// KiCad answering that it cannot take requests before any edit is a
 /// refusal with its kind, and is not reported (#1062): `AS_BUSY` to a
 /// planning read, whether the sync's snapshot read returns it early or a
@@ -1972,6 +2011,13 @@ async fn sync_refuses_an_unready_kicad_before_any_edit_without_a_report() {
         };
         assert!(
             message.starts_with(premise) && message.contains(name) && message.ends_with(advice),
+            "{refused:#}"
+        );
+        assert_eq!(
+            message.starts_with(&format!(
+                "{premise}, so the sync could not identify the open board: "
+            )),
+            command == "GetOpenDocuments",
             "{refused:#}"
         );
         assert_eq!(refused["recovery"]["mutation_outcome"], "none");

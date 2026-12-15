@@ -578,6 +578,30 @@ pub fn for_preflight_refusal(refusal: &copperpour_ipc::PreflightRefusal) -> Reco
     }
 }
 
+/// KiCad answered `status`, one of [`super::UNREADY_STATUSES`], before the
+/// call had any change accepted, with `message` (#1282).
+pub fn for_unready(status: &str, message: &str) -> RecoveryGuidance {
+    let (cause, advice) = super::unready(status);
+    RecoveryGuidance {
+        cause: if status == "AS_NOT_READY" {
+            "kicad_not_ready"
+        } else {
+            "kicad_api_rejection"
+        }
+        .to_string(),
+        observed: format!("{cause} ({status}) and applied nothing of the request."),
+        evidence: json!({ "message": message, "status": status }),
+        mutation_outcome: "none".to_string(),
+        retry_safe: true,
+        retry_prerequisites: vec![advice.to_string()],
+        next_steps: vec![
+            user_step(advice),
+            agent_note("Run the request again once KiCad is ready."),
+        ],
+        troubleshooting_url: None,
+    }
+}
+
 /// Human-readable message for an unreachable IPC failure that matches the
 /// actual [`UnreachableReason`] rather than telling a user with an open board
 /// to open it again.
