@@ -1221,8 +1221,9 @@ fn saved_model(content: &str, net: &str) -> anyhow::Result<Model> {
         .into_iter()
         .collect();
 
+    let footprint_frame = copperpour_sexp::board::footprint_zones_in_footprint_frame(&tree);
     for fp in copperpour_sexp::board::footprints(&tree) {
-        read_saved_footprint(&mut model, fp, &table, net);
+        read_saved_footprint(&mut model, fp, &table, net, footprint_frame);
     }
 
     let tracks = copperpour_sexp::board::tracks(&tree);
@@ -1269,7 +1270,7 @@ fn saved_model(content: &str, net: &str) -> anyhow::Result<Model> {
     }
 
     for zone in tree.find_all("zone") {
-        read_saved_zone(&mut model, zone, &table, net);
+        read_saved_zone(&mut model, zone, &table, net, None);
     }
     for node in tree.children().unwrap_or(&[]) {
         read_saved_graphic(&mut model, node, "gr_", &|p| p, &table);
@@ -1495,16 +1496,17 @@ fn saved_flash(via: &SexpNode, layers: &[String]) -> Vec<Flash> {
         .collect()
 }
 
+/// `footprint_frame`: the board writes the footprint's zone outlines in its
+/// frame ([`copperpour_sexp::board::FOOTPRINT_FRAME_ZONES_VERSION`]).
 fn read_saved_footprint(
     model: &mut Model,
     fp: &SexpNode,
     table: &HashMap<String, String>,
     net: &str,
+    footprint_frame: bool,
 ) {
-    let root = fp.find("at").and_then(|at| {
-        let (x, y) = (at.get_f64(1)?, at.get_f64(2)?);
-        Some((x, y, at.get_f64(3).unwrap_or(0.0)))
-    });
+    // `(at x y [rot])`, or KiCad 10.99's `(transform …)`.
+    let root = copperpour_sexp::board::footprint_placement(fp).ok();
     let reference = copperpour_sexp::board::footprint_reference(fp).unwrap_or_default();
     for pad in fp.find_all("pad") {
         let parsed = (|| {
@@ -1621,10 +1623,24 @@ fn read_saved_footprint(
         };
         model.push_pad(base, angle, &lands, &[], land_of);
     }
-    // Rule areas (and zones) a footprint owns: KiCad writes their outlines in
-    // board coordinates, not the footprint's.
+    // Rule areas (and zones) a footprint owns: KiCad 10 writes their outlines
+    // in board coordinates, KiCad 10.99 in the footprint's frame. Their fills
+    // are in board coordinates in both.
+    let outline_place = root.filter(|_| footprint_frame).map(|(fx, fy, frot)| {
+        move |(x, y): P| copperpour_sexp::geometry::transform_pad(x, y, fx, fy, frot)
+    });
     for zone in fp.find_all("zone") {
-        read_saved_zone(model, zone, table, net);
+        if footprint_frame && outline_place.is_none() {
+            model.skip("footprint zone");
+            continue;
+        }
+        read_saved_zone(
+            model,
+            zone,
+            table,
+            net,
+            outline_place.as_ref().map(|f| f as &dyn Fn(P) -> P),
+        );
     }
     // Its Edge.Cuts graphics (a slot, a cut-out), copper shapes and copper
     // text, in its own frame.
@@ -1740,7 +1756,15 @@ fn custom_pad_extent(pad: &SexpNode, anchor: P) -> (PadShape, P) {
     (PadShape::Rect, (2.0 * half_w, 2.0 * half_h))
 }
 
-fn read_saved_zone(model: &mut Model, zone: &SexpNode, table: &HashMap<String, String>, net: &str) {
+/// `outline_place` places an outline written in its footprint's frame; `None`
+/// reads board coordinates.
+fn read_saved_zone(
+    model: &mut Model,
+    zone: &SexpNode,
+    table: &HashMap<String, String>,
+    net: &str,
+    outline_place: Option<&dyn Fn(P) -> P>,
+) {
     let layer_names: Vec<&str> = match zone.find("layers") {
         Some(node) => str_children(node),
         None => zone.find_str("layer").into_iter().collect(),
@@ -1751,7 +1775,11 @@ fn read_saved_zone(model: &mut Model, zone: &SexpNode, table: &HashMap<String, S
         let ring = zone
             .find("polygon")
             .and_then(|p| p.find("pts"))
-            .and_then(pts_ring);
+            .and_then(pts_ring)
+            .map(|ring| match outline_place {
+                Some(place) => ring.into_iter().map(place).collect(),
+                None => ring,
+            });
         match ring {
             Some(ring) if forbids("vias") || forbids("tracks") => {
                 let bbox = BBox::of(ring.iter().copied()).expect("ring has points");

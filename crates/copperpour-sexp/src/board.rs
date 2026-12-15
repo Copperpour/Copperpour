@@ -992,6 +992,23 @@ pub fn footprint_placement(fp: &SexpNode) -> Result<(f64, f64, f64), FootprintPl
     }
 }
 
+/// The first board file version (KiCad 10.99's `FIRST_FP_AFFINE_TRANSFORM`)
+/// that writes a footprint's own zone outlines and `(point …)`s in the
+/// footprint's frame, as it writes its pads and graphics. Earlier files wrote
+/// them in board coordinates. A zone's `filled_polygon`s are in board
+/// coordinates in both.
+pub const FOOTPRINT_FRAME_ZONES_VERSION: u32 = 20260616;
+
+/// Whether `board`, a parsed `(kicad_pcb …)`, writes its footprints' zone
+/// outlines and points in the footprint's frame
+/// ([`FOOTPRINT_FRAME_ZONES_VERSION`]). A board without a `(version …)` is
+/// read as an older one.
+pub fn footprint_zones_in_footprint_frame(board: &SexpNode) -> bool {
+    board
+        .find_f64("version")
+        .is_some_and(|version| version >= f64::from(FOOTPRINT_FRAME_ZONES_VERSION))
+}
+
 /// Which side the footprint's own `(layer …)` puts it on. A footprint layer
 /// is always `F.Cu` or `B.Cu` in KiCAD-authored files; anything else is
 /// malformed rather than a third side.

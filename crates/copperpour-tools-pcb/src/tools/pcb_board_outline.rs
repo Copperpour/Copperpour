@@ -1047,10 +1047,10 @@ fn on_edge_cuts(node: &SexpNode) -> bool {
 
 /// Where KiCad places a footprint-local point when it reads the board: turned
 /// by the footprint's angle, then moved to its position (`parsePCB_SHAPE`).
+/// The placement is `(at x y [rot])`, or KiCad 10.99's `(transform …)`.
 fn footprint_place(footprint: &SexpNode) -> Option<impl Fn(Point) -> Point + use<>> {
-    let at = footprint.find("at")?;
-    let (x, y) = (mm_to_nm(at.get_f64(1)?), mm_to_nm(at.get_f64(2)?));
-    let angle = at.get_f64(3).unwrap_or(0.0);
+    let (x, y, angle) = copperpour_sexp::board::footprint_placement(footprint).ok()?;
+    let (x, y) = (mm_to_nm(x), mm_to_nm(y));
     Some(move |(px, py): Point| {
         let (px, py) = rotate_point(px, py, angle);
         (px + x, py + y)
@@ -2208,6 +2208,14 @@ mod tests {
     const MECH1_BACK: &str = include_str!(
         "../../../copperpour-sexp/tests/fixtures/footprint_outline_kicad10/mech1_back.kicad_pcb"
     );
+    /// The same two boards re-saved by KiCad 10.99, which places a footprint
+    /// with `(transform …)` (`kicad_10_99_footprint_frame/README.md`).
+    const MECH1_ROTATED_10_99: &str = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/mech1_rotated.kicad_pcb"
+    );
+    const MECH1_BACK_10_99: &str = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/mech1_back.kicad_pcb"
+    );
     /// CURVE1 alone at (100, 100): its Edge.Cuts are a 20 mm square whose left
     /// side is a Bézier, from (90, 110) to (90, 90).
     const CURVE_OUTLINE: &str = include_str!(
@@ -2454,6 +2462,18 @@ mod tests {
             (
                 "flipped and turned",
                 MECH1_BACK,
+                (15.476298, 22.796806, 184.523701, 177.203193),
+                (97.852725, 114.118624, 121.788291, 131.862136),
+            ),
+            (
+                "turned, KiCad 10.99",
+                MECH1_ROTATED_10_99,
+                (15.476298, 22.796806, 184.523702, 177.203194),
+                (78.21171, 114.118624, 102.147274, 131.862137),
+            ),
+            (
+                "flipped and turned, KiCad 10.99",
+                MECH1_BACK_10_99,
                 (15.476298, 22.796806, 184.523701, 177.203193),
                 (97.852725, 114.118624, 121.788291, 131.862136),
             ),

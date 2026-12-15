@@ -3770,3 +3770,61 @@ fn a_kicad_saved_via_has_copper_where_kicad_flashes_it() {
         }
     }
 }
+
+#[test]
+fn a_kicad_10_99_board_reads_like_its_kicad_10_original() {
+    // KiCad 10.99 places a footprint with `(transform …)` and writes the
+    // outlines of the zones it owns in its own frame; each pair is one board
+    // saved by both (`kicad_10_99_footprint_frame/README.md`). Their fills
+    // stay in board coordinates.
+    const DIR: &str = "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame";
+    let pairs = [
+        (
+            include_str!("../../../copperpour-core/tests/fixtures/zone_stitching_footprint_keepout_kicad10.kicad_pcb"),
+            include_str!("../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/zone_stitching_footprint_keepout.kicad_pcb"),
+        ),
+        (
+            include_str!("../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/footprint_rule_areas_kicad10.kicad_pcb"),
+            include_str!("../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/footprint_rule_areas.kicad_pcb"),
+        ),
+        (
+            include_str!("../../../copperpour-sexp/tests/fixtures/pic_programmer.kicad_pcb"),
+            include_str!("../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/pic_programmer.kicad_pcb"),
+        ),
+    ];
+    for (case, (kicad10, kicad10_99)) in pairs.into_iter().enumerate() {
+        let old = saved_model(kicad10, "GND").unwrap();
+        let new = saved_model(kicad10_99, "GND").unwrap();
+        assert_eq!(old.skipped, new.skipped, "{DIR} pair {case}");
+        assert!(!old.pads.is_empty(), "pair {case}");
+        assert_eq!(old.pads.len(), new.pads.len(), "pair {case}");
+        for (a, b) in old.pads.iter().zip(&new.pads) {
+            assert_eq!(
+                (&a.reference, &a.number),
+                (&b.reference, &b.number),
+                "pair {case}"
+            );
+            assert!(
+                dist(a.center, b.center) < 1e-5,
+                "pair {case}: {a:?} / {b:?}"
+            );
+        }
+        assert_eq!(old.keepouts.len(), new.keepouts.len(), "pair {case}");
+        for (a, b) in old.keepouts.iter().zip(&new.keepouts) {
+            assert_eq!(
+                (&a.layers, a.vias, a.tracks),
+                (&b.layers, b.vias, b.tracks),
+                "pair {case}"
+            );
+            assert_eq!(a.ring.len(), b.ring.len(), "pair {case}");
+            for (p, q) in a.ring.iter().zip(&b.ring) {
+                assert!(
+                    dist(*p, *q) < 1e-5,
+                    "pair {case}: {:?} / {:?}",
+                    a.ring,
+                    b.ring
+                );
+            }
+        }
+    }
+}
