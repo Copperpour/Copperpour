@@ -26,8 +26,7 @@ use copperpour_sexp::{
     schematic::{extract_symbol_instances, read_schematic},
     writer::{
         apply_edits, direct_children_with_tag, escape_string, find_balanced_block,
-        find_block_starts, find_direct_child_blocks, read_consistent, write_atomic_if_unchanged,
-        SexpEdit,
+        find_block_starts, find_direct_child_blocks, write_atomic_if_unchanged, SexpEdit,
     },
     SchematicCommand,
 };
@@ -80,7 +79,10 @@ pub(super) async fn handle_add_component_annotation(
         ));
     }
 
-    let content = read_consistent(&sch_path)?;
+    let (content, _tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
     let expected = content.clone();
     let target = match component_target_from_source(&sch_path, &expected, &reference) {
         Ok(target) => target,
@@ -180,7 +182,10 @@ pub(super) async fn handle_group_components(
         ));
     }
 
-    let mut content = read_consistent(&sch_path)?;
+    let (mut content, _tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
     let expected = content.clone();
     let mut item_ids = Vec::new();
     let mut targets = Vec::new();
@@ -291,7 +296,10 @@ pub(super) async fn handle_update_symbols_from_library(
     let dry_run = args["dry_run"].as_bool().unwrap_or(false);
     let allow_pin_moves = args["allow_pin_moves"].as_bool().unwrap_or(false);
 
-    let (mut content, tree) = read_schematic(&sch_path)?;
+    let (mut content, tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
     let expected = content.clone();
 
     let instances = extract_symbol_instances(&tree);
@@ -465,7 +473,11 @@ pub(super) async fn handle_reset_schematic_field_positions(
     });
     let dry_run = args["dry_run"].as_bool().unwrap_or(false);
 
-    let mut sch = cse::Schematic::load(&sch_path)?;
+    let (_before_source, _tree, mut sch) = match crate::tools::load_schematic_or_refusal(&sch_path)?
+    {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
 
     // Anchors first: reading them borrows the schematic, mutating the symbols
     // borrows it again, so the lookup cannot be inlined into the loop.
@@ -604,7 +616,10 @@ pub(super) async fn handle_replace_component(
         Err(error) => return Ok(error),
     };
 
-    let mut content = read_consistent(&sch_path)?;
+    let (mut content, parsed) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
     let expected = content.clone();
 
     let blocks = find_all_symbol_instance_blocks(&content, &reference);
@@ -626,7 +641,6 @@ pub(super) async fn handle_replace_component(
             message,
         ));
     }
-    let parsed = parse_sexp(&content)?;
     let current_units: Vec<u32> = extract_symbol_instances(&parsed)
         .into_iter()
         .filter(|instance| instance.reference == reference)

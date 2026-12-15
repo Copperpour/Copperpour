@@ -53,8 +53,11 @@ pub(super) async fn handle_move_schematic_component(
         Err(error) => return Ok(error),
     };
 
-    let before_source = read_consistent(&sch_path)?;
-    let mut sch = cse::Schematic::from_source(&sch_path, before_source.clone())?;
+    let (before_source, _tree, mut sch) = match crate::tools::load_schematic_or_refusal(&sch_path)?
+    {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
     // A unit carried by two placements of the reference is refused here as an
     // ambiguous target, before anything is selected.
     let mut target = match component_target_from_source(&sch_path, &before_source, &reference) {
@@ -153,7 +156,16 @@ pub(super) async fn handle_rotate_schematic_component(
         Ok(v) => v,
         Err(e) => return Ok(e),
     };
-    let (before_source, authorization) = if autoplace {
+    let (before_source, mut sch, authorization) = if autoplace {
+        if sch_path.is_dir() {
+            return Ok(invalid_arg(
+                "schematic",
+                format!(
+                    "expected a schematic file, got a directory: '{}'",
+                    sch_path.display()
+                ),
+            ));
+        }
         match read_preview_source(args, &sch_path)? {
             Ok((source, authorization)) => {
                 if let Err(error) =
@@ -161,14 +173,18 @@ pub(super) async fn handle_rotate_schematic_component(
                 {
                     return Ok(error);
                 }
-                (source, Some(authorization))
+                let sch = cse::Schematic::from_source(&sch_path, source.clone())?;
+                (source, sch, Some(authorization))
             }
             Err(error) => return Ok(error),
         }
     } else {
-        (read_consistent(&sch_path)?, None)
+        let (source, _tree, sch) = match crate::tools::load_schematic_or_refusal(&sch_path)? {
+            Ok(loaded) => loaded,
+            Err(refusal) => return Ok(refusal),
+        };
+        (source, sch, None)
     };
-    let mut sch = cse::Schematic::from_source(&sch_path, before_source.clone())?;
     let mut target = match component_target_from_source(&sch_path, &before_source, &reference) {
         Ok(target) => target,
         Err(error) => return Ok(error.into_result()),
@@ -391,8 +407,11 @@ pub(super) async fn handle_mirror_schematic_component(
         Err(error) => return Ok(error),
     };
 
-    let before_source = read_consistent(&sch_path)?;
-    let mut sch = cse::Schematic::from_source(&sch_path, before_source.clone())?;
+    let (before_source, _tree, mut sch) = match crate::tools::load_schematic_or_refusal(&sch_path)?
+    {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
     let mut target = match component_target_from_source(&sch_path, &before_source, &reference) {
         Ok(target) => target,
         Err(error) => return Ok(error.into_result()),
@@ -555,8 +574,11 @@ pub(crate) async fn handle_move_region(
         Some(_) => return Ok(invalid_arg("include", "must be 'symbols' or 'all'")),
     };
 
-    let before_source = read_consistent(&sch_path)?;
-    let mut sch = cse::Schematic::from_source(&sch_path, before_source.clone())?;
+    let (before_source, before_tree, mut sch) =
+        match crate::tools::load_schematic_or_refusal(&sch_path)? {
+            Ok(loaded) => loaded,
+            Err(refusal) => return Ok(refusal),
+        };
 
     // Select placements by UUID, not reference. A multi-unit reference may
     // have one unit inside the rectangle and another outside; resolving the
@@ -589,7 +611,6 @@ pub(crate) async fn handle_move_region(
     }
     // The sheet as loaded, beside everything else the rigid move translated.
     let block = if rigid {
-        let before_tree = parse_sexp(&before_source)?;
         let Some(placed) = crate::tools::resolved_placed_pins_by_reference(&before_tree) else {
             return Ok(move_region_blocked(vec![
                 crate::tools::UNRESOLVED_PIN_GEOMETRY.to_owned(),

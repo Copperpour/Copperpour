@@ -19,7 +19,7 @@ use copperpour_sexp::{
     schematic::parse_at,
     writer::{
         apply_edits, block_tag, escape_string, find_block_with_leading_whitespace,
-        find_direct_child_blocks, quote_string, read_consistent, SexpEdit,
+        find_direct_child_blocks, quote_string, SexpEdit,
     },
     SchematicCommand,
 };
@@ -1149,7 +1149,10 @@ pub(super) async fn handle_edit_schematic_component(
         Err(error) => return Ok(error),
     };
 
-    let mut content = read_consistent(&sch_path)?;
+    let (mut content, _tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
     let expected = content.clone();
     let target = match component_target_from_source(&sch_path, &expected, &reference) {
         Ok(target) => target,

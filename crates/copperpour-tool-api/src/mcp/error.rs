@@ -215,9 +215,7 @@ impl ToolErrorKind {
         let given_p = given.as_ref();
         let checked_p = checked.as_ref();
         let absolute = if checked_p.is_relative() {
-            std::env::current_dir()
-                .unwrap_or_else(|_| std::path::PathBuf::from("."))
-                .join(checked_p)
+            resolve_relative_checked_path(checked_p)
         } else {
             checked_p.to_path_buf()
         };
@@ -226,6 +224,19 @@ impl ToolErrorKind {
             absolute_path: copperpour_sexp::paths::display_path(&absolute),
         }
     }
+}
+
+fn resolve_relative_checked_path(checked_p: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    if matches!(
+        checked_p.components().next(),
+        Some(std::path::Component::Prefix(_))
+    ) {
+        return std::path::absolute(checked_p).unwrap_or_else(|_| checked_p.to_path_buf());
+    }
+    std::env::current_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+        .join(checked_p)
 }
 
 /// Structured recovery guidance attached to runtime IPC failures and
@@ -495,5 +506,18 @@ mod tests {
             with_checked_json["absolute_path"],
             cwd.join(checked_rel).display().to_string()
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_not_found_resolves_a_drive_relative_path() {
+        let submitted = "C:missing.kicad_sch";
+        let err = ToolErrorKind::file_not_found(submitted);
+        let body = serde_json::to_value(&err).unwrap();
+        assert_eq!(body["kind"], "file_not_found", "{body}");
+        assert_eq!(body["path"], submitted, "{body}");
+        let absolute = std::path::Path::new(body["absolute_path"].as_str().unwrap());
+        assert!(absolute.is_absolute(), "{body}");
+        assert!(absolute.ends_with("missing.kicad_sch"), "{body}");
     }
 }
