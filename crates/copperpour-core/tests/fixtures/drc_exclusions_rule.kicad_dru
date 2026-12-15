@@ -1,0 +1,4 @@
+(version 1)
+(rule "accepted dangling vias"
+	(constraint via_dangling)
+	(severity exclusion))

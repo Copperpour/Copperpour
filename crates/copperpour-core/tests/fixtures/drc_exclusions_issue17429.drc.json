@@ -1,0 +1,267 @@
+{
+    "$schema": "https://schemas.kicad.org/drc.v1.json",
+    "coordinate_units": "mm",
+    "date": "2026-12-15T03:01:27",
+    "ignored_checks": [
+        {
+            "description": "Footprint has no courtyard defined",
+            "key": "missing_courtyard"
+        },
+        {
+            "description": "Track endpoint not centered on via",
+            "key": "track_not_centered_on_via"
+        },
+        {
+            "description": "Tuning profile track geometries",
+            "key": "tuning_profile_track_geometries"
+        },
+        {
+            "description": "Footprint doesn't match symbol's footprint filters",
+            "key": "footprint_filters_mismatch"
+        },
+        {
+            "description": "PTH inside courtyard",
+            "key": "pth_inside_courtyard"
+        },
+        {
+            "description": "NPTH inside courtyard",
+            "key": "npth_inside_courtyard"
+        }
+    ],
+    "included_severities": [
+        "exclusion"
+    ],
+    "kicad_version": "10.0.8",
+    "schematic_parity": [],
+    "source": "issue17429.kicad_pcb",
+    "unconnected_items": [
+        {
+            "comment": "",
+            "description": "Missing connection between items",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Track [MODULE0_INPUT1_BIAS_ELEC] on F.Cu - hs signal, length 1.1600 mm",
+                    "pos": {
+                        "x": 119.7,
+                        "y": 154.6
+                    },
+                    "uuid": "69b8910c-2ead-48f4-9358-4be4a4a0663e"
+                },
+                {
+                    "description": "Pad 88 [MODULE0_INPUT1_BIAS_ELEC] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 115.46,
+                        "y": 154.6
+                    },
+                    "uuid": "539d8a1e-5e53-4252-9a33-1eb2c9717a4b"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "comment": "",
+            "description": "Missing connection between items",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Pad 66 [MODULE0_INPUT1_IN5P] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 115.46,
+                        "y": 159.0
+                    },
+                    "uuid": "c499cbd3-757a-430e-87d3-a756efb0a9e1"
+                },
+                {
+                    "description": "Pad 65 [MODULE0_INPUT1_IN5P] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 118.54,
+                        "y": 159.0
+                    },
+                    "uuid": "113054e2-9827-4c9f-a8ee-9dead8ac7000"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "comment": "",
+            "description": "Missing connection between items",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Pad 21 [MODULE0_INPUT0_IN2P] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 118.54,
+                        "y": 167.8
+                    },
+                    "uuid": "18383a8f-1c88-4048-a569-5b451205ef1b"
+                },
+                {
+                    "description": "Pad 22 [MODULE0_INPUT0_IN2P] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 115.46,
+                        "y": 167.8
+                    },
+                    "uuid": "7b6f65aa-a6ef-4d88-846e-ab5554f66cf5"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "comment": "",
+            "description": "Missing connection between items",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Pad 69 [MODULE0_INPUT1_IN4P] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 118.54,
+                        "y": 158.2
+                    },
+                    "uuid": "e3fa1053-01eb-44fc-ac99-4eb5213cc1c6"
+                },
+                {
+                    "description": "Pad 70 [MODULE0_INPUT1_IN4P] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 115.46,
+                        "y": 158.2
+                    },
+                    "uuid": "37cf6650-5126-4e82-96b5-7b3248554d42"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "comment": "",
+            "description": "Missing connection between items",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Pad 78 [MODULE0_INPUT1_IN2P] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 115.46,
+                        "y": 156.6
+                    },
+                    "uuid": "a9d1c759-1046-48f9-b63f-9ed98e2e4b44"
+                },
+                {
+                    "description": "Pad 77 [MODULE0_INPUT1_IN2P] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 118.54,
+                        "y": 156.6
+                    },
+                    "uuid": "3849f54e-dedf-435c-94cc-89af7c496ef6"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "comment": "",
+            "description": "Missing connection between items",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Pad 85 [MODULE0_INPUT1_REF_ELEC] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 118.54,
+                        "y": 155.0
+                    },
+                    "uuid": "a4b154d8-d627-465a-815f-4bdefeb2e998"
+                },
+                {
+                    "description": "Pad 86 [MODULE0_INPUT1_REF_ELEC] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 115.46,
+                        "y": 155.0
+                    },
+                    "uuid": "3eab64eb-a1f0-434d-968b-cd0f04f08b5b"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "comment": "",
+            "description": "Missing connection between items",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Pad 58 [MODULE0_INPUT1_IN7P] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 115.46,
+                        "y": 160.6
+                    },
+                    "uuid": "a43bc51b-2e51-4437-9119-99b211931461"
+                },
+                {
+                    "description": "Pad 57 [MODULE0_INPUT1_IN7P] of J1 on F.Cu - hs signal",
+                    "pos": {
+                        "x": 118.54,
+                        "y": 160.6
+                    },
+                    "uuid": "458f746a-f5fa-4af9-acef-11306ffa2c15"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        }
+    ],
+    "violations": [
+        {
+            "comment": "",
+            "description": "Annular width (board setup constraints min annular width 0.1016 mm; actual 0.0508 mm)",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Via [<no net>] on F.Cu - hs signal - B.Cu - signal",
+                    "pos": {
+                        "x": 113.6,
+                        "y": 162.6
+                    },
+                    "uuid": "0b294af6-acbd-4af5-bc04-2b77ebed6abc"
+                }
+            ],
+            "severity": "error",
+            "type": "annular_width"
+        },
+        {
+            "comment": "",
+            "description": "Annular width (board setup constraints min annular width 0.1016 mm; actual 0.0508 mm)",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Via [<no net>] on F.Cu - hs signal - B.Cu - signal",
+                    "pos": {
+                        "x": 113.596405,
+                        "y": 160.1818
+                    },
+                    "uuid": "1503dbdb-28b2-4a5a-8b2d-94a0f105210d"
+                }
+            ],
+            "severity": "error",
+            "type": "annular_width"
+        },
+        {
+            "comment": "",
+            "description": "Annular width (board setup constraints min annular width 0.1016 mm; actual 0.0508 mm)",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Via [<no net>] on F.Cu - hs signal - B.Cu - signal",
+                    "pos": {
+                        "x": 113.6,
+                        "y": 167.3818
+                    },
+                    "uuid": "1e762f2a-8588-4178-953c-7a12b91d5a39"
+                }
+            ],
+            "severity": "error",
+            "type": "annular_width"
+        }
+    ]
+}

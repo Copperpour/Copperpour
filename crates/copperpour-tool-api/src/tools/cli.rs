@@ -270,6 +270,12 @@ pub struct DrcViolation {
     /// violations sharing a rule, a description and a first position differ
     /// nowhere else.
     pub items: Vec<ReportItem>,
+    /// The comment stored with the project's DRC exclusion when KiCad reports
+    /// the finding as excluded (`"excluded": true`, `include/rc_json_schema.h`),
+    /// which it does only when asked with `--severity-exclusions`; empty for a
+    /// finding a custom rule of severity `exclusion` excludes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusion_comment: Option<String>,
 }
 
 /// Everything `kicad-cli pcb drc` reports, not just the part this tool used to
@@ -1253,7 +1259,7 @@ fn parse_item_pos(item: &serde_json::Value) -> Option<ReportPos> {
 /// KiCAD 10: `pcb drc --output <path> --format json --schematic-parity
 /// [--refill-zones] <input>`
 pub async fn run_drc(cli: &str, pcb: &Path, refill_zones: bool) -> Result<DrcReport> {
-    run_drc_with(cli, pcb, refill_zones, false).await
+    run_drc_with(cli, pcb, refill_zones, false, false).await
 }
 
 /// [`run_drc`], optionally without the project's `creepage` constraints.
@@ -1267,11 +1273,16 @@ pub async fn run_drc(cli: &str, pcb: &Path, refill_zones: bool) -> Result<DrcRep
 /// source project is never modified. The report says `creepage_skipped`.
 /// Nothing changes when the project has no creepage constraint, or on a
 /// platform without symbolic links (the full DRC runs).
+///
+/// With `excluded_only`, the report holds only the findings the project's DRC
+/// exclusions or a custom rule of severity `exclusion` exclude, each with its
+/// `exclusion_comment`, and no others.
 pub async fn run_drc_with(
     cli: &str,
     pcb: &Path,
     refill_zones: bool,
     skip_creepage: bool,
+    excluded_only: bool,
 ) -> Result<DrcReport> {
     let view = if skip_creepage {
         creepage_free_view(pcb)?
@@ -1281,7 +1292,8 @@ pub async fn run_drc_with(
     let checked_pcb = view
         .as_ref()
         .map_or_else(|| pcb.to_path_buf(), |(_, path)| path.clone());
-    let mut report = run_drc_checking(cli, pcb, &checked_pcb, pcb, refill_zones).await?;
+    let mut report =
+        run_drc_checking(cli, pcb, &checked_pcb, pcb, refill_zones, excluded_only).await?;
     report.creepage_skipped = view.is_some();
     drop(view);
     Ok(report)
@@ -1321,7 +1333,8 @@ pub async fn run_drc_as_project(
     #[cfg(unix)]
     let mut report = {
         let (view, checked) = project_view(project_board, candidate, rules.as_deref())?;
-        let report = run_drc_checking(cli, candidate, &checked, project_board, false).await?;
+        let report =
+            run_drc_checking(cli, candidate, &checked, project_board, false, false).await?;
         drop(view);
         report
     };
@@ -1374,7 +1387,7 @@ async fn run_drc_in_copied_view(
         )?,
     }
     let left_out = copy_schematic_hierarchy(project_board, view.path())?;
-    let mut report = run_drc_checking(cli, candidate, &board, project_board, false).await?;
+    let mut report = run_drc_checking(cli, candidate, &board, project_board, false, false).await?;
     if let Some(reason) = left_out {
         report.schematic_parity = None;
         report.schematic_parity_diagnostic = Some(format!(
@@ -1506,6 +1519,7 @@ async fn run_drc_checking(
     checked_pcb: &Path,
     parity_board: &Path,
     refill_zones: bool,
+    excluded_only: bool,
 ) -> Result<DrcReport> {
     let report_dir = tempfile::Builder::new()
         .prefix("copperpour-drc-report-")
@@ -1519,6 +1533,7 @@ async fn run_drc_checking(
                 .to_str()
                 .context("temporary DRC path is not UTF-8")?,
             refill_zones,
+            excluded_only,
             checked_pcb.to_str().context("board path is not UTF-8")?,
         );
         let output = run_cli_captured(cli, &args, long_timeout()).await?;
@@ -1757,7 +1772,12 @@ pub fn strip_creepage_constraints(dru: &str) -> Option<String> {
 /// the `schematic_parity` key, as an empty array, so the parser read "never
 /// asked" as "checked, none found" and a board whose footprints disagreed with
 /// its schematic in 129 places reported parity `0` (#516).
-fn drc_args<'a>(out_path: &'a str, refill_zones: bool, pcb: &'a str) -> Vec<&'a str> {
+fn drc_args<'a>(
+    out_path: &'a str,
+    refill_zones: bool,
+    excluded_only: bool,
+    pcb: &'a str,
+) -> Vec<&'a str> {
     let mut args = vec![
         "pcb",
         "drc",
@@ -1769,6 +1789,10 @@ fn drc_args<'a>(out_path: &'a str, refill_zones: bool, pcb: &'a str) -> Vec<&'a 
     ];
     if refill_zones {
         args.push("--refill-zones");
+    }
+    // Asked alone, it selects the excluded findings and drops every other one.
+    if excluded_only {
+        args.push("--severity-exclusions");
     }
     args.push(pcb);
     args
@@ -1889,6 +1913,11 @@ fn parse_drc_report(raw: &serde_json::Value) -> Result<DrcReport> {
                         .collect::<Option<_>>()?,
                     None => Vec::new(),
                 };
+                let exclusion_comment = if v["excluded"] == true {
+                    Some(v["comment"].as_str()?.to_string())
+                } else {
+                    None
+                };
                 Some(DrcViolation {
                     severity: severity.to_string(),
                     description: v["description"].as_str().unwrap_or("").to_string(),
@@ -1897,6 +1926,7 @@ fn parse_drc_report(raw: &serde_json::Value) -> Result<DrcReport> {
                     // has no `pos` of its own.
                     pos: items.iter().find_map(|item| item.pos),
                     items,
+                    exclusion_comment,
                 })
             })
             .collect()
@@ -3179,8 +3209,13 @@ mod drc_parse_tests {
     /// this pins it at the argv level, where it disappeared.
     #[test]
     fn drc_always_asks_kicad_for_schematic_parity() {
-        for refill in [false, true] {
-            let args = drc_args("/out/board.drc.json", refill, "/in/board.kicad_pcb");
+        for (refill, excluded_only) in [(false, false), (true, false), (false, true)] {
+            let args = drc_args(
+                "/out/board.drc.json",
+                refill,
+                excluded_only,
+                "/in/board.kicad_pcb",
+            );
             let flag = args
                 .iter()
                 .position(|argument| *argument == "--schematic-parity")
@@ -3189,6 +3224,7 @@ mod drc_parse_tests {
             assert_eq!(args.last(), Some(&"/in/board.kicad_pcb"));
             assert!(flag < args.len() - 1);
             assert_eq!(args.contains(&"--refill-zones"), refill);
+            assert_eq!(args.contains(&"--severity-exclusions"), excluded_only);
             assert_eq!(&args[..2], ["pcb", "drc"]);
         }
     }
@@ -4686,6 +4722,7 @@ mod drc_ownership_tests {
                     "description": "constructed parity item",
                     "uuid": UNKNOWN
                 }))],
+                exclusion_comment: None,
             });
         assert!(!report.schematic_parity.as_ref().unwrap().is_empty());
         enrich_drc_items(&mut report, BOARD);
@@ -5240,7 +5277,7 @@ mod creepage_view_tests {
             "run_drc_as_project must not overwrite project <board>.drc.json"
         );
 
-        let report = run_drc_with(cli.to_str().unwrap(), &board, false, true)
+        let report = run_drc_with(cli.to_str().unwrap(), &board, false, true, false)
             .await
             .unwrap();
         assert!(report.creepage_skipped);
