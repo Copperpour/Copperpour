@@ -533,6 +533,7 @@ async fn handle_apply_template(
     // Place each part at the base first, to learn its extent around its origin.
     let mut extents = Vec::new();
     let mut origin = (base_x, base_y);
+    let mut candidate = None;
     for comp in components.iter() {
         let ref_prefix = comp["ref_prefix"].as_str().unwrap_or("U");
         let lib_id = comp["lib_id"].as_str().unwrap_or("Device:R");
@@ -593,6 +594,7 @@ async fn handle_apply_template(
             extents.push(bounds.map_or((0.0, 0.0, 0.0, 0.0), |b| {
                 (b.min_x - x, b.min_y - y, b.max_x - x, b.max_y - y)
             }));
+            candidate = Some(tree);
             origin = (x, y);
             placed_targets.push((placement.uuid, reference.clone()));
             placed.push(json!({
@@ -610,13 +612,10 @@ async fn handle_apply_template(
     // Then spread them over the sheet's drawing area (#89). Nothing is
     // written yet, so a template that cannot fit is refused intact.
     let area = crate::tools::schematic_drawing_area(&sch_path, &before_tree);
-    let nets = tmpl["connections"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(template_connection_net)
-        .map(|net| net_mappings.get(net).map_or(net, String::as_str));
-    let room = label_room(nets);
+    let room = candidate.as_ref().map_or(LABEL_ROOM, |tree| {
+        let plan = plan_template_connections(tree, &tmpl, &net_mappings, ref_start);
+        label_room(plan.nets.keys().map(String::as_str))
+    });
     let spots = match template_layout(&extents, origin, area.ok(), room) {
         Ok(spots) => spots,
         Err((index, edge)) => {
@@ -862,30 +861,32 @@ fn resolve_template_endpoint(
     }
 }
 
-/// Connect the placed template parts as its connection map says.
+struct TemplateWiringPlan {
+    pins: std::collections::HashMap<String, Vec<(String, String)>>,
+    nets: std::collections::BTreeMap<String, Vec<TemplatePin>>,
+    made: Vec<serde_json::Value>,
+    unresolved: Vec<serde_json::Value>,
+}
+
+/// Resolve the template's connection map before measuring or writing its labels.
 ///
 /// Entries take four shapes: `from` a pin `to_net` a net; `from` a pin `via` a
 /// two-pin part (pin 1 on the `from` side, pin 2 on `to_net`); `from` a pin
 /// `to` another pin; and `from` an outside signal (no `.`) `to` a pin. Nets go
 /// through `net_mappings`; a net between two template pins is named after
-/// the first pin number, such as `J1_A5`. Each net is drawn with
-/// [`handle_batch_connect_to_net`](crate::tools::sch_batch::handle_batch_connect_to_net):
-/// a 2.54 mm stub and a label per pin.
-async fn wire_template_connections(
-    sch_path: &std::path::Path,
+/// the first pin number, such as `J1_A5`.
+fn plan_template_connections(
+    tree: &copperpour_sexp::SexpNode,
     tmpl: &serde_json::Value,
     net_mappings: &std::collections::HashMap<String, String>,
     ref_start: usize,
-    existing_nets: &std::collections::HashSet<String>,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<TemplateWiring> {
+) -> TemplateWiringPlan {
     use std::collections::{BTreeMap, HashMap, HashSet};
 
     let references = template_references(tmpl, ref_start);
     let placed: HashSet<&String> = references.values().collect();
-    let (_, tree) = copperpour_sexp::schematic::read_schematic(sch_path)?;
     let mut pins: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    for (instance, instance_pins) in crate::tools::placed_pins_by_reference(&tree) {
+    for (instance, instance_pins) in crate::tools::placed_pins_by_reference(tree) {
         if placed.contains(&instance.reference) {
             pins.entry(instance.reference.clone()).or_default().extend(
                 instance_pins
@@ -996,6 +997,32 @@ async fn wire_template_connections(
             }
         });
     }
+    TemplateWiringPlan {
+        pins,
+        nets,
+        made,
+        unresolved,
+    }
+}
+
+/// Draw the saved template's connections with a 2.54 mm stub and a label per pin.
+async fn wire_template_connections(
+    sch_path: &std::path::Path,
+    tmpl: &serde_json::Value,
+    net_mappings: &std::collections::HashMap<String, String>,
+    ref_start: usize,
+    existing_nets: &std::collections::HashSet<String>,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<TemplateWiring> {
+    use std::collections::{HashMap, HashSet};
+
+    let (_, tree) = copperpour_sexp::schematic::read_schematic(sch_path)?;
+    let TemplateWiringPlan {
+        pins,
+        mut nets,
+        mut made,
+        mut unresolved,
+    } = plan_template_connections(&tree, tmpl, net_mappings, ref_start);
     let mut wired: HashMap<TemplatePin, String> = HashMap::new();
     let mut wiring_errors: Vec<String> = Vec::new();
     let mut written_nets: Vec<String> = Vec::new();
@@ -2884,6 +2911,49 @@ mod tests {
         let fit: serde_json::Value =
             serde_json::from_str(&crate::tools::sch_batch::error_text(&fit)).unwrap();
         assert_eq!(fit["fits"], true, "{fit}");
+    }
+
+    #[tokio::test]
+    async fn apply_template_reserves_room_for_generated_net_labels() {
+        if !in_isolated_home(
+            "tools::templates::tests::apply_template_reserves_room_for_generated_net_labels",
+        ) {
+            return;
+        }
+        let (_dir, schematic) = wiring_fixture();
+        let before = std::fs::read(&schematic).unwrap();
+        std::fs::write(
+            user_templates_dir().unwrap().join("joined_resistors.json"),
+            serde_json::to_vec(&json!({
+                "id": "test_joined_resistors",
+                "components": [{"ref_prefix": "R", "lib_id": "Device:R", "quantity": 2}],
+                "connections": [{"from": "R1.1", "to": "R2.1"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let handler = crate::test_handler(ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let body = served_refusal(
+            &handler,
+            "apply_template",
+            json!({"schematic": schematic, "template_id": "test_joined_resistors",
+                "position_x": 270.51, "position_y": 100.33, "ref_start": 1000000000}),
+        )
+        .await;
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("R1000000000 (Device:R) would come too close to the frame's right edge"),
+            "{body}"
+        );
+        assert_eq!(std::fs::read(&schematic).unwrap(), before);
     }
 
     /// On a page whose drawing area cannot be read, such as a `User` size,
