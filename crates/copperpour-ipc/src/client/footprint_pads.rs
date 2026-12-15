@@ -178,7 +178,7 @@ impl KiCadIpcClient {
                 to_before.extend(extra_before);
                 Ok((to_expected, to_before))
             });
-        Ok(match settle(mutation, evidence) {
+        Ok(match settle(mutation, evidence)? {
             Settled::Applied => {
                 let placed = read?;
                 let after = before

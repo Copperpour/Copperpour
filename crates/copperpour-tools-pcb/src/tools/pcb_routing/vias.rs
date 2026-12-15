@@ -3,6 +3,7 @@
 use super::routing_preflight;
 use super::routing_zone_refill;
 use crate::mcp::error::ToolErrorKind;
+use crate::mcp::handler::ToolFailureCapture;
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::{
     get_path, invalid_arg, require_f64, require_str, with_bound_board_ipc_classified, BoardBinding,
@@ -220,8 +221,29 @@ pub(super) async fn handle_move_via(
     };
     let board_ipc = board.clone();
     let uuid_ipc = uuid.clone();
-    let outcome = ipc!(ctx, args, |c| c
-        .move_via_verified(&board_ipc, &uuid_ipc, x, y));
+    let outcome = ipc!(ctx, args, |c| {
+        match c.move_via_verified(&board_ipc, &uuid_ipc, x, y) {
+            // Readback after an acknowledged update names the short command.
+            // Transport errors name the full protobuf command instead.
+            Err(error)
+                if error
+                    .downcast_ref::<copperpour_ipc::client::IpcOutcomeUnknown>()
+                    .is_some_and(|unknown| unknown.command == "UpdateItems") =>
+            {
+                Ok(Err(error))
+            }
+            other => other.map(Ok),
+        }
+    });
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            ToolFailureCapture::ReportUncertain.apply_to_current_call();
+            return Ok(crate::tools::ipc_failure_result(
+                copperpour_ipc::IpcFailure::from_error(error),
+            ));
+        }
+    };
     match outcome {
         copperpour_ipc::IpcViaMove::NotFound => Ok(CallToolResult::error_kind(
             ToolErrorKind::StaleTarget {

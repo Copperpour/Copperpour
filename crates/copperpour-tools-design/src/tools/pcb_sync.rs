@@ -1658,6 +1658,21 @@ fn sync_board_gate_refusal(text: String) -> CallToolResult {
     let Ok(body) = serde_json::from_str::<Value>(&text) else {
         return conflict_result(text);
     };
+    // KiCad answered the board binding (`GetOpenDocuments`) with a status that
+    // says it cannot take requests yet. Only the gate's own refusal of that
+    // carries KiCad's message; the sync's refusals (`unready_refusal`) do not.
+    if let Some(status) = body["recovery"]["evidence"]["status"]
+        .as_str()
+        .filter(|status| UNREADY_STATUSES.contains(status))
+        && let Some(reason) = body["recovery"]["evidence"]["message"].as_str()
+    {
+        let (cause, advice) = unready(status);
+        let mut refusal = copperpour_ipc::PreflightRefusal::check_failed(format!(
+            "{cause}, so the sync could not identify the open board: {reason}. {advice}"
+        ));
+        refusal.kicad_status = Some(status.to_string());
+        return ipc_preflight_refusal(refusal);
+    }
     let message = match body["error"]["kind"].as_str() {
         // The commit result is handled inside the bound operation. An
         // outcome-unknown refusal from the gate therefore describes a read.
@@ -1674,20 +1689,6 @@ fn sync_board_gate_refusal(text: String) -> CallToolResult {
             )
         }
         Some("handler_error") => {
-            // KiCad answered the board binding (`GetOpenDocuments`) with a
-            // status that says it cannot take requests yet.
-            if let Some(status) = body["recovery"]["evidence"]["status"]
-                .as_str()
-                .filter(|status| UNREADY_STATUSES.contains(status))
-            {
-                let reason = body["error"]["reason"].as_str().unwrap_or_default();
-                let (cause, advice) = unready(status);
-                let mut refusal = copperpour_ipc::PreflightRefusal::check_failed(format!(
-                    "{cause}, so the sync could not identify the open board: {reason}. {advice}"
-                ));
-                refusal.kicad_status = Some(status.to_string());
-                return ipc_preflight_refusal(refusal);
-            }
             ToolFailureCapture::ReportDiagnostic.apply_to_current_call();
             body["message"].as_str().map_or(text, str::to_owned)
         }
@@ -2115,6 +2116,22 @@ fn sync_commit_failure(
             OutcomeStatus::Failed,
             ToolFailureCapture::Default,
         ),
+        // KiCad refused a command of the commit as busy or not ready and
+        // acknowledged the drop, so nothing of it stands (#1282).
+        IpcFailure::Rejected {
+            message,
+            status: Some(status),
+        } if UNREADY_STATUSES.contains(&status.as_str()) => {
+            let (cause, advice) = unready(&status);
+            let mut refusal = copperpour_ipc::PreflightRefusal::check_failed(format!(
+                "{cause} ({status}), so the sync was not applied: {message}. {advice}"
+            ));
+            refusal.kicad_status = Some(status);
+            return (
+                sync_refused(ipc_preflight_refusal(refusal), board, SYNC_LIVE_SOURCE),
+                ToolFailureCapture::Default,
+            );
+        }
         _ if update_started => (
             crate::tools::ipc_uncertain_result(failure.message()),
             OutcomeStatus::Uncertain,

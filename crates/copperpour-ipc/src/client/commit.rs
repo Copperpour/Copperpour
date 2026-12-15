@@ -160,6 +160,8 @@ impl KiCadIpcClient {
                 budget,
                 deadline: None,
             })),
+            accepted_change: self.accepted_change.clone(),
+            commit_open: std::sync::atomic::AtomicBool::new(false),
         };
         scoped.run_commit_with_reply_policy(description, operation, checked)
     }
@@ -333,7 +335,7 @@ impl KiCadIpcClient {
             anyhow::ensure!(!id.is_empty(), "KiCad returned an empty commit identifier");
             Ok(id)
         };
-        if checked {
+        let id = if checked {
             decode_id().map_err(|error| {
                 IpcOutcomeUnknown {
                     command: "BeginCommit".to_string(),
@@ -343,7 +345,10 @@ impl KiCadIpcClient {
             })
         } else {
             decode_id()
-        }
+        }?;
+        self.commit_open
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(id)
     }
 
     /// End a commit (push or drop).
@@ -385,7 +390,13 @@ impl KiCadIpcClient {
             message: message.to_string(),
             header: self.commit_header(),
         };
-        self.send_command(&cmd, "kiapi.common.commands.EndCommit")
+        let reply = self.send_command(&cmd, "kiapi.common.commands.EndCommit");
+        self.commit_open
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        if reply.is_ok() && action == kiapi::common::commands::CommitAction::CmaCommit {
+            let _ = self.accepted_change.set("EndCommit".to_string());
+        }
+        reply
     }
 
     fn end_commit_checked(
@@ -484,12 +495,20 @@ impl KiCadIpcClient {
                             "publish outcome unknown for commit {commit_id}; no blind rollback attempted"
                         ));
                     }
-                    let rollback_error = finish(CmaDrop, "").err();
-                    if let Some(rollback_error) = rollback_error {
-                        return Err(commit_error.context(IpcOutcomeUnknown {
-                            command: "EndCommit".to_string(),
-                            reason: format!("commit {commit_id}: publish failed; rollback also failed ({rollback_error:#})"),
-                        }));
+                    match finish(CmaDrop, "") {
+                        Err(rollback_error) => {
+                            return Err(commit_error.context(IpcOutcomeUnknown {
+                                command: "EndCommit".to_string(),
+                                reason: format!("commit {commit_id}: publish failed; rollback also failed ({rollback_error:#})"),
+                            }));
+                        }
+                        Ok(false)
+                            if ApiStatusError::refused_before_any_change(&commit_error)
+                                .is_some() =>
+                        {
+                            return Err(commit_error.context(unconfirmed_drop(&commit_id)));
+                        }
+                        Ok(_) => {}
                     }
                     return Err(commit_error)
                         .context("failed to publish KiCad commit; changes dropped");
@@ -522,20 +541,26 @@ impl KiCadIpcClient {
                         reason: format!("commit {commit_id}: operation failed; rollback also failed ({rollback_error:#})"),
                     })),
                 };
-                if operation_error.downcast_ref::<ItemRejection>().is_some() {
-                    if !exact_type {
-                        return Err(operation_error.context(IpcOutcomeUnknown {
-                            command: "EndCommit".into(),
-                            reason: format!(
-                                "commit {commit_id}: drop reply did not carry an EndCommitResponse"
-                            ),
-                        }));
-                    }
+                let item_rejected = operation_error.is::<ItemRejection>();
+                if !exact_type
+                    && (item_rejected
+                        || ApiStatusError::refused_before_any_change(&operation_error).is_some())
+                {
+                    return Err(operation_error.context(unconfirmed_drop(&commit_id)));
+                }
+                if item_rejected {
                     return Err(operation_error).context(ItemRejectionDropped { commit_id });
                 }
                 Err(operation_error).context("KiCad batch failed; changes dropped")
             }
         }
+    }
+}
+
+fn unconfirmed_drop(commit_id: &str) -> IpcOutcomeUnknown {
+    IpcOutcomeUnknown {
+        command: "EndCommit".into(),
+        reason: format!("commit {commit_id}: drop reply did not carry an EndCommitResponse"),
     }
 }
 

@@ -595,13 +595,16 @@ pub(super) enum Settled {
 pub(super) fn settle(
     mutation: Result<()>,
     readback: std::result::Result<(Vec<String>, Vec<String>), String>,
-) -> Settled {
-    match (mutation, readback) {
+) -> Result<Settled> {
+    Ok(match (mutation, readback) {
         (Ok(()), Ok((to_expected, _))) if to_expected.is_empty() => Settled::Applied,
         // KiCad reported an error but the board holds exactly what was asked.
         (Err(error), Ok((to_expected, _))) if to_expected.is_empty() => {
             warn!("KiCad reported an error, but the board holds the request: {error:#}");
             Settled::Applied
+        }
+        (Err(error), _) if ApiStatusError::refused_before_any_change(&error).is_some() => {
+            return Err(error);
         }
         (Err(error), Ok((_, to_before))) if to_before.is_empty() => Settled::Refused(error),
         (Ok(()), Ok((to_expected, _))) => Settled::Uncertain {
@@ -627,7 +630,7 @@ pub(super) fn settle(
                 }
             ),
         },
-    }
+    })
 }
 
 impl KiCadIpcClient {
@@ -878,7 +881,7 @@ impl KiCadIpcClient {
                 )
             })
             .map_err(|error| format!("{error:#}"));
-        Ok(match settle(mutation, evidence) {
+        Ok(match settle(mutation, evidence)? {
             Settled::Applied => IpcTextEditOutcome::Applied {
                 before,
                 after: observed.context("readback proved the edit but lost the field")?,
@@ -1093,7 +1096,7 @@ impl KiCadIpcClient {
                 (to_expected, to_before)
             })
             .map_err(|error| format!("{error:#}"));
-        Ok(match settle(mutation, evidence) {
+        Ok(match settle(mutation, evidence)? {
             Settled::Applied => IpcFootprintFieldBatchOutcome::Settled {
                 fields,
                 skipped,
@@ -1165,7 +1168,7 @@ impl KiCadIpcClient {
             })
             .map_err(|error| format!("{error:#}"));
         let observed = observed.ok();
-        Ok(match settle(mutation, evidence) {
+        Ok(match settle(mutation, evidence)? {
             Settled::Applied => IpcTextEditOutcome::Applied {
                 before,
                 after: observed.context("readback proved the edit but lost the text")?,
@@ -1469,19 +1472,19 @@ mod tests {
     fn settle_distinguishes_applied_refused_and_uncertain() {
         assert!(matches!(
             settle(Ok(()), Ok((vec![], vec!["x".into()]))),
-            Settled::Applied
+            Ok(Settled::Applied)
         ));
         assert!(matches!(
             settle(Err(anyhow::anyhow!("no")), Ok((vec!["x".into()], vec![]))),
-            Settled::Refused(_)
+            Ok(Settled::Refused(_))
         ));
         assert!(matches!(
             settle(Ok(()), Ok((vec!["x".into()], vec![]))),
-            Settled::Uncertain { .. }
+            Ok(Settled::Uncertain { .. })
         ));
         assert!(matches!(
             settle(Ok(()), Err("gone".into())),
-            Settled::Uncertain { .. }
+            Ok(Settled::Uncertain { .. })
         ));
     }
 }

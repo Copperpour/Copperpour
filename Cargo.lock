@@ -437,6 +437,7 @@ dependencies = [
  "copperpour-tools-schematic",
  "dirs",
  "jsonschema",
+ "nng",
  "prost",
  "prost-types",
  "regex",

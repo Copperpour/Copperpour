@@ -4,7 +4,9 @@
 use super::*;
 
 use crate::router::ToolRouter;
-use crate::tools::pcb_board::board_mock::{spawn_kicad_holding_items, ItemStore};
+use crate::tools::pcb_board::board_mock::{
+    spawn_kicad_holding_board_with_reply_override, spawn_kicad_holding_items, ItemStore,
+};
 use crate::tools::ServerConfig;
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::{IpcEffectiveRoutingRules, IpcRoutingRules};
@@ -73,6 +75,7 @@ fn response_json(result: &CallToolResult) -> serde_json::Value {
 struct Applied {
     result: CallToolResult,
     body: serde_json::Value,
+    reports: usize,
     /// The board path kicad-cli checked, and the rules beside it.
     checked: Option<std::path::PathBuf>,
     rules: Option<String>,
@@ -84,7 +87,11 @@ struct Applied {
 enum ItemFailure {
     None,
     Create,
-    Cleanup { acknowledge_drop: bool },
+    Cleanup {
+        acknowledge_drop: bool,
+    },
+    /// KiCad answers `AS_BUSY` to everything but the board lookup.
+    Busy,
 }
 
 /// Serves `apply_specctra_ses` on a source project whose `.kicad_dru`
@@ -329,10 +336,29 @@ async fn serve_with_manifest_edit(
             ))
         },
     );
+    let busy = matches!(failure, ItemFailure::Busy).then(|| {
+        spawn_kicad_holding_board_with_reply_override(
+            &board,
+            Vec::new(),
+            |command| {
+                (!command.type_url.ends_with("GetOpenDocuments")).then(|| {
+                    kiapi::common::ApiResponse {
+                        status: Some(kiapi::common::ApiResponseStatus {
+                            status: kiapi::common::ApiStatusCode::AsBusy as i32,
+                            error_message: "busy".into(),
+                        }),
+                        header: None,
+                        message: None,
+                    }
+                })
+            },
+            |_| None,
+        )
+    });
     let handler = crate::test_handler(ServerConfig {
         kicad_cli: cli.to_string_lossy().into_owned(),
         kicad_binary: String::new(),
-        ipc_address: server.address().to_string(),
+        ipc_address: busy.as_ref().unwrap_or(&server).address().to_string(),
         project_dir: None,
         jlcpcb_db_path: None,
         auto_load_toolsets: false,
@@ -340,6 +366,7 @@ async fn serve_with_manifest_edit(
     })
     .await
     .unwrap();
+    let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
     let mut args = json!({
         "board": board,
         "ses_path": ses,
@@ -381,10 +408,49 @@ async fn serve_with_manifest_edit(
     Applied {
         result,
         body,
+        reports: reporter.captured().len(),
         checked,
         rules: rules_seen,
         writes,
         candidate_written: candidate.exists(),
+    }
+}
+
+/// KiCad answering `AS_BUSY` before the import took any change is
+/// `plan_blocked` for the tool, with nothing sent to write (#1282).
+#[tokio::test]
+async fn a_busy_kicad_blocks_the_ses_plan_and_apply() {
+    for tool in ["plan_specctra_ses_import", "apply_specctra_ses"] {
+        let applied = serve_with_manifest_edit(
+            tool,
+            RULES,
+            Some(RULES),
+            json!({}),
+            r#"{"violations":[],"unconnected_items":[],"schematic_parity":[]}"#,
+            ItemFailure::Busy,
+            |_| {},
+            true,
+        )
+        .await;
+        assert!(applied.result.is_error, "{tool}");
+        assert_eq!(
+            applied.body["error"]["kind"], "plan_blocked",
+            "{}",
+            applied.body
+        );
+        assert_eq!(applied.body["error"]["operation"], tool);
+        assert!(
+            applied.body["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("KiCad is busy (AS_BUSY), so nothing was applied: "),
+            "{}",
+            applied.body
+        );
+        assert_eq!(applied.body["recovery"]["mutation_outcome"], "none");
+        assert_eq!(applied.reports, 0, "{tool}: {}", applied.body);
+        assert!(applied.writes.is_empty(), "{tool}");
+        assert!(applied.checked.is_none(), "{tool}");
     }
 }
 
@@ -464,6 +530,7 @@ async fn a_manifest_recording_custom_rules_is_refused_before_apply() {
     let body = &applied.body;
     assert!(applied.result.is_error, "{body}");
     assert_eq!(body["error"]["kind"], "handler_error");
+    assert_eq!(applied.reports, 1, "{body}");
     for text in [&body["message"], &body["error"]["reason"]] {
         let text = text.as_str().unwrap();
         assert!(

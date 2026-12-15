@@ -103,6 +103,9 @@ fn mock(board: &Path, commands: Arc<Mutex<Vec<String>>>, mode: &'static str) -> 
         let command = request.message.unwrap();
         let name = command.type_url.rsplit('/').next().unwrap().to_string();
         commands.lock().unwrap().push(name.clone());
+        if mode == "binding-busy" && name == "kiapi.common.commands.GetOpenDocuments" {
+            return response(None, true);
+        }
         if mode == "no-pcb-editor" && name == "kiapi.common.commands.GetOpenDocuments" {
             return kiapi::common::ApiResponse {
                 status: Some(kiapi::common::ApiResponseStatus {
@@ -173,6 +176,9 @@ fn mock(board: &Path, commands: Arc<Mutex<Vec<String>>>, mode: &'static str) -> 
                     cmd.board.unwrap(),
                     document(path.file_name().unwrap().to_str().unwrap())
                 );
+                if mode == "refill-busy" {
+                    return response(None, true);
+                }
                 if mode == "refill-fail" {
                     let mut rejected = response(None, false);
                     rejected.status.as_mut().unwrap().status =
@@ -194,6 +200,8 @@ fn mock(board: &Path, commands: Arc<Mutex<Vec<String>>>, mode: &'static str) -> 
                     rejected.status.as_mut().unwrap().status =
                         kiapi::common::ApiStatusCode::AsBadRequest as i32;
                     rejected
+                } else if mode == "save-busy" {
+                    response(None, true)
                 } else {
                     if mode != "stale" {
                         std::fs::write(&path, LIVE).unwrap();
@@ -1324,6 +1332,92 @@ fn isolated_reporter(
     ));
     handler.set_issue_reporter(reporter.clone());
     reporter
+}
+
+/// KiCad answering `AS_BUSY` to the refill or the save before either took
+/// effect is `plan_blocked` and not reported (#1282). A save refused after
+/// KiCad took the refill stays an uncertain, reported outcome.
+#[cfg(feature = "issue-reporting")]
+#[tokio::test]
+async fn a_busy_kicad_blocks_the_refill_or_sync_before_any_change() {
+    for (tool, mode, options, operation) in [
+        (
+            "refill_zones",
+            "binding-busy",
+            json!({}),
+            Some("refill_zones"),
+        ),
+        (
+            "refill_zones",
+            "refill-busy",
+            json!({}),
+            Some("refill_zones"),
+        ),
+        (
+            "get_drc_violations",
+            "binding-busy",
+            json!({"sync_live_board":true}),
+            Some("synchronize_drc_source"),
+        ),
+        (
+            "run_drc",
+            "refill-busy",
+            json!({"sync_live_board":true,"refill_zones":true}),
+            Some("synchronize_drc_source"),
+        ),
+        (
+            "run_drc",
+            "save-busy",
+            json!({"sync_live_board":true}),
+            Some("synchronize_drc_source"),
+        ),
+        (
+            "run_drc",
+            "save-busy",
+            json!({"sync_live_board":true,"refill_zones":true}),
+            None,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("clock.kicad_pcb");
+        std::fs::write(&board, OLD).unwrap();
+        let executable = cli_fixture(dir.path(), &board);
+        let server = mock(&board, Arc::new(Mutex::new(Vec::new())), mode);
+        let handler = handler(server.address(), &executable).await;
+        let reporter = isolated_reporter(&handler, dir.path());
+
+        let result = call_served(&handler, tool, &board, options.clone()).await;
+
+        assert_eq!(result["isError"], true, "{tool} {options}: {result}");
+        match operation {
+            Some(operation) => {
+                assert_eq!(result["error"]["kind"], "plan_blocked", "{result}");
+                assert_eq!(result["error"]["operation"], operation, "{result}");
+                assert!(
+                    result["message"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("KiCad is busy (AS_BUSY), so nothing was applied: "),
+                    "{result}"
+                );
+                assert_eq!(result["recovery"]["evidence"]["status"], "AS_BUSY");
+                assert_eq!(result["recovery"]["mutation_outcome"], "none");
+                assert!(reporter.list_pending().is_empty(), "{result}");
+            }
+            None => {
+                assert_eq!(result["error"]["kind"], "mutation_outcome_uncertain");
+                assert!(
+                    result["error"]["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("AS_BUSY"),
+                    "{result}"
+                );
+                assert_eq!(reporter.list_pending().len(), 1, "{result}");
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), OLD);
+    }
 }
 
 #[cfg(feature = "issue-reporting")]

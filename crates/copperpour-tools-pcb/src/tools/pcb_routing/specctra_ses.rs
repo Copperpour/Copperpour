@@ -96,6 +96,13 @@ pub(super) async fn handle_plan_specctra_ses_import(
             "mutated": false
         }))),
         Err(failure) => {
+            if let Some((status, message)) = crate::tools::unready_status(&failure) {
+                return Ok(crate::tools::ipc_unready_result(
+                    "plan_specctra_ses_import",
+                    status,
+                    message,
+                ));
+            }
             let reason = failure.message().to_string();
             Ok(CallToolResult::error_kind(
                 ToolErrorKind::HandlerError {
@@ -494,6 +501,13 @@ pub(super) async fn handle_apply_specctra_ses(
             Ok(crate::tools::ipc_failure_result(failure))
         }
         Err(failure) => {
+            if let Some((status, message)) = crate::tools::unready_status(&failure) {
+                return Ok(crate::tools::ipc_unready_result(
+                    "apply_specctra_ses",
+                    status,
+                    message,
+                ));
+            }
             let reason = failure.message().to_string();
             Ok(CallToolResult::error_kind(
                 ToolErrorKind::HandlerError {

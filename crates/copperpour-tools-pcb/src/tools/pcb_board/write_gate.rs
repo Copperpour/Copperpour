@@ -225,6 +225,22 @@ where
                 &message,
             ),
         )),
+        // KiCad turned the call away before taking any change (#1282).
+        LiveBoard::Rejected {
+            message,
+            status: Some(status),
+        } if UNREADY_STATUSES.contains(&status.as_str()) => {
+            let reason = crate::tools::unready_reason(&status, &message);
+            let mut refusal = copperpour_ipc::PreflightRefusal::check_failed(reason.clone());
+            refusal.kicad_status = Some(status.clone());
+            let kind = kind_of(&refusal)
+                .unwrap_or_else(|| preflight_refusal_kind(what, &refusal, |_, f| f.to_string()));
+            BoardWrite::Refused(CallToolResult::error_kind_with_recovery(
+                kind,
+                format!("The {what} was not written: {reason} The board file was not modified."),
+                crate::tools::ipc_recovery::for_unready(&status, &message),
+            ))
+        }
         LiveBoard::Rejected { message, status } => {
             let what_failed = if status.is_some() {
                 format!("KiCAD rejected the {what} over IPC: {message}. The board file was not modified — KiCAD is reachable and may hold this board open")
@@ -304,26 +320,7 @@ pub(crate) fn preflight_refusal_result(
     }
 }
 
-/// The statuses KiCad answers before it handles a command at all: `AS_BUSY`
-/// while a modal dialog, an interactive tool or a zone refill holds the
-/// editor, `AS_NOT_READY` while KiCad starts.
-pub const UNREADY_STATUSES: [&str; 2] = ["AS_BUSY", "AS_NOT_READY"];
-
-/// Why KiCad cannot take requests, and what the caller does about it, for one
-/// of [`UNREADY_STATUSES`].
-pub fn unready(status: &str) -> (&'static str, &'static str) {
-    if status == "AS_BUSY" {
-        (
-            "KiCad is busy",
-            "Finish the dialog, tool or zone fill that holds it, then retry.",
-        )
-    } else {
-        (
-            "KiCad is not ready",
-            "Wait until it has started, closing any startup dialog, then retry.",
-        )
-    }
-}
+pub use copperpour_tool_api::tools::{unready, UNREADY_STATUSES};
 
 /// The structured kind of a [`copperpour_ipc::PreflightRefusal`] made inside
 /// `tool`. `argument(reference, name)` is the tool's own name for argument

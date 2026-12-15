@@ -1415,6 +1415,8 @@ mod tests {
                 code: kiapi::common::ApiStatusCode::AsUnhandled as i32,
                 code_name: "AS_UNHANDLED".to_string(),
                 message: "unsupported".to_string(),
+                command: "AddToSelection".to_string(),
+                accepted_change: None,
             }));
         assert_eq!(
             extract_error_kind(&result).as_deref(),

@@ -114,7 +114,7 @@ async fn busy_kicad_and_absent_layer_are_refused_without_a_report() {
     for (case, layer, refused, status) in [
         ("busy", "F.Cu", "CreateItems", ApiStatusCode::AsBusy),
         // A KiCad that is still starting refuses the board lookup before
-        // this, and stays a reported `handler_error` (#1282). This is one
+        // this (`starting_kicad_is_refused_without_a_report`). This is one
         // that stops being ready between the lookup and the create.
         (
             "not ready mid-call",
@@ -244,11 +244,10 @@ async fn busy_kicad_and_absent_layer_are_refused_without_a_report() {
 }
 
 /// A KiCad that is still starting answers every request `AS_NOT_READY`,
-/// the board lookup first, so `add_zone` never reaches `CreateItems`:
-/// unchanged, a reported `handler_error`, as the migration note says
-/// (typing it is #1282).
+/// the board lookup first, so `add_zone` never reaches `CreateItems`: the
+/// board gate refuses it as `plan_blocked`, unreported (#1282).
 #[tokio::test]
-async fn starting_kicad_stays_a_reported_handler_error() {
+async fn starting_kicad_is_refused_without_a_report() {
     let dir = tempfile::tempdir().unwrap();
     let board = blank_board(dir.path());
     let before = std::fs::read(&board).unwrap();
@@ -277,8 +276,25 @@ async fn starting_kicad_stays_a_reported_handler_error() {
     assert_eq!(response["isError"], true, "{response}");
     let body: serde_json::Value =
         serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
-    assert_eq!(reporter.list_pending().len(), 1);
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    assert_eq!(body["error"]["operation"], "zone", "{body}");
+    let reason = body["error"]["reasons"][0].as_str().unwrap();
+    assert!(
+        reason.starts_with("KiCad is not ready (AS_NOT_READY), so nothing was applied: ")
+            && reason.ends_with("closing any startup dialog, then retry."),
+        "{body}"
+    );
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("The zone was not written: "),
+        "{body}"
+    );
+    assert_eq!(body["recovery"]["evidence"]["status"], "AS_NOT_READY");
+    assert_eq!(body["recovery"]["cause"], "kicad_not_ready");
+    assert_eq!(body["recovery"]["mutation_outcome"], "none");
+    assert!(reporter.list_pending().is_empty());
     assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert_eq!(std::fs::read(&board).unwrap(), before);
 }

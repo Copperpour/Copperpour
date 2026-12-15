@@ -325,10 +325,10 @@ pub(crate) async fn handle_update_footprints_from_library(
 
 /// The refusal for what the board gate refused before the update ran. A
 /// refusal the gate classified keeps its `error` and `recovery`, except
-/// KiCad answering that it cannot take requests yet, which is refused as
-/// `plan_blocked`. The update sent no edit, so a lost reply to the gate's
-/// read stays kindless and reportable without the gate's outcome-unknown
-/// recovery, and a rejected read reports no mutation.
+/// KiCad answering that it cannot take requests yet, which keeps the
+/// update's own `plan_blocked` wording. The update sent no edit, so a lost
+/// reply to the gate's read stays kindless and reportable without the gate's
+/// outcome-unknown recovery, and a rejected read reports no mutation.
 fn board_gate_refusal(result: CallToolResult) -> CallToolResult {
     let body = result
         .content
@@ -343,9 +343,13 @@ fn board_gate_refusal(result: CallToolResult) -> CallToolResult {
         .filter(|status| super::pcb_board::UNREADY_STATUSES.contains(status));
     let reason = body["error"]["reason"].as_str().unwrap_or_default();
     match (body["error"]["kind"].as_str(), unready) {
-        (Some("handler_error"), Some(status)) => {
-            unready_plan_blocked(status, "could not identify the open board", reason)
-        }
+        (Some("plan_blocked"), Some(status)) => unready_plan_blocked(
+            status,
+            "could not identify the open board",
+            body["recovery"]["evidence"]["message"]
+                .as_str()
+                .unwrap_or_default(),
+        ),
         (Some("ipc_outcome_unknown"), _) => {
             crate::mcp::handler::ToolFailureCapture::ReportDiagnostic.apply_to_current_call();
             let reason = reason.replace(IpcOutcomeUnknown::MUTATION_RETRY_ADVICE, "");

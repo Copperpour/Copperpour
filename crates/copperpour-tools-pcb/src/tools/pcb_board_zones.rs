@@ -1571,6 +1571,8 @@ mod tests {
                 code: kiapi::common::ApiStatusCode::AsBusy as i32,
                 code_name: "AS_BUSY".to_string(),
                 message: "editor is busy".to_string(),
+                command: "GetItems".to_string(),
+                accepted_change: None,
             })
         };
         let settled =
