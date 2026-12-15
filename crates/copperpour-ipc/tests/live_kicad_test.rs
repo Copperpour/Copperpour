@@ -99,13 +99,11 @@ fn at(node: &SexpNode) -> (f64, f64) {
     )
 }
 
+/// A footprint's saved `(x, y, rotation)`, from KiCad 10's `(at ...)` or the
+/// `(transform ...)` a KiCad 10.99 build writes, read the way the board readers do.
 fn footprint_at(node: &SexpNode) -> (f64, f64, f64) {
-    let position = node.find("at").expect("footprint has no (at ...) position");
-    (
-        position.get_f64(1).expect("invalid footprint X"),
-        position.get_f64(2).expect("invalid footprint Y"),
-        position.get_f64(3).unwrap_or(0.0),
-    )
+    copperpour_sexp::board::footprint_placement(node)
+        .unwrap_or_else(|error| panic!("unreadable footprint placement: {error}"))
 }
 
 /// Whether two angles in degrees name the same orientation modulo 360.
@@ -495,7 +493,7 @@ fn moving_and_rotating_footprint_preserves_child_geometry() {
 
     let after_tree = load_board(Path::new(&board));
     let after = footprint(&after_tree, &reference);
-    let moved_at = at(after);
+    let moved_at = footprint_at(after);
     assert!((moved_at.0 - target.0).abs() < 1e-6);
     assert!((moved_at.1 - target.1).abs() < 1e-6);
     assert_eq!(
