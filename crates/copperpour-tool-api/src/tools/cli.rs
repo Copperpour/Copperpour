@@ -1420,7 +1420,7 @@ fn copy_if_present(from: &Path, to: &Path) -> Result<()> {
 #[cfg(any(not(unix), test))]
 fn copy_schematic_hierarchy(project_board: &Path, view: &Path) -> Result<Option<String>> {
     use crate::tools::saved_hierarchy::{load_saved_hierarchy, SavedHierarchyError};
-    use copperpour_sexp::{paths::display_path, SexpNode};
+    use copperpour_sexp::paths::display_path;
     use std::path::Component;
 
     let root = std::path::absolute(parity_root_schematic(project_board))
@@ -1463,14 +1463,11 @@ fn copy_schematic_hierarchy(project_board: &Path, view: &Path) -> Result<Option<
             .find(|file| file.canonical == canonical)
             .with_context(|| format!("{} is not in the hierarchy read", path.display()))?;
         copies.insert(place.clone(), &file.content);
-        let sheetfiles = file.tree.find_all("sheet").into_iter().filter_map(|sheet| {
-            sheet
-                .find_all("property")
-                .into_iter()
-                .find(|p| p.get(1).and_then(SexpNode::as_str) == Some("Sheetfile"))
-                .and_then(|p| p.get(2))
-                .and_then(SexpNode::as_str)
-        });
+        let sheetfiles = file
+            .tree
+            .find_all("sheet")
+            .into_iter()
+            .filter_map(|sheet| sheet.property_value("Sheetfile"));
         for sheetfile in sheetfiles {
             if Path::new(sheetfile).is_absolute() {
                 continue;

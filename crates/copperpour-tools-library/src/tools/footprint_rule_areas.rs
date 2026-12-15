@@ -5,8 +5,6 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::footprint_kicad10::new_uuid;
-use crate::tools::footprint_metadata::quote_string;
 use crate::tools::{
     footprint_root_reason, invalid_arg, mm_text, read_file_or_refusal, replace_if_unchanged,
     ToolContext, ToolDef,
@@ -14,7 +12,8 @@ use crate::tools::{
 use copperpour_sexp::layers::{is_canonical_name, kicad_id};
 use copperpour_sexp::paths::display_path;
 use copperpour_sexp::writer::{
-    apply_edits, find_balanced_block, find_block_with_leading_whitespace, read_consistent, SexpEdit,
+    apply_edits, find_balanced_block, find_block_with_leading_whitespace, new_uuid, quote_string,
+    read_consistent, SexpEdit,
 };
 use copperpour_sexp::{parse_sexp, prettify, SexpNode};
 use serde::{Deserialize, Serialize};

@@ -1202,7 +1202,7 @@ fn apply_file(
     let uuids: Vec<String> = plan
         .keepouts
         .iter()
-        .map(|_| super::footprint_kicad10::new_uuid())
+        .map(|_| copperpour_sexp::writer::new_uuid())
         .collect();
     let blocks: String = plan
         .keepouts

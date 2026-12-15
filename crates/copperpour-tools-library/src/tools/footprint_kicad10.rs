@@ -6,6 +6,7 @@
 
 use crate::tools::mm_text;
 use copperpour_ipc::builders::mm_to_nm;
+use copperpour_sexp::writer::{new_uuid, quote_string};
 use std::cmp::Ordering;
 
 /// The footprint format KiCad 10.0.8 writes (`SEXPR_BOARD_FILE_VERSION`).
@@ -179,11 +180,6 @@ impl Graphic {
     }
 }
 
-/// A new item UUID, as KiCad gives a new item.
-pub fn new_uuid() -> String {
-    uuid::Uuid::new_v4().to_string()
-}
-
 /// A footprint field as KiCad writes it (`PCB_IO_KICAD_SEXPR::format( const
 /// PCB_FIELD* )`): position with its angle, layer, visibility, then the font and any justification.
 pub fn field_sexp(
@@ -201,8 +197,8 @@ pub fn field_sexp(
     };
     format!(
         "(property {} {} (at {} {} 0) (layer \"{layer}\"){} (uuid \"{}\") (effects (font {font}){justify}))",
-        super::footprint_metadata::quote_string(name),
-        super::footprint_metadata::quote_string(text),
+        quote_string(name),
+        quote_string(text),
         mm(at.0),
         mm(at.1),
         if hidden { " (hide yes)" } else { "" },

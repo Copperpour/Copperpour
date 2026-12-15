@@ -4,9 +4,8 @@
 
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::footprint_metadata::quote_string;
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
-use copperpour_sexp::writer::find_direct_child_blocks;
+use copperpour_sexp::writer::{find_direct_child_blocks, quote_string};
 use copperpour_sexp::{parse_sexp, SexpError, SexpNode};
 use serde_json::json;
 use std::path::{Path, PathBuf};

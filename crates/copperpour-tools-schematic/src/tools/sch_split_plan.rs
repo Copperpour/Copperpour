@@ -251,12 +251,6 @@ fn uuid_of(node: &SexpNode) -> Option<String> {
     node.find_str("uuid").map(str::to_owned)
 }
 
-fn at_of(node: &SexpNode) -> Option<(f64, f64)> {
-    let at = node.find("at")?;
-    let (x, y) = (at.get_f64(1)?, at.get_f64(2)?);
-    (x.is_finite() && y.is_finite()).then_some((x, y))
-}
-
 fn blocked(reason: impl Into<String>) -> CallToolResult {
     let reason = reason.into();
     CallToolResult::error_kind(
@@ -732,7 +726,11 @@ pub(super) fn analyze(
     for sheet in tree.find_all("sheet") {
         for pin in sheet.find_all("pin") {
             check_name(pin, "sheet pin")?;
-            exits.push(at_of(pin).ok_or_else(|| blocked("Cannot resolve a sheet pin position."))?);
+            exits.push(
+                pin.find("at")
+                    .and_then(SexpNode::finite_pair)
+                    .ok_or_else(|| blocked("Cannot resolve a sheet pin position."))?,
+            );
         }
     }
     let mut drawn_exits = BTreeSet::new();
@@ -966,7 +964,10 @@ pub(super) fn analyze(
     for kind in ["label", "global_label", "hierarchical_label"] {
         for node in tree.find_all(kind) {
             let uuid = uuid_of(node).ok_or_else(|| blocked("A saved label has no UUID."))?;
-            let (x, y) = at_of(node).ok_or_else(|| blocked("Cannot resolve a label position."))?;
+            let (x, y) = node
+                .find("at")
+                .and_then(SexpNode::finite_pair)
+                .ok_or_else(|| blocked("Cannot resolve a label position."))?;
             if boundary_roots.contains(&nets.root_at(x, y)) {
                 boundary_labels.push(uuid);
             } else if island_kind(&drawn.root_at(x, y)) == "block" {
@@ -978,8 +979,10 @@ pub(super) fn analyze(
         for node in tree.find_all(kind) {
             let uuid =
                 uuid_of(node).ok_or_else(|| blocked(format!("A saved {kind} has no UUID.")))?;
-            let at =
-                at_of(node).ok_or_else(|| blocked(format!("Cannot resolve a {kind} position.")))?;
+            let at = node
+                .find("at")
+                .and_then(SexpNode::finite_pair)
+                .ok_or_else(|| blocked(format!("Cannot resolve a {kind} position.")))?;
             if island_kind(&drawn.root_at(at.0, at.1)) == "block" {
                 selection.entry(key).or_default().push(uuid);
             }

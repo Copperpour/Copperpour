@@ -81,6 +81,23 @@ impl SexpNode {
     pub fn find_f64(&self, tag: &str) -> Option<f64> {
         self.find(tag)?.get(1)?.as_str()?.parse().ok()
     }
+
+    /// The value of the first direct `(property "name" "value" …)` child
+    /// named `name`.
+    pub fn property_value(&self, name: &str) -> Option<&str> {
+        self.find_all("property")
+            .into_iter()
+            .find(|property| property.get(1).and_then(SexpNode::as_str) == Some(name))?
+            .get(2)?
+            .as_str()
+    }
+
+    /// `(tag x y …)` as a finite coordinate pair, or `None` when either is
+    /// missing, not a number or not finite.
+    pub fn finite_pair(&self) -> Option<(f64, f64)> {
+        let (x, y) = (self.get_f64(1)?, self.get_f64(2)?);
+        (x.is_finite() && y.is_finite()).then_some((x, y))
+    }
 }
 
 // ─── Parser ───────────────────────────────────────────────────────────────────

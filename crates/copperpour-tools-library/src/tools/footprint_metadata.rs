@@ -6,7 +6,7 @@ use crate::tools::solder_margins::{self, Margin, Setting};
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_sexp::writer::{
     apply_edits, edits_as_written_into, find_balanced_block, find_block_with_leading_whitespace,
-    find_direct_child_blocks, write_atomic_if_unchanged, SexpEdit,
+    find_direct_child_blocks, quote_string, write_atomic_if_unchanged, SexpEdit,
 };
 use serde_json::json;
 use std::path::Path;
@@ -564,23 +564,6 @@ pub fn indent_before(source: &str, offset: usize) -> Option<String> {
         .chars()
         .all(|character| matches!(character, ' ' | '\t'))
         .then(|| indent.to_string())
-}
-
-pub fn quote_string(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len() + 2);
-    escaped.push('"');
-    for character in value.chars() {
-        match character {
-            '\\' => escaped.push_str("\\\\"),
-            '"' => escaped.push_str("\\\""),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
-            other => escaped.push(other),
-        }
-    }
-    escaped.push('"');
-    escaped
 }
 
 fn invalid(field: &str, reason: impl Into<String>) -> MetadataError {

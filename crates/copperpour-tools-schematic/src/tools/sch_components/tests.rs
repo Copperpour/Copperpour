@@ -2315,11 +2315,7 @@ async fn update_symbols_from_library_embeds_a_symbol_the_sheet_lacks() {
         .into_iter()
         .find(|s| s.get(1).and_then(|n| n.as_str()) == Some("Device:R"))
         .unwrap();
-    let value = resistor
-        .find_all("property")
-        .into_iter()
-        .find(|p| p.get(1).and_then(|n| n.as_str()) == Some("Value"))
-        .and_then(|p| p.get(2).and_then(|n| n.as_str()));
+    let value = resistor.property_value("Value");
     assert_eq!(value, Some("WIDENED"), "{after}");
     let names = embedded_names(&after);
     assert_eq!(

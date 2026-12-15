@@ -1510,6 +1510,30 @@ pub fn find_enclosing_direct_child_block(
         .find(|&(start, end)| start <= pos && end > pos)
 }
 
+// ─── Strings ──────────────────────────────────────────────────────────────────
+
+/// `value` escaped for a quoted S-expression string: backslash, double quote,
+/// newline, carriage return and tab.
+pub fn escape_string(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+/// `value` as a quoted S-expression string, escaped by [`escape_string`].
+pub fn quote_string(value: &str) -> String {
+    format!("\"{}\"", escape_string(value))
+}
+
 // ─── UUID Generation ─────────────────────────────────────────────────────────
 
 /// Generate a new KiCAD-compatible UUID string.

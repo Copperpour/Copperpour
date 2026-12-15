@@ -269,8 +269,8 @@ pub fn symbol_box<'a>(
                     continue;
                 }
                 let point = |node: &SexpNode| {
-                    let (x, y) = (node.get_f64(1)?, node.get_f64(2)?);
-                    (x.is_finite() && y.is_finite()).then(|| transform_pin(x, y, transform))
+                    let (x, y) = node.finite_pair()?;
+                    Some(transform_pin(x, y, transform))
                 };
                 let draw_points = match item.head() {
                     Some("rectangle") => ["start", "end"]

@@ -24,12 +24,12 @@
 //! instance, which `annotate_schematic` and `edit_schematic_component` do.
 
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::footprint_metadata::{indent_before, quote_string};
+use crate::tools::footprint_metadata::indent_before;
 use crate::tools::symbol_fields::{header, symbol_properties};
 use crate::tools::{find_all_symbol_instance_blocks, invalid_arg};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::geometry::{transform_pin, PinTransform};
-use copperpour_sexp::writer::{apply_edits, find_direct_child_blocks, SexpEdit};
+use copperpour_sexp::writer::{apply_edits, find_direct_child_blocks, quote_string, SexpEdit};
 use copperpour_sexp::{parse_sexp, schematic::parse_at, SexpNode};
 use std::collections::BTreeMap;
 

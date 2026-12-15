@@ -8,7 +8,6 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
-use crate::tools::footprint_metadata::quote_string;
 use crate::tools::library::skip_sexp_token;
 use crate::tools::sch_annotate::opt_bool;
 use crate::tools::sch_connectivity::{
@@ -23,7 +22,9 @@ use copperpour_sexp::schematic::{
     extract_lib_pins_for_unit, extract_symbol_instances, extract_wires, find_lib_symbol, parse_at,
     Label, LabelKind,
 };
-use copperpour_sexp::writer::{apply_edits, direct_children_with_tag, find_direct_child_blocks};
+use copperpour_sexp::writer::{
+    apply_edits, direct_children_with_tag, find_direct_child_blocks, quote_string,
+};
 use copperpour_sexp::{parse_sexp, read_consistent, FileTransition, SexpEdit, SexpNode};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -108,74 +109,10 @@ fn brace_depth(text: &str) -> usize {
 /// (`${…}`) are kept as written. A name nested deeper than
 /// [`MAX_BRACE_DEPTH`] is returned as it is.
 pub(super) fn unescaped(source: &str) -> String {
-    let chars: Vec<char> = source.chars().collect();
-    if chars.len() <= 2 || brace_depth(source) > MAX_BRACE_DEPTH {
+    if brace_depth(source) > MAX_BRACE_DEPTH {
         return source.to_string();
     }
-    let mut out = String::with_capacity(source.len());
-    let mut ch = '\0';
-    let mut i = 0;
-    while i < chars.len() {
-        let prev = ch;
-        ch = chars[i];
-        if ch != '{' {
-            out.push(ch);
-            i += 1;
-            continue;
-        }
-        let mut token = String::new();
-        let mut depth = 1;
-        let mut terminated = false;
-        i += 1;
-        while i < chars.len() {
-            ch = chars[i];
-            if ch == '{' {
-                depth += 1;
-            } else if ch == '}' {
-                depth -= 1;
-            }
-            if depth <= 0 {
-                terminated = true;
-                break;
-            }
-            token.push(ch);
-            i += 1;
-        }
-        let replacement = match token.as_str() {
-            _ if !terminated => {
-                out.push('{');
-                out.push_str(&unescaped(&token));
-                i += 1;
-                continue;
-            }
-            _ if matches!(prev, '$' | '~' | '^' | '_') => None,
-            "dblquote" => Some("\""),
-            "quote" => Some("'"),
-            "lt" => Some("<"),
-            "gt" => Some(">"),
-            "backslash" => Some("\\"),
-            "slash" => Some("/"),
-            "bar" => Some("|"),
-            "comma" => Some(","),
-            "colon" => Some(":"),
-            "space" => Some(" "),
-            "dollar" => Some("$"),
-            "tab" => Some("\t"),
-            "return" => Some("\n"),
-            "brace" => Some("{"),
-            _ => None,
-        };
-        match replacement {
-            Some(text) => out.push_str(text),
-            None => {
-                out.push('{');
-                out.push_str(&unescaped(&token));
-                out.push('}');
-            }
-        }
-        i += 1;
-    }
-    out
+    copperpour_sexp::text_bounds::unescape(source)
 }
 
 fn is_format_marker(c: char) -> bool {
@@ -611,10 +548,7 @@ fn read_contents(content: &str, tree: &SexpNode) -> Result<SheetContents, String
                 });
             }
             let name = node
-                .find_all("property")
-                .into_iter()
-                .find(|p| p.get(1).and_then(SexpNode::as_str) == Some("Sheetname"))
-                .and_then(|p| p.get(2).and_then(SexpNode::as_str))
+                .property_value("Sheetname")
                 .unwrap_or_default()
                 .to_string();
             sheets.push(SheetBlock {

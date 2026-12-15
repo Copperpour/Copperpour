@@ -168,7 +168,7 @@ pub(super) fn board_zones_and_rule_areas(
 ) -> Result<(Vec<CopperZoneModel>, Vec<RuleAreaModel>)> {
     for footprint in tree.find_all("footprint") {
         if !footprint.find_all("zone").is_empty() {
-            let reference = property_value(footprint, "Reference").unwrap_or("?");
+            let reference = footprint.property_value("Reference").unwrap_or("?");
             bail!("unsupported routing profile: footprint {reference} contains a zone");
         }
     }
@@ -486,7 +486,8 @@ pub(super) fn footprints(
         if footprint.find("clearance").is_some() {
             bail!("unsupported first routing profile: footprint has a local clearance override");
         }
-        let reference = property_value(footprint, "Reference")
+        let reference = footprint
+            .property_value("Reference")
             .filter(|value| !value.is_empty())
             .context("footprint has no Reference property")?
             .to_string();
@@ -989,14 +990,6 @@ fn resolve_net(net: &SexpNode, table: &BTreeMap<String, String>) -> Option<Strin
     // KiCad 10 stores the net name directly as `(net "NAME")`. Older board
     // files used `(net id "NAME")`, handled by the branch above.
     (!value.is_empty()).then(|| value.to_string())
-}
-
-fn property_value<'a>(node: &'a SexpNode, property_name: &str) -> Option<&'a str> {
-    node.find_all("property")
-        .into_iter()
-        .find(|property| property.get(1).and_then(SexpNode::as_str) == Some(property_name))?
-        .get(2)?
-        .as_str()
 }
 
 /// KiCad omits `(padstack ...)` for a normal padstack. Any other mode can give

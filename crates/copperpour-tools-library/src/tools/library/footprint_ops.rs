@@ -9,8 +9,8 @@ use copperpour_ipc::builders::mm_to_nm;
 use copperpour_sexp::bounds::{pad_bbox, Bbox};
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
 use copperpour_sexp::writer::{
-    apply_edits, edits_as_written_into, find_direct_child_blocks, write_atomic_if_unchanged,
-    SexpEdit,
+    apply_edits, edits_as_written_into, find_direct_child_blocks, new_uuid, quote_string,
+    write_atomic_if_unchanged, SexpEdit,
 };
 use serde_json::json;
 
@@ -186,7 +186,7 @@ pub fn build_model_sexp(args: &serde_json::Value) -> String {
     };
     format!(
         "(model {} (offset (xyz {})) (scale (xyz {})) (rotate (xyz {})))",
-        crate::tools::footprint_metadata::quote_string(path),
+        quote_string(path),
         xyz("offset", 0.0),
         xyz("scale", 1.0),
         xyz("rotate", 0.0)
@@ -868,7 +868,7 @@ pub async fn create_footprint_with_source(
         // The children in the order KiCad's pad writer prints them.
         let sexp = format!(
             "(pad {} {} {} {} (size {} {}) {} {} {} {} {} {}",
-            crate::tools::footprint_metadata::quote_string(&number),
+            quote_string(&number),
             pad_type,
             shape,
             at,
@@ -931,15 +931,14 @@ pub async fn create_footprint_with_source(
     // (`PCB_IO_KICAD_SEXPR::format( const FOOTPRINT* )`), graphics and pads
     // sorted as `FOOTPRINT::cmp_drawings` and `cmp_pads` sort them, then laid
     // out by its `Prettify` pass (#711).
-    let quote = crate::tools::footprint_metadata::quote_string;
     let mut text = format!(
         "(footprint {} (version {}) (generator \"copperpour\") (generator_version \"10.0\") \
          (layer \"F.Cu\")",
-        quote(name),
+        quote_string(name),
         footprint_kicad10::FOOTPRINT_VERSION
     );
     if !description.is_empty() {
-        text.push_str(&format!(" (descr {})", quote(description)));
+        text.push_str(&format!(" (descr {})", quote_string(description)));
     }
     let (reference_at, value_at) = outlines
         .as_ref()
@@ -984,7 +983,7 @@ pub async fn create_footprint_with_source(
     graphics.sort_by(|a, b| a.kicad_order(b));
     for graphic in &graphics {
         text.push(' ');
-        text.push_str(&graphic.sexp(&footprint_kicad10::new_uuid()));
+        text.push_str(&graphic.sexp(&new_uuid()));
     }
     let nm = mm_to_nm;
     pads.sort_by(|a, b| {
@@ -995,11 +994,7 @@ pub async fn create_footprint_with_source(
             .then(a.shape_order.cmp(&b.shape_order))
     });
     for pad in &pads {
-        text.push_str(&format!(
-            " {} (uuid \"{}\"))",
-            pad.sexp,
-            footprint_kicad10::new_uuid()
-        ));
+        text.push_str(&format!(" {} (uuid \"{}\"))", pad.sexp, new_uuid()));
     }
     text.push_str(" (embedded_fonts no) ");
     text.push_str(&model_sexp);

@@ -161,14 +161,7 @@ pub(crate) fn placed_symbols(tree: &SexpNode) -> Result<Vec<PlacedSymbol>, Strin
             .find_str("uuid")
             .ok_or_else(|| format!("the '{lib_id}' at ({x}, {y}) has no uuid"))?
             .to_string();
-        let property = |name: &str| {
-            node.find_all("property")
-                .into_iter()
-                .find(|property| property.get(1).and_then(SexpNode::as_str) == Some(name))
-                .and_then(|property| property.get(2))
-                .and_then(SexpNode::as_str)
-                .map(str::to_string)
-        };
+        let property = |name: &str| node.property_value(name).map(str::to_string);
         let property_reference = property("Reference")
             .ok_or_else(|| format!("symbol {uuid} has no Reference property"))?;
         let value = property("Value").unwrap_or_default();

@@ -12,11 +12,11 @@
 //! `EDA_TEXT::SetBold` does, unless the call sets the thickness too.
 
 use super::footprint_kicad10::{g10, mm};
-use super::footprint_metadata::{indent_before, quote_string};
+use super::footprint_metadata::indent_before;
 use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
 use copperpour_sexp::writer::{
     apply_edits, edits_as_written_into, find_block_with_leading_whitespace,
-    find_direct_child_blocks, SexpEdit,
+    find_direct_child_blocks, quote_string, SexpEdit,
 };
 use copperpour_sexp::SexpNode;
 use serde_json::json;

@@ -1942,13 +1942,7 @@ fn check_silkscreen_overlap(
     let positions: Vec<(String, f64, f64)> = fps
         .iter()
         .filter_map(|fp| {
-            let reference = fp
-                .find_all("property")
-                .iter()
-                .find(|p| p.get(1).and_then(|n| n.as_str()) == Some("Reference"))
-                .and_then(|p| p.get(2))
-                .and_then(|n| n.as_str())?
-                .to_string();
+            let reference = fp.property_value("Reference")?.to_string();
             let (x, y, _) = copperpour_sexp::board::footprint_placement(fp).ok()?;
             Some((reference, x, y))
         })

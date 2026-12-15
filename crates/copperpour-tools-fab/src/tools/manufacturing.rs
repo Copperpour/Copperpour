@@ -1499,13 +1499,7 @@ fn bom_footprints(
 ) -> (Vec<crate::fab::BomFootprint>, Vec<String>) {
     let property = |footprint: &copperpour_sexp::SexpNode, name: &str| {
         footprint
-            .find_all("property")
-            .into_iter()
-            .find(|property| {
-                property.get(1).and_then(copperpour_sexp::SexpNode::as_str) == Some(name)
-            })
-            .and_then(|property| property.get(2))
-            .and_then(copperpour_sexp::SexpNode::as_str)
+            .property_value(name)
             .map(str::trim)
             .filter(|value| !value.is_empty() && *value != "~")
             .map(str::to_string)

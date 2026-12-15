@@ -6,7 +6,7 @@ use crate::tools::{
     get_path, require_str, with_bound_board_ipc_classified, BoardBinding, ToolContext,
 };
 use anyhow::Context;
-use copperpour_sexp::writer::{apply_edits, write_atomic_if_unchanged, SexpEdit};
+use copperpour_sexp::writer::{apply_edits, escape_string, write_atomic_if_unchanged, SexpEdit};
 use serde_json::json;
 
 pub(super) async fn handle_add_net(
@@ -66,12 +66,7 @@ pub(super) async fn handle_add_net(
         }
     }
     let net_id = highest_id.checked_add(1).context("net ID overflow")?;
-    let escaped_name = net_name
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t");
+    let escaped_name = escape_string(&net_name);
     let eol = if content.contains("\r\n") {
         "\r\n"
     } else {

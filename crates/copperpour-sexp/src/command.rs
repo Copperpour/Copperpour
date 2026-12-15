@@ -7,7 +7,8 @@
 //! changes to the same item fail explicitly.
 
 use crate::writer::{
-    apply_edits, find_direct_child_blocks, line_ending, transact_atomic, with_line_ending, SexpEdit,
+    apply_edits, escape_string, find_direct_child_blocks, line_ending, transact_atomic,
+    with_line_ending, SexpEdit,
 };
 use crate::{parse_sexp, SexpError, SexpNode};
 use serde::{Deserialize, Serialize};
@@ -281,7 +282,7 @@ impl SchematicCommand {
             vec![SexpEdit::replace(
                 property_range.0 + value_range.0,
                 property_range.0 + value_range.1,
-                escape_quoted(value),
+                escape_string(value),
             )],
         );
         Self::replace_item(source, id, replacement, label)
@@ -462,7 +463,7 @@ impl SchematicCommand {
             if node.find("lib_id").is_none() {
                 continue;
             }
-            let reference = symbol_property(&node, "Reference").unwrap_or_default();
+            let reference = node.property_value("Reference").unwrap_or_default();
             let unit = node
                 .find("unit")
                 .and_then(|unit| unit.get(1))
@@ -1153,15 +1154,6 @@ fn quoted_string_contents(source: &str) -> Vec<(usize, usize)> {
     ranges
 }
 
-fn escape_quoted(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t")
-}
-
 fn line_indent(source: &str, offset: usize) -> String {
     let line_start = source[..offset].rfind('\n').map_or(0, |index| index + 1);
     source[line_start..offset]
@@ -1279,14 +1271,6 @@ fn remove_instance_projects(symbol: &str, dropped: &[String]) -> Result<String, 
     Ok(apply_edits(symbol.to_owned(), edits))
 }
 
-fn symbol_property<'a>(node: &'a SexpNode, name: &str) -> Option<&'a str> {
-    node.find_all("property")
-        .into_iter()
-        .find(|property| property.get(1).and_then(SexpNode::as_str) == Some(name))
-        .and_then(|property| property.get(2))
-        .and_then(SexpNode::as_str)
-}
-
 fn insert_symbol_instance_path(
     symbol: &str,
     project_name: &str,
@@ -1301,9 +1285,9 @@ fn insert_symbol_instance_path(
             .filter(|node| node.head() == Some("instances"))
             .map(|_| (*start, *end))
     });
-    let project_name_escaped = escape_quoted(project_name);
-    let path_escaped = escape_quoted(path);
-    let reference_escaped = escape_quoted(reference);
+    let project_name_escaped = escape_string(project_name);
+    let path_escaped = escape_string(path);
+    let reference_escaped = escape_string(reference);
 
     if let Some((instances_start, instances_end)) = instances {
         let instances_source = &symbol[instances_start..instances_end];
@@ -2280,17 +2264,7 @@ mod tests {
         assert!(result.contains(r#"(property "Sheetname" "A\r\nB""#));
         let items = document_items(&result).unwrap();
         let sheet = parse_sexp(require_item(&items, &id).unwrap().source).unwrap();
-        let name = sheet
-            .find_all("property")
-            .into_iter()
-            .find(|property| property.get(1).and_then(SexpNode::as_str) == Some("Sheetname"))
-            .and_then(|property| {
-                property
-                    .get(2)
-                    .and_then(SexpNode::as_str)
-                    .map(str::to_owned)
-            });
-        assert_eq!(name.as_deref(), Some("A\r\nB"));
+        assert_eq!(sheet.property_value("Sheetname"), Some("A\r\nB"));
     }
 
     /// A sheet an older writer left with both line endings: its CRLF save with

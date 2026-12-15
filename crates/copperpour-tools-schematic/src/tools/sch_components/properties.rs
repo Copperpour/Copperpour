@@ -7,7 +7,7 @@ use super::readback::{
 };
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
-use crate::tools::footprint_metadata::{indent_before, quote_string};
+use crate::tools::footprint_metadata::indent_before;
 use crate::tools::symbol_fields;
 use crate::tools::{
     find_all_symbol_instance_blocks, get_path, invalid_arg, opt_str, opt_u32, require_str,
@@ -18,8 +18,8 @@ use copperpour_sexp::{
     parse_sexp,
     schematic::parse_at,
     writer::{
-        apply_edits, block_tag, find_block_with_leading_whitespace, find_direct_child_blocks,
-        read_consistent, SexpEdit,
+        apply_edits, block_tag, escape_string, find_block_with_leading_whitespace,
+        find_direct_child_blocks, quote_string, read_consistent, SexpEdit,
     },
     SchematicCommand,
 };
@@ -259,15 +259,6 @@ fn remove_field_names(args: &serde_json::Value) -> Result<Vec<String>, CallToolR
 pub(crate) struct PropertyWriteCounts {
     pub(crate) updated: usize,
     pub(crate) added: usize,
-}
-
-pub(super) fn escape_property_text(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t")
 }
 
 pub(super) fn closing_quote(content: &str, value_start: usize) -> Option<usize> {
@@ -885,7 +876,7 @@ fn set_property_placement(
             "symbol '{reference}' not found in this schematic"
         )));
     }
-    let escaped_field = escape_property_text(field);
+    let escaped_field = escape_string(field);
     let field_search = format!(r#"(property "{escaped_field}" ""#);
     let mut edits = Vec::new();
     let mut touched = 0usize;

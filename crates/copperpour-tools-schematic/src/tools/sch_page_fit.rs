@@ -433,7 +433,9 @@ fn measure_symbol(
     measured: &mut Measurement,
 ) -> Result<(), &'static str> {
     let mut instance = symbol_instance(node).ok_or("invalid_symbol")?;
-    point(node.find("at")).ok_or("invalid_symbol")?;
+    node.find("at")
+        .and_then(SexpNode::finite_pair)
+        .ok_or("invalid_symbol")?;
     if !instance.rotation.is_finite() {
         return Err("invalid_symbol");
     }
@@ -617,7 +619,11 @@ fn measure_item(
     measured: &mut Measurement,
 ) -> Result<(), &'static str> {
     let invalid = "invalid_item_geometry";
-    let at = || point(node.find("at")).ok_or(invalid);
+    let at = || {
+        node.find("at")
+            .and_then(SexpNode::finite_pair)
+            .ok_or(invalid)
+    };
     let bounds = match kind {
         "text" => match free_note_bounds(node)? {
             None => return Ok(()),
@@ -661,8 +667,8 @@ fn measure_item(
             };
             measured.include_segment(
                 (
-                    point(Some(a)).ok_or(invalid)?,
-                    point(Some(b)).ok_or(invalid)?,
+                    a.finite_pair().ok_or(invalid)?,
+                    b.finite_pair().ok_or(invalid)?,
                 ),
                 title,
             );
@@ -670,7 +676,10 @@ fn measure_item(
         }
         "bus_entry" => {
             let (x, y) = at()?;
-            let (dx, dy) = point(node.find("size")).ok_or(invalid)?;
+            let (dx, dy) = node
+                .find("size")
+                .and_then(SexpNode::finite_pair)
+                .ok_or(invalid)?;
             let width = width(node)?;
             let pen = if width == 0.0 {
                 if plot.variable_wire_width {
@@ -729,7 +738,10 @@ fn measure_item(
             return Ok(());
         }
         "circle" => {
-            let center = point(node.find("center")).ok_or(invalid)?;
+            let center = node
+                .find("center")
+                .and_then(SexpNode::finite_pair)
+                .ok_or(invalid)?;
             let radius = node
                 .find_f64("radius")
                 .filter(|r| r.is_finite() && *r > 0.0)
@@ -768,8 +780,8 @@ fn measure_item(
             if kind == "polyline" && fill.is_none_or(|f| f == "none") {
                 let vertices = node.find("pts").ok_or(invalid)?.find_all("xy");
                 for pair in vertices.windows(2) {
-                    let a = point(Some(pair[0])).ok_or(invalid)?;
-                    let b = point(Some(pair[1])).ok_or(invalid)?;
+                    let a = pair[0].finite_pair().ok_or(invalid)?;
+                    let b = pair[1].finite_pair().ok_or(invalid)?;
                     measured.include_stroked_segment((a, b), pen, title);
                 }
                 return Ok(());
@@ -778,13 +790,13 @@ fn measure_item(
             let known_points = match kind {
                 "arc" => ["start", "mid", "end"]
                     .into_iter()
-                    .filter_map(|tag| point(node.find(tag)))
+                    .filter_map(|tag| node.find(tag).and_then(SexpNode::finite_pair))
                     .collect::<Vec<_>>(),
                 "bezier" => {
                     let points = node.find("pts").ok_or(invalid)?.find_all("xy");
                     [points.first(), points.last()]
                         .into_iter()
-                        .filter_map(|node| point(node.copied()))
+                        .filter_map(|node| node?.finite_pair())
                         .collect()
                 }
                 _ => Vec::new(),
@@ -811,12 +823,19 @@ fn measure_item(
         "sheet" | "text_box" => {
             let bounds = if kind == "text_box" && node.find("start").is_some() {
                 SymbolBounds::spanning(
-                    point(node.find("start")).ok_or(invalid)?,
-                    point(node.find("end")).ok_or(invalid)?,
+                    node.find("start")
+                        .and_then(SexpNode::finite_pair)
+                        .ok_or(invalid)?,
+                    node.find("end")
+                        .and_then(SexpNode::finite_pair)
+                        .ok_or(invalid)?,
                 )
             } else {
                 let (x, y) = at()?;
-                let (w, h) = point(node.find("size")).ok_or(invalid)?;
+                let (w, h) = node
+                    .find("size")
+                    .and_then(SexpNode::finite_pair)
+                    .ok_or(invalid)?;
                 SymbolBounds::spanning((x, y), (x + w, y + h))
             };
             let pen = pen_radius(node, plot)?;
@@ -939,12 +958,6 @@ fn include_optional(
         measured.include_box(bounds, title)?;
     }
     Ok(())
-}
-
-fn point(node: Option<&SexpNode>) -> Option<Point> {
-    let node = node?;
-    let (x, y) = (node.get_f64(1)?, node.get_f64(2)?);
-    (x.is_finite() && y.is_finite()).then_some((x, y))
 }
 
 fn width(node: &SexpNode) -> Result<f64, &'static str> {
