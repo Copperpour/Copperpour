@@ -743,15 +743,69 @@ fn sheet_reader_calls(path: &Path) -> Vec<(&'static str, Value)> {
             json!({"schematic": sch, "power_net": "GND", "pins": [{"reference": "R1", "pin_number": "1"}]}),
         ),
         ("list_schematic_components", json!({"schematic": sch})),
+        (
+            "delete_schematic_component",
+            json!({"schematic": sch, "reference": "R1"}),
+        ),
+        (
+            "edit_schematic_component",
+            json!({"schematic": sch, "reference": "R1", "value": "10k"}),
+        ),
+        (
+            "move_schematic_component",
+            json!({"schematic": sch, "reference": "R1", "x": 100.0, "y": 100.0}),
+        ),
+        (
+            "rotate_schematic_component",
+            json!({"schematic": sch, "reference": "R1", "rotation": 90}),
+        ),
+        (
+            "mirror_schematic_component",
+            json!({"schematic": sch, "reference": "R1", "mirror": "x"}),
+        ),
+        (
+            "move_region",
+            json!({"schematic": sch, "x1": 0.0, "y1": 0.0, "x2": 100.0, "y2": 100.0, "dx": 10.0, "dy": 0.0}),
+        ),
+        (
+            "add_component_annotation",
+            json!({"schematic": sch, "reference": "R1", "key": "Note", "value": "test"}),
+        ),
+        (
+            "group_components",
+            json!({"schematic": sch, "references": ["R1"], "group_name": "grp"}),
+        ),
+        (
+            "replace_component",
+            json!({"schematic": sch, "reference": "R1", "new_lib_id": "Device:C"}),
+        ),
+        ("update_symbols_from_library", json!({"schematic": sch})),
+        ("reset_schematic_field_positions", json!({"schematic": sch})),
+        (
+            "get_schematic_component",
+            json!({"schematic": sch, "reference": "R1"}),
+        ),
+        (
+            "get_schematic_pin_locations",
+            json!({"schematic": sch, "reference": "R1"}),
+        ),
+        (
+            "batch_get_schematic_pin_locations",
+            json!({"schematic": sch, "references": ["R1"]}),
+        ),
+        (
+            "apply_template",
+            json!({"schematic": sch, "template_id": "i2c_pullups"}),
+        ),
     ]
 }
 
-/// #1416, #1419: the component placers and `list_schematic_components`
-/// read the target sheet through `load_schematic_or_refusal`. A missing
-/// sheet is `file_not_found`, a directory `invalid_argument`, and a
+/// #1416, #1419, #1454: the component tools and `apply_template` read the target
+/// sheet through `load_schematic_or_refusal` / `load_schematic_tree_or_refusal`.
+/// A missing sheet is `file_not_found`, a directory `invalid_argument`, and a
 /// non-UTF-8, truncated, empty or non-`kicad_sch` sheet `malformed_file`.
 /// Damaged sheets are derived from the committed KiCad-saved pin-contact
-/// fixture.
+/// fixture and `ecc83-pp.kicad_pcb`.
 /// An isolated issue reporter (capture on, automatic sending off) proves
 /// each refusal stays out of issue capture, so none is a new report or an
 /// increment of an existing one.
@@ -903,6 +957,67 @@ async fn component_tools_refuse_unreadable_sheets_by_kind_via_served_dispatch() 
         #[cfg(feature = "issue-reporting")]
         assert_refusal_not_captured(&reporter, &pending_before, tool);
     }
+
+    // `rotate_schematic_component` with `autoplace_fields: true` uses the preview
+    // source reader so revision checks still precede decoding, while refusing
+    // missing, directory, and damaged sheets with the same typed kinds (#1454).
+    let rotate_autoplace = |path: &Path| {
+        json!({
+            "schematic": path.display().to_string(),
+            "reference": "R1",
+            "rotation": 90,
+            "autoplace_fields": true
+        })
+    };
+    let res = call_tool(
+        &handler,
+        "rotate_schematic_component",
+        rotate_autoplace(&missing),
+    )
+    .await;
+    assert!(res.is_error);
+    let body = parse_body(&res);
+    assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+    assert_eq!(
+        body["error"]["path"],
+        missing.display().to_string(),
+        "{body}"
+    );
+
+    let res = call_tool(
+        &handler,
+        "rotate_schematic_component",
+        rotate_autoplace(dir.path()),
+    )
+    .await;
+    assert!(res.is_error);
+    let body = parse_body(&res);
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "schematic", "{body}");
+
+    for damaged in [&non_utf8, &truncated, &wrong_root, &empty] {
+        let before_bytes = std::fs::read(damaged).unwrap();
+        let res = call_tool(
+            &handler,
+            "rotate_schematic_component",
+            rotate_autoplace(damaged),
+        )
+        .await;
+        assert!(res.is_error, "{damaged:?}");
+        let body = parse_body(&res);
+        assert_eq!(
+            body["error"]["kind"], "malformed_file",
+            "{damaged:?}: {body}"
+        );
+        assert_eq!(
+            body["error"]["path"],
+            damaged.display().to_string(),
+            "{body}"
+        );
+        assert_eq!(std::fs::read(damaged).unwrap(), before_bytes);
+        #[cfg(feature = "issue-reporting")]
+        assert_refusal_not_captured(&reporter, &pending_before, "rotate_schematic_component");
+    }
 }
 
 /// A lock-stage failure must propagate out of the shared loader, never
@@ -970,6 +1085,30 @@ async fn schematic_lock_failure_propagates_instead_of_file_not_found() {
                 "net": "N",
                 "pins": [{"reference": "U1", "pin_number": "1"}]
             }),
+        ),
+        (
+            "delete_schematic_component",
+            json!({"schematic": sch, "reference": "U1"}),
+        ),
+        (
+            "edit_schematic_component",
+            json!({"schematic": sch, "reference": "U1", "value": "10k"}),
+        ),
+        (
+            "move_schematic_component",
+            json!({"schematic": sch, "reference": "U1", "x": 100.0, "y": 100.0}),
+        ),
+        (
+            "get_schematic_component",
+            json!({"schematic": sch, "reference": "U1"}),
+        ),
+        (
+            "replace_component",
+            json!({"schematic": sch, "reference": "U1", "new_lib_id": "Device:C"}),
+        ),
+        (
+            "apply_template",
+            json!({"schematic": sch, "template_id": "i2c_pullups"}),
         ),
     ] {
         let result = call_tool(&handler, tool, args).await;

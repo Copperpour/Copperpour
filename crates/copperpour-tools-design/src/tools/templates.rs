@@ -4,14 +4,11 @@
 //! shipped as embedded defaults. Claude retrieves a template and adapts it to the
 //! user's project — this prevents hallucinating component values.
 
-use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{get_path, invalid_arg, require_str, ToolContext, ToolDef};
-use copperpour_schematic_editor::{Error as SchematicError, SchematicLoadError};
 use serde_json::json;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tracing::{debug, info, warn};
 
 // ─── Embedded starter templates ──────────────────────────────────────────────
@@ -415,48 +412,6 @@ fn template_not_found(template_id: &str) -> CallToolResult {
     )
 }
 
-fn template_schematic_load_refusal(path: &Path, error: SchematicLoadError) -> CallToolResult {
-    let displayed_path = copperpour_sexp::paths::display_path(path);
-    let reason = error.to_string();
-    let message = format!("apply_template could not load schematic '{displayed_path}': {reason}");
-    let kind = match error {
-        SchematicLoadError::Document(SchematicError::Io(error))
-            if error.kind() == ErrorKind::InvalidData =>
-        {
-            ToolErrorKind::MalformedFile {
-                path: displayed_path,
-                reason,
-            }
-        }
-        SchematicLoadError::Decode(SchematicError::Parse { .. }) => ToolErrorKind::MalformedFile {
-            path: displayed_path,
-            reason,
-        },
-        SchematicLoadError::Document(_) => template_document_not_found(path),
-        _ => ToolErrorKind::PlanBlocked {
-            operation: "apply_template".into(),
-            reasons: vec![message.clone()],
-        },
-    };
-    CallToolResult::error_kind(kind, message)
-}
-
-fn template_document_not_found(path: &Path) -> ToolErrorKind {
-    // Joining a drive-relative path to the working directory on Windows can
-    // leave it relative. Resolve only that case, preserving spelling elsewhere.
-    #[cfg(windows)]
-    if path.is_relative()
-        && matches!(
-            path.components().next(),
-            Some(std::path::Component::Prefix(_))
-        )
-    {
-        let checked = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        return ToolErrorKind::file_not_found_with_checked(path, checked);
-    }
-    ToolErrorKind::file_not_found(path)
-}
-
 async fn handle_apply_template(
     args: &serde_json::Value,
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
@@ -511,10 +466,11 @@ async fn handle_apply_template(
     // instance context used by the single and batch placement tools rather
     // than hand-writing a second, incomplete interpretation of KiCad's
     // instance metadata (#609).
-    let mut sch = match copperpour_schematic_editor::Schematic::load_with_stage(&sch_path) {
-        Ok(schematic) => schematic,
-        Err(error) => return Ok(template_schematic_load_refusal(&sch_path, error)),
-    };
+    let (_before_source, before_tree, mut sch) =
+        match copperpour_tools_schematic::tools::load_schematic_or_refusal(&sch_path)? {
+            Ok(loaded) => loaded,
+            Err(refusal) => return Ok(refusal),
+        };
     let context = match crate::tools::sheet_instance_context(&sch_path, &mut sch) {
         Ok(context) => context,
         Err(error) => return Ok(error.into_tool_result()),
@@ -533,7 +489,6 @@ async fn handle_apply_template(
         .map(|n| n as usize)
         .unwrap_or_else(|| find_next_ref_number(&sch.to_source()));
 
-    let (_, before_tree) = copperpour_sexp::schematic::read_schematic(&sch_path)?;
     let existing_nets: std::collections::HashSet<String> =
         copperpour_sexp::schematic::extract_all_net_labels(&before_tree)
             .into_iter()
@@ -1246,6 +1201,7 @@ mod tests {
     use crate::router::ToolRouter;
     use crate::tools::{ServerConfig, KICAD_ENV_LOCK};
     use std::collections::BTreeSet;
+    use std::path::Path;
     use std::sync::Arc;
 
     #[test]
@@ -1522,13 +1478,6 @@ mod tests {
         assert_eq!(project_snapshot(dir.path()), before);
     }
 
-    fn schematic_load_error(path: &Path) -> SchematicError {
-        match copperpour_schematic_editor::Schematic::load(path) {
-            Ok(_) => panic!("expected schematic load to refuse {}", path.display()),
-            Err(error) => error,
-        }
-    }
-
     #[tokio::test]
     async fn served_symbol_preparation_refusals_preserve_edit_boundaries() {
         if !in_isolated_home(
@@ -1661,55 +1610,6 @@ mod tests {
         assert!(saved.symbols.by_reference("U100").is_none());
     }
 
-    #[test]
-    fn template_load_does_not_report_the_schematic_missing_on_lock_not_found() {
-        let refusal = template_schematic_load_refusal(
-            Path::new("design.kicad_sch"),
-            SchematicLoadError::Lock(SchematicError::Io(std::io::Error::from(
-                ErrorKind::NotFound,
-            ))),
-        );
-        assert_eq!(
-            crate::mcp::error::extract_error_kind(&refusal).as_deref(),
-            Some("plan_blocked")
-        );
-    }
-
-    #[test]
-    fn template_document_permission_denial_is_file_not_found() {
-        let refusal = template_schematic_load_refusal(
-            Path::new("unreadable.kicad_sch"),
-            SchematicLoadError::Document(SchematicError::Io(std::io::Error::from(
-                ErrorKind::PermissionDenied,
-            ))),
-        );
-        assert_eq!(
-            crate::mcp::error::extract_error_kind(&refusal).as_deref(),
-            Some("file_not_found")
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn template_document_refusal_resolves_a_drive_relative_path() {
-        let submitted = "C:missing.kicad_sch";
-        let refusal = template_schematic_load_refusal(
-            Path::new(submitted),
-            SchematicLoadError::Document(SchematicError::Io(std::io::Error::from(
-                ErrorKind::NotFound,
-            ))),
-        );
-        let crate::mcp::protocol::ToolContent::Text { text } = &refusal.content[0] else {
-            panic!("expected text: {refusal:?}");
-        };
-        let body: serde_json::Value = serde_json::from_str(text).unwrap();
-        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
-        assert_eq!(body["error"]["path"], submitted, "{body}");
-        let absolute = Path::new(body["error"]["absolute_path"].as_str().unwrap());
-        assert!(absolute.is_absolute(), "{body}");
-        assert!(absolute.ends_with("missing.kicad_sch"), "{body}");
-    }
-
     #[tokio::test]
     async fn served_template_refuses_unknown_id_without_writing() {
         if !in_isolated_home(
@@ -1761,6 +1661,11 @@ mod tests {
         .unwrap();
         let source = std::fs::read_to_string(&schematic).unwrap();
         let parse_failure = source.trim_end().strip_suffix(')').unwrap().as_bytes();
+        let board_bytes = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../copperpour-sexp/tests/fixtures/ecc83-pp.kicad_pcb"),
+        )
+        .unwrap();
         let root = schematic.parent().unwrap();
         let missing = root.join("missing.kicad_sch");
         let missing_parent = root.join("missing-directory/nested.kicad_sch");
@@ -1773,29 +1678,41 @@ mod tests {
                 json!({"template_id": "test_one_resistor", "schematic": path}),
             )
         };
-        for path in [&missing, &missing_parent, &unreadable] {
+        for path in [&missing, &missing_parent] {
             let before = project_snapshot(dir.path());
-            let load_error = schematic_load_error(path);
             let body = call(path).await;
-            assert_file_not_found(&body, path, &load_error.to_string());
+            assert_file_not_found(&body, path);
             assert_eq!(project_snapshot(dir.path()), before);
         }
+
+        let before = project_snapshot(dir.path());
+        let dir_body = call(&unreadable).await;
+        assert_eq!(dir_body["error"]["kind"], "invalid_argument", "{dir_body}");
+        assert_eq!(dir_body["error"]["field"], "schematic", "{dir_body}");
+        assert!(
+            dir_body["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(&unreadable.display().to_string()),
+            "{dir_body}"
+        );
+        assert_eq!(project_snapshot(dir.path()), before);
 
         #[cfg(unix)]
         {
             let path = schematic.join(".");
             let before = project_snapshot(dir.path());
-            let load_error = schematic_load_error(&path);
             let body = call(&path).await;
-            assert_file_not_found(&body, &path, &load_error.to_string());
-            assert!(body["error"]["absolute_path"]
-                .as_str()
-                .unwrap()
-                .ends_with("/."));
+            assert_eq!(body["error"]["kind"], "handler_error", "{body}");
             assert_eq!(project_snapshot(dir.path()), before);
         }
 
-        for damaged in [parse_failure, b"\xff"] {
+        for damaged in [
+            parse_failure,
+            b"\xff".as_slice(),
+            b"".as_slice(),
+            &board_bytes,
+        ] {
             std::fs::write(&schematic, damaged).unwrap();
             let before = project_snapshot(dir.path());
             let body = call(&schematic).await;
@@ -1815,7 +1732,7 @@ mod tests {
         }
     }
 
-    fn assert_file_not_found(body: &serde_json::Value, path: &Path, load_error: &str) {
+    fn assert_file_not_found(body: &serde_json::Value, path: &Path) {
         assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
         assert_eq!(
             body["error"]["path"],
@@ -1828,7 +1745,10 @@ mod tests {
             "{body}"
         );
         assert!(
-            body["message"].as_str().unwrap().ends_with(load_error),
+            body["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Schematic not found"),
             "{body}"
         );
     }
@@ -1858,31 +1778,43 @@ mod tests {
         })
         .await
         .unwrap();
-        let check = || async {
-            let before = project_snapshot(dir.path());
-            let load_error = schematic_load_error(&schematic);
-            let body = served_refusal(
-                &handler,
-                "apply_template",
-                json!({"template_id": "test_one_resistor", "schematic": schematic}),
-            )
-            .await;
-            assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
-            assert_eq!(body["error"]["operation"], "apply_template", "{body}");
-            let reason = body["error"]["reasons"][0].as_str().unwrap();
-            assert!(reason.ends_with(&load_error.to_string()), "{body}");
-            assert_eq!(project_snapshot(dir.path()), before);
-        };
-        check().await;
+        let before = project_snapshot(dir.path());
+        let body = served_refusal(
+            &handler,
+            "apply_template",
+            json!({"template_id": "test_one_resistor", "schematic": schematic}),
+        )
+        .await;
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert_eq!(project_snapshot(dir.path()), before);
+
         std::fs::remove_dir(lock).unwrap();
         std::fs::remove_dir(&locks).unwrap();
-        std::fs::write(locks, "not a directory").unwrap();
-        check().await;
+        std::fs::write(&locks, "not a directory").unwrap();
+        let before = project_snapshot(dir.path());
+        let body = served_refusal(
+            &handler,
+            "apply_template",
+            json!({"template_id": "test_one_resistor", "schematic": schematic}),
+        )
+        .await;
+        assert_eq!(body["error"]["kind"], "conflict", "{body}");
+        assert_eq!(body["error"]["paths"], json!([locks]), "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("COPPERPOUR_STATE_DIR"),
+            "{body}"
+        );
+        assert_eq!(project_snapshot(dir.path()), before);
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn served_template_reports_permission_denied_without_writing() {
+        use copperpour_schematic_editor::Error as SchematicError;
+        use std::io::ErrorKind;
         use std::os::unix::fs::PermissionsExt;
 
         if !in_isolated_home(
@@ -1900,7 +1832,8 @@ mod tests {
             eprintln!("permission denial unavailable to this user; directory refusal is tested separately");
             return;
         }
-        let load_error = schematic_load_error(&schematic);
+        let load_error = copperpour_schematic_editor::Schematic::load(&schematic)
+            .expect_err("expected schematic load to refuse chmod 000 file");
         assert!(
             matches!(&load_error, SchematicError::Io(error) if error.kind() == ErrorKind::PermissionDenied),
             "{load_error}"
@@ -1917,7 +1850,7 @@ mod tests {
             json!({"template_id": "test_one_resistor", "schematic": schematic}),
         )
         .await;
-        assert_file_not_found(&body, &schematic, &load_error.to_string());
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
         assert_eq!(
             schematic.metadata().unwrap().permissions().mode() & 0o777,
             0

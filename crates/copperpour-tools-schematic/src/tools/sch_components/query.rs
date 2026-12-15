@@ -7,7 +7,7 @@ use crate::tools::{get_path, require_array, require_str, ToolContext};
 use copperpour_schematic_editor as cse;
 use copperpour_sexp::schematic::{
     extract_lib_pins_for_unit, extract_symbol_instances, find_lib_symbol, pin_endpoint,
-    pin_outward_direction, read_schematic,
+    pin_outward_direction,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -34,7 +34,10 @@ pub(super) async fn handle_get_schematic_component(
         Err(e) => return Ok(e),
     };
 
-    let sch = cse::Schematic::load(&sch_path)?;
+    let (_content, _tree, sch) = match crate::tools::load_schematic_or_refusal(&sch_path)? {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
 
     let placed: Vec<_> = sch
         .symbols
@@ -188,7 +191,10 @@ pub(super) async fn handle_get_schematic_pin_locations(
         Err(e) => return Ok(e),
     };
 
-    let (_, tree) = read_schematic(&sch_path)?;
+    let (_content, tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
     match pin_locations_for_reference(&tree, &reference) {
         Ok(result) => Ok(CallToolResult::json(&result)),
         // Not on this sheet: say which sheet it is on, if any.
@@ -309,7 +315,10 @@ pub(super) async fn handle_batch_get_pin_locations(
         Err(e) => return Ok(e),
     };
 
-    let (_, tree) = read_schematic(&sch_path)?; // single read
+    let (_content, tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
     let results: Vec<serde_json::Value> = refs
         .iter()
         .map(

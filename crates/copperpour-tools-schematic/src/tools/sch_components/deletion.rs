@@ -22,7 +22,10 @@ pub(super) async fn handle_delete_schematic_component(
         Err(e) => return Ok(e),
     };
 
-    let content = read_consistent(&sch_path)?;
+    let (content, _tree) = match crate::tools::load_schematic_tree_or_refusal(&sch_path)? {
+        Ok(loaded) => loaded,
+        Err(refusal) => return Ok(refusal),
+    };
     let plan = match plan_component_deletion(&sch_path, &content, &reference) {
         Ok(plan) => plan,
         Err(error) => return Ok(error.into_result()),

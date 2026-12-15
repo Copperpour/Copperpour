@@ -3286,7 +3286,15 @@ async fn component_mutation_handlers_do_not_create_an_absent_schematic() {
             }
             _ => unreachable!(),
         };
-        assert!(outcome.is_err(), "{operation} must refuse an absent target");
+        let result = outcome.unwrap_or_else(|error| {
+            panic!("{operation} must return a typed refusal for an absent target, got Err({error})")
+        });
+        assert!(result.is_error, "{operation} must refuse an absent target");
+        assert_eq!(
+            extract_error_kind(&result).as_deref(),
+            Some("file_not_found"),
+            "{operation} must refuse an absent target as file_not_found"
+        );
         assert!(!path.exists(), "{operation} must not create its target");
     }
 }
