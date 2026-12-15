@@ -347,9 +347,11 @@ async fn handle_set_custom_rule(
             Ok(text) => text,
             Err(refusal) => return Ok(refusal),
         };
+    // A new file, or one holding only whitespace, starts with KiCad's header,
+    // in the line ending of what was read (#1513); a new file is LF.
     let base = match &read {
         Some(text) if !text.trim().is_empty() => text.clone(),
-        _ => "(version 1)\n".to_string(),
+        _ => as_written_into_rules("(version 1)\n", read.as_deref().unwrap_or("")),
     };
 
     let named: Vec<RuleSpan> = check_rules(&base, &user_layers)
@@ -625,10 +627,6 @@ async fn handle_list_custom_rules(
     Ok(CallToolResult::json(&body))
 }
 
-/// `text` without the rule at `span`. A rule that ends its line goes with the
-/// blank space before it, so a rule `set_custom_rule` added goes as it came;
-/// one that shares its line with what follows goes with the spaces after it,
-/// so that the rest of its line does not join a comment line above it.
 /// `text` as written into the rules file `rules`: in the file's line ending,
 /// or as given when the file mixes CRLF and LF (#1513).
 ///
@@ -648,6 +646,10 @@ pub(crate) fn as_written_into_rules(text: &str, rules: &str) -> String {
     }
 }
 
+/// `text` without the rule at `span`. A rule that ends its line goes with the
+/// blank space before it, so a rule `set_custom_rule` added goes as it came;
+/// one that shares its line with what follows goes with the spaces after it,
+/// so that the rest of its line does not join a comment line above it.
 fn without_rule(text: &str, span: &RuleSpan) -> String {
     let rest = text[span.end..].trim_start_matches([' ', '\t']);
     if rest.is_empty() || rest.starts_with(['\n', '\r']) {

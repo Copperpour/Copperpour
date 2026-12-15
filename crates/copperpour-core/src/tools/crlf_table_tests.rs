@@ -505,6 +505,52 @@ async fn rule_writers_keep_a_crlf_rules_file_crlf() {
     }
 }
 
+/// A rules file holding only a CRLF line break gets the rule, and the header
+/// `set_custom_rule` starts it with, in CRLF; without a rules file both tools
+/// write LF.
+#[tokio::test]
+async fn rule_writers_keep_a_blank_crlf_rules_file_crlf() {
+    let handler = McpHandler::new(ServerConfig {
+        ipc_address: String::new(),
+        eager_toolsets: true,
+        ..ServerConfig::default()
+    })
+    .await
+    .expect("handler builds");
+    let calls = [
+        (
+            "set_custom_rule",
+            json!({ "name": "crlf_rule", "constraints": [{ "type": "clearance", "min": 0.2 }] }),
+        ),
+        (
+            "set_layer_constraints",
+            json!({ "layer": "F.Cu", "min_clearance": 0.2 }),
+        ),
+    ];
+    for ((tool, mut arguments), file) in calls
+        .into_iter()
+        .flat_map(|call| [(call.clone(), Some("\r\n")), (call, None)])
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let board = directory.path().join("board.kicad_pcb");
+        let rules = directory.path().join("board.kicad_dru");
+        std::fs::write(&board, board_without_items()).unwrap();
+        if let Some(file) = file {
+            std::fs::write(&rules, file).unwrap();
+        }
+        arguments["board"] = json!(board.to_string_lossy());
+        let result = call(&handler, tool, arguments).await;
+        assert_ne!(result["isError"], json!(true), "{tool}: {result}");
+        let after = std::fs::read_to_string(&rules).unwrap();
+        assert!(after.contains("(rule \""), "{tool}: {after:?}");
+        if file.is_some() {
+            assert_eq!(breaks_other_than_crlf(&after), 0, "{tool}: {after:?}");
+        } else {
+            assert!(!after.contains('\r'), "{tool}: {after:?}");
+        }
+    }
+}
+
 /// A footprint written on one line of a CRLF board, as a hand edit leaves it,
 /// gets its multi-line `(transform …)` in the board's line ending too: the
 /// footprint alone has no line break to take it from (#1513, part 4).
