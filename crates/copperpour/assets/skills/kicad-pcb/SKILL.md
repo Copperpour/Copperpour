@@ -329,7 +329,9 @@ apply_copper(board, tracks?: [{start, end, width, layer, net}], vias?: [{positio
 ```
 
 - Dry run first (the default), then apply with `dry_run: false` and the revision
-  it returned as `expected_plan_revision`
+  it returned as `expected_plan_revision`. The apply can omit `tracks` and `vias`:
+  the server keeps its last 8 dry-run plans. If it does not hold the plan, the
+  apply is refused before anything is sent to KiCad; send the arrays again
 - One undo step, and the board is not saved: `save_project` saves it
 - One commit plus a read-back, not an atomic transaction: KiCad can store an item
   on the net of the copper it touches. Such a batch is removed again and refused
