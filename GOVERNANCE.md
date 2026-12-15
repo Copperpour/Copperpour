@@ -29,9 +29,10 @@ settings or the `main` ruleset.
   Manufacturing review requests to @mn89h are optional.
 - **A substantive review finding stops the merge**, whoever wrote the PR, until
   the author resolves it and the new head is reviewed again. Automated review
-  (CodeRabbit) is a single first-pass pre-filter: after the author addresses
-  that pass, a maintainer reviews the updated head directly instead of running
-  repeated bot rounds.
+  (CodeRabbit) reviews first and approves a head once its findings are
+  resolved; a maintainer then reviews that head. A maintainer decides any
+  finding the author disputes and, when the author is right, dismisses
+  CodeRabbit's review instead of waiting for its approval.
 - **Squash merge by default** (`gh pr merge N --squash`), so contributors can
   push follow-up review commits without rewriting history while keeping `main`
   linear and preserving authorship. Merge commits (`--merge`) remain available

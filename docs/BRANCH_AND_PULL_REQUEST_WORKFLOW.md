@@ -37,10 +37,12 @@ squash merge folds them cleanly when the PR lands. Say in your reply which
 head the fix is on and whether you rebased. While a review is in progress,
 wait for it to land before rewriting the branch.
 
-Automated review (CodeRabbit) runs as a single first-pass pre-filter. Address
-genuine defects it finds, and reply briefly on minor or out-of-scope items.
-After you push your response to that pass, a maintainer reviews the updated
-head directly rather than re-running repeated bot rounds.
+Automated review (CodeRabbit) reviews every push and approves once its
+findings are resolved. Fix genuine defects it finds, and reply in the thread
+with your reason when you think a finding is wrong. A maintainer reviews the
+head CodeRabbit approved. A finding still disputed is the maintainer's call:
+when the reply holds, the maintainer dismisses CodeRabbit's review and reviews
+the head without waiting for its approval.
 
 A maintainer can merge their own PR without an approving review, subject to
 the [merge rules](../GOVERNANCE.md#merging). CODEOWNERS routes review requests.

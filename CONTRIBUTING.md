@@ -67,11 +67,16 @@ Follow [the merge rules](GOVERNANCE.md#merging) and
 A contributor PR needs a maintainer's approval and required checks on the same
 head. Resolve conversations and conflicts before merge.
 
-Automated review (CodeRabbit) runs as a single first-pass pre-filter. Fix real
-defects it catches; for minor or out-of-scope suggestions, reply briefly and
-let the maintainer review the updated head rather than chasing repeated bot
-rounds. During review, you may push follow-up commits instead of amending and
-force-pushing after every round — PRs are normally squash-merged into `main`.
+CodeRabbit reviews first, on every push. It checks the items of the
+[pull request checklist](#pull-request-checklist) that CI does not and the
+code rules in `.coderabbit.yaml`, and approves once its comments are resolved
+and its `error` checks pass; a maintainer then reviews that head. Fix real
+defects it finds. When you think a finding is wrong, reply in its thread with
+the reason: CodeRabbit can concede. A maintainer decides any finding still
+disputed, and dismisses CodeRabbit's review when the reply holds, so the PR
+does not wait for its approval. During review, you may push follow-up commits
+instead of amending and force-pushing after every round — PRs are normally
+squash-merged into `main`.
 
 For environment-dependent checks, name any missing environment and provide
 deterministic and hosted CI evidence. Identify a reporter or tester who can
