@@ -214,12 +214,12 @@ connect_to_net(schematic, reference, pin_number, net)
 
 ### add_power_symbol
 
-Use for rails named by a symbol in KiCad's power library. For a custom name,
-see [Custom global power rails](#custom-global-power-rails).
+Use for every rail. For a name no power library symbol has, see
+[Custom global power rails](#custom-global-power-rails).
 
 ```
-add_power_symbol(schematic, power_net, reference, pin_number, rotation?)
-add_power_symbol(schematic, power_net, x, y, rotation?)
+add_power_symbol(schematic, power_net, lib_id?, reference, pin_number, rotation?)
+add_power_symbol(schematic, power_net, lib_id?, x, y, rotation?)
 ```
 
 - Name the pin with `reference` + `pin_number`. The symbol lands on that pin's
@@ -229,9 +229,13 @@ add_power_symbol(schematic, power_net, x, y, rotation?)
 - Or give `x` + `y`, never both forms. Coordinates snap to the 1.27mm grid,
   like every other placer, and `rotation` defaults to 0. The response reports
   where the symbol landed.
-- `power_net` is loaded as `power:<power_net>`, so it must name a symbol in
-  KiCad's power library: `+3V3` and `+12V`, never `3V3` or `12V`. A miss is an
-  error and nothing is placed.
+- `power_net` is written as the symbol's Value, which names the rail. The
+  symbol is `lib_id` when given, such as `MyPower:GND` from the project's own
+  power library; a `lib_id` that is not a power symbol is refused. Without
+  `lib_id`, the tool reuses a power symbol already on the sheet with the same
+  Value and pin role: a power output for `PWR_FLAG`, or a power input for a
+  rail name. Otherwise it uses `power:<power_net>`, which must name a symbol
+  in KiCad's power library. The response says which in `lib_id_source`.
 - `rotation` defaults to 0 — see Rotation Conventions above.
 - A power pin landing mid-segment on a wire gets its junction dot
   automatically, in either order: symbol onto an existing wire, or a wire
@@ -248,23 +252,21 @@ add_power_symbol(schematic, power_net, x, y, rotation?)
 
 ### Custom global power rails
 
-Use `add_schematic_component` with a stock global power symbol and set its
-`value` to the rail name. The placed symbol's Value names the global net across
-all sheets and instances. For example, place `power:VCC` on the rail's pin or
-wire at the desired schematic coordinates:
+Give `add_power_symbol` a stock global power symbol as `lib_id` and the rail
+name as `power_net`. The placed symbol's Value names the global net across all
+sheets and instances. For example, place `power:VCC` on the rail's pin:
 
 ```json
 {
   "schematic": "/path/to/design.kicad_sch",
   "lib_id": "power:VCC",
-  "value": "+24V_ISO",
-  "x": 73.66,
-  "y": 100.33
+  "power_net": "+24V_ISO",
+  "reference": "U1",
+  "pin_number": "8"
 }
 ```
 
-Run `annotate_schematic` to number the default `#PWR?` reference. Check the
-saved connection with `get_net_connections` for `+24V_ISO`.
+Check the saved connection with `get_net_connections` for `+24V_ISO`.
 
 ### batch_add_power_symbol
 
@@ -273,7 +275,7 @@ of an IC, or the pins of a row of decoupling caps. Make one call per rail. It is
 in the `sch_batch` toolset.
 
 ```
-batch_add_power_symbol(schematic, power_net, pins: [{reference, pin_number}], max_gap?, stub_length?)
+batch_add_power_symbol(schematic, power_net, lib_id?, pins: [{reference, pin_number}], max_gap?, stub_length?)
 ```
 
 - Pins that face the same way, end on one row and sit within `max_gap`
@@ -435,8 +437,8 @@ production-ready claim.
 3. **Always verify after changes** — run validation tools after placing and wiring
 4. **Use the grid** — all placements on 1.27mm grid
 5. **Search before placing** — use `search_symbols` to confirm lib_id exists
-6. **Power rails** — use `add_power_symbol` for stock rail names and
-   `add_schematic_component` with a Value override for custom global rail names.
+6. **Power rails** — use `add_power_symbol`; for a custom global rail name, pass
+   a stock power symbol as `lib_id` and the rail name as `power_net`.
    Use a local label for a rail that stays separate per instance of a repeated sheet.
 7. **Net labels for named signals** — keeps schematics readable
 8. **Save frequently** — call `save_project` after major operations

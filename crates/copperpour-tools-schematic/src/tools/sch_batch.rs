@@ -232,7 +232,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                 "type": "object",
                 "properties": {
                     "schematic": { "type": "string" },
-                    "power_net": { "type": "string", "description": "Net name (e.g. 'GND', '+3V3')" },
+                    "power_net": { "type": "string", "minLength": 1, "description": "Net name (e.g. 'GND', '+3V3'), written as each symbol's Value" },
+                    "lib_id": { "type": "string", "description": "Power symbol to place, as in add_power_symbol. Default: reuse a power symbol on this sheet with this Value and the same pin role (power output for PWR_FLAG, power input for rails), else power:<power_net>; lib_id_source reports which" },
                     "pins": {
                         "type": "array",
                         "minItems": 1,

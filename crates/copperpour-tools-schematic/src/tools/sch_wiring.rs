@@ -258,9 +258,13 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "add_power_symbol",
-            "Add a power symbol (VCC, GND, etc.) to the schematic. For a custom global rail name, \
-             use add_schematic_component with lib_id: power:VCC and value: +24V_ISO, for example. \
-             The placed symbol's Value names the net. Name the pin it ties to \
+            "Add a power symbol (VCC, GND, etc.) to the schematic. power_net is written as the \
+             placed symbol's Value, which names the rail (a PWR_FLAG flags an existing one). \
+             The symbol is lib_id when given (it must be a power symbol), else the one a power \
+             symbol with this Value and the same pin role already on this sheet uses, \
+             else power:<power_net>; PWR_FLAG uses a power output, rails use a power input. \
+             lib_id_source reports which. For a custom global rail name, \
+             give lib_id: power:VCC with power_net: +24V_ISO, for example. Name the pin it ties to \
              with reference + pin_number, or give x + y. A named pin gets a straight outward \
              stub (2.54 mm by default); a blocked stub refuses with plan_blocked without writing. \
              The symbol keeps its library direction where clear, or faces away from the pin's body. \
@@ -281,7 +285,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                 "properties": {
                     "verbose": { "type": "boolean", "description": "Return the full saved readback per part (fields, field placements, instance paths, units) instead of the compact entry. Default false." },
                     "schematic": { "type": "string" },
-                    "power_net": { "type": "string", "description": "Name of a symbol in KiCad's power library (e.g. 'VCC', 'GND')" },
+                    "power_net": { "type": "string", "minLength": 1, "description": "Rail name, written as the symbol's Value (e.g. 'VCC', 'GND'). Determines the default symbol when lib_id is omitted" },
+                    "lib_id": { "type": "string", "description": "Power symbol to place, e.g. 'MyPower:GND' or 'power:VCC'. Its definition must carry KiCad's power flag. Default: see the tool description" },
                     "reference": { "type": "string",
                         "description": "Component reference, e.g. 'U1'. Use with pin_number instead of x/y." },
                     "pin_number": { "type": "string", "description": "Pin number, e.g. '3'" },
