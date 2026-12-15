@@ -31,6 +31,7 @@ Load additional toolsets as needed:
 ```
 load_toolset('library')          # search_symbols, get_symbol_info, list_symbol_libraries
 load_toolset('sch_batch')        # batch operations for 3+ items; free text items; graphic shapes
+load_toolset('sch_tables')       # tables, such as a test-point table with cross-references
 ```
 
 Always call `get_active_toolsets()` first to see what is already loaded.

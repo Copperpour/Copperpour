@@ -194,6 +194,11 @@ pub mod sch_hierarchy {
         copperpour_tools_schematic::tools::sch_hierarchy::tools()
     }
 }
+pub mod sch_tables {
+    pub fn tools() -> Vec<crate::tools::ToolDef> {
+        copperpour_tools_schematic::tools::sch_tables::tools()
+    }
+}
 pub mod sch_readability {
     pub fn tools() -> Vec<crate::tools::ToolDef> {
         copperpour_tools_schematic::tools::sch_readability::tools()

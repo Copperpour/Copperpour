@@ -89,6 +89,11 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
         category: "schematic",
     },
     ToolsetMeta {
+        name: "sch_tables",
+        description: "Add, list and edit schematic tables, with symbol cross-references stored as KiCad stores them",
+        category: "schematic",
+    },
+    ToolsetMeta {
         name: "sch_export",
         description: "Export schematic to SVG/PDF/PNG/netlist, run ERC and set its checks' severities, and synchronize a live PCB",
         category: "schematic",
@@ -241,6 +246,7 @@ fn build_tools_for(name: &str) -> Option<Vec<ToolDef>> {
         "sch_analysis" => Some(sch_analysis::tools()),
         "sch_readability" => Some(sch_readability::tools()),
         "sch_batch" => Some(sch_batch::tools()),
+        "sch_tables" => Some(sch_tables::tools()),
         "sch_export" => Some(sch_export::tools()),
         "sch_hierarchy" => Some(sch_hierarchy::tools()),
         "pcb_board" => Some(pcb_board::tools()),

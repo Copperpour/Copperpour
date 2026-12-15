@@ -13,7 +13,7 @@ Compatibility notes for removed or narrowed arguments are recorded in
 
 ## Overview
 
-- **27 toolsets** organized into 10 categories
+- **28 toolsets** organized into 10 categories
 - **315 registered tools** + **12 always-visible meta-tools** = **327 total**
 - **Discovery pattern**: the server pre-loads only the **starter kit** (`project`, `config`) so baseline `tools/list` costs ~2K tokens instead of ~23K. The LLM reads `list_toolboxes` → calls `load_toolset(name)` to expose additional tools on demand; `unload_toolset(name)` prunes them. `tools/list_changed` is notified on every mutation. If the LLM calls a tool whose toolset isn't loaded, the error names the owning toolset so recovery is a single `load_toolset` hop. `load_toolset` also accepts an array of names to load several toolsets with a single `tools/list` refresh.
 - **Observability**: every `tools/call` is recorded — ring buffer of the last 100 calls + per-tool counters + JSONL at `<copperpour dir>/logs/calls.jsonl`. The LLM self-diagnoses via `get_recent_calls` and `server_stats`.
@@ -35,7 +35,7 @@ and Windows servers do not.
 
 | Tool | Purpose |
 |------|---------|
-| `list_toolboxes` | List all 27 toolsets with category, tool count, and whether each is currently loaded. The LLM's starting point. |
+| `list_toolboxes` | List all 28 toolsets with category, tool count, and whether each is currently loaded. The LLM's starting point. |
 | `find_tools` | Search registered KiCad tools by name or capability across loaded and unloaded toolsets. Returns ranked tool names, descriptions, owning toolsets, and load state, plus each match's input schema with `include_schema`, without changing the listing. |
 | `load_toolset` | Load a toolset by name to expose its tools in `tools/list`. Returns the list of tools added. |
 | `call_tool` | Call a tool by name, whether or not its toolset is loaded or listed. `tools/list` does not change. For clients that never see tools added after their first listing. Runs only the reviewed read-only tools unless the operator sets `call_tool_allow_writes = true` in the server configuration; anything else is refused with `tool_not_permitted` before it runs. Never runs itself or `reload_server`. |
@@ -234,6 +234,16 @@ and Windows servers do not.
 | `validate_component_connections` | Check that every non-passive pin has at least one wire or label connected. Reports unconnected pins. |
 | `batch_place_components` | Place multiple symbols from KiCAD libraries in one write with committed-file readback. Copies each library Value and Footprint unless that entry explicitly overrides it, preserves every saved hierarchy instance, and preflights stale metadata before any placement. Set `autoplace_fields` per entry to try clearer Reference and Value positions. Pass explicit references -- there is no auto-numbering; an omitted reference becomes '?' like an eeschema-unannotated symbol, same as `add_schematic_component`. An invalid angle (not an exact multiple of 90°), an already held numbered reference, or a reserved name (as for `add_schematic_component`) or non-string value inside a `fields` object refuses its entry. Valid entries can still be placed. If every entry is refused as an invalid argument, the call returns `invalid_argument`. If the numbered reference check cannot read the in-memory candidate's designators, the entry reports `plan_blocked`. A symbol that cannot be resolved or prepared reports `plan_blocked` for its entry. A missing schematic returns `file_not_found`, a directory `invalid_argument`, and a non-UTF-8, unparseable or non-`kicad_sch` sheet `malformed_file`, before writing. |
 | `batch_connect_pins` | Connect multiple pin pairs by reference and pin number in a single file read/write cycle. Routes and names net conflicts as `connect_pins` does. Repeated position records on any placed symbol block routes. Reports verified pin-tip contacts, including hidden pins, in `already_connected`, new routes in `connected_count`, and refused pairs in `errors`. If every pair fails, the call is refused as `plan_blocked` with one reason per pair and writes nothing; a missing schematic is `file_not_found`, a directory given as the schematic is `invalid_argument`, and a non-UTF-8, unparseable or non-`kicad_sch` file is `malformed_file`. |
+
+### `sch_tables` · 3 tools
+**Purpose:** Add, list and edit schematic tables, with symbol cross-references stored as KiCad stores them.
+**Source:** [`crates/copperpour-tools-schematic/src/tools/sch_tables.rs`](crates/copperpour-tools-schematic/src/tools/sch_tables.rs)
+
+| Tool | Description |
+|------|-------------|
+| `add_schematic_table` | Add a table as KiCad's Place > Add Table draws one: `x`, `y`, `column_widths`, `rows` of cell texts and an optional `row_height`, with the border, header line and row and column separators on unless turned off. A cross-reference such as `${TP4:VALUE}` to a symbol of the design is stored in KiCad's KIID form. Refused on a stale `revision`, if given, or while KiCad holds the sheet or its project's root open; reports the table read back. |
+| `list_schematic_tables` | List a sheet's tables with uuid, position, size, column widths, row heights and cell texts, as written (`rows`) and with KIID cross-references shown as references (`display_rows`), and the sheet's revision. |
+| `edit_schematic_table` | Replace a table's rows by uuid and revision. The table keeps its uuid, position, column widths and lines; a kept row keeps its height and cells, and a new row takes the last row's. Refused for merged or rotated cells, on a stale revision, or while KiCad holds the sheet or its project's root open. |
 
 ### `sch_export` · 11 tools
 **Purpose:** Export schematic to SVG/PDF/PNG/netlist, run ERC and set its checks' severities, and synchronize a live PCB.

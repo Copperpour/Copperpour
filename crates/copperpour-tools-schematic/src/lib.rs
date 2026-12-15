@@ -91,6 +91,14 @@ pub(crate) async fn test_handler(
             ),
             (
                 ToolsetMeta {
+                    name: "sch_tables",
+                    description: "sch_tables",
+                    category: "schematic",
+                },
+                tools::sch_tables::tools(),
+            ),
+            (
+                ToolsetMeta {
                     name: "sch_wiring",
                     description: "sch_wiring",
                     category: "schematic",
