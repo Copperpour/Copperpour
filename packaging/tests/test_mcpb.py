@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 from pathlib import Path
 
 PACKAGING = Path(__file__).resolve().parent.parent
@@ -111,7 +112,7 @@ class BuildAndValidateBundleTests(unittest.TestCase):
         stub.write_bytes(STUBS[platform] if blob is None else blob)
         return build_mcpb.build_bundle(version, stub, platform, td / "dist")
 
-    def test_all_three_platforms_build_and_validate(self):
+    def test_all_platforms_build_and_validate(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             expected_names = {
@@ -127,6 +128,29 @@ class BuildAndValidateBundleTests(unittest.TestCase):
                     self.assertEqual(errors, [])
                     self.assertIsNotNone(manifest)
                     self.assertEqual(manifest["version"], "0.16.1")
+
+    def test_default_platform_on_linux_follows_the_host_cpu(self):
+        # No CPU field in MCPB: the bundle name alone tells Linux bundles
+        # apart, so an arm64 host must default to its own bundle, not x86_64's.
+        with mock.patch.object(build_mcpb.sys, "platform", "linux"):
+            with mock.patch.object(
+                build_mcpb.host_platform, "machine", return_value="aarch64"
+            ):
+                self.assertEqual(build_mcpb.default_platform(), "linux-aarch64")
+            with mock.patch.object(
+                build_mcpb.host_platform, "machine", return_value="x86_64"
+            ):
+                self.assertEqual(build_mcpb.default_platform(), "linux")
+
+    def test_linux_aarch64_bundle_declares_linux(self):
+        # MCPB has no CPU dimension: only the file name tells the Linux bundles apart.
+        with tempfile.TemporaryDirectory() as td:
+            bundle = self._build_stub(Path(td), "linux-aarch64", blob=STUBS["linux"])
+            self.assertEqual(bundle.name, "copperpour-v0.16.1-linux-aarch64.mcpb")
+            errors, manifest = validate_mcpb.validate_bundle(bundle, "0.16.1")
+            self.assertEqual(errors, [])
+            self.assertEqual(manifest["compatibility"]["platforms"], ["linux"])
+            self.assertEqual(manifest["server"]["entry_point"], "server/copperpour")
 
     def test_build_is_byte_for_byte_reproducible(self):
         with tempfile.TemporaryDirectory() as td:

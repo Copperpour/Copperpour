@@ -1,0 +1,49 @@
+name: Linux aarch64
+
+# Check & Test on ubuntu-24.04-arm (#848), kept out of ci.yml so it has its own
+# concurrency group and is not a required check, as in macos.yml. The Linux
+# aarch64 release builds are in release.yml, on ubuntu-22.04-arm so the
+# binary's glibc floor matches the x86_64 release's.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# A new push to the same PR or ref supersedes the previous run.
+concurrency:
+  group: linux-aarch64-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check & Test (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: protoc@3.23.4
+          fallback: none
+      - uses: Swatinem/rust-cache@v2
+      - name: Check
+        run: cargo check --workspace --locked
+      # ci.yml's Clippy job runs on x86_64 only, so code under
+      # #[cfg(target_arch = "aarch64")] would never be linted (#1039 pattern).
+      - name: Clippy
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - name: Test (unit + integration)
+        run: cargo test --workspace --locked --lib --tests
+      - name: Doctests
+        run: cargo test --workspace --locked --doc

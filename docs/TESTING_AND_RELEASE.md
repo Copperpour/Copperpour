@@ -94,7 +94,8 @@ save and independently check the board with pcbnew.
 PR CI runs on GitHub Actions ([GOVERNANCE.md](../GOVERNANCE.md#where-ci-runs)):
 `ci.yml` runs on every PR: the Rust workspace on Linux, formatting, clippy,
 documentation tests, plugin, Nix, licenses, PCM validation and the offline
-build; `windows.yml` and `macos.yml` run Check & Test on those systems.
+build; `windows.yml`, `macos.yml` and `linux-aarch64.yml` run Check & Test on
+those systems (Linux aarch64 on `ubuntu-24.04-arm`).
 `e2e-kicad.yml` checks for KiCad 10.0.9 on Windows, macOS, and Ubuntu
 before running tests weekly, on demand, and for releases.
 Its `live-ipc` job runs the ignored live
@@ -110,10 +111,14 @@ moves the notes in `docs/api-migrations/` into `docs/API_MIGRATIONS.md`; the
 second rewrites the tool counts in the docs, which PRs leave alone. Then a
 maintainer runs `release.yml` against the exact candidate ref
 (`gh workflow run release.yml --ref <candidate> -f version=<version>`). It runs
-the `doc-counts` check, which fails on a stale count, builds the Linux x86_64,
-Windows and both macOS release binaries, the three PCM packages and Claude
-Desktop extensions (`.mcpb`), validates them, merges the PCM zips and writes the
-addon repository metadata, and runs the real-KiCad job. It publishes nothing.
+the `doc-counts` check, which fails on a stale count, builds the Linux x86_64
+and aarch64, Windows and both macOS release binaries, the four PCM packages and
+Claude Desktop extensions (`.mcpb`), validates them (the Linux aarch64 binary
+must need no glibc newer than GLIBC_2.36, the x86_64 release's floor), merges
+the Windows, macOS and Linux x86_64 PCM zips — the Linux aarch64 zip is
+published on its own, because with a fourth server the merged zip would pass
+`validate-pcm.py`'s download cap — writes the addon repository metadata, and
+runs the real-KiCad job. It publishes nothing.
 
 Pushing the tag runs the same graph on the tagged commit. When every job
 passes, it creates a draft release with all the assets. A failure in any job
@@ -157,7 +162,10 @@ KiCad's official addon repository lists a package from a metadata file whose
 versions carry `download_sha256` and `download_url`, values that exist only
 once the zips are built. `packaging/metadata.json` therefore stays a template
 with one bare version entry; do not stamp release hashes into it. The release
-workflow merges the three PCM zips with `packaging/merge-pcm.py`, runs
+workflow merges the three PCM zips with `packaging/merge-pcm.py` (the Linux
+aarch64 zip also declares `linux`, so name the three zips: a
+`copperpour-pcm-v<version>-*.zip` glob would hand the merge a second Linux
+package, which it refuses), runs
 `packaging/pcm-submission-metadata.py` on the merged zip, and attaches it and
 `copperpour-pcm-v<version>-metadata.json` to the GitHub release. The metadata
 has one version entry for all three platforms, because the repository rejects

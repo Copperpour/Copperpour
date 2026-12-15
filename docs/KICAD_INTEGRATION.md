@@ -426,3 +426,14 @@ Windows uses `plugins/bin/copperpour.exe`, Linux uses
 `plugins/bin-macos/copperpour`, with `plugins/bin/copperpour` as the POSIX
 launcher for MCP clients and `plugins/settings_launcher.py` as the cross-platform
 KiCad IPC entrypoint for **Copperpour Settings**.
+
+Linux aarch64 has a zip of its own, `copperpour-pcm-v<version>-linux-aarch64.zip`
+(`build-pcm.sh --platform linux-aarch64`), laid out like the other one-platform
+zips, with its server at `plugins/bin/copperpour`. It is not merged: with a
+fourth server the merged zip would pass `validate-pcm.py`'s download cap, which
+keeps it under the 100 MB at which KiCad's addon repository stops downloading.
+PCM has no CPU dimension, so it declares `linux` like the x86_64 zip, and on an
+aarch64 machine the merged package's launcher refuses with a message naming
+this zip. Once the addon repository lists Copperpour, the Plugin and Content
+Manager would offer such a machine the merged package as an update, which does
+not run there.
