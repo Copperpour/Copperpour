@@ -8,6 +8,8 @@ use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{get_path, invalid_arg, require_str, ToolContext, ToolDef};
+use copperpour_sexp::schematic::{find_lib_symbol, symbol_bounds_for_instance, symbol_instance};
+use copperpour_sexp::text_bounds::symbol_field_extent;
 use serde_json::json;
 use std::path::PathBuf;
 use tracing::{debug, info, warn};
@@ -570,20 +572,32 @@ async fn handle_apply_template(
                 Err(error) => return Ok(error),
             };
             let tree = copperpour_sexp::parse_sexp(&sch.to_source())?;
-            let instances = copperpour_sexp::schematic::extract_symbol_instances(&tree);
             let libraries = tree
                 .find("lib_symbols")
                 .map(|node| node.find_all("symbol"))
                 .unwrap_or_default();
-            let bounds = instances
-                .iter()
-                .find(|instance| instance.uuid.as_deref() == Some(placement.uuid.as_str()))
-                .and_then(|instance| {
-                    copperpour_sexp::schematic::find_lib_symbol(&libraries, instance).and_then(
-                        |symbol| {
-                            copperpour_sexp::schematic::symbol_bounds_for_instance(symbol, instance)
-                        },
-                    )
+            let bounds = tree
+                .find_all("symbol")
+                .into_iter()
+                .find(|node| node.find_str("uuid") == Some(placement.uuid.as_str()))
+                .and_then(|node| {
+                    let instance = symbol_instance(node)?;
+                    let lib = find_lib_symbol(&libraries, &instance);
+                    let body = lib.and_then(|symbol| symbol_bounds_for_instance(symbol, &instance));
+                    let fields = node
+                        .find_all("property")
+                        .into_iter()
+                        .filter_map(|property| {
+                            symbol_field_extent(property, &instance, lib)
+                                .ok()
+                                .flatten()
+                                .map(|extent| extent.bounds)
+                        });
+                    body.into_iter().chain(fields).reduce(|mut bounds, next| {
+                        bounds.include(next.min_x, next.min_y);
+                        bounds.include(next.max_x, next.max_y);
+                        bounds
+                    })
                 });
             let (x, y) = sch
                 .symbols
@@ -2914,9 +2928,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn apply_template_reserves_room_for_generated_net_labels() {
+    async fn apply_template_reserves_room_for_generated_labels_and_visible_fields() {
         if !in_isolated_home(
-            "tools::templates::tests::apply_template_reserves_room_for_generated_net_labels",
+            "tools::templates::tests::apply_template_reserves_room_for_generated_labels_and_visible_fields",
         ) {
             return;
         }
@@ -2932,28 +2946,54 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        std::fs::write(
+            user_templates_dir()
+                .unwrap()
+                .join("precision_resistor.json"),
+            serde_json::to_vec(&json!({
+                "id": "test_precision_resistor",
+                "components": [{"ref_prefix": "R", "lib_id": "Device:R",
+                    "value": "10k 0.1% 25ppm 0.125W thin-film AEC-Q200"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         let handler = crate::test_handler(ServerConfig {
             eager_toolsets: true,
             ..Default::default()
         })
         .await
         .unwrap();
-        let body = served_refusal(
-            &handler,
-            "apply_template",
-            json!({"schematic": schematic, "template_id": "test_joined_resistors",
-                "position_x": 270.51, "position_y": 100.33, "ref_start": 1000000000}),
-        )
-        .await;
-        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
-        assert!(
-            body["message"]
-                .as_str()
-                .unwrap()
-                .contains("R1000000000 (Device:R) would come too close to the frame's right edge"),
-            "{body}"
-        );
-        assert_eq!(std::fs::read(&schematic).unwrap(), before);
+        for (template, x, y, ref_start, expected) in [
+            (
+                "test_joined_resistors",
+                267.97,
+                100.33,
+                1000000000,
+                "R1000000000 (Device:R) would come too close to the frame's right edge",
+            ),
+            (
+                "test_precision_resistor",
+                100.33,
+                29.21,
+                100,
+                "R100 (Device:R) would come too close to the frame's top edge",
+            ),
+        ] {
+            let body = served_refusal(
+                &handler,
+                "apply_template",
+                json!({"schematic": schematic, "template_id": template,
+                    "position_x": x, "position_y": y, "ref_start": ref_start}),
+            )
+            .await;
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+            assert!(
+                body["message"].as_str().unwrap().contains(expected),
+                "{body}"
+            );
+            assert_eq!(std::fs::read(&schematic).unwrap(), before);
+        }
     }
 
     /// On a page whose drawing area cannot be read, such as a `User` size,

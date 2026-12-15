@@ -5,10 +5,11 @@
 `stm32_minimal` ran to y=405 (#89). When the sheet's drawing area is known, the
 column now continues in new columns to the right. Each new column is level with
 the first part's top and starts before the next part would reach the frame's
-bottom or the title block. Clearance grows with the widest planned net label,
-including generated names and names changed by `net_mappings`. The layout uses
-the drawing area read during preflight. Read the placed positions from
-`components_placed` as before; they differ from earlier releases.
+bottom or the title block. Placement measures symbol bodies, pins, and visible
+fields. Clearance grows with the widest planned net label, including generated
+names and names changed by `net_mappings`. The layout uses the drawing area
+read during preflight. Read the placed positions from `components_placed` as
+before; they differ from earlier releases.
 
 When the parts still cannot fit inside the frame, for example from a position
 near its edge, the call returns `plan_blocked` with `operation: "apply_template"`
