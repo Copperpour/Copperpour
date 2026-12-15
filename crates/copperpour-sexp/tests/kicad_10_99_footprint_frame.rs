@@ -5,8 +5,8 @@
 //! files hold the same board: every item must measure the same in each.
 
 use copperpour_sexp::board::{footprint_zones_in_footprint_frame, FOOTPRINT_FRAME_ZONES_VERSION};
-use copperpour_sexp::bounds::board_item_bounds;
-use copperpour_sexp::parse_sexp;
+use copperpour_sexp::bounds::{board_item_bounds, ItemClass};
+use copperpour_sexp::{parse_sexp, SexpNode};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -96,5 +96,83 @@ fn a_kicad_10_99_board_measures_like_its_kicad_10_original() {
                 "{kicad10_99}: item {uuid} measures {b:?}, KiCad 10 {a:?}"
             );
         }
+    }
+}
+
+/// `tree` with each footprint reduced to its placement and its `(point …)`s,
+/// or, without `points`, to its placement alone: the box then holds only what
+/// the points add to it.
+fn points_only(tree: &SexpNode, points: bool) -> SexpNode {
+    let SexpNode::List(items) = tree else {
+        panic!("not a list")
+    };
+    let footprint = |fp: &SexpNode| {
+        let SexpNode::List(children) = fp else {
+            return fp.clone();
+        };
+        let kept = children.iter().filter(|child| match child.head() {
+            Some("point") => points,
+            Some(head) => {
+                !(head.starts_with("fp_")
+                    || matches!(head, "pad" | "zone" | "dimension" | "image" | "barcode"))
+            }
+            None => true,
+        });
+        SexpNode::List(kept.cloned().collect())
+    };
+    SexpNode::List(
+        items
+            .iter()
+            .map(|item| match item.head() {
+                Some("footprint") => footprint(item),
+                _ => item.clone(),
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn a_kicad_10_99_footprint_point_measures_where_kicad_10_put_it() {
+    // pic_programmer's points lie inside their footprints' other geometry, so
+    // the whole-board comparison would not see one go missing: measured on
+    // their own, each must extend its footprint's box, to the same place in
+    // both files.
+    const TOLERANCE_MM: f64 = 1e-5;
+    let (kicad10, kicad10_99) = PAIRS[0];
+    let by_uuid = |tree: &SexpNode| -> BTreeMap<String, _> {
+        board_item_bounds(tree)
+            .items
+            .into_iter()
+            .filter(|item| item.class == ItemClass::Footprint)
+            .map(|item| (item.uuid.expect("KiCad writes a uuid"), item.bbox))
+            .collect()
+    };
+    let (old, new) = (board(kicad10), board(kicad10_99));
+    let (old_points, new_points) = (
+        by_uuid(&points_only(&old, true)),
+        by_uuid(&points_only(&new, true)),
+    );
+    let placement_only = by_uuid(&points_only(&new, false));
+    let with_points: Vec<String> = new
+        .find_all("footprint")
+        .into_iter()
+        .filter(|fp| fp.find("point").is_some())
+        .map(|fp| {
+            fp.find_str("uuid")
+                .expect("KiCad writes a uuid")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(with_points.len(), 7, "{kicad10_99}");
+    for uuid in &with_points {
+        let (a, b) = (old_points[uuid], new_points[uuid]);
+        assert_ne!(
+            b, placement_only[uuid],
+            "{kicad10_99}: {uuid}'s point added nothing"
+        );
+        let close = [(a.0, b.0), (a.1, b.1), (a.2, b.2), (a.3, b.3)]
+            .iter()
+            .all(|(x, y)| (x - y).abs() < TOLERANCE_MM);
+        assert!(close, "{kicad10_99}: {uuid} measures {b:?}, KiCad 10 {a:?}");
     }
 }

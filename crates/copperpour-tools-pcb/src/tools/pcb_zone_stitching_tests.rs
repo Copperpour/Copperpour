@@ -3809,6 +3809,31 @@ fn a_kicad_10_99_board_reads_like_its_kicad_10_original() {
                 "pair {case}: {a:?} / {b:?}"
             );
         }
+        // The fills, in board coordinates in both files, which may list the
+        // zones in another order.
+        let sorted = |fills: &[Fill]| {
+            let mut fills: Vec<Fill> = fills.to_vec();
+            fills.sort_by(|a, b| {
+                (&a.zone, &a.layer)
+                    .cmp(&(&b.zone, &b.layer))
+                    .then(a.region.bbox.min_x.total_cmp(&b.region.bbox.min_x))
+                    .then(a.region.bbox.min_y.total_cmp(&b.region.bbox.min_y))
+            });
+            fills
+        };
+        let (old_fills, new_fills) = (sorted(&old.fills), sorted(&new.fills));
+        assert_eq!(old_fills.len(), new_fills.len(), "pair {case}");
+        for (a, b) in old_fills.iter().zip(&new_fills) {
+            assert_eq!((&a.layer, &a.zone), (&b.layer, &b.zone), "pair {case}");
+            assert_eq!(a.region.edges.len(), b.region.edges.len(), "pair {case}");
+            for (e, f) in a.region.edges.iter().zip(&b.region.edges) {
+                assert!(
+                    dist(e.0, f.0) < 1e-5 && dist(e.1, f.1) < 1e-5,
+                    "pair {case}: fill of {} at {e:?} / {f:?}",
+                    a.zone
+                );
+            }
+        }
         assert_eq!(old.keepouts.len(), new.keepouts.len(), "pair {case}");
         for (a, b) in old.keepouts.iter().zip(&new.keepouts) {
             assert_eq!(
@@ -3827,4 +3852,72 @@ fn a_kicad_10_99_board_reads_like_its_kicad_10_original() {
             }
         }
     }
+}
+
+/// `zone_stitching_footprint_keepout` as KiCad 10.99 saved it, with MK1's
+/// placement made unreadable (`(scale 2 1)`) and given an Edge.Cuts line and
+/// a copy of the board's `gnd_front` zone, fills included.
+fn kicad_10_99_board_with_an_unplaced_footprint() -> String {
+    let board = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/zone_stitching_footprint_keepout.kicad_pcb"
+    );
+    let zone_start = board.find("\t(zone\n\t\t(net \"GND\")").unwrap();
+    let zone_end = zone_start + board[zone_start..].find("\n\t)\n").unwrap() + "\n\t)\n".len();
+    let zone = &board[zone_start..zone_end];
+    let header = "\t(footprint \"Symbol:LayerMarker_2_3.81x2.54mm_TextH1mm_P1.27mm\"\n";
+    let fp = board.find(header).unwrap() + header.len();
+    let scale = fp + board[fp..].find("(scale 1 1)").unwrap();
+    let edge = "\t\t(fp_line (start 0 0) (end 2 0) (stroke (width 0.1) (type solid)) (layer \"Edge.Cuts\") (uuid \"6d0c9b7e-3f43-4d9a-9a43-55b4f1c1e001\"))\n";
+    format!(
+        "{}{edge}{zone}{}(scale 2 1){}",
+        &board[..fp],
+        &board[fp..scale],
+        &board[scale + "(scale 1 1)".len()..]
+    )
+}
+
+#[test]
+fn a_footprint_whose_placement_does_not_read_keeps_its_fills_and_counts_what_it_skips() {
+    let board = kicad_10_99_board_with_an_unplaced_footprint();
+    let original = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/zone_stitching_footprint_keepout.kicad_pcb"
+    );
+    let before = saved_model(original, "GND").unwrap();
+    let model = saved_model(&board, "GND").unwrap();
+    // The copied zone's fill, in board coordinates, is read.
+    let gnd_front = |model: &Model| {
+        model
+            .fills
+            .iter()
+            .filter(|fill| fill.zone == "gnd_front")
+            .map(|fill| fill.region.bbox)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(gnd_front(&before).len(), 1);
+    assert_eq!(gnd_front(&model), [gnd_front(&before)[0]; 2]);
+    assert_eq!(model.fills.len(), before.fills.len() + 1);
+    assert_eq!(model.net_zones.len(), before.net_zones.len() + 1);
+    // Its rule area's ring and its Edge.Cuts line, in its frame, are not.
+    assert!(model.keepouts.is_empty(), "{:?}", model.keepouts);
+    assert!(before.skipped.is_empty(), "{:?}", before.skipped);
+    assert_eq!(
+        model.skipped,
+        BTreeMap::from([("board edge", 1), ("footprint rule area", 1)])
+    );
+}
+
+#[tokio::test]
+async fn a_footprint_whose_placement_does_not_read_leaves_coverage_partial() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unplaced_footprint.kicad_pcb");
+    std::fs::write(&path, kicad_10_99_board_with_an_unplaced_footprint()).unwrap();
+    let (is_error, body) =
+        served(json!({ "board": path, "net": "GND", "board_source": "saved" })).await;
+    assert!(!is_error, "{body:#}");
+    assert_eq!(body["coverage"]["status"], "partial", "{body:#}");
+    assert_eq!(
+        body["skipped_items"],
+        json!({ "board edge": 1, "footprint rule area": 1 }),
+        "{body:#}"
+    );
 }

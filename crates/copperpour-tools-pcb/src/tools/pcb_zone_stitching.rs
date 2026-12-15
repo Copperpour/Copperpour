@@ -1270,7 +1270,7 @@ fn saved_model(content: &str, net: &str) -> anyhow::Result<Model> {
     }
 
     for zone in tree.find_all("zone") {
-        read_saved_zone(&mut model, zone, &table, net, None);
+        read_saved_zone(&mut model, zone, &table, net, Outline::Board);
     }
     for node in tree.children().unwrap_or(&[]) {
         read_saved_graphic(&mut model, node, "gr_", &|p| p, &table);
@@ -1626,29 +1626,46 @@ fn read_saved_footprint(
     // Rule areas (and zones) a footprint owns: KiCad 10 writes their outlines
     // in board coordinates, KiCad 10.99 in the footprint's frame. Their fills
     // are in board coordinates in both.
-    let outline_place = root.filter(|_| footprint_frame).map(|(fx, fy, frot)| {
+    // An unreadable placement loses only a KiCad 10.99 outline: the fills
+    // are still read.
+    let place = root.map(|(fx, fy, frot)| {
         move |(x, y): P| copperpour_sexp::geometry::transform_pad(x, y, fx, fy, frot)
     });
+    let outline = match (&place, footprint_frame) {
+        (_, false) => Outline::Board,
+        (Some(place), true) => Outline::Placed(place),
+        (None, true) => Outline::Unplaced,
+    };
     for zone in fp.find_all("zone") {
-        if footprint_frame && outline_place.is_none() {
-            model.skip("footprint zone");
-            continue;
-        }
-        read_saved_zone(
-            model,
-            zone,
-            table,
-            net,
-            outline_place.as_ref().map(|f| f as &dyn Fn(P) -> P),
-        );
+        read_saved_zone(model, zone, table, net, outline);
     }
     // Its Edge.Cuts graphics (a slot, a cut-out), copper shapes and copper
-    // text, in its own frame.
-    if let Some((fx, fy, frot)) = root {
-        let place = |(x, y): P| copperpour_sexp::geometry::transform_pad(x, y, fx, fy, frot);
-        for node in fp.children().unwrap_or(&[]) {
-            read_saved_graphic(model, node, "fp_", &place, table);
+    // text, in its own frame. Without a placement, each shape that would have
+    // counted is skipped; its copper text is still counted.
+    for node in fp.children().unwrap_or(&[]) {
+        match &place {
+            Some(place) => read_saved_graphic(model, node, "fp_", place, table),
+            None => skip_unplaced_graphic(model, node, table),
         }
+    }
+}
+
+/// [`read_saved_graphic`] for a footprint whose placement does not read: an
+/// Edge.Cuts or copper shape is a skipped `board edge` or `copper shape`
+/// rather than one drawn at the wrong place. Text needs no placement.
+fn skip_unplaced_graphic(model: &mut Model, node: &SexpNode, table: &HashMap<String, String>) {
+    let shape = node
+        .head()
+        .and_then(|head| head.strip_prefix("fp_"))
+        .is_some_and(|kind| !matches!(kind, "text" | "text_box"));
+    if !shape {
+        read_saved_graphic(model, node, "fp_", &|p| p, table);
+        return;
+    }
+    match node.find_str("layer") {
+        Some("Edge.Cuts") => model.skip("board edge"),
+        Some(layer) if model.on_copper(layer) => model.skip("copper shape"),
+        _ => {}
     }
 }
 
@@ -1756,14 +1773,25 @@ fn custom_pad_extent(pad: &SexpNode, anchor: P) -> (PadShape, P) {
     (PadShape::Rect, (2.0 * half_w, 2.0 * half_h))
 }
 
-/// `outline_place` places an outline written in its footprint's frame; `None`
-/// reads board coordinates.
+/// Where a saved zone's outline is written.
+#[derive(Clone, Copy)]
+enum Outline<'a> {
+    /// Board coordinates: a board zone, or a footprint's before KiCad 10.99.
+    Board,
+    /// Its footprint's frame, placed by this.
+    Placed(&'a dyn Fn(P) -> P),
+    /// Its footprint's frame, whose placement does not read: the outline
+    /// (a rule area's ring) is skipped, the fills, in board coordinates, are
+    /// not.
+    Unplaced,
+}
+
 fn read_saved_zone(
     model: &mut Model,
     zone: &SexpNode,
     table: &HashMap<String, String>,
     net: &str,
-    outline_place: Option<&dyn Fn(P) -> P>,
+    outline: Outline<'_>,
 ) {
     let layer_names: Vec<&str> = match zone.find("layers") {
         Some(node) => str_children(node),
@@ -1775,11 +1803,17 @@ fn read_saved_zone(
         let ring = zone
             .find("polygon")
             .and_then(|p| p.find("pts"))
-            .and_then(pts_ring)
-            .map(|ring| match outline_place {
-                Some(place) => ring.into_iter().map(place).collect(),
-                None => ring,
-            });
+            .and_then(pts_ring);
+        let ring = match outline {
+            Outline::Board => ring,
+            Outline::Placed(place) => ring.map(|ring| ring.into_iter().map(place).collect()),
+            Outline::Unplaced => {
+                if forbids("vias") || forbids("tracks") {
+                    model.skip("footprint rule area");
+                }
+                return;
+            }
+        };
         match ring {
             Some(ring) if forbids("vias") || forbids("tracks") => {
                 let bbox = BBox::of(ring.iter().copied()).expect("ring has points");
