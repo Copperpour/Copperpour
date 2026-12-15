@@ -4,8 +4,8 @@ use crate::tool;
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::writer::{
-    apply_edits, find_balanced_block, find_block_with_leading_whitespace, find_direct_child_blocks,
-    write_atomic_if_unchanged, SexpEdit,
+    apply_edits, edits_as_written_into, find_balanced_block, find_block_with_leading_whitespace,
+    find_direct_child_blocks, write_atomic_if_unchanged, SexpEdit,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1172,7 +1172,8 @@ fn prepare_mutation(
         }
     }
 
-    let replacement = apply_edits(source.to_string(), edits);
+    // In the footprint's line ending (#1513).
+    let replacement = apply_edits(source.to_string(), edits_as_written_into(edits, source));
     let parsed = copperpour_sexp::parse_sexp(&replacement)
         .map_err(|error| invalid("graphics", format!("replacement does not parse: {error}")))?;
     if parsed.head() != Some("footprint") {

@@ -12,7 +12,9 @@ use copperpour_sexp::geometry::round6;
 pub use copperpour_sexp::geometry::SCHEMATIC_PIN_GRID_MM as SYMBOL_GRID;
 #[cfg(test)]
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
-use copperpour_sexp::writer::{find_direct_child_blocks, write_atomic_if_unchanged};
+use copperpour_sexp::writer::{
+    as_written_into, find_direct_child_blocks, write_atomic_if_unchanged,
+};
 use serde_json::json;
 
 // ─── Symbol library tools ─────────────────────────────────────────────────────
@@ -2067,7 +2069,10 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
                 && let Some(end) = content[position..].find(')')
             {
                 let insert_at = position + end + 1;
-                content.insert_str(insert_at, "\n  (generator_version \"10.0\")");
+                content.insert_str(
+                    insert_at,
+                    &as_written_into("\n  (generator_version \"10.0\")", source),
+                );
             }
             content
         }
@@ -2078,7 +2083,12 @@ pub async fn handle_create_symbol<F: crate::tools::ContextFlavor>(
 
     // Insert before closing paren of root expression
     let insert_pos = content.rfind(')').unwrap_or(content.len());
-    let new_content = format!("{}{}\n)", &content[..insert_pos], symbol_sexp);
+    // In the library's line ending (#1513); a new library is LF.
+    let new_content = format!(
+        "{}{}",
+        &content[..insert_pos],
+        as_written_into(&format!("{symbol_sexp}\n)"), &content)
+    );
 
     if let Some(parent) = lib_path.parent() {
         tokio::fs::create_dir_all(parent).await?;

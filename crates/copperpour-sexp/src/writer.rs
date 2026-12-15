@@ -225,6 +225,18 @@ pub fn as_written_into(text: &str, document: &str) -> String {
     }
 }
 
+/// `edits` with each replacement as a writer puts it into `document`
+/// ([`as_written_into`]), for [`apply_edits`] on `document`. `document` is
+/// read once, however many edits there are.
+pub fn edits_as_written_into(mut edits: Vec<SexpEdit>, document: &str) -> Vec<SexpEdit> {
+    if let Some(eol) = line_ending(document) {
+        for edit in &mut edits {
+            edit.replacement = with_line_ending(&edit.replacement, eol);
+        }
+    }
+    edits
+}
+
 // ─── Atomic File Write ────────────────────────────────────────────────────────
 
 /// Write `content` to `path` atomically with fsync.
@@ -1513,6 +1525,16 @@ mod tests {
         assert_eq!(line_ending("(a\r\n\t(b)\n)\r\n"), None);
         assert_eq!(as_written_into("(a\n)", "(x\r\n)"), "(a\r\n)");
         assert_eq!(as_written_into("(a\n)", "(x\r\n\n)"), "(a\n)");
+        let edits = || vec![SexpEdit::insert(2, "\n\t(b)"), SexpEdit::delete(0, 1)];
+        let replacements = |document| {
+            edits_as_written_into(edits(), document)
+                .into_iter()
+                .map(|edit| edit.replacement)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(replacements("(x\r\n)"), ["\r\n\t(b)", ""]);
+        assert_eq!(replacements("(x\n)"), ["\n\t(b)", ""]);
+        assert_eq!(replacements("(x\r\n\n)"), ["\n\t(b)", ""]);
         // A break inside a string is part of its value.
         assert_eq!(line_ending("(a \"x\ny\")\r\n"), Some("\r\n"));
         assert_eq!(line_ending("(a \"x\r\ny\")\n"), Some("\n"));

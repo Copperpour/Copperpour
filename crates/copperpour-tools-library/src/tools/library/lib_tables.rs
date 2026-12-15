@@ -6,7 +6,7 @@ use crate::mcp::protocol::CallToolResult;
 use crate::tools::{get_path, invalid_arg, require_str, ToolContext};
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
 use copperpour_sexp::writer::{
-    apply_edits, find_balanced_block, find_block_starts, find_direct_child_blocks,
+    apply_edits, as_written_into, find_balanced_block, find_block_starts, find_direct_child_blocks,
     write_atomic_if_unchanged, write_new_atomic, SexpEdit,
 };
 use serde_json::json;
@@ -1534,6 +1534,8 @@ fn prepare_lib_table_registration(
             quote_lib_table_string(lib_type),
             quote_lib_table_string(uri)
         );
+        // In the table's line ending (#1513).
+        let entry = as_written_into(&entry, &content);
         (
             apply_edits(content, vec![SexpEdit::insert(root_end, entry)]),
             LibTableRegistrationState::Inserted,
