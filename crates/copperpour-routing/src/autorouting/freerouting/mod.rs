@@ -1104,11 +1104,10 @@ pub fn test_java_25_jar(dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod freerouting_tests {
     use super::*;
-    use crate::router::ToolRouter;
+
     use crate::tools::ServerConfig;
-    use crate::tools::ToolContext;
+
     use std::collections::HashMap;
-    use std::sync::Arc;
 
     /// What `route_local` hands back for a job that ended COMPLETED, with
     /// `unrouted` connections left according to Freerouting's log.
@@ -1245,27 +1244,9 @@ mod freerouting_tests {
         assert!(message.contains("(no log)"), "{message}");
     }
 
-    fn test_ctx() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx;
 
-    fn response_json(result: &CallToolResult) -> serde_json::Value {
-        match &result.content[0] {
-            crate::mcp::protocol::ToolContent::Text { text } => serde_json::from_str(text).unwrap(),
-            _ => panic!("expected text content"),
-        }
-    }
+    use copperpour_tool_api::test_support::result_json as response_json;
 
     #[test]
     fn finds_versioned_jar_inside_pcm_plugin_tree() {

@@ -4,7 +4,7 @@
 //! deleting the old edges by hand in KiCad. `delete_graphics` is the missing
 //! delete verb.
 use super::*;
-use crate::tools::pcb_board::board_mock::{ctx_talking_to, spawn_kicad_holding_board};
+use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board;
 use copperpour_ipc::proto::kiapi;
 use prost::Message;
 use std::sync::{Arc, Mutex};
@@ -38,15 +38,10 @@ async fn delete_graphics(
     (serde_json::from_str(&body).unwrap(), result.is_error)
 }
 
-fn offline() -> ToolContext {
-    ctx_talking_to(String::new())
-}
+use copperpour_tool_api::test_support::test_ctx as offline;
 
 fn board_file() -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("board.kicad_pcb");
-    std::fs::write(&path, BOARD).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file("board.kicad_pcb", BOARD)
 }
 
 #[tokio::test]

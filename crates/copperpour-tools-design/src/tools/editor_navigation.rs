@@ -834,24 +834,16 @@ mod tests {
     use super::*;
     use crate::mcp::error::extract_error_kind;
     use crate::mcp::protocol::ToolContent;
-    use crate::router::ToolRouter;
+
     use crate::test_support::MockIpcServer;
-    use crate::tools::ServerConfig;
+
     use copperpour_ipc::builders;
     use copperpour_ipc::proto::kiapi;
     use prost::Message;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    fn context(ipc_address: &str) -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            ServerConfig {
-                ipc_address: ipc_address.to_string(),
-                ..Default::default()
-            },
-            Arc::new(ToolRouter::empty()),
-        )
-    }
+    use crate::test_support::ctx_talking_to as context;
 
     fn selection_project_path() -> &'static str {
         if cfg!(windows) {

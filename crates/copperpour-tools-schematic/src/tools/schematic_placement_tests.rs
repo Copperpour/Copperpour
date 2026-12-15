@@ -164,12 +164,7 @@ async fn add_native_component(child: &Path, component: Value) -> CallToolResult 
     (tool.handler)(&args, context).await.unwrap()
 }
 
-fn body(result: &CallToolResult) -> Value {
-    let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-        panic!("expected text result")
-    };
-    serde_json::from_str(text).unwrap()
-}
+use copperpour_tool_api::test_support::result_json as body;
 
 #[tokio::test]
 async fn native_placement_preserves_unique_and_reused_paths_with_committed_readback() {
@@ -479,16 +474,13 @@ const BATCH_LANDING_POINT: (f64, f64) = (184.15, 88.9);
 const REPLACEMENT_LANDING_POINT: (f64, f64) = (201.93, 88.9);
 
 fn standalone_rotation_fixture() -> (tempfile::TempDir, PathBuf) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("rotate.kicad_sch");
     // The source fixture was saved as a standalone, unsaved KiCad document,
     // so its native project field is empty. Once it has a filename, placement
     // correctly requires that field to match the stem. Change only that saved
     // identity; geometry, library records, pins, wires and UUIDs remain the
     // KiCad 10.0.6 output described by the fixture README.
     let content = ROTATION_JUNCTIONS.replace("(project \"\"", "(project \"rotate\"");
-    std::fs::write(&path, content).unwrap();
-    (directory, path)
+    copperpour_tool_api::test_support::temp_file("rotate.kicad_sch", content)
 }
 
 fn install_horizontal_test_symbol(path: &Path) {

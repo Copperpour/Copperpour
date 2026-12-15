@@ -1,41 +1,19 @@
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::sch_wiring::labels::*;
 use crate::tools::sch_wiring::tools;
-use crate::tools::ToolContext;
 use copperpour_sexp::parser::parse_sexp;
 use serde_json::json;
 
-use crate::router::ToolRouter;
 use crate::test_support::{served_call, text_of};
-use crate::tools::ServerConfig;
-use std::sync::Arc;
-
-fn test_ctx() -> ToolContext {
-    ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 fn sch_with(labels: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("labels.kicad_sch");
-    std::fs::write(
-        &path,
+    copperpour_tool_api::test_support::temp_file(
+        "labels.kicad_sch",
         format!(
             "(kicad_sch\n  (version 20250610)\n  (generator \"copperpour\")\n  (uuid \"3af69a4c-1faa-40bd-91dc-c4fc245c4cbd\")\n  (paper \"A4\")\n  (lib_symbols\n  )\n{labels}\n)\n"
         ),
     )
-    .unwrap();
-    (dir, path)
 }
 
 async fn delete(path: &std::path::Path, net: &str, x: f64, y: f64) -> CallToolResult {
@@ -190,12 +168,7 @@ async fn add_net_label_writes_each_label_shape() {
 /// hierarchical label with `dot`.
 #[tokio::test]
 async fn add_net_label_refuses_another_shape() {
-    let handler = crate::test_handler(ServerConfig {
-        eager_toolsets: true,
-        ..Default::default()
-    })
-    .await
-    .expect("handler builds");
+    let handler = handler().await;
     for (label_type, shape) in [
         ("hierarchical_label", json!("bidir")),
         ("hierarchical_label", json!("dot")),
@@ -407,14 +380,7 @@ fn both_labels_turned() -> serde_json::Value {
     ])
 }
 
-async fn handler() -> crate::mcp::handler::McpHandler {
-    crate::test_handler(ServerConfig {
-        eager_toolsets: true,
-        ..Default::default()
-    })
-    .await
-    .expect("handler builds")
-}
+use crate::tools::sch_wiring::test_support::handler;
 
 async fn batch_rotate(
     handler: &crate::mcp::handler::McpHandler,
@@ -595,10 +561,7 @@ const MOVE_HIER: &str = "98961eb2-0a93-4e64-806c-d44fca7754f5";
 const MOVE_LOCAL: &str = "298e36da-38fa-46b8-9de3-68d3353e0e42";
 
 fn move_uuid_sheet(source: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("move-label-by-uuid.kicad_sch");
-    std::fs::write(&path, source).unwrap();
-    (directory, path)
+    copperpour_tool_api::test_support::temp_file("move-label-by-uuid.kicad_sch", source)
 }
 
 async fn move_label_by_uuid(
@@ -1307,17 +1270,7 @@ async fn move_labels_by_offset_writes_field_positions_kicad_writes() {
 #[tokio::test]
 async fn move_labels_by_offset_through_the_served_dispatch() {
     let (_d, path) = label_move_sheet();
-    let handler = crate::test_handler(ServerConfig {
-        kicad_cli: String::new(),
-        kicad_binary: String::new(),
-        ipc_address: String::new(),
-        project_dir: None,
-        jlcpcb_db_path: None,
-        auto_load_toolsets: false,
-        eager_toolsets: true,
-    })
-    .await
-    .expect("handler builds");
+    let handler = handler().await;
 
     for net in ["(at 1 2)", "PWR"] {
         let response = handler

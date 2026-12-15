@@ -77,26 +77,7 @@ pub(super) async fn call(
     served_call(handler, tool, arguments).await
 }
 
-/// `tool` called through served `tools/call`, with `arguments` as given.
-pub(super) async fn served_call(
-    handler: &McpHandler,
-    tool: &str,
-    arguments: Value,
-) -> CallToolResult {
-    let response = handler
-        .handle_message(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": { "name": tool, "arguments": arguments }
-        }))
-        .await
-        .expect("tools/call receives a response");
-    assert!(response.error.is_none(), "tool errors are MCP results");
-    serde_json::from_value(response.result.expect("a result"))
-        .expect("result uses the advertised MCP shape")
-}
-
+pub(super) use crate::test_support::served_call;
 pub(super) use copperpour_tool_api::test_support::text_of;
 
 /// Arguments that change something the fixture's project file does not
@@ -255,9 +236,7 @@ fn lock_project(project: &Project) -> PathBuf {
     lock
 }
 
-pub(super) fn body_of(result: &CallToolResult) -> Value {
-    serde_json::from_str(text_of(result)).expect("a structured refusal")
-}
+pub(super) use copperpour_tool_api::test_support::result_json as body_of;
 
 /// No KiCad answers over IPC, as when only Eeschema or the project manager is
 /// running, but a KiCad program holds the project: the tool refuses, names

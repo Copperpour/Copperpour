@@ -588,10 +588,8 @@ fn persist_replacement(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::router::ToolRouter;
-    use crate::tools::{ServerConfig, ToolContext};
+
     use serde_json::json;
-    use std::sync::Arc;
 
     const ONE_MODEL_FOOTPRINT: &str = r#"(footprint "Socket"
   (version 20240108)
@@ -632,26 +630,10 @@ mod tests {
         assert!(!msg.contains("fp upgrade"), "{msg}");
     }
 
-    fn test_ctx() -> ToolContext {
-        ToolContext::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx;
 
     fn result_text(result: &crate::mcp::protocol::CallToolResult) -> String {
-        match result.content.first() {
-            Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-            other => panic!("expected text content, got {other:?}"),
-        }
+        copperpour_tool_api::test_support::result_text(result).to_owned()
     }
 
     fn model(path: &str) -> serde_json::Value {

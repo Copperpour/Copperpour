@@ -1,30 +1,12 @@
 //! `add_zone`'s twin of `pcb_routing::zone_net_format_tests` — same #192
 //! defect, second copy of the broken lookup.
 use super::*;
-use crate::router::ToolRouter;
 use crate::tools::ServerConfig;
-use std::sync::Arc;
 
-fn test_ctx() -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 fn text_of(r: &CallToolResult) -> String {
-    match r.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-        other => panic!("expected text, got {other:?}"),
-    }
+    copperpour_tool_api::test_support::result_text(r).to_owned()
 }
 
 const KICAD_10: &str = "(kicad_pcb\n\t(version 20260206)\n\t(generator \"pcbnew\")\n\t(segment\n\t\t(start 10 10)\n\t\t(end 20 10)\n\t\t(width 0.2)\n\t\t(layer \"F.Cu\")\n\t\t(net \"GND\")\n\t)\n)\n";
@@ -74,9 +56,7 @@ async fn an_undeclared_net_on_a_legacy_board_is_refused_not_zeroed() {
     assert_eq!(after, LEGACY);
 }
 
-fn body_of(r: &CallToolResult) -> serde_json::Value {
-    serde_json::from_str(&text_of(r)).expect("tool results are JSON")
-}
+use copperpour_tool_api::test_support::result_json as body_of;
 
 async fn zone_with(board: &str, extra: serde_json::Value) -> (CallToolResult, String) {
     let dir = tempfile::tempdir().unwrap();

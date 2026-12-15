@@ -310,20 +310,7 @@ fn spawn_many(
     (server, sent)
 }
 
-fn context(address: String) -> ToolContext {
-    ToolContext::new(
-        crate::tools::ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: address,
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        std::sync::Arc::new(crate::router::ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::ctx_talking_to as context;
 
 fn text(result: &CallToolResult) -> String {
     result

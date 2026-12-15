@@ -5,25 +5,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::mcp::protocol::ToolContent;
 use crate::tools::{ServerConfig, ToolContext};
 
 fn fixture(name: &str) -> (tempfile::TempDir, PathBuf) {
-    let source = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../copperpour-core"))
-        .join("tests/fixtures")
-        .join(name);
+    let source = copperpour_tool_api::test_support::fixture_path(name);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(name);
     fs::copy(source, &path).unwrap();
     (dir, path)
 }
 
-fn body(result: &CallToolResult) -> Value {
-    let ToolContent::Text { text } = &result.content[0] else {
-        panic!("expected a JSON text result");
-    };
-    serde_json::from_str(text).unwrap()
-}
+use copperpour_tool_api::test_support::result_json as body;
 
 async fn layout(path: &Path, include_notes: Option<Value>) -> CallToolResult {
     let handler = crate::test_handler(ServerConfig {

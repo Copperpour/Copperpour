@@ -1519,24 +1519,10 @@ mod new_export_format_tests {
     //! of a panic. The DXF output tests use a stand-in script for `kicad-cli`.
 
     use super::*;
-    use crate::router::ToolRouter;
-    use crate::tools::ServerConfig;
-    use std::sync::Arc;
 
-    fn test_ctx() -> ToolContext {
-        ToolContext::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(ToolRouter::empty()),
-        )
-    }
+    use crate::tools::ServerConfig;
+
+    use copperpour_tool_api::test_support::test_ctx;
 
     #[test]
     fn specctra_manifest_defaults_beside_dsn() {
@@ -1819,24 +1805,10 @@ mod new_export_format_tests {
 #[cfg(test)]
 mod required_layers_tests {
     use super::*;
-    use crate::tools::ServerConfig;
-    use serde_json::json;
-    use std::sync::Arc;
 
-    fn ctx() -> Arc<ToolContext> {
-        Arc::new(ToolContext::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(crate::router::ToolRouter::empty()),
-        ))
-    }
+    use serde_json::json;
+
+    use copperpour_tool_api::test_support::test_ctx_arc as ctx;
 
     fn schema_requires(tool_name: &str, key: &str) -> bool {
         tools::<crate::tools::Standalone>()
@@ -1897,25 +1869,10 @@ mod required_layers_tests {
 #[cfg(test)]
 mod fabrication_option_tests {
     use super::*;
-    use crate::router::ToolRouter;
-    use crate::tools::ServerConfig;
-    use serde_json::json;
-    use std::sync::Arc;
 
-    fn ctx() -> ToolContext {
-        ToolContext::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(ToolRouter::empty()),
-        )
-    }
+    use serde_json::json;
+
+    use copperpour_tool_api::test_support::test_ctx as ctx;
 
     #[test]
     fn default_gerbers_include_only_manufacturing_layers() {

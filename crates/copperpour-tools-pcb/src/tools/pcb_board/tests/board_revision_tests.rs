@@ -1,4 +1,3 @@
-use super::mounting_hole_tests::result_text;
 use super::*;
 use crate::tools::pcb_board::board_mock::ctx_talking_to;
 use crate::tools::ServerConfig;
@@ -68,9 +67,7 @@ async fn call(tool: &str, args: &serde_json::Value) -> CallToolResult {
         .unwrap_or_else(|error| panic!("{tool}: {error:#}"))
 }
 
-fn body(result: &CallToolResult) -> serde_json::Value {
-    serde_json::from_str(&result_text(result)).unwrap()
-}
+use copperpour_tool_api::test_support::result_json as body;
 
 fn assert_conflict(tool: &str, error: &serde_json::Value, board: &Path) {
     assert_eq!(error["kind"], "conflict", "{tool}: {error}");

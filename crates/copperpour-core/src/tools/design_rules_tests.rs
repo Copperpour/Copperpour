@@ -8,16 +8,13 @@
 //! clearance.
 
 use super::project_file_writer_tests::{call, handler_talking_to, project, text_of, Project};
-use crate::mcp::protocol::CallToolResult;
 use serde_json::{json, Value};
 use std::path::Path;
 
+use copperpour_tool_api::test_support::result_json as body;
 pub(super) use copperpour_tools_pcb::tools::design_rules_tests::{
     assert_untouched, backdate, RANGES,
 };
-fn body(result: &CallToolResult) -> Value {
-    serde_json::from_str(text_of(result)).unwrap()
-}
 
 fn read_json(path: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()

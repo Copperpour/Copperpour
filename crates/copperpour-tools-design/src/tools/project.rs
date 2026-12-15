@@ -950,20 +950,7 @@ mod tests {
     use crate::tools::ServerConfig;
     use std::sync::Arc;
 
-    fn test_ctx() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx;
 
     mod structured_refusals {
         use super::super::rename_hierarchy_tests::body;
@@ -2100,12 +2087,7 @@ mod tests {
         }
     }
 
-    fn response_json(result: &CallToolResult) -> serde_json::Value {
-        match &result.content[0] {
-            crate::mcp::protocol::ToolContent::Text { text } => serde_json::from_str(text).unwrap(),
-            _ => panic!("expected text content"),
-        }
-    }
+    use copperpour_tool_api::test_support::result_json as response_json;
 }
 
 // ─── rename_project ──────────────────────────────────────────────────────────
@@ -2702,24 +2684,8 @@ mod rename_rewrite_tests {
 #[cfg(test)]
 mod rename_hierarchy_tests {
     use super::*;
-    use crate::router::ToolRouter;
-    use crate::tools::ServerConfig;
-    use std::sync::Arc;
 
-    fn test_ctx() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx;
 
     /// Root sheet + one child, shaped like KiCad's `complex_hierarchy` demo:
     /// the child is not named after the project and carries its own
@@ -2745,12 +2711,7 @@ mod rename_hierarchy_tests {
         pro
     }
 
-    pub(super) fn body(result: &CallToolResult) -> serde_json::Value {
-        match &result.content[0] {
-            crate::mcp::protocol::ToolContent::Text { text } => serde_json::from_str(text).unwrap(),
-            _ => panic!("expected text"),
-        }
-    }
+    pub(super) use copperpour_tool_api::test_support::result_json as body;
 
     #[tokio::test]
     async fn renaming_rewrites_child_sheets_too() {

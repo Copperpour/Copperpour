@@ -1,22 +1,6 @@
 use super::*;
-use crate::router::ToolRouter;
-use crate::tools::ServerConfig;
-use std::sync::Arc;
 
-pub(super) fn ctx_with_ipc(ipc_address: String) -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address,
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+pub(super) use copperpour_tool_api::test_support::ctx_talking_to as ctx_with_ipc;
 
 pub(super) fn blank_board(dir: &std::path::Path) -> std::path::PathBuf {
     let board = dir.join("board.kicad_pcb");
@@ -29,10 +13,7 @@ pub(super) fn blank_board(dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 pub(super) fn result_text(res: &CallToolResult) -> String {
-    match res.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-        other => panic!("expected text content, got {other:?}"),
-    }
+    copperpour_tool_api::test_support::result_text(res).to_owned()
 }
 
 /// A rep0 endpoint that completes every round-trip with an error status —

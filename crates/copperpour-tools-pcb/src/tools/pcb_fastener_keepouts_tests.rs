@@ -14,10 +14,7 @@ const RULE_AREAS: &str =
 const LEGACY: &str = include_str!("../../../copperpour-core/tests/fixtures/test.kicad_pcb");
 
 fn board_file(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let board = dir.path().join("board.kicad_pcb");
-    std::fs::write(&board, content).unwrap();
-    (dir, board)
+    copperpour_tool_api::test_support::temp_file("board.kicad_pcb", content)
 }
 
 fn body(result: &CallToolResult) -> Value {
@@ -33,9 +30,7 @@ async fn call(args: Value, ctx: &ToolContext<impl crate::tools::ContextFlavor>) 
     handle_add_fastener_keepouts(&args, ctx).await.unwrap()
 }
 
-fn file_ctx() -> ToolContext {
-    ctx_talking_to(String::new())
-}
+use copperpour_tool_api::test_support::test_ctx as file_ctx;
 
 fn request(board: &Path) -> Value {
     json!({

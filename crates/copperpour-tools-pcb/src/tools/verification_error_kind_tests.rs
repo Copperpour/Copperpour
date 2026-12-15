@@ -5,23 +5,15 @@
 use super::{handle_check_clearance, handle_set_predefined_sizes};
 use crate::mcp::handler::McpHandler;
 use crate::tools::project_file_writer_tests::{body_of, served_call};
-use crate::tools::{ServerConfig, ToolContext, ToolRouter};
+use crate::tools::ServerConfig;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
 
 const LOCKED_BOARD: &str = "specctra_two_resistors_locked.kicad_pcb";
 const LOCKED_VIA_UUID: &str = "db24f42e-63bc-4e53-a1a7-509928ef3cd6";
 const TWO_RESISTORS_BOARD: &str = "specctra_two_resistors.kicad_pcb";
 
-fn fixture(name: &str) -> String {
-    std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../copperpour-core/tests/fixtures")
-            .join(name),
-    )
-    .unwrap()
-}
+use copperpour_tool_api::test_support::read_fixture as fixture;
 
 fn copy_fixture(name: &str) -> (tempfile::TempDir, PathBuf, String) {
     let dir = tempfile::tempdir().unwrap();
@@ -56,9 +48,7 @@ async fn handler() -> McpHandler {
     handler_with(ServerConfig::default()).await
 }
 
-fn direct_ctx() -> ToolContext {
-    ToolContext::new(ServerConfig::default(), Arc::new(ToolRouter::empty()))
-}
+use copperpour_tool_api::test_support::test_ctx as direct_ctx;
 
 #[tokio::test]
 async fn predefined_sizes_without_project_file_returns_file_not_found() {
@@ -248,7 +238,9 @@ async fn launch_kicad_ui_spawn_failure_returns_editor_unavailable() {
 #[tokio::test]
 async fn open_board_spawn_failure_returns_editor_unavailable() {
     use super::{open_board, Looking};
+    use crate::tools::{ToolContext, ToolRouter};
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
 
     let (_dir, board, _) = copy_fixture(TWO_RESISTORS_BOARD);
     let bin_dir = tempfile::tempdir().unwrap();

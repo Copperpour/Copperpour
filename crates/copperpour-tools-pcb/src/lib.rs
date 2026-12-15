@@ -37,15 +37,13 @@ pub(crate) async fn test_handler_with(
         Vec<copperpour_tool_api::tools::ToolDef>,
     )>,
 ) -> anyhow::Result<copperpour_tool_api::mcp::handler::McpHandler> {
-    use copperpour_tool_api::hooks::NoopServerHooks;
-    use copperpour_tool_api::mcp::handler::McpHandler;
-    use copperpour_tool_api::router::{DynamicCatalogue, ToolRouter, ToolsetMeta};
-    use copperpour_tool_api::tools::ToolContext;
-    use std::sync::Arc;
+    use copperpour_tool_api::router::ToolsetMeta;
+    use copperpour_tool_api::test_support::served_handler;
 
     // Keep starter_kit empty so tests with eager_toolsets=false genuinely
     // exercise explicit load_toolset(...) and auto_load_toolsets dispatch.
-    let catalogue = Arc::new(DynamicCatalogue::from_toolsets(
+    served_handler(
+        config,
         vec![
             (
                 ToolsetMeta {
@@ -124,9 +122,8 @@ pub(crate) async fn test_handler_with(
         .chain(extra)
         .collect(),
         Vec::new(),
-    )?);
-    let router = Arc::new(ToolRouter::from_catalogue(catalogue));
-    McpHandler::with_hooks(ToolContext::new(config, router), Arc::new(NoopServerHooks)).await
+    )
+    .await
 }
 
 #[cfg(all(test, feature = "freerouting"))]
@@ -135,10 +132,8 @@ pub(crate) use copperpour_routing::{native_specctra_bridge, specctra, specctra_s
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    pub use copperpour_tool_api::test_support::result_json as body_of;
     pub(crate) use copperpour_tool_api::test_support::*;
-    pub fn body_of(result: &crate::mcp::protocol::CallToolResult) -> serde_json::Value {
-        serde_json::from_str(text_of(result)).expect("a structured refusal")
-    }
     pub(crate) async fn served_tool(
         tool: &str,
         arguments: serde_json::Value,

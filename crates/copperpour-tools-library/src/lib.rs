@@ -45,14 +45,12 @@ pub fn library_maintenance_tools<F: copperpour_tool_api::tools::ContextFlavor>(
 pub(crate) async fn test_handler(
     config: copperpour_tool_api::tools::ServerConfig,
 ) -> anyhow::Result<copperpour_tool_api::mcp::handler::McpHandler> {
-    use copperpour_tool_api::hooks::NoopServerHooks;
-    use copperpour_tool_api::mcp::handler::McpHandler;
-    use copperpour_tool_api::router::{DynamicCatalogue, ToolRouter, ToolsetMeta};
-    use copperpour_tool_api::tools::ToolContext;
-    use std::sync::Arc;
+    use copperpour_tool_api::router::ToolsetMeta;
+    use copperpour_tool_api::test_support::served_handler;
 
     // With no starter kit, tests exercise explicit router loads or auto-loading.
-    let catalogue = Arc::new(DynamicCatalogue::from_toolsets(
+    served_handler(
+        config,
         vec![
             (
                 ToolsetMeta {
@@ -80,9 +78,8 @@ pub(crate) async fn test_handler(
             ),
         ],
         Vec::new(),
-    )?);
-    let router = Arc::new(ToolRouter::from_catalogue(catalogue));
-    McpHandler::with_hooks(ToolContext::new(config, router), Arc::new(NoopServerHooks)).await
+    )
+    .await
 }
 
 #[cfg(test)]

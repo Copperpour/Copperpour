@@ -4,13 +4,45 @@
 use crate::hooks::IssueReportingHook;
 use crate::mcp::handler::McpHandler;
 use crate::observability::CallRecord;
-use crate::tools::{ContextFlavor, ToolContext};
+use crate::router::{DynamicCatalogue, ToolRouter, ToolsetMeta};
+use crate::tools::{ContextFlavor, ServerConfig, ToolContext, ToolDef};
 use copperpour_ipc::proto::kiapi;
 use prost::Message;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+pub fn test_ctx() -> ToolContext {
+    ctx_talking_to("")
+}
+
+pub fn test_ctx_arc() -> Arc<ToolContext> {
+    Arc::new(test_ctx())
+}
+
+/// An empty address selects the offline path.
+pub fn ctx_talking_to(address: impl Into<String>) -> ToolContext {
+    ToolContext::new(
+        board_mock::mock_board_config(address.into()),
+        Arc::new(ToolRouter::empty()),
+    )
+}
+
+/// Build a standalone handler without changing the caller's starter kit.
+pub async fn served_handler(
+    config: ServerConfig,
+    entries: Vec<(ToolsetMeta, Vec<ToolDef>)>,
+    starter_kit: Vec<&'static str>,
+) -> anyhow::Result<McpHandler> {
+    let catalogue = Arc::new(DynamicCatalogue::from_toolsets(entries, starter_kit)?);
+    let router = Arc::new(ToolRouter::from_catalogue(catalogue));
+    McpHandler::with_hooks(
+        ToolContext::new(config, router),
+        Arc::new(crate::hooks::NoopServerHooks),
+    )
+    .await
+}
 
 #[cfg(unix)]
 pub fn write_executable_script(path: &Path, script: impl AsRef<str>) {
@@ -40,11 +72,33 @@ pub async fn served_call<F: ContextFlavor>(
 }
 
 /// Extract the first text payload from a [`crate::mcp::protocol::CallToolResult`].
-pub fn text_of(result: &crate::mcp::protocol::CallToolResult) -> &str {
+pub fn result_text(result: &crate::mcp::protocol::CallToolResult) -> &str {
     match result.content.first() {
         Some(crate::mcp::protocol::ToolContent::Text { text }) => text,
         other => panic!("expected text content, got {other:?}"),
     }
+}
+
+pub use result_text as text_of;
+
+pub fn result_json(result: &crate::mcp::protocol::CallToolResult) -> Value {
+    let text = result_text(result);
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
+}
+
+pub fn ok_json(result: &crate::mcp::protocol::CallToolResult) -> Value {
+    assert!(!result.is_error, "{}", result_text(result));
+    result_json(result)
+}
+
+pub fn temp_file(
+    name: impl AsRef<Path>,
+    content: impl AsRef<[u8]>,
+) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name);
+    std::fs::write(&path, content).unwrap();
+    (dir, path)
 }
 
 /// Root directory holding the shared KiCad test fixtures
@@ -56,6 +110,14 @@ pub fn core_fixtures_dir() -> PathBuf {
 /// Resolve a relative path under `crates/copperpour-core/tests/fixtures`.
 pub fn core_fixture(rel: impl AsRef<Path>) -> PathBuf {
     core_fixtures_dir().join(rel)
+}
+
+pub use core_fixture as fixture_path;
+
+pub fn read_fixture(rel: impl AsRef<Path>) -> String {
+    let path = fixture_path(rel);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
 }
 
 /// Copy the KiCad `project_ownership` complex-hierarchy fixture into `directory`,
@@ -312,29 +374,16 @@ pub mod board_mock {
     //! Shared scaffolding for this module's tests: a `ToolContext` pointed at a
     //! given IPC address, and a mock KiCad that answers `GetOpenDocuments` with
     //! one board and delegates every other command to the test.
-    use crate::tools::ToolContext;
-
-    use crate::router::ToolRouter;
+    use super::ServerConfig;
     use crate::test_support::MockIpcServer;
-    use crate::tools::ServerConfig;
     use copperpour_ipc::proto::kiapi;
-    use std::sync::Arc;
 
-    /// An empty `address` classifies as transport-unreachable, which is the
-    /// file-editing path — no live KiCad needed.
-    pub fn ctx_talking_to(address: String) -> ToolContext {
-        ToolContext::new(mock_board_config(address), Arc::new(ToolRouter::empty()))
-    }
+    pub use super::ctx_talking_to;
 
     pub fn mock_board_config(address: String) -> ServerConfig {
         ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
             ipc_address: address,
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
+            ..Default::default()
         }
     }
 

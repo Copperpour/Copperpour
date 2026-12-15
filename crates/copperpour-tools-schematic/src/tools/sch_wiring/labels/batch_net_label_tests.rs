@@ -4,8 +4,7 @@ use crate::tools::ToolContext;
 use copperpour_sexp::parser::parse_sexp;
 use serde_json::json;
 
-use crate::mcp::handler::McpHandler;
-use crate::test_support::{served_call, text_of};
+use crate::test_support::served_call;
 use crate::tools::ServerConfig;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -33,14 +32,7 @@ fn project() -> (tempfile::TempDir, PathBuf) {
     (dir, child)
 }
 
-async fn handler() -> McpHandler {
-    crate::test_handler(ServerConfig {
-        eager_toolsets: true,
-        ..Default::default()
-    })
-    .await
-    .expect("handler builds")
-}
+use crate::tools::sch_wiring::test_support::handler;
 
 async fn direct(arguments: Value) -> CallToolResult {
     handle_batch_add_schematic_net_label(
@@ -54,9 +46,7 @@ async fn direct(arguments: Value) -> CallToolResult {
     .unwrap()
 }
 
-fn body(result: &CallToolResult) -> Value {
-    serde_json::from_str(text_of(result)).unwrap()
-}
+use copperpour_tool_api::test_support::result_json as body;
 
 /// A hierarchical label on each of J1's four pins, pointing away from it.
 fn interface_labels() -> Value {

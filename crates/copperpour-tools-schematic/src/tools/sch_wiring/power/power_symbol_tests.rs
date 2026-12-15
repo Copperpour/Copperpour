@@ -1,27 +1,9 @@
 use crate::tools::sch_wiring::power::*;
 use crate::tools::sch_wiring::test_support::{handler, serve};
-use crate::tools::ToolContext;
 use copperpour_schematic_editor as cse;
 use serde_json::json;
 
-use crate::router::ToolRouter;
-use crate::tools::ServerConfig;
-use std::sync::Arc;
-
-fn test_ctx() -> ToolContext {
-    ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 #[tokio::test]
 async fn add_power_symbol_places_hidden_reference_near_the_symbol() {

@@ -3,17 +3,9 @@
 
 use super::footprint_ops::FootprintLayers;
 use super::*;
-use crate::router::ToolRouter;
 use crate::tools::footprint_kicad10::{Graphic, Shape};
-use crate::tools::{ServerConfig, ToolContext};
-use std::sync::Arc;
 
-fn ctx() -> ToolContext {
-    ToolContext::new(
-        ServerConfig::default(),
-        Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx as ctx;
 
 /// `text` with its UUIDs and generator masked: KiCad gives new UUIDs on each
 /// save and writes `pcbnew` as the generator.

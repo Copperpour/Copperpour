@@ -37,10 +37,7 @@ async fn call(arguments: serde_json::Value) -> (bool, serde_json::Value) {
 }
 
 fn library(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("Pins.kicad_sym");
-    std::fs::write(&path, content).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file("Pins.kicad_sym", content)
 }
 
 async fn add(

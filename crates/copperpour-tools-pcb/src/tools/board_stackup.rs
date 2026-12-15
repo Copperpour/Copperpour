@@ -1134,10 +1134,7 @@ mod tests {
     }
 
     fn text_of(result: &CallToolResult) -> String {
-        match &result.content[0] {
-            crate::mcp::protocol::ToolContent::Text { text } => text.clone(),
-            other => panic!("expected text, got {other:?}"),
-        }
+        copperpour_tool_api::test_support::result_text(result).to_owned()
     }
 
     /// A board path with nothing at it: the tool must never need the file.

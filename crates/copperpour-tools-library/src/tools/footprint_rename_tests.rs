@@ -1,7 +1,4 @@
 use super::*;
-use crate::router::ToolRouter;
-use crate::tools::{ServerConfig, ToolContext};
-use std::sync::Arc;
 
 // KiCad 10.0.8 wrote each of these from the stock Hirose FH12-24S; provenance
 // in tests/fixtures/rename_footprint_kicad10.README.md.
@@ -21,20 +18,7 @@ const NEW: &str = "FFC_Hirose_FH12-24S_Renamed";
 
 const OTHER: &str = "(footprint \"Other\"\n\t(version 20260206)\n\t(layer \"F.Cu\")\n)\n";
 
-fn test_ctx() -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 /// A library holding `files` (name without extension, content).
 fn library(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {

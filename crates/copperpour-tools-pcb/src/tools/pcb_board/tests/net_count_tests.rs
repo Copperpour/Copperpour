@@ -1,9 +1,6 @@
 use super::*;
-use crate::tools::pcb_board::board_mock::ctx_talking_to;
 
-fn test_ctx() -> ToolContext {
-    ctx_talking_to(String::new())
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 async fn net_count_of(board: &str) -> i64 {
     let dir = tempfile::tempdir().expect("tempdir");

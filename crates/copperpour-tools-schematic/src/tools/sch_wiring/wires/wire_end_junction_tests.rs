@@ -127,10 +127,7 @@ fn wire_json(((x1, y1), (x2, y2)): Segment) -> serde_json::Value {
 }
 
 fn sheet() -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("wire_end_junctions_kicad10.kicad_sch");
-    std::fs::write(&path, SHEET).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file("wire_end_junctions_kicad10.kicad_sch", SHEET)
 }
 
 fn assert_dots(case: &str, src: &str, expected: &[(f64, f64)]) {
@@ -148,12 +145,7 @@ fn assert_dots(case: &str, src: &str, expected: &[(f64, f64)]) {
 /// The issue's table through the served `tools/call` boundary.
 #[tokio::test]
 async fn batch_add_wire_dots_three_exits_through_the_served_dispatch() {
-    let handler = crate::test_handler(ServerConfig {
-        eager_toolsets: true,
-        ..Default::default()
-    })
-    .await
-    .expect("handler builds");
+    let handler = served().await;
     for (case, wires, expected) in cases() {
         let (_dir, path) = sheet();
         let wires: Vec<_> = wires.into_iter().map(wire_json).collect();
@@ -179,12 +171,7 @@ async fn batch_add_wire_dots_three_exits_through_the_served_dispatch() {
 /// through the served `tools/call` boundary (#137).
 #[tokio::test]
 async fn connect_passthrough_dots_its_stub_through_the_served_dispatch() {
-    let handler = crate::test_handler(ServerConfig {
-        eager_toolsets: true,
-        ..Default::default()
-    })
-    .await
-    .expect("handler builds");
+    let handler = served().await;
     let cases: [StubCase; 4] = [
         (
             "a stub from a corner",
@@ -297,14 +284,7 @@ fn add_stub_wire_dots_three_exits() {
 // #136: a move and a wire delete use the same exit count. Wire deletion
 // also preserves a touched dot where that count omits a diagonal span.
 
-async fn served() -> crate::mcp::handler::McpHandler {
-    crate::test_handler(ServerConfig {
-        eager_toolsets: true,
-        ..Default::default()
-    })
-    .await
-    .expect("handler builds")
-}
+use crate::tools::sch_wiring::test_support::handler as served;
 
 /// One `tools/call`, which must succeed, and its first text.
 async fn call(
@@ -314,18 +294,9 @@ async fn call(
     mut arguments: serde_json::Value,
 ) -> String {
     arguments["schematic"] = json!(path.display().to_string());
-    let response = handler
-        .handle_message(json!({
-            "jsonrpc": "2.0",
-            "id": 136,
-            "method": "tools/call",
-            "params": { "name": tool, "arguments": arguments }
-        }))
-        .await
-        .expect("tools/call receives a response");
-    let result = response.result.expect("successful JSON-RPC response");
-    assert_ne!(result["isError"], json!(true), "{tool}: {result}");
-    result["content"][0]["text"].as_str().unwrap().to_string()
+    let result = crate::test_support::served_call(handler, tool, arguments).await;
+    assert!(!result.is_error, "{tool}: {result:?}");
+    crate::test_support::result_text(&result).to_owned()
 }
 
 async fn draw(
@@ -457,16 +428,12 @@ const DIAGONAL_RAIL: Segment = ((76.2, 105.41), PIN_1);
 const VACATED_DOT: (f64, f64) = (88.905, 104.136);
 
 fn dotted_sheet() -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("wire_delete_dots_kicad10.kicad_sch");
-    std::fs::write(
-        &path,
+    copperpour_tool_api::test_support::temp_file(
+        "wire_delete_dots_kicad10.kicad_sch",
         include_bytes!(
             "../../../../../copperpour-core/tests/fixtures/wire_delete_dots_kicad10.kicad_sch"
         ),
     )
-    .unwrap();
-    (dir, path)
 }
 
 fn wire_uuid(wires: &[Wire], (a, b): Segment) -> &str {

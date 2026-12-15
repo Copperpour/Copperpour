@@ -2008,12 +2008,7 @@ fn extract_findings(result: &CallToolResult) -> Result<Vec<Value>, String> {
 /// `ServerConfig` at its default. Both test modules below run tools that only
 /// read a schematic off disk.
 #[cfg(test)]
-fn test_ctx() -> ToolContext {
-    ToolContext::<crate::tools::Standalone>::new(
-        crate::tools::ServerConfig::default(),
-        std::sync::Arc::new(crate::router::ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 #[cfg(test)]
 mod review_completion_tests {
@@ -2161,10 +2156,7 @@ mod review_completion_tests {
 
     fn tool_json(result: CallToolResult) -> Value {
         assert!(!result.is_error, "audit must return a structured result");
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("audit result must be text JSON")
-        };
-        serde_json::from_str(text).expect("audit result must be valid JSON")
+        crate::test_support::result_json(&result)
     }
 
     fn review_json(result: CallToolResult) -> Value {
@@ -2172,10 +2164,7 @@ mod review_completion_tests {
             !result.is_error,
             "incomplete review is a verdict, not a tool error"
         );
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("review result must be text JSON")
-        };
-        serde_json::from_str(text).expect("review result must be valid JSON")
+        crate::test_support::result_json(&result)
     }
 
     async fn review(schematic: &Path, board: Option<&Path>) -> Value {
@@ -3052,10 +3041,7 @@ mod net_resolution_tests {
 
     fn audit_json(result: CallToolResult) -> Value {
         assert!(!result.is_error, "audit failed: {:?}", result.content);
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("audit result must be text JSON")
-        };
-        serde_json::from_str(text).expect("audit result must be valid JSON")
+        crate::test_support::result_json(&result)
     }
 
     /// U1's VCC pin, a wire to a `VBUS` label 20 mm away, C1 (100 nF) hanging

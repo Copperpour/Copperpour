@@ -264,14 +264,10 @@ mod tests {
     use serde_json::{json, Value};
     use std::path::{Path, PathBuf};
 
-    fn fixture(name: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../copperpour-core/tests/fixtures")
-            .join(name)
-    }
+    use copperpour_tool_api::test_support::fixture_path as fixture;
 
     fn report(project: &str) -> Value {
-        let path = fixture(&format!("drc_exclusions_{project}.drc.json"));
+        let path = fixture(format!("drc_exclusions_{project}.drc.json"));
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
@@ -281,7 +277,7 @@ mod tests {
         let board = dir.join("board.kicad_pcb");
         std::fs::copy(fixture("specctra_two_resistors.kicad_pcb"), &board).unwrap();
         std::fs::copy(
-            fixture(&format!("drc_exclusions_{project}.kicad_pro")),
+            fixture(format!("drc_exclusions_{project}.kicad_pro")),
             board.with_extension("kicad_pro"),
         )
         .unwrap();

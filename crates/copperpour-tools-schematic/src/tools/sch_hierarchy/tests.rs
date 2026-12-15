@@ -181,13 +181,7 @@ fn root_records_go_into_a_crlf_root_as_crlf() {
     assert_eq!(breaks_other_than_crlf(&footed), 0, "{footed:?}");
 }
 
-fn result_json(result: &CallToolResult) -> Value {
-    let text = match &result.content[0] {
-        crate::mcp::protocol::ToolContent::Text { text } => text.clone(),
-        _ => panic!("expected text content"),
-    };
-    serde_json::from_str(&text).unwrap()
-}
+use copperpour_tool_api::test_support::result_json;
 
 async fn sheet_at(
     tmp: &TempDir,

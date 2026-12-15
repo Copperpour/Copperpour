@@ -2554,25 +2554,10 @@ async fn get_footprint_info_ignores_metadata_that_looks_like_structure() {
 /// forgot an argument" from "the tool tried and failed".
 mod argument_error_kind_tests {
     use super::super::*;
-    use crate::router::ToolRouter;
-    use crate::tools::ServerConfig;
-    use serde_json::json;
-    use std::sync::Arc;
 
-    fn ctx() -> Arc<ToolContext> {
-        Arc::new(ToolContext::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
-        ))
-    }
+    use serde_json::json;
+
+    use copperpour_tool_api::test_support::test_ctx_arc as ctx;
 
     #[tokio::test]
     async fn missing_required_arguments_report_invalid_argument_with_the_field() {
@@ -2648,24 +2633,10 @@ mod argument_error_kind_tests {
 /// `{"success": true, "pad_count": 0}` (#218).
 mod required_argument_tests {
     use super::super::*;
-    use crate::tools::ServerConfig;
-    use serde_json::json;
-    use std::sync::Arc;
 
-    fn ctx() -> Arc<ToolContext> {
-        Arc::new(ToolContext::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(crate::router::ToolRouter::<crate::tools::Standalone>::empty()),
-        ))
-    }
+    use serde_json::json;
+
+    use copperpour_tool_api::test_support::test_ctx_arc as ctx;
 
     fn error_field(result: &CallToolResult) -> String {
         let text = match result.content.first() {
@@ -3181,25 +3152,10 @@ mod required_argument_tests {
 
 mod create_footprint_replace_tests {
     use super::super::*;
-    use crate::router::ToolRouter;
-    use crate::tools::ServerConfig;
-    use serde_json::json;
-    use std::sync::Arc;
 
-    fn test_ctx() -> ToolContext {
-        ToolContext::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
-        )
-    }
+    use serde_json::json;
+
+    use copperpour_tool_api::test_support::test_ctx;
 
     const KICAD10_FIXTURE: &str = include_str!(
         "../../../../copperpour-core/tests/fixtures/c_0603_1608metric_kicad10.kicad_mod"
@@ -3221,13 +3177,7 @@ mod create_footprint_replace_tests {
         })
     }
 
-    fn error_json(result: &CallToolResult) -> serde_json::Value {
-        let text = match result.content.first() {
-            Some(crate::mcp::protocol::ToolContent::Text { text }) => text,
-            other => panic!("expected text content, got {other:?}"),
-        };
-        serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
-    }
+    use copperpour_tool_api::test_support::result_json as error_json;
 
     #[tokio::test]
     async fn create_footprint_refuses_existing_file_by_default_and_leaves_it_identical() {

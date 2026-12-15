@@ -18,7 +18,7 @@ use crate::tools::ServerConfig;
 use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::proto::kiapi::board::types::BoardLayer;
 use prost::Message;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -223,13 +223,7 @@ fn item_layers(item: &prost_types::Any) -> Vec<i32> {
     }
 }
 
-fn body(result: &CallToolResult) -> Value {
-    match result.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => serde_json::from_str(text)
-            .unwrap_or_else(|_| panic!("expected a JSON body, got {text}")),
-        other => panic!("expected text content, got {other:?}"),
-    }
-}
+use copperpour_tool_api::test_support::result_json as body;
 
 /// Names KiCad 10.0.6 refuses to load a board item on (fixture README): the
 /// issue's typo, a name that is no layer at all, and copper numbers KiCad

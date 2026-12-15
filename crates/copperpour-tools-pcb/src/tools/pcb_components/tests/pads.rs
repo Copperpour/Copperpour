@@ -189,24 +189,9 @@ fn spawn_kicad_holding(
     })
 }
 
-fn ctx_talking_to(address: String) -> ToolContext {
-    ToolContext::new(
-        crate::tools::ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: address,
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        std::sync::Arc::new(crate::router::ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::ctx_talking_to;
 
-fn parsed(res: &CallToolResult) -> serde_json::Value {
-    serde_json::from_str(&result_text(res)).expect("json result")
-}
+use copperpour_tool_api::test_support::result_json as parsed;
 
 #[tokio::test]
 async fn pads_come_from_the_board_kicad_holds_not_the_last_save() {
@@ -849,8 +834,7 @@ async fn live_pad_readers_refuse_incomplete_inventory_and_keep_missing_footprint
 /// KiCad 10.0.7's own J1, `JST_SH_SM02B-SRSS-TB_1x02-1MP`: pad 1 on VCC, pad 2
 /// and two pads numbered `MP` on GND (`specctra_duplicate_mp.README.md`).
 fn j1_board() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../copperpour-core/tests/fixtures/specctra_duplicate_mp.kicad_pcb")
+    copperpour_tool_api::test_support::fixture_path("specctra_duplicate_mp.kicad_pcb")
 }
 
 /// J1 as KiCad holds it open: the fixture's pads, read live.

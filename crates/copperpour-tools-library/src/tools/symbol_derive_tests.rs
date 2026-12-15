@@ -3,10 +3,7 @@
 //! custom fields, and stock `power:GND`); see its README.
 
 use super::*;
-use crate::router::ToolRouter;
 use crate::test_support::{served_tool, spelled};
-use crate::tools::ServerConfig;
-use std::sync::Arc;
 
 const LIBRARY: &str =
     include_str!("../../../copperpour-core/tests/fixtures/derive_symbol_kicad10.kicad_sym");
@@ -15,26 +12,10 @@ const LIBRARY: &str =
 const DERIVED: &str =
     include_str!("../../../copperpour-core/tests/fixtures/derive_symbol_kicad10.derived.kicad_sym");
 
-fn ctx() -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx as ctx;
 
 fn library() -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("Parts.kicad_sym");
-    std::fs::write(&path, LIBRARY).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file("Parts.kicad_sym", LIBRARY)
 }
 
 async fn derive(path: &std::path::Path, mut args: serde_json::Value) -> (bool, serde_json::Value) {

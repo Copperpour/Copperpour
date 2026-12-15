@@ -49,10 +49,7 @@ async fn served_call(name: &str, arguments: serde_json::Value) -> (bool, serde_j
 }
 
 fn footprint(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("R_0603_1608Metric.kicad_mod");
-    std::fs::write(&path, content).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file("R_0603_1608Metric.kicad_mod", content)
 }
 
 async fn place(path: &std::path::Path, placements: serde_json::Value) -> (bool, serde_json::Value) {

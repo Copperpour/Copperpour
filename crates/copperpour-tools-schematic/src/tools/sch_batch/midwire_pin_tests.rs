@@ -1,22 +1,6 @@
 use super::*;
-use crate::router::ToolRouter;
-use crate::tools::{ServerConfig, ToolContext};
-use std::sync::Arc;
 
-fn test_ctx() -> ToolContext {
-    ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 /// U1 has a single pin at (100,80), sitting strictly mid-segment on a wire
 /// from (90,80) to (110,80).

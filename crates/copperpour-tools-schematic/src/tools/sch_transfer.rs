@@ -3023,7 +3023,6 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::protocol::ToolContent;
 
     use super::test_support::*;
     const SECOND_ROOT: &str = "8e3b1c27-5d4a-4f60-a7c9-1e2d3c4b5a69";
@@ -5134,12 +5133,7 @@ mod tests {
         assert!(ambiguous.identity(&item).is_err());
     }
 
-    fn body(result: &CallToolResult) -> Value {
-        let ToolContent::Text { text } = &result.content[0] else {
-            panic!("text result")
-        };
-        serde_json::from_str(text).unwrap()
-    }
+    use copperpour_tool_api::test_support::result_json as body;
 
     #[test]
     fn transfer_group_membership_and_local_global_scope_collisions_are_explicit_refusals() {

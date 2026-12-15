@@ -468,27 +468,9 @@ fn a_bare_pads_only_footprint_extracts_no_graphics() {
     assert!(extract_graphic_definitions(FOOTPRINT).unwrap().is_empty());
 }
 
-pub(super) fn test_ctx() -> ToolContext {
-    ToolContext::new(
-        crate::tools::ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            // No IPC address: any handler that reaches the IPC layer fails
-            // with the socket-path configuration error, so a different
-            // error proves the handler rejected before trying IPC.
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        std::sync::Arc::new(crate::router::ToolRouter::empty()),
-    )
-}
+/// No IPC address: a different error proves the tool refused before trying IPC.
+pub(super) use copperpour_tool_api::test_support::test_ctx;
 
 pub(super) fn result_text(res: &CallToolResult) -> String {
-    match res.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-        other => panic!("expected text content, got {other:?}"),
-    }
+    copperpour_tool_api::test_support::result_text(res).to_owned()
 }

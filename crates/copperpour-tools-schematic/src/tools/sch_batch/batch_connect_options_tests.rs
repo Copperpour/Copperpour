@@ -2,8 +2,7 @@
 //! against a KiCad-resaved sheet. Expected positions are what `main`
 //! wrote before the change; see the fixture README.
 use super::*;
-use crate::router::ToolRouter;
-use crate::tools::{ServerConfig, ToolContext};
+use crate::tools::ServerConfig;
 use copperpour_sexp::schematic::LabelKind;
 use std::sync::Arc;
 
@@ -15,12 +14,7 @@ const PINS: [(&str, &str); 5] = [
     ("R1", "1"),
 ];
 
-fn ctx() -> ToolContext {
-    ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig::default(),
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx as ctx;
 
 fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     fixture_named("batch_connect_kicad10.kicad_sch")

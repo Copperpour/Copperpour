@@ -1,19 +1,6 @@
 use super::*;
 
-pub(super) fn test_ctx() -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
-    )
-}
+pub(super) use copperpour_tool_api::test_support::test_ctx;
 
 /// A lib-table in the exact shape KiCad writes it: CRLF-terminated and
 /// TAB-indented.
@@ -1219,10 +1206,7 @@ async fn list_symbols_parses_kicad10_crlf_tab_format() {
 }
 
 pub(super) fn result_text(res: &CallToolResult) -> String {
-    match res.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-        other => panic!("expected text content, got {other:?}"),
-    }
+    copperpour_tool_api::test_support::result_text(res).to_owned()
 }
 
 /// A served `tools/call` round trip, shared by the modules that drive tools

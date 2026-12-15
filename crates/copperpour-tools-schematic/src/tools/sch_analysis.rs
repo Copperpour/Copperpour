@@ -3172,10 +3172,7 @@ mod tool_call_support {
 
     fn body(tool: &str, result: CallToolResult) -> serde_json::Value {
         assert!(!result.is_error, "{tool} failed: {:?}", result.content);
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text content");
-        };
-        serde_json::from_str(text).unwrap()
+        crate::test_support::result_json(&result)
     }
 
     /// The `pins` of a `get_net_connections` answer as sorted `REF.pin`
@@ -4782,10 +4779,7 @@ mod unresolved_symbol_tests {
 
     fn refusal(result: &CallToolResult) -> serde_json::Value {
         assert!(result.is_error, "{result:?}");
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text: {result:?}");
-        };
-        serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
+        crate::test_support::result_json(result)
     }
 
     /// Each reader answers on the sheet as KiCad saved it, and refuses once a

@@ -241,10 +241,7 @@ impl Scene {
 }
 
 fn body_text(result: &CallToolResult) -> String {
-    match result.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-        other => panic!("expected text content, got {other:?}"),
-    }
+    copperpour_tool_api::test_support::result_text(result).to_owned()
 }
 
 fn extent(body: &Value) -> (f64, f64, f64, f64) {

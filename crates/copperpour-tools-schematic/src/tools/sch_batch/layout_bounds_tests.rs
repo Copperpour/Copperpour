@@ -1,22 +1,6 @@
 use super::*;
-use crate::router::ToolRouter;
-use crate::tools::{ServerConfig, ToolContext};
-use std::sync::Arc;
 
-fn test_ctx() -> ToolContext {
-    ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 /// The retained nodes are from KiCad 10's stock Device:R definition; the
 /// surrounding schematic is reduced to what this read-only query needs.
@@ -62,12 +46,7 @@ fn schematic() -> &'static str {
 "#
 }
 
-fn response_json(result: &CallToolResult) -> serde_json::Value {
-    let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-        panic!("expected text result");
-    };
-    serde_json::from_str(text).unwrap()
-}
+use copperpour_tool_api::test_support::result_json as response_json;
 
 #[tokio::test]
 async fn schematic_layout_bounds_enclose_graphics_and_pin_tips() {

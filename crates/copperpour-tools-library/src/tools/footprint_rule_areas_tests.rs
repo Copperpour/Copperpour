@@ -1,27 +1,11 @@
 use super::*;
 use crate::mcp::handler::McpHandler;
-use crate::mcp::protocol::ToolContent;
-use crate::router::ToolRouter;
 use crate::tools::library_footprint::{rule_areas as lib_rule_areas, validate_supported_children};
 use crate::tools::ServerConfig;
 use serde_json::{json, Value};
 use std::path::Path;
-use std::sync::Arc;
 
-fn test_ctx() -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 const SOURCE: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/footprint_rule_areas_source_kicad10.kicad_mod"
@@ -98,12 +82,7 @@ async fn call_tool(
     serde_json::from_value(resp.result.expect("result")).expect("CallToolResult")
 }
 
-fn parse_body(result: &crate::mcp::protocol::CallToolResult) -> Value {
-    let ToolContent::Text { text } = &result.content[0] else {
-        panic!("expected text content");
-    };
-    serde_json::from_str(text).expect("valid JSON body")
-}
+use copperpour_tool_api::test_support::result_json as parse_body;
 
 fn write_fixture(dir: &Path, name: &str, content: &str) -> PathBuf {
     let path = dir.join(name);

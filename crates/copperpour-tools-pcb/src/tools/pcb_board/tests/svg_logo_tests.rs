@@ -1,9 +1,6 @@
 use super::*;
-use crate::tools::pcb_board::board_mock::ctx_talking_to;
 
-fn test_ctx() -> ToolContext {
-    ctx_talking_to(String::new())
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 fn blank_board() -> &'static str {
     "(kicad_pcb\n  (version 20250610)\n  (generator \"copperpour\")\n  (paper \"A4\")\n  (net 0 \"\")\n)\n"

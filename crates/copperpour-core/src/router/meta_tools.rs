@@ -1178,15 +1178,8 @@ async fn handle_discard_pending_reports(
 #[cfg(test)]
 mod reload_tests {
     use super::*;
-    use crate::router::ToolRouter;
-    use crate::tools::ServerConfig;
 
-    fn context() -> Arc<ToolContext> {
-        Arc::new(ToolContext::new(
-            ServerConfig::default(),
-            Arc::new(ToolRouter::new()),
-        ))
-    }
+    use crate::test_support::test_ctx_arc as context;
 
     #[test]
     fn reload_registration_is_capability_gated() {
@@ -1464,15 +1457,9 @@ mod reload_tests {
 mod load_toolset_tests {
     use super::*;
     use crate::mcp::protocol::ToolContent;
-    use crate::router::{registry, ToolRouter};
-    use crate::tools::ServerConfig;
+    use crate::router::registry;
 
-    fn context() -> Arc<ToolContext> {
-        Arc::new(ToolContext::new(
-            ServerConfig::default(),
-            Arc::new(ToolRouter::new()),
-        ))
-    }
+    use crate::test_support::test_ctx_arc as context;
 
     async fn load(ctx: &Arc<ToolContext>, name: Value) -> Value {
         let result = handle_load_toolset(&json!({ "name": name }), ctx).await;

@@ -1,22 +1,6 @@
 use super::*;
-use crate::router::ToolRouter;
-use crate::tools::ServerConfig;
-use std::sync::Arc;
 
-fn test_ctx() -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 /// Runs add_net against a throwaway copy of `board` and returns the
 /// handler result together with the file as it stands afterwards, so a
@@ -36,10 +20,7 @@ async fn add_net_to(board: &str) -> (CallToolResult, String) {
 }
 
 fn text_of(result: &CallToolResult) -> String {
-    match &result.content[0] {
-        crate::mcp::protocol::ToolContent::Text { text } => text.clone(),
-        _ => panic!("expected text content"),
-    }
+    copperpour_tool_api::test_support::result_text(result).to_owned()
 }
 
 /// A KiCad 10 board has no net table at all, so there is nothing an insert

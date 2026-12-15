@@ -8,12 +8,11 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 fn fixture_board() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/six_layer_power_planes_kicad10.kicad_pcb")
+    copperpour_tool_api::test_support::fixture_path("six_layer_power_planes_kicad10.kicad_pcb")
 }
 
 fn fixture_schematic() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ecc83_multiunit.kicad_sch")
+    copperpour_tool_api::test_support::fixture_path("ecc83_multiunit.kicad_sch")
 }
 
 #[cfg(feature = "issue-reporting")]

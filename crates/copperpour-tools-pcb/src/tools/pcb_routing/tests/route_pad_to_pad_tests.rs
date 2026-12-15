@@ -61,12 +61,7 @@ pub(in crate::tools::pcb_routing) fn footprint(
     )
 }
 
-fn result_text(result: &CallToolResult) -> &str {
-    let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-        panic!("expected text");
-    };
-    text
-}
+use copperpour_tool_api::test_support::result_text;
 
 fn point_mm(v: &kiapi::common::types::Vector2) -> (f64, f64) {
     use copperpour_ipc::builders::nm_to_mm;
@@ -186,10 +181,7 @@ fn route_args(board_path: &Path, pad1: &str) -> serde_json::Value {
 }
 
 fn saved_board() -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let board_path = dir.path().join("specctra_two_resistors.kicad_pcb");
-    std::fs::write(&board_path, SAVED).unwrap();
-    (dir, board_path)
+    copperpour_tool_api::test_support::temp_file("specctra_two_resistors.kicad_pcb", SAVED)
 }
 
 #[tokio::test]

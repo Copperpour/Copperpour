@@ -2,9 +2,6 @@
 //! pads in `create_footprint` and `get_footprint_info` (#675).
 
 use super::*;
-use crate::router::ToolRouter;
-use crate::tools::{ServerConfig, ToolContext};
-use std::sync::Arc;
 
 // KiCad 10.0.8 wrote each of these; provenance in
 // tests/fixtures/custom_pad_edit_kicad10.README.md.
@@ -18,36 +15,14 @@ const CUSTOM: &str = include_str!(
 );
 const NAME: &str = "VQFN-20-1EP_3x3mm_P0.45mm_EP1.55x1.55mm";
 
-fn ctx() -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx as ctx;
 
 /// A copy of `content` in a temporary library.
 fn footprint(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(format!("{NAME}.kicad_mod"));
-    std::fs::write(&path, content).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file(format!("{NAME}.kicad_mod"), content)
 }
 
-fn body(result: &CallToolResult) -> serde_json::Value {
-    let text = match result.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-        other => panic!("expected text content, got {other:?}"),
-    };
-    serde_json::from_str(&text).unwrap()
-}
+use copperpour_tool_api::test_support::result_json as body;
 
 async fn edit(path: &std::path::Path, arguments: serde_json::Value) -> (bool, serde_json::Value) {
     let mut arguments = arguments;

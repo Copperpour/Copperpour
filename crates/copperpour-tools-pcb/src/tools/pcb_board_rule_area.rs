@@ -1403,18 +1403,10 @@ mod tests {
         serde_json::from_value(resp.result.unwrap()).expect("CallToolResult")
     }
 
-    fn body(result: &CallToolResult) -> Value {
-        let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text response");
-        };
-        serde_json::from_str(text).expect("JSON tool body")
-    }
+    use copperpour_tool_api::test_support::result_json as body;
 
     fn temp_board() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let board = dir.path().join("board.kicad_pcb");
-        std::fs::write(&board, REAL_BOARD).unwrap();
-        (dir, board)
+        copperpour_tool_api::test_support::temp_file("board.kicad_pcb", REAL_BOARD)
     }
 
     #[test]

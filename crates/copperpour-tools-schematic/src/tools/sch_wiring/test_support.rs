@@ -6,6 +6,7 @@
 
 use serde_json::json;
 
+use crate::test_support::{result_json, served_call};
 use crate::tools::ServerConfig;
 
 pub(crate) async fn handler() -> crate::mcp::handler::McpHandler {
@@ -24,19 +25,9 @@ pub(crate) async fn serve(
     mut arguments: serde_json::Value,
 ) -> serde_json::Value {
     arguments["schematic"] = json!(path.display().to_string());
-    let response = handler
-        .handle_message(json!({
-            "jsonrpc": "2.0",
-            "id": 856,
-            "method": "tools/call",
-            "params": { "name": tool, "arguments": arguments }
-        }))
-        .await
-        .expect("tools/call receives a response");
-    let result = response.result.expect("successful JSON-RPC response");
-    let mut body: serde_json::Value =
-        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-    body["is_error"] = json!(result["isError"] == json!(true));
+    let result = served_call(handler, tool, arguments).await;
+    let mut body = result_json(&result);
+    body["is_error"] = json!(result.is_error);
     body
 }
 

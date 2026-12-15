@@ -1635,19 +1635,9 @@ mod datasheet_enrichment_tests {
     use crate::tools::ServerConfig;
     use std::sync::Arc;
 
-    fn test_ctx() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            ServerConfig::default(),
-            Arc::new(ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx;
 
-    fn response_json(result: &CallToolResult) -> serde_json::Value {
-        match &result.content[0] {
-            crate::mcp::protocol::ToolContent::Text { text } => serde_json::from_str(text).unwrap(),
-            _ => panic!("expected text content"),
-        }
-    }
+    use copperpour_tool_api::test_support::result_json as response_json;
 
     fn seed_catalog_db(parts: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2200,20 +2190,7 @@ mod jlcpcb_cache_tests {
     use crate::tools::ServerConfig;
     use std::sync::Arc;
 
-    fn test_ctx() -> ToolContext {
-        ToolContext::<crate::tools::Standalone>::new(
-            ServerConfig {
-                kicad_cli: String::new(),
-                kicad_binary: String::new(),
-                ipc_address: String::new(),
-                project_dir: None,
-                jlcpcb_db_path: None,
-                auto_load_toolsets: false,
-                eager_toolsets: false,
-            },
-            Arc::new(ToolRouter::empty()),
-        )
-    }
+    use copperpour_tool_api::test_support::test_ctx;
 
     /// Builds a temp SQLite file with a `components` table matching the
     /// schema the handlers query, seeded with one part.
@@ -2815,12 +2792,7 @@ mod jlcpcb_cache_tests {
         assert_eq!(search("Gadgets").await, vec!["C3201", "C3202"]);
     }
 
-    fn response_json(result: &CallToolResult) -> serde_json::Value {
-        match &result.content[0] {
-            crate::mcp::protocol::ToolContent::Text { text } => serde_json::from_str(text).unwrap(),
-            _ => panic!("expected text content"),
-        }
-    }
+    use copperpour_tool_api::test_support::result_json as response_json;
 
     /// The defect in #255: the local catalog holds exact datasheet URLs, but
     /// get_datasheet_url only ever asked the live LCSC API and returned null.

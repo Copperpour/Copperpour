@@ -1,24 +1,8 @@
 use super::*;
-use crate::router::ToolRouter;
-use crate::tools::ServerConfig;
-use std::sync::Arc;
 
 /// Deliberately empty ipc_address: with_ipc fails fast against it, so the
 /// handler takes the file path this PR changes.
-fn test_ctx() -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 /// A board saved before anything was placed on it: the empty stub the
 /// file-only reader kept reporting.

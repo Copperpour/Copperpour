@@ -1,9 +1,6 @@
 use super::*;
-use crate::router::ToolRouter;
 use crate::test_support::{served_tool, spelled};
-use crate::tools::{ServerConfig, ToolContext};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 // KiCad 10.0.8 saved each of these; provenance in
 // tests/fixtures/rename_symbol_kicad10.README.md.
@@ -24,26 +21,10 @@ const PRIVATE_VALUE_RENAMED: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/rename_symbol_private_value_renamed_kicad10.kicad_sym"
 );
 
-fn test_ctx() -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::<crate::tools::Standalone>::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 fn library(content: &str) -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("Parts.kicad_sym");
-    std::fs::write(&path, content).unwrap();
-    (dir, path)
+    copperpour_tool_api::test_support::temp_file("Parts.kicad_sym", content)
 }
 
 async fn rename(path: &Path, old: &str, new: &str) -> (bool, serde_json::Value) {

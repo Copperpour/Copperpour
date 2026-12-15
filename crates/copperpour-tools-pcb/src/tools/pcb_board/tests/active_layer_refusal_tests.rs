@@ -1,30 +1,9 @@
 use super::*;
-use crate::router::ToolRouter;
-use crate::tools::{BoardAccess, ServerConfig};
-use std::sync::Arc;
+use crate::tools::BoardAccess;
 
-fn test_ctx() -> ToolContext {
-    ToolContext::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
-fn body(result: &CallToolResult) -> serde_json::Value {
-    let text = match result.content.first() {
-        Some(crate::mcp::protocol::ToolContent::Text { text }) => text,
-        other => panic!("expected text result, got {other:?}"),
-    };
-    serde_json::from_str(text).expect("structured tool result")
-}
+use copperpour_tool_api::test_support::result_json as body;
 
 #[tokio::test]
 async fn set_active_layer_is_typed_unsupported_and_writes_nothing() {

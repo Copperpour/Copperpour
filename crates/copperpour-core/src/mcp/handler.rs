@@ -75,6 +75,11 @@ pub struct McpHandler {
 
 impl McpHandler {
     #[cfg(test)]
+    pub(crate) fn as_shared(&self) -> &copperpour_tool_api::mcp::handler::McpHandler<ToolRouter> {
+        &self.inner
+    }
+
+    #[cfg(test)]
     pub(crate) fn into_shared(self) -> copperpour_tool_api::mcp::handler::McpHandler<ToolRouter> {
         self.inner
     }
@@ -251,13 +256,7 @@ mod path_argument_taxonomy_tests {
         .expect("handler builds")
     }
 
-    fn error_json(result: &CallToolResult) -> Value {
-        let text = match result.content.first() {
-            Some(crate::mcp::protocol::ToolContent::Text { text }) => text.clone(),
-            other => panic!("expected text content, got {other:?}"),
-        };
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"))
-    }
+    use copperpour_tool_api::test_support::result_json as error_json;
 
     #[tokio::test]
     async fn a_missing_path_argument_is_invalid_argument_naming_the_field() {
@@ -1874,13 +1873,7 @@ mod schema_validation_dispatch_tests {
         .expect("handler builds")
     }
 
-    fn error_json(result: &CallToolResult) -> Value {
-        let text = match result.content.first() {
-            Some(ToolContent::Text { text }) => text,
-            other => panic!("expected structured text error, got {other:?}"),
-        };
-        serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
-    }
+    use copperpour_tool_api::test_support::result_json as error_json;
 
     #[test]
     fn observer_status_distinguishes_shared_partial_and_uncertain_outcomes() {
@@ -4235,13 +4228,7 @@ mod zone_deletion_dispatch_tests {
             .expect("result uses the advertised MCP shape")
     }
 
-    fn body(result: &CallToolResult) -> Value {
-        let text = match result.content.first() {
-            Some(ToolContent::Text { text }) => text,
-            other => panic!("expected JSON text, got {other:?}"),
-        };
-        serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
-    }
+    use copperpour_tool_api::test_support::result_json as body;
 
     const LIVE_BOARD_FIXTURE: &[u8] =
         include_bytes!("../../../copperpour-sexp/tests/fixtures/ecc83-pp.kicad_pcb");
@@ -5474,12 +5461,7 @@ mod call_tool_tests {
         .expect("handler builds")
     }
 
-    fn text(result: &CallToolResult) -> &str {
-        match result.content.first() {
-            Some(crate::mcp::protocol::ToolContent::Text { text }) => text,
-            other => panic!("expected text content, got {other:?}"),
-        }
-    }
+    use copperpour_tool_api::test_support::result_text as text;
 
     async fn listed(handler: &McpHandler) -> usize {
         handler.inner.context().router.active_tools().await.len()

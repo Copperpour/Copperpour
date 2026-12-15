@@ -612,17 +612,11 @@ pub fn unreachable_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::protocol::ToolContent;
     use crate::tools::{
         ipc_failure_evidence_for_endpoint, ipc_failure_result, ipc_unserved_result,
     };
 
-    fn parse_result(result: &crate::mcp::protocol::CallToolResult) -> serde_json::Value {
-        let ToolContent::Text { text } = &result.content[0] else {
-            panic!("expected text content");
-        };
-        serde_json::from_str(text).expect("valid JSON tool body")
-    }
+    use crate::test_support::result_json as parse_result;
 
     #[test]
     fn responsive_ping_has_no_recovery_guidance() {

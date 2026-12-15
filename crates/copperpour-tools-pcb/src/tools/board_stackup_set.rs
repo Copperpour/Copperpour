@@ -1191,20 +1191,10 @@ mod tests {
     /// A request for a board, for a table of cases.
     type RequestFor = Box<dyn Fn(&Path) -> Value>;
 
-    fn fixture_text(name: &str) -> String {
-        std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../copperpour-core/tests/fixtures")
-                .join(name),
-        )
-        .unwrap()
-    }
+    use copperpour_tool_api::test_support::read_fixture as fixture_text;
 
     fn board_from(text: &str) -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let board = dir.path().join("board.kicad_pcb");
-        std::fs::write(&board, text).unwrap();
-        (dir, board)
+        copperpour_tool_api::test_support::temp_file("board.kicad_pcb", text)
     }
 
     fn board(name: &str) -> (tempfile::TempDir, PathBuf) {

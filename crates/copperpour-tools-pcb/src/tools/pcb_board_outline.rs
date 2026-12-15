@@ -2258,10 +2258,7 @@ mod tests {
     }
 
     fn board_file(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let board = dir.path().join("board.kicad_pcb");
-        std::fs::write(&board, content).unwrap();
-        (dir, board)
+        copperpour_tool_api::test_support::temp_file("board.kicad_pcb", content)
     }
 
     fn body(result: &CallToolResult) -> Value {
@@ -2280,9 +2277,7 @@ mod tests {
         handle_replace_board_outline(&args, ctx).await.unwrap()
     }
 
-    fn file_ctx() -> ToolContext {
-        ctx_talking_to(String::new())
-    }
+    use copperpour_tool_api::test_support::test_ctx as file_ctx;
 
     #[tokio::test]
     async fn a_dry_run_lists_the_outline_and_writes_nothing() {

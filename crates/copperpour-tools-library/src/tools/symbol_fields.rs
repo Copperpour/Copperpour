@@ -1930,12 +1930,7 @@ pub(super) mod tests {
         library_named("fields.kicad_sym", source)
     }
 
-    fn library_named(name: &str, source: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(name);
-        std::fs::write(&path, source).unwrap();
-        (dir, path)
-    }
+    use copperpour_tool_api::test_support::temp_file as library_named;
 
     fn bare_edit(path: &Path) -> serde_json::Value {
         json!({
@@ -3337,14 +3332,7 @@ pub(super) mod tests {
         (result, std::fs::read_to_string(&path).unwrap())
     }
 
-    fn order_body(result: &CallToolResult) -> serde_json::Value {
-        match result.content.first() {
-            Some(crate::mcp::protocol::ToolContent::Text { text }) => {
-                serde_json::from_str(text).unwrap()
-            }
-            other => panic!("expected text, got {other:?}"),
-        }
-    }
+    use copperpour_tool_api::test_support::result_json as order_body;
 
     /// The reordered library is byte for byte what KiCad saves with its custom
     /// fields in that order.

@@ -1,34 +1,19 @@
 use super::*;
-use crate::mcp::{error::extract_error_kind, protocol::ToolContent};
-use crate::tools::{ServerConfig, ToolContext};
-use std::sync::Arc;
+use crate::mcp::error::extract_error_kind;
+use crate::tools::ServerConfig;
 
 const CONNECTIVITY: &str =
     include_str!("../../../../copperpour-core/tests/fixtures/junction_reconcile.kicad_sch");
 const ECC83: &str =
     include_str!("../../../../copperpour-core/tests/fixtures/ecc83_multiunit.kicad_sch");
 
-fn context() -> ToolContext {
-    ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig::default(),
-        Arc::new(crate::router::ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx as context;
 
 fn fixture(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("batch-delete.kicad_sch");
-    std::fs::write(&path, content).unwrap();
-    (directory, path)
+    copperpour_tool_api::test_support::temp_file("batch-delete.kicad_sch", content)
 }
 
-fn body(result: &CallToolResult) -> serde_json::Value {
-    assert!(!result.is_error, "{result:?}");
-    let ToolContent::Text { text } = &result.content[0] else {
-        panic!("expected text result");
-    };
-    serde_json::from_str(text).unwrap()
-}
+use copperpour_tool_api::test_support::ok_json as body;
 
 fn has_junction(content: &str, x: f64, y: f64) -> bool {
     let tree = copperpour_sexp::parse_sexp(content).unwrap();

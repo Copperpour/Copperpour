@@ -1,25 +1,7 @@
 use crate::tools::sch_wiring::no_connects::*;
-use crate::tools::ToolContext;
 use serde_json::json;
 
-use crate::router::ToolRouter;
-use crate::tools::ServerConfig;
-use std::sync::Arc;
-
-fn test_ctx() -> ToolContext {
-    ToolContext::<crate::tools::Standalone>::new(
-        ServerConfig {
-            kicad_cli: String::new(),
-            kicad_binary: String::new(),
-            ipc_address: String::new(),
-            project_dir: None,
-            jlcpcb_db_path: None,
-            auto_load_toolsets: false,
-            eager_toolsets: false,
-        },
-        Arc::new(ToolRouter::empty()),
-    )
-}
+use copperpour_tool_api::test_support::test_ctx;
 
 /// Tab-indented, multi-line no-connects — the shape eeschema and this
 /// crate's own writer both produce. The old literal-string search looked
