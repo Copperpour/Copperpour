@@ -751,7 +751,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              derived symbol shows its root's pins. pin_count is KiCad's (every unit, body style \
              1, a stacked number once per pin), and warnings name the duplicate pins KiCad's \
              symbol checker reports. graphics lists the drawing item by item, each with its \
-             unit, body_style, index and item in create_symbol's vocabulary, and beside the item \
+             unit, body_style, index and item in create_symbol's vocabulary (a text with its \
+             position, angle, font size, and bold, italic and justify when set), and beside the item \
              what that vocabulary cannot write, such as a colour or hatch fill (a derived symbol \
              shows its root's), and revision is the library's, which set_symbol_graphics takes \
              with an index. Name it by lib_id through the symbol library tables, or by \

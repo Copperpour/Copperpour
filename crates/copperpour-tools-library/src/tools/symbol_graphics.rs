@@ -20,6 +20,7 @@
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
+use crate::tools::footprint_graphics::{point_schema, primitive_schema};
 use crate::tools::library::{is_on_symbol_grid, skip_sexp_token, validate_graphics, SYMBOL_FILLS};
 use crate::tools::symbol_derive::{entries, named};
 use crate::tools::symbol_fields::{header, symbol_block, unusable, write_checked};
@@ -27,6 +28,8 @@ use crate::tools::symbol_pins::{derived_from, extends};
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::schematic::schematic_resolution;
+use copperpour_sexp::text_bounds::flag;
+use copperpour_sexp::title_block::quote;
 use copperpour_sexp::writer::{
     apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks,
 };
@@ -49,7 +52,7 @@ const GRAPHICS: [&str; 7] = [
 ];
 
 /// The graphics KiCad writes first in a unit (`SCH_SHAPE_T`, before text,
-/// text boxes and pins in `KICAD_T`), and the only ones `create_symbol`'s
+/// text boxes and pins in `KICAD_T`), and the ones `create_symbol`'s
 /// vocabulary draws.
 const SHAPES: [&str; 5] = ["rectangle", "polyline", "arc", "circle", "bezier"];
 
@@ -166,7 +169,8 @@ fn describe(text: &str) -> Result<(Value, Map<String, Value>), String> {
     let kind = node.head().unwrap_or_default().to_owned();
     let missing = |what: &str| format!("a {kind} without {what}");
     let mut extras = Map::new();
-    if matches!(node.get(1), Some(SexpNode::Atom(atom)) if atom == "private") {
+    let private = matches!(node.get(1), Some(SexpNode::Atom(atom)) if atom == "private");
+    if private {
         extras.insert("private".into(), json!(true));
     }
     let stroke = node.find("stroke");
@@ -273,8 +277,9 @@ fn describe(text: &str) -> Result<(Value, Map<String, Value>), String> {
             put("type", json!(kind));
             put(
                 "text",
+                // KiCad writes a private text as `(text private "…" …)`.
                 json!(node
-                    .get(1)
+                    .get(1 + usize::from(private))
                     .and_then(SexpNode::as_str)
                     .ok_or_else(|| missing("its text"))?),
             );
@@ -294,15 +299,29 @@ fn describe(text: &str) -> Result<(Value, Map<String, Value>), String> {
                         json!({ "x": size.get_f64(1), "y": size.get_f64(2) }),
                     );
                 }
-            } else if let Some(size) = node
-                .find("effects")
-                .and_then(|effects| effects.find("font"))
-                .and_then(|font| font.find("size"))
-            {
-                put(
-                    "font_size_mm",
-                    json!({ "height": size.get_f64(1), "width": size.get_f64(2) }),
-                );
+            } else if let Some(effects) = node.find("effects") {
+                let font = effects.find("font");
+                if let Some(size) = font.and_then(|font| font.find("size")) {
+                    put(
+                        "font_size_mm",
+                        json!({ "height": size.get_f64(1), "width": size.get_f64(2) }),
+                    );
+                }
+                for name in ["bold", "italic"] {
+                    if font.is_some_and(|font| flag(font, name)) {
+                        put(name, json!(true));
+                    }
+                }
+                if let Some(justify) = effects.find("justify") {
+                    let tokens: Vec<&str> = justify
+                        .children()
+                        .unwrap_or(&[])
+                        .iter()
+                        .skip(1)
+                        .filter_map(SexpNode::as_str)
+                        .collect();
+                    put("justify", json!(tokens.join(" ")));
+                }
             }
         }
         other => return Err(format!("'{other}' is not a graphic")),
@@ -414,26 +433,65 @@ pub(crate) fn listed_graphics(source: &str, name: &str) -> (String, Result<Vec<V
     (revision, graphics)
 }
 
+/// A symbol text as `get_symbol_info` lists it.
+fn text_schema() -> Value {
+    let size = json!({ "type": "number", "exclusiveMinimum": 0 });
+    let properties = json!({
+        "text": { "type": "string" },
+        "at": point_schema(),
+        "rotation": {
+            "type": "number",
+            "description": "Degrees; KiCad keeps a symbol text's angle in tenths of a degree"
+        },
+        "font_size_mm": {
+            "type": "object",
+            "properties": { "height": size, "width": size },
+            "required": ["height", "width"],
+            "additionalProperties": false
+        },
+        "bold": { "type": "boolean" },
+        "italic": { "type": "boolean" },
+        "justify": {
+            "type": "string",
+            "enum": ["left", "right", "top", "bottom", "left top", "left bottom", "right top",
+                     "right bottom"],
+            "description": "Alignment against `at`; an axis left out is centred"
+        }
+    });
+    primitive_schema(
+        "text",
+        properties.as_object().cloned().unwrap_or_default(),
+        &["type", "text", "at", "rotation", "font_size_mm"],
+    )
+}
+
 pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     let mut graphics = crate::tools::library::symbol_graphics_schema();
     graphics["description"] = json!(
         "The items to write, in create_symbol's vocabulary: line, arc, rect, circle or poly, \
          points as {x, y} in the symbol's own millimetres with y up, stroke_width_mm, and fill \
-         ('none', 'outline' or 'background') on rect, circle and poly. append takes one or more; \
-         replace exactly one; delete none."
+         ('none', 'outline' or 'background') on rect, circle and poly; or a text as \
+         get_symbol_info lists it: text, at {x, y}, rotation in degrees, font_size_mm \
+         {height, width}, and optional bold, italic and justify. append takes one or more, \
+         all shapes or all texts; replace exactly one; delete none."
     );
+    if let Some(kinds) = graphics["items"]["oneOf"].as_array_mut() {
+        kinds.push(text_schema());
+    }
     graphics["minItems"] = json!(1);
     tool!(
         "set_symbol_graphics",
-        "Edit the drawing of an existing library symbol: append items to one unit and body \
-         style, or replace or delete one item, chosen by its index. Run get_symbol_info first: \
-         it lists each graphic with its unit, body_style and index, and the library's revision, \
-         which this tool takes and refuses when the file changed since (a stale index never \
-         reaches another item). Items are written in KiCad 10's layout and nothing else in the \
-         file changes; KiCad's next save may order a unit's items differently, so list again \
-         after it. A point off the 1.27 mm grid is written with a warning. A derived symbol \
-         (extends) is refused: edit its root. Answers the items written or removed, the unit's \
-         graphics after the edit, the new revision and the derived symbols that show the change.",
+        "Edit the drawing of an existing library symbol: append shapes or texts to one unit and \
+         body style, or replace or delete one item, chosen by its index; a replace can move or \
+         retext a text, which keeps only what its item says (no font face, thickness or colour). \
+         Run get_symbol_info first: it lists each graphic with its unit, body_style and index, \
+         and the library's revision, which this tool takes and refuses when the file changed \
+         since (a stale index never reaches another item). Items are written in KiCad 10's layout \
+         and nothing else in the file changes; KiCad's next save may order a unit's items \
+         differently, so list again after it. A shape's point off the 1.27 mm grid is written \
+         with a warning. A derived symbol (extends) is refused: edit its root. Answers the items \
+         written or removed, the unit's graphics after the edit, the new revision and the derived \
+         symbols that show the change.",
         json!({
             "type": "object",
             "properties": {
@@ -489,6 +547,10 @@ fn whole(args: &Value, key: &str) -> Result<Option<u64>, CallToolResult> {
     }
 }
 
+fn is_text(item: &Value) -> bool {
+    item["type"] == "text"
+}
+
 fn parse_request(args: &Value) -> Result<Request<'_>, CallToolResult> {
     let text = |key: &str| {
         args.get(key)
@@ -515,14 +577,31 @@ fn parse_request(args: &Value) -> Result<Request<'_>, CallToolResult> {
         }
     };
     if let Some(items) = &graphics {
-        validate_graphics(items).map_err(|reason| invalid_arg("graphics", &reason))?;
+        // create_symbol's checks know its shapes; a text is this tool's own,
+        // and the schema checks it.
+        let shapes: Vec<Value> = items
+            .iter()
+            .filter(|item| !is_text(item))
+            .cloned()
+            .collect();
+        validate_graphics(&shapes).map_err(|reason| invalid_arg("graphics", &reason))?;
     }
     let edit = match (text("mode")?, index, graphics) {
         ("append", Some(_), _) => {
             return Err(invalid_arg(
                 "index",
-                "append adds items after the unit's last shape; it takes no index",
+                "append adds items after the unit's last shape or text; it takes no index",
             ))
+        }
+        ("append", None, Some(items))
+            if items.iter().any(is_text) && !items.iter().all(is_text) =>
+        {
+            // KiCad keeps a unit's shapes before its texts; one call writes
+            // its items in one place.
+            return Err(invalid_arg(
+                "graphics",
+                "append takes shapes or texts; append the others in a second call",
+            ));
         }
         ("append", None, Some(items)) if !items.is_empty() => Edit::Append(items),
         ("append", None, _) => {
@@ -708,9 +787,46 @@ fn xy(value: &Value) -> (f64, f64) {
     )
 }
 
-/// One item of `create_symbol`'s vocabulary in KiCad 10's layout, opening at
-/// `base` (the item's own indent, already written) with `step` per depth.
+/// A symbol text's angle as KiCad writes it: a whole number of tenths of a
+/// degree (`SCH_IO_KICAD_SEXPR_LIB_CACHE::saveText`).
+fn tenths(degrees: f64) -> i64 {
+    (degrees * 10.0).round() as i64
+}
+
+/// A text as `saveText` writes it, `EDA_TEXT::Format`'s effects only as far
+/// as the item says them.
+fn text_lines(item: &Value) -> Vec<(usize, String)> {
+    let (x, y) = xy(&item["at"]);
+    let angle = tenths(item["rotation"].as_f64().unwrap_or(0.0));
+    let size = |key: &str| mm(item["font_size_mm"][key].as_f64().unwrap_or(0.0));
+    let text = quote(item["text"].as_str().unwrap_or_default());
+    let mut lines = vec![
+        (0, format!("(text {text}")),
+        (1, format!("(at {} {} {angle})", mm(x), mm(y))),
+        (1, "(effects".to_owned()),
+        (2, "(font".to_owned()),
+        (3, format!("(size {} {})", size("height"), size("width"))),
+    ];
+    for flag in ["bold", "italic"] {
+        if item[flag] == true {
+            lines.push((3, format!("({flag} yes)")));
+        }
+    }
+    lines.push((2, ")".to_owned()));
+    if let Some(justify) = item["justify"].as_str() {
+        lines.push((2, format!("(justify {justify})")));
+    }
+    lines.extend([(1, ")".to_owned()), (0, ")".to_owned())]);
+    lines
+}
+
+/// One item of `create_symbol`'s vocabulary, or a text, in KiCad 10's layout,
+/// opening at `base` (the item's own indent, already written) with `step`
+/// per depth.
 fn item_text(item: &Value, base: &str, step: &str, newline: &str) -> String {
+    if is_text(item) {
+        return join(&text_lines(item), base, step, newline);
+    }
     let at = |key: &str| {
         let (x, y) = xy(&item[key]);
         format!("({key} {} {})", mm(x), mm(y))
@@ -771,8 +887,8 @@ fn item_text(item: &Value, base: &str, step: &str, newline: &str) -> String {
 }
 
 /// The item as the written library must list it: its numbers at KiCad's
-/// resolution, and no fill on a line or arc, which `create_symbol`'s
-/// vocabulary does not give them.
+/// resolution, a text's angle in whole tenths of a degree, and no flag that
+/// is off, which KiCad does not write.
 fn as_listed(item: &Value) -> Value {
     fn round(value: &Value) -> Value {
         match value {
@@ -786,7 +902,14 @@ fn as_listed(item: &Value) -> Value {
             other => other.clone(),
         }
     }
-    round(item)
+    let mut listed = round(item);
+    if let Some(degrees) = item["rotation"].as_f64() {
+        listed["rotation"] = json!(tenths(degrees) as f64 / 10.0);
+    }
+    if let Value::Object(map) = &mut listed {
+        map.retain(|_, value| *value != json!(false));
+    }
+    listed
 }
 
 /// The points of an item a pin could be drawn to, each off the 1.27 mm grid
@@ -932,11 +1055,13 @@ fn prepare(path: &Path, source: &str, request: &Request<'_>) -> Result<Plan, Cal
             let (at, text, position_in_unit) = match target {
                 Some(unit) => {
                     let base = format!("{}{step}", line_indent(source, unit.block.0));
-                    let last_shape = unit
-                        .children
-                        .iter()
-                        .rposition(|child| SHAPES.contains(&child.head.as_str()));
-                    let anchor = match last_shape {
+                    // A text goes after the unit's texts too, as KiCad
+                    // orders them (`KICAD_T`: shapes, texts, text boxes, pins).
+                    let has_text = items.iter().any(is_text);
+                    let last_before = unit.children.iter().rposition(|child| {
+                        SHAPES.contains(&child.head.as_str()) || (has_text && child.head == "text")
+                    });
+                    let anchor = match last_before {
                         Some(i) => unit.children[i].block.1,
                         None => unit
                             .children

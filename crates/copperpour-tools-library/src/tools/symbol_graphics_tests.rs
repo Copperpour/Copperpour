@@ -23,6 +23,18 @@ const APPENDED_MANY: &str = include_str!(
 );
 const APPENDED_MANY_RESAVED: &str =
     include_str!("../../../copperpour-core/tests/fixtures/symbol_graphics_kicad10.appended_many.resaved.kicad_sym");
+/// CUI_PD-30's text "1" moved, turned, resized and retexted, and texts appended to
+/// NOTE_1_1 and BOX_0_1: KiCad resaves it unchanged.
+const TEXTS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/symbol_graphics_kicad10.texts.kicad_sym");
+/// A private text, as KiCad 10.0.8 saves it.
+const PRIVATE_TEXT: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/symbol_graphics_private_text_kicad10.kicad_sym"
+);
+/// DS89C21 from KiCad 7's stock Interface_LineDriver library: bold texts
+/// as a bare `bold`.
+const KICAD7_BOLD: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/interface_linedriver_kicad7.kicad_sym");
 /// KiCad 7's stock Fiber_Optic library, the tool's edit of it, and KiCad
 /// 10.0.8's resave of that edit.
 const KICAD7: &str =
@@ -217,6 +229,26 @@ async fn the_list_names_what_the_vocabulary_cannot() {
     );
 }
 
+/// A private text is listed with its own text, and a KiCad 7 library's bare
+/// `bold` as bold.
+#[tokio::test]
+async fn a_private_text_and_a_kicad7_bold_text_are_listed_as_kicad_reads_them() {
+    let handler = handler().await;
+    let (_dir, path) = library_with(PRIVATE_TEXT);
+    assert_eq!(
+        info(&handler, &path, "DIAL").await["graphics"],
+        json!([{"unit": 0, "body_style": 1, "index": 0, "private": true,
+                "item": text("0", (0.0, 3.81), 0.0, 1.27)}])
+    );
+    let (_dir, path) = library_with(KICAD7_BOLD);
+    let mut bold = text("D", (-1.27, -5.08), 0.0, 1.27);
+    bold["bold"] = json!(true);
+    assert_eq!(
+        info(&handler, &path, "DS89C21").await["graphics"][0]["item"],
+        bold
+    );
+}
+
 /// A derived symbol has no graphics of its own; it shows its root's.
 #[tokio::test]
 async fn a_derived_symbol_lists_its_root_s_graphics() {
@@ -309,6 +341,76 @@ async fn appended_graphics_write_what_kicad_resaves() {
     assert_ne!(body["is_error"], true, "{body}");
     assert_eq!(body["added"][0]["unit"], 0, "{body}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), APPENDED);
+}
+
+fn text(text: &str, at: (f64, f64), rotation: f64, size: f64) -> Value {
+    json!({"type": "text", "text": text, "at": {"x": at.0, "y": at.1}, "rotation": rotation,
+           "font_size_mm": {"height": size, "width": size}})
+}
+
+/// #1042: a text moved, turned, resized and retexted by a replace, one appended after
+/// a unit's texts and before its text box, and one appended to a unit of
+/// shapes, its angle at KiCad's tenth of a degree: KiCad 10.0.8 resaves the
+/// file unchanged, and lists each text as written.
+#[tokio::test]
+async fn texts_write_what_kicad_resaves() {
+    let handler = handler().await;
+    let (_dir, path) = library_with(FIXTURE);
+    let moved = text("0", (0.0, -5.715), 180.0, 1.27);
+    let replaced = edit(
+        &handler,
+        &path,
+        "CUI_PD-30",
+        json!({"unit": 0, "body_style": 1, "mode": "replace", "index": 14, "graphics": [moved]}),
+    )
+    .await;
+    assert_ne!(replaced["is_error"], true, "{replaced}");
+    assert_eq!(
+        replaced["previous"]["item"],
+        text("1", (-2.1336, 1.2192), 0.0, 1.9812)
+    );
+    assert_eq!(replaced["current"]["item"], moved, "{replaced}");
+
+    let mut down = text("DN", (7.62, 0.0), 270.0, 1.27);
+    down["italic"] = json!(true);
+    down["justify"] = json!("right");
+    let after_up = edit(
+        &handler,
+        &path,
+        "NOTE",
+        json!({"unit": 1, "body_style": 1, "mode": "append", "graphics": [down]}),
+    )
+    .await;
+    assert_ne!(after_up["is_error"], true, "{after_up}");
+    assert_eq!(after_up["added"][0]["index"], 2, "{after_up}");
+    assert_eq!(
+        after_up["graphics"][3]["item"]["type"], "text_box",
+        "{after_up}"
+    );
+
+    let mut label = text("BOX", (0.0, 0.0), 22.55, 1.27);
+    label["bold"] = json!(true);
+    label["italic"] = json!(false);
+    label["justify"] = json!("left top");
+    let in_shapes = edit(
+        &handler,
+        &path,
+        "BOX",
+        json!({"unit": 0, "body_style": 1, "mode": "append", "graphics": [label]}),
+    )
+    .await;
+    assert_ne!(in_shapes["is_error"], true, "{in_shapes}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), TEXTS);
+    assert_eq!(
+        info(&handler, &path, "BOX").await["graphics"][1]["item"],
+        json!({"type": "text", "text": "BOX", "at": {"x": 0.0, "y": 0.0}, "rotation": 22.6,
+               "font_size_mm": {"height": 1.27, "width": 1.27}, "bold": true,
+               "justify": "left top"})
+    );
+    assert_eq!(
+        info(&handler, &path, "NOTE").await["graphics"][2]["item"],
+        down
+    );
 }
 
 /// KiCad orders a unit's items by position when it saves, so appended items
@@ -443,6 +545,7 @@ async fn a_stale_revision_writes_nothing() {
 #[tokio::test]
 async fn refusals_leave_the_library_as_it_was() {
     let handler = handler().await;
+    let capture_sink = crate::test_support::RecordingCaptureSink::install(&handler);
     let (_dir, path) = library_with(FIXTURE);
     let a_rect = rect((-1.27, 1.27), (1.27, -1.27), "none");
     for (symbol, arguments, field, reason) in [
@@ -489,6 +592,22 @@ async fn refusals_leave_the_library_as_it_was() {
             "graphics[0].type",
             "is not one of",
         ),
+        (
+            "BOX",
+            json!({"unit": 0, "body_style": 1, "mode": "append",
+                   "graphics": [{"type": "text", "text": "X", "at": {"x": 0, "y": 0}, "rotation": 0,
+                                 "font_size_mm": {"height": 1.27, "width": 1.27},
+                                 "justify": "center"}]}),
+            "graphics[0].justify",
+            "is not one of",
+        ),
+        (
+            "BOX",
+            json!({"unit": 0, "body_style": 1, "mode": "append",
+                   "graphics": [a_rect, text("X", (0.0, 0.0), 0.0, 1.27)]}),
+            "graphics",
+            "shapes or texts",
+        ),
     ] {
         let body = edit(&handler, &path, symbol, arguments.clone()).await;
         assert_eq!(body["is_error"], true, "{arguments}: {body}");
@@ -516,6 +635,10 @@ async fn refusals_leave_the_library_as_it_was() {
     )
     .await;
     assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+    assert!(
+        capture_sink.captured().is_empty(),
+        "an expected refusal was captured"
+    );
 }
 
 /// The handler's own parsing, for what the schema leaves open: each mode
