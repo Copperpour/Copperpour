@@ -4188,3 +4188,163 @@ mod project_library_search_tests {
         );
     }
 }
+
+/// `top_level_symbol_names` as it was before #1481, kept to check the new one
+/// against.
+fn top_level_symbol_names_before_1481(content: &str) -> anyhow::Result<Vec<String>> {
+    let root = copperpour_sexp::parser::parse_sexp(content)
+        .map_err(|e| anyhow::anyhow!("failed to parse .kicad_sym library: {e}"))?;
+    let mut names: Vec<String> = root
+        .find_all("symbol")
+        .into_iter()
+        .filter_map(|sym| sym.get(1).and_then(|n| n.as_str()).map(str::to_owned))
+        .collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+/// Asserts that `top_level_symbol_names` gives what it gave before #1481, the
+/// error message included, and returns how many names it gives.
+fn assert_symbol_names_as_before(content: &str, what: &str) -> usize {
+    let now = top_level_symbol_names(content).map_err(|error| error.to_string());
+    let before = top_level_symbol_names_before_1481(content).map_err(|error| error.to_string());
+    assert_eq!(now, before, "{what}");
+    now.map_or(0, |names| names.len())
+}
+
+/// Every `.kicad_sym` file under `directory`, in path order.
+fn symbol_libraries_under(directory: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut libraries = Vec::new();
+    let mut pending = vec![directory.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "kicad_sym")
+            {
+                libraries.push(path);
+            }
+        }
+    }
+    libraries.sort();
+    libraries
+}
+
+#[test]
+fn symbol_names_are_what_the_parse_before_1481_gave() {
+    let mut names = 0;
+    let libraries = symbol_libraries_under(&crate::test_support::core_fixtures_dir());
+    assert!(libraries.len() >= 30, "{} libraries", libraries.len());
+    for path in &libraries {
+        let content = std::fs::read_to_string(path).unwrap();
+        names += assert_symbol_names_as_before(&content, &path.display().to_string());
+    }
+    assert!(names >= libraries.len(), "{names} names");
+    // Files the scan leaves to the parser: malformed ones keep their error,
+    // and odd but readable ones their names.
+    for content in [
+        "",
+        "(kicad_symbol_lib (symbol \"A\")",
+        "(kicad_symbol_lib (symbol \"A))",
+        "(kicad_symbol_lib\u{a0}(symbol \"A\"))",
+        "(kicad_symbol_lib (symbol \"B\") (symbol \"A\")) (symbol \"C\")",
+        "(kicad_symbol_lib (symbol \"B\") (symbol \"A\") (symbol \"B\"))\u{a0}\r\n",
+        "kicad_symbol_lib",
+    ] {
+        assert_symbol_names_as_before(content, &format!("{content:?}"));
+    }
+}
+
+/// Times `top_level_symbol_names` against its copy from before #1481 on every
+/// `.kicad_sym` under the directory named by `COPPERPOUR_SYMBOL_NAMES_BENCH`
+/// (KiCad's `share/kicad/symbols`, say), checks that both give the same on
+/// each, and prints Markdown table rows: the whole directory, read from disk
+/// as `search_symbols` reads it and already in memory, then its largest file
+/// in memory.
+///
+/// ```text
+/// COPPERPOUR_SYMBOL_NAMES_BENCH=<directory> cargo test -p copperpour-tools-library --release \
+///     --lib symbol_names_timing -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "timing: set COPPERPOUR_SYMBOL_NAMES_BENCH to a directory and build with --release"]
+fn symbol_names_timing() {
+    let Some(directory) = std::env::var("COPPERPOUR_SYMBOL_NAMES_BENCH")
+        .ok()
+        .filter(|directory| !directory.is_empty())
+    else {
+        eprintln!("symbol_names_timing: set COPPERPOUR_SYMBOL_NAMES_BENCH to a directory");
+        return;
+    };
+    if cfg!(debug_assertions) {
+        eprintln!("symbol_names_timing: this is a debug build; time with --release");
+    }
+    let libraries: Vec<(std::path::PathBuf, String)> =
+        symbol_libraries_under(std::path::Path::new(&directory))
+            .into_iter()
+            .map(|path| {
+                let content = std::fs::read_to_string(&path).unwrap();
+                (path, content)
+            })
+            .collect();
+    assert!(!libraries.is_empty(), "no .kicad_sym under {directory}");
+    // The fastest of three runs.
+    let time = |run: &dyn Fn() -> usize| {
+        let mut best = std::time::Duration::MAX;
+        let mut names = 0;
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            names = run();
+            best = best.min(started.elapsed());
+        }
+        (best, names)
+    };
+    let mut names = 0;
+    for (path, content) in &libraries {
+        names += assert_symbol_names_as_before(content, &path.display().to_string());
+    }
+    let count = |names: anyhow::Result<Vec<String>>| names.map_or(0, |names| names.len());
+    let bytes: usize = libraries.iter().map(|(_, content)| content.len()).sum();
+    println!("| libraries | bytes | names | before | after |");
+    println!("|---|---|---|---|---|");
+    let (before, _) = time(&|| {
+        libraries
+            .iter()
+            .map(|(_, content)| count(top_level_symbol_names_before_1481(content)))
+            .sum()
+    });
+    let (after, _) = time(&|| {
+        libraries
+            .iter()
+            .map(|(_, content)| count(top_level_symbol_names(content)))
+            .sum()
+    });
+    println!(
+        "| {} in `{directory}` | {bytes} | {names} | {before:.1?} | {after:.1?} |",
+        libraries.len()
+    );
+    let read_and_count = |names_of: &dyn Fn(&str) -> anyhow::Result<Vec<String>>| {
+        libraries
+            .iter()
+            .map(|(path, _)| count(names_of(&std::fs::read_to_string(path).unwrap())))
+            .sum()
+    };
+    let (before, _) = time(&|| read_and_count(&top_level_symbol_names_before_1481));
+    let (after, _) = time(&|| read_and_count(&top_level_symbol_names));
+    println!("| the same, read from disk | | | {before:.1?} | {after:.1?} |");
+    let (path, content) = libraries
+        .iter()
+        .max_by_key(|(_, content)| content.len())
+        .unwrap();
+    let (before, largest) = time(&|| count(top_level_symbol_names_before_1481(content)));
+    let (after, _) = time(&|| count(top_level_symbol_names(content)));
+    println!(
+        "| `{}` | {} | {largest} | {before:.1?} | {after:.1?} |",
+        path.file_name().unwrap().to_string_lossy(),
+        content.len()
+    );
+}
