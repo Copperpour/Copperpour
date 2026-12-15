@@ -5,7 +5,7 @@ use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::writer::{
     apply_edits, edits_as_written_into, find_balanced_block, find_block_with_leading_whitespace,
-    find_direct_child_blocks, write_atomic_if_unchanged, SexpEdit,
+    find_direct_child_blocks, new_uuid, write_atomic_if_unchanged, SexpEdit,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -174,7 +174,8 @@ pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          rect, circle and poly also require fill (none or solid). A text is written as a user \
          text (fp_text user) with a new UUID, mirrored on a back layer. To move or change a \
          user text, replace it with one text item, selected by item_id or, for one without \
-         an ID as in KiCad's own library footprints, by selector.text: its position and text \
+         an ID as in KiCad's own library footprints, by selector.text. If several user texts \
+         match, ambiguous_target lists their item IDs or their layers and positions. The position and text \
          come from the item, as do its rotation, size and thickness when the item gives \
          them, and every other clause it had (layer, ID, visibility, justification, bold, \
          italic, font face) is kept; KiCad 7's bare keywords are not. A layer selector matches \
@@ -400,21 +401,7 @@ fn apply_graphics_change(
 ) -> anyhow::Result<Result<PreparedMutation, CallToolResult>> {
     let prepared = match prepare_mutation(source, selector, mode, graphics) {
         Ok(prepared) => prepared,
-        Err(FootprintGraphicsError::InvalidArgument { field, reason }) => {
-            return Ok(Err(invalid_arg(&field, reason)));
-        }
-        Err(FootprintGraphicsError::Conflict(reason)) => {
-            return Ok(Err(conflict_result(path, reason)));
-        }
-        Err(FootprintGraphicsError::StaleTarget { target, reason }) => {
-            return Ok(Err(CallToolResult::error_kind(
-                ToolErrorKind::StaleTarget {
-                    target,
-                    reason: reason.clone(),
-                },
-                reason,
-            )));
-        }
+        Err(error) => return Ok(Err(error.into_refusal(path))),
     };
     if let Err(error) = persist_replacement(path, source, &prepared.replacement) {
         return match error {
@@ -797,6 +784,34 @@ pub enum FootprintGraphicsError {
     Conflict(String),
     #[error("{reason}")]
     StaleTarget { target: String, reason: String },
+    #[error("multiple graphics match text '{target}'")]
+    AmbiguousText {
+        target: String,
+        candidates: Vec<String>,
+    },
+}
+
+impl FootprintGraphicsError {
+    pub(super) fn into_refusal(self, path: &std::path::Path) -> CallToolResult {
+        match self {
+            Self::InvalidArgument { field, reason } => invalid_arg(&field, reason),
+            Self::Conflict(reason) => conflict_result(path, reason),
+            Self::StaleTarget { target, reason } => CallToolResult::error_kind(
+                ToolErrorKind::StaleTarget {
+                    target,
+                    reason: reason.clone(),
+                },
+                reason,
+            ),
+            Self::AmbiguousText { target, candidates } => {
+                let message = format!("multiple graphics match text '{target}'");
+                CallToolResult::error_kind(
+                    ToolErrorKind::AmbiguousTarget { target, candidates },
+                    message,
+                )
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1151,7 +1166,7 @@ fn serialize_graphics(
                 // A new text gets an ID, so it can be selected by item_id.
                 let id = preserved
                     .clone()
-                    .unwrap_or_else(|| format!("(uuid \"{}\")", uuid::Uuid::new_v4()));
+                    .unwrap_or_else(|| format!("(uuid \"{}\")", new_uuid()));
                 output.push_str(&text_sexp(text, layer, &id));
                 continue;
             }
@@ -1366,6 +1381,24 @@ fn prepare_mutation(
             });
         }
         if selected.len() > 1 {
+            if matches!(selector, GraphicsSelector::Text(_)) {
+                let candidates = selected
+                    .iter()
+                    .map(|item| match &item.id_tag {
+                        Some(id) => id.value().to_owned(),
+                        None => {
+                            let block = &source[item.range.0..item.range.1];
+                            let at =
+                                child_clause(block, "fp_text", "at").unwrap_or("(at unavailable)");
+                            format!("{} {at}", item.layer)
+                        }
+                    })
+                    .collect();
+                return Err(FootprintGraphicsError::AmbiguousText {
+                    target: target.to_owned(),
+                    candidates,
+                });
+            }
             return Err(FootprintGraphicsError::Conflict(format!(
                 "multiple graphics match {key} '{target}'"
             )));
@@ -2758,7 +2791,7 @@ mod tests {
         assert_eq!(added["font_size_mm"], json!({"height": 0.8, "width": 0.8}));
         assert_eq!(added["thickness_mm"], 0.12);
         let added_id = added["item_id"].as_str().expect("a new text gets an ID");
-        assert!(uuid::Uuid::parse_str(added_id).is_ok(), "{added_id}");
+        assert_eq!(added_id.len(), 36, "{added_id}");
 
         let fixture_text = "8552e9e7-04e1-49ea-a686-a611294755b1";
         let (is_error, body, captured) = crate::test_support::served_tool(
@@ -2917,9 +2950,11 @@ mod tests {
     #[tokio::test]
     async fn served_refuses_a_text_selector_matching_multiple_user_texts() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("Switch.kicad_mod");
+        let path = temp.path().join("PinHeader.kicad_mod");
         std::fs::copy(
-            crate::test_support::core_fixture("issue_300_omron_b3f_100x_kicad10.kicad_mod"),
+            crate::test_support::core_fixture(
+                "pin_functions_pinheader_1x03_p2.54mm_vertical_kicad10.kicad_mod",
+            ),
             &path,
         )
         .unwrap();
@@ -2934,6 +2969,13 @@ mod tests {
         assert!(!is_error, "{body}");
         let before = std::fs::read_to_string(&path).unwrap();
         assert_eq!(before.matches(r#"(fp_text user "${REFERENCE}""#).count(), 2);
+        let footprint = copperpour_sexp::parse_sexp(&before).unwrap();
+        let added_id = footprint
+            .find_all("fp_text")
+            .into_iter()
+            .find(|node| node.find_str("layer") == Some("F.SilkS"))
+            .and_then(|node| node.find_str("uuid"))
+            .expect("the appended F.SilkS text has a UUID");
 
         let (is_error, body, captured) = crate::test_support::served_tool(
             "set_footprint_graphics",
@@ -2941,13 +2983,47 @@ mod tests {
         )
         .await;
         assert!(is_error, "{body}");
-        assert_eq!(body["error"]["kind"], "conflict");
+        assert_eq!(body["error"]["kind"], "ambiguous_target");
+        assert_eq!(body["error"]["target"], "${REFERENCE}");
+        assert_eq!(
+            body["error"]["candidates"],
+            json!([added_id, "F.Fab (at 0 2.54 90)"])
+        );
         assert_eq!(
             body["message"],
-            "Footprint graphics were not changed: multiple graphics match text '${REFERENCE}'"
+            "multiple graphics match text '${REFERENCE}'"
         );
         assert_eq!(captured, 0);
         assert_eq!(std::fs::read_to_string(path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn served_footprint_info_refuses_user_text_without_a_position() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("PinHeader.kicad_mod");
+        let fixture = include_str!(
+            "../../../copperpour-core/tests/fixtures/pin_functions_pinheader_1x03_p2.54mm_vertical_kicad10.kicad_mod"
+        );
+        let source = fixture.replacen(
+            "\t(fp_text user \"${REFERENCE}\"\n\t\t(at 0 2.54 90)\n",
+            "\t(fp_text user \"${REFERENCE}\"\n",
+            1,
+        );
+        assert_ne!(source, fixture);
+        std::fs::write(&path, &source).unwrap();
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "get_footprint_info",
+            json!({"footprint_path": path, "include_graphics": true}),
+        )
+        .await;
+
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument");
+        assert_eq!(body["error"]["field"], "footprint_path");
+        assert_eq!(body["error"]["reason"], "at is missing");
+        assert_eq!(captured, 0);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
 
     /// #106: a user text without an ID, as KiCad's own library footprints
