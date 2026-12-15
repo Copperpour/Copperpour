@@ -75,7 +75,8 @@ enum LiveResult {
     Snapshot(Result<IpcFootprint3DModelSnapshot, Error>),
     Conflict(IpcFootprint3DModelSnapshot),
     Edited(Result<IpcFootprint3DModelEditOutcome, Error>),
-    /// The footprint owns groups, which the edit would drop (#701).
+    /// Refused before any edit: the footprint owns groups, which the edit
+    /// would drop (#701), or `model_index` names no entry.
     Refused(CallToolResult),
 }
 
@@ -143,6 +144,19 @@ async fn handle_set_placed_footprint_models(
             != Some(models_revision(&revision_board, &snapshot).as_str())
         {
             return Ok(LiveResult::Conflict(snapshot));
+        }
+        if let IpcFootprint3DModelEdit::Replace { index, .. }
+        | IpcFootprint3DModelEdit::Remove { index } = &edit
+            && *index >= snapshot.models.len()
+        {
+            return Ok(LiveResult::Refused(invalid_arg(
+                "model_index",
+                format!(
+                    "{index} is out of range, footprint {live_reference}'s 3D-model count is \
+                     {}; use an index from the inspected models list, or append",
+                    snapshot.models.len()
+                ),
+            )));
         }
         Ok(LiveResult::Edited(client.edit_footprint_3d_models_in(
             document,
@@ -359,17 +373,30 @@ fn footprint_error(error: Error, reference: &str) -> CallToolResult {
             ),
         };
     }
-    CallToolResult::error_kind(
-        ToolErrorKind::HandlerError {
-            reason: format!("{error:#}"),
-        },
-        format!("Placed-footprint 3D-model operation failed: {error:#}"),
+    let reason = format!("{error:#}");
+    // KiCad busy or still starting is `editor_unavailable`, as when it
+    // refuses the board lookup (#1468).
+    super::pcb_routing::unready_result(
+        "set_placed_footprint_models",
+        "complete",
+        copperpour_ipc::IpcFailure::from_error(error),
     )
+    .unwrap_or_else(|_| {
+        let message = format!("Placed-footprint 3D-model operation failed: {reason}");
+        CallToolResult::error_kind(ToolErrorKind::HandlerError { reason }, message)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{served_call, text_of, MockIpcServer, RecordingCaptureSink};
+    use crate::tools::pcb_board::board_mock::spawn_kicad_holding_board_with_reply_override;
+    use copperpour_ipc::builders::{any_type_name, pack_any};
+    use copperpour_ipc::proto::kiapi;
+    use prost::Message;
+    use std::cell::Cell;
+    use std::sync::{Arc, Mutex};
 
     fn snapshot(path: &str) -> IpcFootprint3DModelSnapshot {
         IpcFootprint3DModelSnapshot {
@@ -432,5 +459,389 @@ mod tests {
         assert_eq!(model.opacity, 1.0);
         assert!(parse_model(&json!({ "path": "x.step", "opacity": 2.0 })).is_err());
         assert!(parse_model(&json!({ "path": "" })).is_err());
+    }
+
+    /// KiCad 10.0.8's `GetItems` answer for the #96 board's footprints: R1
+    /// and R2, each with one 3D model (`issue_96_ipc.README.md`).
+    const FOOTPRINTS: &[u8] =
+        include_bytes!("../../../copperpour-core/tests/fixtures/issue_96_footprints.ipc.bin");
+
+    /// KiCad 10's own text for `AS_BUSY` (`API_HANDLER_EDITOR::checkForBusy`).
+    const BUSY: &str = "KiCad is busy and cannot respond to API requests right now";
+
+    /// A KiCad holding one board, answering each command `reply` names by
+    /// its short name; every command it receives is logged by that name.
+    struct Kicad {
+        _dir: tempfile::TempDir,
+        board: std::path::PathBuf,
+        sent: Arc<Mutex<Vec<String>>>,
+        handler: crate::mcp::handler::McpHandler,
+        reports: Arc<RecordingCaptureSink>,
+        _server: MockIpcServer,
+    }
+
+    impl Kicad {
+        async fn answering(
+            reply: impl Fn(&str, &prost_types::Any) -> Option<kiapi::common::ApiResponse>
+                + Send
+                + 'static,
+        ) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let board = dir.path().join("board.kicad_pcb");
+            std::fs::write(&board, "").unwrap();
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let log = sent.clone();
+            let server = spawn_kicad_holding_board_with_reply_override(
+                &board,
+                Vec::new(),
+                move |command| {
+                    let name = any_type_name(command).rsplit('.').next().unwrap();
+                    log.lock().unwrap().push(name.to_string());
+                    reply(name, command)
+                },
+                |_| None,
+            );
+            let handler = crate::test_handler(crate::tools::ServerConfig {
+                ipc_address: server.address().to_string(),
+                eager_toolsets: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let reports = RecordingCaptureSink::install(&handler);
+            Self {
+                _dir: dir,
+                board,
+                sent,
+                handler,
+                reports,
+                _server: server,
+            }
+        }
+
+        async fn call(&self, mut arguments: Value) -> (bool, Value) {
+            arguments["board"] = json!(self.board);
+            let result = served_call(&self.handler, "set_placed_footprint_models", arguments).await;
+            (
+                result.is_error,
+                serde_json::from_str(text_of(&result)).unwrap(),
+            )
+        }
+
+        fn sent(&self) -> Vec<String> {
+            std::mem::take(&mut self.sent.lock().unwrap())
+        }
+    }
+
+    fn footprints() -> kiapi::common::ApiResponse {
+        ok_reply(
+            &kiapi::common::commands::GetItemsResponse::decode(FOOTPRINTS).unwrap(),
+            "kiapi.common.commands.GetItemsResponse",
+        )
+    }
+
+    fn ok_reply(message: &impl Message, name: &str) -> kiapi::common::ApiResponse {
+        kiapi::common::ApiResponse {
+            message: Some(pack_any(message, name)),
+            ..kicad_reply(kiapi::common::ApiStatusCode::AsOk, "")
+        }
+    }
+
+    fn kicad_reply(
+        status: kiapi::common::ApiStatusCode,
+        error: &str,
+    ) -> kiapi::common::ApiResponse {
+        kiapi::common::ApiResponse {
+            status: Some(kiapi::common::ApiResponseStatus {
+                status: status as i32,
+                error_message: error.to_string(),
+            }),
+            header: None,
+            message: None,
+        }
+    }
+
+    /// #1468: KiCad answers `AS_BUSY` while a dialog, interactive tool or
+    /// zone fill holds the editor, and `AS_NOT_READY` while it starts. Both
+    /// are the kind the board lookup gives, not failures to report; any
+    /// other KiCad rejection still is one.
+    #[tokio::test]
+    async fn kicad_busy_or_starting_is_editor_unavailable_and_not_reported() {
+        use kiapi::common::ApiStatusCode::{AsBadRequest, AsBusy, AsNotReady};
+        // KiCad 10's own text for `AS_NOT_READY` (`KICAD_API_SERVER`).
+        let starting = "KiCad is not ready to reply";
+        for (status, text, typed) in [
+            (AsBusy, BUSY, Some("KiCad is busy (AS_BUSY)")),
+            (
+                AsNotReady,
+                starting,
+                Some("KiCad is not ready (AS_NOT_READY)"),
+            ),
+            (AsBadRequest, "unexpected", None),
+        ] {
+            let kicad = Kicad::answering(move |name, _| {
+                (name == "GetItems").then(|| kicad_reply(status, text))
+            })
+            .await;
+            for arguments in [
+                json!({ "reference": "R1", "mode": "inspect" }),
+                json!({
+                    "reference": "R1",
+                    "mode": "remove",
+                    "model_index": 0,
+                    "expected_models_revision": "any",
+                }),
+            ] {
+                let (is_error, body) = kicad.call(arguments.clone()).await;
+                assert!(is_error, "{arguments}: {body:#}");
+                assert!(
+                    body["error"]["reason"].as_str().unwrap().contains(text),
+                    "{body:#}"
+                );
+                let Some(typed) = typed else {
+                    assert_eq!(body["error"]["kind"], "handler_error", "{body:#}");
+                    continue;
+                };
+                assert_eq!(body["error"]["kind"], "editor_unavailable", "{body:#}");
+                let message = body["message"].as_str().unwrap();
+                assert!(
+                    message.starts_with(&format!(
+                        "{typed}, so set_placed_footprint_models could not complete"
+                    )),
+                    "{body:#}"
+                );
+                assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body:#}");
+                assert_eq!(body["recovery"]["retry_safe"], true, "{body:#}");
+            }
+            let captured = kicad.reports.captured();
+            assert_eq!(
+                captured.len(),
+                if typed.is_some() { 0 } else { 2 },
+                "{captured:?}"
+            );
+        }
+    }
+
+    /// An index past the last model is the caller's to fix, found on the
+    /// inspected list before any edit starts.
+    #[tokio::test]
+    async fn an_index_past_the_last_model_is_refused_before_any_edit() {
+        let kicad = Kicad::answering(|name, _| (name == "GetItems").then(footprints)).await;
+        let (is_error, inspected) = kicad
+            .call(json!({ "reference": "R1", "mode": "inspect" }))
+            .await;
+        assert!(!is_error, "{inspected:#}");
+        assert_eq!(inspected["model_count"], 1, "{inspected:#}");
+        kicad.sent();
+        let edit = |mode: &str, index: usize| {
+            json!({
+                "reference": "R1",
+                "mode": mode,
+                "model_index": index,
+                "model": { "path": "x.step" },
+                "expected_models_revision": inspected["models_revision"],
+            })
+        };
+
+        for (mode, index) in [("remove", 1), ("replace", 2)] {
+            let (is_error, body) = kicad.call(edit(mode, index)).await;
+            assert!(is_error, "{body:#}");
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{body:#}");
+            assert_eq!(body["error"]["field"], "model_index", "{body:#}");
+            assert_eq!(
+                body["message"],
+                format!(
+                    "Argument 'model_index' is invalid: {index} is out of range, footprint R1's \
+                     3D-model count is 1; use an index from the inspected models list, or append"
+                )
+            );
+            assert_eq!(
+                kicad.sent(),
+                ["GetOpenDocuments", "SaveDocumentToString", "GetItems"]
+            );
+        }
+        assert!(
+            kicad.reports.captured().is_empty(),
+            "{:?}",
+            kicad.reports.captured()
+        );
+
+        // A stale revision is reported first: the index is checked against
+        // the list the caller inspected, not one that changed since.
+        let mut stale = edit("remove", 1);
+        stale["expected_models_revision"] = json!("stale");
+        let (_, body) = kicad.call(stale).await;
+        assert_eq!(body["error"]["kind"], "stale_target", "{body:#}");
+        kicad.sent();
+
+        // The last model's own index gets past the check to KiCad.
+        kicad.call(edit("remove", 0)).await;
+        assert!(kicad.sent().contains(&"BeginCommit".to_string()));
+    }
+
+    /// KiCad can also answer `AS_BUSY` to the edit's commit. With a fresh
+    /// readback showing the footprint unchanged, that is the same refusal.
+    #[tokio::test]
+    async fn kicad_busy_at_the_edit_is_editor_unavailable_when_nothing_changed() {
+        let kicad = Kicad::answering(|name, _| match name {
+            "GetItems" => Some(footprints()),
+            "BeginCommit" => Some(kicad_reply(kiapi::common::ApiStatusCode::AsBusy, BUSY)),
+            _ => None,
+        })
+        .await;
+        let (_, inspected) = kicad
+            .call(json!({ "reference": "R1", "mode": "inspect" }))
+            .await;
+        kicad.sent();
+        let (is_error, body) = kicad
+            .call(json!({
+                "reference": "R1",
+                "mode": "remove",
+                "model_index": 0,
+                "expected_models_revision": inspected["models_revision"],
+            }))
+            .await;
+        assert!(is_error, "{body:#}");
+        assert_eq!(body["error"]["kind"], "editor_unavailable", "{body:#}");
+        assert!(
+            body["message"].as_str().unwrap().starts_with(
+                "KiCad is busy (AS_BUSY), so set_placed_footprint_models could not complete"
+            ),
+            "{body:#}"
+        );
+        assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body:#}");
+        let sent = kicad.sent();
+        assert!(sent.contains(&"BeginCommit".to_string()), "{sent:?}");
+        assert!(!sent.contains(&"UpdateItems".to_string()), "{sent:?}");
+        assert!(
+            kicad.reports.captured().is_empty(),
+            "{:?}",
+            kicad.reports.captured()
+        );
+    }
+
+    #[tokio::test]
+    async fn busy_board_snapshot_refuses_before_checking_models() {
+        let kicad = Kicad::answering(|name, _| {
+            (name == "SaveDocumentToString")
+                .then(|| kicad_reply(kiapi::common::ApiStatusCode::AsBusy, BUSY))
+        })
+        .await;
+        let (is_error, body) = kicad
+            .call(json!({
+                "reference": "R1",
+                "mode": "append",
+                "model": {"path": "x.step"},
+                "expected_models_revision": "any",
+            }))
+            .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "editor_unavailable", "{body}");
+        assert!(body["message"].as_str().unwrap().contains(BUSY), "{body}");
+        assert_eq!(body["recovery"]["mutation_outcome"], "none");
+        assert_eq!(kicad.sent(), ["GetOpenDocuments", "SaveDocumentToString"]);
+        assert!(kicad.reports.captured().is_empty());
+    }
+
+    #[tokio::test]
+    async fn busy_transaction_requires_confirmed_rollback_and_readback_for_retry() {
+        use kiapi::common::commands::{
+            BeginCommitResponse, CommitAction, EndCommit, EndCommitResponse, ItemStatus,
+            ItemStatusCode, ItemUpdateResult, UpdateItemsResponse,
+        };
+        use kiapi::common::types::{ItemRequestStatus, Kiid};
+        use kiapi::common::ApiStatusCode::AsBusy;
+        for (busy_at, drop_fails, readback_fails, kind) in [
+            ("UpdateItems", false, false, "editor_unavailable"),
+            ("EndCommit", false, false, "editor_unavailable"),
+            ("UpdateItems", true, false, "handler_error"),
+            ("UpdateItems", true, true, "mutation_outcome_uncertain"),
+        ] {
+            let drop_attempted = Cell::new(false);
+            let kicad = Kicad::answering(move |name, command| {
+                let busy = || kicad_reply(AsBusy, BUSY);
+                Some(match name {
+                    "GetItems" if drop_attempted.get() && readback_fails => busy(),
+                    "GetItems" => footprints(),
+                    "BeginCommit" => ok_reply(
+                        &BeginCommitResponse {
+                            id: Some(Kiid {
+                                value: "commit".into(),
+                            }),
+                        },
+                        "kiapi.common.commands.BeginCommitResponse",
+                    ),
+                    "UpdateItems" if busy_at == name => busy(),
+                    "UpdateItems" => ok_reply(
+                        &UpdateItemsResponse {
+                            status: ItemRequestStatus::IrsOk as i32,
+                            updated_items: vec![ItemUpdateResult {
+                                status: Some(ItemStatus {
+                                    code: ItemStatusCode::IscOk as i32,
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                        "kiapi.common.commands.UpdateItemsResponse",
+                    ),
+                    "EndCommit" => {
+                        let end = EndCommit::decode(command.value.as_slice()).unwrap();
+                        match CommitAction::try_from(end.action).unwrap() {
+                            CommitAction::CmaCommit if busy_at == name => busy(),
+                            CommitAction::CmaDrop => {
+                                drop_attempted.set(true);
+                                if drop_fails {
+                                    busy()
+                                } else {
+                                    ok_reply(
+                                        &EndCommitResponse {},
+                                        "kiapi.common.commands.EndCommitResponse",
+                                    )
+                                }
+                            }
+                            action => panic!("unexpected commit action: {action:?}"),
+                        }
+                    }
+                    _ => return None,
+                })
+            })
+            .await;
+            let (is_error, inspected) = kicad
+                .call(json!({"reference": "R1", "mode": "inspect"}))
+                .await;
+            assert!(!is_error, "{inspected}");
+            kicad.sent();
+            let (is_error, body) = kicad
+                .call(json!({
+                    "reference": "R1",
+                    "mode": "remove",
+                    "model_index": 0,
+                    "expected_models_revision": inspected["models_revision"],
+                }))
+                .await;
+            assert!(is_error, "{busy_at}: {body}");
+            assert_eq!(body["error"]["kind"], kind, "{busy_at}: {body}");
+            assert!(body["message"].as_str().unwrap().contains(BUSY), "{body}");
+            let sent = kicad.sent();
+            let sent: Vec<_> = sent.iter().map(String::as_str).collect();
+            let mut expected = vec!["BeginCommit", "UpdateItems", "EndCommit"];
+            if busy_at == "EndCommit" {
+                expected.push("EndCommit");
+            }
+            expected.push("GetItems");
+            assert!(sent.ends_with(&expected), "{sent:?}");
+            if drop_fails {
+                assert_ne!(body["recovery"]["retry_safe"], true, "{body}");
+                let reports = kicad.reports.captured();
+                assert_eq!(reports.len(), 1, "{reports:?}");
+                assert_eq!(reports[0].error_kind, kind);
+            } else {
+                assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
+                assert_eq!(body["recovery"]["retry_safe"], true, "{body}");
+                assert!(kicad.reports.captured().is_empty());
+            }
+        }
     }
 }

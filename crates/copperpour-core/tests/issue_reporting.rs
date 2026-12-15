@@ -41,13 +41,27 @@ async fn make_handler(
     config_file: Option<PathBuf>,
     project_dir: Option<PathBuf>,
 ) -> (McpHandler, Arc<Mutex<Vec<Event<'static>>>>) {
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let handler = McpHandler::new(ServerConfig {
-        project_dir: project_dir.clone(),
-        ..Default::default()
-    })
+    make_handler_with_server_config(
+        cfg,
+        store_dir,
+        config_file,
+        ServerConfig {
+            project_dir,
+            ..Default::default()
+        },
+    )
     .await
-    .unwrap();
+}
+
+async fn make_handler_with_server_config(
+    cfg: IssueReportingConfig,
+    store_dir: PathBuf,
+    config_file: Option<PathBuf>,
+    server: ServerConfig,
+) -> (McpHandler, Arc<Mutex<Vec<Event<'static>>>>) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let project_dir = server.project_dir.clone();
+    let handler = McpHandler::new(server).await.unwrap();
     let reporter = Arc::new(IssueReporter::with_overrides(
         cfg,
         config_file,
@@ -92,6 +106,132 @@ async fn call_initialize(handler: &McpHandler) -> Value {
         .expect("response");
     assert!(resp.error.is_none(), "unexpected rpc error: {resp:?}");
     resp.result.unwrap()
+}
+
+#[tokio::test]
+async fn placed_footprint_model_refusals_do_not_change_the_report_store() {
+    use copperpour_ipc::builders::{any_type_name, pack_any};
+    use copperpour_ipc::proto::kiapi::common::{
+        commands::GetItemsResponse, ApiResponse, ApiResponseStatus, ApiStatusCode,
+    };
+    use copperpour_tool_api::test_support::board_mock::spawn_kicad_holding_board_with_reply_override;
+    use prost::Message;
+    use std::cell::Cell;
+
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("issue_96.kicad_pcb");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/issue_96.kicad_pcb"),
+        &board,
+    )
+    .unwrap();
+    let reads = Cell::new(0);
+    let kicad = spawn_kicad_holding_board_with_reply_override(
+        &board,
+        Vec::new(),
+        move |command| {
+            if any_type_name(command) != "kiapi.common.commands.GetItems" {
+                return None;
+            }
+            let read = reads.get();
+            reads.set(read + 1);
+            let (status, error_message) = match read {
+                0 => (
+                    ApiStatusCode::AsBadRequest,
+                    "unexpected footprint read failure",
+                ),
+                1 => (
+                    ApiStatusCode::AsBusy,
+                    "KiCad is busy and cannot respond to API requests right now",
+                ),
+                _ => return None,
+            };
+            Some(ApiResponse {
+                status: Some(ApiResponseStatus {
+                    status: status as i32,
+                    error_message: error_message.into(),
+                }),
+                ..Default::default()
+            })
+        },
+        |command| {
+            (any_type_name(command) == "kiapi.common.commands.GetItems").then(|| {
+                pack_any(
+                    &GetItemsResponse::decode(
+                        include_bytes!("fixtures/issue_96_footprints.ipc.bin").as_slice(),
+                    )
+                    .unwrap(),
+                    "kiapi.common.commands.GetItemsResponse",
+                )
+            })
+        },
+    );
+    let (handler, events) = make_handler_with_server_config(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        ServerConfig {
+            ipc_address: kicad.address().to_string(),
+            eager_toolsets: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let reporter = handler.issue_reporter();
+    let config = reporter.effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let name = "set_placed_footprint_models";
+    let inspect = json!({"board": board, "reference": "R1", "mode": "inspect"});
+
+    // Prove capture is enabled on this tool and seed an existing report.
+    let (is_error, body) = call_tool(&handler, name, inspect.clone()).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    let pending = reporter.list_pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].count, 1);
+
+    let (is_error, body) = call_tool(&handler, name, inspect.clone()).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "editor_unavailable", "{body}");
+    assert!(
+        body["message"].as_str().unwrap().contains("KiCad is busy"),
+        "{body}"
+    );
+    let after_busy = reporter.list_pending();
+    assert_eq!(after_busy.len(), 1);
+    assert_eq!(after_busy[0].id, pending[0].id);
+    assert_eq!(after_busy[0].count, 1);
+
+    let (is_error, inspected) = call_tool(&handler, name, inspect).await;
+    assert!(!is_error, "{inspected}");
+    let (is_error, body) = call_tool(
+        &handler,
+        name,
+        json!({
+            "board": board,
+            "reference": "R1",
+            "mode": "remove",
+            "model_index": 1,
+            "expected_models_revision": inspected["models_revision"],
+        }),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "model_index", "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("1 is out of range"),
+        "{body}"
+    );
+    let after_index = reporter.list_pending();
+    assert_eq!(after_index.len(), 1);
+    assert_eq!(after_index[0].id, pending[0].id);
+    assert_eq!(after_index[0].count, 1);
+    assert!(events.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
