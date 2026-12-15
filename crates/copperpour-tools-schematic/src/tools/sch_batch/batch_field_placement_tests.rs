@@ -212,6 +212,31 @@ async fn batch_field_placements_rotate_hide_and_show_every_unit_without_selectin
     }
 }
 
+/// Hiding a field writes its token in a CRLF sheet's line ending, and showing
+/// it again takes the whole CRLF back out: the sheet comes back byte for byte
+/// (#1513).
+#[tokio::test]
+async fn batch_field_placements_hide_and_show_give_a_crlf_sheet_back() {
+    use crate::test_support::{breaks_other_than_crlf, crlf};
+    let (_dir, path) = fixture();
+    let original = crlf(ECC83);
+    std::fs::write(&path, &original).unwrap();
+    let handler = handler().await;
+    for hide in [true, false] {
+        let body = batch(
+            &handler,
+            &path,
+            json!([{"reference":"U1","field_placements":{"Value":{"hide":hide}}}]),
+        )
+        .await;
+        assert_eq!(body["errors"], json!([]));
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(placement(&after, "U1", 1, "Value")["hide"], hide);
+        assert_eq!(breaks_other_than_crlf(&after), 0, "hide={hide}");
+    }
+    assert!(std::fs::read_to_string(&path).unwrap() == original);
+}
+
 #[tokio::test]
 async fn batch_field_placements_refuse_overlapping_assignments_without_losing_first() {
     let (_dir, path) = fixture();

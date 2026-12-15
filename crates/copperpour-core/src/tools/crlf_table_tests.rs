@@ -185,17 +185,31 @@ const ROWS: &[Row] = &[
         },
         edited: j1_value_hidden,
     },
+    // KiCad hid J1's Footprint inside its `(effects …)`; showing it takes the
+    // token's whole line out.
+    Row {
+        tool: "batch_edit_schematic_components",
+        fixture: SCHEMATIC,
+        arguments: |path| {
+            json!({
+                "schematic": path,
+                "edits": [{ "reference": "J1", "field_placements": { "Footprint": { "hide": false } } }],
+            })
+        },
+        edited: |after| assert!(!j1_field(after, "Footprint").contains("(hide yes)")),
+    },
 ];
 
-/// J1's own Value field is hidden: the last one, after the library symbols.
-fn j1_value_hidden(after: &str) {
-    let start = after.rfind("(property \"Value\"").unwrap();
+/// J1's own `field` property: the last one, after the library symbols.
+fn j1_field<'a>(after: &'a str, field: &str) -> &'a str {
+    let start = after.rfind(&format!("(property \"{field}\"")).unwrap();
     let (start, end) = find_balanced_block(after, start).unwrap();
-    assert!(
-        after[start..end].contains("(hide yes)"),
-        "{}",
-        &after[start..end]
-    );
+    &after[start..end]
+}
+
+fn j1_value_hidden(after: &str) {
+    let value = j1_field(after, "Value");
+    assert!(value.contains("(hide yes)"), "{value}");
 }
 
 /// The `(at …)` of each top-level `(tag …)` item of a sheet.
