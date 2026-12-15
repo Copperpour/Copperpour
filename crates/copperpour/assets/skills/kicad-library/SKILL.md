@@ -486,8 +486,8 @@ create_footprint(
 
 ### Existing Footprint Graphics
 
-Use `set_footprint_graphics` to add or change `line`, `arc`, `rect`, `circle` or `poly`
-primitives in an existing `.kicad_mod`. Never patch the file directly. `rect`, `circle`
+Use `set_footprint_graphics` to add or change `line`, `arc`, `rect`, `circle`, `poly`
+or `text` items in an existing `.kicad_mod`. Never patch the file directly. `rect`, `circle`
 and `poly` require `fill`: `none` for courtyard, fab and silk outlines.
 
 ```text
@@ -499,12 +499,25 @@ set_footprint_graphics(
 )
 ```
 
-- `selector.layer` targets all supported graphics on that layer (`append`, `replace`, `delete`).
-- Selecting by item ID (`{item_id: "..."}` from `get_footprint_info`) targets one graphic on its existing layer (`replace` or `delete` only; `append` is refused).
+- `selector.layer` targets the shapes on that layer, never a text (`append`, `replace`,
+  `delete`).
+- Selecting by item ID (`{item_id: "..."}` from `get_footprint_info`) targets one shape
+  or user text on its existing layer (`replace` or `delete` only; `append` is refused).
 - `append` preserves existing supported graphics on the selected layer.
 - `replace` replaces the selected graphic(s) in one atomic write.
 - `delete` removes the selected graphic(s).
-- Text, pads, properties, models, groups, and graphics on other layers are preserved.
+- Texts, pads, properties, models, groups, and graphics on other layers are preserved by
+  a layer selector.
+- A `text` item (`type: "text"` with `text`, `at` and optionally rotation, font size and
+  thickness, as the schema names them) is a user text. Add it with `append`; move or
+  change one by replacing it with one `text` (built from the listed keys, without `layer`
+  and `item_id`), or delete it. Select it by `item_id`, or by `{text: "${REFERENCE}"}`
+  when it has none (KiCad's own library footprints). The text keeps its layer, ID,
+  visibility, justification and font style, and any rotation, size or thickness the item
+  leaves out. A layer `replace` refuses a `text` item.
+- Move the Reference and Value fields with `set_footprint_metadata`'s `field_placements`
+  (run `upgrade_library` first on a footprint that still has them in KiCad 7's older
+  form).
 - Replacement/deletion stops with a conflict if a selected graphic belongs to a group;
   do not work around this by editing the file.
 - Polygons close automatically. Supply at least three distinct points; repeating the

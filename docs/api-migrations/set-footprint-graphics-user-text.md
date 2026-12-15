@@ -1,0 +1,34 @@
+### `set_footprint_graphics` writes user texts, and `get_footprint_info` lists them (minor release)
+
+`set_footprint_graphics` accepts a `text` item beside its shapes:
+`{"type": "text", "text": "+", "at": {"x": 1, "y": -2}}`, with optional `rotation`
+(degrees), `font_size_mm` (`{"height", "width"}`) and `thickness_mm`; a new text defaults
+them to 0, 1 × 1 mm and an eighth of the smaller glyph side. It is written as a user
+text (`fp_text user`) with a new UUID, mirrored on a back layer. `append` adds texts on
+`selector.layer`.
+
+`selector.item_id` now also selects a user text, and the new `selector.text` selects the
+one user text with exactly that text, for a text without an ID as in KiCad's own library
+footprints. Both take `replace` and `delete` only, and refuse as `stale_target` when
+nothing matches and as `conflict` when several items match. A `replace` of one user text
+with one `text` item takes the position and text from the item, and the rotation, glyph
+size and thickness when the item gives them; it keeps the others and every other clause
+the text had, such as its layer, ID, hide, justification, bold, italic and font face. A
+bare keyword of a KiCad 7 or older file, such as a bare `hide` or the `unlocked` inside
+`(at …)`, is not kept; `upgrade_library` turns them into clauses.
+
+A layer selector still matches shapes only, so a layer `replace` or `delete` keeps every
+text. A layer `replace` that includes a `text` item is now refused as
+`invalid_argument` on `graphics`; append the text, or replace an existing text by
+`item_id` or `text`. Reference and Value are never selected, in either the `(property …)`
+or the older `(fp_text reference …)` / `(fp_text value …)` form. Move them with
+`set_footprint_metadata`'s `field_placements`, which needs the `(property …)` form: run
+`upgrade_library` first on an older footprint.
+
+With `include_graphics` or `graphics_layer`, `get_footprint_info` now lists each user
+text in `graphics`, and counts it in `graphic_count`, as a `text` item with `layer`,
+`text`, `at`, `rotation` (0 when the file gives none), `item_id`, and `font_size_mm` and
+`thickness_mm` when the file has them, without `stroke_width_mm`. To write a listed text
+back, drop `layer` and `item_id`, and select it by its `item_id`, or by its `text` when
+`item_id` is null. A caller that expected only shapes in `graphics` should filter on
+`type`.

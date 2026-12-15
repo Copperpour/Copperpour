@@ -703,7 +703,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                     "footprint_path": { "type": "string", "description": "Path to .kicad_mod file, OR 'Library:Footprint' identifier" },
                     "project": { "type": "string", "description": "Path to a .kicad_pro used to resolve project libraries (optional)" },
                     "include_pads": { "type": "boolean", "description": "Include typed pad geometry in footprint-local coordinates. A custom pad also gets custom_shape (anchor, clearance and primitives, the form edit_footprint_pad takes), or custom_shape_unreadable with the reason.", "default": false },
-                    "include_graphics": { "type": "boolean", "description": "Include supported top-level footprint graphics in the response", "default": false },
+                    "include_graphics": { "type": "boolean", "description": "Include supported top-level footprint graphics and user texts (fp_text user) in the response", "default": false },
                     "graphics_layer": { "type": "string", "description": "Return graphics only from this canonical KiCad layer; implies include_graphics" }
                 },
                 "required": ["footprint_path"]
