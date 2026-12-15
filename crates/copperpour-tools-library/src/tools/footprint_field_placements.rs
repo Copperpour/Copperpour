@@ -15,7 +15,8 @@ use super::footprint_kicad10::{g10, mm};
 use super::footprint_metadata::{indent_before, quote_string};
 use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
 use copperpour_sexp::writer::{
-    apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, SexpEdit,
+    apply_edits, edits_as_written_into, find_block_with_leading_whitespace,
+    find_direct_child_blocks, SexpEdit,
 };
 use copperpour_sexp::SexpNode;
 use serde_json::json;
@@ -745,7 +746,8 @@ pub(super) fn apply(
         );
         expected.push((name, argument, after));
     }
-    let replacement = apply_edits(source.to_string(), edits);
+    // A new flag or font block in the footprint's line ending (#1513).
+    let replacement = apply_edits(source.to_string(), edits_as_written_into(edits, source));
     #[cfg(test)]
     let replacement = PLACEMENT_FAULT.with(|fault| match fault.borrow_mut().take() {
         Some((from, to)) => replacement.replacen(&from, &to, 1),

@@ -19,6 +19,8 @@ mod board_title_block_tests;
 #[cfg(test)]
 mod bus_and_rules_writer_tests;
 #[cfg(test)]
+mod crlf_library_table_tests;
+#[cfg(test)]
 mod crlf_table_tests;
 pub mod config {
     pub fn tools() -> Vec<crate::tools::ToolDef> {

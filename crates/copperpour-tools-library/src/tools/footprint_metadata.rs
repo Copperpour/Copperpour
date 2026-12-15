@@ -5,8 +5,8 @@ use crate::tools::footprint_field_placements::FieldPlacement;
 use crate::tools::solder_margins::{self, Margin, Setting};
 use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_sexp::writer::{
-    apply_edits, find_balanced_block, find_block_with_leading_whitespace, find_direct_child_blocks,
-    write_atomic_if_unchanged, SexpEdit,
+    apply_edits, edits_as_written_into, find_balanced_block, find_block_with_leading_whitespace,
+    find_direct_child_blocks, write_atomic_if_unchanged, SexpEdit,
 };
 use serde_json::json;
 use std::path::Path;
@@ -363,7 +363,8 @@ fn prepare_mutation(
         edits.push(SexpEdit::insert(anchor, serialized));
     }
 
-    let mut replacement = apply_edits(source.to_string(), edits);
+    // New lines in the footprint's line ending (#1513).
+    let mut replacement = apply_edits(source.to_string(), edits_as_written_into(edits, source));
     // The margins go in a second pass, placed among the children as written so far.
     for (margin, setting) in &update.margins {
         replacement = solder_margins::set_footprint_margin(replacement, *margin, setting);

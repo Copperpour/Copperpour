@@ -9,7 +9,8 @@ use copperpour_ipc::builders::mm_to_nm;
 use copperpour_sexp::bounds::{pad_bbox, Bbox};
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
 use copperpour_sexp::writer::{
-    apply_edits, find_direct_child_blocks, write_atomic_if_unchanged, SexpEdit,
+    apply_edits, edits_as_written_into, find_direct_child_blocks, write_atomic_if_unchanged,
+    SexpEdit,
 };
 use serde_json::json;
 
@@ -1475,7 +1476,9 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
         ));
     }
 
-    let new_content = apply_edits(content.clone(), edits);
+    // A roundrect ratio the edit adds, and any other new line, in the
+    // footprint's line ending (#1513).
+    let new_content = apply_edits(content.clone(), edits_as_written_into(edits, &content));
     write_atomic_if_unchanged(&path, &content, &new_content)?;
 
     let mut response = json!({

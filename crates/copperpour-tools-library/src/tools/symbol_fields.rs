@@ -11,8 +11,8 @@ use crate::tools::{invalid_arg, opt_str_list, ToolContext, ToolDef};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::schematic::schematic_resolution;
 use copperpour_sexp::writer::{
-    apply_edits, find_block_with_leading_whitespace, find_direct_child_blocks, read_consistent,
-    SexpEdit,
+    apply_edits, edits_as_written_into, find_block_with_leading_whitespace,
+    find_direct_child_blocks, read_consistent, SexpEdit,
 };
 use copperpour_sexp::SexpNode;
 use serde_json::json;
@@ -1163,7 +1163,8 @@ fn prepare_edit(
             .into_iter()
             .map(|(offset, text)| SexpEdit::insert(offset, text)),
     );
-    let mut replacement = apply_edits(source.to_string(), edits);
+    // A new field in the library's line ending (#1513).
+    let mut replacement = apply_edits(source.to_string(), edits_as_written_into(edits, source));
     // The order is set last, on the fields as this call leaves them, so it may
     // name a field added or renamed in the same call.
     let field_order = match &fields.field_order {
@@ -1285,7 +1286,11 @@ fn set_flags(
             .into_iter()
             .map(|(offset, text)| SexpEdit::insert(offset, text)),
     );
-    Ok((apply_edits(text.to_string(), edits), report))
+    // A new attribute in the library's line ending (#1513).
+    Ok((
+        apply_edits(text.to_string(), edits_as_written_into(edits, text)),
+        report,
+    ))
 }
 
 /// A direct child of a list: its span, and its head when it is a list.

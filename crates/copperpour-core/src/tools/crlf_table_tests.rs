@@ -23,13 +23,13 @@ const POWER: &str = "copperpour-core/tests/fixtures/power_on_pin_kicad10.kicad_s
 /// (`title_block/README.md`, "Line endings").
 const BOARD: &str = "copperpour-sexp/tests/fixtures/title_block/board.kicad_pcb";
 
-struct Row {
-    tool: &'static str,
-    fixture: &'static str,
+pub(super) struct Row {
+    pub(super) tool: &'static str,
+    pub(super) fixture: &'static str,
     /// The tool's arguments, given the path of the copy it edits.
-    arguments: fn(&str) -> Value,
+    pub(super) arguments: fn(&str) -> Value,
     /// Asserts that the written file holds the tool's edit.
-    edited: fn(&str),
+    pub(super) edited: fn(&str),
 }
 
 const ROWS: &[Row] = &[
@@ -253,7 +253,7 @@ fn title_block_edited(after: &str) {
 }
 
 /// Line breaks that are not CRLF: a bare LF, or a CR without its LF.
-fn breaks_other_than_crlf(text: &str) -> usize {
+pub(super) fn breaks_other_than_crlf(text: &str) -> usize {
     let bytes = text.as_bytes();
     let bare_lf =
         (0..bytes.len()).filter(|&at| bytes[at] == b'\n' && (at == 0 || bytes[at - 1] != b'\r'));
@@ -263,7 +263,7 @@ fn breaks_other_than_crlf(text: &str) -> usize {
 }
 
 /// `fixture` with every line ending in CRLF.
-fn crlf_fixture(fixture: &str) -> String {
+pub(super) fn crlf_fixture(fixture: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join(fixture);
@@ -271,7 +271,7 @@ fn crlf_fixture(fixture: &str) -> String {
     text.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
-async fn call(handler: &McpHandler, name: &str, arguments: Value) -> Value {
+pub(super) async fn call(handler: &McpHandler, name: &str, arguments: Value) -> Value {
     let response = handler
         .handle_message(json!({
             "jsonrpc": "2.0", "id": 1513, "method": "tools/call",

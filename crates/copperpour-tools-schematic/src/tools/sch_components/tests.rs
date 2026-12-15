@@ -2332,6 +2332,90 @@ async fn update_symbols_from_library_embeds_a_symbol_the_sheet_lacks() {
     );
 }
 
+/// #1513: definitions are written from the library in LF, and go into a
+/// CRLF sheet in CRLF, whether they fill a missing `lib_symbols`, join one,
+/// or refresh a stale copy.
+#[tokio::test]
+async fn embedded_definitions_take_a_crlf_sheets_line_ending() {
+    // In the stub project dir — see the stale-copy test above.
+    let (symdir, _env) = stub_symbol_dir();
+    let path = symdir.path().join("crlf.kicad_sch");
+    let schematic = path.display().to_string();
+    let ctx = test_ctx();
+    handle_create_schematic(&json!({ "path": schematic }), &ctx)
+        .await
+        .unwrap();
+    for (lib_id, reference, x) in [
+        ("Device:R", "R1", 100.0),
+        ("Device:C_Polarized", "C1", 150.0),
+    ] {
+        let placed = handle_add_schematic_component(
+            &json!({ "schematic": schematic, "lib_id": lib_id,
+                     "reference": reference, "x": x, "y": 100.0 }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert!(!placed.is_error, "{placed:?}");
+    }
+    let read = || std::fs::read_to_string(&path).unwrap();
+    let only_crlf = |sheet: &str| !sheet.replace("\r\n", "").contains(['\r', '\n']);
+
+    // The sheet as CRLF, without its lib_symbols: the update writes the
+    // section and both definitions.
+    let sheet = read();
+    let section = sheet.find("(lib_symbols").unwrap();
+    let (start, end) = copperpour_sexp::writer::find_balanced_block(&sheet, section).unwrap();
+    let crlf = format!("{}{}", sheet[..start].trim_end(), &sheet[end..]).replace('\n', "\r\n");
+    assert!(only_crlf(&crlf));
+    std::fs::write(&path, crlf).unwrap();
+    let added = update_body(
+        &handle_update_symbols_from_library(&json!({ "schematic": schematic }), &ctx)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(added["added_count"], json!(2), "{added}");
+    let sheet = read();
+    assert_eq!(embedded_names(&sheet).len(), 2, "{sheet}");
+    assert!(only_crlf(&sheet), "{sheet:?}");
+
+    // A stale copy is refreshed in place.
+    let lib = symdir
+        .path()
+        .join("Device.kicad_symdir")
+        .join("R.kicad_sym");
+    let edited = std::fs::read_to_string(&lib).unwrap().replace(
+        "(property \"Value\" \"R\"",
+        "(property \"Value\" \"WIDENED\"",
+    );
+    std::fs::write(&lib, edited).unwrap();
+    let refreshed = update_body(
+        &handle_update_symbols_from_library(&json!({ "schematic": schematic }), &ctx)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(refreshed["updated"], json!(["Device:R"]), "{refreshed}");
+    let sheet = read();
+    assert!(sheet.contains("WIDENED"), "{sheet}");
+    assert!(only_crlf(&sheet), "{sheet:?}");
+
+    // A replacement joins the section.
+    let replaced = handle_replace_component(
+        &json!({ "schematic": schematic, "reference": "C1",
+                 "new_lib_id": "Device:WITH_DEFAULTS" }),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert!(!replaced.is_error, "{:?}", replaced.content);
+    let sheet = read();
+    assert!(
+        embedded_names(&sheet).contains(&"Device:WITH_DEFAULTS".to_string()),
+        "{sheet}"
+    );
+    assert!(only_crlf(&sheet), "{sheet:?}");
+}
+
 /// A missing definition that no library resolves stays an error, and the
 /// sheet is left as it was.
 #[tokio::test]

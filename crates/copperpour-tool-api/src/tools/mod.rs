@@ -4266,6 +4266,9 @@ pub fn ensure_lib_symbol_in_schematic(
     // Edit a copy, so a definition that does not land leaves `content` as it
     // was for the caller to save or discard.
     let mut staged = content.clone();
+    // The definition is written from the library's parsed symbol, in LF; it
+    // goes into the sheet in the sheet's line ending (#1513).
+    let in_sheet = |text: String| copperpour_sexp::writer::as_written_into(&text, content);
     // String-aware: a title or property may contain the text "(lib_symbols".
     let section = |text: &str| {
         copperpour_sexp::writer::find_block_starts(text, "lib_symbols")
@@ -4295,14 +4298,20 @@ pub fn ensure_lib_symbol_in_schematic(
         else {
             return false;
         };
-        staged.insert_str(after, &format!("\n{indent}(lib_symbols\n{indent})"));
+        staged.insert_str(
+            after,
+            &in_sheet(format!("\n{indent}(lib_symbols\n{indent})")),
+        );
     }
     if let Some((_, block_end)) = section(&staged)
         .and_then(|start| copperpour_sexp::writer::find_balanced_block(&staged, start))
     {
         let close = block_end - 1;
         let after_last_child = staged[..close].trim_end().len();
-        staged.replace_range(after_last_child..close, &format!("\n{sym_def}\n{indent}"));
+        staged.replace_range(
+            after_last_child..close,
+            &in_sheet(format!("\n{sym_def}\n{indent}")),
+        );
     }
     // Report what the content now holds, not that an insert was attempted.
     let embedded = copperpour_sexp::writer::find_direct_child_blocks(&staged, "lib_symbols")
@@ -4363,6 +4372,9 @@ pub fn reembed_lib_symbols(
 ) -> Vec<ReembedOutcome> {
     let blocks = copperpour_sexp::writer::find_direct_child_blocks(content, "lib_symbols");
     let indent = copperpour_schematic_editor::sexp::writer::detect_indent(content);
+    // Written from the library's parsed symbol in LF, as in
+    // `ensure_lib_symbol_in_schematic`; read the sheet's line ending once.
+    let eol = copperpour_sexp::writer::line_ending(content);
     let mut outcomes = Vec::with_capacity(lib_ids.len());
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
 
@@ -4401,7 +4413,11 @@ pub fn reembed_lib_symbols(
                 }
             }
         }
-        edits.push((start, end, fresh.to_string()));
+        let fresh = match eol {
+            Some(eol) => copperpour_sexp::writer::with_line_ending(fresh, eol),
+            None => fresh.to_string(),
+        };
+        edits.push((start, end, fresh));
         outcomes.push(ReembedOutcome::Updated);
     }
 
