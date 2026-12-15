@@ -67,6 +67,28 @@ KiCad's resave of it orders the unit's items by position
 sha256 15ab62e43ccf23612a732ecf911f1c292b3d11eb967362d3c2cc070a0820cc5c
 ```
 
+`symbol_graphics_kicad10.texts.kicad_sym`, from `symbol_graphics_kicad10.kicad_sym`
+(#1042). KiCad 10.0.8 (Linux) resaves it unchanged:
+
+```text
+set_symbol_graphics CUI_PD-30  unit 0 body_style 1 replace index 14
+                    [text "0" at (0, -5.715) rotation 180, size 1.27]
+set_symbol_graphics NOTE       unit 1 body_style 1 append
+                    [text "DN" at (7.62, 0) rotation 270, size 1.27, italic, justify right]
+set_symbol_graphics BOX        unit 0 body_style 1 append
+                    [text "BOX" at (0, 0) rotation 22.55, size 1.27, bold, justify left top]
+sha256 411138be98c39b34ce990fc83e5ccc84d90c37656f84990488574c1affa53f75
+```
+
+`symbol_graphics_private_text_kicad10.kicad_sym` holds `DIAL`, one private text
+`"0"` in `DIAL_0_1`, written by hand in KiCad's syntax and then resaved by KiCad
+10.0.8 (Linux, `kicad-cli sym upgrade --force`), which writes it as
+`(text private "0" …)`; a second resave leaves it unchanged:
+
+```text
+sha256 0aca81a21aca858e22717d0a879afdacf10303c25695e37c8aba83434261512d
+```
+
 `fiber_optic_kicad7.graphics.kicad_sym`, from `fiber_optic_kicad7.kicad_sym` (KiCad
 7's stock library, indented with spaces; see `fiber_optic_kicad7.README.md`):
 

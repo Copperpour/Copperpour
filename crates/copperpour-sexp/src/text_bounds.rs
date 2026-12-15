@@ -535,7 +535,7 @@ fn unescape(text: &str) -> String {
 }
 
 /// A `(bold yes)`-style flag, or the bare atom older files write.
-pub(crate) fn flag(node: &SexpNode, name: &str) -> bool {
+pub fn flag(node: &SexpNode, name: &str) -> bool {
     node.children().unwrap_or(&[]).iter().any(|c| match c {
         SexpNode::Atom(a) => a == name,
         SexpNode::List(_) => {
