@@ -424,14 +424,20 @@ async fn every_row_keeps_a_crlf_file_crlf() {
     }
 }
 
-/// A rules file in CRLF, as a text editor or git's `autocrlf` leaves one
-/// (KiCad's rules editor writes LF), with a hand-written rule.
-const CRLF_RULES: &str =
-    "(version 1)\r\n(rule \"hand_written\"\r\n\t(constraint clearance (min 0.5mm)))\r\n";
+/// A rules file from KiCad's own DRC regression data, committed in LF
+/// (`crlf_rules_kicad10.README.md`).
+const RULES: &str = "copperpour-core/tests/fixtures/crlf_rules_kicad10.kicad_dru";
+
+/// That file in CRLF, as a text editor or git's `autocrlf` leaves one.
+fn crlf_rules() -> String {
+    crlf_fixture(RULES)
+}
 
 /// The same file opened by a comment with an inch mark: the `"` opens no
 /// string, since KiCad skips a comment line whole (`common/dsnlexer.cpp`).
-const CRLF_RULES_COMMENTED: &str = "# 0.1\" grid rules\r\n(version 1)\r\n(rule \"hand_written\"\r\n\t(constraint clearance (min 0.5mm)))\r\n";
+fn crlf_rules_commented() -> String {
+    format!("# 0.1\" grid rules\r\n{}", crlf_rules())
+}
 
 /// The CRLF board without its outline, its only item: `set_custom_rule` asks
 /// kicad-cli about a rule only on a board with items, and these tests run
@@ -479,13 +485,13 @@ async fn rule_writers_keep_a_crlf_rules_file_crlf() {
     ];
     for ((tool, arguments, rule), file) in calls
         .into_iter()
-        .flat_map(|call| [(call, CRLF_RULES), (call, CRLF_RULES_COMMENTED)])
+        .flat_map(|call| [(call, crlf_rules()), (call, crlf_rules_commented())])
     {
         let directory = tempfile::tempdir().unwrap();
         let board = directory.path().join("board.kicad_pcb");
         let rules = directory.path().join("board.kicad_dru");
         std::fs::write(&board, board_without_items()).unwrap();
-        std::fs::write(&rules, file).unwrap();
+        std::fs::write(&rules, &file).unwrap();
         // The first call adds the rule, the second replaces it.
         for min in [0.2, 0.25] {
             let result = call(&handler, tool, arguments(&board.to_string_lossy(), min)).await;
@@ -496,10 +502,7 @@ async fn rule_writers_keep_a_crlf_rules_file_crlf() {
                 after.contains(&format!("(min {min}mm)")),
                 "{tool}: {after:?}"
             );
-            assert!(
-                after.contains("(rule \"hand_written\""),
-                "{tool}: {after:?}"
-            );
+            assert!(after.contains("(rule oval_clearance"), "{tool}: {after:?}");
             assert_eq!(breaks_other_than_crlf(&after), 0, "{tool}: {after:?}");
         }
     }
