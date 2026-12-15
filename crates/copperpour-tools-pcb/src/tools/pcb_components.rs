@@ -511,14 +511,28 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         .with_board_access(crate::tools::BoardAccess::LiveOnly),
         tool!(
             "align_components",
-            "Align multiple footprints along a common X or Y axis via KiCAD IPC.",
+            "Align multiple footprints along a common X or Y axis via KiCAD IPC. It first checks \
+             that no moved pad would overlap a via, track or arc of another net (overlap only, \
+             not clearance; zones and other footprints' pads, including others it aligns, are \
+             not checked) and refuses as plan_blocked, moving nothing, if one would. \
+             allow_copper_conflicts applies anyway; dry_run only reports.",
             json!({
                 "type": "object",
                 "properties": {
                     "board":       { "type": "string" },
                     "references":  { "type": "array", "items": { "type": "string" } },
                     "axis":        { "type": "string", "description": "'x' or 'y'", "default": "x" },
-                    "value":       { "type": "number", "description": "Target coordinate to align to" }
+                    "value":       { "type": "number", "description": "Target coordinate to align to" },
+                    "dry_run": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": pcb_copper_check::DRY_RUN_DESCRIPTION
+                    },
+                    "allow_copper_conflicts": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": pcb_copper_check::ALLOW_COPPER_CONFLICTS_DESCRIPTION
+                    }
                 },
                 "required": ["board", "references", "value"]
             }),

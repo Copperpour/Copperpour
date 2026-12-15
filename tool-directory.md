@@ -360,7 +360,7 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 | `get_pad_position` | Return the live board-space position, layers, and net assignment of a specific pad number. Live lookup skips empty references and reports `preflight_refusal` for incomplete footprint inventory. |
 | `get_component_list` | List the footprints on the board with positions, layers, values, and the sheet each one's symbol is on (`sheet_name`). `references` and `sheet_name` narrow the list. |
 | `place_component_array` | Place multiple copies of a footprint in a grid or line array via KiCAD IPC. |
-| `align_components` | Align multiple footprints along a common X or Y axis via KiCAD IPC. |
+| `align_components` | Align multiple footprints along a common X or Y axis via KiCAD IPC. It first refuses (`plan_blocked`) an alignment that would put a pad on a via, track or arc of another net; `allow_copper_conflicts` applies anyway and `dry_run` only reports. |
 | `duplicate_component` | Duplicate an existing footprint at a new position via KiCAD IPC. |
 | `get_board_2d_view` | Render the saved board with kicad-cli and return a JSON report with its provenance, then the PNG. This is the 3-D render viewed from the top, not a layer plot, and takes no layer selection — use `export_svg` for layer-aware output. |
 
