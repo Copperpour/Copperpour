@@ -251,7 +251,7 @@ impl ReportDestination {
     }
 }
 
-struct DrcSourceEvidence {
+pub(crate) struct DrcSourceEvidence {
     source: &'static str,
     live_board_synced: bool,
     zones_refilled: bool,
@@ -259,7 +259,7 @@ struct DrcSourceEvidence {
 }
 
 impl DrcSourceEvidence {
-    fn provenance(
+    pub(crate) fn provenance(
         &self,
         body: &mut Value,
         ctx: &ToolContext<impl crate::tools::ContextFlavor>,
@@ -306,7 +306,7 @@ pub(crate) fn drc_finding_json(v: &cli::DrcViolation) -> Value {
     })
 }
 
-fn ignored_check_keys(report: &cli::DrcReport) -> Option<Vec<&str>> {
+pub(crate) fn ignored_check_keys(report: &cli::DrcReport) -> Option<Vec<&str>> {
     report
         .ignored_checks
         .as_ref()
@@ -582,7 +582,7 @@ pub(crate) async fn serve(
     } else {
         None
     };
-    let (report, evidence, snapshot) = match run_check(ctx, &board, args).await {
+    let (report, evidence, snapshot) = match run_check(ctx, &board, args, false).await {
         Ok(Ok(check)) => check,
         Ok(Err(error)) => return Ok(failed(error)),
         Err(error) => return Ok(failed(handler_error(&error))),
@@ -754,10 +754,12 @@ pub(crate) async fn refill(
     })
 }
 
-async fn run_check(
+/// `excluded_only` as in [`cli::run_drc_with`].
+pub(crate) async fn run_check(
     ctx: &ToolContext<impl crate::tools::ContextFlavor>,
     board: &Path,
     args: &Value,
+    excluded_only: bool,
 ) -> anyhow::Result<Result<(cli::DrcReport, DrcSourceEvidence, Vec<u8>), CallToolResult>> {
     let option = |field: &str| -> Result<bool, CallToolResult> {
         match args.get(field) {
@@ -835,21 +837,27 @@ async fn run_check(
     };
     // CLI refill is analysis-only. In synchronized mode the persisted IPC fill
     // is authoritative, so do not refill a second time in a different process.
-    let report =
-        match cli::run_drc_with(&ctx.config.kicad_cli, board, refill && !sync, skip_creepage).await
-        {
-            Ok(report) => report,
-            Err(error) if sync => {
-                return Ok(Err(uncertain_after_save(
-                    board,
-                    "drc_after_save",
-                    error,
-                    &saved_snapshot,
-                    refill,
-                )))
-            }
-            Err(error) => return Err(error),
-        };
+    let report = match cli::run_drc_with(
+        &ctx.config.kicad_cli,
+        board,
+        refill && !sync,
+        skip_creepage,
+        excluded_only,
+    )
+    .await
+    {
+        Ok(report) => report,
+        Err(error) if sync => {
+            return Ok(Err(uncertain_after_save(
+                board,
+                "drc_after_save",
+                error,
+                &saved_snapshot,
+                refill,
+            )))
+        }
+        Err(error) => return Err(error),
+    };
     let source_problem = match read_snapshot(board).await {
         Ok(current) if current == saved_snapshot => None,
         Ok(_) => Some("saved PCB changed during CLI DRC".to_owned()),

@@ -11,6 +11,7 @@ mod modify_trace_tests;
 #[cfg(test)]
 use crate::router::ToolRouter;
 pub mod drc;
+mod drc_exclusions;
 pub mod drc_severity;
 mod footprint_fields;
 mod net_lengths;

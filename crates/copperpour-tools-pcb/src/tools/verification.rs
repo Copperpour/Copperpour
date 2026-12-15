@@ -70,6 +70,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         )
         .with_board_access(crate::tools::BoardAccess::CliSaved),
         super::drc_severity::tool(),
+        super::drc_exclusions::tool(),
         tool!(
             "set_design_rules",
             "Set board-level design rules (clearance, trace width, via size, via annular width, \
