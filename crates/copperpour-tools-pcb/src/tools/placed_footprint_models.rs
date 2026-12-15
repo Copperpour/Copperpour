@@ -395,6 +395,7 @@ mod tests {
     use copperpour_ipc::builders::{any_type_name, pack_any};
     use copperpour_ipc::proto::kiapi;
     use prost::Message;
+    use std::cell::Cell;
     use std::sync::{Arc, Mutex};
 
     fn snapshot(path: &str) -> IpcFootprint3DModelSnapshot {
@@ -481,7 +482,9 @@ mod tests {
 
     impl Kicad {
         async fn answering(
-            reply: impl Fn(&str) -> Option<kiapi::common::ApiResponse> + Send + 'static,
+            reply: impl Fn(&str, &prost_types::Any) -> Option<kiapi::common::ApiResponse>
+                + Send
+                + 'static,
         ) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let board = dir.path().join("board.kicad_pcb");
@@ -494,7 +497,7 @@ mod tests {
                 move |command| {
                     let name = any_type_name(command).rsplit('.').next().unwrap();
                     log.lock().unwrap().push(name.to_string());
-                    reply(name)
+                    reply(name, command)
                 },
                 |_| None,
             );
@@ -531,11 +534,15 @@ mod tests {
     }
 
     fn footprints() -> kiapi::common::ApiResponse {
+        ok_reply(
+            &kiapi::common::commands::GetItemsResponse::decode(FOOTPRINTS).unwrap(),
+            "kiapi.common.commands.GetItemsResponse",
+        )
+    }
+
+    fn ok_reply(message: &impl Message, name: &str) -> kiapi::common::ApiResponse {
         kiapi::common::ApiResponse {
-            message: Some(pack_any(
-                &kiapi::common::commands::GetItemsResponse::decode(FOOTPRINTS).unwrap(),
-                "kiapi.common.commands.GetItemsResponse",
-            )),
+            message: Some(pack_any(message, name)),
             ..kicad_reply(kiapi::common::ApiStatusCode::AsOk, "")
         }
     }
@@ -572,7 +579,7 @@ mod tests {
             ),
             (AsBadRequest, "unexpected", None),
         ] {
-            let kicad = Kicad::answering(move |name| {
+            let kicad = Kicad::answering(move |name, _| {
                 (name == "GetItems").then(|| kicad_reply(status, text))
             })
             .await;
@@ -619,7 +626,7 @@ mod tests {
     /// inspected list before any edit starts.
     #[tokio::test]
     async fn an_index_past_the_last_model_is_refused_before_any_edit() {
-        let kicad = Kicad::answering(|name| (name == "GetItems").then(footprints)).await;
+        let kicad = Kicad::answering(|name, _| (name == "GetItems").then(footprints)).await;
         let (is_error, inspected) = kicad
             .call(json!({ "reference": "R1", "mode": "inspect" }))
             .await;
@@ -676,7 +683,7 @@ mod tests {
     /// readback showing the footprint unchanged, that is the same refusal.
     #[tokio::test]
     async fn kicad_busy_at_the_edit_is_editor_unavailable_when_nothing_changed() {
-        let kicad = Kicad::answering(|name| match name {
+        let kicad = Kicad::answering(|name, _| match name {
             "GetItems" => Some(footprints()),
             "BeginCommit" => Some(kicad_reply(kiapi::common::ApiStatusCode::AsBusy, BUSY)),
             _ => None,
@@ -711,5 +718,130 @@ mod tests {
             "{:?}",
             kicad.reports.captured()
         );
+    }
+
+    #[tokio::test]
+    async fn busy_board_snapshot_refuses_before_checking_models() {
+        let kicad = Kicad::answering(|name, _| {
+            (name == "SaveDocumentToString")
+                .then(|| kicad_reply(kiapi::common::ApiStatusCode::AsBusy, BUSY))
+        })
+        .await;
+        let (is_error, body) = kicad
+            .call(json!({
+                "reference": "R1",
+                "mode": "append",
+                "model": {"path": "x.step"},
+                "expected_models_revision": "any",
+            }))
+            .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "editor_unavailable", "{body}");
+        assert!(body["message"].as_str().unwrap().contains(BUSY), "{body}");
+        assert_eq!(body["recovery"]["mutation_outcome"], "none");
+        assert_eq!(kicad.sent(), ["GetOpenDocuments", "SaveDocumentToString"]);
+        assert!(kicad.reports.captured().is_empty());
+    }
+
+    #[tokio::test]
+    async fn busy_transaction_requires_confirmed_rollback_and_readback_for_retry() {
+        use kiapi::common::commands::{
+            BeginCommitResponse, CommitAction, EndCommit, EndCommitResponse, ItemStatus,
+            ItemStatusCode, ItemUpdateResult, UpdateItemsResponse,
+        };
+        use kiapi::common::types::{ItemRequestStatus, Kiid};
+        use kiapi::common::ApiStatusCode::AsBusy;
+        for (busy_at, drop_fails, readback_fails, kind) in [
+            ("UpdateItems", false, false, "editor_unavailable"),
+            ("EndCommit", false, false, "editor_unavailable"),
+            ("UpdateItems", true, false, "handler_error"),
+            ("UpdateItems", true, true, "mutation_outcome_uncertain"),
+        ] {
+            let drop_attempted = Cell::new(false);
+            let kicad = Kicad::answering(move |name, command| {
+                let busy = || kicad_reply(AsBusy, BUSY);
+                Some(match name {
+                    "GetItems" if drop_attempted.get() && readback_fails => busy(),
+                    "GetItems" => footprints(),
+                    "BeginCommit" => ok_reply(
+                        &BeginCommitResponse {
+                            id: Some(Kiid {
+                                value: "commit".into(),
+                            }),
+                        },
+                        "kiapi.common.commands.BeginCommitResponse",
+                    ),
+                    "UpdateItems" if busy_at == name => busy(),
+                    "UpdateItems" => ok_reply(
+                        &UpdateItemsResponse {
+                            status: ItemRequestStatus::IrsOk as i32,
+                            updated_items: vec![ItemUpdateResult {
+                                status: Some(ItemStatus {
+                                    code: ItemStatusCode::IscOk as i32,
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                        "kiapi.common.commands.UpdateItemsResponse",
+                    ),
+                    "EndCommit" => {
+                        let end = EndCommit::decode(command.value.as_slice()).unwrap();
+                        match CommitAction::try_from(end.action).unwrap() {
+                            CommitAction::CmaCommit if busy_at == name => busy(),
+                            CommitAction::CmaDrop => {
+                                drop_attempted.set(true);
+                                if drop_fails {
+                                    busy()
+                                } else {
+                                    ok_reply(
+                                        &EndCommitResponse {},
+                                        "kiapi.common.commands.EndCommitResponse",
+                                    )
+                                }
+                            }
+                            action => panic!("unexpected commit action: {action:?}"),
+                        }
+                    }
+                    _ => return None,
+                })
+            })
+            .await;
+            let (is_error, inspected) = kicad
+                .call(json!({"reference": "R1", "mode": "inspect"}))
+                .await;
+            assert!(!is_error, "{inspected}");
+            kicad.sent();
+            let (is_error, body) = kicad
+                .call(json!({
+                    "reference": "R1",
+                    "mode": "remove",
+                    "model_index": 0,
+                    "expected_models_revision": inspected["models_revision"],
+                }))
+                .await;
+            assert!(is_error, "{busy_at}: {body}");
+            assert_eq!(body["error"]["kind"], kind, "{busy_at}: {body}");
+            assert!(body["message"].as_str().unwrap().contains(BUSY), "{body}");
+            let sent = kicad.sent();
+            let sent: Vec<_> = sent.iter().map(String::as_str).collect();
+            let mut expected = vec!["BeginCommit", "UpdateItems", "EndCommit"];
+            if busy_at == "EndCommit" {
+                expected.push("EndCommit");
+            }
+            expected.push("GetItems");
+            assert!(sent.ends_with(&expected), "{sent:?}");
+            if drop_fails {
+                assert_ne!(body["recovery"]["retry_safe"], true, "{body}");
+                let reports = kicad.reports.captured();
+                assert_eq!(reports.len(), 1, "{reports:?}");
+                assert_eq!(reports[0].error_kind, kind);
+            } else {
+                assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
+                assert_eq!(body["recovery"]["retry_safe"], true, "{body}");
+                assert!(kicad.reports.captured().is_empty());
+            }
+        }
     }
 }
