@@ -126,9 +126,10 @@ reviews:
         mode: error
         instructions: >-
           A refusal, error kind or failure path that this PR adds, or whose
-          caller-visible behavior it changes, in crates/*/src needs one test
-          that reaches it, through the served tool where one exists
-          (CONTRIBUTING.md, "Tests and fixtures"). Name each such path that no
+          caller-visible behavior it changes, in crates/*/src needs the tests
+          CONTRIBUTING.md's "Tests and fixtures" asks for: a served test per
+          place where a failure becomes a tool result, and one test per refusal
+          a helper returns through such a place. Name each such path that no
           test reaches. Pass for code moved or refactored without a behavior
           change, paths the PR leaves as they were, defensive branches no input
           can reach, and parse errors of malformed KiCad files the PR does not

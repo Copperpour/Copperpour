@@ -109,7 +109,8 @@ Expected refusals return a stable, specific error kind and a useful diagnostic
 without triggering a bug report. Unexpected failures remain reportable.
 Review new or changed failure paths through the served MCP `tools/call`
 boundary, including raw error responses, propagated `Err` or `?`, and
-catch-all conversions.
+catch-all conversions. A refusal returned through a conversion already
+reviewed this way is covered by its own test, which may call the helper.
 
 When issue-report capture is enabled, dispatch captures served results
 classified as `handler_error` or `mutation_outcome_uncertain`, except from

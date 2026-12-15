@@ -92,6 +92,11 @@ Test what the PR changes, not every corner case:
 - One test per behavior the PR adds or changes, and one per new refusal or
   error path. Edge cases need a test only when the issue names them or the
   code branches on them.
+- A test through the served tool (`tools/call`) is needed for each place
+  where a refusal or failure becomes a tool result (a constructed error kind,
+  a `?` or catch-all conversion), and for each point where it can happen
+  relative to a write. A refusal that a helper returns through a place
+  already tested this way needs only its own test, which may call the helper.
 - A test asserts what the tool wrote or returned, read back from the result,
   not values echoed from the request
   ([Evidence](GOVERNANCE.md#evidence)).
@@ -154,7 +159,7 @@ The `PR shape` CI job checks the items marked **(CI)**.
    `candidates` the caller can pass back; a changed file is `conflict`. An
    unproven write stays reportable as `mutation_outcome_uncertain`. Reviewers require served
    [failure-classification and reporting evidence](docs/RELIABILITY_CONTRACT.md#failure-classification-and-reporting)
-   for new or changed failure paths.
+   for new or changed failure paths, as [Tests and fixtures](#tests-and-fixtures) scopes it.
 6. **Writes.** File and IPC writes follow the [reliability contract](docs/RELIABILITY_CONTRACT.md):
    revision-checked writes, the requested board only, and a readback of what
    was written.
