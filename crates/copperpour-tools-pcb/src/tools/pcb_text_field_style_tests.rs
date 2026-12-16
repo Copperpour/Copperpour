@@ -394,6 +394,66 @@ fn a_whole_board_run_skips_what_it_cannot_edit_and_a_named_one_refuses() {
     );
 }
 
+/// A named field the saved board writes without the parts the edit needs
+/// (here a font with no size) refuses as `stale_target` through served
+/// `tools/call` via the same mapping the live tools use, captures no
+/// report, and leaves the file untouched (#1566).
+#[tokio::test]
+async fn a_named_unreadable_saved_field_is_a_stale_target_refusal() {
+    let board = with_font(
+        FIXTURE,
+        "R1",
+        "Reference",
+        "R1",
+        "(font\r\n\t\t\t\t\t(thickness 0.15)\r\n\t\t\t\t)",
+    );
+    let closed = Closed::holding(&board);
+    let handler = crate::test_handler(crate::tools::ServerConfig {
+        kicad_cli: String::new(),
+        kicad_binary: String::new(),
+        ipc_address: format!(
+            "ipc://{}",
+            closed._dir.path().join("no-kicad-here.sock").display()
+        ),
+        project_dir: None,
+        jlcpcb_db_path: None,
+        auto_load_toolsets: true,
+        eager_toolsets: false,
+    })
+    .await
+    .expect("handler builds");
+    let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+    let response = handler
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1566,
+            "method": "tools/call",
+            "params": {
+                "name": "set_footprint_field_style",
+                "arguments": {
+                    "board": closed.board.to_string_lossy(),
+                    "references": ["R1"],
+                    "fields": ["reference"],
+                    "thickness": 0.2
+                }
+            }
+        }))
+        .await
+        .expect("tools/call receives a response");
+    let result = response.result.expect("tool errors are MCP results");
+    let text = result["content"][0]["text"].as_str().expect("text content");
+    let body: Value =
+        serde_json::from_str(text).unwrap_or_else(|_| panic!("expected a JSON body, got {text}"));
+    assert_eq!(result["isError"], true, "{body}");
+    assert_eq!(body["error"]["kind"], "stale_target", "{body}");
+    assert_eq!(
+        body["error"]["target"], "the reference field of 'R1'",
+        "{body}"
+    );
+    assert_eq!(closed.content(), board, "the board file was not rewritten");
+    assert!(reporter.captured().is_empty(), "{body}");
+}
+
 #[test]
 fn lengths_are_written_as_kicad_writes_them() {
     for (nm, text) in [
