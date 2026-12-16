@@ -442,6 +442,22 @@ pub struct CliSpawnError {
     pub source: std::io::Error,
 }
 
+/// kicad-cli ran and exited unsuccessfully. `code` is `None` when it was
+/// terminated by a signal.
+#[derive(Debug, thiserror::Error)]
+#[error("kicad-cli {termination}:\n{diagnostics}")]
+pub struct CliExitError {
+    pub code: Option<i32>,
+    termination: String,
+    diagnostics: String,
+}
+
+/// kicad-cli's `ERR_INVALID_INPUT_FILE`: it could not load the input file.
+pub const EXIT_INVALID_INPUT_FILE: i32 = 3;
+
+/// kicad-cli's `ERR_INVALID_OUTPUT_CONFLICT`: it could not prepare the output.
+pub const EXIT_INVALID_OUTPUT_CONFLICT: i32 = 4;
+
 /// Run a kicad-cli command with arguments and capture stdout.
 async fn run_cli(cli: &str, args: &[&str], timeout_dur: Duration) -> Result<String> {
     Ok(run_cli_captured(cli, args, timeout_dur).await?.stdout)
@@ -488,10 +504,12 @@ async fn run_cli_captured(cli: &str, args: &[&str], timeout_dur: Duration) -> Re
             Some(code) => format!("exited with {code}"),
             None => format!("was terminated ({})", output.status),
         };
-        anyhow::bail!(
-            "kicad-cli {termination}:\n{}",
-            cli_failure_diagnostics(&output.stdout, &output.stderr)
-        );
+        return Err(CliExitError {
+            code: output.status.code(),
+            termination,
+            diagnostics: cli_failure_diagnostics(&output.stdout, &output.stderr),
+        }
+        .into());
     }
 
     Ok(CliOutput {
@@ -563,6 +581,14 @@ fn staging_dir_in(parent: &Path) -> Result<tempfile::TempDir> {
         .context("failed to create an export staging directory")
 }
 
+/// An export's output path names a directory where it must name a file.
+#[derive(Debug, thiserror::Error)]
+#[error("{artifact} output path must name a file, not a directory: {}", .destination.display())]
+pub struct OutputNotAFileError {
+    artifact: String,
+    destination: PathBuf,
+}
+
 fn ensure_file_destination(destination: &Path, artifact: &str) -> Result<()> {
     if destination.is_dir()
         || destination
@@ -570,10 +596,11 @@ fn ensure_file_destination(destination: &Path, artifact: &str) -> Result<()> {
             .to_string_lossy()
             .ends_with(['/', '\\'])
     {
-        anyhow::bail!(
-            "{artifact} output path must name a file, not a directory: {}",
-            destination.display()
-        );
+        return Err(OutputNotAFileError {
+            artifact: artifact.to_owned(),
+            destination: destination.to_path_buf(),
+        }
+        .into());
     }
     Ok(())
 }
@@ -2103,6 +2130,11 @@ fn schematic_pdf_args<'a>(
     args
 }
 
+/// Context attached only to failures preparing the PDF's staging directory.
+#[derive(Debug, thiserror::Error)]
+#[error("cannot prepare the output directory for {}", .0.display())]
+pub struct PdfOutputPreparationError(PathBuf);
+
 /// KiCAD 10: `sch export pdf --output <path> [--black-and-white]
 /// [--pages 1] <input>`
 pub async fn export_schematic_pdf(
@@ -2111,11 +2143,13 @@ pub async fn export_schematic_pdf(
     output: &Path,
     options: &SchematicPdfOptions,
 ) -> Result<()> {
+    ensure_file_destination(output, "schematic PDF")?;
     let staged = StagedSingleFile::new(
         output,
         "schematic PDF",
         "schematic PDF output has no file name",
-    )?;
+    )
+    .with_context(|| PdfOutputPreparationError(output.to_owned()))?;
     let args = schematic_pdf_args(
         staged.path.to_str().unwrap(),
         schematic.to_str().unwrap(),
