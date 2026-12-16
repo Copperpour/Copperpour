@@ -416,6 +416,10 @@ Each pad may also set:
 
 - `rotation` in degrees; omit it for `0`.
 - `roundrect_rratio` from `0` through `0.5` when `shape="roundrect"`.
+- `chamfer_ratio` from `0` through `0.5` with `chamfered_corners` to chamfer
+  a `rect` or `roundrect` pad, such as pin 1 of a QFN or an inductor's marked
+  pad. Pick distinct corner names from the tool schema. KiCad stores the pad
+  as a roundrect. Omit `roundrect_rratio` on a `rect`; it gets no rounding.
 - `layers` using only canonical pad layers: `F.Cu`, `B.Cu`, `F.Paste`, `B.Paste`,
   `F.Mask`, `B.Mask`, `*.Cu`, and `*.Mask`.
 
@@ -604,6 +608,14 @@ set_footprint_metadata(
   a roundrect pad's corner radius, as a fraction of its smaller side: a
   datasheet's R0.05 corner on a 0.3 mm wide pad is `0.05 / 0.3`. It is refused
   on a pad of another shape unless the same call sets `shape="roundrect"`.
+- Use `edit_footprint_pad` with `chamfer_ratio` (`0` through `0.5`) and
+  `chamfered_corners` to chamfer a rect or roundrect pad. Omit one field to
+  keep its valid saved value; an empty saved corner list cannot be reused.
+  The answer reports the saved shape (`roundrect`) and the previous and
+  current chamfer values. Setting `shape` alone removes the base chamfer.
+  Read the pad's `chamfer_ratio` and `chamfered_corners` with
+  `get_footprint_info(include_pads=true)`. The chamfer fields describe the
+  pad's base shape, not per-layer padstack overrides.
 - Use `edit_footprint_pad` with `shape="custom"` and `custom_shape` to draw a
   vendor land pattern that no standard shape gives, such as a cross-shaped or
   L-shaped exposed pad: `anchor` (`rect` or `circle`, sized by the pad's

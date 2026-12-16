@@ -9,6 +9,9 @@ mod search_and_info;
 mod symbol_ops;
 
 #[cfg(test)]
+#[path = "library_chamfer_pad_tests.rs"]
+mod chamfer_pad_tests;
+#[cfg(test)]
 #[path = "create_footprint_kicad10_tests.rs"]
 mod create_footprint_kicad10_tests;
 #[cfg(test)]
@@ -104,6 +107,27 @@ use crate::tools::{solder_margins, ToolDef};
 use serde_json::json;
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
+
+/// A pad's chamfer ratio, KiCad's `chamfer_ratio`.
+fn chamfer_ratio_schema(paired: &str) -> serde_json::Value {
+    json!({
+        "type": "number",
+        "minimum": 0,
+        "maximum": 0.5,
+        "description": format!("Chamfer size as a fraction of the pad's smaller side (0..0.5), as KiCad's chamfer_ratio (optional). {paired}")
+    })
+}
+
+/// The corners a pad's chamfer cuts, KiCad's `(chamfer …)`.
+fn chamfered_corners_schema(details: &str) -> serde_json::Value {
+    json!({
+        "type": "array",
+        "items": { "type": "string", "enum": footprint_ops::CHAMFER_CORNERS },
+        "minItems": 1,
+        "uniqueItems": true,
+        "description": format!("Corners to chamfer, in the pad's own unrotated axes (optional). {details}")
+    })
+}
 
 fn footprint_drill_schema() -> serde_json::Value {
     json!({
@@ -389,6 +413,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                                     "maximum": 0.5,
                                     "description": "Rounded-rectangle corner radius ratio (0..0.5)"
                                 },
+                                "chamfer_ratio": chamfer_ratio_schema("Required with chamfered_corners."),
+                                "chamfered_corners": chamfered_corners_schema("Required with chamfer_ratio. Use rect for chamfering without rounding or roundrect for chamfering with rounding. A chamfered rect is saved as roundrect with roundrect_rratio 0; omit roundrect_rratio on input."),
                                 "custom_shape": super::pad_primitives::custom_shape_schema(),
                                 "fabrication_property": {
                                     "type": "string",
@@ -437,7 +463,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "edit_footprint_pad",
-            "Edit the size, shape, corner ratio, custom shape, position, drill, drill offset, layers, zone connection, fabrication property, or solder mask and paste margins of a pad in an existing .kicad_mod footprint file. Each margin, the corner ratio, the drill offset and the layers are reported with their previous and current value; a custom shape is reported as read back from the pad as written.",
+            "Edit the size, shape, corner ratio, chamfered corners, custom shape, position, drill, drill offset, layers, zone connection, fabrication property, or solder mask and paste margins of a pad in an existing .kicad_mod footprint file. Each margin, the corner ratio, the chamfer, the drill offset and the layers are reported with their previous and current value; a custom shape is reported as read back from the pad as written.",
             json!({
                 "type": "object",
                 "properties": {
@@ -460,6 +486,8 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                         "maximum": 0.5,
                         "description": "Corner radius as a fraction of the pad's smaller side (0..0.5), as KiCad's roundrect_rratio (optional). Only for a roundrect pad, or with shape roundrect in the same call."
                     },
+                    "chamfer_ratio": chamfer_ratio_schema("Supply chamfered_corners too unless the pad already has a valid, nonempty corner list."),
+                    "chamfered_corners": chamfered_corners_schema("Supply chamfer_ratio too unless the pad already has a valid ratio. Only for a rect or roundrect pad's base shape; per-layer padstack overrides are unchanged. A chamfered rect is saved as roundrect with roundrect_rratio 0. The response reports the previous and current chamfer values and the saved shape. Setting shape without either chamfer field removes the pad's base chamfer."),
                     "custom_shape": super::pad_primitives::custom_shape_schema(),
                     "drill": footprint_drill_schema(),
                     "drill_offset": footprint_drill_offset_schema(true),
@@ -709,7 +737,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                 "properties": {
                     "footprint_path": { "type": "string", "description": "Path to .kicad_mod file, OR 'Library:Footprint' identifier" },
                     "project": { "type": "string", "description": "Path to a .kicad_pro used to resolve project libraries (optional)" },
-                    "include_pads": { "type": "boolean", "description": "Include typed pad geometry in footprint-local coordinates. A custom pad also gets custom_shape (anchor, clearance and primitives, the form edit_footprint_pad takes), or custom_shape_unreadable with the reason.", "default": false },
+                    "include_pads": { "type": "boolean", "description": "Include typed pad geometry in footprint-local coordinates. A custom pad also gets custom_shape (anchor, clearance and primitives, the form edit_footprint_pad takes), or custom_shape_unreadable with the reason. A pad with a base chamfer gets chamfer_ratio and chamfered_corners, including on pads without copper. These fields do not describe per-layer padstack overrides.", "default": false },
                     "include_graphics": { "type": "boolean", "description": "Include supported top-level footprint graphics and user texts (fp_text user) in the response", "default": false },
                     "graphics_layer": { "type": "string", "description": "Return graphics only from this canonical KiCad layer; implies include_graphics" }
                 },

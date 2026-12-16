@@ -825,13 +825,30 @@ pub async fn create_footprint_with_source(
             )
         };
 
-        let roundrect_ratio = if let Some(ratio) = pad["roundrect_rratio"].as_f64() {
+        let mut roundrect_ratio = if let Some(ratio) = pad["roundrect_rratio"].as_f64() {
             if !(0.0..=0.5).contains(&ratio) {
                 anyhow::bail!("roundrect_rratio must be between 0 and 0.5");
             }
             format!("(roundrect_rratio {})", footprint_kicad10::g10(ratio))
         } else {
             String::new()
+        };
+        // A chamfered pad is written as `set_pad_chamfer` writes one.
+        let chamfered = match requested_chamfer(pad).expect("validated chamfer") {
+            (Some(chamfer_ratio), Some(corners)) => {
+                if roundrect_ratio.is_empty() {
+                    let rounding = if shape == "rect" { 0.0 } else { 0.25 };
+                    roundrect_ratio =
+                        format!("(roundrect_rratio {})", footprint_kicad10::g10(rounding));
+                }
+                roundrect_ratio.push_str(&format!(
+                    " (chamfer_ratio {}) (chamfer {})",
+                    format_ratio(chamfer_ratio),
+                    corners.join(" ")
+                ));
+                true
+            }
+            _ => false,
         };
 
         let drill_offset = match pad
@@ -890,7 +907,7 @@ pub async fn create_footprint_with_source(
             "(pad {} {} {} {} (size {} {}) {} {} {} {} {} {}",
             quote_string(&number),
             pad_type,
-            shape,
+            if chamfered { "roundrect" } else { shape },
             at,
             footprint_kicad10::mm(w),
             footprint_kicad10::mm(h),
@@ -912,6 +929,7 @@ pub async fn create_footprint_with_source(
         };
         // KiCad's `PAD_SHAPE` order (`pcbnew/padstack.h`).
         let shape_order = match shape {
+            _ if chamfered => 5,
             "circle" => 0,
             "rect" => 1,
             "oval" => 2,
@@ -1154,6 +1172,31 @@ fn validate_footprint_pad_items(pads: &[serde_json::Value]) -> Result<(), CallTo
                 reason,
             ));
         }
+        let chamfer_refusal = match requested_chamfer(pad) {
+            Err(refusal) => Some(refusal),
+            Ok((None, None)) => None,
+            Ok((Some(_), None)) => Some((
+                "chamfered_corners",
+                "is required with chamfer_ratio".to_string(),
+            )),
+            Ok((None, Some(_))) => Some((
+                "chamfer_ratio",
+                "is required with chamfered_corners".to_string(),
+            )),
+            Ok(_) if !matches!(shape, "rect" | "roundrect") => Some((
+                "chamfer_ratio",
+                format!("only a rect or roundrect pad can be chamfered, but shape is '{shape}'"),
+            )),
+            // A chamfered rect has no rounding; a rounded one is a roundrect.
+            Ok(_) if shape == "rect" && pad.get("roundrect_rratio").is_some() => Some((
+                "roundrect_rratio",
+                "applies to a roundrect pad, but shape is 'rect'".to_string(),
+            )),
+            Ok(_) => None,
+        };
+        if let Some((field, reason)) = chamfer_refusal {
+            return Err(invalid_arg(&format!("pads[{index}].{field}"), reason));
+        }
     }
     Ok(())
 }
@@ -1252,6 +1295,11 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
         Ok(ratio) => ratio,
         Err(reason) => return Ok(invalid_arg("roundrect_rratio", reason)),
     };
+    let chamfer = match requested_chamfer(args) {
+        Ok(chamfer) => chamfer,
+        Err((field, reason)) => return Ok(invalid_arg(field, reason)),
+    };
+    let edits_chamfer = chamfer.0.is_some() || chamfer.1.is_some();
     let layers = match args.get("layers") {
         None => None,
         Some(value) => match value.as_array().map(|layers| pad_layer_names(layers)) {
@@ -1347,6 +1395,9 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
     let mut observed_zone_connects = Vec::new();
     let mut observed_fabrication_properties = Vec::new();
     let mut observed_ratios = Vec::new();
+    let mut observed_chamfer_ratios = Vec::new();
+    let mut observed_chamfered_corners = Vec::new();
+    let mut observed_shape = None;
     let mut observed_custom_shapes = Vec::new();
     let mut observed_layers = Vec::new();
     let mut observed_drill_offsets = Vec::new();
@@ -1385,6 +1436,15 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
                 ),
             ));
         }
+        // The pad-child writer expects KiCad's `(pad` spelling.
+        let canonical_pad;
+        let block = if edits_chamfer {
+            let body = block[1..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+            canonical_pad = format!("({body}");
+            &canonical_pad
+        } else {
+            block
+        };
         let mut edited =
             match edit_footprint_pad_block(block, args, new_number, shape, drill_offset.as_ref()) {
                 Ok(edited) => edited,
@@ -1433,6 +1493,28 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
                 &mut observed_ratios,
                 json!({ "previous": ratio_of(&node), "current": ratio_of(&written) }),
             );
+        }
+        if edits_chamfer {
+            let pad = parse_sexp(&edited)?;
+            edited = match set_pad_chamfer(edited, &pad, &node, pad_number, &chamfer) {
+                Ok(edited) => edited,
+                Err((field, reason)) => return Ok(invalid_arg(field, reason)),
+            };
+            let written = parse_sexp(&edited)?;
+            let ratio_of =
+                |pad: &SexpNode| pad.find("chamfer_ratio").and_then(|ratio| ratio.get_f64(1));
+            push_distinct(
+                &mut observed_chamfer_ratios,
+                json!({ "previous": ratio_of(&node), "current": ratio_of(&written) }),
+            );
+            push_distinct(
+                &mut observed_chamfered_corners,
+                json!({
+                    "previous": pad_chamfered_corners(&node),
+                    "current": pad_chamfered_corners(&written)
+                }),
+            );
+            observed_shape = written.get(3).and_then(SexpNode::as_str).map(str::to_owned);
         }
         if let Some(layers) = &layers {
             // Replaced in place, so the pad keeps its UUID and every other child.
@@ -1499,7 +1581,7 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
     let mut response = json!({
         "success": true,
         "pad": pad_number,
-        "shape": shape,
+        "shape": observed_shape.as_deref().or(shape),
         "matched_count": matched_count,
         "updated_count": matched_count
     });
@@ -1515,6 +1597,8 @@ pub async fn handle_edit_footprint_pad<F: crate::tools::ContextFlavor>(
     }
     for (key, observed) in [
         ("roundrect_rratio", observed_ratios),
+        ("chamfer_ratio", observed_chamfer_ratios),
+        ("chamfered_corners", observed_chamfered_corners),
         ("custom_shape", observed_custom_shapes),
         ("layers", observed_layers),
         ("drill_offset", observed_drill_offsets),
@@ -1554,7 +1638,7 @@ fn push_distinct<T: PartialEq>(values: &mut Vec<T>, value: T) {
 }
 
 /// A corner ratio argument: a fraction of the pad's smaller side, 0..0.5, as
-/// KiCad's `roundrect_rratio` and `chamfer_ratio` are (#107 can reuse it).
+/// KiCad's `roundrect_rratio` and `chamfer_ratio` are.
 fn corner_ratio(value: &serde_json::Value) -> Result<f64, String> {
     let ratio = value
         .as_f64()
@@ -1563,6 +1647,165 @@ fn corner_ratio(value: &serde_json::Value) -> Result<f64, String> {
         return Err(format!("{ratio} is outside 0..0.5"));
     }
     Ok(ratio)
+}
+
+/// The corners KiCad can chamfer, in the order its writer prints them
+/// (`PCB_IO_KICAD_SEXPR::format( const PAD* )`).
+pub const CHAMFER_CORNERS: [&str; 4] = ["top_left", "top_right", "bottom_left", "bottom_right"];
+
+/// The `chamfer_ratio` and `chamfered_corners` a pad object asks for, each
+/// `None` when left out; the corners in KiCad's order. On error, the field
+/// and the reason.
+pub(super) type RequestedChamfer = (Option<f64>, Option<Vec<&'static str>>);
+
+pub(super) fn requested_chamfer(
+    object: &serde_json::Value,
+) -> Result<RequestedChamfer, (&'static str, String)> {
+    let ratio = object
+        .get("chamfer_ratio")
+        .map(corner_ratio)
+        .transpose()
+        .map_err(|reason| ("chamfer_ratio", reason))?;
+    let corners = object
+        .get("chamfered_corners")
+        .map(chamfer_corner_names)
+        .transpose()
+        .map_err(|reason| ("chamfered_corners", reason))?;
+    Ok((ratio, corners))
+}
+
+fn chamfer_corner_names(value: &serde_json::Value) -> Result<Vec<&'static str>, String> {
+    let names = value
+        .as_array()
+        .ok_or_else(|| "must be an array of corner names when supplied".to_string())?;
+    for (index, name) in names.iter().enumerate() {
+        if !name
+            .as_str()
+            .is_some_and(|name| CHAMFER_CORNERS.contains(&name))
+        {
+            return Err(format!(
+                "unknown corner {name}; expected {}",
+                CHAMFER_CORNERS.join(", ")
+            ));
+        }
+        if names[..index].contains(name) {
+            return Err(format!("names {name} twice"));
+        }
+    }
+    if names.is_empty() {
+        return Err("must name at least one corner".into());
+    }
+    Ok(CHAMFER_CORNERS
+        .into_iter()
+        .filter(|corner| names.iter().any(|name| name == corner))
+        .collect())
+}
+
+/// The corners a pad's `(chamfer …)` names, as written.
+pub(super) fn pad_chamfered_corners(pad: &SexpNode) -> Option<Vec<String>> {
+    pad.find("chamfer").map(|chamfer| {
+        chamfer.children().unwrap_or_default()[1..]
+            .iter()
+            .filter_map(|corner| corner.as_str().map(str::to_string))
+            .collect()
+    })
+}
+
+/// Chamfer a rect or roundrect pad block (`pad`, parsed) as KiCad writes a
+/// chamfered pad: a `roundrect` with `roundrect_rratio`, `chamfer_ratio` and
+/// `(chamfer …)`. A rect gets no rounding, as KiCad's "Chamfered rectangle"
+/// has none (`DIALOG_PAD_PROPERTIES::transferDataToPad`); a roundrect keeps
+/// its ratio, or gets KiCad's default 0.25. What the request leaves out comes
+/// from the chamfer `saved` (the pad before this call), checked as a request
+/// is. On error, the field and the reason.
+fn set_pad_chamfer(
+    mut pad_block: String,
+    pad: &SexpNode,
+    saved: &SexpNode,
+    pad_number: &str,
+    (ratio, corners): &RequestedChamfer,
+) -> Result<String, (&'static str, String)> {
+    let shape = pad.get(3).and_then(SexpNode::as_str).unwrap_or("?");
+    let rounding = match shape {
+        "rect" => {
+            let (start, end) = pad_shape_range(&pad_block).ok_or_else(|| {
+                (
+                    "footprint_path",
+                    format!("could not locate the shape token of pad '{pad_number}'"),
+                )
+            })?;
+            pad_block.replace_range(start..end, "roundrect");
+            Some(0.0)
+        }
+        "roundrect" if pad.find("roundrect_rratio").is_none() => Some(0.25),
+        "roundrect" => None,
+        other => {
+            return Err((
+                if ratio.is_some() {
+                    "chamfer_ratio"
+                } else {
+                    "chamfered_corners"
+                },
+                format!(
+                    "pad '{pad_number}' is {other}; only a rect or roundrect pad can be chamfered"
+                ),
+            ))
+        }
+    };
+    let missing = |field| {
+        (
+            field,
+            format!("pad '{pad_number}' has no saved {field} to keep; pass both chamfer_ratio and chamfered_corners"),
+        )
+    };
+    let invalid_saved = |field, reason| {
+        (
+            field,
+            format!("pad '{pad_number}' has a saved {field} that cannot be kept ({reason}); pass both chamfer_ratio and chamfered_corners"),
+        )
+    };
+    let ratio = match ratio {
+        Some(ratio) => *ratio,
+        None => {
+            let saved_ratio = saved
+                .find("chamfer_ratio")
+                .ok_or_else(|| missing("chamfer_ratio"))?;
+            corner_ratio(&json!(saved_ratio.get_f64(1)))
+                .map_err(|reason| invalid_saved("chamfer_ratio", reason))?
+        }
+    };
+    let corners = match corners {
+        Some(corners) => corners.join(" "),
+        None => {
+            let chamfer = saved
+                .find("chamfer")
+                .ok_or_else(|| missing("chamfered_corners"))?;
+            let names = chamfer.children().unwrap_or_default()[1..]
+                .iter()
+                .map(SexpNode::as_str)
+                .collect::<Vec<_>>();
+            chamfer_corner_names(&json!(names))
+                .map_err(|reason| invalid_saved("chamfered_corners", reason))?
+                .join(" ")
+        }
+    };
+    if let Some(rounding) = rounding {
+        pad_block = set_pad_child(
+            pad_block,
+            "roundrect_rratio",
+            Some(format!("(roundrect_rratio {})", format_ratio(rounding))),
+        );
+    }
+    let pad_block = set_pad_child(
+        pad_block,
+        "chamfer_ratio",
+        Some(format!("(chamfer_ratio {})", format_ratio(ratio))),
+    );
+    Ok(set_pad_child(
+        pad_block,
+        "chamfer",
+        Some(format!("(chamfer {corners})")),
+    ))
 }
 
 /// A ratio as KiCad's writer formats it (`FormatDouble2Str`,
@@ -1930,7 +2173,10 @@ fn pad_shape_range(pad_block: &str) -> Option<(usize, usize)> {
     }
     let (_, number_end) = skip_sexp_token(pad_block, pad_end)?;
     let (_, type_end) = skip_sexp_token(pad_block, number_end)?;
-    skip_sexp_token(pad_block, type_end)
+    let (start, end) = skip_sexp_token(pad_block, type_end)?;
+    let token = &pad_block[start..end];
+    let shape = token.split_once('(').map_or(token, |(shape, _)| shape);
+    (!shape.is_empty()).then_some((start, start + shape.len()))
 }
 
 fn remove_pad_shape_children(pad_block: String, keep_roundrect_ratio: bool) -> String {
@@ -1945,7 +2191,10 @@ fn remove_pad_shape_children(pad_block: String, keep_roundrect_ratio: bool) -> S
             _ => false,
         };
         if remove {
-            edits.push(SexpEdit::delete(start, end));
+            edits.push(SexpEdit::delete(
+                leading_whitespace_start(&pad_block, start),
+                end,
+            ));
         }
     }
     apply_edits(pad_block, edits)
@@ -1986,18 +2235,11 @@ pub fn edit_footprint_pad_block(
         let is_roundrect = shape == "roundrect";
         new_pad = remove_pad_shape_children(new_pad, is_roundrect);
         if is_roundrect && !has_direct_pad_child(&new_pad, "roundrect_rratio") {
-            let insert_at = new_pad.rfind(')').ok_or_else(|| {
-                (
-                    "shape".to_string(),
-                    "pad block has no closing parenthesis".to_string(),
-                )
-            })?;
-            let ratio = if new_pad.contains('\n') {
-                "\n    (roundrect_rratio 0.25)"
-            } else {
-                " (roundrect_rratio 0.25)"
-            };
-            new_pad.insert_str(insert_at, ratio);
+            new_pad = set_pad_child(
+                new_pad,
+                "roundrect_rratio",
+                Some("(roundrect_rratio 0.25)".to_string()),
+            );
         }
     }
 
