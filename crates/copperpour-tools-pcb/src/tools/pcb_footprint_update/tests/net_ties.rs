@@ -165,10 +165,15 @@ fn kicad_reports_a_placed_net_tie_as_the_refresh_builds_it() {
 #[test]
 fn kicad_10_0_0_refuses_a_net_tie_refresh() {
     let plan = plan_on(&kicad(10, 0, 0), NET_TIE_3_THT_ID, NET_TIE_3_THT);
-    assert_eq!(plan.status, PlanStatus::Conflict);
+    assert_eq!(plan.status, PlanStatus::Noop);
     assert!(plan.prepared_items.is_empty());
-    assert_eq!(plan.diagnostics.len(), 1, "{:?}", plan.diagnostics);
-    let diagnostic = &plan.diagnostics[0];
+    assert_eq!(
+        plan.skipped_footprints.len(),
+        1,
+        "{:?}",
+        plan.skipped_footprints
+    );
+    let diagnostic = &plan.skipped_footprints[0];
     assert_eq!(diagnostic.code, "unsupported_library_footprint");
     assert_eq!(diagnostic.reference.as_deref(), Some("U1"));
     assert_eq!(
@@ -209,14 +214,22 @@ fn a_malformed_net_tie_group_refuses_the_refresh() {
         NET_TIE_3_THT_ID,
         &net_tie_3_with("(net_tie_pad_groups \"1, 4\")"),
     );
-    assert_eq!(plan.status, PlanStatus::Conflict);
+    assert_eq!(plan.status, PlanStatus::Noop);
     assert!(plan.prepared_items.is_empty());
-    assert_eq!(plan.diagnostics.len(), 1, "{:?}", plan.diagnostics);
-    assert_eq!(plan.diagnostics[0].code, "unsupported_library_footprint");
+    assert_eq!(
+        plan.skipped_footprints.len(),
+        1,
+        "{:?}",
+        plan.skipped_footprints
+    );
+    assert_eq!(
+        plan.skipped_footprints[0].code,
+        "unsupported_library_footprint"
+    );
     assert!(
-        plan.diagnostics[0].message.contains("names pad '4'"),
+        plan.skipped_footprints[0].message.contains("names pad '4'"),
         "{}",
-        plan.diagnostics[0].message
+        plan.skipped_footprints[0].message
     );
     assert!(ReplacementFootprint::parse(
         NET_TIE_3_THT_ID,
@@ -243,20 +256,20 @@ fn net_tie_mock(
 }
 
 #[tokio::test]
-async fn served_dry_run_of_a_placed_net_tie_is_noop_and_kicad_10_0_0_refuses_it() {
-    for (version, status) in [
-        ((10, 0, 8), "noop"),
-        ((10, 0, 1), "noop"),
-        ((10, 0, 0), "conflict"),
-    ] {
+async fn served_dry_run_of_a_placed_net_tie_is_noop_and_kicad_10_0_0_skips_it() {
+    for (version, skipped) in [((10, 0, 8), false), ((10, 0, 1), false), ((10, 0, 0), true)] {
         let (_temp, board, mock) = net_tie_mock(NET_TIE_3_THT, version, true);
         let handler = served(mock.kicad.address()).await;
         let body = result_json(&served_call(&handler, serde_json::json!({ "board": board })).await);
-        assert_eq!(body["status"], status, "{version:?}: {body}");
-        if status == "noop" {
+        assert_eq!(body["status"], "noop", "{version:?}: {body}");
+        if !skipped {
             assert_eq!(body["coverage"]["unchanged"]["planned"], 1, "{body}");
         } else {
-            let message = body["diagnostics"][0]["message"].as_str().unwrap();
+            assert_eq!(
+                body["coverage"]["skipped_footprint"]["planned"], 1,
+                "{body}"
+            );
+            let message = body["skipped_footprints"][0]["message"].as_str().unwrap();
             assert!(
                 message.contains("carries only from KiCad 10.0.1; this KiCad is 10.0.0"),
                 "{message}"

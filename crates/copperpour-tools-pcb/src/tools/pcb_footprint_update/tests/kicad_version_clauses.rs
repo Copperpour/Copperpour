@@ -54,7 +54,7 @@ fn a_point_clause_kicad_does_not_read_is_refused() {
 }
 
 fn names_10_0_7(plan: &UpdatePlan) -> Option<&str> {
-    plan.diagnostics
+    plan.skipped_footprints
         .iter()
         .find(|diagnostic| diagnostic.message.contains("10.0.7"))
         .map(|diagnostic| diagnostic.message.as_str())
@@ -71,10 +71,15 @@ fn kicad_before_10_0_7_keeps_refusing_both_clauses() {
         (ISSUE_283_DIP8_ID, ISSUE_283_DIP8, "a reference point"),
     ] {
         let plan = plan_on(&kicad(10, 0, 6), library_id, source);
-        assert_eq!(plan.status, PlanStatus::Conflict, "{library_id}");
+        assert_eq!(plan.status, PlanStatus::Noop, "{library_id}");
         assert!(plan.prepared_items.is_empty());
-        assert_eq!(plan.diagnostics.len(), 1, "{:?}", plan.diagnostics);
-        let diagnostic = &plan.diagnostics[0];
+        assert_eq!(
+            plan.skipped_footprints.len(),
+            1,
+            "{:?}",
+            plan.skipped_footprints
+        );
+        let diagnostic = &plan.skipped_footprints[0];
         assert_eq!(diagnostic.code, "unsupported_library_footprint");
         assert_eq!(diagnostic.reference.as_deref(), Some("U1"));
         assert_eq!(

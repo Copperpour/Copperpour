@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn planner_refuses_an_unrepresentable_property_before_preparing_any_update() {
+fn planner_skips_a_footprint_with_an_unrepresentable_property() {
     let (temp, board, items) = plan_fixture();
     let unsupported = KICAD_LIBRARY_FOOTPRINT.replace(
         "\t(property \"AssemblyVendor\" \"Example Assembly\"\n\t\t(at",
@@ -23,10 +23,10 @@ fn planner_refuses_an_unrepresentable_property_before_preparing_any_update() {
         &kicad_10_0_8(),
     );
 
-    assert_eq!(plan.status, PlanStatus::Conflict);
+    assert_eq!(plan.status, PlanStatus::Noop);
     assert!(plan.prepared_items.is_empty());
     assert!(plan.changes.is_empty());
-    assert!(plan.diagnostics.iter().any(|diagnostic| {
+    assert!(plan.skipped_footprints.iter().any(|diagnostic| {
         diagnostic.code == "unsupported_library_footprint"
             && diagnostic.message.contains("AssemblyVendor")
             && diagnostic.message.contains("future_clause")
@@ -490,4 +490,166 @@ async fn served_dry_run_of_an_unchanged_stock_footprint_is_noop() {
     let capture = mock.capture.lock().unwrap();
     assert_eq!(capture.begin_count, 0);
     assert!(capture.update_batches.is_empty());
+}
+
+/// One footprint whose library entry has gone is skipped, and the others are
+/// refreshed, as KiCad's Update Footprints from Library does (#1164); one the
+/// caller names is skipped the same way.
+#[test]
+fn a_footprint_whose_library_entry_is_gone_is_skipped_and_the_rest_planned() {
+    let (_temp, board, _) = plan_fixture();
+    let items = [
+        plan_item("SW1", Some("Test:Socket"), "kiid-1"),
+        plan_item("SW2", Some("Test:Gone"), "kiid-2"),
+    ];
+    let net_codes = BTreeMap::from([("ROW1".to_string(), 11), ("COL1".to_string(), 12)]);
+    let plan_with = |filters: &UpdateFilters| {
+        plan_updates(
+            &board,
+            &items,
+            two_layers(),
+            &net_codes,
+            &BTreeSet::new(),
+            filters,
+            &kicad_10_0_8(),
+        )
+    };
+
+    let plan = plan_with(&UpdateFilters::default());
+    assert_eq!(plan.status, PlanStatus::Ready, "{:?}", plan.diagnostics);
+    assert!(plan.diagnostics.is_empty(), "{:?}", plan.diagnostics);
+    assert_eq!(
+        plan.changes
+            .iter()
+            .map(|change| change.reference.as_str())
+            .collect::<Vec<_>>(),
+        ["SW1"]
+    );
+    assert_eq!(plan.prepared_items.len(), 1);
+    assert_eq!(plan.coverage.selected.planned, 2);
+    assert_eq!(plan.coverage.changed.planned, 1);
+    assert_eq!(plan.coverage.skipped_footprint.planned, 1);
+    assert_eq!(plan.coverage.conflicts.planned, 0);
+    assert_eq!(plan.skipped_footprints.len(), 1);
+    let skipped = &plan.skipped_footprints[0];
+    assert_eq!(skipped.code, "footprint_library_resolution_failed");
+    assert_eq!(skipped.reference.as_deref(), Some("SW2"));
+    assert!(skipped.message.contains("Gone"), "{}", skipped.message);
+
+    let named = plan_with(&parse_filters(&serde_json::json!({ "references": ["SW2"] })).unwrap());
+    assert_eq!(named.status, PlanStatus::Noop);
+    assert!(named.diagnostics.is_empty() && named.changes.is_empty());
+    assert_eq!(named.skipped_footprints.len(), 1);
+    assert_eq!(
+        named.skipped_footprints[0].reference.as_deref(),
+        Some("SW2")
+    );
+
+    let body = result_json(&plan_response(&plan, Reply::Preview, &board));
+    assert_eq!(body["status"], "ready", "{body}");
+    assert_eq!(body["outcome"]["status"], "complete", "{body}");
+
+    // An apply that left SW2 out is partial, as `update_pcb_from_schematic`
+    // reports its skipped parts; one that had only SW2 to refresh did nothing.
+    let mut applied = plan_with(&UpdateFilters::default());
+    applied.coverage.changed.applied = 1;
+    let reply = result_json(&plan_response(&applied, Reply::Applied, &board));
+    assert_eq!(reply["status"], "applied", "{reply}");
+    assert_eq!(reply["outcome"]["status"], "partial", "{reply}");
+    assert_eq!(reply["outcome"]["requested"], 2, "{reply}");
+    assert_eq!(reply["outcome"]["completed"], 1, "{reply}");
+    assert_eq!(reply["outcome"]["failed"], 1, "{reply}");
+    let reply = result_json(&plan_response(&named, Reply::NothingToApply, &board));
+    assert_eq!(reply["status"], "noop", "{reply}");
+    assert_eq!(reply["outcome"]["status"], "failed", "{reply}");
+    assert_eq!(reply["outcome"]["completed"], 0, "{reply}");
+    let reply = result_json(&plan_response(&named, Reply::Preview, &board));
+    assert_eq!(reply["outcome"]["status"], "complete", "{reply}");
+    assert_eq!(
+        body["coverage"]["skipped_footprint"]["planned"], 1,
+        "{body}"
+    );
+    assert_eq!(body["skipped_footprints"][0]["reference"], "SW2", "{body}");
+    assert_eq!(
+        body["skipped_footprints"][0]["code"],
+        "footprint_library_resolution_failed"
+    );
+}
+
+/// A skipped footprint is part of the plan revision, so an apply reviewed
+/// with one skip does not run on a board where another footprint is skipped.
+#[test]
+fn a_skipped_footprint_is_part_of_the_plan_revision() {
+    let (_temp, board, _) = plan_fixture();
+    let revision = |missing: &str| {
+        plan_updates(
+            &board,
+            &[
+                plan_item("SW1", Some("Test:Socket"), "kiid-1"),
+                plan_item("SW2", Some(missing), "kiid-2"),
+            ],
+            two_layers(),
+            &BTreeMap::from([("ROW1".to_string(), 11), ("COL1".to_string(), 12)]),
+            &BTreeSet::new(),
+            &UpdateFilters::default(),
+            &kicad_10_0_8(),
+        )
+        .plan_revision
+    };
+    assert_eq!(revision("Test:Gone"), revision("Test:Gone"));
+    assert_ne!(revision("Test:Gone"), revision("Test:Missing"));
+}
+
+/// #1164: a library id with an empty part (KiCad's API sends the nickname
+/// and the entry apart, joined here with `:`) and a library file that cannot
+/// be read are skipped with their own codes, and the rest is still planned.
+#[test]
+fn a_malformed_id_and_an_unreadable_library_file_are_skipped() {
+    let (_temp, board, _) = plan_fixture();
+    // Not UTF-8, so reading it as text fails.
+    std::fs::write(
+        board
+            .parent()
+            .unwrap()
+            .join("Test.pretty/Garbled.kicad_mod"),
+        [0xff, 0xfe, 0x28],
+    )
+    .unwrap();
+    let items = [
+        plan_item("SW1", Some("Test:Socket"), "kiid-1"),
+        plan_item("SW2", Some(":Socket"), "kiid-2"),
+        plan_item("SW3", Some("Test:"), "kiid-3"),
+        plan_item("SW4", Some("Test:Garbled"), "kiid-4"),
+    ];
+    let plan = plan_updates(
+        &board,
+        &items,
+        two_layers(),
+        &BTreeMap::from([("ROW1".to_string(), 11), ("COL1".to_string(), 12)]),
+        &BTreeSet::new(),
+        &UpdateFilters::default(),
+        &kicad_10_0_8(),
+    );
+    assert_eq!(plan.status, PlanStatus::Ready, "{:?}", plan.diagnostics);
+    assert_eq!(
+        plan.changes
+            .iter()
+            .map(|change| change.reference.as_str())
+            .collect::<Vec<_>>(),
+        ["SW1"]
+    );
+    let skipped: Vec<(Option<&str>, &str)> = plan
+        .skipped_footprints
+        .iter()
+        .map(|skip| (skip.reference.as_deref(), skip.code.as_str()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (Some("SW2"), "invalid_library_id"),
+            (Some("SW3"), "invalid_library_id"),
+            (Some("SW4"), "footprint_library_read_failed"),
+        ]
+    );
+    assert_eq!(plan.coverage.skipped_footprint.planned, 3);
 }

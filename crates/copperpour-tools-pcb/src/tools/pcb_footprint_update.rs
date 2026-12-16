@@ -33,8 +33,9 @@ pub(crate) use owned_groups::OwnedGroupReason;
 pub(crate) use owned_groups::{owned_group_reasons, refuse_owned_groups};
 
 use plan::{
-    parse_filters, plan_response, plan_updates, refuse_group_replacements, reopen_notes,
-    snapshot_routed_nets, CountPair, PlanStatus, UpdateDiagnostic, UpdateFilters, UpdatePlan,
+    coverage_json, parse_filters, plan_response, plan_updates, refuse_group_replacements,
+    reopen_notes, snapshot_routed_nets, CountPair, PlanStatus, Reply, UpdateCoverage,
+    UpdateDiagnostic, UpdateFilters, UpdatePlan,
 };
 use readback::{uncertain_after_commit, verify_refresh};
 
@@ -88,8 +89,10 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          exact plan revision. Preserves placed-instance state and pad nets while refreshing \
          supported library-owned content; field text, fabrication attributes and clearance \
          overrides are kept unless reset_text_content, reset_fabrication_attributes or \
-         reset_clearance_overrides is set. Refuses to replace \
-         a footprint that owns a group, or whose groups can't be read from the live board.",
+         reset_clearance_overrides is set. Skips a footprint whose library entry can't be \
+         resolved, read or carried, or that owns a group, listing each in skipped_footprints, \
+         and refreshes the rest; refuses the run if a footprint's groups can't be read from \
+         the live board.",
         json!({
             "type": "object",
             "properties": {
@@ -211,7 +214,7 @@ pub(crate) async fn handle_update_footprints_from_library(
             };
 
             if dry_run || plan.status == PlanStatus::Conflict {
-                return Ok(plan_response(&plan, false, &ipc_board_path));
+                return Ok(plan_response(&plan, Reply::Preview, &ipc_board_path));
             }
             if expected_revision.as_deref() != Some(plan.plan_revision.as_str()) {
                 plan.status = PlanStatus::Conflict;
@@ -224,10 +227,10 @@ pub(crate) async fn handle_update_footprints_from_library(
                 });
                 plan.changes.clear();
                 plan.prepared_items.clear();
-                return Ok(plan_response(&plan, false, &ipc_board_path));
+                return Ok(plan_response(&plan, Reply::Preview, &ipc_board_path));
             }
             if plan.status == PlanStatus::Noop {
-                return Ok(plan_response(&plan, false, &ipc_board_path));
+                return Ok(plan_response(&plan, Reply::NothingToApply, &ipc_board_path));
             }
 
             let update_count = plan.prepared_items.len();
@@ -249,11 +252,15 @@ pub(crate) async fn handle_update_footprints_from_library(
                     ));
                 }
                 return Ok(refused_refresh(
-                    unready_refusal(&error, "was not applied")
-                        .unwrap_or_else(|| preflight_conflict(format!("{error:#}"))),
+                    with_skips(
+                        unready_refusal(&error, "was not applied")
+                            .unwrap_or_else(|| preflight_conflict(format!("{error:#}"))),
+                        &plan,
+                        &plan.coverage,
+                    ),
                     &ipc_board_path,
                     "live_editor",
-                    update_count,
+                    update_count + plan.skipped_footprints.len(),
                 ));
             }
             let unverified = |result| {
@@ -298,7 +305,8 @@ pub(crate) async fn handle_update_footprints_from_library(
             plan.coverage.changed.applied = update_count;
             plan.coverage.unchanged.applied = plan.coverage.unchanged.planned;
             plan.coverage.skipped_unlinked.applied = plan.coverage.skipped_unlinked.planned;
-            Ok(plan_response(&plan, true, &ipc_board_path))
+            plan.coverage.skipped_footprint.applied = plan.coverage.skipped_footprint.planned;
+            Ok(plan_response(&plan, Reply::Applied, &ipc_board_path))
         },
     )
     .await?;
@@ -488,7 +496,9 @@ fn unverified_refresh(
     commit_acknowledged: bool,
     failures: &[(usize, String)],
 ) -> CallToolResult {
-    let requested = plan.changes.len();
+    // The skips were never attempted, so they are requested and failed
+    // whatever the commit did, as in an applied reply.
+    let requested = plan.changes.len() + plan.skipped_footprints.len();
     let failed: std::collections::BTreeSet<_> = failures.iter().map(|(index, _)| *index).collect();
     let mut verified_footprints = Vec::new();
     let mut unverified_footprints = Vec::new();
@@ -511,8 +521,12 @@ fn unverified_refresh(
     } else {
         Vec::new()
     };
+    // The plan's coverage, with the footprints the readback verified as the
+    // changes applied: none when nothing verified.
+    let mut coverage = plan.coverage.clone();
+    coverage.changed.applied = completed;
     let result = outcome::extend(
-        result,
+        with_skips(result, plan, &coverage),
         json!({
             "plan_revision": plan.plan_revision,
             "update_started": update_started,
@@ -540,6 +554,41 @@ fn unverified_refresh(
     )
 }
 
+/// `result` with the plan's `skipped_footprints` and `coverage`, for a reply
+/// built after planning without them: a refused or uncertain commit left
+/// those footprints out too (#1164). `coverage` is the plan's, with what the
+/// reply's caller counted as applied. It replaces the counts of a refusal's
+/// placeholder coverage, which keeps only its own `conflicts`: the refusal.
+fn with_skips(
+    mut result: CallToolResult,
+    plan: &UpdatePlan,
+    coverage: &UpdateCoverage,
+) -> CallToolResult {
+    let Some(ToolContent::Text { text }) = result.content.first_mut() else {
+        return result;
+    };
+    let Ok(serde_json::Value::Object(mut body)) = serde_json::from_str::<serde_json::Value>(text)
+    else {
+        return result;
+    };
+    body.insert(
+        "skipped_footprints".to_string(),
+        json!(plan.skipped_footprints),
+    );
+    let mut planned = coverage_json(coverage);
+    if let Some(conflicts) = body
+        .get("coverage")
+        .and_then(|reply| reply.get("conflicts"))
+    {
+        planned["conflicts"] = conflicts.clone();
+    }
+    body.insert("coverage".to_string(), planned);
+    if let Ok(serialized) = serde_json::to_string(&body) {
+        *text = serialized;
+    }
+    result
+}
+
 fn preflight_conflict(message: impl Into<String>) -> CallToolResult {
     CallToolResult::json(&json!({
         "status": "conflict",
@@ -550,9 +599,11 @@ fn preflight_conflict(message: impl Into<String>) -> CallToolResult {
             "changed": CountPair::default(),
             "unchanged": CountPair::default(),
             "skipped_unlinked": CountPair::default(),
+            "skipped_footprint": CountPair::default(),
             "conflicts": CountPair { planned: 1, applied: 0 }
         },
         "changes": [],
+        "skipped_footprints": [],
         "diagnostics": [{
             "code": "preflight_conflict",
             "message": message.into()

@@ -508,6 +508,9 @@ enum FaultyReply {
     RefusedBegin(kiapi::common::ApiStatusCode),
     RefusedUpdate(kiapi::common::ApiStatusCode),
     RefusedUpdateAndDrop(kiapi::common::ApiStatusCode),
+    // KiCad refusing the footprint read after a commit, with a status: the
+    // readback of an applied update.
+    RefusedReadback(kiapi::common::ApiStatusCode),
 }
 
 /// KiCad's reply refusing a command with `status`.
@@ -735,6 +738,15 @@ pub(super) fn spawn_planner_mock_with_readback(
                     return api_ok();
                 }
                 if let Some(FaultyReply::RefusedInventory(status)) = faulty_reply {
+                    return api_refusal(status);
+                }
+                if let Some(FaultyReply::RefusedReadback(status)) = faulty_reply
+                    && captured
+                        .lock()
+                        .unwrap()
+                        .commit_actions
+                        .contains(&kiapi::common::commands::CommitAction::CmaCommit)
+                {
                     return api_refusal(status);
                 }
                 if faulty_reply == Some(FaultyReply::WrongInventoryItem) {

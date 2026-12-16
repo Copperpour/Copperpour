@@ -188,12 +188,12 @@ async fn c2_pad_metadata_refuses_unsupported_drill_before_ipc_write() {
     );
     let handler = served(mock.kicad.address()).await;
     let plan = result_json(&served_call(&handler, serde_json::json!({ "board": board })).await);
-    assert_eq!(plan["status"], "conflict", "{plan}");
+    assert_eq!(plan["status"], "noop", "{plan}");
     assert_eq!(
-        plan["diagnostics"][0]["code"],
+        plan["skipped_footprints"][0]["code"],
         "unsupported_library_footprint"
     );
-    assert!(plan["diagnostics"][0]["message"]
+    assert!(plan["skipped_footprints"][0]["message"]
         .as_str()
         .unwrap()
         .contains("nested drill"));

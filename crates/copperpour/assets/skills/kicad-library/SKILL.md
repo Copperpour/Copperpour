@@ -65,8 +65,8 @@ update_footprints_from_library(
 )
 ```
 
-- Use `dry_run=true` and review `status`, `coverage`, `changes`, and
-  `diagnostics`.
+- Use `dry_run=true` and review `status`, `coverage`, `changes`,
+  `diagnostics`, and `skipped_footprints`.
 - Apply with `dry_run=false` and the exact returned `expected_plan_revision`.
 - Keep the requested board open in live KiCad; there is no closed-board file
   fallback.
@@ -86,13 +86,19 @@ update_footprints_from_library(
   default.
 - A net tie takes the library's net-tie pad groups, as KiCad's update does; a
   changed group plans `net_ties`. KiCad 10.0.0's API cannot keep them, so there
-  a net-tie footprint is refused, and placement leaves the groups out and lists
+  a net-tie footprint is skipped, and placement leaves the groups out and lists
   them in `not_carried`.
 - Rule areas inside the footprint come from the library, as KiCad's update
   takes them; a changed or removed one plans a rule-area change. A copper
   zone in a footprint, or a rule area outline with arcs, is not carried.
-- A stale plan, unresolved library, removed connected pad, or unsupported
-  library content returns a non-mutating conflict for the whole selection.
+- A footprint the refresh cannot build is skipped, and the rest is refreshed,
+  as in KiCad's update dialog: a library entry that cannot be resolved or read,
+  library content KiCad's API cannot carry, or a footprint that owns a group.
+  Each is listed in `skipped_footprints` with its reason; tell the user which
+  were left out. An apply that skipped any reports `outcome.status` `partial`
+  (`failed` when it skipped all it would have refreshed).
+- A stale plan, a removed connected pad, or other content the board cannot
+  hold returns a non-mutating conflict for the whole selection.
 
 ---
 

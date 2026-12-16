@@ -33,10 +33,10 @@ fn only_an_applied_refresh_notes_a_repeated_closing_point() {
     assert_eq!(plan.status, PlanStatus::Ready, "{:?}", plan.diagnostics);
     assert!(plan.changes[0].sends_open_polygon);
 
-    let dry_run = result_json(&plan_response(&plan, false, board));
+    let dry_run = result_json(&plan_response(&plan, Reply::Preview, board));
     assert_eq!(dry_run["diagnostics"], json!([]), "{dry_run}");
 
-    let applied = result_json(&plan_response(&plan, true, board));
+    let applied = result_json(&plan_response(&plan, Reply::Applied, board));
     assert_eq!(
         applied["diagnostics"],
         json!([{
@@ -55,7 +55,7 @@ fn only_an_applied_refresh_notes_a_repeated_closing_point() {
         without.diagnostics
     );
     assert!(!without.changes[0].sends_open_polygon);
-    let applied = result_json(&plan_response(&without, true, board));
+    let applied = result_json(&plan_response(&without, Reply::Applied, board));
     assert_eq!(applied["diagnostics"], json!([]), "{applied}");
 }
 

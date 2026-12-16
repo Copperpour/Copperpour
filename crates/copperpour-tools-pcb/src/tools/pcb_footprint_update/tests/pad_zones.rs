@@ -134,16 +134,24 @@ fn a_malformed_zone_or_thermal_clause_is_refused() {
     let source = ISSUE_300_MOUNTING_HOLE.replace("(zone_connect 2)", "(zone_connect 7)");
     assert_ne!(source, ISSUE_300_MOUNTING_HOLE, "the edit must land");
     let plan = plan_on(&kicad(10, 0, 8), ISSUE_300_MOUNTING_HOLE_ID, &source);
-    assert_eq!(plan.status, PlanStatus::Conflict);
+    assert_eq!(plan.status, PlanStatus::Noop);
     assert!(plan.prepared_items.is_empty());
-    assert_eq!(plan.diagnostics.len(), 1, "{:?}", plan.diagnostics);
-    assert_eq!(plan.diagnostics[0].code, "unsupported_library_footprint");
+    assert_eq!(
+        plan.skipped_footprints.len(),
+        1,
+        "{:?}",
+        plan.skipped_footprints
+    );
+    assert_eq!(
+        plan.skipped_footprints[0].code,
+        "unsupported_library_footprint"
+    );
     assert!(
-        plan.diagnostics[0]
+        plan.skipped_footprints[0]
             .message
             .contains("pad zone_connect '7' is not a zone connection KiCad defines"),
         "{}",
-        plan.diagnostics[0].message
+        plan.skipped_footprints[0].message
     );
 }
 

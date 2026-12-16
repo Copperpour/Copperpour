@@ -279,6 +279,142 @@ async fn reliability_contract_refresh_serves_legacy_apply_fields_and_verified_ou
     );
 }
 
+/// #1164: an apply that skipped a footprint keeps the skip in its reply when
+/// the commit's outcome is unknown, when KiCad refuses the commit, and when
+/// the board cannot be read back after it, and counts it as requested and
+/// not completed, as an applied reply does. Each case keeps its own error:
+/// a refusal other than busy or not ready stays the plan conflict it is when
+/// planning meets it (`board_gate.rs`), with no `error`.
+#[tokio::test]
+async fn an_uncertain_or_refused_apply_still_reports_its_skips() {
+    use kiapi::common::ApiStatusCode::{AsBadRequest, AsBusy};
+    for (fault, outcome, kind, reason) in [
+        (
+            FaultyReply::MissingPublishPayload,
+            "uncertain",
+            Some("ipc_outcome_unknown"),
+            "no EndCommit response payload",
+        ),
+        (
+            FaultyReply::RefusedUpdate(AsBusy),
+            "failed",
+            Some("plan_blocked"),
+            "KiCad is busy (AS_BUSY), so the footprint library update was not applied",
+        ),
+        (
+            FaultyReply::RefusedUpdate(AsBadRequest),
+            "failed",
+            None,
+            "changes dropped: KiCad IPC error: the double refuses the command (AS_BAD_REQUEST)",
+        ),
+        (
+            FaultyReply::RefusedReadback(AsBadRequest),
+            "uncertain",
+            Some("mutation_outcome_uncertain"),
+            "the board could not be read back after the commit",
+        ),
+    ] {
+        let (_temp, board, _) = plan_fixture();
+        let mock = spawn_planner_mock_keeping(
+            &board,
+            vec![
+                plan_item("SW1", Some("Test:Socket"), "socket-1"),
+                plan_item("SW2", Some("Test:Gone"), "socket-2"),
+            ],
+            false,
+            true,
+        );
+        let handler = served(mock.kicad.address()).await;
+        let plan = result_json(&served_call(&handler, json!({"board": board})).await);
+        assert_eq!(plan["status"], "ready", "{plan}");
+        *mock.faulty_reply.lock().unwrap() = Some(fault);
+        let applied = served_call(
+            &handler,
+            json!({
+                "board": board,
+                "dry_run": false,
+                "expected_plan_revision": plan["plan_revision"]
+            }),
+        )
+        .await;
+        let body = result_json(&applied);
+        assert_eq!(applied.is_error, kind.is_some(), "{body}");
+        match kind {
+            Some(kind) => {
+                assert_eq!(body["error"]["kind"], kind, "{body}");
+                assert!(body["error"].to_string().contains(reason), "{body}");
+            }
+            None => {
+                assert!(body.get("error").is_none(), "{body}");
+                assert_eq!(body["status"], "conflict", "{body}");
+                assert_eq!(
+                    body["diagnostics"][0]["code"], "preflight_conflict",
+                    "{body}"
+                );
+                let message = body["diagnostics"][0]["message"].as_str().unwrap();
+                assert!(message.ends_with(reason), "{message}");
+            }
+        }
+        assert_eq!(body["skipped_footprints"][0]["reference"], "SW2", "{body}");
+        assert_eq!(
+            body["skipped_footprints"][0]["code"], "footprint_library_resolution_failed",
+            "{body}"
+        );
+        assert_eq!(
+            body["coverage"]["skipped_footprint"]["planned"], 1,
+            "{body}"
+        );
+        // The plan's counts, with nothing applied: SW1 was to change.
+        assert_eq!(plan["coverage"]["changed"]["planned"], 1, "{plan}");
+        for count in [
+            "selected",
+            "changed",
+            "unchanged",
+            "skipped_unlinked",
+            "skipped_footprint",
+        ] {
+            assert_eq!(
+                body["coverage"][count]["planned"], plan["coverage"][count]["planned"],
+                "{count}: {body}"
+            );
+            assert_eq!(body["coverage"][count]["applied"], 0, "{count}: {body}");
+        }
+        // A refused commit keeps its refusal as the one conflict; an
+        // uncertain one has the plan's, none.
+        let conflicts = if outcome == "failed" { 1 } else { 0 };
+        assert_eq!(
+            body["coverage"]["conflicts"]["planned"], conflicts,
+            "{body}"
+        );
+        // The same `coverage` keys as every other reply from a plan.
+        let mut keys: Vec<&str> = body["coverage"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "atomicity",
+                "changed",
+                "conflicts",
+                "selected",
+                "skipped_footprint",
+                "skipped_unlinked",
+                "transport",
+                "unchanged"
+            ],
+            "{body}"
+        );
+        assert_eq!(body["outcome"]["status"], outcome, "{body}");
+        assert_eq!(body["outcome"]["requested"], 2, "{body}");
+        assert_eq!(body["outcome"]["completed"], 0, "{body}");
+        assert_eq!(body["outcome"]["failed"], 2, "{body}");
+    }
+}
+
 #[tokio::test]
 async fn reliability_contract_refresh_does_not_repeat_an_unacknowledged_commit() {
     assert_unconfirmed_publish(FaultyReply::MissingPublishPayload).await;
@@ -319,6 +455,8 @@ async fn assert_unconfirmed_publish(fault: FaultyReply) {
     );
     assert_eq!(body["outcome"]["status"], "uncertain");
     assert_eq!(body["outcome"]["completed"], 0);
+    // Nothing verified, so no change counts as applied.
+    assert_eq!(body["coverage"]["changed"]["applied"], 0, "{body}");
     assert_eq!(body["outcome"]["retry"]["safe"], false);
     assert_eq!(body["outcome"]["retry"]["scope"], "inspect_target");
 
@@ -486,6 +624,9 @@ async fn refresh_reports_the_verified_footprint_and_the_graphics_change_not_kept
     assert_eq!(body["outcome"]["status"], "partial");
     assert_eq!(body["outcome"]["completed"], 1);
     assert_eq!(body["outcome"]["failed"], 1);
+    // The coverage counts the verified footprint as applied, as the outcome does.
+    assert_eq!(body["coverage"]["changed"]["planned"], 2, "{body}");
+    assert_eq!(body["coverage"]["changed"]["applied"], 1, "{body}");
 }
 
 #[tokio::test]
