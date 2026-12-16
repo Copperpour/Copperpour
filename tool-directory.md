@@ -134,8 +134,8 @@ and Windows servers do not.
 
 | Tool | Description |
 |------|-------------|
-| `add_wire` | Add a wire segment (H or V) between two points. Refuses coincident endpoints after grid snapping. Dots the T-junctions this wire forms, and no others. |
-| `batch_add_wire` | Add multiple wire segments in a single file read/write cycle. Writes nothing if any segment has coincident endpoints after grid snapping. |
+| `add_wire` | Add a wire segment (H or V) between two points. Refuses coincident endpoints after grid snapping. Dots the T-junctions this wire forms, and no others. Returns the wire's `uuid` and the dots it wrote (`junctions_added`). |
+| `batch_add_wire` | Add multiple wire segments in a single file read/write cycle. Writes nothing if any segment has coincident endpoints after grid snapping. Returns each wire's `uuid` and endpoints (`wires`, input order) and the dots it wrote (`junctions_added`). |
 | `delete_schematic_wire` | Delete a wire segment by UUID or by matching start/end coordinates, pruning the junction dots it leaves unjustified. |
 | `batch_delete_schematic_wire` | Delete multiple wire segments in a single file read/write cycle, pruning the junction dots they leave unjustified. |
 | `split_wire_at_point` | Split a wire at a given point, creating two segments and a junction. |

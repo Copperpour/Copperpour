@@ -70,7 +70,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
             "Add a wire segment between two points. The wire must be horizontal or vertical. \
              Refuses if both endpoints snap to the same point on the 1.27 mm grid. \
              Junction dots are added where this wire forms a T or meets three or more \
-             wire ends and pins; a dot-less T elsewhere on the sheet is left alone.",
+             wire ends and pins; a dot-less T elsewhere on the sheet is left alone. \
+             Returns the new wire's uuid and endpoints in added_wire, and the dots this \
+             call wrote in junctions_added as [{x, y}] (not dots already there).",
             json!({
                 "type": "object",
                 "properties": {
@@ -85,7 +87,10 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "batch_add_wire",
             "Add multiple wire segments in a single file read/write cycle. \
-             Writes nothing if any segment's endpoints snap to the same point on the 1.27 mm grid.",
+             Writes nothing if any segment's endpoints snap to the same point on the 1.27 mm grid. \
+             Returns the count in added_wires, each new wire's uuid and endpoints in wires \
+             (input order), and the dots this call wrote in junctions_added as [{x, y}] \
+             (not dots already there).",
             json!({
                 "type": "object",
                 "properties": {

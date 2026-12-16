@@ -302,13 +302,28 @@ pub(super) async fn handle_add_wire(
     let exits = crate::tools::junction_exit_points(&tree);
     let junctions = new_wire_junctions(&existing_wires, &exits, (x1, y1), (x2, y2));
 
-    sch.add_wire(x1, y1, x2, y2);
+    let dots_before = sch.junctions.len();
+    let added_wire = wire_json(sch.add_wire(x1, y1, x2, y2));
     add_missing_junctions(&mut sch, &junctions);
     sch.overwrite()?;
 
-    Ok(CallToolResult::json(
-        &json!({ "added_wire": { "x1": x1, "y1": y1, "x2": x2, "y2": y2 } }),
-    ))
+    Ok(CallToolResult::json(&json!({
+        "added_wire": added_wire,
+        "junctions_added": junctions_since(&sch, dots_before),
+    })))
+}
+
+fn wire_json(wire: &cse::Wire) -> serde_json::Value {
+    let ((x1, y1), (x2, y2)) = (wire.start, wire.end);
+    json!({ "uuid": wire.uuid, "x1": x1, "y1": y1, "x2": x2, "y2": y2 })
+}
+
+/// The dots `sch` gained after its first `from`, as `add_power_symbol` reports them.
+fn junctions_since(sch: &cse::Schematic, from: usize) -> serde_json::Value {
+    json!(sch.junctions[from..]
+        .iter()
+        .map(|j| json!({ "x": round6(j.x), "y": round6(j.y) }))
+        .collect::<Vec<_>>())
 }
 
 pub(super) async fn handle_batch_add_wire(
@@ -338,7 +353,8 @@ pub(super) async fn handle_batch_add_wire(
     }
 
     let mut sch = cse::Schematic::load(&sch_path)?;
-    let mut added = 0usize;
+    let dots_before = sch.junctions.len();
+    let mut added = Vec::with_capacity(wires.len());
 
     // Exit points are fixed for the whole batch (only wires change below).
     let exits = read_schematic(&sch_path)
@@ -367,13 +383,16 @@ pub(super) async fn handle_batch_add_wire(
         });
         let junctions = new_wire_junctions(&existing_wires, &exits, (x1, y1), (x2, y2));
 
-        sch.add_wire(x1, y1, x2, y2);
+        added.push(wire_json(sch.add_wire(x1, y1, x2, y2)));
         add_missing_junctions(&mut sch, &junctions);
-        added += 1;
     }
 
     sch.overwrite()?;
-    Ok(CallToolResult::json(&json!({ "added_wires": added })))
+    Ok(CallToolResult::json(&json!({
+        "added_wires": added.len(),
+        "wires": added,
+        "junctions_added": junctions_since(&sch, dots_before),
+    })))
 }
 
 pub(super) async fn handle_delete_wire(
@@ -1037,6 +1056,8 @@ pub(super) async fn handle_batch_add_junction(
 
 #[cfg(test)]
 mod add_junction_tests;
+#[cfg(test)]
+mod add_wire_report_tests;
 #[cfg(test)]
 mod unit_aware_wiring_tests;
 #[cfg(test)]
