@@ -264,36 +264,17 @@ fn a_padstack_layer_angle_is_overwritten_as_kicad_overwrites_it() {
 }
 
 /// What a pad stack cannot carry is refused by the refresh and left out of
-/// placement, with the reason: a layer's own clearance or zone settings, and
-/// custom-shaped copper.
+/// placement, with the reason: a layer's own clearance or zone settings.
 #[test]
 fn what_a_padstack_cannot_carry_is_refused() {
     let layer_clearance = SOURCE.replace("(size 1.2 1.2)", "(size 1.2 1.2) (clearance 0.2)");
     let layer_zone = SOURCE.replace("(size 1.2 1.2)", "(size 1.2 1.2) (zone_connect 2)");
-    let custom_layer = SOURCE
-        .replacen("(shape circle)", "(shape custom)", 1)
-        .replace(
-            "(size 1.2 1.2)",
-            "(size 1.2 1.2) (options (anchor circle)) \
-         (primitives (gr_circle (center 0 0) (end 0.7 0) (width 0) (fill yes)))",
-        );
-    assert_eq!(SOURCE.matches("(pad \"1\" thru_hole rect").count(), 1);
-    let custom_front = SOURCE
-        .replace("(pad \"1\" thru_hole rect", "(pad \"1\" thru_hole custom")
-        .replacen(
-            "(remove_unused_layers no)",
-            "(remove_unused_layers no) (options (anchor rect)) \
-             (primitives (gr_circle (center 0 0) (end 0.9 0) (width 0) (fill yes)))",
-            1,
-        );
     for (source, reason) in [
-        (custom_front.as_str(), "a custom pad with a pad stack"),
         (
             layer_clearance.as_str(),
             "pad stack layer clause 'clearance'",
         ),
         (layer_zone.as_str(), "pad stack layer clause 'zone_connect'"),
-        (custom_layer.as_str(), "a custom-shaped pad stack layer"),
     ] {
         let refused = refresh(CAPTURES[0].1, source).unwrap_err().to_string();
         assert_eq!(
@@ -370,6 +351,16 @@ fn a_malformed_padstack_is_refused_with_the_pad_named() {
         (
             CUSTOM.replacen("(layer \"In5.Cu\"", "(layer \"In4.Cu\"", 1),
             "duplicate pad stack layer 'In4.Cu'",
+        ),
+        // KiCad writes a layer's primitives only for a custom shape
+        // (`formatPadLayer`), and sends whatever it holds (`PADSTACK::Serialize`).
+        (
+            SOURCE.replacen(
+                "(size 1.2 1.2)",
+                "(size 1.2 1.2) (primitives (gr_circle (center 0 0) (end 0.7 0) (width 0)))",
+                1,
+            ),
+            "pad stack layer clause 'primitives' is not supported",
         ),
         (
             SOURCE.replacen("(roundrect_rratio 0.25)", "", 1),
@@ -611,4 +602,315 @@ fn a_layer_a_custom_padstack_leaves_out_holds_the_pads_own_copper() {
     let layers = copper(&pads(&placed_custom(&source))[0]);
     assert_eq!(layers.len(), 32);
     assert_eq!(layers[1], (BlIn1Cu as i32, PssRectangle as i32, 1_700_000));
+}
+
+/// The stock 3-pin header with custom-shaped copper, saved by KiCad
+/// (`padstacks_custom_shapes_kicad10.README.md`): pad 1 a custom stack with custom In1.Cu and
+/// B.Cu, pad 2 a front/inner/back stack with custom front and back, pad 3 a
+/// plain custom pad (#1180).
+const SHAPES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/padstacks_custom_shapes_kicad10.kicad_mod"
+);
+
+/// Each custom primitive of `layer`: its kind and points in nm, as KiCad's
+/// API names them (a segment's ends, an arc's start, mid and end, a circle's
+/// centre and radius point, a rectangle's corners, a polygon's outline).
+fn primitives(layer: &kiapi::board::types::PadStackLayer) -> Vec<(&'static str, Vec<(i64, i64)>)> {
+    use kiapi::common::types::{graphic_shape::Geometry, poly_line_node};
+    let xy = |point: &Option<kiapi::common::types::Vector2>| {
+        let point = point.unwrap();
+        (point.x_nm, point.y_nm)
+    };
+    layer
+        .custom_shapes
+        .iter()
+        .map(
+            |shape| match shape.shape.as_ref().unwrap().geometry.as_ref().unwrap() {
+                Geometry::Segment(segment) => {
+                    ("segment", vec![xy(&segment.start), xy(&segment.end)])
+                }
+                Geometry::Arc(arc) => ("arc", vec![xy(&arc.start), xy(&arc.mid), xy(&arc.end)]),
+                Geometry::Circle(circle) => {
+                    ("circle", vec![xy(&circle.center), xy(&circle.radius_point)])
+                }
+                Geometry::Rectangle(rectangle) => (
+                    "rectangle",
+                    vec![xy(&rectangle.top_left), xy(&rectangle.bottom_right)],
+                ),
+                Geometry::Polygon(polygons) => (
+                    "polygon",
+                    polygons.polygons[0]
+                        .outline
+                        .as_ref()
+                        .unwrap()
+                        .nodes
+                        .iter()
+                        .map(|node| match node.geometry {
+                            Some(poly_line_node::Geometry::Point(point)) => {
+                                (point.x_nm, point.y_nm)
+                            }
+                            _ => panic!("a polygon of points"),
+                        })
+                        .collect(),
+                ),
+                other => panic!("unexpected primitive {other:?}"),
+            },
+        )
+        .collect()
+}
+
+/// `pad`'s copper entry on `layer`.
+fn entry(
+    pad: &kiapi::board::types::Pad,
+    layer: kiapi::board::types::BoardLayer,
+) -> &kiapi::board::types::PadStackLayer {
+    pad.pad_stack
+        .as_ref()
+        .unwrap()
+        .copper_layers
+        .iter()
+        .find(|entry| entry.layer == layer as i32)
+        .unwrap()
+}
+
+use kiapi::board::types::PadStackShape::PssCustom;
+
+/// The arc on pad 1's and pad 2's B.Cu, in nm.
+const BACK_ARC: [(i64, i64); 3] = [(600_000, 200_000), (0, 800_000), (-600_000, 200_000)];
+
+/// Placement carries custom-shaped copper on a pad stack layer, with its
+/// anchor and primitives in the pad's own millimetres, as
+/// `PADSTACK::unpackCopperLayer` reads them: pad 1's In1.Cu and B.Cu, and
+/// pad 2's custom front, its own shape, and back. Nothing is left out.
+#[test]
+fn placement_carries_custom_shaped_padstack_layers() {
+    let placed = pads(&placed_custom(SHAPES));
+    let in1 = entry(&placed[0], BlIn1Cu);
+    assert_eq!(
+        (in1.shape, in1.custom_anchor_shape, in1.size.unwrap().x_nm),
+        (PssCustom as i32, PssCircle as i32, 1_200_000)
+    );
+    assert_eq!(
+        primitives(in1),
+        [
+            (
+                "polygon",
+                vec![(0, 300_000), (800_000, 1_100_000), (-400_000, 1_100_000)]
+            ),
+            ("rectangle", vec![(-300_000, 200_000), (300_000, 900_000)]),
+        ]
+    );
+    let back = entry(&placed[0], BlBCu);
+    assert_eq!(
+        (
+            back.shape,
+            back.custom_anchor_shape,
+            back.size.unwrap().x_nm
+        ),
+        (PssCustom as i32, PssRectangle as i32, 1_400_000)
+    );
+    assert_eq!(
+        primitives(back),
+        [
+            ("segment", vec![(0, 0), (900_000, 600_000)]),
+            ("arc", BACK_ARC.to_vec()),
+            ("circle", vec![(0, 700_000), (300_000, 700_000)]),
+        ]
+    );
+    assert_eq!(
+        placed[1].pad_stack.as_ref().unwrap().r#type,
+        kiapi::board::types::PadStackType::PstFrontInnerBack as i32
+    );
+    let front = entry(&placed[1], BlFCu);
+    assert_eq!(
+        (front.shape, front.custom_anchor_shape),
+        (PssCustom as i32, PssCircle as i32)
+    );
+    assert_eq!(
+        primitives(front),
+        [
+            ("circle", vec![(0, 500_000), (450_000, 500_000)]),
+            ("segment", vec![(0, 0), (800_000, 500_000)]),
+        ]
+    );
+    assert_eq!(entry(&placed[1], BlIn1Cu).shape, PssCircle as i32);
+    assert_eq!(
+        primitives(entry(&placed[1], BlBCu)),
+        [("arc", BACK_ARC.to_vec())]
+    );
+}
+
+/// The refresh of that footprint plans nothing, and a primitive moved on a
+/// custom-shaped layer plans `pads`.
+#[test]
+fn a_custom_shaped_padstack_layer_refreshes() {
+    let placed = placed_custom(SHAPES).encode_to_vec();
+    let (_, changed, _) = refresh(&placed, SHAPES).unwrap();
+    assert!(changed.is_empty(), "{changed:?}");
+
+    assert_eq!(SHAPES.matches("(xy 0.8 1.1)").count(), 1);
+    let moved = SHAPES.replace("(xy 0.8 1.1)", "(xy 0.7 1.1)");
+    let (_, changed, _) = refresh(&placed, &moved).unwrap();
+    assert_eq!(changed, BTreeSet::from([ChangedDomain::Pads]));
+}
+
+/// On a footprint flipped to the back, every custom primitive is mirrored
+/// across the pad's X axis, as `PAD::FlipPrimitives` mirrors it
+/// (`EDA_SHAPE::flip`: each point's Y negated, an arc's ends swapped), on
+/// whichever layer `PADSTACK::FlipLayers` moves it to: pad 1's In1.Cu to
+/// In2_Cu and its B.Cu to F_Cu on a 4-layer board, pad 2's front and back
+/// swapped, and pad 3's own shape.
+#[test]
+fn a_flipped_footprint_mirrors_its_custom_primitives() {
+    let mut placed = placed_custom(SHAPES);
+    placed.layer = BlBCu as i32;
+    let (updated, _, _) = refresh(&placed.encode_to_vec(), SHAPES).unwrap();
+    let flipped = pads(&updated);
+    let mirrored_arc = (
+        "arc",
+        vec![(-600_000, -200_000), (0, -800_000), (600_000, -200_000)],
+    );
+    assert_eq!(
+        primitives(entry(&flipped[0], BlIn2Cu)),
+        [
+            (
+                "polygon",
+                vec![(0, -300_000), (800_000, -1_100_000), (-400_000, -1_100_000)]
+            ),
+            ("rectangle", vec![(-300_000, -200_000), (300_000, -900_000)]),
+        ]
+    );
+    assert_eq!(
+        primitives(entry(&flipped[0], BlFCu)),
+        [
+            ("segment", vec![(0, 0), (900_000, -600_000)]),
+            mirrored_arc.clone(),
+            ("circle", vec![(0, -700_000), (300_000, -700_000)]),
+        ]
+    );
+    assert_eq!(primitives(entry(&flipped[1], BlFCu)), [mirrored_arc]);
+    assert_eq!(
+        primitives(entry(&flipped[1], BlBCu)),
+        [
+            ("circle", vec![(0, -500_000), (450_000, -500_000)]),
+            ("segment", vec![(0, 0), (800_000, -500_000)]),
+        ]
+    );
+    assert_eq!(
+        primitives(entry(&flipped[2], BlFCu)),
+        [
+            (
+                "rectangle",
+                vec![(-300_000, -200_000), (600_000, -1_000_000)]
+            ),
+            (
+                "polygon",
+                vec![(0, -400_000), (900_000, -1_200_000), (-500_000, -1_200_000)]
+            ),
+            (
+                "arc",
+                vec![(-700_000, -300_000), (0, -1_000_000), (700_000, -300_000)]
+            ),
+        ]
+    );
+}
+
+/// A footprint KiCad has just flipped holds its custom primitives on B.Cu
+/// (`PCB_SHAPE::Flip` flips each primitive's layer), and on F.Cu once the
+/// board is reloaded: either way the refresh plans no change for them.
+#[test]
+fn a_custom_primitives_layer_plans_no_change() {
+    let mut placed = placed_custom(SHAPES);
+    placed.layer = BlBCu as i32;
+    let (mut flipped, _, _) = refresh(&placed.encode_to_vec(), SHAPES).unwrap();
+    flipped.id = placed.id.clone();
+    for item in &mut flipped.definition.as_mut().unwrap().items {
+        if item.type_url.ends_with("kiapi.board.types.Pad") {
+            let mut pad = kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap();
+            for layer in &mut pad.pad_stack.as_mut().unwrap().copper_layers {
+                for shape in &mut layer.custom_shapes {
+                    shape.layer = BlBCu as i32;
+                }
+            }
+            *item = copperpour_ipc::builders::pack_any(&pad, "kiapi.board.types.Pad");
+        }
+    }
+    let (_, changed, _) = refresh(&flipped.encode_to_vec(), SHAPES).unwrap();
+    assert!(changed.is_empty(), "{changed:?}");
+}
+
+/// A refresh plan revision from before #1180 cannot authorize this planner,
+/// which plans no change for a back-side footprint whose plain custom pads'
+/// primitives KiCad holds mirrored, where the earlier planner, which did not
+/// mirror them, planned `pads` for the same inputs.
+#[tokio::test]
+async fn a_refresh_refuses_a_plan_revision_from_before_custom_primitives_were_mirrored() {
+    use super::tests::{
+        library_project, result_json, served, served_call, spawn_planner_mock_keeping,
+    };
+    // `footprint-refresh-plan-v3`'s revision for these same inputs: this
+    // test's dry run with the tag set back to v3 returns it.
+    let old_revision = "54825cffb70db40d5f14609dcd535a51a679d6035b12513b0347b0095856d881";
+    // Pads 2 and 3 plain custom pads, which the earlier planner took.
+    let source = without_padstacks(SHAPES);
+    let mut placed = placed_custom(&source);
+    placed.layer = BlBCu as i32;
+    // The planner mock reports a 2-layer board.
+    let (mut held, _, _) = refresh_on(&placed.encode_to_vec(), &source, 2).unwrap();
+    held.id = placed.id.clone();
+    let (nickname, entry) = LIBRARY_ID.split_once(':').unwrap();
+    let (_temp, board) = library_project(nickname, entry, &source);
+    let mock = spawn_planner_mock_keeping(
+        &board,
+        vec![copperpour_ipc::builders::pack_any(
+            &held,
+            "kiapi.board.types.FootprintInstance",
+        )],
+        false,
+        true,
+    );
+    let handler = served(mock.kicad.address()).await;
+    let fresh = result_json(&served_call(&handler, serde_json::json!({ "board": board })).await);
+    assert_eq!(fresh["status"], "noop", "{fresh}");
+    assert_ne!(fresh["plan_revision"], old_revision, "{fresh}");
+    let refused = served_call(
+        &handler,
+        serde_json::json!({
+            "board": board,
+            "dry_run": false,
+            "expected_plan_revision": old_revision,
+        }),
+    )
+    .await;
+    let body = result_json(&refused);
+    assert_eq!(body["status"], "conflict", "{body}");
+    assert_eq!(
+        body["diagnostics"][0]["code"], "stale_plan_revision",
+        "{body}"
+    );
+    let capture = mock.capture.lock().unwrap();
+    assert_eq!(capture.begin_count, 0);
+    assert!(capture.update_batches.is_empty());
+}
+
+/// What a custom-shaped layer's shape cannot carry is refused with the pad
+/// and the layer named, as for a custom pad's own shape.
+#[test]
+fn a_custom_shaped_layer_kicad_cannot_take_is_refused_with_the_layer_named() {
+    assert_eq!(SHAPES.matches("(gr_line").count(), 2);
+    let curve = SHAPES.replacen(
+        "(gr_line",
+        "(gr_curve (pts (xy 0 0) (xy 0.2 0) (xy 0.4 0.2) (xy 0.4 0.4)) (width 0.1)) (gr_line",
+        1,
+    );
+    let error = format!(
+        "{:#}",
+        parse_library_footprint(LIBRARY_ID, &curve).unwrap_err()
+    );
+    assert!(
+        error.contains("pad '1'")
+            && error.contains("custom-shaped pad stack layer 'B.Cu'")
+            && error.contains("gr_curve"),
+        "{error}"
+    );
 }

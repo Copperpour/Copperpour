@@ -4467,3 +4467,19 @@ fn a_custom_padstack_layer_widens_the_staged_box() {
     // Pad 1 is at the origin; the 6 mm square reaches 3√2 mm at any rotation.
     assert!(extent.min_x <= -4.24 && extent.min_y <= -4.24, "{extent:?}");
 }
+
+/// The staged box takes in a custom-shaped pad stack layer's primitives
+/// (#1180): pad 1's In1.Cu triangle, stretched here to 6 mm below the pad,
+/// reaches past its 1.2 mm anchor, the front copper and the courtyard.
+#[test]
+fn a_custom_shaped_padstack_layer_widens_the_staged_box() {
+    let source = include_str!(
+        "../../../../../copperpour-core/tests/fixtures/padstacks_custom_shapes_kicad10.kicad_mod"
+    );
+    let wide = source.replace("(xy 0.8 1.1)", "(xy 0.8 6)");
+    assert_ne!(wide, source, "the edit must land");
+    let extent = prepare_footprint_source(&wide).unwrap().extent;
+    // Pad 1 is at the origin; the point reaches √(0.8² + 6²) mm at any
+    // rotation.
+    assert!(extent.min_x <= -6.05 && extent.min_y <= -6.05, "{extent:?}");
+}

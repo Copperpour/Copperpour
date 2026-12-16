@@ -23,7 +23,17 @@ its DRC library check, folds the layers a board lacks onto In1.Cu in no set orde
 a library whose In2.Cu differs from those layers KiCad's check can report a back-side
 footprint as different from the library.
 
+A layer may also be custom-shaped, in either pad stack mode, and a custom pad may have a
+pad stack: placement and the refresh carry each layer's `(options (anchor …))` and
+`(primitives …)`, and the refresh compares and verifies them. A custom-shaped layer is
+refused, naming the pad and the layer, for what a custom pad's own shape is refused for,
+such as a `gr_curve` primitive. On a footprint on the back, the refresh and the sync's
+replacement now mirror each custom primitive, of a custom pad as of a custom-shaped layer,
+as KiCad's flip does; they used to send a back-side custom pad's primitives unmirrored.
+The refresh no longer compares a primitive's layer, which KiCad's flip moves to B.Cu and
+its library check ignores.
+
 Still refused by the refresh, with the reason named, and by placement, naming the pad: a
 layer's own `clearance`, `thermal_gap`, `thermal_bridge_width` or any other
-`zone_connect`, and a custom-shaped layer, whose primitives a later release is to carry
-(#1180). Rerun a previous refresh dry run to obtain a new plan revision.
+`zone_connect`. A refresh plan revision from an earlier version is refused as stale: rerun
+the dry run to obtain a new one.

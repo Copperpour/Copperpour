@@ -616,9 +616,10 @@ pub(super) fn plan_updates(
     let mut hasher = Sha256::new();
     // Each earlier planner reported different changes for identical inputs
     // (v2: rotated graphics as KiCad reloads them; v3: a polygon's repeated
-    // closing point counts, #1288). A revision from one cannot authorize this
-    // one.
-    hasher.update(b"footprint-refresh-plan-v3\0");
+    // closing point counts, #1288; v4: custom primitives mirrored on the back
+    // and their layer not compared, #1180). A revision from one cannot
+    // authorize this one.
+    hasher.update(b"footprint-refresh-plan-v4\0");
     hasher.update(serde_json::to_vec(filters).expect("filters serialize"));
     hasher.update(stack.count().to_le_bytes());
     let mut changes = Vec::new();
