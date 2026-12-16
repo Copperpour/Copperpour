@@ -1735,18 +1735,22 @@ mod symbol_source_tests {
         }
     }
 
-    /// #1591, served: `get_symbol_info` does not read a library a path-like
-    /// nickname reaches from the install's symbol directory. The refusal is
-    /// the existing `file_not_found`, and no bug report is captured.
+    /// #1591, served: `get_symbol_info` and `copy_symbol` do not read a library
+    /// a path-like nickname reaches from the install's symbol directory. Each
+    /// gives its existing refusal, writes nothing and captures no bug report.
+    /// `KICAD_CONFIG_HOME` names an empty folder, so no global table row of that
+    /// nickname can answer instead.
     ///
-    /// The env lock is held across the await: the served call reads
-    /// `KICAD10_SYMBOL_DIR`, and the test's runtime drives no other task.
+    /// The env lock is held across the awaits: the served calls read
+    /// `KICAD10_SYMBOL_DIR` and `KICAD_CONFIG_HOME`, and the test's runtime
+    /// drives no other task.
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
-    async fn get_symbol_info_refuses_a_path_like_nickname() {
+    async fn symbol_reads_refuse_a_path_like_nickname() {
         let _env = crate::tools::KICAD_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
         let root = tempfile::tempdir().unwrap();
         let install = root.path().join("symbols");
         let outside = root.path().join("outside");
@@ -1757,23 +1761,40 @@ mod symbol_source_tests {
             outside.join("MyParts.kicad_sym"),
         )
         .unwrap();
-        // SAFETY: serialized by `KICAD_ENV_LOCK` for the duration of this test.
-        unsafe { std::env::set_var("KICAD10_SYMBOL_DIR", &install) };
+        // SAFETY: serialized by `KICAD_ENV_LOCK` held for the scope of the test (including `ConfigHome::drop`).
+        unsafe {
+            std::env::set_var("KICAD10_SYMBOL_DIR", &install);
+            std::env::set_var("KICAD_CONFIG_HOME", root.path().join("config"));
+        }
 
-        let (is_error, body, captured) = crate::test_support::served_tool(
-            "get_symbol_info",
-            json!({ "lib_id": "../outside/MyParts:R" }),
-        )
-        .await;
-        assert!(is_error, "{body}");
-        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
-        assert_eq!(
-            body["message"],
-            "Symbol '../outside/MyParts:R' not found: no library '../outside/MyParts' in the \
-             project or global sym-lib-table, nor in the installed KiCad symbol libraries",
-            "{body}"
-        );
-        assert_eq!(captured, 0, "{body}");
+        let lib_id = "../outside/MyParts:R";
+        let target = root.path().join("Copies.kicad_sym");
+        let not_found = "no library '../outside/MyParts' in the project or global sym-lib-table, \
+                         nor in the installed KiCad symbol libraries";
+        for (tool, arguments, kind) in [
+            (
+                "get_symbol_info",
+                json!({ "lib_id": lib_id }),
+                "file_not_found",
+            ),
+            (
+                "copy_symbol",
+                json!({ "lib_id": lib_id, "target_library_path": target, "name": "R2" }),
+                "invalid_argument",
+            ),
+        ] {
+            let (is_error, body, captured) =
+                crate::test_support::served_tool(tool, arguments).await;
+            assert!(is_error, "{tool}: {body}");
+            assert_eq!(body["error"]["kind"], kind, "{tool}: {body}");
+            if kind == "invalid_argument" {
+                assert_eq!(body["error"]["field"], "lib_id", "{tool}: {body}");
+            }
+            let message = body["message"].as_str().unwrap_or_default();
+            assert!(message.contains(not_found), "{tool}: {body}");
+            assert_eq!(captured, 0, "{tool}: {body}");
+        }
+        assert!(!target.exists());
     }
 
     /// A library table as KiCad 10 writes one, one row per `(name, uri,
