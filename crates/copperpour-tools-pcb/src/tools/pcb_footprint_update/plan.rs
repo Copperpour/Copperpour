@@ -73,6 +73,8 @@ pub(super) struct UpdateCoverage {
     pub(super) changed: CountPair,
     pub(super) unchanged: CountPair,
     pub(super) skipped_unlinked: CountPair,
+    /// Footprints left out, each listed in `skipped_footprints` (#1164).
+    pub(super) skipped_footprint: CountPair,
     pub(super) conflicts: CountPair,
 }
 
@@ -207,12 +209,32 @@ pub(super) struct UpdatePlan {
     pub(super) coverage: UpdateCoverage,
     pub(super) changes: Vec<PlannedUpdate>,
     pub(super) diagnostics: Vec<UpdateDiagnostic>,
+    /// Footprints the plan leaves out, each with why; the rest is refreshed,
+    /// as KiCad's Update Footprints from Library does (#1164).
+    pub(super) skipped_footprints: Vec<UpdateDiagnostic>,
     pub(super) prepared_items: Vec<prost_types::Any>,
+}
+
+/// Hash one skipped footprint into a plan revision, so a footprint that
+/// becomes buildable (or stops being) between dry run and apply makes the
+/// apply's revision differ.
+fn hash_skipped(hasher: &mut Sha256, skipped: &UpdateDiagnostic) {
+    for part in [
+        "skipped",
+        skipped.code.as_str(),
+        skipped.reference.as_deref().unwrap_or(""),
+        skipped.message.as_str(),
+    ] {
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
 }
 
 /// KiCad 10.0.8's API replaces a footprint with one built from the
 /// `FootprintInstance`, which carries no owned groups (`FOOTPRINT::Serialize`),
-/// so refuse the plan if a target owns one. Read on every call, so apply rechecks.
+/// so a target that owns one is skipped, and the plan is refused if whether
+/// one does can't be read. Read on every call, so apply rechecks; a skip
+/// changes the plan revision, so the apply of a plan made before it is stale.
 pub(super) fn refuse_group_replacements(
     client: &copperpour_ipc::KiCadIpcClient,
     document: &kiapi::common::types::DocumentSpecifier,
@@ -222,24 +244,58 @@ pub(super) fn refuse_group_replacements(
         return Ok(());
     }
     let board_text = client.save_document_to_string_in(document.clone())?;
-    let conflicts = owned_group_conflicts(&board_text, &plan.changes);
-    if !conflicts.is_empty() {
-        plan.status = PlanStatus::Conflict;
-        plan.coverage.conflicts.planned += conflicts.len();
-        plan.coverage.changed.planned = 0;
-        plan.changes.clear();
-        plan.prepared_items.clear();
-        plan.diagnostics.extend(conflicts);
-    }
+    apply_owned_groups(plan, owned_groups(&board_text, &plan.changes));
     Ok(())
 }
 
-/// A conflict for each change whose footprint owns a group in `board_text`.
-pub(super) fn owned_group_conflicts(
-    board_text: &str,
-    changes: &[PlannedUpdate],
-) -> Vec<UpdateDiagnostic> {
-    let conflict = |reference: Option<&String>, message: String| UpdateDiagnostic {
+/// Skip each change whose footprint owns a group, then refuse the plan if
+/// any footprint's groups could not be read.
+pub(super) fn apply_owned_groups(plan: &mut UpdatePlan, groups: OwnedGroups) {
+    if !groups.owners.is_empty() {
+        let mut hasher = Sha256::new();
+        hasher.update(plan.plan_revision.as_bytes());
+        for owner in groups.owners {
+            if let Some(index) = plan
+                .changes
+                .iter()
+                .position(|change| Some(&change.reference) == owner.reference.as_ref())
+            {
+                plan.changes.remove(index);
+                plan.prepared_items.remove(index);
+                plan.coverage.changed.planned -= 1;
+            }
+            hash_skipped(&mut hasher, &owner);
+            plan.coverage.skipped_footprint.planned += 1;
+            plan.skipped_footprints.push(owner);
+        }
+        plan.plan_revision = encode_hex(&hasher.finalize());
+        if plan.changes.is_empty() {
+            plan.status = PlanStatus::Noop;
+        }
+    }
+    if !groups.unknown.is_empty() {
+        plan.status = PlanStatus::Conflict;
+        plan.coverage.conflicts.planned += groups.unknown.len();
+        plan.coverage.changed.planned = 0;
+        plan.changes.clear();
+        plan.prepared_items.clear();
+        plan.diagnostics.extend(groups.unknown);
+    }
+}
+
+/// What `board_text` says about the groups the planned footprints own.
+#[derive(Debug, Default)]
+pub(super) struct OwnedGroups {
+    /// Footprints that own a group: skipped, each with why.
+    pub(super) owners: Vec<UpdateDiagnostic>,
+    /// Whether a footprint owns a group could not be read: the plan is refused.
+    pub(super) unknown: Vec<UpdateDiagnostic>,
+}
+
+/// Sort each change whose footprint owns a group in `board_text`, or whose
+/// groups can't be read there, into [`OwnedGroups`].
+pub(super) fn owned_groups(board_text: &str, changes: &[PlannedUpdate]) -> OwnedGroups {
+    let finding = |reference: Option<&String>, message: String| UpdateDiagnostic {
         code: "footprint_children_not_carried".to_string(),
         message,
         reference: reference.cloned(),
@@ -254,37 +310,43 @@ pub(super) fn owned_group_conflicts(
         }) {
         Ok(groups) => groups,
         Err(error) => {
-            return vec![conflict(
-                None,
-                format!(
-                    "could not determine whether the footprints to refresh own groups: {error}"
-                ),
-            )]
+            return OwnedGroups {
+                owners: Vec::new(),
+                unknown: vec![finding(
+                    None,
+                    format!(
+                        "could not determine whether the footprints to refresh own groups: \
+                         {error}"
+                    ),
+                )],
+            }
         }
     };
-    changes
-        .iter()
-        .filter_map(|change| {
-            let reference = &change.reference;
-            let message = match groups.get(change.kiid.as_str()) {
-                Some(0) => return None,
-                Some(1) => format!(
-                    "{reference} owns 1 group, which KiCad drops when its API updates a \
-                     footprint; refresh {reference} with KiCad's Update Footprints from Library"
+    let mut found = OwnedGroups::default();
+    for change in changes {
+        let reference = &change.reference;
+        match groups.get(change.kiid.as_str()) {
+            Some(0) => {}
+            Some(count) => found.owners.push(finding(
+                Some(reference),
+                format!(
+                    "{reference} owns {count} group{}, which KiCad drops when its API updates \
+                     a footprint; refresh {reference} with KiCad's Update Footprints from \
+                     Library",
+                    if *count == 1 { "" } else { "s" }
                 ),
-                Some(count) => format!(
-                    "{reference} owns {count} groups, which KiCad drops when its API updates a \
-                     footprint; refresh {reference} with KiCad's Update Footprints from Library"
-                ),
-                None => format!(
+            )),
+            None => found.unknown.push(finding(
+                Some(reference),
+                format!(
                     "{reference} ({}) is not in the board KiCad wrote, so whether it owns \
                      groups is unknown; run the dry run again",
                     change.kiid
                 ),
-            };
-            Some(conflict(Some(reference), message))
-        })
-        .collect()
+            )),
+        }
+    }
+    found
 }
 
 pub(super) fn snapshot_routed_nets(
@@ -355,8 +417,21 @@ pub(super) fn reopen_notes(plan: &UpdatePlan) -> impl Iterator<Item = UpdateDiag
         })
 }
 
-pub(super) fn plan_response(plan: &UpdatePlan, applied: bool, board: &Path) -> CallToolResult {
+/// What a refresh call did, for its answer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Reply {
+    /// A dry run, or a plan refused before anything was sent.
+    Preview,
+    /// An apply whose plan had nothing to send.
+    NothingToApply,
+    /// An apply whose footprints KiCad took.
+    Applied,
+}
+
+pub(super) fn plan_response(plan: &UpdatePlan, reply: Reply, board: &Path) -> CallToolResult {
     use crate::outcome::{self, OutcomeStatus};
+
+    let applied = reply == Reply::Applied;
 
     // Only an apply has sent the footprints, so only it notes each one KiCad
     // holds with an open polygon until the board is reopened (#949).
@@ -381,36 +456,59 @@ pub(super) fn plan_response(plan: &UpdatePlan, applied: bool, board: &Path) -> C
             "changed": plan.coverage.changed,
             "unchanged": plan.coverage.unchanged,
             "skipped_unlinked": plan.coverage.skipped_unlinked,
+            "skipped_footprint": plan.coverage.skipped_footprint,
             "conflicts": plan.coverage.conflicts
         },
         "changes": plan.changes,
         "diagnostics": diagnostics,
+        "skipped_footprints": plan.skipped_footprints,
         "undo": if applied {
             Some("Ctrl-Z reverses the whole footprint library update.")
         } else {
             None
         }
     }));
-    let refused = plan.status == PlanStatus::Conflict;
-    let requested = if applied {
-        plan.coverage.changed.applied
+    // As `update_pcb_from_schematic` reports the parts it skips: an apply that
+    // left footprints out is partial, and one that left out all it would have
+    // refreshed did nothing, so neither reads as a full refresh. A dry run
+    // completed its preview; its `skipped_footprints` say what an apply leaves.
+    let skipped = plan.skipped_footprints.len();
+    let changed = plan.coverage.changed.applied;
+    let (status, requested, completed, retry) = if plan.status == PlanStatus::Conflict {
+        (
+            OutcomeStatus::Failed,
+            1,
+            0,
+            Some(outcome::retry_whole_request()),
+        )
     } else {
-        1
+        match reply {
+            Reply::Applied if skipped > 0 => (
+                OutcomeStatus::Partial,
+                changed + skipped,
+                changed,
+                Some(outcome::inspect_before_retry()),
+            ),
+            Reply::Applied => (OutcomeStatus::Complete, changed, changed, None),
+            Reply::NothingToApply if skipped > 0 => (
+                OutcomeStatus::Failed,
+                skipped,
+                0,
+                Some(outcome::retry_whole_request()),
+            ),
+            Reply::Preview | Reply::NothingToApply => (OutcomeStatus::Complete, 1, 1, None),
+        }
     };
     outcome::attach(
         result,
         outcome::summary(
-            if refused {
-                OutcomeStatus::Failed
-            } else {
-                OutcomeStatus::Complete
-            },
+            status,
             board.display().to_string(),
             "live_editor",
             requested,
-            if refused { 0 } else { requested },
-            usize::from(refused),
-            refused.then(outcome::retry_whole_request),
+            completed,
+            requested - completed,
+            retry,
         ),
     )
 }
@@ -624,12 +722,23 @@ pub(super) fn plan_updates(
     hasher.update(stack.count().to_le_bytes());
     let mut changes = Vec::new();
     let mut prepared_items = Vec::new();
+    // A footprint whose library entry can't be resolved, read or parsed, or
+    // carries what this KiCad's API can't, is skipped whole and the rest
+    // refreshed, as KiCad's Update Footprints from Library does (#1164):
+    // `DIALOG_EXCHANGE_FOOTPRINTS::processFootprint`
+    // (`pcbnew/dialogs/dialog_exchange_footprints.cpp`, 10.0.9) reports a
+    // footprint whose library entry it cannot load and returns, and
+    // `processMatchingFootprints` goes on with the others. A refusal of the
+    // request, or of an update that would lose board state
+    // (`footprint_update_conflict`), stays a conflict.
+    let mut skipped_footprints = Vec::new();
+    let mut skip = |skipped: UpdateDiagnostic| skipped_footprints.push(skipped);
     for candidate in selected {
         if candidate.library_id.is_empty() {
             continue;
         }
         let Some((nickname, entry)) = candidate.library_id.split_once(':') else {
-            diagnostics.push(UpdateDiagnostic {
+            skip(UpdateDiagnostic {
                 code: "invalid_library_id".to_string(),
                 message: format!(
                     "footprint '{}' has malformed library id '{}'",
@@ -640,7 +749,7 @@ pub(super) fn plan_updates(
             continue;
         };
         if nickname.is_empty() || entry.is_empty() {
-            diagnostics.push(UpdateDiagnostic {
+            skip(UpdateDiagnostic {
                 code: "invalid_library_id".to_string(),
                 message: format!(
                     "footprint '{}' has malformed library id '{}'",
@@ -657,7 +766,7 @@ pub(super) fn plan_updates(
         ) {
             Ok(path) => path,
             Err(message) => {
-                diagnostics.push(UpdateDiagnostic {
+                skip(UpdateDiagnostic {
                     code: "footprint_library_resolution_failed".to_string(),
                     message,
                     reference: Some(candidate.reference),
@@ -668,7 +777,7 @@ pub(super) fn plan_updates(
         let source = match std::fs::read_to_string(&library_path) {
             Ok(source) => source,
             Err(error) => {
-                diagnostics.push(UpdateDiagnostic {
+                skip(UpdateDiagnostic {
                     code: "footprint_library_read_failed".to_string(),
                     message: format!("failed to read {}: {error}", library_path.display()),
                     reference: Some(candidate.reference),
@@ -679,7 +788,7 @@ pub(super) fn plan_updates(
         let library = match parse_library_footprint(&candidate.library_id, &source) {
             Ok(library) => library,
             Err(error) => {
-                diagnostics.push(UpdateDiagnostic {
+                skip(UpdateDiagnostic {
                     code: "unsupported_library_footprint".to_string(),
                     message: format!("{error:#}"),
                     reference: Some(candidate.reference),
@@ -693,7 +802,7 @@ pub(super) fn plan_updates(
             .needs_kicad_10_0_7()
             .filter(|_| !carries_kicad_10_0_7_fields(kicad))
         {
-            diagnostics.push(UpdateDiagnostic {
+            skip(UpdateDiagnostic {
                 code: "unsupported_library_footprint".to_string(),
                 message: format!(
                     "footprint '{}' has {what}, which KiCad's API carries only from \
@@ -707,7 +816,7 @@ pub(super) fn plan_updates(
         // KiCad 10.0.0 would keep each group as one pad named by all of
         // them, and its readback would not show it (`carries_net_ties`).
         if !library.net_ties.is_empty() && !carries_net_ties(kicad) {
-            diagnostics.push(UpdateDiagnostic {
+            skip(UpdateDiagnostic {
                 code: "unsupported_library_footprint".to_string(),
                 message: format!(
                     "footprint '{}' has net-tie pad groups, which KiCad's API carries only from \
@@ -769,6 +878,10 @@ pub(super) fn plan_updates(
         }
     }
 
+    for skipped in &skipped_footprints {
+        hash_skipped(&mut hasher, skipped);
+    }
+    coverage.skipped_footprint.planned = skipped_footprints.len();
     if !diagnostics.is_empty() {
         coverage.conflicts.planned = diagnostics.len();
         changes.clear();
@@ -780,6 +893,7 @@ pub(super) fn plan_updates(
             coverage,
             changes,
             diagnostics,
+            skipped_footprints,
             prepared_items,
         };
     }
@@ -795,6 +909,7 @@ pub(super) fn plan_updates(
         coverage,
         changes,
         diagnostics,
+        skipped_footprints,
         prepared_items,
     }
 }

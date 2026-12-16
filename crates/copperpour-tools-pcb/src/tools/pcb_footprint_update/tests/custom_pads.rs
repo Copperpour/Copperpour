@@ -431,8 +431,8 @@ async fn served_dry_run_of_stock_footprints_with_a_pad_property_or_a_point_is_no
 #[tokio::test]
 async fn served_dry_run_on_kicad_10_0_6_refuses_them_naming_10_0_7() {
     let body = issue_283_served_dry_run((10, 0, 6), &["U1", "U2", "U3"]).await;
-    assert_eq!(body["status"], "conflict", "{body}");
-    let diagnostics = body["diagnostics"].as_array().unwrap();
+    assert_eq!(body["status"], "noop", "{body}");
+    let diagnostics = body["skipped_footprints"].as_array().unwrap();
     assert_eq!(diagnostics.len(), 3, "{body}");
     for diagnostic in diagnostics {
         assert_eq!(

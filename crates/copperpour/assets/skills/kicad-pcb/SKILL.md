@@ -141,8 +141,11 @@ Follow this sequence for a clean PCB workflow:
    side, rotation, KIID, symbol metadata, instance overrides (unless
    `reset_clearance_overrides` is set), or pad nets. Always call it first with
    `dry_run: true`; apply only with `dry_run: false` and the exact returned
-   `expected_plan_revision`. The requested board must be open in live KiCad, one
-   apply is one undo entry, and unsupported or stale content returns a non-mutating
+   `expected_plan_revision`. The requested board must be open in live KiCad, and
+   one apply is one undo entry. A footprint it cannot build (library entry
+   missing or unreadable, content KiCad's API cannot carry, or an owned group) is
+   skipped and listed in `skipped_footprints`, and the rest is refreshed: tell the
+   user which were left out. Stale or conflicting content returns a non-mutating
    conflict instead of silently dropping it.
 4. **Place components** — position all footprints
 5. **Route traces** — connect all nets

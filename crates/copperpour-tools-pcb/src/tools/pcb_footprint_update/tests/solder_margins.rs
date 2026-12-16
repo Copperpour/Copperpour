@@ -237,16 +237,16 @@ fn a_malformed_solder_margin_refuses_the_library_footprint() {
             &UpdateFilters::default(),
             &kicad_10_0_8(),
         );
-        assert_eq!(plan.status, PlanStatus::Conflict, "{owner}");
-        assert_eq!(plan.diagnostics.len(), 1, "{owner}");
+        assert_eq!(plan.status, PlanStatus::Noop, "{owner}");
+        assert_eq!(plan.skipped_footprints.len(), 1, "{owner}");
         assert_eq!(
-            plan.diagnostics[0].code, "unsupported_library_footprint",
+            plan.skipped_footprints[0].code, "unsupported_library_footprint",
             "{owner}"
         );
         assert!(
-            plan.diagnostics[0].message.contains(&message),
+            plan.skipped_footprints[0].message.contains(&message),
             "{owner}: {}",
-            plan.diagnostics[0].message
+            plan.skipped_footprints[0].message
         );
         let replacement =
             ReplacementFootprint::parse(&format!("Margins:{entry}"), &malformed).unwrap_err();

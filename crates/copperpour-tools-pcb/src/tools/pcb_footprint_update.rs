@@ -34,7 +34,8 @@ pub(crate) use owned_groups::{owned_group_reasons, refuse_owned_groups};
 
 use plan::{
     parse_filters, plan_response, plan_updates, refuse_group_replacements, reopen_notes,
-    snapshot_routed_nets, CountPair, PlanStatus, UpdateDiagnostic, UpdateFilters, UpdatePlan,
+    snapshot_routed_nets, CountPair, PlanStatus, Reply, UpdateDiagnostic, UpdateFilters,
+    UpdatePlan,
 };
 use readback::{uncertain_after_commit, verify_refresh};
 
@@ -88,8 +89,10 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          exact plan revision. Preserves placed-instance state and pad nets while refreshing \
          supported library-owned content; field text, fabrication attributes and clearance \
          overrides are kept unless reset_text_content, reset_fabrication_attributes or \
-         reset_clearance_overrides is set. Refuses to replace \
-         a footprint that owns a group, or whose groups can't be read from the live board.",
+         reset_clearance_overrides is set. Skips a footprint whose library entry can't be \
+         resolved, read or carried, or that owns a group, listing each in skipped_footprints, \
+         and refreshes the rest; refuses the run if a footprint's groups can't be read from \
+         the live board.",
         json!({
             "type": "object",
             "properties": {
@@ -211,7 +214,7 @@ pub(crate) async fn handle_update_footprints_from_library(
             };
 
             if dry_run || plan.status == PlanStatus::Conflict {
-                return Ok(plan_response(&plan, false, &ipc_board_path));
+                return Ok(plan_response(&plan, Reply::Preview, &ipc_board_path));
             }
             if expected_revision.as_deref() != Some(plan.plan_revision.as_str()) {
                 plan.status = PlanStatus::Conflict;
@@ -224,10 +227,10 @@ pub(crate) async fn handle_update_footprints_from_library(
                 });
                 plan.changes.clear();
                 plan.prepared_items.clear();
-                return Ok(plan_response(&plan, false, &ipc_board_path));
+                return Ok(plan_response(&plan, Reply::Preview, &ipc_board_path));
             }
             if plan.status == PlanStatus::Noop {
-                return Ok(plan_response(&plan, false, &ipc_board_path));
+                return Ok(plan_response(&plan, Reply::NothingToApply, &ipc_board_path));
             }
 
             let update_count = plan.prepared_items.len();
@@ -298,7 +301,8 @@ pub(crate) async fn handle_update_footprints_from_library(
             plan.coverage.changed.applied = update_count;
             plan.coverage.unchanged.applied = plan.coverage.unchanged.planned;
             plan.coverage.skipped_unlinked.applied = plan.coverage.skipped_unlinked.planned;
-            Ok(plan_response(&plan, true, &ipc_board_path))
+            plan.coverage.skipped_footprint.applied = plan.coverage.skipped_footprint.planned;
+            Ok(plan_response(&plan, Reply::Applied, &ipc_board_path))
         },
     )
     .await?;
@@ -550,9 +554,11 @@ fn preflight_conflict(message: impl Into<String>) -> CallToolResult {
             "changed": CountPair::default(),
             "unchanged": CountPair::default(),
             "skipped_unlinked": CountPair::default(),
+            "skipped_footprint": CountPair::default(),
             "conflicts": CountPair { planned: 1, applied: 0 }
         },
         "changes": [],
+        "skipped_footprints": [],
         "diagnostics": [{
             "code": "preflight_conflict",
             "message": message.into()
