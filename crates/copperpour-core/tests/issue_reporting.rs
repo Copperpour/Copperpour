@@ -936,6 +936,30 @@ async fn set_footprint_metadata_net_tie_missing_pad_is_refused_without_a_report(
     let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
     assert!(!is_error, "{body}");
 
+    for (groups, field, reason) in [
+        (
+            json!("1, 2"),
+            "net_tie_pad_groups",
+            "\"1, 2\" is not of type \"array\"",
+        ),
+        (
+            json!(["1, 2", 5]),
+            "net_tie_pad_groups[1]",
+            "5 is not of type \"string\"",
+        ),
+    ] {
+        let (is_error, body) = call_tool(
+            &handler,
+            "set_footprint_metadata",
+            json!({"footprint_path": footprint, "net_tie_pad_groups": groups}),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], field, "{body}");
+        assert_eq!(body["error"]["reason"], reason, "{body}");
+    }
+
     let (is_error, body) = call_tool(
         &handler,
         "set_footprint_metadata",

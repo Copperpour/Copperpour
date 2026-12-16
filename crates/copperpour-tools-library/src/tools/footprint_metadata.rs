@@ -1462,6 +1462,15 @@ mod tests {
     /// A group placement or the library refresh would refuse is refused on
     /// its argument; the served refusal, with nothing written or reported, is
     /// in copperpour-core's tests/issue_reporting.rs.
+    /// A direct call is checked as a served one is.
+    #[test]
+    fn net_tie_pad_groups_that_are_not_strings_are_refused_on_their_argument() {
+        for groups in [json!("1, 2"), json!(["1, 2", 5]), json!(null)] {
+            let error = parse_update(&json!({ "net_tie_pad_groups": groups })).unwrap_err();
+            assert_eq!(error.field, "net_tie_pad_groups", "{groups}");
+        }
+    }
+
     #[test]
     fn a_net_tie_group_naming_a_missing_pad_is_refused() {
         let update = parse_update(&json!({ "net_tie_pad_groups": ["1, 3"] })).unwrap();
