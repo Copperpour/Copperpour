@@ -23,7 +23,7 @@ load_toolset('sch_components')   # place, move, rotate, delete symbols
 load_toolset('sch_wiring')       # wires, net labels, power symbols, connections
 load_toolset('sch_analysis')     # connection validation, short and orphan checks
 load_toolset('sch_export')       # direct ERC and rendered schematic evidence
-load_toolset('project')          # open_schematic_viewer; save_project before formal checks
+load_toolset('project')          # open_schematic_viewer
 ```
 
 Load additional toolsets as needed:
@@ -384,7 +384,8 @@ Finds floating wires, labels, and symbols that are not connected to anything.
 ### Verification Workflow
 
 1. Place and wire complete functional blocks.
-2. Run `annotate_schematic` (on a hierarchical design, on its root with `schematic_scope: "hierarchy"`), then save with `save_project`.
+2. Run `annotate_schematic` (on a hierarchical design, on its root with
+   `schematic_scope: "hierarchy"`).
 3. Run `validate_wire_connections` and `validate_component_connections`.
 4. Run `find_shorted_nets`; reconcile each finding against the intended nets.
 5. Run `find_orphan_items` as a heuristic and corroborate its findings.
@@ -441,7 +442,8 @@ production-ready claim.
    a stock power symbol as `lib_id` and the rail name as `power_net`.
    Use a local label for a rail that stays separate per instance of a repeated sheet.
 7. **Net labels for named signals** — keeps schematics readable
-8. **Save frequently** — call `save_project` after major operations
+8. **No separate save step** — schematic tools write the `.kicad_sch` file directly;
+   `save_project` saves only the PCB open in KiCad, never a schematic
 9. **Load toolsets first** — check `get_active_toolsets()` and load what you need before starting
 10. **Batch for bulk** — use batch toolset for 3+ repetitive operations
 11. **BOM & assembly metadata on request** — attach vendor and assembly fields (`MPN`, `Manufacturer`, `LCSC`) to passives when the user requests turnkey PCBA, JLCPCB assembly, or BOM-readiness; keep generic passives vendor-neutral by default for general schematic design

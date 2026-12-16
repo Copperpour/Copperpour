@@ -68,9 +68,14 @@ public issues, logs, or repository files.
 - Use net labels for signals that span groups or sheets
 - Wire power first, then signals, then low-priority connections
 
-**Step 5: Annotate and save**
-- Run `annotate_schematic` (on a hierarchical design, on its root with `schematic_scope: "hierarchy"`); an `outcome` of `partial` means `unresolved` names duplicated or unprovable designators — resolve them (`resolve_duplicates: true` for separate parts, or edit the designators; units of one multi-unit package are never renumbered for you) before saving
-- Run `save_project` so formal checks inspect the current saved design
+**Step 5: Annotate**
+- Run `annotate_schematic` (on a hierarchical design, on its root with
+  `schematic_scope: "hierarchy"`); an `outcome` of `partial` means `unresolved` names
+  duplicated or unprovable designators — resolve them (`resolve_duplicates: true` for
+  separate parts, or edit the designators; units of one multi-unit package are never
+  renumbered for you) before collecting evidence
+- Schematic tools write the `.kicad_sch` file directly, so there is no separate save
+  step; `save_project` saves only the PCB open in KiCad
 
 **Step 6: Collect direct evidence**
 - Run `validate_wire_connections` and `validate_component_connections`
