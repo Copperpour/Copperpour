@@ -280,15 +280,38 @@ async fn reliability_contract_refresh_serves_legacy_apply_fields_and_verified_ou
 }
 
 /// #1164: an apply that skipped a footprint keeps the skip in its reply when
-/// the commit's outcome is unknown or KiCad refuses it, and counts it as
-/// requested and not completed, as an applied reply does.
+/// the commit's outcome is unknown, when KiCad refuses the commit, and when
+/// the board cannot be read back after it, and counts it as requested and
+/// not completed, as an applied reply does. Each case keeps its own error:
+/// a refusal other than busy or not ready stays the plan conflict it is when
+/// planning meets it (`board_gate.rs`), with no `error`.
 #[tokio::test]
 async fn an_uncertain_or_refused_apply_still_reports_its_skips() {
-    for (fault, outcome) in [
-        (FaultyReply::MissingPublishPayload, "uncertain"),
+    use kiapi::common::ApiStatusCode::{AsBadRequest, AsBusy};
+    for (fault, outcome, kind, reason) in [
         (
-            FaultyReply::RefusedUpdate(kiapi::common::ApiStatusCode::AsBusy),
+            FaultyReply::MissingPublishPayload,
+            "uncertain",
+            Some("ipc_outcome_unknown"),
+            "no EndCommit response payload",
+        ),
+        (
+            FaultyReply::RefusedUpdate(AsBusy),
             "failed",
+            Some("plan_blocked"),
+            "KiCad is busy (AS_BUSY), so the footprint library update was not applied",
+        ),
+        (
+            FaultyReply::RefusedUpdate(AsBadRequest),
+            "failed",
+            None,
+            "changes dropped: KiCad IPC error: the double refuses the command (AS_BAD_REQUEST)",
+        ),
+        (
+            FaultyReply::RefusedReadback(AsBadRequest),
+            "uncertain",
+            Some("mutation_outcome_uncertain"),
+            "the board could not be read back after the commit",
         ),
     ] {
         let (_temp, board, _) = plan_fixture();
@@ -315,7 +338,23 @@ async fn an_uncertain_or_refused_apply_still_reports_its_skips() {
         )
         .await;
         let body = result_json(&applied);
-        assert!(applied.is_error, "{body}");
+        assert_eq!(applied.is_error, kind.is_some(), "{body}");
+        match kind {
+            Some(kind) => {
+                assert_eq!(body["error"]["kind"], kind, "{body}");
+                assert!(body["error"].to_string().contains(reason), "{body}");
+            }
+            None => {
+                assert!(body.get("error").is_none(), "{body}");
+                assert_eq!(body["status"], "conflict", "{body}");
+                assert_eq!(
+                    body["diagnostics"][0]["code"], "preflight_conflict",
+                    "{body}"
+                );
+                let message = body["diagnostics"][0]["message"].as_str().unwrap();
+                assert!(message.ends_with(reason), "{message}");
+            }
+        }
         assert_eq!(body["skipped_footprints"][0]["reference"], "SW2", "{body}");
         assert_eq!(
             body["skipped_footprints"][0]["code"], "footprint_library_resolution_failed",
