@@ -76,6 +76,13 @@ const CUSTOM_PADS_DSN: &str = include_str!(
 const CUSTOM_PADS_SES: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_custom_pads.native-kicad-10.freerouting-2.6.0.ses"
 );
+/// Stock Knowles LGA-5 microphone, whose 0.725 x 0.522 mm pads KiCad's
+/// native DSN writes with half-micrometre corners (#1592).
+const ODD_RECT_PADS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_odd_rect_pads.kicad_pcb");
+const ODD_RECT_PADS_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_odd_rect_pads.native-kicad-10.dsn"
+);
 /// A clearance rule binds tracks and vias, so the export refuses it.
 const BREAKABLE_RULES: &str = "(version 1)\n(rule \"wide\" (constraint clearance (min 0.3mm)))\n";
 /// JLCPCB's pad-only floors, which bind nothing a route creates.
@@ -813,6 +820,25 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     assert!(!dsn && !manifest);
                 }
             }
+            "odd-rect-pads" => {
+                assert!(ODD_RECT_PADS_DSN.contains("(rect F.Cu -362.5 -261 362.5 261)"));
+                for mode in ["require", "prefer"] {
+                    let (error, body, count, dsn, manifest) = scenario(
+                        &root,
+                        &format!("odd-rect-pads-{mode}"),
+                        ODD_RECT_PADS,
+                        Some(ODD_RECT_PADS_DSN),
+                        mode,
+                        None,
+                        false,
+                    )
+                    .await;
+                    assert!(!error, "{body}");
+                    assert_eq!(body["method"], "kicad10_native_actionplugin", "{body}");
+                    assert_eq!(count, 1);
+                    assert!(dsn && manifest);
+                }
+            }
             _ => panic!("unknown native-profile test group"),
         }
     });
@@ -886,6 +912,15 @@ fn native_profile_repeated_pad_numbers_adopt_kicads_names() {
 #[test]
 fn native_profile_custom_pads_export_natively() {
     run_isolated_native_profile("native_profile_custom_pads_export_natively", "custom-pads");
+}
+
+/// Rectangular pads of an odd micrometre size export natively (#1592).
+#[test]
+fn native_profile_odd_rect_pads_export_natively() {
+    run_isolated_native_profile(
+        "native_profile_odd_rect_pads_export_natively",
+        "odd-rect-pads",
+    );
 }
 
 #[tokio::test]

@@ -47,28 +47,55 @@ impl RoutingSnapshot {
     pub(super) fn identity(&self) -> Result<DsnIdentity> {
         let mut padstacks = BTreeMap::new();
         for (key, name) in &self.padstack_names {
-            padstacks.insert(name.clone(), key.layers.iter().map(|layer| {
-                Ok(match key.shape {
-                    PadShape::Circle => DsnShapeIdentity::Circle { layer: layer.clone(), diameter: key.size_x_um },
-                    PadShape::Rect => {
-                        if key.size_x_um % 2 != 0 || key.size_y_um % 2 != 0 {
-                            bail!("native correlation requires integer-micrometre rectangle corners");
-                        }
-                        DsnShapeIdentity::Rect { layer: layer.clone(), x1: -key.size_x_um/2, y1: -key.size_y_um/2, x2: key.size_x_um/2, y2: key.size_y_um/2 }
-                    },
-                    PadShape::RoundRect => DsnShapeIdentity::Polygon {
-                        layer: layer.clone(), points: roundrect_outline(key.size_x_um, key.size_y_um, key.corner_radius_um.unwrap_or(0)).into_iter()
-                            .map(|(x,y)| Ok((OrderedF64::new(x)?, OrderedF64::new(y)?))).collect::<Result<_>>()?,
-                    },
-                    PadShape::Oval => DsnShapeIdentity::Path {
-                        layer: layer.clone(), width: OrderedF64::new(key.size_x_um.min(key.size_y_um) as f64)?,
-                        points: oval_spine(key.size_x_um, key.size_y_um).into_iter()
-                            .map(|(x,y)| Ok((OrderedF64::new(x)?, OrderedF64::new(y)?))).collect::<Result<_>>()?,
-                    },
-                    // Never compared: `pad_geometry_matches` checks only its layers.
-                    PadShape::Custom => DsnShapeIdentity::Polygon { layer: layer.clone(), points: Vec::new() },
-                })
-            }).collect::<Result<_>>()?);
+            padstacks.insert(
+                name.clone(),
+                key.layers
+                    .iter()
+                    .map(|layer| {
+                        Ok(match key.shape {
+                            PadShape::Circle => DsnShapeIdentity::Circle {
+                                layer: layer.clone(),
+                                diameter: key.size_x_um,
+                            },
+                            PadShape::Rect => {
+                                let (x, y) =
+                                    (key.size_x_um as f64 / 2.0, key.size_y_um as f64 / 2.0);
+                                DsnShapeIdentity::Rect {
+                                    layer: layer.clone(),
+                                    x1: OrderedF64::new(-x)?,
+                                    y1: OrderedF64::new(-y)?,
+                                    x2: OrderedF64::new(x)?,
+                                    y2: OrderedF64::new(y)?,
+                                }
+                            }
+                            PadShape::RoundRect => DsnShapeIdentity::Polygon {
+                                layer: layer.clone(),
+                                points: roundrect_outline(
+                                    key.size_x_um,
+                                    key.size_y_um,
+                                    key.corner_radius_um.unwrap_or(0),
+                                )
+                                .into_iter()
+                                .map(|(x, y)| Ok((OrderedF64::new(x)?, OrderedF64::new(y)?)))
+                                .collect::<Result<_>>()?,
+                            },
+                            PadShape::Oval => DsnShapeIdentity::Path {
+                                layer: layer.clone(),
+                                width: OrderedF64::new(key.size_x_um.min(key.size_y_um) as f64)?,
+                                points: oval_spine(key.size_x_um, key.size_y_um)
+                                    .into_iter()
+                                    .map(|(x, y)| Ok((OrderedF64::new(x)?, OrderedF64::new(y)?)))
+                                    .collect::<Result<_>>()?,
+                            },
+                            // Never compared: `pad_geometry_matches` checks only its layers.
+                            PadShape::Custom => DsnShapeIdentity::Polygon {
+                                layer: layer.clone(),
+                                points: Vec::new(),
+                            },
+                        })
+                    })
+                    .collect::<Result<_>>()?,
+            );
         }
         for (rule, name) in &self.via_names {
             padstacks.insert(
@@ -339,12 +366,13 @@ pub(super) enum DsnShapeIdentity {
         layer: String,
         diameter: i64,
     },
+    /// An odd-micrometre side puts the corners on a half micrometre.
     Rect {
         layer: String,
-        x1: i64,
-        y1: i64,
-        x2: i64,
-        y2: i64,
+        x1: OrderedF64,
+        y1: OrderedF64,
+        x2: OrderedF64,
+        y2: OrderedF64,
     },
     Polygon {
         layer: String,
@@ -678,10 +706,10 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
                     }),
                     Some("rect") => Ok(DsnShapeIdentity::Rect {
                         layer: dsn_atom(geometry, 1, "rect layer")?.to_string(),
-                        x1: dsn_integer(geometry, 2, "rect x1")?,
-                        y1: dsn_integer(geometry, 3, "rect y1")?,
-                        x2: dsn_integer(geometry, 4, "rect x2")?,
-                        y2: dsn_integer(geometry, 5, "rect y2")?,
+                        x1: OrderedF64::new(dsn_number(geometry, 2, "rect x1")?)?,
+                        y1: OrderedF64::new(dsn_number(geometry, 3, "rect y1")?)?,
+                        x2: OrderedF64::new(dsn_number(geometry, 4, "rect x2")?)?,
+                        y2: OrderedF64::new(dsn_number(geometry, 5, "rect y2")?)?,
                     }),
                     Some("polygon") => dsn_polygon(geometry),
                     Some("path") => dsn_path(geometry),
