@@ -5,8 +5,9 @@ use crate::tools::{invalid_arg, ToolContext, ToolDef};
 use copperpour_schematic_editor::types::fmt_f64;
 use copperpour_sexp::writer::{
     apply_edits, edits_as_written_into, find_balanced_block, find_block_with_leading_whitespace,
-    find_direct_child_blocks, write_atomic_if_unchanged, SexpEdit,
+    find_direct_child_blocks, new_uuid, write_atomic_if_unchanged, SexpEdit,
 };
+use copperpour_sexp::{parse_sexp, SexpNode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -61,13 +62,52 @@ pub fn primitive_schema(
     })
 }
 
+/// The shapes, and a footprint's own user text (#106), which a custom pad's
+/// primitives and a symbol's shapes do not take.
 fn graphics_schema() -> serde_json::Value {
-    graphics_schema_with_fill(&["none", "solid"])
+    let mut text = serde_json::Map::new();
+    text.insert(
+        "text".to_string(),
+        json!({ "type": "string", "minLength": 1 }),
+    );
+    text.insert("at".to_string(), point_schema());
+    text.insert(
+        "rotation".to_string(),
+        json!({ "type": "number", "description": "Text angle in degrees; default 0, or the replaced text's angle when it replaces one user text" }),
+    );
+    text.insert(
+        "font_size_mm".to_string(),
+        json!({
+            "type": "object",
+            "properties": {
+                "height": { "type": "number", "exclusiveMinimum": 0 },
+                "width": { "type": "number", "exclusiveMinimum": 0 }
+            },
+            "required": ["height", "width"],
+            "additionalProperties": false,
+            "description": "Glyph size in millimetres; default 1 x 1, or the replaced text's size when it replaces one user text"
+        }),
+    );
+    text.insert(
+        "thickness_mm".to_string(),
+        json!({
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Stroke thickness in millimetres; default an eighth of the smaller glyph side, as KiCad draws a text without one, or the replaced text's thickness when it replaces one user text"
+        }),
+    );
+    let mut variants = shape_variants(&["none", "solid"]);
+    variants.push(primitive_schema("text", text, &["type", "text", "at"]));
+    json!({ "type": "array", "items": { "oneOf": variants } })
 }
 
 /// The primitive vocabulary, shared with `create_symbol` so the two domains
 /// cannot drift apart. Only the fill values differ.
 pub fn graphics_schema_with_fill(fill_values: &[&str]) -> serde_json::Value {
+    json!({ "type": "array", "items": { "oneOf": shape_variants(fill_values) } })
+}
+
+fn shape_variants(fill_values: &[&str]) -> Vec<serde_json::Value> {
     let mut line = serde_json::Map::new();
     line.insert("start".to_string(), point_schema());
     line.insert("end".to_string(), point_schema());
@@ -104,48 +144,48 @@ pub fn graphics_schema_with_fill(fill_values: &[&str]) -> serde_json::Value {
         }),
     );
 
-    json!({
-        "type": "array",
-        "items": {
-            "oneOf": [
-                primitive_schema(
-                    "line",
-                    line,
-                    &["type", "start", "end", "stroke_width_mm"]
-                ),
-                primitive_schema(
-                    "arc",
-                    arc,
-                    &["type", "start", "mid", "end", "stroke_width_mm"]
-                ),
-                primitive_schema(
-                    "rect",
-                    rect,
-                    &["type", "start", "end", "stroke_width_mm", "fill"]
-                ),
-                primitive_schema(
-                    "circle",
-                    circle,
-                    &["type", "center", "radius_mm", "stroke_width_mm", "fill"]
-                ),
-                primitive_schema(
-                    "poly",
-                    poly,
-                    &["type", "points", "stroke_width_mm", "fill"]
-                )
-            ]
-        }
-    })
+    vec![
+        primitive_schema("line", line, &["type", "start", "end", "stroke_width_mm"]),
+        primitive_schema(
+            "arc",
+            arc,
+            &["type", "start", "mid", "end", "stroke_width_mm"],
+        ),
+        primitive_schema(
+            "rect",
+            rect,
+            &["type", "start", "end", "stroke_width_mm", "fill"],
+        ),
+        primitive_schema(
+            "circle",
+            circle,
+            &["type", "center", "radius_mm", "stroke_width_mm", "fill"],
+        ),
+        primitive_schema("poly", poly, &["type", "points", "stroke_width_mm", "fill"]),
+    ]
 }
 
 pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "set_footprint_graphics",
         "Atomically append, replace, or delete graphical primitives in an existing \
-         .kicad_mod footprint, selected by layer or by a single graphic's item_id (from \
-         get_footprint_info; replace and delete only). Each item's type is line, arc, rect, \
-         circle or poly; rect, circle and poly also require fill (none or solid). Replacement \
-         and deletion refuse graphics referenced by a group.",
+         .kicad_mod footprint, selected by layer, by a single graphic's item_id (from \
+         get_footprint_info), or by a single user text's exact text (replace and delete \
+         only for the last two). Each item's type is line, arc, rect, circle, poly or text; \
+         rect, circle and poly also require fill (none or solid). A text is written as a user \
+         text (fp_text user) with a new UUID, mirrored on a back layer. To move or change a \
+         user text, replace it with one text item, selected by item_id or, for one without \
+         an ID as in KiCad's own library footprints, by selector.text. If several user texts \
+         match, ambiguous_target lists their item IDs or their layers and positions. The position and text \
+         come from the item, as do its rotation, size and thickness when the item gives \
+         them, and every other clause it had (layer, ID, visibility, justification, bold, \
+         italic, font face) is kept. Replacing a user text with bare legacy keywords is refused; \
+         use upgrade_library first. A layer selector matches \
+         shapes only, so a layer replace or delete never touches a text (Reference and \
+         Value included; move those with set_footprint_metadata's field_placements, after \
+         upgrade_library for the older (fp_text reference/value …) form), and a layer \
+         replace refuses a text item. Replacement and deletion refuse graphics referenced \
+         by a group.",
         json!({
             "type": "object",
             "properties": {
@@ -163,12 +203,18 @@ pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                         "item_id": {
                             "type": "string",
                             "minLength": 1,
-                            "description": "UUID (or legacy tstamp) of a single graphic from get_footprint_info; valid with replace and delete"
+                            "description": "UUID (or legacy tstamp) of a single graphic or user text from get_footprint_info; valid with replace and delete"
+                        },
+                        "text": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "The exact text of a single user text, for one without an item_id, as in KiCad's own library footprints; valid with replace and delete"
                         }
                     },
                     "oneOf": [
                         { "required": ["layer"] },
-                        { "required": ["item_id"] }
+                        { "required": ["item_id"] },
+                        { "required": ["text"] }
                     ],
                     "additionalProperties": false
                 },
@@ -191,39 +237,32 @@ fn parse_selector(args: &serde_json::Value) -> Result<GraphicsSelector<'_>, Call
     };
     if let Some(unknown) = obj
         .keys()
-        .find(|key| !matches!(key.as_str(), "layer" | "item_id"))
+        .find(|key| !matches!(key.as_str(), "layer" | "item_id" | "text"))
     {
         return Err(invalid_arg(
             &format!("selector.{unknown}"),
             "unknown selector key",
         ));
     }
-    let has_layer = obj.contains_key("layer");
-    let has_item_id = obj.contains_key("item_id");
-    match (has_layer, has_item_id) {
-        (true, true) => Err(invalid_arg(
+    let keys: Vec<&str> = ["layer", "item_id", "text"]
+        .into_iter()
+        .filter(|key| obj.contains_key(*key))
+        .collect();
+    let [key] = keys.as_slice() else {
+        return Err(invalid_arg(
             "selector",
-            "specify either 'layer' or 'item_id', not both",
-        )),
-        (false, false) => Err(invalid_arg(
-            "selector",
-            "must specify either 'layer' or 'item_id'",
-        )),
-        (true, false) => {
-            let Some(layer) = obj["layer"].as_str() else {
-                return Err(invalid_arg("selector.layer", "missing or not a string"));
-            };
-            Ok(GraphicsSelector::Layer(layer))
-        }
-        (false, true) => {
-            let Some(item_id) = obj["item_id"].as_str() else {
-                return Err(invalid_arg("selector.item_id", "missing or not a string"));
-            };
-            if item_id.trim().is_empty() {
-                return Err(invalid_arg("selector.item_id", "must not be empty"));
-            }
-            Ok(GraphicsSelector::ItemId(item_id))
-        }
+            "specify exactly one of 'layer', 'item_id' or 'text'",
+        ));
+    };
+    let field = format!("selector.{key}");
+    let Some(value) = obj[*key].as_str() else {
+        return Err(invalid_arg(&field, "missing or not a string"));
+    };
+    match *key {
+        "layer" => Ok(GraphicsSelector::Layer(value)),
+        _ if value.trim().is_empty() => Err(invalid_arg(&field, "must not be empty")),
+        "item_id" => Ok(GraphicsSelector::ItemId(value)),
+        _ => Ok(GraphicsSelector::Text(value)),
     }
 }
 
@@ -262,10 +301,10 @@ pub async fn handle_set_footprint_graphics<F: crate::tools::ContextFlavor>(
         Ok(mode) => mode,
         Err(error) => return Ok(invalid_arg("mode", error.to_string())),
     };
-    if matches!(selector, GraphicsSelector::ItemId(_)) && matches!(mode, GraphicsMode::Append) {
+    if !matches!(selector, GraphicsSelector::Layer(_)) && matches!(mode, GraphicsMode::Append) {
         return Ok(invalid_arg(
             "mode",
-            "append is not supported with selector.item_id; use replace or delete",
+            "append is not supported with selector.item_id or selector.text; use replace or delete",
         ));
     }
     let graphics = if matches!(mode, GraphicsMode::Delete) {
@@ -297,6 +336,20 @@ pub async fn handle_set_footprint_graphics<F: crate::tools::ContextFlavor>(
             Err(reason) => return Ok(invalid_arg("graphics", reason)),
         }
     };
+    // A layer selector never matches a text, so a text in a layer replace
+    // would be added again on every call.
+    if matches!(selector, GraphicsSelector::Layer(_))
+        && matches!(mode, GraphicsMode::Replace)
+        && graphics
+            .iter()
+            .any(|item| matches!(item, FootprintItem::Text(_)))
+    {
+        return Ok(invalid_arg(
+            "graphics",
+            "a text cannot be part of a replace by layer, which keeps the layer's texts; \
+             append it, or replace a text by selector.item_id or selector.text",
+        ));
+    }
 
     let source =
         match super::read_file_or_refusal(&path, "Footprint file", "Cannot read footprint file")? {
@@ -331,7 +384,8 @@ pub fn write_graphics_to_revision(
     mode: GraphicsMode,
     graphics: &[FootprintGraphic],
 ) -> anyhow::Result<Option<CallToolResult>> {
-    match apply_graphics_change(path, source, GraphicsSelector::Layer(layer), mode, graphics)? {
+    let items: Vec<_> = graphics.iter().cloned().map(FootprintItem::Shape).collect();
+    match apply_graphics_change(path, source, GraphicsSelector::Layer(layer), mode, &items)? {
         Ok(prepared) => {
             *source = prepared.replacement;
             Ok(None)
@@ -345,25 +399,11 @@ fn apply_graphics_change(
     source: &str,
     selector: GraphicsSelector<'_>,
     mode: GraphicsMode,
-    graphics: &[FootprintGraphic],
+    graphics: &[FootprintItem],
 ) -> anyhow::Result<Result<PreparedMutation, CallToolResult>> {
     let prepared = match prepare_mutation(source, selector, mode, graphics) {
         Ok(prepared) => prepared,
-        Err(FootprintGraphicsError::InvalidArgument { field, reason }) => {
-            return Ok(Err(invalid_arg(&field, reason)));
-        }
-        Err(FootprintGraphicsError::Conflict(reason)) => {
-            return Ok(Err(conflict_result(path, reason)));
-        }
-        Err(FootprintGraphicsError::StaleTarget { target, reason }) => {
-            return Ok(Err(CallToolResult::error_kind(
-                ToolErrorKind::StaleTarget {
-                    target,
-                    reason: reason.clone(),
-                },
-                reason,
-            )));
-        }
+        Err(error) => return Ok(Err(error.into_refusal(path))),
     };
     if let Err(error) = persist_replacement(path, source, &prepared.replacement) {
         return match error {
@@ -475,10 +515,48 @@ fn graphic_info_base(
         points: None,
         point_count: None,
         closed: None,
-        stroke_width_mm: parse_stroke_width(node)?,
+        stroke_width_mm: None,
         fill: None,
+        text: None,
+        at: None,
+        rotation: None,
+        font_size_mm: None,
+        thickness_mm: None,
         item_id,
     })
+}
+
+/// Whether `node` is a footprint's user text, the only text this tool
+/// selects: never Reference or Value, in KiCad 10's `(property …)` form or
+/// the older `(fp_text reference …)` and `(fp_text value …)`.
+fn is_user_text(node: &copperpour_sexp::SexpNode) -> bool {
+    node.head() == Some("fp_text") && node.get(1).and_then(|kind| kind.as_str()) == Some("user")
+}
+
+/// A user text in the keys a `text` item takes.
+fn inspect_text(
+    node: &copperpour_sexp::SexpNode,
+) -> Result<FootprintGraphicInfo, FootprintGraphicsError> {
+    let mut info = graphic_info_base("text", node)?;
+    info.text = Some(
+        node.get(2)
+            .and_then(|text| text.as_str())
+            .ok_or_else(|| invalid("footprint_path", "user text has no text"))?
+            .to_string(),
+    );
+    info.at = Some(parse_point(node, "at")?);
+    info.rotation = Some(node.find("at").and_then(|at| at.get_f64(3)).unwrap_or(0.0));
+    let font = node
+        .find("effects")
+        .and_then(|effects| effects.find("font"));
+    info.font_size_mm = font.and_then(|font| font.find("size")).and_then(|size| {
+        Some(FontSize {
+            height: size.get_f64(1)?,
+            width: size.get_f64(2)?,
+        })
+    });
+    info.thickness_mm = font.and_then(|font| font.find_f64("thickness"));
+    Ok(info)
 }
 
 fn inspect_graphic(
@@ -491,6 +569,7 @@ fn inspect_graphic(
         .strip_prefix("fp_")
         .ok_or_else(|| invalid("footprint_path", "unsupported graphic type"))?;
     let mut info = graphic_info_base(graphic_type, node)?;
+    info.stroke_width_mm = Some(parse_stroke_width(node)?);
     match tag {
         "fp_line" => {
             info.start = Some(parse_point(node, "start")?);
@@ -569,10 +648,13 @@ pub fn inspect_graphics(
         let Some(tag) = block.head() else {
             continue;
         };
-        if !is_supported_graphic(tag) {
+        let info = if is_user_text(&block) {
+            inspect_text(&block)?
+        } else if is_supported_graphic(tag) {
+            inspect_graphic(&block)?
+        } else {
             continue;
-        }
-        let info = inspect_graphic(&block)?;
+        };
         if layer_filter.is_none_or(|layer| info.layer == layer) {
             graphics.push(info);
         }
@@ -637,10 +719,34 @@ pub enum FootprintGraphic {
     },
 }
 
+/// One item of `set_footprint_graphics`' `graphics`: a shape, or a user text.
+#[derive(Debug, Clone, PartialEq)]
+enum FootprintItem {
+    Shape(FootprintGraphic),
+    Text(FootprintText),
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+struct FootprintText {
+    text: String,
+    at: Point,
+    rotation: Option<f64>,
+    font_size_mm: Option<FontSize>,
+    thickness_mm: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+struct FontSize {
+    height: f64,
+    width: f64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GraphicsSelector<'a> {
     Layer(&'a str),
     ItemId(&'a str),
+    /// A user text by its exact text, for one without an ID (#106).
+    Text(&'a str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -680,6 +786,34 @@ pub enum FootprintGraphicsError {
     Conflict(String),
     #[error("{reason}")]
     StaleTarget { target: String, reason: String },
+    #[error("multiple graphics match text '{target}'")]
+    AmbiguousText {
+        target: String,
+        candidates: Vec<String>,
+    },
+}
+
+impl FootprintGraphicsError {
+    pub(super) fn into_refusal(self, path: &std::path::Path) -> CallToolResult {
+        match self {
+            Self::InvalidArgument { field, reason } => invalid_arg(&field, reason),
+            Self::Conflict(reason) => conflict_result(path, reason),
+            Self::StaleTarget { target, reason } => CallToolResult::error_kind(
+                ToolErrorKind::StaleTarget {
+                    target,
+                    reason: reason.clone(),
+                },
+                reason,
+            ),
+            Self::AmbiguousText { target, candidates } => {
+                let message = format!("multiple graphics match text '{target}'");
+                CallToolResult::error_kind(
+                    ToolErrorKind::AmbiguousTarget { target, candidates },
+                    message,
+                )
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -711,19 +845,39 @@ pub struct FootprintGraphicInfo {
     point_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     closed: Option<bool>,
-    stroke_width_mm: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stroke_width_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     fill: Option<Fill>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<Point>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotation: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    font_size_mm: Option<FontSize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thickness_mm: Option<f64>,
     item_id: Option<String>,
 }
 
-fn parse_graphics(value: &serde_json::Value) -> Result<Vec<FootprintGraphic>, String> {
-    let mut graphics: Vec<FootprintGraphic> =
+fn parse_graphics(value: &serde_json::Value) -> Result<Vec<FootprintItem>, String> {
+    let items: Vec<serde_json::Value> =
         serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-    for graphic in &mut graphics {
-        graphic.validate_and_normalize()?;
-    }
-    Ok(graphics)
+    items
+        .into_iter()
+        .map(|item| {
+            if item["type"] == "text" {
+                let text = serde_json::from_value(item).map_err(|error| error.to_string())?;
+                return Ok(FootprintItem::Text(text));
+            }
+            let mut graphic: FootprintGraphic =
+                serde_json::from_value(item).map_err(|error| error.to_string())?;
+            graphic.validate_and_normalize()?;
+            Ok(FootprintItem::Shape(graphic))
+        })
+        .collect()
 }
 
 impl Point {
@@ -868,22 +1022,182 @@ fn stroke_clause(width_mm: f64) -> String {
     format!("(stroke (width {}) (type solid))", fmt_f64(width_mm))
 }
 
+/// A user text as KiCad 10 writes one (`PCB_IO_KICAD_SEXPR::format( const
+/// PCB_TEXT* )`): its angle always, its UUID after the layer, and on a back
+/// layer mirrored, as `create_footprint` writes its fields.
+fn text_sexp(text: &FootprintText, layer: &str, id: &str) -> String {
+    use copperpour_ipc::builders::{mm_to_nm, nm_to_mm};
+    // KiCad's default footprint text size, as `create_footprint` writes its fields.
+    let FontSize { height, width } = text.font_size_mm.unwrap_or(FontSize {
+        height: 1.0,
+        width: 1.0,
+    });
+    // Written always: Copperpour's placement and refresh read a footprint
+    // text's thickness. The default is what KiCad draws for a text without
+    // one, `GetPenSizeForNormal`: an eighth of the smaller side.
+    let thickness = text
+        .thickness_mm
+        .unwrap_or_else(|| nm_to_mm((mm_to_nm(height.min(width)) as f64 / 8.0).round() as i64));
+    let justify = if layer.starts_with("B.") {
+        " (justify mirror)"
+    } else {
+        ""
+    };
+    text_with(
+        text,
+        text.rotation.unwrap_or(0.0),
+        &format!(" (layer \"{layer}\") {id}"),
+        &format!(
+            "(size {} {}) (thickness {})",
+            fmt_f64(height),
+            fmt_f64(width),
+            fmt_f64(thickness)
+        ),
+        justify,
+    )
+}
+
+/// The user text `old` moved and rewritten from `text`: its position and
+/// text, and the angle, glyph size and thickness the item gives. Every other
+/// clause, and each of those three the item leaves out, is kept as written,
+/// so its layer, ID, visibility, justification and font style stay; a
+/// `render_cache` of the old position is dropped for KiCad to rebuild.
+fn rewritten_text(text: &FootprintText, old: &str) -> Result<String, FootprintGraphicsError> {
+    let node = parse_sexp(old).map_err(|error| invalid("footprint_path", error.to_string()))?;
+    let at = node.find("at");
+    let effects_node = node.find("effects");
+    let bare_keyword = [
+        (Some(&node), 3),
+        (effects_node, 1),
+        (effects_node.and_then(|effects| effects.find("font")), 1),
+    ]
+    .into_iter()
+    .any(|(node, start)| {
+        node.and_then(SexpNode::children)
+            .unwrap_or_default()
+            .iter()
+            .skip(start)
+            .any(|item| item.as_str().is_some())
+    });
+    let legacy_unlocked = at
+        .and_then(SexpNode::children)
+        .unwrap_or_default()
+        .iter()
+        .skip(3)
+        .any(|item| item.as_str() == Some("unlocked"));
+    if bare_keyword || legacy_unlocked {
+        return Err(invalid(
+            "footprint_path",
+            "user text has bare legacy keywords; run upgrade_library on the containing \
+             .pretty directory with dry_run: false, then inspect the footprint again",
+        ));
+    }
+
+    let effects = child_clause(old, "fp_text", "effects");
+    let font = effects.and_then(|effects| child_clause(effects, "effects", "font"));
+    let angle = text
+        .rotation
+        .or_else(|| at.and_then(|at| at.get_f64(3)))
+        .unwrap_or(0.0);
+    let kept = |name| font.and_then(|font| child_clause(font, "font", name));
+    let size = text
+        .font_size_mm
+        .map(|FontSize { height, width }| format!("(size {} {})", fmt_f64(height), fmt_f64(width)))
+        .or_else(|| kept("size").map(str::to_string));
+    let thickness = text
+        .thickness_mm
+        .map(|thickness| format!("(thickness {})", fmt_f64(thickness)))
+        .or_else(|| kept("thickness").map(str::to_string));
+    let font = format!(
+        "{}{}",
+        [size, thickness]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" "),
+        other_clauses(font, "font", &["size", "thickness"])
+    );
+    Ok(text_with(
+        text,
+        angle,
+        &other_clauses(Some(old), "fp_text", &["at", "effects", "render_cache"]),
+        &font,
+        &other_clauses(effects, "effects", &["font"]),
+    ))
+}
+
+/// The direct child lists of the `list` block `block`, with their heads.
+fn clauses<'a>(block: &'a str, list: &str) -> impl Iterator<Item = (&'a str, &'a str)> {
+    find_direct_child_blocks(block, list)
+        .into_iter()
+        .map(move |(start, end)| {
+            let child = &block[start..end];
+            (
+                child[1..].split_whitespace().next().unwrap_or_default(),
+                child,
+            )
+        })
+}
+
+fn child_clause<'a>(block: &'a str, list: &str, name: &str) -> Option<&'a str> {
+    clauses(block, list)
+        .find(|(head, _)| *head == name)
+        .map(|(_, child)| child)
+}
+
+/// Each clause of `block` not named in `except`, after a space.
+fn other_clauses(block: Option<&str>, list: &str, except: &[&str]) -> String {
+    block
+        .into_iter()
+        .flat_map(|block| clauses(block, list))
+        .filter(|(head, _)| !except.contains(head))
+        .map(|(_, child)| format!(" {child}"))
+        .collect()
+}
+
+/// `(fp_text user …)` from `text` at `angle`, with `top` after its position,
+/// `font` in its font and `effects` after the font.
+fn text_with(text: &FootprintText, angle: f64, top: &str, font: &str, effects: &str) -> String {
+    format!(
+        "(fp_text user {} (at {} {} {}){top} (effects (font {font}){effects}))",
+        copperpour_sexp::title_block::quote(&text.text),
+        fmt_f64(text.at.x),
+        fmt_f64(text.at.y),
+        fmt_f64(angle),
+    )
+}
+
 fn serialize_graphics(
     layer: &str,
-    graphics: &[FootprintGraphic],
+    graphics: &[FootprintItem],
     indent: &str,
     preserved_id: Option<&IdTag>,
 ) -> String {
     let mut output = String::new();
     // Preserve the original item's uuid/tstamp only on a 1-for-1 replacement;
     // assigning the same ID to multiple primitives would create duplicate UUIDs.
-    let id_suffix = match (preserved_id, graphics.len()) {
-        (Some(id), 1) => format!(" {}", id.as_clause()),
-        _ => String::new(),
+    let preserved = match (preserved_id, graphics.len()) {
+        (Some(id), 1) => Some(id.as_clause()),
+        _ => None,
     };
-    for graphic in graphics {
+    let id_suffix = preserved
+        .as_ref()
+        .map(|clause| format!(" {clause}"))
+        .unwrap_or_default();
+    for item in graphics {
         output.push('\n');
         output.push_str(indent);
+        let graphic = match item {
+            FootprintItem::Shape(graphic) => graphic,
+            FootprintItem::Text(text) => {
+                // A new text gets an ID, so it can be selected by item_id.
+                let id = preserved
+                    .clone()
+                    .unwrap_or_else(|| format!("(uuid \"{}\")", new_uuid()));
+                output.push_str(&text_sexp(text, layer, &id));
+                continue;
+            }
+        };
         match graphic {
             FootprintGraphic::Line {
                 start,
@@ -990,13 +1304,15 @@ struct SelectedGraphic {
     range: (usize, usize),
     id_tag: Option<IdTag>,
     layer: String,
+    /// The block of a selected user text, whose other clauses a replace keeps.
+    text_block: Option<(usize, usize)>,
 }
 
 fn prepare_mutation(
     source: &str,
     selector: GraphicsSelector<'_>,
     mode: GraphicsMode,
-    graphics: &[FootprintGraphic],
+    graphics: &[FootprintItem],
 ) -> Result<PreparedMutation, FootprintGraphicsError> {
     match selector {
         GraphicsSelector::Layer(layer) => {
@@ -1004,9 +1320,9 @@ fn prepare_mutation(
                 return Err(invalid("selector.layer", "not a canonical KiCad layer"));
             }
         }
-        // handle_set_footprint_graphics refuses an empty item_id and append
-        // with item_id before the file is read.
-        GraphicsSelector::ItemId(_) => {}
+        // handle_set_footprint_graphics refuses an empty item_id or text and
+        // append with either before the file is read.
+        GraphicsSelector::ItemId(_) | GraphicsSelector::Text(_) => {}
     }
     let tree = copperpour_sexp::parse_sexp(source)
         .map_err(|error| invalid("footprint_path", format!("invalid S-expression: {error}")))?;
@@ -1047,14 +1363,18 @@ fn prepare_mutation(
                     .map(str::to_string),
             );
         }
-        if !is_supported_graphic(tag) {
+        let is_text = is_user_text(&node);
+        if !is_supported_graphic(tag) && !is_text {
             continue;
         }
         let id_tag = extract_id_tag(&node);
         let matches = match selector {
-            GraphicsSelector::Layer(layer) => node.find_str("layer") == Some(layer),
+            GraphicsSelector::Layer(layer) => !is_text && node.find_str("layer") == Some(layer),
             GraphicsSelector::ItemId(target_id) => {
                 id_tag.as_ref().is_some_and(|id| id.value() == target_id)
+            }
+            GraphicsSelector::Text(target) => {
+                is_text && node.get(2).and_then(|text| text.as_str()) == Some(target)
             }
         };
         if matches {
@@ -1068,20 +1388,46 @@ fn prepare_mutation(
                 range,
                 id_tag,
                 layer: item_layer,
+                text_block: is_text.then_some((start, end)),
             });
         }
     }
 
-    if let GraphicsSelector::ItemId(target_id) = selector {
+    let single = match selector {
+        GraphicsSelector::Layer(_) => None,
+        GraphicsSelector::ItemId(target) => Some(("item_id", target)),
+        GraphicsSelector::Text(target) => Some(("text", target)),
+    };
+    if let Some((key, target)) = single {
         if selected.is_empty() {
             return Err(FootprintGraphicsError::StaleTarget {
-                target: target_id.to_string(),
-                reason: format!("no supported graphic with item_id '{target_id}' in footprint"),
+                target: target.to_string(),
+                reason: format!(
+                    "no supported graphic or user text with {key} '{target}' in footprint"
+                ),
             });
         }
         if selected.len() > 1 {
+            if matches!(selector, GraphicsSelector::Text(_)) {
+                let candidates = selected
+                    .iter()
+                    .map(|item| match &item.id_tag {
+                        Some(id) => id.value().to_owned(),
+                        None => {
+                            let block = &source[item.range.0..item.range.1];
+                            let at =
+                                child_clause(block, "fp_text", "at").unwrap_or("(at unavailable)");
+                            format!("{} {at}", item.layer)
+                        }
+                    })
+                    .collect();
+                return Err(FootprintGraphicsError::AmbiguousText {
+                    target: target.to_owned(),
+                    candidates,
+                });
+            }
             return Err(FootprintGraphicsError::Conflict(format!(
-                "multiple graphics match item_id '{target_id}'"
+                "multiple graphics match {key} '{target}'"
             )));
         }
     }
@@ -1099,10 +1445,10 @@ fn prepare_mutation(
 
     let effective_layer = match selector {
         GraphicsSelector::Layer(layer) => layer.to_string(),
-        GraphicsSelector::ItemId(_) => selected[0].layer.clone(),
+        GraphicsSelector::ItemId(_) | GraphicsSelector::Text(_) => selected[0].layer.clone(),
     };
-    let preserved_id = match (selector, selected.as_slice(), graphics.len()) {
-        (GraphicsSelector::ItemId(_), [item], 1) => item.id_tag.as_ref(),
+    let preserved_id = match (single, selected.as_slice(), graphics.len()) {
+        (Some(_), [item], 1) => item.id_tag.as_ref(),
         _ => None,
     };
 
@@ -1123,7 +1469,16 @@ fn prepare_mutation(
             })
         })
         .unwrap_or_else(|| "  ".to_string());
-    let serialized = serialize_graphics(&effective_layer, graphics, &indent, preserved_id);
+    let serialized = match (selected.as_slice(), graphics) {
+        (
+            [SelectedGraphic {
+                text_block: Some((start, end)),
+                ..
+            }],
+            [FootprintItem::Text(text)],
+        ) => format!("\n{indent}{}", rewritten_text(text, &source[*start..*end])?),
+        _ => serialize_graphics(&effective_layer, graphics, &indent, preserved_id),
+    };
     let matched_count = selected.len();
     let added_count = if matches!(mode, GraphicsMode::Delete) {
         0
@@ -1632,11 +1987,13 @@ mod tests {
             schema["properties"]["selector"]["oneOf"],
             json!([
                 {"required": ["layer"]},
-                {"required": ["item_id"]}
+                {"required": ["item_id"]},
+                {"required": ["text"]}
             ])
         );
         assert!(schema["properties"]["selector"]["properties"]["layer"].is_object());
         assert!(schema["properties"]["selector"]["properties"]["item_id"].is_object());
+        assert!(schema["properties"]["selector"]["properties"]["text"].is_object());
 
         let variants = schema["properties"]["graphics"]["items"]["oneOf"]
             .as_array()
@@ -1649,7 +2006,7 @@ mod tests {
                     .expect("type const")
             })
             .collect::<Vec<_>>();
-        assert_eq!(types, ["line", "arc", "rect", "circle", "poly"]);
+        assert_eq!(types, ["line", "arc", "rect", "circle", "poly", "text"]);
 
         let required = variants
             .iter()
@@ -1663,6 +2020,7 @@ mod tests {
                 json!(["type", "start", "end", "stroke_width_mm", "fill"]),
                 json!(["type", "center", "radius_mm", "stroke_width_mm", "fill"]),
                 json!(["type", "points", "stroke_width_mm", "fill"]),
+                json!(["type", "text", "at"]),
             ]
         );
     }
@@ -1686,8 +2044,13 @@ mod tests {
   (fp_poly
     (pts (xy 0 0) (xy 2 0) (xy 2 1))
     (stroke (width 0.09) (type solid)) (fill none) (layer "B.CrtYd"))
-  (fp_text user "ignored" (at 0 0) (layer "B.CrtYd")
+  (fp_text reference "REF**" (at 0 -2) (layer "B.CrtYd")
     (effects (font (size 1 1))))
+  (property "user" "not a text" (at 0 -3 0) (layer "B.CrtYd")
+    (effects (font (size 1 1))))
+  (fp_text user "listed" (at 0.5 -1 90) (layer "B.CrtYd")
+    (effects (font (size 1.2 0.8) (thickness 0.12)))
+    (tstamp 50000000-0000-4000-8000-000000000001))
   (pad "1" thru_hole circle (at 0 0) (size 1.8 1.8) (drill 1)
     (layers "*.Cu" "*.Mask"))
 )
@@ -1746,12 +2109,22 @@ mod tests {
                     "stroke_width_mm": 0.09,
                     "fill": "none",
                     "item_id": null
+                },
+                {
+                    "type": "text",
+                    "layer": "B.CrtYd",
+                    "text": "listed",
+                    "at": {"x": 0.5, "y": -1.0},
+                    "rotation": 90.0,
+                    "font_size_mm": {"height": 1.2, "width": 0.8},
+                    "thickness_mm": 0.12,
+                    "item_id": "50000000-0000-4000-8000-000000000001"
                 }
             ])
         );
 
         let courtyard = inspect_graphics(source, Some("B.CrtYd")).unwrap();
-        assert_eq!(courtyard.len(), 4);
+        assert_eq!(courtyard.len(), 5);
         assert!(courtyard.iter().all(|graphic| graphic.layer == "B.CrtYd"));
     }
 
@@ -2067,7 +2440,7 @@ mod tests {
         assert_eq!(replaced.layer, "F.SilkS");
         assert_eq!(replaced.start, Some(Point { x: 1.0, y: -1.0 }));
         assert_eq!(replaced.end, Some(Point { x: 5.0, y: -1.0 }));
-        assert_eq!(replaced.stroke_width_mm, 0.15);
+        assert_eq!(replaced.stroke_width_mm, Some(0.15));
         // Neighbours on the same layer are untouched
         assert!(after
             .iter()
@@ -2204,6 +2577,24 @@ mod tests {
             (
                 json!({
                     "footprint_path": path,
+                    "selector": {"layer": "B.CrtYd", "text": "KEEP ON B.CrtYd"},
+                    "mode": "delete"
+                }),
+                "invalid_argument",
+                Some("selector"),
+            ),
+            (
+                json!({
+                    "footprint_path": path,
+                    "selector": {"text": "NOT IN THE FOOTPRINT"},
+                    "mode": "delete"
+                }),
+                "stale_target",
+                None,
+            ),
+            (
+                json!({
+                    "footprint_path": path,
                     "selector": {"item_id": "00000000-0000-4000-8000-999999999999"},
                     "mode": "delete"
                 }),
@@ -2291,7 +2682,8 @@ mod tests {
 
         let written = std::fs::read_to_string(&path).unwrap();
         let after = inspect_graphics(&written, Some("B.CrtYd")).unwrap();
-        assert_eq!(after.len(), 2);
+        // The two polygons and the user text "KEEP ON B.CrtYd".
+        assert_eq!(after.len(), 3);
         assert!(after
             .iter()
             .any(|g| g.item_id.as_deref() == Some("20000000-0000-4000-8000-000000000001")));
@@ -2332,5 +2724,592 @@ mod tests {
         assert!(prepared
             .replacement
             .contains("20000000-0000-4000-8000-000000000001"));
+    }
+
+    /// #106: a user text is written as KiCad 10 writes one, mirrored on a
+    /// back layer, and keeps the ID of the text it replaces.
+    #[test]
+    fn serializes_a_user_text_as_kicad_10_writes_it() {
+        let texts = parse_graphics(&json!([{
+            "type": "text",
+            "text": "SW \"A\"",
+            "at": {"x": 1.5, "y": -3.0},
+            "rotation": 90,
+            "font_size_mm": {"height": 1.2, "width": 0.8},
+            "thickness_mm": 0.12
+        }]))
+        .unwrap();
+        let id = IdTag::Uuid("50000000-0000-4000-8000-000000000001".to_string());
+
+        assert_eq!(
+            serialize_graphics("B.SilkS", &texts, "  ", Some(&id)),
+            "\n  (fp_text user \"SW \\\"A\\\"\" (at 1.5 -3 90) (layer \"B.SilkS\") \
+             (uuid \"50000000-0000-4000-8000-000000000001\") \
+             (effects (font (size 1.2 0.8) (thickness 0.12)) (justify mirror)))"
+        );
+        let defaults = parse_graphics(&json!([{
+            "type": "text",
+            "text": "+",
+            "at": {"x": 0.0, "y": 0.0}
+        }]))
+        .unwrap();
+        let front = serialize_graphics("F.SilkS", &defaults, "  ", None);
+        assert!(
+            front.starts_with("\n  (fp_text user \"+\" (at 0 0 0) (layer \"F.SilkS\") (uuid \""),
+            "{front}"
+        );
+        assert!(
+            front.ends_with("\") (effects (font (size 1 1) (thickness 0.125))))"),
+            "{front}"
+        );
+    }
+
+    /// #106: through the served tool, a user text is added on a layer, the
+    /// footprint's own KiCad-written `${REFERENCE}` text is moved by its
+    /// item_id, which it keeps, and the added text is deleted by the item_id
+    /// it was given. The Reference field on F.SilkS is left as KiCad wrote it.
+    #[tokio::test]
+    async fn served_user_text_is_appended_moved_and_deleted_by_item_id() {
+        let fixture = include_str!(
+            "../../../copperpour-core/tests/fixtures/issue_300_omron_b3f_100x_kicad10.kicad_mod"
+        );
+        let reference = &fixture[fixture.find("\t(property \"Reference\"").unwrap()
+            ..fixture.find("\t(property \"Value\"").unwrap()];
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Switch.kicad_mod");
+        std::fs::write(&path, fixture).unwrap();
+        let texts = |source: &str| {
+            inspect_graphics(source, None)
+                .unwrap()
+                .into_iter()
+                .filter(|item| item.graphic_type == "text")
+                .map(|item| serde_json::to_value(item).unwrap())
+                .collect::<Vec<_>>()
+        };
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({
+                "footprint_path": path,
+                "selector": {"layer": "F.SilkS"},
+                "mode": "append",
+                "graphics": [{
+                    "type": "text",
+                    "text": "+",
+                    "at": {"x": -1.0, "y": 2.0},
+                    "font_size_mm": {"height": 0.8, "width": 0.8},
+                    "thickness_mm": 0.12
+                }]
+            }),
+        )
+        .await;
+        assert!(!is_error, "{body}");
+        assert_eq!(captured, 0);
+        assert_eq!(body["added_count"], 1, "{body}");
+        let written = std::fs::read_to_string(&path).unwrap();
+        let listed = texts(&written);
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        let added = listed
+            .iter()
+            .find(|text| text["text"] == "+")
+            .expect("the added text is listed");
+        assert_eq!(added["layer"], "F.SilkS");
+        assert_eq!(added["at"], json!({"x": -1.0, "y": 2.0}));
+        assert_eq!(added["font_size_mm"], json!({"height": 0.8, "width": 0.8}));
+        assert_eq!(added["thickness_mm"], 0.12);
+        let added_id = added["item_id"].as_str().expect("a new text gets an ID");
+        assert_eq!(added_id.len(), 36, "{added_id}");
+
+        let fixture_text = "8552e9e7-04e1-49ea-a686-a611294755b1";
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({
+                "footprint_path": path,
+                "selector": {"item_id": fixture_text},
+                "mode": "replace",
+                "graphics": [{
+                    "type": "text",
+                    "text": "${REFERENCE}",
+                    "at": {"x": 0.0, "y": 4.5},
+                    "rotation": 270,
+                    "thickness_mm": 0.12
+                }]
+            }),
+        )
+        .await;
+        assert!(!is_error, "{body}");
+        assert_eq!(captured, 0);
+        assert_eq!(body["matched_count"], 1, "{body}");
+        assert_eq!(body["layer"], "F.Fab", "{body}");
+        let written = std::fs::read_to_string(&path).unwrap();
+        // Copperpour's placement and refresh read the written texts.
+        crate::tools::library_footprint::validate_supported_children(
+            &copperpour_sexp::parse_sexp(&written).unwrap(),
+        )
+        .unwrap();
+        let moved = texts(&written)
+            .into_iter()
+            .find(|text| text["item_id"] == fixture_text)
+            .expect("the moved text keeps its item_id");
+        assert_eq!(moved["layer"], "F.Fab");
+        assert_eq!(moved["at"], json!({"x": 0.0, "y": 4.5}));
+        assert_eq!(moved["rotation"], 270.0);
+        assert_eq!(moved["thickness_mm"], 0.12);
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({
+                "footprint_path": path,
+                "selector": {"item_id": added_id},
+                "mode": "delete"
+            }),
+        )
+        .await;
+        assert!(!is_error, "{body}");
+        assert_eq!(captured, 0);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(texts(&written).len(), 1);
+        assert!(!written.contains(added_id));
+        assert!(written.contains(reference), "{written}");
+        assert_eq!(
+            inspect_graphics(&written, Some("F.SilkS")).unwrap().len(),
+            inspect_graphics(fixture, Some("F.SilkS")).unwrap().len()
+        );
+    }
+
+    /// #106: a text in a replace by layer is refused before writing, and an
+    /// older footprint's `(fp_text reference …)` is not a user text an
+    /// item_id can select.
+    #[tokio::test]
+    async fn served_refuses_a_layer_replace_text_and_a_reference_item_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Jack.kicad_mod");
+        let fixture =
+            include_str!("../../../copperpour-core/tests/fixtures/cui_ujc_hp_3_kicad7.kicad_mod");
+        std::fs::write(&path, fixture).unwrap();
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({
+                "footprint_path": path,
+                "selector": {"layer": "F.SilkS"},
+                "mode": "replace",
+                "graphics": [{"type": "text", "text": "J1", "at": {"x": 0.0, "y": 0.0}}]
+            }),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "graphics", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("a text cannot be part of a replace by layer"),
+            "{body}"
+        );
+        assert_eq!(captured, 0);
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({
+                "footprint_path": path,
+                "selector": {"item_id": "fcf8be7f-56e1-4fac-9032-845fd53b875e"},
+                "mode": "delete"
+            }),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "stale_target", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("no supported graphic or user text with item_id"),
+            "{body}"
+        );
+        assert_eq!(captured, 0);
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({
+                "footprint_path": path,
+                "selector": {"text": "${REFERENCE}"},
+                "mode": "append",
+                "graphics": [{"type": "text", "text": "J1", "at": {"x": 0.0, "y": 0.0}}]
+            }),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], "mode", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("append is not supported with selector.item_id or selector.text"),
+            "{body}"
+        );
+        assert_eq!(captured, 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), fixture);
+    }
+
+    #[tokio::test]
+    async fn served_refuses_a_blank_text_selector() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Jack.kicad_mod");
+        let fixture =
+            include_bytes!("../../../copperpour-core/tests/fixtures/cui_ujc_hp_3_kicad7.kicad_mod");
+        std::fs::write(&path, fixture).unwrap();
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({"footprint_path": path, "selector": {"text": " \t"}, "mode": "delete"}),
+        )
+        .await;
+
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument");
+        assert_eq!(body["error"]["field"], "selector.text");
+        assert_eq!(body["error"]["reason"], "must not be empty");
+        assert_eq!(captured, 0);
+        assert_eq!(std::fs::read(path).unwrap(), fixture.as_slice());
+    }
+
+    #[tokio::test]
+    async fn served_refuses_a_text_selector_matching_multiple_user_texts() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("PinHeader.kicad_mod");
+        std::fs::copy(
+            crate::test_support::core_fixture(
+                "pin_functions_pinheader_1x03_p2.54mm_vertical_kicad10.kicad_mod",
+            ),
+            &path,
+        )
+        .unwrap();
+        let (is_error, body, _) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({
+                "footprint_path": path, "selector": {"layer": "F.SilkS"}, "mode": "append",
+                "graphics": [{"type": "text", "text": "${REFERENCE}", "at": {"x": 0, "y": 2}}]
+            }),
+        )
+        .await;
+        assert!(!is_error, "{body}");
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(before.matches(r#"(fp_text user "${REFERENCE}""#).count(), 2);
+        let footprint = copperpour_sexp::parse_sexp(&before).unwrap();
+        let added_id = footprint
+            .find_all("fp_text")
+            .into_iter()
+            .find(|node| node.find_str("layer") == Some("F.SilkS"))
+            .and_then(|node| node.find_str("uuid"))
+            .expect("the appended F.SilkS text has a UUID");
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({"footprint_path": path, "selector": {"text": "${REFERENCE}"}, "mode": "delete"}),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "ambiguous_target");
+        assert_eq!(body["error"]["target"], "${REFERENCE}");
+        assert_eq!(
+            body["error"]["candidates"],
+            json!([added_id, "F.Fab (at 0 2.54 90)"])
+        );
+        assert_eq!(
+            body["message"],
+            "multiple graphics match text '${REFERENCE}'"
+        );
+        assert_eq!(captured, 0);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn served_footprint_info_refuses_user_text_without_a_position() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("PinHeader.kicad_mod");
+        let fixture = include_str!(
+            "../../../copperpour-core/tests/fixtures/pin_functions_pinheader_1x03_p2.54mm_vertical_kicad10.kicad_mod"
+        );
+        let source = fixture.replacen(
+            "\t(fp_text user \"${REFERENCE}\"\n\t\t(at 0 2.54 90)\n",
+            "\t(fp_text user \"${REFERENCE}\"\n",
+            1,
+        );
+        assert_ne!(source, fixture);
+        std::fs::write(&path, &source).unwrap();
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "get_footprint_info",
+            json!({"footprint_path": path, "include_graphics": true}),
+        )
+        .await;
+
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument");
+        assert_eq!(body["error"]["field"], "footprint_path");
+        assert_eq!(body["error"]["reason"], "at is missing");
+        assert_eq!(captured, 0);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+    }
+
+    /// #106: a user text without an ID, as KiCad's own library footprints
+    /// write it, is moved by its text, keeping the angle, size and thickness
+    /// the item leaves out; the result passes Copperpour's placement and
+    /// refresh reader.
+    #[tokio::test]
+    async fn served_moves_a_stock_user_text_without_an_id_by_its_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp
+            .path()
+            .join("PinHeader_1x03_P2.54mm_Vertical.kicad_mod");
+        std::fs::copy(
+            crate::test_support::core_fixture(
+                "pin_functions_pinheader_1x03_p2.54mm_vertical_kicad10.kicad_mod",
+            ),
+            &path,
+        )
+        .unwrap();
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({
+                "footprint_path": path,
+                "selector": {"text": "${REFERENCE}"},
+                "mode": "replace",
+                "graphics": [{
+                    "type": "text",
+                    "text": "${REFERENCE}",
+                    "at": {"x": 0.0, "y": 3.0}
+                }]
+            }),
+        )
+        .await;
+        assert!(!is_error, "{body}");
+        assert_eq!(captured, 0);
+        assert_eq!(body["matched_count"], 1, "{body}");
+        assert_eq!(body["layer"], "F.Fab", "{body}");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains(
+                "\t(fp_text user \"${REFERENCE}\" (at 0 3 90) (layer \"F.Fab\") \
+                 (effects (font (size 1 1) (thickness 0.15))))\n"
+            ),
+            "{written}"
+        );
+        crate::tools::library_footprint::validate_supported_children(
+            &copperpour_sexp::parse_sexp(&written).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// #106: a move keeps the font style, keep-upright, justification and
+    /// UUID of a KiCad 10 text, and the glyph thickness the item leaves out.
+    #[tokio::test]
+    async fn served_move_keeps_a_kicad_10_texts_style() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("SD.kicad_mod");
+        std::fs::copy(
+            crate::test_support::core_fixture("sd_card_device_kicad10.kicad_mod"),
+            &path,
+        )
+        .unwrap();
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({
+                "footprint_path": path,
+                "selector": {"item_id": "24285bbe-8398-41d4-a666-90bb5a909410"},
+                "mode": "replace",
+                "graphics": [{
+                    "type": "text",
+                    "text": "WP Notch",
+                    "at": {"x": -11.0, "y": -6.0},
+                    "rotation": 90,
+                    "font_size_mm": {"height": 0.6, "width": 0.6}
+                }]
+            }),
+        )
+        .await;
+        assert!(!is_error, "{body}");
+        assert_eq!(captured, 0);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains(
+                "\t(fp_text user \"WP Notch\" (at -11 -6 90) (unlocked yes) (layer \"Cmts.User\") \
+                 (uuid \"24285bbe-8398-41d4-a666-90bb5a909410\") \
+                 (effects (font (size 0.6 0.6) (thickness 0.1) (bold yes)) (justify left bottom)))\n"
+            ),
+            "{written}"
+        );
+        crate::tools::library_footprint::validate_supported_children(
+            &copperpour_sexp::parse_sexp(&written).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn served_refuses_to_move_user_text_with_bare_legacy_keywords() {
+        let temp = tempfile::tempdir().unwrap();
+        // The pre-6 `(module …)` root has its own refusal. Change only that
+        // token in the test copy so the unchanged hidden text reaches this guard.
+        let hidden = include_str!(
+            "../../../copperpour-core/tests/fixtures/library_upgrade/kicad5.pretty/THT_Legacy.kicad_mod"
+        )
+        .replacen("(module ", "(footprint ", 1);
+        for (name, fixture, selector, text) in [
+            ("THT_Legacy", hidden.as_str(), json!({"text": "%R"}), "%R"),
+            (
+                "Jack",
+                include_str!(
+                    "../../../copperpour-core/tests/fixtures/cui_ujc_hp_3_kicad7.kicad_mod"
+                ),
+                json!({"item_id": "494a1375-2afb-4904-85b6-fca45fbcd200"}),
+                "${REFERENCE}",
+            ),
+        ] {
+            let path = temp.path().join(format!("{name}.kicad_mod"));
+            std::fs::write(&path, fixture).unwrap();
+            let root = parse_sexp(fixture).unwrap();
+            let user_text = root
+                .children()
+                .unwrap()
+                .iter()
+                .find(|node| is_user_text(node))
+                .unwrap();
+            assert_eq!(
+                inspect_text(user_text).unwrap().rotation,
+                Some(0.0),
+                "{name}"
+            );
+            let (is_error, body, captured) = crate::test_support::served_tool(
+                "set_footprint_graphics",
+                json!({
+                    "footprint_path": path,
+                    "selector": selector,
+                    "mode": "replace",
+                    "graphics": [{
+                        "type": "text",
+                        "text": text,
+                        "at": {"x": 1.0, "y": 2.0}
+                    }]
+                }),
+            )
+            .await;
+            assert!(is_error, "{name}: {body}");
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{name}");
+            assert_eq!(body["error"]["field"], "footprint_path", "{name}");
+            assert_eq!(
+                body["error"]["reason"],
+                "user text has bare legacy keywords; run upgrade_library on the containing \
+                 .pretty directory with dry_run: false, then inspect the footprint again",
+                "{name}"
+            );
+            assert_eq!(captured, 0, "{name}");
+            assert_eq!(std::fs::read(&path).unwrap(), fixture.as_bytes(), "{name}");
+        }
+    }
+
+    #[test]
+    fn rewrite_refuses_bare_keywords_in_effects_and_font() {
+        let text = FootprintText {
+            text: "L".to_string(),
+            at: Point { x: 1.0, y: 2.0 },
+            rotation: None,
+            font_size_mm: None,
+            thickness_mm: None,
+        };
+        for old in [
+            "(fp_text user L (at 0 0) (layer F.SilkS) (effects (font (size 1 1)) hide))",
+            "(fp_text user L (at 0 0) (layer F.SilkS) (effects (font (size 1 1) bold italic)))",
+        ] {
+            assert!(
+                matches!(
+                    rewritten_text(&text, old),
+                    Err(FootprintGraphicsError::InvalidArgument { field, reason })
+                        if field == "footprint_path" && reason.contains("bare legacy keywords")
+                ),
+                "{old}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn served_move_drops_an_outline_texts_render_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("UserText_OutlineFont.kicad_mod");
+        let fixture = include_str!(
+            "../../../copperpour-core/tests/fixtures/user_text_outline_font_kicad10.kicad_mod"
+        );
+        std::fs::write(&path, fixture).unwrap();
+        let original = parse_sexp(fixture).unwrap();
+        let before = original.find("fp_text").unwrap();
+        assert_eq!(
+            before
+                .find("render_cache")
+                .unwrap()
+                .get(1)
+                .and_then(SexpNode::as_str),
+            Some("L")
+        );
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "set_footprint_graphics",
+            json!({
+                "footprint_path": path,
+                "selector": {"text": "L"},
+                "mode": "replace",
+                "graphics": [{"type": "text", "text": "L", "at": {"x": 3.0, "y": 4.0}}]
+            }),
+        )
+        .await;
+        assert!(!is_error, "{body}");
+        assert_eq!(captured, 0);
+
+        let written = std::fs::read_to_string(&path).unwrap();
+        let root = parse_sexp(&written).unwrap();
+        let after = root.find("fp_text").unwrap();
+        assert_eq!(after.get(2).and_then(SexpNode::as_str), Some("L"));
+        assert_eq!(after.find("at").unwrap().finite_pair(), Some((3.0, 4.0)));
+        assert_eq!(
+            after
+                .find("effects")
+                .unwrap()
+                .find("font")
+                .unwrap()
+                .find_str("face"),
+            Some("DejaVu Sans")
+        );
+        assert!(after.find("render_cache").is_none(), "{written}");
+    }
+
+    /// #106: a text that replaces a shape by item_id is written fresh, on the
+    /// shape's layer and with its ID.
+    #[test]
+    fn a_text_replacing_a_shape_by_item_id_takes_its_layer_and_id() {
+        let text = parse_graphics(&json!([{
+            "type": "text",
+            "text": "+",
+            "at": {"x": 0.0, "y": 0.0}
+        }]))
+        .unwrap();
+        let prepared = prepare_mutation(
+            OLD_FOOTPRINT,
+            GraphicsSelector::ItemId("20000000-0000-4000-8000-000000000002"),
+            GraphicsMode::Replace,
+            &text,
+        )
+        .unwrap();
+        assert!(
+            prepared.replacement.contains(
+                "(fp_text user \"+\" (at 0 0 0) (layer \"B.CrtYd\") \
+                 (tstamp 20000000-0000-4000-8000-000000000002) \
+                 (effects (font (size 1 1) (thickness 0.125)) (justify mirror)))"
+            ),
+            "{}",
+            prepared.replacement
+        );
     }
 }

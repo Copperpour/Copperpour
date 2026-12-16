@@ -2223,12 +2223,12 @@ mod schema_validation_dispatch_tests {
                 json!({"type": "rectangle", "start": start, "end": end,
                        "stroke_width_mm": 0.1}),
                 "graphics[0].type",
-                "\"rectangle\" is not one of \"line\", \"arc\", \"rect\", \"circle\", \"poly\"",
+                "\"rectangle\" is not one of \"line\", \"arc\", \"rect\", \"circle\", \"poly\", \"text\"",
             ),
             (
                 json!({"type": "polygon", "points": points, "stroke_width_mm": 0.1}),
                 "graphics[0].type",
-                "\"polygon\" is not one of \"line\", \"arc\", \"rect\", \"circle\", \"poly\"",
+                "\"polygon\" is not one of \"line\", \"arc\", \"rect\", \"circle\", \"poly\", \"text\"",
             ),
             (
                 json!({"type": "poly", "points": points, "stroke_width_mm": 0.1}),

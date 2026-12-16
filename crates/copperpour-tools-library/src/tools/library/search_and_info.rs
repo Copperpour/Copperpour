@@ -671,14 +671,6 @@ pub(super) async fn handle_get_footprint_info<F: crate::tools::ContextFlavor>(
         let graphics =
             match crate::tools::footprint_graphics::inspect_graphics(&content, graphics_layer) {
                 Ok(graphics) => graphics,
-                Err(
-                    crate::tools::footprint_graphics::FootprintGraphicsError::InvalidArgument {
-                        field,
-                        reason,
-                    },
-                ) => {
-                    return Ok(crate::tools::invalid_arg(&field, reason));
-                }
                 Err(crate::tools::footprint_graphics::FootprintGraphicsError::Conflict(reason)) => {
                     return Ok(CallToolResult::error_kind(
                         ToolErrorKind::Conflict {
@@ -687,18 +679,7 @@ pub(super) async fn handle_get_footprint_info<F: crate::tools::ContextFlavor>(
                         reason,
                     ));
                 }
-                Err(crate::tools::footprint_graphics::FootprintGraphicsError::StaleTarget {
-                    target,
-                    reason,
-                }) => {
-                    return Ok(CallToolResult::error_kind(
-                        ToolErrorKind::StaleTarget {
-                            target,
-                            reason: reason.clone(),
-                        },
-                        reason,
-                    ));
-                }
+                Err(error) => return Ok(error.into_refusal(&path)),
             };
         response["graphic_count"] = json!(graphics.len());
         response["graphics"] = serde_json::to_value(graphics)?;

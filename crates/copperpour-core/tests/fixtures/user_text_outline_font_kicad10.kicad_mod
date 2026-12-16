@@ -1,0 +1,69 @@
+(footprint "UserText_OutlineFont"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(property "Reference" "REF**"
+		(at 0 0 0)
+		(layer "F.SilkS")
+		(uuid "ba143264-b848-4206-ae58-c993930f0188")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Value" "UserText_OutlineFont"
+		(at 0 0 0)
+		(layer "F.Fab")
+		(uuid "ac9665bf-cb9c-49aa-b95b-3ba851e9cc36")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "6040d2da-50a4-4d5c-b55b-5d0cfd760a5c")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "13e77427-bd3d-4737-957b-ccf1636ec76c")
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+	)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_text user "L"
+		(at 1 2 0)
+		(layer "F.SilkS")
+		(uuid "48543128-e559-47ca-a363-c2525437cf8a")
+		(effects
+			(font
+				(face "DejaVu Sans")
+				(size 1 1)
+			)
+		)
+		(render_cache "L" 0
+			(polygon
+				(pts
+					(xy 0.747514 1.395041) (xy 0.885511 1.395041) (xy 0.885511 2.297763) (xy 1.382118 2.297763) (xy 1.382118 2.415)
+					(xy 0.747514 2.415)
+				)
+			)
+		)
+	)
+	(embedded_fonts no)
+)
