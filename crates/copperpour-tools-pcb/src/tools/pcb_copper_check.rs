@@ -1,6 +1,6 @@
 //! The copper check `set_component_placements`, `move_component`,
-//! `rotate_component` and `align_components` run on a live board before they
-//! move anything (#96, #261).
+//! `rotate_component`, `align_components` and `flip_component` run on a live
+//! board before they move anything (#96, #261).
 //!
 //! KiCad gives a via the net of the copper it lands on, and a pad dropped on
 //! another net's track shorts it; neither shows up as an error on the move,
@@ -11,6 +11,10 @@
 //! and arc of another net on the same layer. Only overlap counts (distance
 //! zero or less): it is not a clearance check, and zones and the pads of other
 //! footprints, including others in the same batch, are not tested.
+//!
+//! A flip mirrors each pad's outline top to bottom about the footprint's
+//! anchor, as KiCad's `FlipItems` does, and tests it on the layer the flip
+//! moves that copper to.
 //!
 //! `transform_pcb_items` moves vias, tracks and arcs with the footprints
 //! (#652), so [`check_live_with_copper`] also tests the pads of the footprints
@@ -25,6 +29,7 @@ use copperpour_ipc::proto::kiapi;
 use copperpour_ipc::transform::{placement_xforms, transform_polygon, Xform};
 use copperpour_ipc::{PreflightCause, PreflightRefusal};
 pub(crate) use copperpour_sexp::geometry::segment_distance;
+use copperpour_sexp::layers::{flip_layer, CopperStack};
 use kiapi::board::types::BoardLayer;
 use kiapi::common::types::{DocumentSpecifier, Vector2};
 use prost::Message;
@@ -106,6 +111,13 @@ pub(crate) enum PoseRequest {
         y: bool,
         value_mm: f64,
     },
+    /// `flip_component`: the footprint with `kiid` turned over to `layer`
+    /// (F.Cu or B.Cu), its anchor held.
+    Flip {
+        reference: String,
+        kiid: String,
+        layer: BoardLayer,
+    },
 }
 
 impl PoseRequest {
@@ -113,7 +125,8 @@ impl PoseRequest {
         match self {
             Self::Move { reference, .. }
             | Self::Rotate { reference, .. }
-            | Self::Align { reference, .. } => reference,
+            | Self::Align { reference, .. }
+            | Self::Flip { reference, .. } => reference,
             Self::Set(placement) => &placement.reference,
         }
     }
@@ -123,6 +136,8 @@ impl PoseRequest {
 struct Pose {
     position: Vector2,
     rotation_deg: f64,
+    /// The side, reported for a flip only.
+    layer: Option<BoardLayer>,
 }
 
 impl Pose {
@@ -134,15 +149,20 @@ impl Pose {
                 .as_ref()
                 .map(|angle| angle.value_degrees)
                 .unwrap_or(0.0),
+            layer: None,
         }
     }
 
     fn report(&self) -> Value {
-        json!({
+        let mut report = json!({
             "x": nm_to_mm(self.position.x_nm),
             "y": nm_to_mm(self.position.y_nm),
             "rotation": self.rotation_deg,
-        })
+        });
+        if let Some(layer) = self.layer {
+            report["layer"] = json!(layer_label(layer));
+        }
+        report
     }
 }
 
@@ -153,6 +173,8 @@ struct PlannedPose {
     current: Pose,
     target: Pose,
     xforms: Vec<Xform>,
+    /// For a flip: the anchor's y, which the outlines are mirrored about.
+    mirror_about_y_nm: Option<i64>,
     pads: Vec<PadCopper>,
 }
 
@@ -164,6 +186,10 @@ struct PadCopper {
     /// `GetItems` reports them). Empty when the pad carries no padstack to
     /// read them from, which leaves presence as the only evidence.
     copper_layers: Vec<BoardLayer>,
+    /// Where KiCad holds the pad, and whether its copper is centred there
+    /// (no shape offset on any layer), so its outline must cover it.
+    position: Point,
+    centred: bool,
 }
 
 /// A moved pad that would overlap copper of another net.
@@ -452,6 +478,17 @@ pub(crate) fn check_then_apply_ignoring<T>(
         return Ok(Checked::Refused(refused));
     }
     let check = check_live(client, document, requests, ignored)?;
+    apply_unless_blocked(client, check, options, apply)
+}
+
+/// Run `apply` when `check` passed, or found conflicts the caller allowed,
+/// and this is not a dry run.
+pub(crate) fn apply_unless_blocked<T>(
+    client: &KiCadIpcClient,
+    check: PlacementCheck,
+    options: CheckOptions,
+    apply: impl FnOnce(&KiCadIpcClient) -> anyhow::Result<T>,
+) -> anyhow::Result<Checked<T>> {
     if options.dry_run {
         return Ok(Checked::DryRun(check));
     }
@@ -636,11 +673,13 @@ fn test_copper(
         .chain(&staying)
         .flat_map(|pose| pose.pads.iter())
         .filter(|pad| {
-            copper.iter().any(|&layer| {
-                presence.get(&(pad.kiid.clone(), layer as i32))
-                    == Some(&kiapi::board::commands::PadstackPresence::PspPresent)
-                    && !pad.copper_layers.contains(&layer)
-            })
+            // A pad with no listed layers has only presence to go by.
+            !pad.copper_layers.is_empty()
+                && copper.iter().any(|&layer| {
+                    presence.get(&(pad.kiid.clone(), layer as i32))
+                        == Some(&kiapi::board::commands::PadstackPresence::PspPresent)
+                        && !pad.copper_layers.contains(&layer)
+                })
         })
         .map(|pad| pad.kiid.clone())
         .collect();
@@ -675,8 +714,26 @@ fn test_copper(
         Ok(obstacles)
     };
 
+    // Where a flip puts the copper a pad has on each layer: F.Cu and B.Cu
+    // swap, and `In<k>.Cu` goes to `In<N-1-k>.Cu`.
+    let mut flipped = std::collections::HashMap::new();
+    if check
+        .poses
+        .iter()
+        .any(|pose| pose.mirror_about_y_nm.is_some())
+    {
+        let stack = CopperStack::new(copper.len() as u32)?;
+        for &layer in &copper {
+            let to = flip_layer(&layer_label(layer), stack)?;
+            flipped.insert(layer as i32, copperpour_ipc::builders::layer_from_name(&to));
+        }
+    }
+
     let mut found = Vec::new();
     let mut tested_pads = [HashSet::new(), HashSet::new()];
+    let mut tested_layers = HashSet::new();
+    // The copper of the given layer that each side is tested against.
+    let mut obstacles_by_layer = std::collections::HashMap::new();
     // Side 0: the moved pads, tested against the copper that stays; side 1:
     // the pads that stay, tested against the copper that moves.
     let sides = [&check.poses, &staying];
@@ -700,23 +757,60 @@ fn test_copper(
             .map(|&(side, pose, pad)| sides[side][pose].pads[pad].kiid.clone())
             .collect();
         let outlines = client.get_pad_shapes_as_polygons_in(document.clone(), &pad_ids, layer)?;
-        let obstacles = [
-            obstacles_on(layer, &vias, &via_ids, &tracks, &arcs)?,
-            obstacles_on(
-                layer,
-                &moved.vias,
-                &moved_via_ids,
-                &moved.tracks,
-                &moved.arcs,
-            )?,
-        ];
 
         for (&(side, pose_index, pad_index), mut outline) in on_layer.iter().zip(outlines) {
-            let obstacles = &obstacles[side];
             let pose = &sides[side][pose_index];
             let pad = &pose.pads[pad_index];
+            let tested = match pose.mirror_about_y_nm {
+                Some(_) => flipped[&(layer as i32)],
+                None => layer,
+            };
+            use std::collections::hash_map::Entry;
+            let obstacles = match obstacles_by_layer.entry(tested as i32) {
+                Entry::Occupied(held) => held.into_mut(),
+                Entry::Vacant(slot) => slot.insert([
+                    obstacles_on(tested, &vias, &via_ids, &tracks, &arcs)?,
+                    obstacles_on(
+                        tested,
+                        &moved.vias,
+                        &moved_via_ids,
+                        &moved.tracks,
+                        &moved.arcs,
+                    )?,
+                ]),
+            };
+            let obstacles = &obstacles[side];
+            // Right after a native flip KiCad still answers a pad's outline,
+            // and its presence, from before it (`issue_261_flip.README.md`).
+            // Mirrored for a second flip, that outline would be tested where
+            // the pads are, not where they land. Stale presence shows it for
+            // a one-sided pad; for any pad centred on its copper, an outline
+            // that misses the pad does.
+            if pose.mirror_about_y_nm.is_some() {
+                let covered = !pad.centred || {
+                    let held = Region::from_polygon(&outline).with_context(|| {
+                        format!(
+                            "KiCad's outline of {} pad {} on {layer_name}",
+                            pose.reference, pad.number
+                        )
+                    })?;
+                    ring_contains(&held.rings[0], pad.position)
+                };
+                if stale_presence.contains(&pad.kiid) || !covered {
+                    anyhow::bail!(
+                        "KiCad still answers {} pad {} on {layer_name} as before an earlier \
+                         flip, so where this flip puts it cannot be read; save the board and \
+                         reopen it in KiCad, then flip again",
+                        pose.reference,
+                        pad.number
+                    );
+                }
+            }
             for xform in &pose.xforms {
                 transform_polygon(&mut outline, xform);
+            }
+            if let Some(axis_nm) = pose.mirror_about_y_nm {
+                mirror_polygon(&mut outline, axis_nm);
             }
             let region = Region::from_polygon(&outline).with_context(|| {
                 format!(
@@ -724,6 +818,7 @@ fn test_copper(
                     pose.reference, pad.number
                 )
             })?;
+            tested_layers.insert(tested as i32);
             tested_pads[side].insert(pad.kiid.clone());
             for (obstacle_index, obstacle) in obstacles.iter().enumerate() {
                 if same_net(&pad.net, &obstacle.net) || !region.touches_any(&obstacle.capsules) {
@@ -735,7 +830,7 @@ fn test_copper(
                         reference: pose.reference.clone(),
                         pad: pad.number.clone(),
                         pad_net: pad.net.clone(),
-                        layer: layer_name.clone(),
+                        layer: layer_label(tested),
                         item_kind: obstacle.kind,
                         item_uuid: obstacle.uuid.clone(),
                         item_net: obstacle.net.clone(),
@@ -743,8 +838,12 @@ fn test_copper(
                 ));
             }
         }
-        check.layers.push(layer_name);
     }
+    check.layers = copper
+        .iter()
+        .filter(|layer| tested_layers.contains(&(**layer as i32)))
+        .map(|layer| layer_label(*layer))
+        .collect();
     found.sort_by_key(|(order, _)| *order);
     check.conflicts = found.into_iter().map(|(_, conflict)| conflict).collect();
     check.pad_count = tested_pads[0].len();
@@ -834,6 +933,7 @@ fn staying_poses(
                 current: held,
                 target: held,
                 xforms: Vec::new(),
+                mirror_about_y_nm: None,
             });
         }
     }
@@ -843,7 +943,8 @@ fn staying_poses(
 /// Resolve each request against the footprint it names, as the placement
 /// that follows will: a batch refuses a reference the board holds twice,
 /// while a single move or rotation and an alignment take the first, as
-/// `move_footprint`, `rotate_footprint` and `get_footprint` do.
+/// `move_footprint`, `rotate_footprint` and `get_footprint` do, and a flip
+/// takes the footprint with its KIID.
 fn plan_poses(
     footprints: &[kiapi::board::types::FootprintInstance],
     requests: &[PoseRequest],
@@ -852,9 +953,10 @@ fn plan_poses(
     let mut missing = Vec::new();
     for request in requests {
         let reference = request.reference();
-        let mut matches = footprints
-            .iter()
-            .filter(|footprint| footprint_reference(footprint) == reference);
+        let mut matches = footprints.iter().filter(|footprint| match request {
+            PoseRequest::Flip { kiid: wanted, .. } => kiid(&footprint.id) == *wanted,
+            _ => footprint_reference(footprint) == reference,
+        });
         let Some(footprint) = matches.next() else {
             missing.push(reference);
             continue;
@@ -872,15 +974,16 @@ fn plan_poses(
         let target = match request {
             PoseRequest::Move { x_mm, y_mm, .. } => Pose {
                 position: vec2(*x_mm, *y_mm),
-                rotation_deg: current.rotation_deg,
+                ..current
             },
             PoseRequest::Rotate { rotation_deg, .. } => Pose {
-                position: current.position,
                 rotation_deg: *rotation_deg,
+                ..current
             },
             PoseRequest::Set(placement) => Pose {
                 position: vec2(placement.x, placement.y),
                 rotation_deg: placement.rotation,
+                layer: None,
             },
             PoseRequest::Align { y, value_mm, .. } => {
                 let mut position = current.position;
@@ -891,8 +994,12 @@ fn plan_poses(
                 }
                 Pose {
                     position,
-                    rotation_deg: current.rotation_deg,
+                    ..current
                 }
+            }
+            PoseRequest::Flip { layer, .. } => {
+                poses.push(plan_flip(footprint, reference, *layer)?);
+                continue;
             }
         };
         poses.push(PlannedPose {
@@ -900,6 +1007,7 @@ fn plan_poses(
             current,
             target,
             xforms: placement_xforms(footprint, target.position, target.rotation_deg),
+            mirror_about_y_nm: None,
             pads: pads_of(footprint, reference)?,
         });
     }
@@ -918,6 +1026,66 @@ fn plan_poses(
         reason,
     )
     .into())
+}
+
+/// A flip of `footprint` to `layer`: KiCad's `FlipItems` (`BFD_TOP_BOTTOM`)
+/// mirrors it top to bottom about its anchor and negates its angle. A
+/// footprint already on `layer` does not move, so it has no pads to test.
+fn plan_flip(
+    footprint: &kiapi::board::types::FootprintInstance,
+    reference: &str,
+    layer: BoardLayer,
+) -> anyhow::Result<PlannedPose> {
+    let current = Pose {
+        layer: BoardLayer::try_from(footprint.layer).ok(),
+        ..Pose::held_by(footprint)
+    };
+    if footprint.layer == layer as i32 {
+        return Ok(PlannedPose {
+            reference: reference.to_string(),
+            current,
+            target: current,
+            xforms: Vec::new(),
+            mirror_about_y_nm: None,
+            pads: Vec::new(),
+        });
+    }
+    Ok(PlannedPose {
+        reference: reference.to_string(),
+        current,
+        target: Pose {
+            // Negated as KiCad holds it, 0° staying 0° rather than -0°.
+            rotation_deg: 0.0 - current.rotation_deg,
+            layer: Some(layer),
+            ..current
+        },
+        xforms: Vec::new(),
+        mirror_about_y_nm: Some(current.position.y_nm),
+        pads: pads_of(footprint, reference)?,
+    })
+}
+
+/// Mirror `polygon` top to bottom about y = `axis_nm`, as KiCad mirrors a
+/// footprint's pads when it flips it.
+fn mirror_polygon(polygon: &mut kiapi::common::types::PolygonWithHoles, axis_nm: i64) {
+    use kiapi::common::types::poly_line_node::Geometry;
+    let mirror = |vector: &mut Vector2| vector.y_nm = 2 * axis_nm - vector.y_nm;
+    for ring in polygon.outline.iter_mut().chain(polygon.holes.iter_mut()) {
+        for node in &mut ring.nodes {
+            match &mut node.geometry {
+                Some(Geometry::Point(vertex)) => mirror(vertex),
+                Some(Geometry::Arc(arc)) => {
+                    for end in [&mut arc.start, &mut arc.mid, &mut arc.end]
+                        .into_iter()
+                        .flatten()
+                    {
+                        mirror(end);
+                    }
+                }
+                None => {}
+            }
+        }
+    }
 }
 
 pub(super) fn footprint_reference(footprint: &kiapi::board::types::FootprintInstance) -> &str {
@@ -962,11 +1130,20 @@ fn pads_of(
                     .collect()
             })
             .unwrap_or_default();
+        let centred = pad.pad_stack.as_ref().is_none_or(|stack| {
+            stack.copper_layers.iter().all(|layer| {
+                layer
+                    .offset
+                    .is_none_or(|offset| offset == Vector2::default())
+            })
+        });
         pads.push(PadCopper {
             kiid: pad_kiid,
             number: pad.number,
             net: pad.net.map(|net| net.name).unwrap_or_default(),
             copper_layers,
+            position: point(pad.position.unwrap_or_default()),
+            centred,
         });
     }
     Ok(pads)
@@ -1232,22 +1409,10 @@ impl Region {
 
     /// Even-odd over the outline and its holes: inside the outline and
     /// outside every hole.
-    fn contains(&self, (px, py): Point) -> bool {
-        let mut inside = false;
-        for ring in &self.rings {
-            let Some(&last) = ring.last() else {
-                continue;
-            };
-            let mut previous = last;
-            for &current in ring {
-                let ((xi, yi), (xj, yj)) = (current, previous);
-                if (yi > py) != (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi {
-                    inside = !inside;
-                }
-                previous = current;
-            }
-        }
-        inside
+    fn contains(&self, point: Point) -> bool {
+        self.rings
+            .iter()
+            .fold(false, |inside, ring| inside != ring_contains(ring, point))
     }
 
     fn edges(&self) -> impl Iterator<Item = (Point, Point)> + '_ {
@@ -1284,6 +1449,23 @@ impl Region {
     fn touches_any(&self, capsules: &[Capsule]) -> bool {
         capsules.iter().any(|capsule| self.touches(capsule))
     }
+}
+
+/// Whether `(px, py)` is inside the closed `ring`, even-odd.
+fn ring_contains(ring: &[Point], (px, py): Point) -> bool {
+    let Some(&last) = ring.last() else {
+        return false;
+    };
+    let mut inside = false;
+    let mut previous = last;
+    for &current in ring {
+        let ((xi, yi), (xj, yj)) = (current, previous);
+        if (yi > py) != (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        previous = current;
+    }
+    inside
 }
 
 /// One ring's points, arcs flattened.
@@ -1614,6 +1796,42 @@ mod geometry_tests {
         assert!(!disc.touches(&at(800_000.0 + 2.0 * ARC_CHORD_ERROR_NM)));
     }
 
+    /// A pad outline's arc nodes are mirrored end for end, as its points are.
+    #[test]
+    fn a_mirror_carries_arc_nodes_with_the_outline() {
+        let arc = PolyLineNode {
+            geometry: Some(poly_line_node::Geometry::Arc(
+                kiapi::common::types::ArcStartMidEnd {
+                    start: Some(vector(1, 10)),
+                    mid: Some(vector(2, 20)),
+                    end: Some(vector(3, 30)),
+                },
+            )),
+        };
+        let mut polygon = PolygonWithHoles {
+            outline: Some(PolyLine {
+                nodes: vec![arc],
+                closed: true,
+            }),
+            holes: vec![polyline(&[(4, 40)])],
+        };
+        mirror_polygon(&mut polygon, 100);
+        let Some(poly_line_node::Geometry::Arc(arc)) =
+            &polygon.outline.as_ref().unwrap().nodes[0].geometry
+        else {
+            panic!("{polygon:?}");
+        };
+        assert_eq!(
+            (arc.start, arc.mid, arc.end),
+            (
+                Some(vector(1, 190)),
+                Some(vector(2, 180)),
+                Some(vector(3, 170))
+            )
+        );
+        assert_eq!(polygon.holes[0], polyline(&[(4, 160)]));
+    }
+
     #[test]
     fn the_options_default_to_false_and_refuse_a_non_boolean() {
         let options = CheckOptions::from_args(&json!({ "dry_run": null })).unwrap();
@@ -1736,6 +1954,89 @@ mod transform_evidence_tests {
             })
     }
 
+    /// R1 at (110, 95), 45°, flipped to B.Cu by KiCad's `FlipItems`
+    /// (`issue_261_flip.README.md`): the planned pose is the one KiCad then
+    /// holds, and each pad's F.Cu outline mirrored about the anchor is centred
+    /// where KiCad then holds the pad. KiCad's own outlines after a flip are
+    /// stale, so the pad positions are the evidence.
+    #[test]
+    fn flipped_outlines_land_where_kicad_puts_the_pads() {
+        let before = PadShapeAsPolygonResponse::decode(
+            include_bytes!(
+                "../../../copperpour-core/tests/fixtures/issue_261_flip_polygons_before_F_Cu.ipc.bin"
+            )
+            .as_slice(),
+        )
+        .unwrap();
+        let r1 = |bytes: &[u8]| {
+            kiapi::common::commands::GetItemsResponse::decode(bytes)
+                .unwrap()
+                .items
+                .iter()
+                .map(|item| {
+                    kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).unwrap()
+                })
+                .find(|footprint| footprint_reference(footprint) == "R1")
+                .unwrap()
+        };
+        let held = r1(include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_261_flip_footprints.ipc.bin"
+        ));
+        let flipped = r1(include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_261_flip_footprints_after.ipc.bin"
+        ));
+        let request = PoseRequest::Flip {
+            reference: "R1".to_string(),
+            kiid: kiid(&held.id),
+            layer: BoardLayer::BlBCu,
+        };
+        let pose = plan_poses(std::slice::from_ref(&held), &[request])
+            .unwrap()
+            .remove(0);
+        assert_eq!(
+            pose.target,
+            Pose {
+                layer: BoardLayer::try_from(flipped.layer).ok(),
+                ..Pose::held_by(&flipped)
+            }
+        );
+        assert_eq!(pose.target.rotation_deg, -45.0);
+        let axis_nm = pose.mirror_about_y_nm.unwrap();
+        let centre = |polygon: &kiapi::common::types::PolygonWithHoles| {
+            let ring = vertices(polygon);
+            let (xs, ys): (Vec<i64>, Vec<i64>) = ring.into_iter().unzip();
+            (
+                (xs.iter().min().unwrap() + xs.iter().max().unwrap()) / 2,
+                (ys.iter().min().unwrap() + ys.iter().max().unwrap()) / 2,
+            )
+        };
+        let pads: Vec<kiapi::board::types::Pad> = flipped
+            .definition
+            .unwrap()
+            .items
+            .iter()
+            .filter(|item| any_is(item, "kiapi.board.types.Pad"))
+            .map(|item| kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap())
+            .collect();
+        for pad in R1_PADS {
+            let at = pads
+                .iter()
+                .find(|held| held.id.as_ref().unwrap().value == pad)
+                .and_then(|held| held.position)
+                .unwrap();
+            let mut mirrored = outline(&before, pad);
+            mirror_polygon(&mut mirrored, axis_nm);
+            let (x, y) = centre(&mirrored);
+            assert!(
+                (x - at.x_nm).abs() <= 2 && (y - at.y_nm).abs() <= 2,
+                "pad {pad}: mirrored outline centred at ({x}, {y}), KiCad holds it at {at:?}"
+            );
+            // The test can tell the sides apart: the unflipped outline is not there.
+            let (_, y) = centre(&outline(&before, pad));
+            assert!((y - at.y_nm).abs() > 1_000_000, "pad {pad}");
+        }
+    }
+
     #[test]
     fn moved_outlines_match_kicads_own_at_the_planned_pose() {
         let before = PadShapeAsPolygonResponse::decode(
@@ -1814,6 +2115,7 @@ mod transform_evidence_tests {
             Pose {
                 position: vec2(110.0, 105.0),
                 rotation_deg: 90.0,
+                layer: None,
             }
         );
         assert_eq!(
@@ -1821,6 +2123,7 @@ mod transform_evidence_tests {
             Pose {
                 position: vec2(175.0, 90.0),
                 rotation_deg: 90.0,
+                layer: None,
             }
         );
     }
@@ -2039,6 +2342,46 @@ mod served_tests {
         ],
     };
 
+    /// R1 turned to 45° over a NET_C via and a B.Cu NET_C track that its
+    /// pads land on when flipped (`issue_261_flip.README.md`).
+    static FLIP_261: Capture = Capture {
+        board_name: "issue_261_flip.kicad_pcb",
+        board: include_str!("../../../copperpour-core/tests/fixtures/issue_261_flip.kicad_pcb"),
+        footprints: include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_footprints.ipc.bin"),
+        tracks: include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_tracks.ipc.bin"),
+        vias: include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_vias.ipc.bin"),
+        arcs: include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_arcs.ipc.bin"),
+        enabled_layers: include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_enabled_layers.ipc.bin"),
+        presence: include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_presence.ipc.bin"),
+        outlines: &[
+            (
+                BoardLayer::BlFCu,
+                include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_polygons_before_F_Cu.ipc.bin"),
+            ),
+        ],
+    };
+
+    /// The same board right after KiCad flipped R1 to B.Cu: R1 is held on
+    /// B.Cu, while its pads' outlines, on F.Cu and B.Cu alike, and the
+    /// presence KiCad answers are byte for byte those from before the flip
+    /// (`issue_261_flip.README.md`).
+    static FLIP_261_AFTER: Capture = Capture {
+        footprints: include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_261_flip_footprints_after.ipc.bin"
+        ),
+        outlines: &[
+            (
+                BoardLayer::BlFCu,
+                include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_polygons_before_F_Cu.ipc.bin"),
+            ),
+            (
+                BoardLayer::BlBCu,
+                include_bytes!("../../../copperpour-core/tests/fixtures/issue_261_flip_polygons_before_F_Cu.ipc.bin"),
+            ),
+        ],
+        ..FLIP_261
+    };
+
     // The four-layer board's NET_C copper on F.Cu, as KiCad names it.
     const VIA_F_TO_IN1_CU: &str = "ab6f8834-1aac-4fb7-b536-bb2b9e1d69cf";
     const F_CU_ARC: &str = "37d64abc-9509-4951-b192-03a717da9b67";
@@ -2150,6 +2493,14 @@ mod served_tests {
         capture: &Capture,
         answer: impl Fn(&prost_types::Any) -> Option<prost_types::Any> + Send + 'static,
     ) -> Kicad {
+        kicad_holding_store(capture, move |command, _| answer(command)).await
+    }
+
+    /// As [`kicad_holding`], `answer` also given the store.
+    async fn kicad_holding_store(
+        capture: &Capture,
+        answer: impl Fn(&prost_types::Any, &mut ItemStore) -> Option<prost_types::Any> + Send + 'static,
+    ) -> Kicad {
         let dir = tempfile::tempdir().unwrap();
         let board = dir.path().join(capture.board_name);
         std::fs::write(&board, capture.board).unwrap();
@@ -2162,9 +2513,9 @@ mod served_tests {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let log = sent.clone();
         let server = spawn_kicad_holding_items(&board, vec![], store.clone(), |_| {}, {
-            move |command, _| {
+            move |command, store| {
                 log.lock().unwrap().push(command_name(command));
-                answer(command)
+                answer(command, store)
             }
         });
         let handler = crate::test_handler(crate::tools::ServerConfig {
@@ -2678,6 +3029,11 @@ mod served_tests {
                 "alignment",
                 json!({ "references": ["R1"], "axis": "y", "value": 90.0 }),
             ),
+            (
+                "flip_component",
+                "footprint flip",
+                json!({ "reference": "R1", "layer": "B.Cu" }),
+            ),
         ] {
             let kicad = kicad_with(|command| {
                 if any_type_name(command) == "kiapi.board.commands.GetPadShapeAsPolygon" {
@@ -2693,11 +3049,13 @@ mod served_tests {
             let (is_error, body) = kicad.call(tool, arguments).await;
             assert!(is_error, "{tool}: {body:#}");
             assert!(reporter.captured().is_empty(), "{tool}: {body:#}");
+            // A flip's own refusals have always named the operation so.
+            let operation = if tool == "flip_component" { what } else { tool };
             kicad.assert_own_refusal(
                 &body,
                 what,
                 &reason,
-                json!({ "kind": "plan_blocked", "operation": tool, "reasons": [reason] }),
+                json!({ "kind": "plan_blocked", "operation": operation, "reasons": [reason] }),
                 &[],
             );
             kicad.assert_only_reads();
@@ -2832,6 +3190,33 @@ mod served_tests {
             not_run(&body);
             assert_eq!(body["placements"][0]["target"], target, "{tool}: {body:#}");
         }
+        let (is_error, body) = call(
+            "flip_component",
+            json!({ "reference": "R1", "layer": "B.Cu", "dry_run": true }),
+        )
+        .await;
+        assert!(!is_error, "{body:#}");
+        not_run(&body);
+        assert_eq!(
+            (&body["dry_run"], &body["changed"]),
+            (&json!(true), &json!(true))
+        );
+        // A flip the file path refuses is refused the same way in a dry run.
+        let reporter = crate::test_support::RecordingCaptureSink::install(&handler);
+        let missing = json!({ "reference": "R404", "layer": "B.Cu" });
+        let mut missing_dry_run = missing.clone();
+        missing_dry_run["dry_run"] = json!(true);
+        let (is_error, refused) = call("flip_component", missing_dry_run).await;
+        assert!(is_error, "{refused:#}");
+        assert_eq!(refused, call("flip_component", missing).await.1);
+        assert_eq!(refused["error"]["kind"], "invalid_argument", "{refused:#}");
+        assert_eq!(refused["error"]["field"], "reference", "{refused:#}");
+        assert!(
+            refused["message"].as_str().unwrap().contains("R404"),
+            "{refused:#}"
+        );
+        assert!(reporter.captured().is_empty(), "{refused:#}");
+
         assert_eq!(
             std::fs::read_to_string(&board).unwrap(),
             BOARD,
@@ -2854,11 +3239,18 @@ mod served_tests {
                 json!({ "reference": "R1", "rotation": 90.0 }),
             ),
             ("set_component_placements", r1_to(110.0, 95.0)),
+            (
+                "flip_component",
+                json!({ "reference": "R1", "layer": "B.Cu" }),
+            ),
         ] {
             let (is_error, body) = call(tool, arguments).await;
             assert!(!is_error, "{tool}: {body:#}");
             not_run(&body);
         }
+        assert!(std::fs::read_to_string(&board)
+            .unwrap()
+            .contains("(layer \"B.Cu\")\n\t\t(uuid \"10037c7b-af43-4fde-a3cd-11a43a5c9055\")"));
     }
 
     /// A dry run moving R1 to `(x, 90)` on the four-layer board, which puts
@@ -3807,6 +4199,16 @@ mod served_tests {
                 *item = pack_any(&footprint, "kiapi.board.types.FootprintInstance");
             }
         }
+        // With no layers listed, presence is not read as stale: a flip back
+        // is checked, not refused.
+        let (is_error, body) = kicad
+            .call(
+                "flip_component",
+                json!({ "reference": "R1", "layer": "F.Cu", "dry_run": true }),
+            )
+            .await;
+        assert!(!is_error, "{body:#}");
+        assert_eq!(body["copper_check"]["coverage"]["pad_count"], 2, "{body:#}");
         let (is_error, body) = kicad
             .call(
                 "move_component",
@@ -3842,6 +4244,437 @@ mod served_tests {
                     "item_net": "TF",
                 },
             ]),
+            "{body:#}"
+        );
+        kicad.assert_only_reads();
+    }
+
+    /// KiCad holding the #261 board, answering `FlipItems` as KiCad did:
+    /// the footprints become the ones it held after the flip.
+    async fn flip_261_kicad() -> Kicad {
+        const AFTER: &[u8] = include_bytes!(
+            "../../../copperpour-core/tests/fixtures/issue_261_flip_footprints_after.ipc.bin"
+        );
+        kicad_holding_store(&FLIP_261, |command, store| {
+            if any_type_name(command) != "kiapi.board.commands.FlipItems" {
+                return replay_from(&FLIP_261, command);
+            }
+            store.items = kiapi::common::commands::GetItemsResponse::decode(AFTER)
+                .unwrap()
+                .items;
+            let flipped = store
+                .items
+                .iter()
+                .find(|item| {
+                    let footprint =
+                        kiapi::board::types::FootprintInstance::decode(item.value.as_slice())
+                            .unwrap();
+                    super::footprint_reference(&footprint) == "R1"
+                })
+                .cloned();
+            Some(pack_any(
+                &board_commands::FlipItemsResponse {
+                    header: None,
+                    status: kiapi::common::types::ItemRequestStatus::IrsOk as i32,
+                    flipped_items: vec![board_commands::ItemFlipResult {
+                        status: Some(kiapi::common::commands::ItemStatus {
+                            code: kiapi::common::commands::ItemStatusCode::IscOk as i32,
+                            error_message: String::new(),
+                        }),
+                        item: flipped,
+                    }],
+                },
+                "kiapi.board.commands.FlipItemsResponse",
+            ))
+        })
+        .await
+    }
+
+    /// The (KIID, kind, net after) of each via and track KiCad re-netted
+    /// when it flipped R1 (`issue_261_flip.README.md`), read from its own
+    /// answers before and after the flip.
+    fn renetted_by_kicads_flip() -> Vec<(String, &'static str, String)> {
+        fn nets<M: Message + Default>(
+            bytes: &[u8],
+            id_net: impl Fn(&M) -> (String, String),
+        ) -> Vec<(String, String)> {
+            kiapi::common::commands::GetItemsResponse::decode(bytes)
+                .unwrap()
+                .items
+                .iter()
+                .map(|item| id_net(&M::decode(item.value.as_slice()).unwrap()))
+                .collect()
+        }
+        let via = |via: &kiapi::board::types::Via| {
+            (via.id.clone().unwrap().value, via.net.clone().unwrap().name)
+        };
+        let track = |track: &kiapi::board::types::Track| {
+            (
+                track.id.clone().unwrap().value,
+                track.net.clone().unwrap().name,
+            )
+        };
+        let mut renetted = Vec::new();
+        for (kind, before, after) in [
+            (
+                "via",
+                nets(FLIP_261.vias, via),
+                nets(
+                    include_bytes!(
+                        "../../../copperpour-core/tests/fixtures/issue_261_flip_vias_after.ipc.bin"
+                    ),
+                    via,
+                ),
+            ),
+            (
+                "track",
+                nets(FLIP_261.tracks, track),
+                nets(
+                    include_bytes!(
+                        "../../../copperpour-core/tests/fixtures/issue_261_flip_tracks_after.ipc.bin"
+                    ),
+                    track,
+                ),
+            ),
+        ] {
+            assert_eq!(before.len(), after.len());
+            for ((id, net), (id_after, net_after)) in before.into_iter().zip(after) {
+                assert_eq!(id, id_after);
+                if net != net_after {
+                    renetted.push((id, kind, net_after));
+                }
+            }
+        }
+        renetted
+    }
+
+    /// The (KIID, kind, pad net) of each conflict, each on B.Cu with NET_C
+    /// copper.
+    fn flip_conflicts(check: &Value) -> Vec<(String, &'static str, String)> {
+        check["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|conflict| {
+                assert_eq!(conflict["reference"], "R1", "{conflict}");
+                assert_eq!(conflict["layer"], "B.Cu", "{conflict}");
+                assert_eq!(conflict["item_net"], "NET_C", "{conflict}");
+                let kind = match conflict["item_kind"].as_str().unwrap() {
+                    "via" => "via",
+                    "track" => "track",
+                    other => panic!("{other}"),
+                };
+                (
+                    conflict["item_uuid"].as_str().unwrap().to_string(),
+                    kind,
+                    conflict["pad_net"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn held_layer(kicad: &Kicad, reference: &str) -> i32 {
+        let store = kicad.store.lock().unwrap();
+        store
+            .items
+            .iter()
+            .map(|item| {
+                kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).unwrap()
+            })
+            .find(|footprint| super::footprint_reference(footprint) == reference)
+            .unwrap()
+            .layer
+    }
+
+    /// Flipped to B.Cu, R1's pads land on the via and the track KiCad then
+    /// re-nets to their nets (#261): the flip is refused naming exactly
+    /// those, and only reads reach KiCad.
+    #[tokio::test]
+    async fn a_flip_onto_another_nets_copper_is_refused() {
+        let kicad = flip_261_kicad().await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
+        let (is_error, body) = kicad
+            .call(
+                "flip_component",
+                json!({ "reference": "R1", "layer": "B.Cu" }),
+            )
+            .await;
+        assert!(is_error, "{body:#}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body:#}");
+        assert_eq!(body["error"]["operation"], "flip_component", "{body:#}");
+        assert_eq!(
+            body["error"]["reasons"].as_array().map(Vec::len),
+            Some(2),
+            "{body:#}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("Nothing was moved"),
+            "{body:#}"
+        );
+        let mut found = flip_conflicts(&body["copper_check"]);
+        let mut renetted = renetted_by_kicads_flip();
+        found.sort();
+        renetted.sort();
+        assert_eq!(renetted.len(), 2);
+        assert_eq!(found, renetted, "{body:#}");
+        assert!(reporter.captured().is_empty(), "{body:#}");
+        kicad.assert_only_reads();
+        assert_eq!(
+            held_layer(&kicad, "R1"),
+            BoardLayer::BlFCu as i32,
+            "R1 was not flipped"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&kicad.board).unwrap(),
+            FLIP_261.board
+        );
+    }
+
+    /// A dry run reports the same check and R1's held and flipped pose, and
+    /// flips nothing; allowed, the conflicts are flipped onto and reported.
+    #[tokio::test]
+    async fn a_flip_dry_runs_and_applies_allowed_conflicts() {
+        let kicad = flip_261_kicad().await;
+        let (is_error, body) = kicad
+            .call(
+                "flip_component",
+                json!({ "reference": "R1", "layer": "B.Cu", "dry_run": true }),
+            )
+            .await;
+        assert!(!is_error, "{body:#}");
+        assert_eq!(body["dry_run"], true, "{body:#}");
+        assert_eq!(body["copper_check"]["conflict_count"], 2, "{body:#}");
+        assert_eq!(body["copper_check"]["coverage"]["layers"], json!(["B.Cu"]));
+        assert_eq!(
+            body["placements"],
+            json!([{
+                "reference": "R1",
+                "current": { "x": 110.0, "y": 95.0, "rotation": 45.0, "layer": "F.Cu" },
+                "target": { "x": 110.0, "y": 95.0, "rotation": -45.0, "layer": "B.Cu" },
+            }]),
+            "{body:#}"
+        );
+        kicad.assert_only_reads();
+
+        let (is_error, body) = kicad
+            .call(
+                "flip_component",
+                json!({ "reference": "R1", "layer": "B.Cu", "allow_copper_conflicts": true }),
+            )
+            .await;
+        assert!(!is_error, "{body:#}");
+        assert!(kicad.sent("FlipItems"));
+        assert_eq!(held_layer(&kicad, "R1"), BoardLayer::BlBCu as i32);
+        assert_eq!(body["layer"], "B.Cu", "{body:#}");
+        assert_eq!(body["copper_check"]["conflict_count"], 2, "{body:#}");
+        assert!(
+            body["warning"]
+                .as_str()
+                .unwrap()
+                .contains("allow_copper_conflicts"),
+            "{body:#}"
+        );
+    }
+
+    /// A footprint already on the requested side does not move, so its pads
+    /// are not tested where a flip would put them.
+    #[tokio::test]
+    async fn a_footprint_already_on_the_side_is_not_checked() {
+        let kicad = flip_261_kicad().await;
+        let (is_error, body) = kicad
+            .call(
+                "flip_component",
+                json!({ "reference": "R1", "layer": "F.Cu" }),
+            )
+            .await;
+        assert!(!is_error, "{body:#}");
+        assert_eq!(body["already_on_layer"], true, "{body:#}");
+        assert_eq!(body["copper_check"]["status"], "clear", "{body:#}");
+        assert_eq!(body["copper_check"]["coverage"]["pad_count"], 0, "{body:#}");
+        assert!(!kicad.sent("FlipItems"));
+    }
+
+    /// R1 just flipped to B.Cu: KiCad holds it there, but still answers its
+    /// pads' outlines as before the flip, byte for byte
+    /// (`issue_261_flip.README.md`), and the outlines miss the pads. Here its
+    /// pads have copper on both sides and presence is answered as fresh, so
+    /// only the outlines show it, as for a through-hole pad.
+    async fn after_flip_with_two_sided_pads() -> Kicad {
+        let kicad = kicad_holding(&FLIP_261_AFTER, |command| {
+            if any_type_name(command) == "kiapi.board.commands.CheckPadstackPresenceOnLayers" {
+                let request =
+                    board_commands::CheckPadstackPresenceOnLayers::decode(command.value.as_slice())
+                        .unwrap();
+                let entries = request
+                    .items
+                    .iter()
+                    .flat_map(|item| {
+                        request
+                            .layers
+                            .iter()
+                            .map(|&layer| board_commands::PadstackPresenceEntry {
+                                item: Some(item.clone()),
+                                layer,
+                                presence: board_commands::PadstackPresence::PspPresent as i32,
+                            })
+                    })
+                    .collect();
+                return Some(pack_any(
+                    &board_commands::PadstackPresenceResponse { entries },
+                    "kiapi.board.commands.PadstackPresenceResponse",
+                ));
+            }
+            replay_from(&FLIP_261_AFTER, command)
+        })
+        .await;
+        edit_r1_pads(&kicad, |pad| {
+            pad.pad_stack.as_mut().unwrap().layers =
+                vec![BoardLayer::BlFCu as i32, BoardLayer::BlBCu as i32];
+        });
+        kicad
+    }
+
+    /// Change every pad of the footprints KiCad holds.
+    fn edit_r1_pads(kicad: &Kicad, edit: impl Fn(&mut kiapi::board::types::Pad)) {
+        for item in &mut kicad.store.lock().unwrap().items {
+            let mut footprint =
+                kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).unwrap();
+            for def_item in &mut footprint.definition.as_mut().unwrap().items {
+                if any_type_name(def_item) != "kiapi.board.types.Pad" {
+                    continue;
+                }
+                let mut pad = kiapi::board::types::Pad::decode(def_item.value.as_slice()).unwrap();
+                edit(&mut pad);
+                *def_item = pack_any(&pad, "kiapi.board.types.Pad");
+            }
+            *item = pack_any(&footprint, "kiapi.board.types.FootprintInstance");
+        }
+    }
+
+    /// The refusal a second flip of R1 gets when KiCad's answers for its pad
+    /// 1 on `layer` are those from before the first flip.
+    fn assert_stale_flip_refused(kicad: &Kicad, body: &Value, layer: &str) {
+        let reason = format!(
+            "the copper check could not complete, so nothing was moved: KiCad still answers R1 \
+             pad 1 on {layer} as before an earlier flip, so where this flip puts it cannot be \
+             read; save the board and reopen it in KiCad, then flip again"
+        );
+        kicad.assert_own_refusal(
+            body,
+            "footprint flip",
+            &reason,
+            json!({ "kind": "plan_blocked", "operation": "footprint flip", "reasons": [reason] }),
+            &[],
+        );
+        kicad.assert_only_reads();
+    }
+
+    /// The stale outlines alone refuse flipping R1 back, before any commit,
+    /// even with conflicts allowed.
+    #[tokio::test]
+    async fn a_second_flip_on_stale_outlines_is_refused() {
+        let kicad = after_flip_with_two_sided_pads().await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
+        let (is_error, body) = kicad
+            .call(
+                "flip_component",
+                json!({ "reference": "R1", "layer": "F.Cu", "allow_copper_conflicts": true }),
+            )
+            .await;
+        assert!(is_error, "{body:#}");
+        assert!(reporter.captured().is_empty(), "{body:#}");
+        assert_stale_flip_refused(&kicad, &body, "F.Cu");
+    }
+
+    /// Flipped at 0°, R1's pads land where they were (`issue_1287_flip.README.md`),
+    /// so its stale outlines still cover them; KiCad's stale presence, which
+    /// contradicts the pads' layers, still shows flipping back cannot be
+    /// checked.
+    #[tokio::test]
+    async fn a_second_flip_on_stale_presence_is_refused() {
+        let kicad = flipped_kicad().await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
+        let (is_error, body) = kicad
+            .call(
+                "flip_component",
+                json!({ "reference": "R1", "layer": "F.Cu" }),
+            )
+            .await;
+        assert!(is_error, "{body:#}");
+        assert!(reporter.captured().is_empty(), "{body:#}");
+        assert_stale_flip_refused(&kicad, &body, "B.Cu");
+    }
+
+    /// A pad whose copper is drawn off its centre need not cover its own
+    /// position, so its outline is not read as stale: the flip is checked.
+    #[tokio::test]
+    async fn an_off_centre_pad_is_not_read_as_stale() {
+        let kicad = after_flip_with_two_sided_pads().await;
+        edit_r1_pads(&kicad, |pad| {
+            for layer in &mut pad.pad_stack.as_mut().unwrap().copper_layers {
+                layer.offset = Some(kiapi::common::types::Vector2 {
+                    x_nm: 0,
+                    y_nm: 1_000_000,
+                });
+            }
+        });
+        let (is_error, body) = kicad
+            .call(
+                "flip_component",
+                json!({ "reference": "R1", "layer": "F.Cu", "dry_run": true }),
+            )
+            .await;
+        assert!(!is_error, "{body:#}");
+        assert_eq!(body["copper_check"]["coverage"]["pad_count"], 2, "{body:#}");
+        kicad.assert_only_reads();
+    }
+
+    #[tokio::test]
+    async fn a_flip_checks_the_footprint_its_kiid_pins() {
+        let kicad = layers_kicad().await;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
+        let (is_error, body) = kicad
+            .call(
+                "flip_component",
+                json!({ "reference": "R4", "layer": "B.Cu" }),
+            )
+            .await;
+        assert!(is_error, "{body:#}");
+        assert_eq!(body["error"]["kind"], "ambiguous_target", "{body:#}");
+        assert_eq!(
+            body["error"]["candidates"],
+            json!([
+                "2993f792-3538-491c-8562-7f4ddf1bda89",
+                "6ea2d124-a80b-4cd3-8c60-41f694f347ef"
+            ]),
+            "{body:#}"
+        );
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("flip_component refused"),
+            "{body:#}"
+        );
+        assert!(reporter.captured().is_empty(), "{body:#}");
+        let (is_error, body) = kicad
+            .call(
+                "flip_component",
+                json!({
+                    "reference": "R4",
+                    "kiid": "6ea2d124-a80b-4cd3-8c60-41f694f347ef",
+                    "layer": "B.Cu",
+                    "dry_run": true,
+                }),
+            )
+            .await;
+        assert!(!is_error, "{body:#}");
+        assert_eq!(
+            body["placements"][0]["current"],
+            json!({ "x": 125.0, "y": 110.0, "rotation": 0.0, "layer": "F.Cu" }),
             "{body:#}"
         );
         kicad.assert_only_reads();

@@ -392,7 +392,7 @@ async fn missing_board_reports_file_not_found_across_closed_board_placement_tool
     let missing = tmp.path().join("does-not-exist.kicad_pcb");
     let expected_path = missing.display().to_string();
 
-    let cases: [(&str, serde_json::Value); 6] = [
+    let cases: [(&str, serde_json::Value); 7] = [
         (
             "move_component",
             json!({ "board": missing, "reference": "R1", "x": 10.0, "y": 20.0 }),
@@ -415,6 +415,10 @@ async fn missing_board_reports_file_not_found_across_closed_board_placement_tool
         (
             "flip_component",
             json!({ "board": missing, "reference": "R1", "layer": "B.Cu" }),
+        ),
+        (
+            "flip_component",
+            json!({ "board": missing, "reference": "R1", "layer": "B.Cu", "dry_run": true }),
         ),
         (
             "place_component",

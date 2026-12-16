@@ -234,19 +234,39 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              newer, this uses KiCad's own native FlipItems IPC command — the same transform the \
              GUI's F key performs, including 3D-model offset/rotation — inside one KiCad undo \
              step. Older or unsupported KiCad reachable over IPC returns an explicit \
-             unsupported_capability error rather than falling back to the file. Only when no \
+             unsupported_capability error when it comes to apply the flip, after the copper \
+             check below, rather than falling back to the file. Only when no \
              live KiCad holds this board does it fall back to a guarded closed-board file edit, \
              which flips supported geometry with revision checks and refuses any footprint whose \
              3D model would need a transform the file path cannot perform. Optional kiid pins \
              one footprint: without it, a reference several footprints share (such as 'REF**') \
-             is refused as ambiguous_target naming each KIID.",
+             is refused as ambiguous_target naming each KIID. On a live board it first checks \
+             that no flipped pad, mirrored onto the other side, would overlap a via, track or arc \
+             of another net (overlap only, not clearance; zones and other footprints' pads are \
+             not checked) and refuses as plan_blocked, flipping nothing, if one would. \
+             allow_copper_conflicts applies anyway; dry_run only reports. When KiCad still answers \
+             a pad as before an earlier flip (its padstack presence contradicts its layers, or \
+             its outline misses the pad), until the board is reopened, the flip cannot be checked \
+             and is refused as plan_blocked. The closed-file path cannot run the check and reports \
+             copper_check.status not_run; its dry run reports whether the flip would change the \
+             file and writes nothing.",
             json!({
                 "type": "object",
                 "properties": {
                     "board":     { "type": "string" },
                     "reference": { "type": "string" },
                     "layer":     { "type": "string", "enum": ["F.Cu", "B.Cu"] },
-                    "kiid":      { "type": "string", "description": "Exact footprint KIID (UUID) to pin one instance or disambiguate duplicate references (optional)" }
+                    "kiid":      { "type": "string", "description": "Exact footprint KIID (UUID) to pin one instance or disambiguate duplicate references (optional)" },
+                    "dry_run": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Report the copper check and the footprint's current and flipped pose without flipping it. With no live KiCad holding the board, report whether the flip would change the file and that the check did not run; nothing is written. Default false."
+                    },
+                    "allow_copper_conflicts": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": pcb_copper_check::ALLOW_COPPER_CONFLICTS_DESCRIPTION
+                    }
                 },
                 "required": ["board", "reference", "layer"]
             }),

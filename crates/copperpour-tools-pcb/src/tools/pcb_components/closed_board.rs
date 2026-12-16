@@ -301,6 +301,35 @@ pub(super) fn closed_board_dry_run(
     }
 }
 
+/// A `flip_component` dry run on a board no live KiCad holds: the flip is
+/// prepared, so a refusal is the one the flip itself gives, and nothing is
+/// written. The copper check cannot run here.
+pub(super) fn closed_board_flip_dry_run(
+    board_path: &Path,
+    reference: &str,
+    kiid: Option<&str>,
+    target_layer: &str,
+    reason: &NoLiveBoard,
+) -> anyhow::Result<CallToolResult> {
+    let changed = read_consistent(board_path)
+        .map_err(|error| ClosedBoardError::Io(error.into()))
+        .and_then(|content| {
+            prepare_closed_board_footprint_side(&content, reference, kiid, target_layer)
+        });
+    match changed {
+        Ok((_, changed)) => Ok(CallToolResult::json(&json!({
+            "dry_run": true,
+            "reference": reference,
+            "layer": target_layer,
+            "changed": changed,
+            "source": "file",
+            "fallback_reason": reason.evidence(),
+            "copper_check": pcb_copper_check::not_run_on_closed_board()
+        }))),
+        Err(error) => error.into_result(board_path),
+    }
+}
+
 pub(super) fn prepare_closed_board_footprint_update(
     content: &str,
     reference: &str,

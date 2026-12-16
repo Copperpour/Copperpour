@@ -2545,3 +2545,101 @@ async fn footprint_mismatch_drc_arguments_pass_served_schema_gate() {
         "live refresh test must filter DRC to lib_footprint_mismatch"
     );
 }
+
+/// `flip_component`'s copper check against a real KiCad (#261), on
+/// `issue_261_flip.kicad_pcb`: flipped to B.Cu, R1's pads land on a NET_C via
+/// and a NET_C B.Cu track, which KiCad gives the pads' nets. The flip is
+/// refused and a dry run reports, both leaving every net and R1's side as
+/// they were; allowed, KiCad flips R1 and re-nets exactly the reported
+/// copper, each item to its pad's net.
+#[test]
+#[ignore = "requires a running KiCad GUI with the disposable issue_261_flip board open"]
+fn flip_component_refuses_pads_kicad_would_renet_copper_under() {
+    let board = test_env("LIVE_KICAD_BOARD")
+        .expect("COPPERPOUR_LIVE_KICAD_BOARD must name the disposable open board");
+    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let ipc = KiCadIpcClient::new(&socket);
+    let ready = (0..100).any(|_| {
+        if ipc.ping().unwrap_or(false) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        false
+    });
+    assert!(ready, "KiCad IPC socket never became ready");
+    let mut mcp = McpProcess::spawn(&socket);
+    mcp.tool("load_toolset", json!({"name": "pcb_components"}));
+    mcp.tool("load_toolset", json!({"name": "pcb_routing"}));
+
+    // Every via's and track's net by UUID, and R1's side, as KiCad holds them.
+    let held = |mcp: &mut McpProcess| {
+        let mut nets = std::collections::BTreeMap::new();
+        for (tool, key) in [("query_vias", "vias"), ("query_traces", "traces")] {
+            let body = tool_body(&mcp.tool(tool, json!({"board": board})));
+            for item in body[key].as_array().unwrap() {
+                nets.insert(
+                    item["uuid"].as_str().unwrap().to_string(),
+                    item["net"].as_str().unwrap().to_string(),
+                );
+            }
+        }
+        let r1 = tool_body(&mcp.tool(
+            "get_component_pads",
+            json!({"board": board, "reference": "R1", "board_source": "live"}),
+        ));
+        (
+            nets,
+            r1["pads"][0]["layers"][0].as_str().unwrap().to_string(),
+        )
+    };
+    let before = held(&mut mcp);
+    assert_eq!(before.1, "F.Cu");
+    assert!(before.0.values().all(|net| net == "NET_C"), "{before:?}");
+
+    let refused = mcp.request(
+        "tools/call",
+        json!({"name": "flip_component", "arguments": {"board": board, "reference": "R1", "layer": "B.Cu"}}),
+    );
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let refusal = tool_body(&refused["result"]);
+    assert_eq!(refusal["error"]["kind"], "plan_blocked", "{refusal}");
+    assert!(
+        refusal["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("Nothing was moved")),
+        "{refusal}"
+    );
+    assert_eq!(held(&mut mcp), before, "a refused flip changed the board");
+
+    let dry_run = tool_body(&mcp.tool(
+        "flip_component",
+        json!({"board": board, "reference": "R1", "layer": "B.Cu", "dry_run": true}),
+    ));
+    assert_eq!(dry_run["copper_check"], refusal["copper_check"]);
+    assert_eq!(held(&mut mcp), before, "a dry run changed the board");
+
+    let flipped = tool_body(&mcp.tool(
+        "flip_component",
+        json!({"board": board, "reference": "R1", "layer": "B.Cu", "allow_copper_conflicts": true}),
+    ));
+    assert_eq!(flipped["layer"], "B.Cu", "{flipped}");
+    let (after, side) = held(&mut mcp);
+    assert_eq!(side, "B.Cu");
+    let reported: std::collections::BTreeMap<String, String> = flipped["copper_check"]["conflicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|conflict| {
+            (
+                conflict["item_uuid"].as_str().unwrap().to_string(),
+                conflict["pad_net"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let renetted: std::collections::BTreeMap<String, String> = after
+        .into_iter()
+        .filter(|(uuid, net)| before.0[uuid] != *net)
+        .collect();
+    assert_eq!(renetted.len(), 2, "{flipped}");
+    assert_eq!(reported, renetted, "{flipped}");
+}
