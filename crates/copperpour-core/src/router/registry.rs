@@ -150,7 +150,7 @@ pub static ALL_TOOLSETS: &[ToolsetMeta] = &[
     },
     ToolsetMeta {
         name: "library_maintenance",
-        description: "Maintain symbol and footprint libraries as a whole: upgrade a library's file format with kicad-cli, replacing files only when their content is kept, rename library symbols and footprints, edit a library footprint's rule areas, derive a symbol from another, copy a symbol into a library, change several pins of a library symbol in one write, remove one pin, edit a library symbol's graphics, and remove symbol or footprint library table entries",
+        description: "Maintain symbol and footprint libraries as a whole: upgrade a library's file format with kicad-cli, replacing files only when their content is kept, rename library symbols and footprints, delete a library footprint, edit a library footprint's rule areas, derive a symbol from another, copy a symbol into a library, change several pins of a library symbol in one write, remove one pin, edit a library symbol's graphics, and remove symbol or footprint library table entries",
         category: "library",
     },
     ToolsetMeta {

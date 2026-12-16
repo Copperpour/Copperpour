@@ -1,5 +1,6 @@
 //! Library, symbol, footprint, pad, solder-margin, and 3D model tool modules.
 
+pub(crate) mod footprint_delete;
 pub mod footprint_field_placements;
 pub mod footprint_graphics;
 pub mod footprint_kicad10;

@@ -32,8 +32,9 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          becomes NEW_NAME.kicad_mod with the new name inside, and the Value changes too when \
          it equals the old name. Refuses a name already in the library, including one that \
          differs only in case, since both would be one file on a case-insensitive filesystem; \
-         a rename that changes only the case of the same footprint requires a regular file. Only this \
-         library changes: symbols whose Footprint field names the footprint, and footprints \
+         a rename that changes only the case of the same footprint requires a regular file. Waits \
+         while another rename_footprint or delete_footprint call works on the same library. Only \
+         this library changes: symbols whose Footprint field names the footprint, and footprints \
          placed on boards, keep the old library id, as in KiCad.",
         json!({
             "type": "object",
@@ -90,6 +91,10 @@ async fn handle_rename_footprint<F: crate::tools::ContextFlavor>(
         ));
     }
 
+    // Until the old file is removed, no delete_footprint or other rename in
+    // this library runs: the new file is the footprint's only copy once the
+    // old one is gone, and a finishing call relies on it.
+    let _library_lock = copperpour_sexp::lock_folder_exclusive(&library)?;
     let names = footprint_names(&library)?;
     let old_path = library.join(format!("{old_name}.kicad_mod"));
     let new_path = library.join(format!("{new_name}.kicad_mod"));
@@ -206,6 +211,16 @@ fn remove_old(
         Err(SexpError::Conflict { path }) => {
             match copperpour_sexp::remove_if_unchanged(new_path, &renamed.text) {
                 Ok(()) => Ok(super::revision_conflict_result(&path, OPERATION)),
+                Err(SexpError::ReadbackMismatch { .. }) => Ok(super::mutation_outcome_uncertain(
+                    new_path,
+                    OPERATION,
+                    format!(
+                        "'{old_name}' changed after rename_footprint read it, so the new file \
+                         '{new_name}.kicad_mod' it had written was removed again, but the \
+                         directory sync after that failed; '{old_name}.kicad_mod' is kept as \
+                         saved, and nothing is renamed"
+                    ),
+                )),
                 Err(error) => Ok(super::mutation_outcome_uncertain(
                     new_path,
                     OPERATION,
@@ -217,6 +232,16 @@ fn remove_old(
                 )),
             }
         }
+        // Renamed, but whether the removal of the old file is durable is not known.
+        Err(SexpError::ReadbackMismatch { .. }) => Ok(super::mutation_outcome_uncertain(
+            old_path,
+            OPERATION,
+            format!(
+                "'{new_name}.kicad_mod' is written and '{old_name}.kicad_mod' was removed, but \
+                 the directory sync after the removal failed, so whether it is durable is not \
+                 known; list the library to check"
+            ),
+        )),
         Err(error) => Ok(super::mutation_outcome_uncertain(
             old_path,
             OPERATION,
@@ -445,11 +470,11 @@ fn shown(character: char) -> String {
 }
 
 /// Whether two names are one file on a case-insensitive filesystem.
-fn same_ignoring_case(a: &str, b: &str) -> bool {
+pub(super) fn same_ignoring_case(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-fn is_pretty(path: &Path) -> bool {
+pub(super) fn is_pretty(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {

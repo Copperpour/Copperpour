@@ -24,8 +24,8 @@ load_toolset('library')    # search_symbols, search_footprints, create_symbol, c
                            # set_footprint_models, get_footprint_info, register_symbol_library,
                            # register_footprint_library, get_symbol_info,
                            # set_symbol_properties
-load_toolset('library_maintenance') # upgrade_library, rename_footprint, rename_symbol,
-                                    # set_footprint_rule_areas, edit_symbol_pins,
+load_toolset('library_maintenance') # upgrade_library, rename_footprint, delete_footprint,
+                                    # rename_symbol, set_footprint_rule_areas, edit_symbol_pins,
                                     # delete_symbol_pin, set_symbol_graphics,
                                     # derive_symbol, copy_symbol
 load_toolset('pcb_components') # update_footprints_from_library for placed instances
@@ -734,6 +734,15 @@ it equals the old name. It refuses a name already in the library, including one 
 differs only in case. Symbols whose Footprint field names the old footprint keep it, as
 in KiCad: update them with `set_symbol_properties(footprint=…)`. Footprints placed on
 boards keep the old library id until they are changed from the library.
+
+### Delete a Library Footprint
+
+`delete_footprint(library_path, footprint_name)`, in the `library_maintenance` toolset,
+removes a footprint's `.kicad_mod` file from its `.pretty` library, as KiCad's footprint
+editor does. The name must match exactly, case included. Like KiCad, it does not look for
+users: symbols whose Footprint field names the footprint, and footprints placed on boards,
+keep that library id, which then no longer resolves. Point those symbols at the
+replacement with `set_symbol_properties(footprint=…)` first.
 
 ### Rename a Library Symbol
 

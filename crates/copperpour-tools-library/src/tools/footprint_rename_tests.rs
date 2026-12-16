@@ -259,6 +259,87 @@ async fn a_footprint_saved_during_the_rename_is_left_and_nothing_renamed() {
     assert_eq!(files(&library), [(format!("{OLD}.kicad_mod"), saved)]);
 }
 
+/// The old file changed after it was read, and the new file is taken back,
+/// but the directory sync after that fails: whether the new file's removal is
+/// durable is not known, so the outcome is uncertain, not a conflict. The old
+/// file is left as the other program saved it.
+#[tokio::test]
+async fn a_sync_failure_after_taking_the_new_file_back_is_uncertain() {
+    let (_dir, library) = library(&[(OLD, SOURCE)]);
+    let saved = SOURCE.replace("(layer \"F.Cu\")", "(layer \"B.Cu\")");
+    copperpour_sexp::writer::test_hooks::save_before_compare(
+        &library.join(format!("{OLD}.kicad_mod")),
+        saved.clone(),
+    );
+    copperpour_sexp::writer::test_hooks::fail_directory_sync_after_replace(
+        &library.join(format!("{NEW}.kicad_mod")),
+    );
+    let (is_error, body) = rename(&library, OLD, NEW).await;
+    assert!(is_error, "{body}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body}"
+    );
+    assert!(
+        body.to_string()
+            .contains("the directory sync after that failed"),
+        "{body}"
+    );
+    assert_eq!(files(&library), [(format!("{OLD}.kicad_mod"), saved)]);
+}
+
+/// While another `rename_footprint` or `delete_footprint` call holds the
+/// library, a rename waits and writes nothing, so a delete cannot remove its
+/// new file before it has removed the old one; once released, it completes.
+#[test]
+fn a_rename_waits_for_another_call_on_the_library() {
+    let (_dir, library) = library(&[(OLD, SOURCE)]);
+    let held = copperpour_sexp::lock_folder_exclusive(&library).unwrap();
+    let waiting = library.clone();
+    let call = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(rename(&waiting, OLD, NEW))
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        !call.is_finished(),
+        "the rename did not wait for the library"
+    );
+    assert_eq!(
+        files(&library),
+        [(format!("{OLD}.kicad_mod"), SOURCE.to_string())]
+    );
+    drop(held);
+    let (is_error, body) = call.join().unwrap();
+    assert!(!is_error, "{body}");
+    assert_eq!(files(&library).len(), 1);
+    assert!(library.join(format!("{NEW}.kicad_mod")).is_file());
+}
+
+/// A directory sync that fails after the old file is removed leaves the
+/// rename done but its durability unknown: the answer says the old file was
+/// removed, and does not ask for a call that would only refuse the old name.
+#[tokio::test]
+async fn a_sync_failure_after_the_old_file_is_removed_is_uncertain() {
+    let (_dir, library) = library(&[(OLD, SOURCE)]);
+    copperpour_sexp::writer::test_hooks::fail_directory_sync_after_replace(
+        &library.join(format!("{OLD}.kicad_mod")),
+    );
+    let (is_error, body) = rename(&library, OLD, NEW).await;
+    assert!(is_error, "{body}");
+    assert_eq!(
+        body["error"]["kind"], "mutation_outcome_uncertain",
+        "{body}"
+    );
+    let text = body.to_string();
+    assert!(text.contains("was removed"), "{body}");
+    assert!(!text.contains("again to finish"), "{body}");
+    assert_eq!(files(&library).len(), 1);
+    assert!(library.join(format!("{NEW}.kicad_mod")).is_file());
+}
+
 /// A rename that stopped after writing the new file is finished by the next
 /// call, which removes the old file.
 #[tokio::test]

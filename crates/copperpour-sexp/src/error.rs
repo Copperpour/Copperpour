@@ -87,13 +87,13 @@ pub enum SexpError {
         reason: String,
     },
 
-    /// The write replaced the document, but a directory sync or readback
-    /// could not establish the saved result.
+    /// The write replaced the document, or `remove_if_unchanged` removed it,
+    /// but a directory sync or readback could not establish the result.
     ///
-    /// Unlike [`SexpError::Conflict`], the file was replaced, so this is an
-    /// uncertain outcome, never a refusal: tools report it as
+    /// Unlike [`SexpError::Conflict`], the file was replaced or removed, so
+    /// this is an uncertain outcome, never a refusal: tools report it as
     /// `mutation_outcome_uncertain`.
-    #[error("readback mismatch: {path} was replaced but could not be verified")]
+    #[error("readback mismatch: {path} was replaced or removed but could not be verified")]
     ReadbackMismatch { path: PathBuf },
 
     /// KiCad owns, or may still own, the design document through its sibling

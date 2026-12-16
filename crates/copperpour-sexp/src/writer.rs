@@ -398,7 +398,9 @@ pub fn write_atomic_if_unchanged(
 /// Failure to read the file, including a missing file, is an I/O error.
 ///
 /// `Conflict` means the file changed after the caller read it, and nothing
-/// was deleted.
+/// was deleted. `ReadbackMismatch` means the file was deleted but the
+/// directory sync after it failed, so whether the removal is durable is not
+/// known.
 pub fn remove_if_unchanged(path: &Path, expected: &str) -> Result<(), SexpError> {
     let _lock = lock_document_exclusive(path)?;
 
@@ -411,7 +413,12 @@ pub fn remove_if_unchanged(path: &Path, expected: &str) -> Result<(), SexpError>
         });
     }
     std::fs::remove_file(path)?;
-    sync_parent_directory(parent_directory(path))
+    let removed = |_: SexpError| SexpError::ReadbackMismatch {
+        path: path.to_path_buf(),
+    };
+    #[cfg(any(test, feature = "test-hooks"))]
+    test_hooks::check_after_publish(path).map_err(removed)?;
+    sync_parent_directory(parent_directory(path)).map_err(removed)
 }
 
 /// `ReadbackMismatch` unless `path` holds `written`, read after the rename
@@ -441,6 +448,7 @@ pub mod test_hooks {
     enum Moment {
         AfterReplace,
         BeforeCompare,
+        RemoveBeforeCompare,
         BeforeReplace,
         BeforeFinalCheck,
         RemoveBeforeFinalCheck,
@@ -480,6 +488,12 @@ pub mod test_hooks {
     /// that write compares the file with what its caller read.
     pub fn save_before_compare(path: &Path, content: impl Into<String>) {
         arm(path, Moment::BeforeCompare, content.into().into_bytes());
+    }
+
+    /// Delete `path` once the next write holds its lock, before that write
+    /// compares the file with what its caller read.
+    pub fn remove_before_compare(path: &Path) {
+        arm(path, Moment::RemoveBeforeCompare, Vec::new());
     }
 
     /// Create `path`'s KiCad editor lock file with `content` right before the
@@ -542,6 +556,9 @@ pub mod test_hooks {
 
     pub(super) fn run_before_compare(path: &Path) {
         run_at(path, Moment::BeforeCompare);
+        if take(path, Moment::RemoveBeforeCompare).is_some() {
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     pub(super) fn run_before_replace(path: &Path) {
@@ -659,6 +676,22 @@ impl Drop for ExclusiveDocumentLock {
             }
         });
     }
+}
+
+/// Copperpour's cooperative lock on a folder, held by this thread until drop.
+pub struct FolderLock {
+    _lock: ExclusiveDocumentLock,
+}
+
+/// Take Copperpour's exclusive lock on `folder`, waiting while another call
+/// holds it. A change to several files of one folder, such as a footprint
+/// library's rename or delete, holds it from its first read to its last write,
+/// so that two such calls do not interleave their files. The documents in the
+/// folder keep their own locks, which this neither takes nor blocks.
+pub fn lock_folder_exclusive(folder: &Path) -> Result<FolderLock, SexpError> {
+    Ok(FolderLock {
+        _lock: lock_document_exclusive(&folder.canonicalize()?)?,
+    })
 }
 
 pub(crate) fn lock_document_exclusive(path: &Path) -> Result<ExclusiveDocumentLock, SexpError> {
@@ -1705,6 +1738,50 @@ mod tests {
             remove_if_unchanged(&path, "anything"),
             Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound
         ));
+    }
+
+    /// A directory sync that fails once the file is gone is a
+    /// `ReadbackMismatch`, as after a replacement: the removal happened, but
+    /// whether it is durable is not known.
+    #[test]
+    fn a_sync_failure_after_a_removal_is_a_readback_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("R.kicad_mod");
+        std::fs::write(&path, "(footprint \"R\")").unwrap();
+        // The production sync itself fails, not the test hook before it.
+        FAIL_DIRECTORY_SYNC_AFTER.with(|remaining| remaining.set(Some(0)));
+        let error = remove_if_unchanged(&path, "(footprint \"R\")").unwrap_err();
+        assert!(
+            matches!(&error, SexpError::ReadbackMismatch { path: reported } if *reported == path),
+            "{error:?}"
+        );
+        assert!(!path.exists());
+    }
+
+    /// A folder lock is granted to one holder at a time, and again on drop.
+    #[test]
+    fn a_folder_lock_waits_for_its_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Library.pretty");
+        std::fs::create_dir(&folder).unwrap();
+        let held = lock_folder_exclusive(&folder).unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        let waiting = folder.clone();
+        let other = std::thread::spawn(move || {
+            let _lock = lock_folder_exclusive(&waiting).unwrap();
+            sent.send(()).unwrap();
+        });
+        assert!(
+            received
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
+            "a second holder was let in"
+        );
+        drop(held);
+        assert!(received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .is_ok());
+        other.join().unwrap();
     }
 
     /// A write that resolves its document's owners reads that document while
