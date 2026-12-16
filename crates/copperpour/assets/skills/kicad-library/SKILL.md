@@ -461,6 +461,8 @@ create_footprint(
   pads. It writes the KiCad 10 format KiCad's own footprint editor writes.
 - For back-only copper pads, `create_footprint` draws on `B.CrtYd`, `B.SilkS`,
   and `B.Fab` and mirrors Reference on `B.SilkS` and Value on `B.Fab`.
+- For parts without polarity (resistors, capacitors), pass `pin1_mark=false`:
+  the fab outline is then a plain rectangle and the silk has no pin-1 dot.
 
 ### Footprint Layers
 

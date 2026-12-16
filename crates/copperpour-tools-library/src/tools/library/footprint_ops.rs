@@ -465,8 +465,9 @@ impl FootprintLayers {
     }
 }
 
-/// Build the courtyard, silkscreen, fab outline and pin-1 marker (silk dot +
-/// fab chamfer) for a footprint from its pads and, when given, its body (#711):
+/// Build the courtyard, silkscreen, fab outline and, unless `pin1_mark` is
+/// false, pin-1 marker (silk dot + fab chamfer) for a footprint from its pads
+/// and, when given, its body (#711):
 /// with a body, the courtyard goes around the pads and the body, and the silk
 /// runs `SILK_BODY_OFFSET` outside the body, broken where it would come closer
 /// than `SILK_PAD_CLEARANCE` to a pad. Without one, both follow the pad envelope.
@@ -579,7 +580,12 @@ pub fn build_footprint_graphics(
     // pads — fab is a documentation layer, not subject to silk-over-pad rules.
     let (fmin_x, fmin_y, fmax_x, fmax_y) = body_box.unwrap_or((pmin_x, pmin_y, pmax_x, pmax_y));
 
-    let fab = if let Some(i1) = pin1_index(pads) {
+    let pin1 = if args["pin1_mark"] == false {
+        None
+    } else {
+        pin1_index(pads)
+    };
+    let fab = if let Some(i1) = pin1 {
         let p1 = &pads[i1];
 
         // Fab outline with the pin-1 corner chamfered.
@@ -594,7 +600,7 @@ pub fn build_footprint_graphics(
         }
         Shape::Poly { points }
     } else {
-        // No pads to mark pin 1 against — plain fab rectangle.
+        // No pin 1 to mark: plain fab rectangle.
         Shape::Rect {
             start: (fmin_x, fmin_y),
             end: (fmax_x, fmax_y),
@@ -716,6 +722,20 @@ pub async fn create_footprint_with_source(
             }
         },
     };
+    // Only an omitted `pin1_mark` defaults; an explicit null is malformed.
+    let pin1_mark = match args.get("pin1_mark") {
+        None => true,
+        Some(value) => match value.as_bool() {
+            Some(value) => value,
+            None => return Ok(invalid_arg("pin1_mark", "must be a boolean")),
+        },
+    };
+    if !pin1_mark && silkscreen == Silkscreen::Pin1Only {
+        return Ok(invalid_arg(
+            "pin1_mark",
+            "cannot be false with silkscreen pin1_only, which draws only the pin-1 dot",
+        ));
+    }
 
     let pads_val = match require_array(args, "pads") {
         Ok(v) => v.clone(),
