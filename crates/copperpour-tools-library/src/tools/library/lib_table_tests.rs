@@ -1714,6 +1714,68 @@ mod symbol_source_tests {
         assert_eq!(src.unavailable("Device"), None);
     }
 
+    /// #1591: a nickname names a table row, never a path. Joined onto the
+    /// install's symbol directory, one with a separator names a library
+    /// anywhere on disk, so neither placement nor a read is offered one there.
+    #[test]
+    fn a_nickname_with_a_path_separator_gets_no_install_paths() {
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let install = tempfile::tempdir().unwrap();
+        // SAFETY: serialized by `KICAD_ENV_LOCK` for the duration of this test.
+        unsafe { std::env::set_var("KICAD10_SYMBOL_DIR", install.path()) };
+
+        let config = tempfile::tempdir().unwrap();
+        let src =
+            KiCadSymbolSource::with_global_table(None, Some(config.path().join("sym-lib-table")));
+        for nickname in ["../outside/MyParts", "..\\outside\\MyParts", "/abs/MyParts"] {
+            assert!(src.candidates(nickname).is_empty(), "{nickname}");
+            assert!(src.readable_paths(nickname).is_empty(), "{nickname}");
+        }
+    }
+
+    /// #1591, served: `get_symbol_info` does not read a library a path-like
+    /// nickname reaches from the install's symbol directory. The refusal is
+    /// the existing `file_not_found`, and no bug report is captured.
+    ///
+    /// The env lock is held across the await: the served call reads
+    /// `KICAD10_SYMBOL_DIR`, and the test's runtime drives no other task.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn get_symbol_info_refuses_a_path_like_nickname() {
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let install = root.path().join("symbols");
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::copy(
+            crate::test_support::core_fixture("reference_prefix_kicad10/Device.kicad_sym"),
+            outside.join("MyParts.kicad_sym"),
+        )
+        .unwrap();
+        // SAFETY: serialized by `KICAD_ENV_LOCK` for the duration of this test.
+        unsafe { std::env::set_var("KICAD10_SYMBOL_DIR", &install) };
+
+        let (is_error, body, captured) = crate::test_support::served_tool(
+            "get_symbol_info",
+            json!({ "lib_id": "../outside/MyParts:R" }),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+        assert_eq!(
+            body["message"],
+            "Symbol '../outside/MyParts:R' not found: no library '../outside/MyParts' in the \
+             project or global sym-lib-table, nor in the installed KiCad symbol libraries",
+            "{body}"
+        );
+        assert_eq!(captured, 0, "{body}");
+    }
+
     /// A library table as KiCad 10 writes one, one row per `(name, uri,
     /// disabled)`.
     fn sym_lib_table(rows: &[(&str, &Path, bool)]) -> String {

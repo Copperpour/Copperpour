@@ -224,14 +224,28 @@ impl KiCadSymbolSource {
             .filter(|lib| lib["nickname"].as_str() == Some(nickname))
             .filter_map(|lib| lib["path"].as_str().map(PathBuf::from))
             .collect();
-        let install_dirs = self
-            .install_dirs
-            .get_or_init(|| crate::tools::find_kicad_library_dirs("symbols"));
-        for base in install_dirs {
-            out.push(base.join(format!("{nickname}.kicad_symdir")));
-            out.push(base.join(format!("{nickname}.kicad_sym")));
-        }
+        out.extend(self.install_paths(nickname));
         out
+    }
+
+    /// `<nickname>.kicad_symdir` and `.kicad_sym` directly inside the
+    /// install's symbol directories. A nickname names a table row, never a
+    /// path: one holding a separator, joined on, could name a library
+    /// anywhere on disk, so it gets nothing here (#1591).
+    fn install_paths(&self, nickname: &str) -> Vec<PathBuf> {
+        if nickname.contains(['/', '\\']) {
+            return Vec::new();
+        }
+        self.install_dirs
+            .get_or_init(|| crate::tools::find_kicad_library_dirs("symbols"))
+            .iter()
+            .flat_map(|base| {
+                [
+                    base.join(format!("{nickname}.kicad_symdir")),
+                    base.join(format!("{nickname}.kicad_sym")),
+                ]
+            })
+            .collect()
     }
 
     /// Whether there is a global table to read: without one, the install's
@@ -284,13 +298,7 @@ impl copperpour_schematic_editor::library::SymbolLibrarySource for KiCadSymbolSo
         if self.has_global_table() {
             return out;
         }
-        let install_dirs = self
-            .install_dirs
-            .get_or_init(|| crate::tools::find_kicad_library_dirs("symbols"));
-        for base in install_dirs {
-            out.push(base.join(format!("{}.kicad_symdir", nickname)));
-            out.push(base.join(format!("{}.kicad_sym", nickname)));
-        }
+        out.extend(self.install_paths(nickname));
         out
     }
 }
