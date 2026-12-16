@@ -153,9 +153,10 @@ async fn a_footprint_saved_meanwhile_is_kept() {
 }
 
 /// Through `tools/call`, as a client sees it: an argument the schema does not
-/// have is refused and the footprint kept; a valid call removes it.
+/// have and a missing library are refused and the footprint kept; a valid call
+/// removes it.
 #[tokio::test]
-async fn served_delete_footprint_refuses_an_unknown_argument() {
+async fn served_delete_footprint_refuses_what_it_cannot_delete() {
     let (_dir, library) = library("Connectors.pretty", &[(NAME, SOURCE)]);
     let handler = crate::test_handler(ServerConfig {
         ipc_address: "ipc:///nonexistent-copperpour-test-1188.sock".to_string(),
@@ -195,6 +196,15 @@ async fn served_delete_footprint_refuses_an_unknown_argument() {
     assert_eq!(body["error"]["field"], "force", "{body}");
     assert_eq!(files(&library).len(), 1);
 
+    let (is_error, body) = call(json!({
+        "library_path": library.with_file_name("Gone.pretty"),
+        "footprint_name": NAME
+    }))
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "file_not_found", "{body}");
+    assert_eq!(files(&library).len(), 1);
+
     let (is_error, body) = call(json!({ "library_path": library, "footprint_name": NAME })).await;
     assert!(!is_error, "{body}");
     assert!(files(&library).is_empty());
@@ -218,7 +228,7 @@ async fn a_read_only_file_is_kept_only_where_kicad_keeps_it() {
         writable.set_readonly(false);
         std::fs::set_permissions(&file, writable).unwrap();
         assert!(is_error, "{body}");
-        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
         assert!(body.to_string().contains("read only"), "{body}");
         assert_eq!(files(&library), before);
     } else {
@@ -247,7 +257,7 @@ async fn a_folder_the_system_will_not_remove_from_is_refused() {
     let (is_error, body) = delete(&library, NAME).await;
     std::fs::set_permissions(&library, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(is_error, "{body}");
-    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
     assert!(body.to_string().contains("read only"), "{body}");
     assert_eq!(files(&library), before);
 }
@@ -268,6 +278,75 @@ async fn only_what_kicad_lists_is_a_footprint() {
     let (is_error, body) = delete(&library, "Upper").await;
     assert_eq!(is_error, !cfg!(windows), "{body}");
     assert_eq!(library.join("Upper.KICAD_MOD").exists(), !cfg!(windows));
+}
+
+/// A footprint file another program removed after the library was listed is
+/// `file_not_found`, and one removed after `delete_footprint` read it is a
+/// `conflict`: neither removal was this call's.
+#[tokio::test]
+async fn a_footprint_removed_meanwhile_is_refused() {
+    let (_dir, library) = library("Connectors.pretty", &[(NAME, SOURCE)]);
+    let refusal = read_footprint(&library.join("Gone.kicad_mod"))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&refusal).as_deref(),
+        Some("file_not_found"),
+        "{:?}",
+        refusal.content
+    );
+
+    copperpour_sexp::writer::test_hooks::remove_before_compare(
+        &library.join(format!("{NAME}.kicad_mod")),
+    );
+    let (is_error, body) = delete(&library, NAME).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "conflict", "{body}");
+    assert!(files(&library).is_empty());
+}
+
+/// While another `rename_footprint` or `delete_footprint` call holds the
+/// library, a delete waits and removes nothing; once the library is released,
+/// it completes.
+#[test]
+fn a_delete_waits_for_another_call_on_the_library() {
+    let (_dir, library) = library("Connectors.pretty", &[(NAME, SOURCE)]);
+    let held = copperpour_sexp::lock_folder_exclusive(&library).unwrap();
+    let waiting = library.clone();
+    let call = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(delete(&waiting, NAME))
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        !call.is_finished(),
+        "the delete did not wait for the library"
+    );
+    assert_eq!(files(&library).len(), 1);
+    drop(held);
+    let (is_error, body) = call.join().unwrap();
+    assert!(!is_error, "{body}");
+    assert!(files(&library).is_empty());
+}
+
+/// The system's refusals to remove a file are read-only refusals: a folder
+/// without write permission, and a read-only filesystem, as the system
+/// reports it.
+#[test]
+fn a_read_only_filesystem_is_a_read_only_refusal() {
+    use std::io::{Error, ErrorKind};
+    assert!(refused_as_read_only(&Error::from(
+        ErrorKind::PermissionDenied
+    )));
+    assert!(refused_as_read_only(&Error::from(
+        ErrorKind::ReadOnlyFilesystem
+    )));
+    // `EROFS`, which `unlink` returns on a read-only mount.
+    #[cfg(unix)]
+    assert!(refused_as_read_only(&Error::from_raw_os_error(30)));
+    assert!(!refused_as_read_only(&Error::from(ErrorKind::NotFound)));
 }
 
 /// A directory sync that fails after the file is gone leaves the removal's

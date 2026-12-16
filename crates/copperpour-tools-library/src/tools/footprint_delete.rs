@@ -25,7 +25,8 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          NAME.kicad_mod file is removed. The name must match exactly, case included. Refuses a \
          library that is not a .pretty directory, a library the system will not remove from \
          (read only), on Windows a read-only footprint file, and a footprint file that \
-         changed after it was read. Only this library changes: \
+         changed or went away after it was read. Waits while another rename_footprint or \
+         delete_footprint call works on the same library. Only this library changes: \
          symbols whose Footprint field names the footprint, and footprints placed on boards, \
          keep that library id, which no longer resolves, as in KiCad.",
         json!({
@@ -66,6 +67,9 @@ async fn handle_delete_footprint<F: crate::tools::ContextFlavor>(
         ));
     }
 
+    // From the listing to the removal, no other rename or delete in this
+    // library runs: a rename's new file is not removed before its old one.
+    let _library_lock = copperpour_sexp::lock_folder_exclusive(&library)?;
     let files = footprint_files(&library)?;
     let Some((_, path)) = files.iter().find(|(stem, _)| stem == name) else {
         let hint = files
@@ -87,37 +91,36 @@ async fn handle_delete_footprint<F: crate::tools::ContextFlavor>(
         return Ok(read_only(&library, name));
     }
 
-    let source = copperpour_sexp::read_consistent(path)?;
+    let source = match read_footprint(path)? {
+        Ok(source) => source,
+        Err(refusal) => return Ok(refusal),
+    };
     match copperpour_sexp::remove_if_unchanged(path, &source) {
         Ok(()) => {}
+        // Saved, or removed by another program, after it was read.
         Err(SexpError::Conflict { path }) => {
             return Ok(super::revision_conflict_result(&path, OPERATION));
         }
+        Err(SexpError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(super::revision_conflict_result(path, OPERATION));
+        }
         // A folder the system will not remove from, which KiCad refuses as a
         // library that is not writable.
-        Err(SexpError::Io(error))
-            if error.kind() == std::io::ErrorKind::PermissionDenied && path.exists() =>
-        {
+        Err(SexpError::Io(error)) if refused_as_read_only(&error) && path.exists() => {
             return Ok(read_only(&library, name));
         }
-        // The file is gone but the call failed, after the removal (the
-        // directory sync) or because another program removed it first: whether
-        // and how it went is not known.
-        Err(error) if !path.exists() => {
+        // Removed, but the directory sync after it failed.
+        Err(SexpError::ReadbackMismatch { path }) => {
             return Ok(super::mutation_outcome_uncertain(
-                path,
+                &path,
                 OPERATION,
-                format!("'{name}.kicad_mod' is gone, but removing it reported: {error}"),
+                format!(
+                    "'{name}.kicad_mod' was removed, but the directory sync after it failed, so \
+                     whether the removal is durable is not known"
+                ),
             ));
         }
         Err(error) => return Err(error.into()),
-    }
-    if std::fs::symlink_metadata(path).is_ok() {
-        return Ok(super::mutation_outcome_uncertain(
-            path,
-            OPERATION,
-            format!("'{name}.kicad_mod' is still in the library after it was removed"),
-        ));
     }
 
     Ok(CallToolResult::json(&json!({
@@ -158,11 +161,48 @@ fn footprint_files(library: &Path) -> anyhow::Result<Vec<(String, PathBuf)>> {
     Ok(files)
 }
 
+/// The footprint's text, read under its document lock. A file removed since
+/// the library was listed is `file_not_found`; a lock that cannot be taken
+/// stays an error of its own.
+fn read_footprint(path: &Path) -> anyhow::Result<Result<String, CallToolResult>> {
+    match copperpour_sexp::read_consistent_with_stage(path) {
+        Ok(source) => Ok(Ok(source)),
+        Err(copperpour_sexp::DocumentReadError::Document(SexpError::Io(error)))
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(Err(CallToolResult::error_kind(
+                crate::mcp::error::ToolErrorKind::file_not_found(path),
+                format!(
+                    "{OPERATION} removed nothing: '{}' went away after the library was listed",
+                    path.display()
+                ),
+            )))
+        }
+        Err(error) => Err(SexpError::from(error).into()),
+    }
+}
+
+/// What the system answers for a file it will not remove: a folder without
+/// write permission, or a read-only filesystem (`EROFS`, or write-protected
+/// media on Windows), which KiCad refuses as a library that is not writable.
+fn refused_as_read_only(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
+/// What KiCad refuses to remove: expected, so `plan_blocked`, and nothing is
+/// removed.
 fn read_only(library: &Path, name: &str) -> CallToolResult {
-    crate::tools::handler_error_result(format!(
-        "Cannot delete '{name}' from '{}': it is read only",
-        library.display()
-    ))
+    let reason = format!("'{name}' in '{}' is read only", library.display());
+    CallToolResult::error_kind(
+        crate::mcp::error::ToolErrorKind::PlanBlocked {
+            operation: OPERATION.to_string(),
+            reasons: vec![reason.clone()],
+        },
+        format!("{OPERATION} removed nothing: {reason}"),
+    )
 }
 
 #[cfg(test)]
