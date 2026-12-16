@@ -1073,6 +1073,15 @@ async fn field_placements_refuse_a_bad_style() {
             "justify.horizontal",
         ),
         (json!({"justify": "left"}), "justify"),
+        (json!({"italic": "yes"}), "italic: expected true or false"),
+        (
+            json!({"justify": {"vertical": "middle"}}),
+            "justify.vertical: expected one of top, center, bottom",
+        ),
+        (
+            json!({"justify": {"diagonal": "left"}}),
+            "justify.diagonal: expected horizontal or vertical",
+        ),
     ] {
         let result = super::properties::handle_edit_schematic_component(
             &json!({"schematic": path.display().to_string(), "reference": "R1",
@@ -1090,6 +1099,72 @@ async fn field_placements_refuse_a_bad_style() {
         );
         assert_eq!(std::fs::read(&path).unwrap(), before, "{why}");
     }
+}
+
+/// #919: a field's `(effects …)` is found by searching the text after its
+/// value. When that search lands on a string that holds "(effects", before
+/// the block KiCad wrote, a style request is refused as a malformed file and
+/// the file is left as it was.
+#[tokio::test]
+async fn field_placements_refuse_a_style_when_the_effects_cannot_be_read() {
+    let (_dir, path, _env) = sheet_with_r1("effects_decoy.kicad_sch").await;
+    let mut content = std::fs::read_to_string(&path).unwrap();
+    let reference = content.rfind("(property \"Reference\"").unwrap();
+    let at = reference + content[reference..].find("(at ").unwrap();
+    content.insert_str(at, "(note \"(effects\") ");
+    std::fs::write(&path, &content).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let result = super::properties::handle_edit_schematic_component(
+        &json!({"schematic": path.display().to_string(), "reference": "R1",
+                "field_placements": {"Reference": {"italic": true}}}),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    let text = content_text(&result);
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&result).as_deref(),
+        Some("malformed_file"),
+        "{text}"
+    );
+    assert!(
+        text.contains("'Reference' property on 'R1' is malformed"),
+        "{text}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+/// #919: a style request on a symbol that holds a field without a quoted
+/// name and value is refused as a malformed file, and the file is left as it
+/// was.
+#[tokio::test]
+async fn field_placements_refuse_a_style_on_a_symbol_with_a_broken_field() {
+    let (_dir, path, _env) = sheet_with_r1("broken_field.kicad_sch").await;
+    let mut content = std::fs::read_to_string(&path).unwrap();
+    let reference = content.rfind("(property \"Reference\"").unwrap();
+    content.insert_str(reference, "(property \"Note\") ");
+    std::fs::write(&path, &content).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let result = super::properties::handle_edit_schematic_component(
+        &json!({"schematic": path.display().to_string(), "reference": "R1",
+                "field_placements": {"Reference": {"italic": true}}}),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    let text = content_text(&result);
+    assert_eq!(
+        crate::mcp::error::extract_error_kind(&result).as_deref(),
+        Some("malformed_file"),
+        "{text}"
+    );
+    assert!(
+        text.contains("'R1' is malformed: it holds a field without a quoted name and value"),
+        "{text}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
 /// #919: a size is rounded to KiCad's 0.0001 mm, as KiCad would save it.
