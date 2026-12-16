@@ -185,7 +185,8 @@ async fn add_wire_reports_the_snapped_point_as_kicad_writes_it() {
     let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
         panic!("expected text content");
     };
-    let body: serde_json::Value = serde_json::from_str(text).unwrap();
+    let mut body: serde_json::Value = serde_json::from_str(text).unwrap();
+    body["added_wire"].as_object_mut().unwrap().remove("uuid");
     assert_eq!(
         body["added_wire"],
         json!({ "x1": 101.6, "y1": 167.64, "x2": 111.76, "y2": 167.64 })
