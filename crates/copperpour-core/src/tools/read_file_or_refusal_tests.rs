@@ -310,6 +310,19 @@ async fn migrated_tools_refuse_non_utf8_files_as_malformed_file_via_served_dispa
     let fp_table_s = fp_table.display().to_string();
     let proj_s = proj_dir.join("board.kicad_pro").display().to_string();
 
+    // A footprint library for rename_footprint (#1508): `Old` for the
+    // ordinary rename, and `CASE` as left by a case-only rename from `case`
+    // that stopped after renaming the file, which the next call finishes.
+    let pretty = dir.path().join("Rename1508.pretty");
+    std::fs::create_dir_all(&pretty).unwrap();
+    let rename_old = pretty.join("Old.kicad_mod");
+    std::fs::write(&rename_old, NON_UTF8_BYTES).unwrap();
+    let rename_old_s = rename_old.display().to_string();
+    let rename_case = pretty.join("CASE.kicad_mod");
+    std::fs::write(&rename_case, NON_UTF8_BYTES).unwrap();
+    let rename_case_s = rename_case.display().to_string();
+    let pretty_s = pretty.display().to_string();
+
     // Valid KiCad fixture board with a non-UTF-8 sibling .kicad_dru file.
     let valid_pcb = dir.path().join("rules_board.kicad_pcb");
     std::fs::copy(sexp_fixture("ecc83-pp.kicad_pcb"), &valid_pcb).unwrap();
@@ -476,6 +489,16 @@ async fn migrated_tools_refuse_non_utf8_files_as_malformed_file_via_served_dispa
             }),
             &fp_s,
         ),
+        (
+            "rename_footprint",
+            json!({ "library_path": pretty_s, "footprint_name": "Old", "new_name": "New" }),
+            &rename_old_s,
+        ),
+        (
+            "rename_footprint",
+            json!({ "library_path": pretty_s, "footprint_name": "case", "new_name": "CASE" }),
+            &rename_case_s,
+        ),
         ("annotate_schematic", json!({ "schematic": sch_s }), &sch_s),
         (
             "score_placement",
@@ -588,10 +611,30 @@ async fn migrated_tools_refuse_non_utf8_files_as_malformed_file_via_served_dispa
     }
 
     // Refusals must leave every non-UTF-8 file untouched on disk.
-    for path in [&sym, &fp, &sch, &pcb, &dru, &sym_table, &fp_table] {
+    for path in [
+        &sym,
+        &fp,
+        &sch,
+        &pcb,
+        &dru,
+        &sym_table,
+        &fp_table,
+        &rename_old,
+        &rename_case,
+    ] {
         assert_eq!(std::fs::read(path).unwrap(), NON_UTF8_BYTES);
     }
     assert!(!step_out.exists());
+    let mut renamed: Vec<_> = std::fs::read_dir(&pretty)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    renamed.sort();
+    assert_eq!(
+        renamed,
+        ["CASE.kicad_mod", "Old.kicad_mod"],
+        "nothing renamed"
+    );
 }
 
 #[tokio::test]

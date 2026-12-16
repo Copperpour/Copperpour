@@ -108,7 +108,14 @@ async fn handle_rename_footprint<F: crate::tools::ContextFlavor>(
         if let Some(refusal) = case_only_target_refusal(&new_path)? {
             return Ok(refusal);
         }
-        let source = copperpour_sexp::read_consistent(&new_path)?;
+        let source = match super::read_file_or_refusal(
+            &new_path,
+            "Footprint file",
+            "Cannot read footprint file",
+        )? {
+            Ok(source) => source,
+            Err(refusal) => return Ok(refusal),
+        };
         if footprint_name(&source).as_deref() == Some(old_name) {
             let renamed = match renamed_source(&source, old_name, new_name) {
                 Ok(renamed) => renamed,
@@ -135,7 +142,14 @@ async fn handle_rename_footprint<F: crate::tools::ContextFlavor>(
     if case_only && let Some(refusal) = case_only_target_refusal(&old_path)? {
         return Ok(refusal);
     }
-    let source = copperpour_sexp::read_consistent(&old_path)?;
+    let source = match super::read_file_or_refusal(
+        &old_path,
+        "Footprint file",
+        "Cannot read footprint file",
+    )? {
+        Ok(source) => source,
+        Err(refusal) => return Ok(refusal),
+    };
     let renamed = match renamed_source(&source, old_name, new_name) {
         Ok(renamed) => renamed,
         Err(reason) => return Ok(unusable(&old_path, &reason)),
