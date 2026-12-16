@@ -279,6 +279,81 @@ async fn reliability_contract_refresh_serves_legacy_apply_fields_and_verified_ou
     );
 }
 
+/// #1164: an apply that skipped a footprint keeps the skip in its reply when
+/// the commit's outcome is unknown or KiCad refuses it, and counts it as
+/// requested and not completed, as an applied reply does.
+#[tokio::test]
+async fn an_uncertain_or_refused_apply_still_reports_its_skips() {
+    for (fault, outcome) in [
+        (FaultyReply::MissingPublishPayload, "uncertain"),
+        (
+            FaultyReply::RefusedUpdate(kiapi::common::ApiStatusCode::AsBusy),
+            "failed",
+        ),
+    ] {
+        let (_temp, board, _) = plan_fixture();
+        let mock = spawn_planner_mock_keeping(
+            &board,
+            vec![
+                plan_item("SW1", Some("Test:Socket"), "socket-1"),
+                plan_item("SW2", Some("Test:Gone"), "socket-2"),
+            ],
+            false,
+            true,
+        );
+        let handler = served(mock.kicad.address()).await;
+        let plan = result_json(&served_call(&handler, json!({"board": board})).await);
+        assert_eq!(plan["status"], "ready", "{plan}");
+        *mock.faulty_reply.lock().unwrap() = Some(fault);
+        let applied = served_call(
+            &handler,
+            json!({
+                "board": board,
+                "dry_run": false,
+                "expected_plan_revision": plan["plan_revision"]
+            }),
+        )
+        .await;
+        let body = result_json(&applied);
+        assert!(applied.is_error, "{body}");
+        assert_eq!(body["skipped_footprints"][0]["reference"], "SW2", "{body}");
+        assert_eq!(
+            body["skipped_footprints"][0]["code"], "footprint_library_resolution_failed",
+            "{body}"
+        );
+        assert_eq!(
+            body["coverage"]["skipped_footprint"]["planned"], 1,
+            "{body}"
+        );
+        // The same `coverage` keys as every other reply from a plan.
+        let mut keys: Vec<&str> = body["coverage"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "atomicity",
+                "changed",
+                "conflicts",
+                "selected",
+                "skipped_footprint",
+                "skipped_unlinked",
+                "transport",
+                "unchanged"
+            ],
+            "{body}"
+        );
+        assert_eq!(body["outcome"]["status"], outcome, "{body}");
+        assert_eq!(body["outcome"]["requested"], 2, "{body}");
+        assert_eq!(body["outcome"]["completed"], 0, "{body}");
+        assert_eq!(body["outcome"]["failed"], 2, "{body}");
+    }
+}
+
 #[tokio::test]
 async fn reliability_contract_refresh_does_not_repeat_an_unacknowledged_commit() {
     assert_unconfirmed_publish(FaultyReply::MissingPublishPayload).await;

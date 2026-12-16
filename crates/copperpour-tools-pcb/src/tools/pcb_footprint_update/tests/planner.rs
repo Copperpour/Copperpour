@@ -599,3 +599,57 @@ fn a_skipped_footprint_is_part_of_the_plan_revision() {
     assert_eq!(revision("Test:Gone"), revision("Test:Gone"));
     assert_ne!(revision("Test:Gone"), revision("Test:Missing"));
 }
+
+/// #1164: a library id with an empty part (KiCad's API sends the nickname
+/// and the entry apart, joined here with `:`) and a library file that cannot
+/// be read are skipped with their own codes, and the rest is still planned.
+#[test]
+fn a_malformed_id_and_an_unreadable_library_file_are_skipped() {
+    let (_temp, board, _) = plan_fixture();
+    // Not UTF-8, so reading it as text fails.
+    std::fs::write(
+        board
+            .parent()
+            .unwrap()
+            .join("Test.pretty/Garbled.kicad_mod"),
+        [0xff, 0xfe, 0x28],
+    )
+    .unwrap();
+    let items = [
+        plan_item("SW1", Some("Test:Socket"), "kiid-1"),
+        plan_item("SW2", Some(":Socket"), "kiid-2"),
+        plan_item("SW3", Some("Test:"), "kiid-3"),
+        plan_item("SW4", Some("Test:Garbled"), "kiid-4"),
+    ];
+    let plan = plan_updates(
+        &board,
+        &items,
+        two_layers(),
+        &BTreeMap::from([("ROW1".to_string(), 11), ("COL1".to_string(), 12)]),
+        &BTreeSet::new(),
+        &UpdateFilters::default(),
+        &kicad_10_0_8(),
+    );
+    assert_eq!(plan.status, PlanStatus::Ready, "{:?}", plan.diagnostics);
+    assert_eq!(
+        plan.changes
+            .iter()
+            .map(|change| change.reference.as_str())
+            .collect::<Vec<_>>(),
+        ["SW1"]
+    );
+    let skipped: Vec<(Option<&str>, &str)> = plan
+        .skipped_footprints
+        .iter()
+        .map(|skip| (skip.reference.as_deref(), skip.code.as_str()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (Some("SW2"), "invalid_library_id"),
+            (Some("SW3"), "invalid_library_id"),
+            (Some("SW4"), "footprint_library_read_failed"),
+        ]
+    );
+    assert_eq!(plan.coverage.skipped_footprint.planned, 3);
+}

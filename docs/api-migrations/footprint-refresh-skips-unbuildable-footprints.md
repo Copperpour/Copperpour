@@ -23,7 +23,9 @@ A skipped footprint is part of the plan revision, so an apply whose skips differ
 dry run's returns `stale_plan_revision`. An apply that skipped footprints reports
 `outcome.status` `partial` (the skips count as failed), and one that skipped all it would
 have refreshed reports `failed`, as `update_pcb_from_schematic` reports its skipped parts;
-a dry run's outcome stays `complete`. A refusal before planning (`preflight_conflict`) now
-carries `coverage.skipped_footprint` and an empty `skipped_footprints` too. Callers that
+a dry run's outcome stays `complete`. An apply whose commit KiCad refuses or whose outcome is
+uncertain lists the skips in `skipped_footprints` too, and counts them as requested and not
+completed. A refusal before the board was planned (`preflight_conflict`) carries
+`coverage.skipped_footprint` and an empty `skipped_footprints`. Callers that
 treated `conflict` as "a footprint can't be refreshed" should read `skipped_footprints`
 instead.

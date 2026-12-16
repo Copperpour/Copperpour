@@ -33,9 +33,9 @@ pub(crate) use owned_groups::OwnedGroupReason;
 pub(crate) use owned_groups::{owned_group_reasons, refuse_owned_groups};
 
 use plan::{
-    parse_filters, plan_response, plan_updates, refuse_group_replacements, reopen_notes,
-    snapshot_routed_nets, CountPair, PlanStatus, Reply, UpdateDiagnostic, UpdateFilters,
-    UpdatePlan,
+    coverage_json, parse_filters, plan_response, plan_updates, refuse_group_replacements,
+    reopen_notes, snapshot_routed_nets, CountPair, PlanStatus, Reply, UpdateDiagnostic,
+    UpdateFilters, UpdatePlan,
 };
 use readback::{uncertain_after_commit, verify_refresh};
 
@@ -252,11 +252,14 @@ pub(crate) async fn handle_update_footprints_from_library(
                     ));
                 }
                 return Ok(refused_refresh(
-                    unready_refusal(&error, "was not applied")
-                        .unwrap_or_else(|| preflight_conflict(format!("{error:#}"))),
+                    with_skips(
+                        unready_refusal(&error, "was not applied")
+                            .unwrap_or_else(|| preflight_conflict(format!("{error:#}"))),
+                        &plan,
+                    ),
                     &ipc_board_path,
                     "live_editor",
-                    update_count,
+                    update_count + plan.skipped_footprints.len(),
                 ));
             }
             let unverified = |result| {
@@ -492,7 +495,9 @@ fn unverified_refresh(
     commit_acknowledged: bool,
     failures: &[(usize, String)],
 ) -> CallToolResult {
-    let requested = plan.changes.len();
+    // The skips were never attempted, so they are requested and failed
+    // whatever the commit did, as in an applied reply.
+    let requested = plan.changes.len() + plan.skipped_footprints.len();
     let failed: std::collections::BTreeSet<_> = failures.iter().map(|(index, _)| *index).collect();
     let mut verified_footprints = Vec::new();
     let mut unverified_footprints = Vec::new();
@@ -516,7 +521,7 @@ fn unverified_refresh(
         Vec::new()
     };
     let result = outcome::extend(
-        result,
+        with_skips(result, plan),
         json!({
             "plan_revision": plan.plan_revision,
             "update_started": update_started,
@@ -542,6 +547,37 @@ fn unverified_refresh(
             Some(outcome::inspect_before_retry()),
         ),
     )
+}
+
+/// `result` with the plan's `skipped_footprints` and their count in
+/// `coverage.skipped_footprint`, for a reply built after planning without
+/// them: a refused or uncertain commit left those footprints out too (#1164).
+/// A reply with no `coverage` gets the plan's whole one.
+fn with_skips(mut result: CallToolResult, plan: &UpdatePlan) -> CallToolResult {
+    let Some(ToolContent::Text { text }) = result.content.first_mut() else {
+        return result;
+    };
+    let Ok(serde_json::Value::Object(mut body)) = serde_json::from_str::<serde_json::Value>(text)
+    else {
+        return result;
+    };
+    body.insert(
+        "skipped_footprints".to_string(),
+        json!(plan.skipped_footprints),
+    );
+    let count = json!(plan.coverage.skipped_footprint);
+    match body.get_mut("coverage") {
+        Some(serde_json::Value::Object(coverage)) => {
+            coverage.insert("skipped_footprint".to_string(), count);
+        }
+        _ => {
+            body.insert("coverage".to_string(), coverage_json(&plan.coverage));
+        }
+    }
+    if let Ok(serialized) = serde_json::to_string(&body) {
+        *text = serialized;
+    }
+    result
 }
 
 fn preflight_conflict(message: impl Into<String>) -> CallToolResult {

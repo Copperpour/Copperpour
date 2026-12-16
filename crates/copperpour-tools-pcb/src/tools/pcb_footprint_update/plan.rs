@@ -428,6 +428,20 @@ pub(super) enum Reply {
     Applied,
 }
 
+/// A reply's `coverage`, the same keys in every reply built from a plan.
+pub(super) fn coverage_json(coverage: &UpdateCoverage) -> serde_json::Value {
+    json!({
+        "transport": "live_kicad_ipc",
+        "atomicity": "single_kicad_undo_commit",
+        "selected": coverage.selected,
+        "changed": coverage.changed,
+        "unchanged": coverage.unchanged,
+        "skipped_unlinked": coverage.skipped_unlinked,
+        "skipped_footprint": coverage.skipped_footprint,
+        "conflicts": coverage.conflicts
+    })
+}
+
 pub(super) fn plan_response(plan: &UpdatePlan, reply: Reply, board: &Path) -> CallToolResult {
     use crate::outcome::{self, OutcomeStatus};
 
@@ -449,16 +463,7 @@ pub(super) fn plan_response(plan: &UpdatePlan, reply: Reply, board: &Path) -> Ca
             }
         },
         "plan_revision": plan.plan_revision,
-        "coverage": {
-            "transport": "live_kicad_ipc",
-            "atomicity": "single_kicad_undo_commit",
-            "selected": plan.coverage.selected,
-            "changed": plan.coverage.changed,
-            "unchanged": plan.coverage.unchanged,
-            "skipped_unlinked": plan.coverage.skipped_unlinked,
-            "skipped_footprint": plan.coverage.skipped_footprint,
-            "conflicts": plan.coverage.conflicts
-        },
+        "coverage": coverage_json(&plan.coverage),
         "changes": plan.changes,
         "diagnostics": diagnostics,
         "skipped_footprints": plan.skipped_footprints,
