@@ -1,6 +1,7 @@
 //! Pure `.kicad_dru` rule-file lexer, parser, and dependency-independence
 //! checker shared by PCB custom-rule tools and schematic transfer preflight.
 
+use super::netclass_pattern::wildcard_matches;
 use copperpour_sexp::parser::MAX_NESTING_DEPTH;
 use std::collections::BTreeSet;
 
@@ -747,7 +748,7 @@ impl RuleParser<'_> {
                 let pattern = tok.text();
                 let found = copperpour_sexp::layers::canonical_names()
                     .chain(self.user_layers.iter().cloned())
-                    .any(|name| wildcard_match(pattern, &name));
+                    .any(|name| wildcard_matches(pattern, &name));
                 if !found {
                     return Err(format!(
                         "'{pattern}' is not a layer name, 'outer' or 'inner' on this board"
@@ -901,30 +902,6 @@ impl RuleParser<'_> {
         }
         text
     }
-}
-
-/// `wxString::Matches`: `*` stands for any run of characters, `?` for one.
-fn wildcard_match(pattern: &str, name: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let name: Vec<char> = name.chars().collect();
-    let (mut p, mut n) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while n < name.len() {
-        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
-            p += 1;
-            n += 1;
-        } else if p < pattern.len() && pattern[p] == '*' {
-            star = Some((p, n));
-            p += 1;
-        } else if let Some((star_p, star_n)) = star {
-            p = star_p + 1;
-            n = star_n + 1;
-            star = Some((star_p, star_n + 1));
-        } else {
-            return false;
-        }
-    }
-    pattern[p..].iter().all(|c| *c == '*')
 }
 
 // ─── Conditions and values, as KiCad's expression compiler reads them ───────
