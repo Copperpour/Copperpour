@@ -476,8 +476,8 @@ pub fn tools<F: copperpour_tool_api::tools::ContextFlavor>(
                         A setting Freerouting does not apply (unknown key, typo, value it replaced) is refused before routing starts, and named in the error, arrays compared element by element (layers[0].bend_cost). \
                         settings_checked is false when the settings could not be read back from Freerouting (no get_effective_settings): the routing then runs unchecked." },
                     "job_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Freerouting's own job limit. A job that reaches it ends TIMED_OUT and Freerouting refuses its output: the routing is lost. To bound the optimizer, use optimize_seconds." },
-                    "optimize_seconds": { "type": "integer", "minimum": 0, "maximum": 86399, "description": "Once routing is complete and the optimizer has started (optimizer_enabled), let it run this many seconds, then keep the best board found so far and stop the job (final_state OPTIMIZATION_STOPPED). Detection reads Freerouting's log; without it the optimizer runs to its end. overall_timeout_seconds still bounds the whole call and keeps no board; its default leaves 900 s for routing on top of optimize_seconds. At most 86399: overall_timeout_seconds is at most 86400 and must exceed it." },
-                    "overall_timeout_seconds": { "type": "integer", "minimum": 10, "maximum": 86400, "description": "Hard limit on the whole call, routing and optimizer together: when it is reached the job is killed and no board is kept. Default 900, plus optimize_seconds when that is given, at most 86400. With optimize_seconds, it must exceed optimize_seconds, whether or not the optimizer runs (optimizer_enabled), since the optimizer window opens only once routing is done; a call that breaks this is refused before Java starts." }
+                    "optimize_seconds": { "type": "integer", "minimum": 0, "maximum": 86399, "description": "Once routing is complete and the optimizer has started (optimizer_enabled), let it run this many seconds, then keep the best board found so far and stop the job (final_state OPTIMIZATION_STOPPED). Detection reads Freerouting's log; without it the optimizer runs to its end. overall_timeout_seconds still bounds the whole call (see there); its default leaves 900 s for routing on top of optimize_seconds. At most 86399: overall_timeout_seconds is at most 86400 and must exceed it." },
+                    "overall_timeout_seconds": { "type": "integer", "minimum": 10, "maximum": 86400, "description": "Hard limit on the whole call, routing and optimizer together. At every poll while the job runs, the call takes the board Freerouting has last published. A job that ends before the limit is returned as usual; if the limit is reached first, the call returns the last board taken, written to ses_output_path, and the job is killed: success false, final_state OVERALL_TIMEOUT, since the call did not get the job's final output. That board can be older than the router's latest pass: when Freerouting restores an earlier board while routing (every fourth pass from the eighth, or on a strict_drc rejection), the published board stops advancing until that pass loop ends; and when a loop stops incomplete, Freerouting's fallback attempts (on by default; router_settings autorouter.fallback_strategies \"none\" turns them off) start again from the input, so the last board taken can be an early board of an attempt, worse than one taken before. unrouted_connections and last_activity come from Freerouting's log when the board was taken and can differ from it; poll_count is the poll that took it, elapsed_seconds the time at the limit. If no board had been taken by then (Freerouting had published none, or every download was refused or failed), the call fails. Default 900, plus optimize_seconds when that is given, at most 86400. With optimize_seconds, it must exceed optimize_seconds, whether or not the optimizer runs (optimizer_enabled), since the optimizer window opens only once routing is done; a call that breaks this is refused before Java starts." }
                 },
                 "required": ["dsn_path", "ses_output_path"]
             }),
@@ -863,8 +863,8 @@ pub async fn route_specctra_dsn<F: copperpour_tool_api::tools::ContextFlavor>(
         .as_u64()
         .unwrap_or_else(|| mcp::default_overall_timeout_seconds(args["optimize_seconds"].as_u64()));
     // Refused before the JAR lookup, as the threshold below is: the optimizer window opens only once
-    // routing is done, so an overall timeout within it kills the run and keeps
-    // nothing. Only an explicit overall_timeout_seconds can fall within it:
+    // routing is done, so an overall timeout within it ends the call before the
+    // optimizer can run. Only an explicit overall_timeout_seconds can fall within it:
     // optimize_seconds is at most 86399, and the default, at most 86400,
     // exceeds it.
     if let Some(optimize) = args["optimize_seconds"].as_u64()
@@ -1013,7 +1013,11 @@ fn routing_failed(error: anyhow::Error) -> anyhow::Result<CallToolResult> {
 /// `success` is false, `message` says how many are left, and the SES is still
 /// written, for inspection. An unknown count (log not readable) is not turned
 /// into a failure, but `message` says it was not checked: "routed" and "not
-/// counted" must not give the same answer.
+/// counted" must not give the same answer. A job cut off at the overall
+/// timeout (`OVERALL_TIMEOUT`) is `success: false` whatever the count: the call
+/// did not get its final output, and its SES is the last board the call took
+/// from Freerouting. The count comes from the job's log when that board was
+/// taken, not from the board.
 fn route_response(
     evidence: &mcp::RouteEvidence,
     project: &ProjectRules,
@@ -1021,8 +1025,26 @@ fn route_response(
     dsn: &Path,
     ses_output: &Path,
 ) -> serde_json::Value {
-    let fully_routed = evidence.unrouted.is_none_or(|unrouted| unrouted == 0);
+    // At the overall timeout the call did not get the job's final output: its
+    // board is the last one the call took, whatever the log counted.
+    let timed_out = evidence.final_state == mcp::OVERALL_TIMEOUT;
+    let fully_routed = !timed_out && evidence.unrouted.is_none_or(|unrouted| unrouted == 0);
     let message = match evidence.unrouted {
+        _ if timed_out => Some(format!(
+            "The overall timeout was reached before the call had the job's final output; the SES \
+             at {} is the last board the call took from Freerouting ({})",
+            ses_output.display(),
+            match evidence.unrouted {
+                Some(unrouted) => format!(
+                    "its log counted {unrouted} unrouted when that board was taken, a count \
+                     that can differ from the board"
+                ),
+                None => format!(
+                    "the unrouted count could not be read from its log ({})",
+                    evidence.freerouting_log.as_deref().unwrap_or("no log")
+                ),
+            }
+        )),
         Some(0) => None,
         Some(unrouted) => Some(format!(
             "Freerouting left {unrouted} connection(s) unrouted; the SES at {} is incomplete",
@@ -1139,6 +1161,45 @@ mod freerouting_tests {
             Path::new("/work/board.dsn"),
             Path::new("/work/board.ses"),
         )
+    }
+
+    /// At the overall timeout the call did not get the job's final output, so
+    /// its board is not a success even when the log counted nothing unrouted;
+    /// the message says so and what the log knows, and never calls a board
+    /// incomplete that may be complete.
+    #[test]
+    fn a_board_taken_for_the_overall_timeout_is_not_a_success() {
+        for unrouted in [Some(3), Some(0), None] {
+            let evidence = mcp::RouteEvidence {
+                final_state: mcp::OVERALL_TIMEOUT.into(),
+                ..completed_job(unrouted)
+            };
+            let body = route_response(
+                &evidence,
+                &ProjectRules::default(),
+                Path::new("/opt/freerouting.jar"),
+                Path::new("/work/board.dsn"),
+                Path::new("/work/board.ses"),
+            );
+            assert_eq!(body["success"], false, "{body}");
+            assert_eq!(body["final_state"], "OVERALL_TIMEOUT", "{body}");
+            assert_eq!(body["unrouted_connections"], json!(unrouted), "{body}");
+            assert_eq!(body["artifacts"]["ses_output_path"], "/work/board.ses");
+            let message = body["message"].as_str().expect("a message says why");
+            assert!(message.contains("/work/board.ses"), "{message}");
+            assert!(
+                message.contains("before the call had the job's final output"),
+                "{message}"
+            );
+            assert!(!message.contains("incomplete"), "{message}");
+            match unrouted {
+                Some(count) => assert!(
+                    message.contains(&format!("counted {count} unrouted")),
+                    "{message}"
+                ),
+                None => assert!(message.contains("could not be read"), "{message}"),
+            }
+        }
     }
 
     /// Freerouting ends a job COMPLETED when max_passes runs out or no pass
@@ -1933,6 +1994,106 @@ mod freerouting_tests {
         assert_eq!(body["version_checked"], true, "{body}");
         assert_eq!(body["freerouting_version"], "2.6.0", "{body}");
         assert!(body.get("note").is_none(), "{body}");
+    }
+
+    /// Served `route_specctra_dsn` against a job still running at the overall
+    /// timeout: the failure that used to end the call is an answer, with the
+    /// last board taken at the requested path, `success: false` and
+    /// `final_state` `OVERALL_TIMEOUT`.
+    #[cfg(unix)]
+    #[test]
+    fn served_route_answers_the_last_board_taken_when_the_overall_timeout_is_reached() {
+        use copperpour_tool_api::test_support::write_executable_script;
+
+        let _env = crate::java_runtime::JAVA_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        let jar = java_25_jar(temp.path());
+        let dsn = temp.path().join("board.dsn");
+        std::fs::write(
+            &dsn,
+            include_bytes!("../../../../copperpour-core/tests/fixtures/specctra_stock_roundrect.native-kicad-10.dsn"),
+        )
+        .unwrap();
+        let ses = temp.path().join("board.ses");
+        let java = temp.path().join("jdk/bin/java");
+        std::fs::create_dir_all(java.parent().unwrap()).unwrap();
+        // The job never ends; the poll interval is 3 s, so each poll before the
+        // limit of 10 s takes a board.
+        write_executable_script(
+            &java,
+            format!(
+                "#!/bin/sh\n\
+                 for last; do :; done\n\
+                 if [ \"$last\" = -version ]; then echo 'openjdk version \"25\"' >&2; exit 0; fi\n\
+                 {}\n",
+                mcp::tests::running_job_server(1_000_000, 0, "0")
+            ),
+        );
+
+        let previous = std::env::var_os("JAVA_HOME");
+        // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test.
+        unsafe { std::env::set_var("JAVA_HOME", temp.path().join("jdk")) };
+        let response = block_on(async {
+            let handler = copperpour_tool_api::mcp::handler::McpHandler::from_tools(
+                ServerConfig {
+                    eager_toolsets: true,
+                    ..Default::default()
+                },
+                vec![("integration", super::tools())],
+            )
+            .await
+            .unwrap();
+            handler
+                .handle_message(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "route_specctra_dsn",
+                        "arguments": {
+                            "dsn_path": dsn,
+                            "ses_output_path": ses,
+                            "jar_path": jar,
+                            "overall_timeout_seconds": 10
+                        }
+                    }
+                }))
+                .await
+        });
+        match previous {
+            // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test.
+            Some(value) => unsafe { std::env::set_var("JAVA_HOME", value) },
+            // SAFETY: serialized by `JAVA_ENV_LOCK` held by this test.
+            None => unsafe { std::env::remove_var("JAVA_HOME") },
+        }
+
+        let result = response.unwrap().result.unwrap();
+        assert_ne!(result["isError"], true, "{result}");
+        let body: serde_json::Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["success"], false, "{body}");
+        assert_eq!(body["final_state"], "OVERALL_TIMEOUT", "{body}");
+        assert_eq!(body["artifacts"]["ses_output_path"], json!(ses), "{body}");
+        let message = body["message"].as_str().expect("a message says why");
+        assert!(
+            message.contains("before the call had the job's final output"),
+            "{message}"
+        );
+        assert!(!message.contains("incomplete"), "{message}");
+        assert!(
+            std::fs::read_to_string(&ses)
+                .unwrap()
+                .starts_with("(session board "),
+            "the last board taken is at the requested path"
+        );
+        let scratch = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp.ses"))
+            .collect::<Vec<_>>();
+        assert!(scratch.is_empty(), "{scratch:?}");
     }
 
     #[test]

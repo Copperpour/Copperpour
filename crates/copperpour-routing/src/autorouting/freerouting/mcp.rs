@@ -110,8 +110,10 @@ pub struct RouteEvidence {
     /// `get_effective_settings`. When false, nothing was compared, so a
     /// setting that did not take went unnoticed.
     pub settings_checked: bool,
-    /// Connections still unrouted when the job ended, from the last count in
-    /// Freerouting's log; None when the log could not be read.
+    /// Connections still unrouted when the job ended (or, for
+    /// `OVERALL_TIMEOUT`, when its board was taken), from the last count in
+    /// Freerouting's log, which can differ from the SES; None when the log
+    /// could not be read.
     pub unrouted: Option<u64>,
     /// Freerouting's log file the count was looked for in; None when no
     /// location could be worked out.
@@ -216,9 +218,20 @@ pub async fn route_local(
         );
     }
 
+    let held = held_board_path(&temporary);
+    // Dropped after the client (declared before it): the client's drop kills
+    // the child without waiting for it, so a call cancelled mid-run leaves no
+    // scratch file but for a write the child had already issued.
+    let mut scratch = Scratch {
+        temporary: temporary.clone(),
+        held: held.clone(),
+        keep_temporary: false,
+        keep_held: false,
+    };
     let mut client = LocalMcpClient::start(jar, &java).await?;
     let started = Instant::now();
-    let route_result = match timeout(
+    let mut board_taken = HeldBoard::default();
+    let outcome = timeout(
         settings.overall_timeout,
         run_state_machine(
             &mut client,
@@ -227,17 +240,21 @@ pub async fn route_local(
             settings,
             project_rules,
             started,
+            &mut board_taken,
         ),
     )
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => Err(anyhow::anyhow!(
-            "Freerouting MCP job exceeded the overall timeout of {} seconds",
-            settings.overall_timeout.as_secs()
-        )),
-    };
+    .await;
+    let elapsed = started.elapsed();
+    // Closed before the held board is moved: a download cut off by the
+    // overall timeout may still be writing `temporary` until the child is gone,
+    // which `close` waits for up to `SHUTDOWN_TIMEOUT`.
     let diagnostics = client.close().await;
+    let route_result = match outcome {
+        Ok(result) => result,
+        Err(_) => {
+            board_at_overall_timeout(board_taken, &mut scratch, elapsed, settings.overall_timeout)
+        }
+    };
     // The routing decides the call, not the log: a log that appeared during
     // the run is reported, and the board is still delivered (or, on a failed
     // run, the temporary SES still removed).
@@ -269,35 +286,141 @@ pub async fn route_local(
         }
     };
 
-    let metadata = tokio::fs::metadata(&temporary)
+    let ses_bytes = deliver_routed_board(&mut scratch, &temporary, ses_output).await?;
+    Ok(RouteEvidence {
+        ses_bytes,
+        diagnostics_path,
+        diagnostics_error,
+        ..evidence
+    })
+}
+
+/// The board in the temporary SES, checked, parsed and written to
+/// `ses_output`, and the temporary SES removed. A failure to read, parse or
+/// write the board leaves the temporary SES in place, the only copy of the
+/// board, and its error names it; a call dropped inside this function removes
+/// it with the other scratch files. Returns the size of the board.
+async fn deliver_routed_board(
+    scratch: &mut Scratch,
+    temporary: &Path,
+    ses_output: &Path,
+) -> Result<u64> {
+    let metadata = tokio::fs::metadata(temporary)
         .await
         .with_context(|| format!("Freerouting did not create {}", temporary.display()))?;
     if metadata.len() == 0 || metadata.len() > MAX_SES_BYTES {
-        let _ = tokio::fs::remove_file(&temporary).await;
+        let _ = tokio::fs::remove_file(temporary).await;
         bail!(
             "Freerouting SES size {} is outside the supported range 1..={MAX_SES_BYTES}",
             metadata.len()
         );
     }
-    let ses_source = tokio::fs::read_to_string(&temporary)
+    let ses_source = tokio::fs::read_to_string(temporary)
         .await
-        .with_context(|| format!("read Freerouting SES {}", temporary.display()))?;
-    let tree = copperpour_sexp::parse_sexp(&ses_source).context("parse Freerouting SES output")?;
+        .with_context(|| format!("read Freerouting SES {}", temporary.display()))
+        .inspect_err(|_| scratch.keep_temporary = true)?;
+    let tree = copperpour_sexp::parse_sexp(&ses_source)
+        .with_context(|| format!("parse Freerouting SES output {}", temporary.display()))
+        .inspect_err(|_| scratch.keep_temporary = true)?;
     if tree.head() != Some("session") {
-        let _ = tokio::fs::remove_file(&temporary).await;
+        let _ = tokio::fs::remove_file(temporary).await;
         bail!("Freerouting output is not a Specctra SES session");
     }
     copperpour_sexp::write_new_atomic(ses_output, &ses_source)
-        .with_context(|| format!("create SES output {}", ses_output.display()))?;
-    tokio::fs::remove_file(&temporary)
+        .with_context(|| {
+            format!(
+                "create SES output {} (the routed board is in {})",
+                ses_output.display(),
+                temporary.display()
+            )
+        })
+        .inspect_err(|_| scratch.keep_temporary = true)?;
+    tokio::fs::remove_file(temporary)
         .await
         .with_context(|| format!("remove temporary SES {}", temporary.display()))?;
-    Ok(RouteEvidence {
-        ses_bytes: metadata.len(),
-        diagnostics_path,
-        diagnostics_error,
-        ..evidence
-    })
+    Ok(metadata.len())
+}
+
+/// What the poll loop keeps for the overall timeout.
+#[derive(Default)]
+struct HeldBoard {
+    /// The evidence taken with the last board held, if one was.
+    evidence: Option<RouteEvidence>,
+    /// Whether that board is the one downloaded at the optimizer bound, left
+    /// in `temporary` while `cancel_job` is awaited, not in `held`.
+    in_temporary: bool,
+    /// Why the last attempt to take a board failed, for the error of a call
+    /// that never held one.
+    failure: Option<String>,
+}
+
+/// The scratch files of a call, removed when it ends or is dropped, but for the
+/// copy of a routed board that could not be delivered: `keep_temporary` (the
+/// board read from the job's output) and `keep_held` (the board held, which
+/// could not be moved) leave that file, as the only copy of the board.
+struct Scratch {
+    temporary: PathBuf,
+    held: PathBuf,
+    keep_temporary: bool,
+    keep_held: bool,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if !self.keep_held {
+            let _ = std::fs::remove_file(&self.held);
+        }
+        if !self.keep_temporary {
+            let _ = std::fs::remove_file(&self.temporary);
+        }
+    }
+}
+
+/// The answer at the overall timeout when the call did not get the job's final
+/// output: the last board taken, moved from `scratch.held` to
+/// `scratch.temporary` for the checks a finished job's output goes through
+/// (the optimizer bound's board is there already), else the overall timeout's
+/// error, with why no board was held when a download said so. `held` is only
+/// ever replaced by a whole board, so it is never half written, and a download
+/// cut off by the timeout leaves it as it was. The evidence is the one taken
+/// with the board, with the time the call had run for when the timeout fired.
+/// A board that cannot be moved stays in `held`, and the error names it.
+fn board_at_overall_timeout(
+    board_taken: HeldBoard,
+    scratch: &mut Scratch,
+    elapsed: Duration,
+    overall: Duration,
+) -> Result<RouteEvidence> {
+    let mut message = format!(
+        "Freerouting MCP job exceeded the overall timeout of {} seconds",
+        overall.as_secs()
+    );
+    if let Some(evidence) = board_taken.evidence {
+        let moved = if board_taken.in_temporary {
+            Ok(())
+        } else {
+            std::fs::rename(&scratch.held, &scratch.temporary)
+        };
+        match moved {
+            Ok(()) => {
+                return Ok(RouteEvidence {
+                    elapsed_seconds: elapsed.as_secs_f64(),
+                    ..evidence
+                });
+            }
+            Err(error) => {
+                scratch.keep_held = true;
+                message.push_str(&format!(
+                    " and the board held could not be moved to {}: {error}; it stays in {}",
+                    scratch.temporary.display(),
+                    scratch.held.display()
+                ));
+            }
+        }
+    } else if let Some(reason) = board_taken.failure {
+        message.push_str(&format!(" and no board was held: {reason}"));
+    }
+    Err(anyhow::anyhow!(message))
 }
 
 /// `error` first, then the end of Freerouting's stderr: its banner and
@@ -703,6 +826,9 @@ pub(crate) const THRESHOLD_READ_AS_FRACTION: &str =
 pub(crate) const DEFAULT_OVERALL_TIMEOUT_SECONDS: u64 = 900;
 /// The longest overall timeout, explicit or by default.
 pub(crate) const MAX_OVERALL_TIMEOUT_SECONDS: u64 = 86_400;
+/// `final_state` of a call that returned the last board it took, because the
+/// overall timeout was reached before the job's final output.
+pub(crate) const OVERALL_TIMEOUT: &str = "OVERALL_TIMEOUT";
 /// The longest optimizer window: the overall timeout is at most
 /// [`MAX_OVERALL_TIMEOUT_SECONDS`] and must exceed it. The schema's maximum.
 pub(crate) const MAX_OPTIMIZE_SECONDS: u64 = MAX_OVERALL_TIMEOUT_SECONDS - 1;
@@ -723,8 +849,7 @@ pub(crate) fn overall_timeout_too_short(overall: u64, optimize: u64) -> Option<S
     (overall <= optimize).then(|| {
         format!(
             "overall_timeout_seconds ({overall}) must exceed optimize_seconds ({optimize}): \
-             routing comes first, the optimizer window opens only once it is done, and the \
-             overall timeout keeps no board"
+             routing comes first, and the optimizer window opens only once it is done"
         )
     })
 }
@@ -736,6 +861,7 @@ async fn run_state_machine(
     settings: &RouteSettings,
     project_rules: &Map<String, Value>,
     started: Instant,
+    board_taken: &mut HeldBoard,
 ) -> Result<RouteEvidence> {
     let tools = client.list_tools().await?;
     validate_tool_contracts(&tools)?;
@@ -828,6 +954,25 @@ async fn run_state_machine(
     let mut optimizer_bound = OptimizerBound::new(settings.optimize_seconds);
     let mut output_downloaded = false;
     let mut missed_polls = 0u32;
+    let held = held_board_path(temporary);
+    // What every answer carries, whatever ended the job.
+    let evidence = RouteEvidence {
+        session_id,
+        job_id: job_id.clone(),
+        final_state: String::new(),
+        poll_count: 0,
+        elapsed_seconds: 0.0,
+        ses_bytes: 0,
+        server_protocol_version: client.server_protocol_version.clone(),
+        diagnostics_path: None,
+        diagnostics_error: None,
+        unrouted: None,
+        freerouting_log: progress.log.as_deref().map(|log| log.display().to_string()),
+        last_activity: None,
+        settings_checked,
+        project_rules_not_applied,
+        settings_warnings,
+    };
     let final_state = loop {
         let details = match client
             .call_tool("get_job_details", json!({ "path": { "jobId": job_id } }))
@@ -858,22 +1003,70 @@ async fn run_state_machine(
         }
 
         let optimizing = progress.is_optimizing() || stage_is_optimizing(&details);
-        // Until Freerouting has published an output, keep polling and retry.
-        if optimizer_bound.reached(optimizing, Instant::now())
-            && download_running_output(client, &job_id, temporary).await?
-        {
+        // One download a poll. At the optimizer bound a failed download ends
+        // the call and a published board stops the job; until Freerouting has
+        // published an output, keep polling and retry.
+        let optimizer_bound_reached = optimizer_bound.reached(optimizing, Instant::now());
+        let downloaded = match download_running_output(client, &job_id, temporary).await {
+            Err(error) if optimizer_bound_reached => return Err(error),
+            downloaded => downloaded,
+        };
+        // The evidence of a board taken at this poll, for the overall timeout.
+        let taken_now = || RouteEvidence {
+            final_state: OVERALL_TIMEOUT.to_string(),
+            poll_count,
+            elapsed_seconds: started.elapsed().as_secs_f64(),
+            unrouted: progress.unrouted,
+            last_activity: progress.activity.clone(),
+            ..evidence.clone()
+        };
+        if optimizer_bound_reached && matches!(downloaded, Ok(true)) {
             // The snapshot is in hand, so stopping the job is a courtesy:
-            // close() reaps the child whatever cancel_job answers.
+            // close() reaps the child whatever cancel_job answers. Taken
+            // before it is awaited, with no await between: should the overall
+            // timeout fire inside that wait, this board is its answer.
+            board_taken.evidence = Some(taken_now());
+            board_taken.in_temporary = true;
             let _ = client
                 .call_tool("cancel_job", json!({ "path": { "jobId": job_id } }))
                 .await;
             output_downloaded = true;
             break "OPTIMIZATION_STOPPED".to_string();
         }
+        // The board taken at every poll is held, and the call polls on. If
+        // the job ends first, the call returns as it always did; if the
+        // overall timeout comes first, the last board taken is the answer.
+        // If the download fails, or Freerouting has published nothing, the
+        // board taken before stands and the next poll tries again.
+        let taken = match downloaded {
+            // Renamed over `held` whole, so the overall timeout never finds
+            // it half written, and the job's own download can use `temporary`.
+            // No await from here to the evidence, so the timeout cannot pair
+            // the new board with the old evidence.
+            Ok(true) => std::fs::rename(temporary, &held)
+                .map_err(|error| format!("the downloaded board could not be held: {error}")),
+            Ok(false) => Err("Freerouting had published no board".to_string()),
+            Err(error) => Err(format!("{error:#}")),
+        };
+        match taken {
+            Ok(()) => board_taken.evidence = Some(taken_now()),
+            Err(reason) => {
+                tracing::debug!(
+                    target: "copperpour_core::autorouting::freerouting::mcp",
+                    reason = %reason,
+                    "the running job's board could not be taken; polling on"
+                );
+                board_taken.failure = Some(reason);
+            }
+        }
         tokio::time::sleep(settings.poll_interval).await;
     };
 
     if !output_downloaded {
+        // A whole board of the running job can be left in `temporary` (a
+        // rename that failed, a download that wrote late): the completed
+        // job's own output replaces it or is missing, never mistaken for it.
+        let _ = std::fs::remove_file(temporary);
         client
             .call_tool(
                 "download_job_output_to_local_file",
@@ -882,21 +1075,12 @@ async fn run_state_machine(
             .await?;
     }
     Ok(RouteEvidence {
-        session_id,
-        job_id,
         final_state,
         poll_count,
         elapsed_seconds: started.elapsed().as_secs_f64(),
-        ses_bytes: 0,
-        server_protocol_version: client.server_protocol_version.clone(),
-        diagnostics_path: None,
-        diagnostics_error: None,
         unrouted: progress.read_unrouted(),
-        freerouting_log: progress.log.as_deref().map(|log| log.display().to_string()),
         last_activity: progress.activity,
-        settings_checked,
-        project_rules_not_applied,
-        settings_warnings,
+        ..evidence
     })
 }
 
@@ -964,26 +1148,45 @@ fn stage_is_optimizing(details: &Value) -> bool {
 
 /// Save the output of a job that is still running.
 ///
-/// Freerouting publishes the incumbent board, the best one so far, at the
-/// start and end of every optimizer pass; candidates are worked on copies.
-/// Taken during optimization, the snapshot is therefore the best board so
-/// far. It is complete only if the router finished; `last_activity` carries
-/// its unrouted count. Returns false while no output has been published yet.
+/// Freerouting publishes the job's board at the start and end of every
+/// routing pass, while a pass routes (at most four times a second), and at the
+/// start and end of every optimizer pass. The snapshot is the board Freerouting
+/// last published, not necessarily the latest pass: when the router restores an
+/// earlier board (every fourth pass from the eighth, or on a rejection under
+/// `strict_drc`) it replaces its board with a new object, and the job's board
+/// follows it only when that pass loop ends, so the published board stops
+/// advancing at the first restore until then. After a loop that stopped
+/// incomplete, Freerouting's fallback strategies (on by default) run attempts
+/// that start again from the input board, and the published board is then an
+/// early board of the attempt, which can be worse than one published before.
+/// During optimization it is the best board so far, as the optimizer works
+/// candidates on copies. It is complete only if the router finished;
+/// `last_activity` carries the unrouted count Freerouting's log gave, which
+/// can differ from this board. Returns
+/// false while no output has been published yet; Freerouting 2.5.0 answers
+/// that with an empty file and 2.6.0 with no file, and the non-empty check
+/// covers both. A download reads the bytes the job last published and does not
+/// make Freerouting export the board, but it does take Freerouting a checksum,
+/// a scan of the text and an encoding of it, and it writes the whole file; its
+/// stdio bridge answers one request at a time, so a download that does not
+/// return makes every later poll a missed one.
 async fn download_running_output(
     client: &mut LocalMcpClient,
     job_id: &str,
     temporary: &Path,
 ) -> Result<bool> {
-    let _ = tokio::fs::remove_file(temporary).await;
+    // Synchronous, as the rename that takes the board is: a remove left to the
+    // blocking pool could outlive a dropped call and delete a board moved later.
+    let _ = std::fs::remove_file(temporary);
     client
         .call_tool(
             "download_job_output_to_local_file",
             json!({ "jobId": job_id, "filePath": absolute_utf8(temporary)? }),
         )
         .await?;
-    Ok(tokio::fs::metadata(temporary)
-        .await
-        .is_ok_and(|metadata| metadata.len() > 0))
+    // Synchronous too: no await lies between the download's answer and the
+    // take, so the overall timeout cannot discard a board that was written.
+    Ok(std::fs::metadata(temporary).is_ok_and(|metadata| metadata.len() > 0))
 }
 
 /// How often an unchanged job still sends a progress notification, so the
@@ -1704,6 +1907,22 @@ fn temporary_output_path(output: &Path) -> Result<PathBuf> {
     )))
 }
 
+/// Where the last board taken from the running job waits, beside `temporary`
+/// (which the job's own download may be writing meanwhile). Named after the
+/// unique part of `temporary`'s name, `copperpour-<uuid>`, without the SES
+/// name before it, so the name is shorter than `temporary`'s for any SES name:
+/// a board the download could write can be held. Named inside the scratch
+/// pattern `*.tmp.ses`, so it is found where `temporary` is.
+fn held_board_path(temporary: &Path) -> PathBuf {
+    let name = temporary
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    let unique = name.rfind("copperpour-").map_or(&*name, |at| &name[at..]);
+    let unique = unique.strip_suffix(".tmp.ses").unwrap_or(unique);
+    temporary.with_file_name(format!(".{unique}.held.tmp.ses"))
+}
+
 /// The `update_job_settings` body, in the keys Freerouting 2.5 deserializes
 /// (its `RouterSettings` JSON names, read back through
 /// `get_effective_settings`). The camelCase `maxPasses` and `jobTimeoutString`
@@ -1933,7 +2152,7 @@ fn compact(value: &Value) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use copperpour_ipc::{IpcEffectiveRoutingRules, IpcRoutingRules};
 
@@ -2098,7 +2317,7 @@ while read -r line; do
     *enqueue_job*) result='{{"jobId":"job123"}}' ;;
     *get_job_details*) result='{{"state":"RUNNING","stage":"OPTIMIZATION"}}' ;;
     *download_job_output_to_local_file*)
-      downloads=$((downloads+1))
+      downloads=$((downloads+1)); echo "$downloads" > '{count}'
       if [ "$downloads" -eq 1 ]; then : > '{output}'; else printf '(session board)' > '{output}'; fi
       result='{{}}' ;;
     *cancel_job*) result='{{}}'; last=1 ;;
@@ -2110,6 +2329,7 @@ done
 "#,
                 tools = conforming_tools_list(),
                 output = temporary.display(),
+                count = temp.path().join("downloads").display(),
             ),
         )
         .unwrap();
@@ -2147,6 +2367,1017 @@ done
             std::fs::read_to_string(&temporary).unwrap(),
             "(session board)"
         );
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("downloads"))
+                .unwrap()
+                .trim(),
+            "2",
+            "one download a poll, also at the optimizer bound"
+        );
+    }
+
+    /// At the optimizer bound a download Freerouting refuses ends the call
+    /// with its error. Before the bound the same refusal is only retried at
+    /// the next poll, so the call would otherwise poll on to the overall
+    /// timeout and answer an older board.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_download_at_the_optimizer_bound_ends_the_call() {
+        let temp = tempfile::tempdir().unwrap();
+        let dsn = temp.path().join("board.dsn");
+        let temporary = temp.path().join("board.ses.tmp");
+        std::fs::write(&dsn, "(pcb board)").unwrap();
+        // The job is always optimizing and every download is refused.
+        let script = temp.path().join("server.sh");
+        std::fs::write(
+            &script,
+            format!(
+                r#"n=0; downloads=0
+while read -r line; do
+  n=$((n+1))
+  case "$line" in
+    *'"tools/list"'*) result='{tools}' ;;
+    *create_session*) result='{{"sessionId":"s1"}}' ;;
+    *enqueue_job*) result='{{"jobId":"job123"}}' ;;
+    *get_job_details*) result='{{"state":"RUNNING","stage":"OPTIMIZATION"}}' ;;
+    *download_job_output_to_local_file*)
+      downloads=$((downloads+1)); echo "$downloads" > '{count}'
+      result='{{"isError":true,"content":[{{"type":"text","text":"The job hasnt started yet"}}]}}' ;;
+    *) result='{{}}' ;;
+  esac
+  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$n" "$result"
+done
+"#,
+                tools = conforming_tools_list(),
+                count = temp.path().join("downloads").display(),
+            ),
+        )
+        .unwrap();
+        // exec: the client's child is the script itself, so close() can reap it.
+        let mut client = scripted_client(&format!("exec sh '{}'", script.display()));
+        let settings = RouteSettings {
+            optimize_seconds: Some(0),
+            ..quick_poll_settings()
+        };
+
+        let outcome = timeout(
+            Duration::from_secs(5),
+            run_state_machine(&mut client, &dsn, &temporary, &settings, Instant::now()),
+        )
+        .await;
+        client.close().await;
+
+        let error = outcome
+            .expect("the refused download ends the call")
+            .expect_err("the call answers the refusal");
+        assert!(
+            format!("{error:#}").contains("The job hasnt started yet"),
+            "{error:#}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("downloads"))
+                .unwrap()
+                .trim(),
+            "1",
+            "the call ends at the first refusal"
+        );
+    }
+
+    /// A Freerouting server scripted in sh whose job is `RUNNING` until it has
+    /// been polled `polls` times, then `COMPLETED`; it exits after the download
+    /// that follows. Download number n writes the board `(board n)` to
+    /// `temporary`, except download number `bad.0` (0 for none), which `bad.1`
+    /// makes `empty` (Freerouting has published nothing yet and, as 2.5.0
+    /// does, leaves the file empty; 2.6.0 writes none, and the call treats
+    /// both as no board) or `error` (the download is refused). Every poll,
+    /// download and `cancel_job` is logged to `calls` by name. `on_completed`
+    /// is a shell command run when the server first answers `COMPLETED`.
+    #[cfg(unix)]
+    fn publishing_server(
+        temp: &Path,
+        polls: usize,
+        bad: (usize, &str),
+        temporary: &Path,
+        calls: &Path,
+        on_completed: &str,
+    ) -> LocalMcpClient {
+        let script = temp.join("server.sh");
+        std::fs::write(
+            &script,
+            format!(
+                r#"n=0; polled=0; downloaded=0
+while read -r line; do
+  n=$((n+1))
+  case "$line" in
+    *'"tools/list"'*) result='{tools}' ;;
+    *create_session*) result='{{"sessionId":"s1"}}' ;;
+    *enqueue_job*) result='{{"jobId":"job123"}}' ;;
+    *get_job_details*)
+      echo poll >> '{calls}'
+      polled=$((polled+1))
+      state=RUNNING
+      if [ "$polled" -ge {polls} ]; then state=COMPLETED; {on_completed}; fi
+      result='{{"state":"'$state'"}}' ;;
+    *download_job_output_to_local_file*)
+      echo download >> '{calls}'
+      downloaded=$((downloaded+1))
+      if [ "$polled" -ge {polls} ]; then last=1; fi
+      result='{{}}'
+      if [ "$downloaded" -eq {bad_download} ] && [ '{bad_kind}' = empty ]; then : > '{output}'
+      elif [ "$downloaded" -eq {bad_download} ] && [ '{bad_kind}' = error ]; then
+        result='{{"isError":true,"content":[{{"type":"text","text":"The job hasnt started yet"}}]}}'
+      else printf '(board %s)' "$downloaded" > '{output}'; fi ;;
+    *cancel_job*) echo cancel >> '{calls}'; result='{{}}' ;;
+    *) result='{{}}' ;;
+  esac
+  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$n" "$result"
+  if [ -n "${{last:-}}" ]; then exit 0; fi
+done
+"#,
+                tools = conforming_tools_list(),
+                calls = calls.display(),
+                output = temporary.display(),
+                bad_download = bad.0,
+                bad_kind = bad.1,
+                on_completed = on_completed,
+            ),
+        )
+        .unwrap();
+        // exec: the client's child is the script itself, so close() can reap it.
+        scripted_client(&format!("exec sh '{}'", script.display()))
+    }
+
+    #[cfg(unix)]
+    fn calls_made(calls: &Path) -> Vec<String> {
+        std::fs::read_to_string(calls)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The scratch files of a call whose temporary SES is `temporary`.
+    fn scratch_for(temporary: &Path) -> Scratch {
+        Scratch {
+            temporary: temporary.to_path_buf(),
+            held: held_board_path(temporary),
+            keep_temporary: false,
+            keep_held: false,
+        }
+    }
+
+    /// Runs the state machine against [`publishing_server`] until the job ends.
+    /// Returns its answer, what the loop held for the overall timeout, and the
+    /// calls the server logged. The server's board file is `board.ses.tmp` in
+    /// `temp`.
+    #[cfg(unix)]
+    async fn run_to_the_end(
+        temp: &Path,
+        polls: usize,
+        bad: (usize, &str),
+    ) -> (RouteEvidence, HeldBoard, Vec<String>) {
+        run_to_the_end_then(temp, polls, bad, ":").await
+    }
+
+    /// [`run_to_the_end`] with a shell command the server runs when it first
+    /// answers `COMPLETED`.
+    #[cfg(unix)]
+    async fn run_to_the_end_then(
+        temp: &Path,
+        polls: usize,
+        bad: (usize, &str),
+        on_completed: &str,
+    ) -> (RouteEvidence, HeldBoard, Vec<String>) {
+        let dsn = temp.join("board.dsn");
+        let temporary = temp.join("board.ses.tmp");
+        let calls = temp.join("calls.log");
+        // A stand-in: the server never reads the DSN, only its path is sent.
+        std::fs::write(&dsn, "(pcb board)").unwrap();
+        let mut client = publishing_server(temp, polls, bad, &temporary, &calls, on_completed);
+        let mut held = HeldBoard::default();
+        let evidence = timeout(
+            Duration::from_secs(10),
+            super::run_state_machine(
+                &mut client,
+                &dsn,
+                &temporary,
+                &quick_poll_settings(),
+                &Map::new(),
+                Instant::now(),
+                &mut held,
+            ),
+        )
+        .await
+        .expect("the job ends")
+        .expect("the call answers");
+        client.close().await;
+        (evidence, held, calls_made(&calls))
+    }
+
+    /// The call takes the board Freerouting has published at every poll while
+    /// the job runs, holds the latest apart from the job's own output, and
+    /// does not stop the job.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_board_is_taken_at_every_poll_and_the_latest_is_held() {
+        let temp = tempfile::tempdir().unwrap();
+        let (evidence, held, calls) = run_to_the_end(temp.path(), 4, (0, "")).await;
+
+        assert_eq!(evidence.final_state, "COMPLETED");
+        let taken = held.evidence.expect("a board was taken");
+        assert_eq!(taken.final_state, OVERALL_TIMEOUT);
+        assert_eq!(taken.poll_count, 3, "the board of the last poll that ran");
+        let temporary = temp.path().join("board.ses.tmp");
+        assert_eq!(
+            std::fs::read_to_string(held_board_path(&temporary)).unwrap(),
+            "(board 3)"
+        );
+        // The completed job's own download is the one the call returns.
+        assert_eq!(std::fs::read_to_string(&temporary).unwrap(), "(board 4)");
+        assert_eq!(
+            calls,
+            ["poll", "download", "poll", "download", "poll", "download", "poll", "download"],
+            "no cancel_job"
+        );
+    }
+
+    /// Before any board is held, Freerouting answers an empty download (it has
+    /// published nothing yet) or refuses one (the job has not started, say):
+    /// the call polls on, takes the board at the next poll, and the call is
+    /// not failed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_empty_or_failed_first_download_is_retried_at_the_next_poll() {
+        for kind in ["empty", "error"] {
+            let temp = tempfile::tempdir().unwrap();
+            let (evidence, held, _) = run_to_the_end(temp.path(), 3, (1, kind)).await;
+
+            assert_eq!(evidence.final_state, "COMPLETED", "{kind}");
+            assert_eq!(held.evidence.expect("a board").poll_count, 2, "{kind}");
+            let temporary = temp.path().join("board.ses.tmp");
+            assert_eq!(
+                std::fs::read_to_string(held_board_path(&temporary)).unwrap(),
+                "(board 2)",
+                "{kind}"
+            );
+        }
+    }
+
+    /// An empty or refused download after a board was taken leaves that board
+    /// held, whole, as the latest.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_later_empty_or_failed_download_leaves_the_earlier_board_held() {
+        for kind in ["empty", "error"] {
+            let temp = tempfile::tempdir().unwrap();
+            // Downloads 1 and 2 at polls 1 and 2, download 3 at poll 3 is bad.
+            let (evidence, held, calls) = run_to_the_end(temp.path(), 4, (3, kind)).await;
+
+            assert_eq!(evidence.final_state, "COMPLETED", "{kind}");
+            assert_eq!(held.evidence.expect("a board").poll_count, 2, "{kind}");
+            let temporary = temp.path().join("board.ses.tmp");
+            assert_eq!(
+                std::fs::read_to_string(held_board_path(&temporary)).unwrap(),
+                "(board 2)",
+                "{kind}"
+            );
+            assert_eq!(
+                calls.iter().filter(|call| *call == "download").count(),
+                4,
+                "{kind}: {calls:?}"
+            );
+        }
+    }
+
+    /// A job that has ended by itself is reported as it ended, and no board is
+    /// taken from it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_job_completed_at_the_first_poll_takes_no_board() {
+        let temp = tempfile::tempdir().unwrap();
+        let (evidence, held, calls) = run_to_the_end(temp.path(), 1, (0, "")).await;
+
+        assert_eq!(evidence.final_state, "COMPLETED");
+        assert!(held.evidence.is_none());
+        assert_eq!(calls, ["poll", "download"]);
+    }
+
+    /// A board that cannot be held (a directory is where it should go) is not
+    /// a board taken: no evidence is kept for it, the reason is, and the call
+    /// polls on to the job's own output.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_board_that_cannot_be_held_is_not_taken() {
+        let temp = tempfile::tempdir().unwrap();
+        let temporary = temp.path().join("board.ses.tmp");
+        std::fs::create_dir(held_board_path(&temporary)).unwrap();
+        let (evidence, held, calls) = run_to_the_end(temp.path(), 3, (0, "")).await;
+
+        assert_eq!(evidence.final_state, "COMPLETED");
+        assert!(held.evidence.is_none());
+        let reason = held.failure.expect("why no board was held");
+        assert!(
+            reason.starts_with("the downloaded board could not be held: "),
+            "{reason}"
+        );
+        assert_eq!(
+            calls,
+            ["poll", "download", "poll", "download", "poll", "download"],
+            "a download at every poll, the call polling on"
+        );
+        assert_eq!(std::fs::read_to_string(&temporary).unwrap(), "(board 3)");
+    }
+
+    /// The job outlives the overall timeout: the last board taken is what the
+    /// call returns, in place for the checks, and the held file is gone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_board_taken_is_returned_when_the_overall_timeout_ends_the_job() {
+        let temp = tempfile::tempdir().unwrap();
+        let dsn = temp.path().join("board.dsn");
+        let temporary = temp.path().join("board.ses.tmp");
+        let calls = temp.path().join("calls.log");
+        std::fs::write(&dsn, "(pcb board)").unwrap();
+        // Never ends by itself.
+        let mut client =
+            publishing_server(temp.path(), 1_000_000, (0, ""), &temporary, &calls, ":");
+        let started = Instant::now();
+        let mut held = HeldBoard::default();
+        let outcome = timeout(
+            Duration::from_secs(2),
+            super::run_state_machine(
+                &mut client,
+                &dsn,
+                &temporary,
+                &quick_poll_settings(),
+                &Map::new(),
+                started,
+                &mut held,
+            ),
+        )
+        .await;
+        // As route_local does: the child is gone before the board is moved.
+        client.close().await;
+        assert!(outcome.is_err(), "the overall timeout ends the call");
+        let elapsed_at_the_take = held
+            .evidence
+            .as_ref()
+            .expect("a board was taken")
+            .elapsed_seconds;
+
+        // Alive until the end, as in route_local, which delivers the board first.
+        let mut scratch = scratch_for(&temporary);
+        let evidence = board_at_overall_timeout(
+            held,
+            &mut scratch,
+            started.elapsed(),
+            Duration::from_secs(2),
+        )
+        .expect("the board taken is the answer");
+        assert_eq!(evidence.final_state, OVERALL_TIMEOUT);
+        // The time is that of the timeout, not of the last take.
+        assert!(
+            evidence.elapsed_seconds >= 2.0 && evidence.elapsed_seconds > elapsed_at_the_take,
+            "{} after {elapsed_at_the_take} at the take",
+            evidence.elapsed_seconds
+        );
+        // The board of a later poll than the first, and the latest but the
+        // download the timeout may have cut off.
+        let calls = calls_made(&calls);
+        let downloads = calls.iter().filter(|call| *call == "download").count();
+        let board = std::fs::read_to_string(&temporary).unwrap();
+        let number: usize = board
+            .strip_prefix("(board ")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .and_then(|number| number.parse().ok())
+            .unwrap_or_else(|| panic!("not a board: {board}"));
+        assert!(number >= 2 && number + 1 >= downloads, "{board}, {calls:?}");
+        assert!(!held_board_path(&temporary).exists());
+        assert!(!calls.contains(&"cancel".to_string()), "{calls:?}");
+    }
+
+    /// The overall timeout fires while `cancel_job` is awaited at the optimizer
+    /// bound: the board downloaded at the bound is the answer, not the board
+    /// held from the poll before.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timeout_while_cancel_job_is_awaited_returns_the_board_of_the_bound() {
+        let temp = tempfile::tempdir().unwrap();
+        let dsn = temp.path().join("board.dsn");
+        let temporary = temp.path().join("board.ses.tmp");
+        let calls = temp.path().join("calls.log");
+        std::fs::write(&dsn, "(pcb board)").unwrap();
+        // The job routes at the first poll and optimizes from the second.
+        // Download n writes `(board n)`; cancel_job is never answered.
+        let script = temp.path().join("server.sh");
+        std::fs::write(
+            &script,
+            format!(
+                r#"n=0; polled=0; downloaded=0
+while read -r line; do
+  n=$((n+1))
+  case "$line" in
+    *'"tools/list"'*) result='{tools}' ;;
+    *create_session*) result='{{"sessionId":"s1"}}' ;;
+    *enqueue_job*) result='{{"jobId":"job123"}}' ;;
+    *get_job_details*)
+      polled=$((polled+1))
+      if [ "$polled" -eq 1 ]; then result='{{"state":"RUNNING"}}'
+      else result='{{"state":"RUNNING","stage":"OPTIMIZATION"}}'; fi ;;
+    *download_job_output_to_local_file*)
+      echo download >> '{calls}'
+      downloaded=$((downloaded+1))
+      printf '(board %s)' "$downloaded" > '{output}'
+      result='{{}}' ;;
+    *cancel_job*) echo cancel >> '{calls}'; continue ;;
+    *) result='{{}}' ;;
+  esac
+  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$n" "$result"
+done
+"#,
+                tools = conforming_tools_list(),
+                calls = calls.display(),
+                output = temporary.display(),
+            ),
+        )
+        .unwrap();
+        // exec: the client's child is the script itself, so close() can reap it.
+        let mut client = scripted_client(&format!("exec sh '{}'", script.display()));
+        let settings = RouteSettings {
+            optimize_seconds: Some(0),
+            ..quick_poll_settings()
+        };
+        let started = Instant::now();
+        let mut held = HeldBoard::default();
+        let outcome = timeout(
+            Duration::from_secs(2),
+            super::run_state_machine(
+                &mut client,
+                &dsn,
+                &temporary,
+                &settings,
+                &Map::new(),
+                started,
+                &mut held,
+            ),
+        )
+        .await;
+        client.close().await;
+        assert!(outcome.is_err(), "the overall timeout ends the call");
+        assert_eq!(calls_made(&calls), ["download", "download", "cancel"]);
+
+        // Alive until the end, as in route_local, which delivers the board first.
+        let mut scratch = scratch_for(&temporary);
+        let evidence = board_at_overall_timeout(
+            held,
+            &mut scratch,
+            started.elapsed(),
+            Duration::from_secs(2),
+        )
+        .expect("the board of the bound is the answer");
+        assert_eq!(evidence.final_state, OVERALL_TIMEOUT);
+        assert_eq!(evidence.poll_count, 2, "the poll that reached the bound");
+        assert_eq!(std::fs::read_to_string(&temporary).unwrap(), "(board 2)");
+        drop(scratch);
+        assert!(!held_board_path(&temporary).exists());
+    }
+
+    /// With no board taken, the overall timeout is the error it always was.
+    #[test]
+    fn without_a_board_taken_the_overall_timeout_is_an_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let temporary = temp.path().join("board.ses.tmp");
+
+        let error = board_at_overall_timeout(
+            HeldBoard::default(),
+            &mut scratch_for(&temporary),
+            Duration::from_secs(900),
+            Duration::from_secs(900),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "Freerouting MCP job exceeded the overall timeout of 900 seconds"
+        );
+    }
+
+    /// A board held that cannot be moved to where the checks read it stays where
+    /// it is: the error says so and names it, and the scratch files left when
+    /// the call ends are that board alone. It is not the reason of an earlier
+    /// download, nor the bare timeout error.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_board_that_cannot_be_moved_at_the_overall_timeout_stays_and_is_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let (_, mut held, _) = run_to_the_end(temp.path(), 3, (0, "")).await;
+        assert!(held.evidence.is_some());
+        held.failure = Some("an earlier download failed".to_string());
+        let board = held_board_path(&temp.path().join("board.ses.tmp"));
+        // A directory where the board should go: the rename is refused.
+        let blocked = temp.path().join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        let mut scratch = Scratch {
+            temporary: blocked,
+            held: board.clone(),
+            keep_temporary: false,
+            keep_held: false,
+        };
+
+        let error = board_at_overall_timeout(
+            held,
+            &mut scratch,
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+        )
+        .unwrap_err()
+        .to_string();
+        drop(scratch);
+
+        assert!(
+            error.starts_with("Freerouting MCP job exceeded the overall timeout of 30 seconds")
+                && error.contains("the board held could not be moved")
+                && error.contains(&board.display().to_string())
+                && !error.contains("an earlier download failed"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), "(board 2)");
+    }
+
+    /// why: what Freerouting answered, or that it had published nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_error_without_a_board_says_why_the_last_download_failed() {
+        for (kind, reason) in [
+            ("error", "The job hasnt started yet"),
+            ("empty", "had published no board"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            // The job completes at the second poll: one download while it ran.
+            let (_, held, _) = run_to_the_end(temp.path(), 2, (1, kind)).await;
+            assert!(held.evidence.is_none(), "{kind}");
+            let temporary = temp.path().join("board.ses.tmp");
+
+            let error = board_at_overall_timeout(
+                held,
+                &mut scratch_for(&temporary),
+                Duration::from_secs(30),
+                Duration::from_secs(30),
+            )
+            .unwrap_err()
+            .to_string();
+
+            assert!(
+                error.starts_with("Freerouting MCP job exceeded the overall timeout of 30 seconds")
+                    && error.contains(reason),
+                "{kind}: {error}"
+            );
+        }
+    }
+
+    /// The held board carries the unrouted count and the activity the job's
+    /// log gave when it was taken. Run in a child process, since
+    /// `FREEROUTING_LOG` is process-wide.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_held_board_carries_the_log_as_it_stood_when_it_was_taken() {
+        let Some(log) = rerun_with_log(
+            "the_held_board_carries_the_log_as_it_stood_when_it_was_taken",
+            // The tag is the first six characters of the scripted job's id.
+            "2026-10-29 17:52:38.000 INFO   [JOB123] Auto-routing pass #29 on board 'a' was completed in 17.53 seconds with score 944.89 (5 unrouted and 0 violations), using 1.00 CPU seconds.\n",
+        ) else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        // The next pass reaches the log when the job completes, after the last
+        // board was taken: the call's own answer counts it, the held board does not.
+        let later = format!(
+            "printf '%s\\n' \"2026-10-29 17:52:39.000 INFO   [JOB123] Auto-routing pass #30 on board 'a' was completed in 17.53 seconds with score 950.12 (3 unrouted and 0 violations), using 1.00 CPU seconds.\" >> '{}'",
+            log.display()
+        );
+        let (evidence, held, _) = run_to_the_end_then(temp.path(), 3, (0, ""), &later).await;
+
+        assert_eq!(evidence.unrouted, Some(3), "the job's own answer");
+        let taken = held.evidence.expect("a board was taken");
+        assert_eq!(taken.unrouted, Some(5));
+        assert_eq!(
+            taken.last_activity.as_deref(),
+            Some("pass 29: 5 unrouted, 0 violations")
+        );
+    }
+
+    /// Runs the test `name` again in a child process whose `FREEROUTING_LOG`
+    /// holds `log`. In the parent it returns `None` once the child has
+    /// passed; in the child, the path of the log.
+    #[cfg(unix)]
+    fn rerun_with_log(name: &str, log: &str) -> Option<PathBuf> {
+        const CHILD: &str = "COPPERPOUR_TEST_FREEROUTING_LOG_HELD_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return Some(PathBuf::from(
+                std::env::var_os("FREEROUTING_LOG").expect("parent sets FREEROUTING_LOG"),
+            ));
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("freerouting.log");
+        std::fs::write(&path, log).unwrap();
+        let module = module_path!().split_once("::").expect("crate::module").1;
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("{module}::{name}"), "--nocapture"])
+            .env(CHILD, "1")
+            .env("FREEROUTING_LOG", &path)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        None
+    }
+
+    /// A `java` script's server, behind [`with_fake_java`], whose job is
+    /// `RUNNING` until its poll number `completes_at`, after which it exits
+    /// with the download that follows. Download number n writes the session
+    /// `(session board n)` (the java wrapper has its own `last`, hence `finished`);
+    /// download number `hangs_at` (0 for none) waits
+    /// `hang_for` seconds, writes half a session (and an empty file named
+    /// after it with `.wrote` added, as proof), and then never answers nor
+    /// exits.
+    #[cfg(unix)]
+    pub(crate) fn running_job_server(
+        completes_at: usize,
+        hangs_at: usize,
+        hang_for: &str,
+    ) -> String {
+        format!(
+            r#"polled=0; downloaded=0
+while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"initialize"'*) result='{{"protocolVersion":"2025-06-18"}}' ;;
+    *'"tools/list"'*) result='{tools}' ;;
+    *create_session*) result='{{"sessionId":"s1"}}' ;;
+    *enqueue_job*) result='{{"jobId":"job123"}}' ;;
+    *get_job_details*)
+      polled=$((polled+1))
+      state=RUNNING
+      if [ "$polled" -ge {completes_at} ]; then state=COMPLETED; fi
+      result='{{"state":"'$state'"}}' ;;
+    *download_job_output_to_local_file*)
+      downloaded=$((downloaded+1))
+      file=$(printf '%s' "$line" | sed -n 's/.*"filePath":"\([^"]*\)".*/\1/p')
+      if [ "$downloaded" -eq {hangs_at} ]; then
+        sleep {hang_for}
+        printf '(session half' > "$file"
+        : > "$file.wrote"
+        exec sleep 30
+      fi
+      if [ "$polled" -ge {completes_at} ]; then finished=1; fi
+      printf '(session board %s)' "$downloaded" > "$file"; result='{{}}' ;;
+    *) result='{{}}' ;;
+  esac
+  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$result"
+  if [ -n "${{finished:-}}" ]; then exit 0; fi
+done"#,
+            tools = conforming_tools_list(),
+        )
+    }
+
+    /// `route_local` for the tests below: a 5 s overall timeout, two polls
+    /// inside it (at 0 s and 2 s), and a `java` that serves `server`. Each
+    /// needs the child started and the first poll answered inside the limit,
+    /// and the second poll sent well inside it.
+    #[cfg(unix)]
+    fn route_with_a_short_limit(temp: &Path, server: &str) -> (Result<RouteEvidence>, PathBuf) {
+        let jar = temp.join("freerouting.jar");
+        let dsn = temp.join("board.dsn");
+        let ses = temp.join("board.ses");
+        std::fs::write(&jar, "not a jar").unwrap();
+        std::fs::write(&dsn, "(pcb board)").unwrap();
+        let settings = RouteSettings {
+            overall_timeout: Duration::from_secs(5),
+            ..one_poll_settings()
+        };
+        let result = with_fake_java(temp, server, route_local(&jar, &dsn, &ses, &settings));
+        (result, ses)
+    }
+
+    /// Whether a download of [`running_job_server`] wrote its half board: it
+    /// leaves an empty file named `.wrote` beside the session as proof.
+    #[cfg(unix)]
+    fn a_download_wrote(dir: &Path) -> bool {
+        std::fs::read_dir(dir).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".wrote")
+        })
+    }
+
+    /// A limit of any length returns the last board taken, not the timeout's
+    /// error (outside tests the least limit is 10 s). A download the limit cuts
+    /// off, half written, leaves the board taken before it: the call returns
+    /// that board, whole.
+    #[cfg(unix)]
+    #[test]
+    fn a_download_cut_off_by_the_overall_timeout_leaves_the_earlier_board() {
+        let temp = tempfile::tempdir().unwrap();
+        // The second download, at the second poll (2 s), never answers.
+        let server = running_job_server(1_000_000, 2, "0");
+        let (result, ses) = route_with_a_short_limit(temp.path(), &server);
+
+        let evidence = result.expect("the earlier board is the answer");
+        assert_eq!(evidence.final_state, OVERALL_TIMEOUT);
+        assert_eq!(evidence.poll_count, 1);
+        assert_eq!(std::fs::read_to_string(&ses).unwrap(), "(session board 1)");
+        assert_eq!(temporary_ses_left(temp.path()), Vec::<String>::new());
+        // The second download did start, so one was cut off.
+        assert!(
+            a_download_wrote(temp.path()),
+            "the second download never started"
+        );
+    }
+
+    /// Freerouting is still running when the overall timeout fires, and its
+    /// download writes half a board only after that. The held board is moved
+    /// once the child is gone, so the half board does not replace it.
+    #[cfg(unix)]
+    #[test]
+    fn a_download_still_writing_after_the_overall_timeout_does_not_replace_the_board() {
+        let temp = tempfile::tempdir().unwrap();
+        // The second download, at the second poll (2 s), writes at 6 s; the
+        // timeout is at 5 s and the child is killed at 8 s.
+        let server = running_job_server(1_000_000, 2, "4");
+        let (result, ses) = route_with_a_short_limit(temp.path(), &server);
+
+        let evidence = result.expect("the earlier board is the answer");
+        assert_eq!(evidence.poll_count, 1);
+        assert_eq!(std::fs::read_to_string(&ses).unwrap(), "(session board 1)");
+        assert_eq!(temporary_ses_left(temp.path()), Vec::<String>::new());
+        // The late write did happen, so the board is not whole by luck.
+        assert!(
+            a_download_wrote(temp.path()),
+            "the child never wrote after the timeout"
+        );
+        // The time at the limit, not after the child, which stays for the
+        // 3 s `close` waits (the answer is at about 8 s).
+        assert!(
+            (5.0..7.0).contains(&evidence.elapsed_seconds),
+            "{}",
+            evidence.elapsed_seconds
+        );
+    }
+
+    /// Drops `route_local` as soon as the scratch files in `temp` satisfy
+    /// `ready`, as the transport does to a call whose client has gone, and
+    /// returns the names found then. `server` is served by the fake `java`.
+    #[cfg(unix)]
+    fn cancel_when_scratch(
+        temp: &Path,
+        server: &str,
+        ready: impl Fn(&[String]) -> bool,
+    ) -> Vec<String> {
+        let jar = temp.join("freerouting.jar");
+        let dsn = temp.join("board.dsn");
+        let ses = temp.join("board.ses");
+        std::fs::write(&jar, "not a jar").unwrap();
+        std::fs::write(&dsn, "(pcb board)").unwrap();
+        with_fake_java(temp, server, async {
+            let settings = one_poll_settings();
+            let route = route_local(&jar, &dsn, &ses, &settings);
+            tokio::pin!(route);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                tokio::select! {
+                    _ = &mut route => panic!("the job ends by itself"),
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+                let names = temporary_ses_left(temp);
+                if ready(&names) {
+                    return names;
+                }
+                assert!(Instant::now() < deadline, "no scratch file: {names:?}");
+            }
+        })
+    }
+
+    /// A call dropped while the job runs leaves no scratch file, though a
+    /// board was held.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_call_leaves_no_scratch_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let before = cancel_when_scratch(
+            temp.path(),
+            &running_job_server(1_000_000, 0, "0"),
+            |names| names.iter().any(|name| name.ends_with(".held.tmp.ses")),
+        );
+
+        assert!(!before.is_empty());
+        assert!(!temp.path().join("board.ses").exists());
+        assert_eq!(temporary_ses_left(temp.path()), Vec::<String>::new());
+    }
+
+    /// A call dropped while a download's request is unanswered, with the
+    /// temporary SES half written, leaves neither it nor the board held.
+    #[cfg(unix)]
+    #[test]
+    fn a_call_cancelled_during_a_download_leaves_no_temporary_ses() {
+        let temp = tempfile::tempdir().unwrap();
+        // The second download, at the second poll, writes half a board and
+        // never answers.
+        let before = cancel_when_scratch(
+            temp.path(),
+            &running_job_server(1_000_000, 2, "0"),
+            |names| names.len() == 2,
+        );
+
+        assert_eq!(before.len(), 2, "{before:?}");
+        assert!(before.iter().any(|name| name.ends_with(".held.tmp.ses")));
+        assert!(!temp.path().join("board.ses").exists());
+        assert_eq!(temporary_ses_left(temp.path()), Vec::<String>::new());
+    }
+
+    /// The job completes and its board is routed, but `ses_output_path` has
+    /// appeared during the run: the routed board is not deleted. The temporary
+    /// SES stays, whole, and the error names it. The board held earlier is
+    /// removed.
+    #[cfg(unix)]
+    #[test]
+    fn a_board_that_cannot_be_delivered_stays_in_the_temporary_ses() {
+        let temp = tempfile::tempdir().unwrap();
+        let jar = temp.path().join("freerouting.jar");
+        let dsn = temp.path().join("board.dsn");
+        let ses = temp.path().join("board.ses");
+        std::fs::write(&jar, "not a jar").unwrap();
+        std::fs::write(&dsn, "(pcb board)").unwrap();
+        let server = running_job_server(2, 0, "0");
+        let server = server.replacen(
+            "then finished=1;",
+            &format!("then finished=1; printf mine > '{}';", ses.display()),
+            1,
+        );
+        assert!(server.contains("printf mine"));
+
+        let error = with_fake_java(
+            temp.path(),
+            &server,
+            route_local(&jar, &dsn, &ses, &one_poll_settings()),
+        )
+        .unwrap_err();
+
+        let left = temporary_ses_left(temp.path());
+        assert_eq!(left.len(), 1, "{left:?}");
+        let kept = temp.path().join(&left[0]);
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "(session board 2)");
+        assert!(
+            format!("{error:#}").contains(&kept.display().to_string()),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read_to_string(&ses).unwrap(), "mine");
+    }
+
+    /// The job's output cannot be read as text, or does not parse: the routed
+    /// board stays in the temporary SES, as Freerouting wrote it, and the error
+    /// names it.
+    #[cfg(unix)]
+    #[test]
+    fn an_output_that_cannot_be_read_or_parsed_stays_in_the_temporary_ses() {
+        for (written, bytes, failure) in [
+            (
+                "(session half",
+                b"(session half".as_slice(),
+                "parse Freerouting SES output",
+            ),
+            (r"\377\376", [0xff, 0xfe].as_slice(), "read Freerouting SES"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let jar = temp.path().join("freerouting.jar");
+            let dsn = temp.path().join("board.dsn");
+            let ses = temp.path().join("board.ses");
+            std::fs::write(&jar, "not a jar").unwrap();
+            std::fs::write(&dsn, "(pcb board)").unwrap();
+            let server = running_job_server(2, 0, "0").replace(
+                r#"'(session board %s)' "$downloaded""#,
+                &format!("'{written}'"),
+            );
+            assert!(server.contains(written), "{failure}");
+
+            let error = with_fake_java(
+                temp.path(),
+                &server,
+                route_local(&jar, &dsn, &ses, &one_poll_settings()),
+            )
+            .unwrap_err();
+
+            let left = temporary_ses_left(temp.path());
+            assert_eq!(left.len(), 1, "{failure}: {left:?}");
+            let kept = temp.path().join(&left[0]);
+            assert_eq!(std::fs::read(&kept).unwrap(), bytes, "{failure}");
+            let error = format!("{error:#}");
+            assert!(
+                error.contains(failure) && error.contains(&kept.display().to_string()),
+                "{failure}: {error}"
+            );
+            assert!(!ses.exists(), "{failure}");
+        }
+    }
+
+    /// A call dropped once the job's output is in hand, before the board is
+    /// delivered, removes the temporary SES with the other scratch files: only
+    /// a failure to read, parse or write the board keeps it. The delivery is
+    /// polled once and dropped: it waits on the file system, at the latest in
+    /// the read of the board, a sparse file of 64 MiB that takes far longer
+    /// than the poll.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_call_dropped_before_the_board_is_delivered_removes_the_temporary_ses() {
+        let temp = tempfile::tempdir().unwrap();
+        let temporary = temp.path().join("board.ses.tmp");
+        let ses = temp.path().join("board.ses");
+        std::fs::File::create(&temporary)
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
+        let mut scratch = scratch_for(&temporary);
+
+        let outcome = timeout(
+            Duration::ZERO,
+            deliver_routed_board(&mut scratch, &temporary, &ses),
+        )
+        .await;
+        drop(scratch);
+
+        assert!(outcome.is_err(), "the delivery was cut off");
+        assert!(!temporary.exists());
+        assert!(!ses.exists());
+    }
+
+    /// A job that ends before the overall timeout returns its own output, and
+    /// the board held from the earlier poll is removed.
+    #[cfg(unix)]
+    #[test]
+    fn the_held_board_is_removed_when_the_job_ends_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let jar = temp.path().join("freerouting.jar");
+        let dsn = temp.path().join("board.dsn");
+        let ses = temp.path().join("board.ses");
+        std::fs::write(&jar, "not a jar").unwrap();
+        std::fs::write(&dsn, "(pcb board)").unwrap();
+
+        let evidence = with_fake_java(
+            temp.path(),
+            &running_job_server(2, 0, "0"),
+            route_local(&jar, &dsn, &ses, &one_poll_settings()),
+        )
+        .expect("the job completes");
+
+        assert_eq!(evidence.final_state, "COMPLETED");
+        assert_eq!(
+            std::fs::read_to_string(&ses).unwrap(),
+            "(session board 2)",
+            "the job's own output, not the board taken at the first poll"
+        );
+        assert_eq!(temporary_ses_left(temp.path()), Vec::<String>::new());
+    }
+
+    /// A board of the running job is left in the temporary SES (the rename
+    /// that holds it fails: a directory is where it should go), and the job
+    /// then completes with a final download that answers OK and writes no
+    /// file. The call fails as it does for any job whose output is missing,
+    /// "Freerouting did not create ...": the left board is removed before the
+    /// final download and not delivered as the completed job's output.
+    #[cfg(unix)]
+    #[test]
+    fn a_board_left_by_the_running_job_is_not_the_output_of_the_completed_job() {
+        let temp = tempfile::tempdir().unwrap();
+        let jar = temp.path().join("freerouting.jar");
+        let dsn = temp.path().join("board.dsn");
+        let ses = temp.path().join("board.ses");
+        std::fs::write(&jar, "not a jar").unwrap();
+        std::fs::write(&dsn, "(pcb board)").unwrap();
+        // Download 1 writes a board and makes its holding place a directory;
+        // download 2, of the completed job, writes nothing.
+        let server = running_job_server(2, 0, "0").replacen(
+            r#"printf '(session board %s)' "$downloaded" > "$file";"#,
+            r#"if [ "$downloaded" -eq 1 ]; then unique=${file##*copperpour-}; mkdir "${file%/*}/.copperpour-${unique%.tmp.ses}.held.tmp.ses"; printf '(session board 1)' > "$file"; fi;"#,
+            1,
+        );
+        assert!(server.contains("mkdir"));
+
+        let error = with_fake_java(
+            temp.path(),
+            &server,
+            route_local(&jar, &dsn, &ses, &one_poll_settings()),
+        )
+        .expect_err("the board of the running job is not the job's output");
+
+        let error = format!("{error:#}");
+        assert!(error.contains("Freerouting did not create "), "{error}");
+        assert!(!ses.exists(), "the left board was delivered");
     }
 
     /// A Freerouting server scripted in sh that takes the job settings,
@@ -2503,7 +3734,16 @@ done"#,
         settings: &RouteSettings,
         started: Instant,
     ) -> Result<RouteEvidence> {
-        super::run_state_machine(client, dsn, temporary, settings, &Map::new(), started).await
+        super::run_state_machine(
+            client,
+            dsn,
+            temporary,
+            settings,
+            &Map::new(),
+            started,
+            &mut HeldBoard::default(),
+        )
+        .await
     }
 
     /// Only `router_settings`, if any.
@@ -2617,6 +3857,7 @@ done"#,
                 &asking_for(Some(json!({ "hole_clearance_um": 200 }))),
                 project.as_object().unwrap(),
                 Instant::now(),
+                &mut HeldBoard::default(),
             ),
         )
         .await
@@ -2665,6 +3906,7 @@ done"#,
                 &asking_for(Some(json!({ "copper_to_edge_clearance_um": 300.0 }))),
                 project.as_object().unwrap(),
                 Instant::now(),
+                &mut HeldBoard::default(),
             ),
         )
         .await
@@ -2728,6 +3970,7 @@ done
                 &asking_for(None),
                 project.as_object().unwrap(),
                 Instant::now(),
+                &mut HeldBoard::default(),
             ),
         )
         .await
@@ -2751,6 +3994,7 @@ done
                 &asking_for(Some(json!({ "hole_clearance_um": 200 }))),
                 project.as_object().unwrap(),
                 Instant::now(),
+                &mut HeldBoard::default(),
             ),
         )
         .await
@@ -3148,7 +4392,9 @@ while read -r line; do
         error) printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32000,"message":"boom"}}}}\n' "$n"; continue ;;
         *) result="{{\"state\":\"$answer\"}}" ;;
       esac ;;
-    *download_job_output_to_local_file*) printf '(session board)' > '{output}'; result='{{}}'; last=1 ;;
+    *download_job_output_to_local_file*)
+      printf '(session board)' > '{output}'; result='{{}}'
+      if [ "$answer" = COMPLETED ]; then last=1; fi ;;
     *) result='{{}}' ;;
   esac
   printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$n" "$result"
@@ -4005,6 +5251,42 @@ done
         assert!(name.starts_with(".board.ses.copperpour-"), "{name}");
     }
 
+    /// The held board's name is shorter than the temporary SES's for any SES
+    /// name, so wherever the download can write the board, it can be held: a
+    /// 190-byte SES name leaves the temporary SES 247 bytes of a file name's
+    /// 255, too few for a suffix after it. Each call's held board has a name
+    /// of its own, beside the temporary SES and in its scratch pattern.
+    #[test]
+    fn the_held_board_name_is_shorter_than_the_temporary_ses_name() {
+        let temp = tempfile::tempdir().unwrap();
+        for length in [5, 64, 190, 198] {
+            let output = temp.path().join(format!("{}.ses", "b".repeat(length - 4)));
+            let temporary = temporary_output_path(&output).unwrap();
+            let held = held_board_path(&temporary);
+            let name = |path: &Path| path.file_name().unwrap().to_str().unwrap().to_string();
+            assert!(
+                name(&held).len() < name(&temporary).len(),
+                "{} for {}",
+                name(&held),
+                name(&temporary)
+            );
+            assert!(name(&held).ends_with(".tmp.ses"), "{}", name(&held));
+            assert_eq!(held.parent(), temporary.parent());
+            assert_ne!(
+                held,
+                held_board_path(&temporary_output_path(&output).unwrap())
+            );
+            // On a file system with 255-byte names, the take renames it so.
+            #[cfg(unix)]
+            {
+                std::fs::write(&temporary, "(session board)").unwrap();
+                std::fs::rename(&temporary, &held)
+                    .unwrap_or_else(|error| panic!("{length}: {error}"));
+                std::fs::remove_file(&held).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn server_command_passes_headless_as_a_jvm_option_before_jar() {
         let command =
@@ -4145,7 +5427,7 @@ done"#,
             plane_nets: None,
             plane_as_obstacle: None,
             router_settings: None,
-            // The least route_local accepts; the job ends on the first poll.
+            // The least poll interval route_local accepts.
             poll_interval: Duration::from_secs(2),
             overall_timeout: Duration::from_secs(30),
         }
