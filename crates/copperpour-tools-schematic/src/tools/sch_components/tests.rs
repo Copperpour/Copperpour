@@ -1045,6 +1045,156 @@ async fn add_component_with_nonexistent_lib_id_errors_with_suggestion() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
 
+/// Puts `KICAD_CONFIG_HOME` back when a test that set it ends.
+struct ConfigHome(Option<std::ffi::OsString>);
+impl Drop for ConfigHome {
+    fn drop(&mut self) {
+        match self.0.take() {
+            // SAFETY: `KICAD_ENV_LOCK` (held via `_env`) outlives `_restore`.
+            Some(value) => unsafe { std::env::set_var("KICAD_CONFIG_HOME", value) },
+            // SAFETY: `KICAD_ENV_LOCK` (held via `_env`) outlives `_restore`.
+            None => unsafe { std::env::remove_var("KICAD_CONFIG_HOME") },
+        }
+    }
+}
+
+/// #1591: without KiCad's global table, the install's symbol directory
+/// stands in for it, but a nickname that is a path does not reach a library
+/// outside it. Placement gives the existing refusal, served, writes nothing
+/// and captures no bug report.
+#[tokio::test]
+async fn add_component_refuses_a_path_like_nickname_without_a_global_table() {
+    let _env = SYMBOL_DIR_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
+    let config = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(config.path().join("10.0")).unwrap();
+    // SAFETY: `KICAD_ENV_LOCK` is held via `_env` for the duration of this test.
+    unsafe { std::env::set_var("KICAD_CONFIG_HOME", config.path()) };
+
+    let root = tempfile::tempdir().unwrap();
+    let install = root.path().join("symbols");
+    let outside = root.path().join("outside");
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::copy(
+        crate::test_support::core_fixture("reference_prefix_kicad10/Device.kicad_sym"),
+        outside.join("MyParts.kicad_sym"),
+    )
+    .unwrap();
+    // SAFETY: `KICAD_ENV_LOCK` is held via `_env` for the duration of this test.
+    unsafe { std::env::set_var("KICAD10_SYMBOL_DIR", &install) };
+
+    let path = root.path().join("board.kicad_sch");
+    handle_create_schematic(&json!({ "path": path.display().to_string() }), &test_ctx())
+        .await
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let (is_error, body, captured) = crate::test_support::served_tool(
+        "add_schematic_component",
+        json!({
+            "schematic": path.display().to_string(),
+            "lib_id": "../outside/MyParts:R",
+            "x": 100.0, "y": 80.0
+        }),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+    let message = body["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with(
+            "Could not resolve or prepare library symbol '../outside/MyParts:R' from library \
+             '../outside/MyParts'."
+        ),
+        "{body}"
+    );
+    assert!(message.contains("register_symbol_library"), "{body}");
+    assert_eq!(captured, 0, "{body}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+fn legacy_nickname_schematic(dir: &std::path::Path) -> std::path::PathBuf {
+    let fixture = crate::test_support::core_fixture("power_on_pin_kicad10.kicad_sch");
+    let source = std::fs::read_to_string(fixture).unwrap();
+    let path = dir.join("power_on_pin_kicad10.kicad_sch");
+    // This is the lib_id an older placement saved when it used the install fallback.
+    std::fs::write(
+        &path,
+        source.replace("74xx:74LS00", "../outside/MyParts:74LS00"),
+    )
+    .unwrap();
+    path
+}
+
+#[tokio::test]
+async fn add_component_uses_embedded_units_for_a_legacy_nickname() {
+    let _env = SYMBOL_DIR_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
+    let dir = tempfile::tempdir().unwrap();
+    // SAFETY: `KICAD_ENV_LOCK` is held via `_env` for the duration of this test.
+    unsafe { std::env::set_var("KICAD_CONFIG_HOME", dir.path()) };
+    let path = legacy_nickname_schematic(dir.path());
+
+    let (is_error, body, captured) = crate::test_support::served_tool(
+        "add_schematic_component",
+        json!({
+            "schematic": path,
+            "lib_id": "../outside/MyParts:74LS00",
+            "reference": "U2",
+            "unit": 2,
+            "x": 127.0, "y": 101.6
+        }),
+    )
+    .await;
+    assert!(!is_error, "{body}");
+    assert_eq!(body["outcome"]["status"], "complete", "{body}");
+    assert_eq!(captured, 0, "{body}");
+    let (_, sheet) = read_schematic(&path).unwrap();
+    assert!(extract_symbol_instances(&sheet).iter().any(|instance| {
+        instance.reference == "U2"
+            && instance.unit == 2
+            && instance.lib_id == "../outside/MyParts:74LS00"
+    }));
+}
+
+#[tokio::test]
+async fn update_symbols_from_library_does_not_refresh_a_legacy_nickname_from_outside() {
+    let _env = SYMBOL_DIR_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
+    let dir = tempfile::tempdir().unwrap();
+    let install = dir.path().join("symbols");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&install).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::copy(
+        crate::test_support::core_fixture("rename_symbol_source_kicad10.kicad_sym"),
+        outside.join("MyParts.kicad_sym"),
+    )
+    .unwrap();
+    // SAFETY: `KICAD_ENV_LOCK` is held via `_env` for the duration of this test.
+    unsafe {
+        std::env::set_var("KICAD_CONFIG_HOME", dir.path());
+        std::env::set_var("KICAD10_SYMBOL_DIR", &install);
+    }
+
+    let path = legacy_nickname_schematic(dir.path());
+    let before = std::fs::read(&path).unwrap();
+    let (is_error, body, captured) = crate::test_support::served_tool(
+        "update_symbols_from_library",
+        json!({ "schematic": path, "references": ["U2"] }),
+    )
+    .await;
+    assert!(!is_error, "{body}");
+    assert_eq!(
+        body["errors"],
+        json!(["'../outside/MyParts:74LS00' no longer resolves in any registered library — the embedded copy is left as it is"]),
+        "{body}"
+    );
+    assert_eq!(body["updated_count"], 0, "{body}");
+    assert_eq!(captured, 0, "{body}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
 /// The refusal for a library nobody lists, with and without KiCad's global
 /// table. With one, the tables decide and the library is "not listed" (#918);
 /// without one, the install is searched too and the hint names
@@ -1052,17 +1202,6 @@ async fn add_component_with_nonexistent_lib_id_errors_with_suggestion() {
 /// so the developer's own KiCad configuration does not choose the branch.
 #[tokio::test]
 async fn add_component_with_unresolved_library_keeps_registration_hints() {
-    struct ConfigHome(Option<std::ffi::OsString>);
-    impl Drop for ConfigHome {
-        fn drop(&mut self) {
-            match self.0.take() {
-                // SAFETY: `KICAD_ENV_LOCK` (held via `_env`) outlives `_restore`.
-                Some(value) => unsafe { std::env::set_var("KICAD_CONFIG_HOME", value) },
-                // SAFETY: `KICAD_ENV_LOCK` (held via `_env`) outlives `_restore`.
-                None => unsafe { std::env::remove_var("KICAD_CONFIG_HOME") },
-            }
-        }
-    }
     // Holds KICAD_ENV_LOCK (as SYMBOL_DIR_ENV) for the whole test.
     let (dir, _env) = stub_symbol_dir();
     let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));

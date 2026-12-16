@@ -1714,6 +1714,104 @@ mod symbol_source_tests {
         assert_eq!(src.unavailable("Device"), None);
     }
 
+    /// #1591: both install lookups require a single normal path component.
+    #[test]
+    fn invalid_nicknames_get_no_install_paths() {
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let install = tempfile::tempdir().unwrap();
+        // SAFETY: serialized by `KICAD_ENV_LOCK` for the duration of this test.
+        unsafe { std::env::set_var("KICAD10_SYMBOL_DIR", install.path()) };
+
+        let config = tempfile::tempdir().unwrap();
+        let src =
+            KiCadSymbolSource::with_global_table(None, Some(config.path().join("sym-lib-table")));
+        for nickname in [
+            "",
+            ".",
+            "..",
+            "C:MyParts",
+            "parts\0name",
+            "../outside/MyParts",
+            "a/b",
+            "a/",
+            "a\\b",
+            "/abs/MyParts",
+            "C:\\abs\\MyParts",
+        ] {
+            assert!(src.candidates(nickname).is_empty(), "{nickname:?}");
+            assert!(src.readable_paths(nickname).is_empty(), "{nickname:?}");
+        }
+        for nickname in ["Device", "power"] {
+            let file = install.path().join(format!("{nickname}.kicad_sym"));
+            assert!(src.candidates(nickname).contains(&file), "{nickname}");
+            assert!(src.readable_paths(nickname).contains(&file), "{nickname}");
+        }
+    }
+
+    /// #1591, served: `get_symbol_info` and `copy_symbol` do not read a library
+    /// a path-like nickname reaches from the install's symbol directory. Each
+    /// gives its existing refusal, writes nothing and captures no bug report.
+    /// `KICAD_CONFIG_HOME` names an empty folder, so no global table row of that
+    /// nickname can answer instead.
+    ///
+    /// The env lock is held across the awaits: the served calls read
+    /// `KICAD10_SYMBOL_DIR` and `KICAD_CONFIG_HOME`, and the test's runtime
+    /// drives no other task.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn symbol_reads_refuse_a_path_like_nickname() {
+        let _env = crate::tools::KICAD_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _restore = ConfigHome(std::env::var_os("KICAD_CONFIG_HOME"));
+        let root = tempfile::tempdir().unwrap();
+        let install = root.path().join("symbols");
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::copy(
+            crate::test_support::core_fixture("reference_prefix_kicad10/Device.kicad_sym"),
+            outside.join("MyParts.kicad_sym"),
+        )
+        .unwrap();
+        // SAFETY: serialized by `KICAD_ENV_LOCK` held for the scope of the test (including `ConfigHome::drop`).
+        unsafe {
+            std::env::set_var("KICAD10_SYMBOL_DIR", &install);
+            std::env::set_var("KICAD_CONFIG_HOME", root.path().join("config"));
+        }
+
+        let lib_id = "../outside/MyParts:R";
+        let target = root.path().join("Copies.kicad_sym");
+        let not_found = "no library '../outside/MyParts' in the project or global sym-lib-table, \
+                         nor in the installed KiCad symbol libraries";
+        for (tool, arguments, kind) in [
+            (
+                "get_symbol_info",
+                json!({ "lib_id": lib_id }),
+                "file_not_found",
+            ),
+            (
+                "copy_symbol",
+                json!({ "lib_id": lib_id, "target_library_path": target, "name": "R2" }),
+                "invalid_argument",
+            ),
+        ] {
+            let (is_error, body, captured) =
+                crate::test_support::served_tool(tool, arguments).await;
+            assert!(is_error, "{tool}: {body}");
+            assert_eq!(body["error"]["kind"], kind, "{tool}: {body}");
+            if kind == "invalid_argument" {
+                assert_eq!(body["error"]["field"], "lib_id", "{tool}: {body}");
+            }
+            let message = body["message"].as_str().unwrap_or_default();
+            assert!(message.contains(not_found), "{tool}: {body}");
+            assert_eq!(captured, 0, "{tool}: {body}");
+        }
+        assert!(!target.exists());
+    }
+
     /// A library table as KiCad 10 writes one, one row per `(name, uri,
     /// disabled)`.
     fn sym_lib_table(rows: &[(&str, &Path, bool)]) -> String {

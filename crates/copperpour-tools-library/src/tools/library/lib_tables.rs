@@ -10,7 +10,7 @@ use copperpour_sexp::writer::{
     write_atomic_if_unchanged, write_new_atomic, SexpEdit,
 };
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Returns the path to the global fp-lib-table file, or `None` when the
 /// user's home directory is unknown.
@@ -224,14 +224,33 @@ impl KiCadSymbolSource {
             .filter(|lib| lib["nickname"].as_str() == Some(nickname))
             .filter_map(|lib| lib["path"].as_str().map(PathBuf::from))
             .collect();
-        let install_dirs = self
-            .install_dirs
-            .get_or_init(|| crate::tools::find_kicad_library_dirs("symbols"));
-        for base in install_dirs {
-            out.push(base.join(format!("{nickname}.kicad_symdir")));
-            out.push(base.join(format!("{nickname}.kicad_sym")));
-        }
+        out.extend(self.install_paths(nickname));
         out
+    }
+
+    /// `<nickname>.kicad_symdir` and `.kicad_sym` directly inside the
+    /// install's symbol directories. Validate the nickname before adding a
+    /// suffix, and reject both platforms' path syntax regardless of the host.
+    fn install_paths(&self, nickname: &str) -> Vec<PathBuf> {
+        let mut components = Path::new(nickname).components();
+        if nickname.contains(['/', '\\', ':', '\0'])
+            || !matches!(
+                (components.next(), components.next()),
+                (Some(Component::Normal(_)), None)
+            )
+        {
+            return Vec::new();
+        }
+        self.install_dirs
+            .get_or_init(|| crate::tools::find_kicad_library_dirs("symbols"))
+            .iter()
+            .flat_map(|base| {
+                [
+                    base.join(format!("{nickname}.kicad_symdir")),
+                    base.join(format!("{nickname}.kicad_sym")),
+                ]
+            })
+            .collect()
     }
 
     /// Whether there is a global table to read: without one, the install's
@@ -284,13 +303,7 @@ impl copperpour_schematic_editor::library::SymbolLibrarySource for KiCadSymbolSo
         if self.has_global_table() {
             return out;
         }
-        let install_dirs = self
-            .install_dirs
-            .get_or_init(|| crate::tools::find_kicad_library_dirs("symbols"));
-        for base in install_dirs {
-            out.push(base.join(format!("{}.kicad_symdir", nickname)));
-            out.push(base.join(format!("{}.kicad_sym", nickname)));
-        }
+        out.extend(self.install_paths(nickname));
         out
     }
 }
