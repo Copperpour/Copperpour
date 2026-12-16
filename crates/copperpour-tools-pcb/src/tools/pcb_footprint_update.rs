@@ -554,11 +554,11 @@ fn unverified_refresh(
     )
 }
 
-/// `result` with the plan's `skipped_footprints` and their count in
-/// `coverage.skipped_footprint`, for a reply built after planning without
-/// them: a refused or uncertain commit left those footprints out too (#1164).
-/// A reply with no `coverage` gets `coverage`: the plan's, with what the
-/// reply's caller counted as applied.
+/// `result` with the plan's `skipped_footprints` and `coverage`, for a reply
+/// built after planning without them: a refused or uncertain commit left
+/// those footprints out too (#1164). `coverage` is the plan's, with what the
+/// reply's caller counted as applied. It replaces the counts of a refusal's
+/// placeholder coverage, which keeps only its own `conflicts`: the refusal.
 fn with_skips(
     mut result: CallToolResult,
     plan: &UpdatePlan,
@@ -575,15 +575,14 @@ fn with_skips(
         "skipped_footprints".to_string(),
         json!(plan.skipped_footprints),
     );
-    let count = json!(coverage.skipped_footprint);
-    match body.get_mut("coverage") {
-        Some(serde_json::Value::Object(coverage)) => {
-            coverage.insert("skipped_footprint".to_string(), count);
-        }
-        _ => {
-            body.insert("coverage".to_string(), coverage_json(coverage));
-        }
+    let mut planned = coverage_json(coverage);
+    if let Some(conflicts) = body
+        .get("coverage")
+        .and_then(|reply| reply.get("conflicts"))
+    {
+        planned["conflicts"] = conflicts.clone();
     }
+    body.insert("coverage".to_string(), planned);
     if let Ok(serialized) = serde_json::to_string(&body) {
         *text = serialized;
     }

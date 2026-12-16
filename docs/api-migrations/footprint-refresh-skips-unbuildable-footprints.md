@@ -25,7 +25,8 @@ dry run's returns `stale_plan_revision`. An apply that skipped footprints report
 have refreshed reports `failed`, as `update_pcb_from_schematic` reports its skipped parts;
 a dry run's outcome stays `complete`. An apply whose commit KiCad refuses or whose outcome is
 uncertain lists the skips in `skipped_footprints` too, and counts them as requested and not
-completed. Its `coverage` is the plan's; in an uncertain reply `coverage.changed.applied`
+completed. Its `coverage` holds the plan's counts. A refused commit applies none and its
+`coverage.conflicts` counts the refusal; in an uncertain reply `coverage.changed.applied`
 counts the footprints the readback verified, as `outcome.completed` does (zero when none
 did). A refusal before the board was planned (`preflight_conflict`) carries
 `coverage.skipped_footprint` and an empty `skipped_footprints`. Callers that

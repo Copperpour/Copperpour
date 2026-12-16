@@ -325,6 +325,28 @@ async fn an_uncertain_or_refused_apply_still_reports_its_skips() {
             body["coverage"]["skipped_footprint"]["planned"], 1,
             "{body}"
         );
+        // The plan's counts, with nothing applied: SW1 was to change.
+        assert_eq!(plan["coverage"]["changed"]["planned"], 1, "{plan}");
+        for count in [
+            "selected",
+            "changed",
+            "unchanged",
+            "skipped_unlinked",
+            "skipped_footprint",
+        ] {
+            assert_eq!(
+                body["coverage"][count]["planned"], plan["coverage"][count]["planned"],
+                "{count}: {body}"
+            );
+            assert_eq!(body["coverage"][count]["applied"], 0, "{count}: {body}");
+        }
+        // A refused commit keeps its refusal as the one conflict; an
+        // uncertain one has the plan's, none.
+        let conflicts = if outcome == "failed" { 1 } else { 0 };
+        assert_eq!(
+            body["coverage"]["conflicts"]["planned"], conflicts,
+            "{body}"
+        );
         // The same `coverage` keys as every other reply from a plan.
         let mut keys: Vec<&str> = body["coverage"]
             .as_object()
