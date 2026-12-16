@@ -2,9 +2,9 @@
 //! flipping, deleting, arraying, aligning, and duplicating PCB footprints.
 
 use super::closed_board::{
-    board_contains_reference, closed_board_dry_run, set_closed_board_footprint_side,
-    update_closed_board_footprint, update_closed_board_footprints, ClosedBoardError,
-    FootprintPlacementUpdate,
+    board_contains_reference, closed_board_dry_run, closed_board_flip_dry_run,
+    set_closed_board_footprint_side, update_closed_board_footprint, update_closed_board_footprints,
+    ClosedBoardError, FootprintPlacementUpdate,
 };
 use super::edit::{ambiguous_footprint_result, optional_kiid};
 use super::footprint_data::{
@@ -12,7 +12,7 @@ use super::footprint_data::{
 };
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::pcb_board::{
-    attempt_ipc_write, attempt_ipc_write_naming, BoardWrite, NoLiveBoard,
+    attempt_ipc_write, attempt_ipc_write_in, attempt_ipc_write_naming, BoardWrite, NoLiveBoard,
 };
 use crate::tools::pcb_copper_check::{self, CheckOptions, Checked, PoseRequest};
 use crate::tools::{
@@ -796,31 +796,120 @@ pub(super) async fn handle_flip_component(
         Ok(kiid) => kiid,
         Err(error) => return Ok(error),
     };
+    let options = match CheckOptions::from_args(args) {
+        Ok(options) => options,
+        Err(error) => return Ok(error),
+    };
 
     // KiCad 10.0.6 added a native FlipItems IPC command, so an open board now
     // flips through the same live-IPC-preferred-with-fallback shape as
     // set_component_placements, rather than refusing outright whenever KiCad
     // is reachable. The closed-board file fallback is unchanged (issue #604).
+    //
+    // KiCad gives a via or track the net of a flipped pad that lands on it
+    // (#261), so the flip is checked first. The target is resolved as the
+    // flip resolves it; a reference or KIID that names no single footprint
+    // gets the flip's own refusal, unchecked.
     let reference_ipc = reference.clone();
     let kiid_ipc = kiid.clone();
     let layer_ipc = layer.clone();
-    match attempt_ipc_write(ctx, &board, "footprint flip", move |client| {
-        client.flip_footprint(&reference_ipc, kiid_ipc.as_deref(), &layer_ipc)
+    match attempt_ipc_write_in(ctx, &board, "footprint flip", move |c, document| {
+        use copperpour_ipc::{IpcFlipOutcome, IpcFootprintLookupOutcome};
+        let found =
+            match c.find_footprint_in(document.clone(), &reference_ipc, kiid_ipc.as_deref())? {
+                IpcFootprintLookupOutcome::Found(found) => found,
+                IpcFootprintLookupOutcome::StaleTarget { target, reason } => {
+                    return Ok(Err(IpcFlipOutcome::StaleTarget { target, reason }))
+                }
+                IpcFootprintLookupOutcome::AmbiguousTarget {
+                    target,
+                    candidates,
+                    reason,
+                } => {
+                    return Ok(Err(IpcFlipOutcome::AmbiguousTarget {
+                        target,
+                        candidates,
+                        reason,
+                    }))
+                }
+            };
+        let requests = [PoseRequest::Flip {
+            reference: reference_ipc.clone(),
+            kiid: found.kiid.clone(),
+            layer: copperpour_ipc::builders::layer_from_name(&layer_ipc),
+        }];
+        let check = pcb_copper_check::check_live(c, document, &requests, &HashSet::new())?;
+        pcb_copper_check::apply_unless_blocked(c, check, options, |c| {
+            c.flip_footprint(&reference_ipc, Some(&found.kiid), &layer_ipc)
+        })
+        .map(Ok)
     })
     .await?
     {
-        BoardWrite::Ipc(outcome) => Ok(flip_outcome_result(outcome)),
+        BoardWrite::Ipc(Ok(Checked::Applied {
+            applied:
+                copperpour_ipc::IpcFlipOutcome::Flipped {
+                    reference,
+                    kiid,
+                    previous_layer,
+                    layer,
+                    already_on_layer,
+                    models,
+                },
+            check,
+        })) => Ok(check.applied_result(flipped_json(
+            &reference,
+            &kiid,
+            &previous_layer,
+            &layer,
+            already_on_layer,
+            &models,
+        ))),
+        BoardWrite::Ipc(Ok(Checked::Applied { applied, .. })) => Ok(flip_outcome_result(applied)),
+        BoardWrite::Ipc(Ok(Checked::Blocked(check))) => Ok(check.blocked_result("flip_component")),
+        BoardWrite::Ipc(Ok(Checked::DryRun(check))) => Ok(check.dry_run_result()),
+        BoardWrite::Ipc(Ok(Checked::Refused(refused))) => Ok(refused),
+        BoardWrite::Ipc(Err(outcome)) => Ok(flip_outcome_result(outcome)),
         BoardWrite::Refused(result) => Ok(result),
+        BoardWrite::File(reason) if options.dry_run => {
+            closed_board_flip_dry_run(&board, &reference, kiid.as_deref(), &layer, &reason)
+        }
         BoardWrite::File(reason) => {
             match set_closed_board_footprint_side(&board, &reference, kiid.as_deref(), &layer) {
                 Ok(changed) => Ok(closed_board_result(
-                    json!({ "flipped": reference, "layer": layer, "changed": changed }),
+                    json!({
+                        "flipped": reference,
+                        "layer": layer,
+                        "changed": changed,
+                        "copper_check": pcb_copper_check::not_run_on_closed_board()
+                    }),
                     &reason,
                 )),
                 Err(error) => error.into_result(&board),
             }
         }
     }
+}
+
+/// The success body of a flip, from its `Flipped` outcome.
+fn flipped_json(
+    reference: &str,
+    kiid: &str,
+    previous_layer: &str,
+    layer: &str,
+    already_on_layer: bool,
+    models: &[copperpour_ipc::types::IpcFootprint3DModel],
+) -> serde_json::Value {
+    json!({
+        "flipped": reference,
+        "kiid": kiid,
+        "previous_layer": previous_layer,
+        "layer": layer,
+        "already_on_layer": already_on_layer,
+        "models": models,
+        "source": "ipc",
+        "undo": "One KiCad undo step reverses the flip."
+    })
 }
 
 /// Turn a [`copperpour_ipc::IpcFlipOutcome`] into the tool's `CallToolResult`.
@@ -839,16 +928,14 @@ pub(super) fn flip_outcome_result(outcome: copperpour_ipc::IpcFlipOutcome) -> Ca
             layer,
             already_on_layer,
             models,
-        } => CallToolResult::json(&json!({
-            "flipped": reference,
-            "kiid": kiid,
-            "previous_layer": previous_layer,
-            "layer": layer,
-            "already_on_layer": already_on_layer,
-            "models": models,
-            "source": "ipc",
-            "undo": "One KiCad undo step reverses the flip."
-        })),
+        } => CallToolResult::json(&flipped_json(
+            &reference,
+            &kiid,
+            &previous_layer,
+            &layer,
+            already_on_layer,
+            &models,
+        )),
         IpcFlipOutcome::Unsupported { kicad_version } => CallToolResult::error_kind(
             crate::mcp::error::ToolErrorKind::UnsupportedCapability {
                 capability: "flip_component".to_string(),
