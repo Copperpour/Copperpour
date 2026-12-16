@@ -665,11 +665,14 @@ fn zone_changes(before: &[IpcTeardropZone], after: &[IpcTeardropZone]) -> Value 
 // ─── Version gate ─────────────────────────────────────────────────────────────
 
 /// The bound editor's version if it carries the settings, else the refusal.
-fn version_gate(client: &KiCadIpcClient, tool: &str) -> Result<IpcKiCadVersion, CallToolResult> {
+fn version_gate(
+    client: &KiCadIpcClient,
+    tool: &str,
+) -> anyhow::Result<Result<IpcKiCadVersion, CallToolResult>> {
     let version = client.get_kicad_version();
     match version {
-        Ok(version) if supports_teardrop_settings(&version) => Ok(version),
-        Ok(version) => Err(CallToolResult::error_kind(
+        Ok(version) if supports_teardrop_settings(&version) => Ok(Ok(version)),
+        Ok(version) => Ok(Err(CallToolResult::error_kind(
             ToolErrorKind::UnsupportedCapability {
                 capability: tool.to_string(),
                 kicad_version: Some(version.full_version.clone()),
@@ -684,8 +687,13 @@ fn version_gate(client: &KiCadIpcClient, tool: &str) -> Result<IpcKiCadVersion, 
                 },
                 min_version()
             ),
-        )),
-        Err(error) => Err(CallToolResult::error_kind(
+        ))),
+        Err(error)
+            if copperpour_ipc::ApiStatusError::refused_before_any_change(&error).is_some() =>
+        {
+            Err(error)
+        }
+        Err(error) => Ok(Err(CallToolResult::error_kind(
             ToolErrorKind::UnsupportedCapability {
                 capability: tool.to_string(),
                 kicad_version: None,
@@ -696,7 +704,7 @@ fn version_gate(client: &KiCadIpcClient, tool: &str) -> Result<IpcKiCadVersion, 
                  written.",
                 min_version()
             ),
-        )),
+        ))),
     }
 }
 
@@ -760,7 +768,7 @@ fn read_live(
     kinds: &[String],
     limit: usize,
 ) -> anyhow::Result<CallToolResult> {
-    let version = match version_gate(client, "get_teardrop_settings") {
+    let version = match version_gate(client, "get_teardrop_settings")? {
         Ok(version) => version,
         Err(refused) => return Ok(refused),
     };
@@ -928,7 +936,7 @@ fn set_live(
     board: &Path,
     request: &SetRequest,
 ) -> anyhow::Result<CallToolResult> {
-    let version = match version_gate(client, "set_teardrop_settings") {
+    let version = match version_gate(client, "set_teardrop_settings")? {
         Ok(version) => version,
         Err(refused) => return Ok(refused),
     };
@@ -1031,6 +1039,12 @@ fn set_live(
             response["copper"]["refill"] = zone_changes(&applied.zones_after, &zones);
             response["copper"]["refill"]["completion_verified"] = json!(false);
             Ok(CallToolResult::json(&response))
+        }
+        Err(error)
+            if edits.is_empty()
+                && copperpour_ipc::ApiStatusError::refused_before_any_change(&error).is_some() =>
+        {
+            Err(error)
         }
         Err(error) => Ok(uncertain(
             board,

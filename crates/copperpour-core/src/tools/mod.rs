@@ -44,6 +44,8 @@ mod live_write_unready_tests;
 mod pcb_gate_tests;
 #[cfg(all(test, feature = "issue-reporting"))]
 mod sync_reporting_tests;
+#[cfg(all(test, feature = "issue-reporting"))]
+mod unserved_board_refusal_tests;
 #[cfg(feature = "jlcpcb")]
 pub use copperpour_tools_design::tools::easyeda;
 pub mod editor_navigation {

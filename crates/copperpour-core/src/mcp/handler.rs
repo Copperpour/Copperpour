@@ -1830,7 +1830,8 @@ mod ipc_failure_dispatch_tests {
         assert_eq!(result["isError"], true);
         let body: Value =
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert_eq!(body["error"]["kind"], "editor_unavailable", "{body}");
+        assert_eq!(body["error"]["editor"], "pcb", "{body}");
         assert_eq!(body["recovery"]["cause"], cause, "{body}");
         assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
         let sent = sent.lock().unwrap();

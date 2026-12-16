@@ -41,10 +41,10 @@ async fn live_then_dead_blocks_a_file_fallback_and_preserves_the_board() {
     let server = spawn_one_document_response(&board);
     let ctx = ctx_talking_to(server.address().to_string());
 
-    let observation = with_board_ipc_classified(&ctx, &board, |_, _| Ok(()))
+    let observation = with_bound_board_ipc_classified(&ctx, &board, |_, _| Ok(()))
         .await
         .unwrap();
-    assert!(observation.is_ok());
+    assert!(matches!(observation, Ok(BoardBinding::Bound(()))));
     drop(server);
 
     let result = super::handle_add_mounting_hole(
@@ -507,7 +507,7 @@ async fn an_operation_rejected_after_identification_still_protects_the_next_call
     let server = spawn_one_document_response(&board);
     let ctx = ctx_talking_to(server.address().to_string());
 
-    let rejected = with_board_ipc_classified(&ctx, &board, |_, _| -> anyhow::Result<()> {
+    let rejected = with_bound_board_ipc_classified(&ctx, &board, |_, _| -> anyhow::Result<()> {
         anyhow::bail!("mock mutation rejected after board identification")
     })
     .await
@@ -605,7 +605,7 @@ async fn rejection_before_board_identification_does_not_create_an_observation() 
     let server = super::mounting_hole_tests::spawn_rejecting_kicad();
     let ctx = ctx_talking_to(server.address().to_string());
 
-    let result = with_board_ipc_classified(&ctx, &board, |_, _| Ok(()))
+    let result = with_bound_board_ipc_classified(&ctx, &board, |_, _| Ok(()))
         .await
         .unwrap();
 

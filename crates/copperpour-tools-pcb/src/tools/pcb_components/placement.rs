@@ -17,7 +17,7 @@ use crate::tools::pcb_board::{
 use crate::tools::pcb_copper_check::{self, CheckOptions, Checked, PoseRequest};
 use crate::tools::{
     get_path, invalid_arg, require_array, require_f64, require_str, require_u64,
-    with_board_ipc_classified, with_bound_board_ipc_classified, BoardBinding, ToolContext,
+    with_bound_board_ipc_classified, BoardBinding, ToolContext,
 };
 use anyhow::Context;
 use copperpour_ipc::client::KiCadIpcClient;
@@ -1097,7 +1097,7 @@ pub(super) async fn handle_place_array(
     }
 
     let footprint_id = footprint.clone();
-    let (placed, not_carried) = match with_board_ipc_classified(ctx, &board, move |c, _| {
+    let (placed, not_carried) = match with_bound_board_ipc_classified(ctx, &board, move |c, _| {
         let existing = c
             .list_footprints()?
             .into_iter()
@@ -1163,8 +1163,11 @@ pub(super) async fn handle_place_array(
     })
     .await?
     {
-        Ok(Ok(result)) => result,
-        Ok(Err(refusal)) => return Ok(refusal),
+        Ok(BoardBinding::Bound(Ok(result))) => result,
+        Ok(BoardBinding::Bound(Err(refusal))) => return Ok(refusal),
+        Ok(BoardBinding::Unserved { absence, message }) => {
+            return Ok(crate::tools::ipc_unserved_result(absence, &message));
+        }
         Err(failure) => return Ok(crate::tools::ipc_failure_result(failure)),
     };
     let mut response = json!({ "placed_count": placed.len(), "components": placed });
@@ -1239,7 +1242,7 @@ pub(super) async fn handle_align_components(
             value_mm: value,
         })
         .collect();
-    let checked = match with_board_ipc_classified(ctx, &board, move |c, document| {
+    let checked = match with_bound_board_ipc_classified(ctx, &board, move |c, document| {
         pcb_copper_check::check_then_apply(
             c,
             document,
@@ -1274,7 +1277,10 @@ pub(super) async fn handle_align_components(
     })
     .await?
     {
-        Ok(checked) => checked,
+        Ok(BoardBinding::Bound(checked)) => checked,
+        Ok(BoardBinding::Unserved { absence, message }) => {
+            return Ok(crate::tools::ipc_unserved_result(absence, &message));
+        }
         // Copperpour's own refusal, in the check or inside the commit it
         // then dropped (#240).
         Err(copperpour_ipc::IpcFailure::Preflight(refusal)) => {

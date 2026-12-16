@@ -20,7 +20,7 @@ macro_rules! ipc {
         {
             Ok(BoardBinding::Bound(v)) => v,
             Ok(BoardBinding::Unserved { absence, message }) => {
-                return Ok(crate::tools::ipc_unserved_handler_error(absence, message));
+                return Ok(crate::tools::ipc_unserved_result(absence, &message));
             }
             Err(failure) => return Ok(crate::tools::ipc_failure_result(failure)),
         }
