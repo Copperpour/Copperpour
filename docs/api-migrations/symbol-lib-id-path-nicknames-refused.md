@@ -2,11 +2,12 @@
 
 A `lib_id` library nickname names a library table row. After the library
 tables, symbol lookups also tried `<nickname>.kicad_sym` and
-`<nickname>.kicad_symdir` in KiCad's installed symbol directories. A nickname holding `/` or `\`, such
-as `../libs/MyParts` or `/home/me/libs/MyParts`, could therefore name a library
-anywhere on disk (#1591). Such a nickname now gets no install paths. A table
-row of that exact nickname, and a definition the schematic already embeds,
-are used as before.
+`<nickname>.kicad_symdir` in KiCad's installed symbol directories. A nickname
+such as `../libs/MyParts` or `/home/me/libs/MyParts` could therefore name a
+library anywhere on disk (#1591). The install lookup now requires one normal
+path component and rejects `/`, `\`, `:` and NUL on every platform. Exact
+library table matches still work. Placement validates units against the
+embedded definition when the schematic already has one.
 
 Where such a `lib_id` resolved only through the install, it is now refused as a
 library that does not resolve. Without a global `sym-lib-table`,

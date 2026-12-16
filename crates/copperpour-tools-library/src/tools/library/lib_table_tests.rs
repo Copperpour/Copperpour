@@ -1714,11 +1714,9 @@ mod symbol_source_tests {
         assert_eq!(src.unavailable("Device"), None);
     }
 
-    /// #1591: a nickname names a table row, never a path. Joined onto the
-    /// install's symbol directory, one with a separator names a library
-    /// anywhere on disk, so neither placement nor a read is offered one there.
+    /// #1591: both install lookups require a single normal path component.
     #[test]
-    fn a_nickname_with_a_path_separator_gets_no_install_paths() {
+    fn invalid_nicknames_get_no_install_paths() {
         let _env = crate::tools::KICAD_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -1729,9 +1727,26 @@ mod symbol_source_tests {
         let config = tempfile::tempdir().unwrap();
         let src =
             KiCadSymbolSource::with_global_table(None, Some(config.path().join("sym-lib-table")));
-        for nickname in ["../outside/MyParts", "..\\outside\\MyParts", "/abs/MyParts"] {
-            assert!(src.candidates(nickname).is_empty(), "{nickname}");
-            assert!(src.readable_paths(nickname).is_empty(), "{nickname}");
+        for nickname in [
+            "",
+            ".",
+            "..",
+            "C:MyParts",
+            "parts\0name",
+            "../outside/MyParts",
+            "a/b",
+            "a/",
+            "a\\b",
+            "/abs/MyParts",
+            "C:\\abs\\MyParts",
+        ] {
+            assert!(src.candidates(nickname).is_empty(), "{nickname:?}");
+            assert!(src.readable_paths(nickname).is_empty(), "{nickname:?}");
+        }
+        for nickname in ["Device", "power"] {
+            let file = install.path().join(format!("{nickname}.kicad_sym"));
+            assert!(src.candidates(nickname).contains(&file), "{nickname}");
+            assert!(src.readable_paths(nickname).contains(&file), "{nickname}");
         }
     }
 

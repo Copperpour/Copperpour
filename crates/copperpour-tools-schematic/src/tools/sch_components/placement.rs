@@ -443,10 +443,12 @@ pub fn place_one_component(
         None => format!("{}?", metadata.reference),
     };
 
-    // Validate the unit against the resolved symbol BEFORE writing anything:
+    // Validate the unit against the definition the instance will use:
     // eeschema silently renders an out-of-range unit as unit 1 and the
     // netlister mis-assigns its pins (#35).
-    let unit_count = cse::library::symbol_unit_count(lib_id, src).unwrap_or(1);
+    let unit_count = cse::library::embedded_symbol_unit_count(sch, lib_id)
+        .or_else(|| cse::library::symbol_unit_count(lib_id, src))
+        .unwrap_or(1);
     if unit < 1 || unit > unit_count {
         return Err(super::invalid_unit_error(unit, lib_id, unit_count));
     }

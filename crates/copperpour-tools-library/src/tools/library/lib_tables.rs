@@ -10,7 +10,7 @@ use copperpour_sexp::writer::{
     write_atomic_if_unchanged, write_new_atomic, SexpEdit,
 };
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Returns the path to the global fp-lib-table file, or `None` when the
 /// user's home directory is unknown.
@@ -229,11 +229,16 @@ impl KiCadSymbolSource {
     }
 
     /// `<nickname>.kicad_symdir` and `.kicad_sym` directly inside the
-    /// install's symbol directories. A nickname names a table row, never a
-    /// path: one holding a separator, joined on, could name a library
-    /// anywhere on disk, so it gets nothing here (#1591).
+    /// install's symbol directories. Validate the nickname before adding a
+    /// suffix, and reject both platforms' path syntax regardless of the host.
     fn install_paths(&self, nickname: &str) -> Vec<PathBuf> {
-        if nickname.contains(['/', '\\']) {
+        let mut components = Path::new(nickname).components();
+        if nickname.contains(['/', '\\', ':', '\0'])
+            || !matches!(
+                (components.next(), components.next()),
+                (Some(Component::Normal(_)), None)
+            )
+        {
             return Vec::new();
         }
         self.install_dirs

@@ -634,6 +634,22 @@ pub fn field_anchors_of(symbol: &SexpNode) -> FieldAnchors {
     anchors
 }
 
+fn max_unit_index(symbol: &SexpNode) -> Option<u32> {
+    symbol
+        .find_all("symbol")
+        .iter()
+        .filter_map(|s| s.value())
+        .filter_map(copperpour_sexp::schematic::parse_subsymbol_unit)
+        .filter(|&n| n >= 1)
+        .max()
+}
+
+/// Number of units declared by the schematic's embedded definition, if present.
+pub fn embedded_symbol_unit_count(schematic: &Schematic, lib_id: &str) -> Option<u32> {
+    let symbol = embedded_lib_symbol(schematic, lib_id)?;
+    Some(max_unit_index(symbol).unwrap_or(1))
+}
+
 /// Number of units of the symbol `lib_id` resolves to, following the
 /// `(extends "Parent")` chain when the symbol has no unit sub-symbols of its
 /// own (#35). The count is the maximum `N >= 1` over `Name_N_M` sub-symbol
@@ -644,14 +660,7 @@ pub fn symbol_unit_count(lib_id: &str, src: &dyn SymbolLibrarySource) -> Option<
     let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
     while visited.insert(current.clone()) {
         let node = resolve_lib_symbol_node(&current, src)?;
-        let max_unit = node
-            .find_all("symbol")
-            .iter()
-            .filter_map(|s| s.value())
-            .filter_map(copperpour_sexp::schematic::parse_subsymbol_unit)
-            .filter(|&n| n >= 1)
-            .max();
-        if let Some(n) = max_unit {
+        if let Some(n) = max_unit_index(&node) {
             return Some(n);
         }
         // No unit sub-symbols: a derived symbol inherits the parent's units.
