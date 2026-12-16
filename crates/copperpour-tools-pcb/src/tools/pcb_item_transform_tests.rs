@@ -365,6 +365,8 @@ struct Faults {
     /// `GetItemsById` finds nothing inside the first commit.
     blind_in_commit: bool,
     late_update: bool,
+    /// The same, on the restoring update.
+    late_restore: bool,
     /// The board changes after `BeginCommit`.
     race: bool,
     /// A target changes after `BeginCommit` while the board text does not.
@@ -971,7 +973,7 @@ fn answer(state: &mut State, command: &prost_types::Any) -> Option<prost_types::
             if state.faults.appear && first {
                 state.clone_via(TIED_VIA, 900, (0, 1_000_000));
             }
-            if state.faults.late_update && first {
+            if (state.faults.late_update && first) || (state.faults.late_restore && !first) {
                 // The production 30 s receive window and its late-reply
                 // recovery, not an injected envelope.
                 std::thread::sleep(std::time::Duration::from_secs(31));
@@ -3744,6 +3746,42 @@ async fn a_restoration_whose_group_removal_is_refused_is_uncertain() {
     assert_eq!(state.deleted.len(), 2);
     assert_eq!(state.updates, 1, "the restoring update was not sent");
     drop(state);
+    let message = result["message"].as_str().unwrap();
+    assert!(!message.contains("check these groups"), "{result}");
+    assert_eq!(reporter.captured().len(), 1, "{result}");
+}
+
+/// A restoring commit dropped after a late reply sent the groups again, so it
+/// warns as a dropped first commit does.
+#[tokio::test]
+async fn a_late_restoring_update_warns_of_its_groups() {
+    let mut state = State::of(&KINDS);
+    state.faults.renet = Some(K_FLAT_TRACK);
+    state.faults.renet_to = Some("GND");
+    state.faults.late_restore = true;
+    let scene = Scene::new(state).await;
+    let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+    let (error, result) = scene
+        .apply(json!({"uuids": [G_FLAT_VIA_TRACK], "offset": {"x": 1, "y": 0}}))
+        .await;
+    assert!(error, "{result}");
+    assert_eq!(
+        result["error"]["kind"], "mutation_outcome_uncertain",
+        "{result}"
+    );
+    assert_eq!(result["outcome"]["retry"]["safe"], false, "{result}");
+    let message = result["message"].as_str().unwrap();
+    for part in [
+        "net changed; restoration failed: KiCad answered late; commit ",
+        "can leave group members outside their groups; check these groups in the PCB Editor",
+    ] {
+        assert!(message.contains(part), "{result}");
+    }
+    assert!(
+        !result.to_string().contains("rollback confirmed"),
+        "{result}"
+    );
+    assert_eq!(scene.state.lock().unwrap().updates, 2);
     assert_eq!(reporter.captured().len(), 1, "{result}");
 }
 

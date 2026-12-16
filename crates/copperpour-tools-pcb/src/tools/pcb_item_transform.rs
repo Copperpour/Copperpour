@@ -66,6 +66,11 @@ const COPPER: [Kot; 3] = [Kot::KotPcbTrace, Kot::KotPcbVia, Kot::KotPcbArc];
 const LIMIT: i64 = super::pcb_board_outline::COORDINATE_LIMIT_NM;
 const OUT_OF_RANGE: &str = "a destination is outside KiCad's board coordinate range";
 const SHOWN_BOUNDARY_CONNECTIONS: usize = 100;
+/// KiCad's drop of an update that sent a group leaves that group's members
+/// outside it, though the board text can read as before (measured on KiCad
+/// 10.0.8 and 10.0.9, #1472); no read shows the link.
+const GROUPS_LEFT: &str = "the dropped update can leave group members outside their groups; \
+     check these groups in the PCB Editor before saving or retrying";
 
 type Refusal<T> = Result<T, CallToolResult>;
 
@@ -2155,10 +2160,6 @@ fn apply(
                 board_text_changes(&contents, &text, &BTreeSet::new())
                     .is_ok_and(|(_, paths)| paths.is_empty())
             });
-        // KiCad's drop of an update that sent a group leaves that group's
-        // members outside it, though the board text can read as before
-        // (measured on KiCad 10.0.8 and 10.0.9, #1472); no read shows the
-        // link.
         return Ok(match as_was {
             true if !groups_sent => blocked(
                 TOOL,
@@ -2167,9 +2168,7 @@ fn apply(
             true => uncertain(
                 &named,
                 format!(
-                    "commit failed; the board text is as it was, but the dropped update can \
-                     leave group members outside their groups; check these groups in the PCB \
-                     Editor before saving or retrying: {}",
+                    "commit failed; the board text is as it was, but {GROUPS_LEFT}: {}",
                     drop_cause(&error)
                 ),
             ),
@@ -2289,29 +2288,43 @@ fn apply(
     let items = update_order(&before, others, &touched);
     let summary = reasons.join("; ");
     let read = (&observed, &held);
-    Ok(
-        match restore(client, document, &before, read, &copper, items, &touched) {
-            Ok(true) => {
-                reasons.push(
-                    "the move was undone by a second commit, and KiCad's undo history holds \
+    let mut restore_sent_groups = false;
+    let restored = restore(
+        client,
+        document,
+        &before,
+        read,
+        &copper,
+        items,
+        (&touched, &mut restore_sent_groups),
+    );
+    Ok(match restored {
+        Ok(true) => {
+            reasons.push(
+                "the move was undone by a second commit, and KiCad's undo history holds \
                      both steps"
-                        .into(),
-                );
-                blocked(TOOL, reasons)
-            }
-            Ok(false) => uncertain(
-                &inspect,
-                format!("net changed; restoration not verified: {summary}"),
-            ),
-            Err(error) => uncertain(
+                    .into(),
+            );
+            blocked(TOOL, reasons)
+        }
+        Ok(false) => uncertain(
+            &inspect,
+            format!("net changed; restoration not verified: {summary}"),
+        ),
+        Err(error) => {
+            let groups = match restore_sent_groups {
+                true => format!("; {GROUPS_LEFT}"),
+                false => String::new(),
+            };
+            uncertain(
                 &inspect,
                 format!(
-                    "net changed; restoration failed: {}; {summary}",
+                    "net changed; restoration failed: {}{groups}; {summary}",
                     drop_cause(&error)
                 ),
-            ),
-        },
-    )
+            )
+        }
+    })
 }
 
 /// Send `items` back in a second commit, once the targets still read as
@@ -2320,7 +2333,7 @@ fn apply(
 /// holds every target as `before` was sent (a zone but for its fill, which
 /// KiCad may rebuild; a footprint or graphic with its repeated closing points kept open,
 /// [`Item::as_sent`]), the board's copper as `copper` and every touched group
-/// as it was.
+/// as it was. `groups_sent` is set once an update carrying `touched` was sent.
 fn restore(
     client: &KiCadIpcClient,
     document: &DocumentSpecifier,
@@ -2328,7 +2341,7 @@ fn restore(
     (observed, held): (&Items, &Items),
     copper: &Items,
     items: Vec<prost_types::Any>,
-    touched: &[Group],
+    (touched, groups_sent): (&[Group], &mut bool),
 ) -> anyhow::Result<bool> {
     let ids: Vec<_> = before.keys().cloned().collect();
     let unchanged =
@@ -2347,6 +2360,7 @@ fn restore(
                 "the board's copper changed before restoration"
             );
             stage_group_removals(scoped, document, touched)?;
+            *groups_sent = !touched.is_empty();
             scoped.update_items_in(document.clone(), items)
         },
     )?;
