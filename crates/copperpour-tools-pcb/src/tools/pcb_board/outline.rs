@@ -419,8 +419,8 @@ pub(super) async fn handle_add_board_outline(
     let items = outline_items(&primitives, w);
     let fallback_reason = match attempt_ipc_write(ctx, &board_path, "board outline", move |c| {
         // Outside a client commit KiCad publishes the items it accepted from a
-        // batch it partly rejects; inside one, run_commit drops it on a rejection (#1482).
-        c.run_commit("Add board outline", |c| c.create_items(items))
+        // batch it partly rejects; inside one, a rejection drops the commit (#1482).
+        c.run_commit_checked("Add board outline", |c| c.create_items(items))
     })
     .await?
     {
