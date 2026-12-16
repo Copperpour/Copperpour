@@ -356,6 +356,8 @@ struct Faults {
     refuse_second_item: bool,
     /// `DeleteItems` answers every item as nonexistent.
     refuse_delete: bool,
+    /// And only once an update was sent: in a restoring commit.
+    refuse_restore_delete: bool,
     failed_restore: bool,
     failed_drop: bool,
     /// `GetItemsById` answers changed by this once an update was sent.
@@ -989,7 +991,9 @@ fn answer(state: &mut State, command: &prost_types::Any) -> Option<prost_types::
             let request = commands::DeleteItems::decode(bytes).unwrap();
             let ids: Vec<_> = request.item_ids.into_iter().map(|id| id.value).collect();
             state.deleted.push(ids.clone());
-            let status = match state.faults.refuse_delete {
+            let refused = state.faults.refuse_delete
+                || (state.faults.refuse_restore_delete && state.updates > 0);
+            let status = match refused {
                 true => commands::ItemDeletionStatus::IdsNonexistent,
                 false => commands::ItemDeletionStatus::IdsOk,
             };
@@ -3705,6 +3709,44 @@ async fn an_unselected_track_kicad_renets_is_restored_with_the_batch() {
     assert_eq!(scene.state.lock().unwrap().updates, 2);
 }
 
+/// The restoring commit stages its group removals first too; a removal KiCad
+/// refused leaves the moved items where the first commit put them.
+#[tokio::test]
+async fn a_restoration_whose_group_removal_is_refused_is_uncertain() {
+    let mut state = State::of(&KINDS);
+    state.faults.renet = Some(K_FLAT_TRACK);
+    state.faults.renet_to = Some("GND");
+    state.faults.refuse_restore_delete = true;
+    let scene = Scene::new(state).await;
+    let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+    let (error, result) = scene
+        .apply(json!({"uuids": [G_FLAT_VIA_TRACK], "offset": {"x": 1, "y": 0}}))
+        .await;
+    assert!(error, "{result}");
+    assert_eq!(
+        result["error"]["kind"], "mutation_outcome_uncertain",
+        "{result}"
+    );
+    assert_eq!(result["outcome"]["retry"]["safe"], false, "{result}");
+    assert!(
+        result["message"]
+            .as_str()
+            .unwrap()
+            .contains("net changed; restoration failed"),
+        "{result}"
+    );
+    assert_eq!(
+        result["uuids"],
+        json!([K_FLAT_VIA, K_FLAT_TRACK, G_FLAT_VIA_TRACK]),
+        "{result}"
+    );
+    let state = scene.state.lock().unwrap();
+    assert_eq!(state.deleted.len(), 2);
+    assert_eq!(state.updates, 1, "the restoring update was not sent");
+    drop(state);
+    assert_eq!(reporter.captured().len(), 1, "{result}");
+}
+
 #[tokio::test]
 async fn a_restoration_that_cannot_be_verified_is_uncertain_and_names_the_items() {
     for case in 0..5 {
@@ -4236,7 +4278,7 @@ async fn a_dropped_grouped_commit_is_uncertain_once_its_groups_were_sent() {
             "{case}: {result}"
         );
         assert!(
-            message.contains("can leave group members outside their groups"),
+            message.contains("can leave group members outside their groups; check these groups in the PCB Editor"),
             "{case}: {result}"
         );
         assert!(

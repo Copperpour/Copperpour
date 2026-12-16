@@ -2168,7 +2168,8 @@ fn apply(
                 &named,
                 format!(
                     "commit failed; the board text is as it was, but the dropped update can \
-                     leave group members outside their groups: {}",
+                     leave group members outside their groups; check these groups in the PCB \
+                     Editor before saving or retrying: {}",
                     drop_cause(&error)
                 ),
             ),
