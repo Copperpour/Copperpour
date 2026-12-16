@@ -1,6 +1,6 @@
 # create_footprint round-trip footprints
 
-Six footprints `create_footprint` wrote, each saved again by KiCad, used to
+Seven footprints `create_footprint` wrote, each saved again by KiCad, used to
 check that `create_footprint` writes the KiCad 10 format KiCad itself writes
 (#711): `kicad-cli fp upgrade --force` of its file gives the file back, UUIDs
 and the generator aside.
@@ -26,6 +26,7 @@ compare everything else byte for byte. KiCad on Linux writes LF line endings.
 | `create_footprint_back_kicad10.kicad_mod` | `Back`: two back copper SMD pads and `silkscreen: "none"` | `3f732146734ad91c` |
 | `create_footprint_back_outline_kicad10.kicad_mod` | `BackOutline`: same pads, default silkscreen, no body dimensions | `bf39b624abd25775` |
 | `create_footprint_back_body_kicad10.kicad_mod` | `BackBody`: same pads, default silkscreen with a 6 × 3 mm body | `fe680433fab8a769` |
+| `create_footprint_no_pin1_kicad10.kicad_mod` | `C_0805`: two roundrect pads at x ±0.95, a 2 × 1.25 mm body and `pin1_mark: false` (#1189) | `fd9f7628b1853efe` |
 
 The arguments, as JSON:
 
@@ -51,6 +52,18 @@ The arguments, as JSON:
  "pads": [{"number": "1", "type": "smd", "shape": "rect", "x": -2, "y": 0, "width": 1, "height": 1, "layers": ["B.Cu", "B.Mask"]},
           {"number": "2", "type": "smd", "shape": "rect", "x": 2, "y": 0, "width": 1, "height": 1, "layers": ["B.Cu", "B.Mask"]}]}
 ```
+
+`C_0805`:
+
+```json
+{"name": "C_0805", "pin1_mark": false, "body_width": 2, "body_height": 1.25,
+ "pads": [{"number": "1", "type": "smd", "shape": "roundrect", "x": -0.95, "y": 0, "width": 1, "height": 1.45, "roundrect_rratio": 0.25},
+          {"number": "2", "type": "smd", "shape": "roundrect", "x": 0.95, "y": 0, "width": 1, "height": 1.45, "roundrect_rratio": 0.25}]}
+```
+
+`C_0805` was saved with KiCad 10.0.8's `kicad-cli fp upgrade --force` from what
+`create_footprint` wrote for these arguments without `roundrect_rratio`; KiCad
+wrote its default ratio, 0.25, on both pads, so the test passes it.
 
 For `BackOutline`, use the `Back` arguments with `name` changed and omit
 `silkscreen`. For `BackBody`, use the same arguments as `BackOutline` with
@@ -79,6 +92,9 @@ For `BackOutline`, use the `Back` arguments with `name` changed and omit
   and mirrored Reference and Value on `B.SilkS` and `B.Fab`. `Back` has no silk graphics.
   `BackOutline` has a silk rectangle and interior pin-1 circle on `B.SilkS`. `BackBody`
   has silk lines and a pin-1 circle on `B.SilkS` outside the body (`(-3.51, 0)`).
+- `C_0805` has a plain `fp_rect` on `F.Fab` and only the two silk lines between
+  the pads on `F.SilkS`, with no pin-1 circle, as KiCad's stock
+  `C_0805_2012Metric` has.
 - KiCad 10.0.8 DRC reported zero violations and zero unconnected items on a
   `pcbnew` test board with the round-tripped `BackOutline` at (10, 10) mm and
   `BackBody` at (25, 10) mm inside a 40 × 20 mm `Edge.Cuts` rectangle starting at

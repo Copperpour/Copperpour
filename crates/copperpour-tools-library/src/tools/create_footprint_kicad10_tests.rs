@@ -4,6 +4,7 @@
 use super::footprint_ops::FootprintLayers;
 use super::*;
 use crate::tools::footprint_kicad10::{Graphic, Shape};
+use crate::tools::library_footprint::validate_supported_children;
 
 use copperpour_tool_api::test_support::test_ctx as ctx;
 
@@ -62,6 +63,13 @@ async fn create_footprint_writes_what_kicad_writes() {
                 "pads": [{"number": "1", "type": "smd", "shape": "rect", "x": -2, "y": 0, "width": 1, "height": 1, "layers": ["B.Cu", "B.Mask"]},
                          {"number": "2", "type": "smd", "shape": "rect", "x": 2, "y": 0, "width": 1, "height": 1, "layers": ["B.Cu", "B.Mask"]}]}),
             include_str!("../../../copperpour-core/tests/fixtures/create_footprint_back_kicad10.kicad_mod"),
+        ),
+        (
+            "no_pin1",
+            json!({"name": "C_0805", "pin1_mark": false, "body_width": 2, "body_height": 1.25,
+                "pads": [{"number": "1", "type": "smd", "shape": "roundrect", "x": -0.95, "y": 0, "width": 1, "height": 1.45, "roundrect_rratio": 0.25},
+                         {"number": "2", "type": "smd", "shape": "roundrect", "x": 0.95, "y": 0, "width": 1, "height": 1.45, "roundrect_rratio": 0.25}]}),
+            include_str!("../../../copperpour-core/tests/fixtures/create_footprint_no_pin1_kicad10.kicad_mod"),
         ),
     ];
     for (case, arguments, kicad) in cases {
@@ -566,4 +574,122 @@ fn silk_slivers_are_dropped() {
     for (start, end) in kept {
         assert!((end - start - 0.24).abs() < 1e-9, "{start} {end}");
     }
+}
+
+/// Each graphic the footprint draws, as its kind and layer.
+fn drawn(footprint: &SexpNode) -> Vec<(String, String)> {
+    footprint
+        .children()
+        .unwrap()
+        .iter()
+        .filter_map(|node| {
+            let kind = node.head().filter(|head| head.starts_with("fp_"))?;
+            Some((kind.to_string(), node.find_str("layer")?.to_string()))
+        })
+        .collect()
+}
+
+/// `pin1_mark: false` draws neither the silk dot nor the fab outline's cut
+/// corner, like KiCad's stock C_0805_2012Metric (#1189). `true` writes what
+/// omitting it writes.
+#[tokio::test]
+async fn pin1_mark_false_draws_no_dot_and_a_plain_fab_rect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c0805 = json!([
+        {"number": "1", "type": "smd", "shape": "roundrect", "x": -0.95, "y": 0, "width": 1, "height": 1.45},
+        {"number": "2", "type": "smd", "shape": "roundrect", "x": 0.95, "y": 0, "width": 1, "height": 1.45}
+    ]);
+    let back = json!([
+        {"number": "1", "type": "smd", "shape": "rect", "x": -2, "y": 0, "width": 1, "height": 1, "layers": ["B.Cu", "B.Mask"]},
+        {"number": "2", "type": "smd", "shape": "rect", "x": 2, "y": 0, "width": 1, "height": 1, "layers": ["B.Cu", "B.Mask"]}
+    ]);
+    for (case, pads, silkscreen, body, silk, fab) in [
+        ("outline", &c0805, "outline", true, "F.SilkS", "F.Fab"),
+        ("none", &c0805, "none", false, "F.SilkS", "F.Fab"),
+        ("back", &back, "outline", false, "B.SilkS", "B.Fab"),
+    ] {
+        let mut written = Vec::new();
+        for pin1_mark in [None, Some(true), Some(false)] {
+            let path = tmp.path().join(format!("{case}_{pin1_mark:?}.kicad_mod"));
+            let mut arguments = json!({
+                "output": path, "name": "C", "silkscreen": silkscreen, "pads": pads
+            });
+            if body {
+                arguments["body_width"] = json!(2);
+                arguments["body_height"] = json!(1.25);
+            }
+            if let Some(mark) = pin1_mark {
+                arguments["pin1_mark"] = json!(mark);
+            }
+            let (is_error, result, captured) =
+                crate::test_support::served_tool("create_footprint", arguments).await;
+            assert!(!is_error, "{case} {pin1_mark:?}: {result}");
+            assert_eq!(captured, 0, "{result}");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let footprint = parse_sexp(&text).unwrap();
+            let drawn = drawn(&footprint);
+            let has = |kind: &str, layer: &str| drawn.iter().any(|d| d.0 == kind && d.1 == layer);
+            let marked = pin1_mark != Some(false);
+            let dot = marked && silkscreen == "outline";
+            let label = format!("{case} {pin1_mark:?}: {drawn:?}");
+            assert_eq!(result["pin1_marked"], dot, "{label}");
+            assert_eq!(has("fp_circle", silk), dot, "{label}");
+            assert_eq!(has("fp_poly", fab), marked, "{label}");
+            assert_eq!(has("fp_rect", fab), !marked, "{label}");
+            let silk_outline = drawn
+                .iter()
+                .any(|(kind, layer)| layer == silk && kind != "fp_circle");
+            assert_eq!(silk_outline, silkscreen == "outline", "{label}");
+            validate_supported_children(&footprint).unwrap();
+            written.push(text);
+        }
+        assert_eq!(masked(&written[0]), masked(&written[1]), "{case}");
+    }
+}
+
+/// `silkscreen: pin1_only` draws only the dot `pin1_mark: false` leaves out,
+/// so that pair is refused before anything is written (#1189).
+#[tokio::test]
+async fn pin1_only_without_a_pin1_mark_is_refused_before_writing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("R.kicad_mod");
+    let (is_error, result, captured) = crate::test_support::served_tool(
+        "create_footprint",
+        json!({
+            "output": path, "name": "R", "silkscreen": "pin1_only", "pin1_mark": false,
+            "pads": [
+                {"number": "1", "type": "smd", "shape": "rect", "x": -1, "y": 0, "width": 1, "height": 1},
+                {"number": "2", "type": "smd", "shape": "rect", "x": 1, "y": 0, "width": 1, "height": 1}
+            ]
+        }),
+    )
+    .await;
+    assert!(is_error, "{result}");
+    assert_eq!(result["error"]["kind"], "invalid_argument", "{result}");
+    assert_eq!(result["error"]["field"], "pin1_mark", "{result}");
+    assert_eq!(
+        result["error"]["reason"],
+        "cannot be false with silkscreen pin1_only, which draws only the pin-1 dot"
+    );
+    assert_eq!(captured, 0, "{result}");
+    assert!(!path.exists(), "nothing is written");
+}
+
+/// A direct call is checked as a served one is: a `pin1_mark` that is not a
+/// boolean is refused, not read as `true`.
+#[tokio::test]
+async fn non_boolean_pin1_mark_is_refused_before_writing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("R.kicad_mod");
+    let arguments = json!({
+        "output": path, "name": "R", "pin1_mark": "false",
+        "pads": [{"number": "1", "type": "smd", "shape": "rect", "x": 0, "y": 0, "width": 1, "height": 1}]
+    });
+    let result = handle_create_footprint(&arguments, &ctx()).await.unwrap();
+    assert!(result.is_error, "{:?}", result.content);
+    let refusal = copperpour_tool_api::test_support::result_json(&result);
+    assert_eq!(refusal["error"]["kind"], "invalid_argument", "{refusal}");
+    assert_eq!(refusal["error"]["field"], "pin1_mark", "{refusal}");
+    assert_eq!(refusal["error"]["reason"], "must be a boolean", "{refusal}");
+    assert!(!path.exists(), "nothing is written");
 }
