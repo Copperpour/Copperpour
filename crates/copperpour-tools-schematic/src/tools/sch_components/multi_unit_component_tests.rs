@@ -1344,6 +1344,14 @@ fn placement_landed_compares_the_requested_style() {
         &seen,
         &want(style(&|s| s.bold = Some(true)))
     ));
+    assert!(!placement_landed(
+        &seen,
+        &want(style(&|s| s.horizontal = Some("right")))
+    ));
+    assert!(!placement_landed(
+        &seen,
+        &want(style(&|s| s.italic = Some(false)))
+    ));
 }
 
 #[test]
@@ -1654,6 +1662,56 @@ async fn field_placement_targets_one_named_unit() {
         1,
         "only the named unit's field moves"
     );
+}
+
+/// #919: a style with `unit` restyles that unit's field only. The other
+/// units, 1 and 3, stay as KiCad saved them, and in unit 2 only the Value
+/// property changes.
+#[tokio::test]
+async fn field_style_targets_one_named_unit() {
+    let (_directory, path) = eeschema_fixture();
+    let before = std::fs::read_to_string(&path).unwrap();
+    let unit_block = |content: &str, unit: u32| -> String {
+        find_all_symbol_instance_blocks(content, "U1")
+            .into_iter()
+            .map(|(start, end)| content[start..end].to_string())
+            .find(|block| symbol_unit_from_block(block, "U1").ok() == Some(unit))
+            .unwrap_or_else(|| panic!("U1 is placed as unit {unit}"))
+    };
+    // A unit's block split around its Value property.
+    let around_value = |block: &str| -> (String, String) {
+        let start = block.find("(property \"Value\"").unwrap();
+        let (start, end) = copperpour_sexp::writer::find_balanced_block(block, start).unwrap();
+        (
+            format!("{}{}", &block[..start], &block[end..]),
+            block[start..end].to_string(),
+        )
+    };
+    let (rest_before, value_before) = around_value(&unit_block(&before, 2));
+    assert!(!value_before.contains("(italic yes)"));
+    let result = handle_edit_schematic_component(
+        &json!({
+            "schematic": path,
+            "reference": "U1",
+            "unit": 2,
+            "field_placements": { "Value": { "italic": true } }
+        }),
+        &context(),
+    )
+    .await
+    .unwrap();
+    assert!(!result.is_error, "{:?}", result.content);
+    let after = std::fs::read_to_string(&path).unwrap();
+    let (rest_after, value_after) = around_value(&unit_block(&after, 2));
+    assert!(value_after.contains("(italic yes)"), "{value_after}");
+    assert_eq!(rest_after, rest_before, "only unit 2's Value is restyled");
+    for other in [1, 3] {
+        assert_eq!(
+            unit_block(&after, other),
+            unit_block(&before, other),
+            "unit {other} is not restyled"
+        );
+    }
 }
 
 /// The *file's* existing placement can be malformed, which is a different
