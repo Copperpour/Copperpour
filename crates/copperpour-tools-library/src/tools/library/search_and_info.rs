@@ -599,6 +599,7 @@ pub(super) async fn handle_get_footprint_info<F: crate::tools::ContextFlavor>(
         // Each field with what field_placements sets (#1080).
         "fields": crate::tools::footprint_field_placements::listed_fields(&content),
         "rule_areas": crate::tools::footprint_rule_areas::inspect_rule_areas(&footprint),
+        "net_tie_pad_groups": crate::tools::footprint_metadata::net_tie_pad_groups(&footprint),
         "path": path.to_str().unwrap_or("")
     });
     if args["include_pads"].as_bool().unwrap_or(false) {
