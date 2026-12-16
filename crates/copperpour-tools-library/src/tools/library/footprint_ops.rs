@@ -4,7 +4,7 @@ use super::{footprint_drill_sexp, parse_drill_offset_request, DrillOffsetRequest
 use crate::mcp::protocol::CallToolResult;
 use crate::tools::footprint_kicad10;
 use crate::tools::solder_margins;
-use crate::tools::{get_path, invalid_arg, opt_bool_flag, require_array, require_str, ToolContext};
+use crate::tools::{get_path, invalid_arg, require_array, require_str, ToolContext};
 use copperpour_ipc::builders::mm_to_nm;
 use copperpour_sexp::bounds::{pad_bbox, Bbox};
 use copperpour_sexp::parser::{parse_sexp, SexpNode};
@@ -722,9 +722,13 @@ pub async fn create_footprint_with_source(
             }
         },
     };
-    let pin1_mark = match opt_bool_flag(args, "pin1_mark") {
-        Ok(value) => value.unwrap_or(true),
-        Err(refusal) => return Ok(refusal),
+    // Only an omitted `pin1_mark` defaults; an explicit null is malformed.
+    let pin1_mark = match args.get("pin1_mark") {
+        None => true,
+        Some(value) => match value.as_bool() {
+            Some(value) => value,
+            None => return Ok(invalid_arg("pin1_mark", "must be a boolean")),
+        },
     };
     if !pin1_mark && silkscreen == Silkscreen::Pin1Only {
         return Ok(invalid_arg(

@@ -676,20 +676,22 @@ async fn pin1_only_without_a_pin1_mark_is_refused_before_writing() {
 }
 
 /// A direct call is checked as a served one is: a `pin1_mark` that is not a
-/// boolean is refused, not read as `true`.
+/// boolean, null included, is refused, not read as `true`.
 #[tokio::test]
 async fn non_boolean_pin1_mark_is_refused_before_writing() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("R.kicad_mod");
-    let arguments = json!({
-        "output": path, "name": "R", "pin1_mark": "false",
-        "pads": [{"number": "1", "type": "smd", "shape": "rect", "x": 0, "y": 0, "width": 1, "height": 1}]
-    });
-    let result = handle_create_footprint(&arguments, &ctx()).await.unwrap();
-    assert!(result.is_error, "{:?}", result.content);
-    let refusal = copperpour_tool_api::test_support::result_json(&result);
-    assert_eq!(refusal["error"]["kind"], "invalid_argument", "{refusal}");
-    assert_eq!(refusal["error"]["field"], "pin1_mark", "{refusal}");
-    assert_eq!(refusal["error"]["reason"], "must be a boolean", "{refusal}");
-    assert!(!path.exists(), "nothing is written");
+    for pin1_mark in [json!("false"), serde_json::Value::Null] {
+        let arguments = json!({
+            "output": path, "name": "R", "pin1_mark": pin1_mark,
+            "pads": [{"number": "1", "type": "smd", "shape": "rect", "x": 0, "y": 0, "width": 1, "height": 1}]
+        });
+        let result = handle_create_footprint(&arguments, &ctx()).await.unwrap();
+        assert!(result.is_error, "{pin1_mark}: {:?}", result.content);
+        let refusal = copperpour_tool_api::test_support::result_json(&result);
+        assert_eq!(refusal["error"]["kind"], "invalid_argument", "{refusal}");
+        assert_eq!(refusal["error"]["field"], "pin1_mark", "{refusal}");
+        assert_eq!(refusal["error"]["reason"], "must be a boolean", "{refusal}");
+        assert!(!path.exists(), "{pin1_mark}: nothing is written");
+    }
 }
