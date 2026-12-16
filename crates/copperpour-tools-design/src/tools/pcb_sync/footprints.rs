@@ -1064,7 +1064,10 @@ fn footprint_extent(
     properties: Option<&crate::tools::library_footprint::LibraryProperties>,
 ) -> super::Bounds {
     use copperpour_ipc::builders::nm_to_mm;
-    use copperpour_ipc::{IpcGraphicDefinition as Graphic, IpcPadPrimitive as Primitive};
+    use copperpour_ipc::proto::kiapi::common::types::{
+        graphic_shape::Geometry, poly_line_node, Vector2,
+    };
+    use copperpour_ipc::IpcGraphicDefinition as Graphic;
 
     let mut extent = super::Bounds::default();
     let mut include = |x: f64, y: f64| {
@@ -1073,8 +1076,14 @@ fn footprint_extent(
         extent.max_x = extent.max_x.max(x);
         extent.max_y = extent.max_y.max(y);
     };
-    let length = |vector: &copperpour_ipc::proto::kiapi::common::types::Vector2| {
-        nm_to_mm(vector.x_nm).hypot(nm_to_mm(vector.y_nm))
+    let mm = |vector: &Option<Vector2>| {
+        vector
+            .as_ref()
+            .map_or((0.0, 0.0), |v| (nm_to_mm(v.x_nm), nm_to_mm(v.y_nm)))
+    };
+    let length = |vector: &Option<Vector2>| {
+        let (x, y) = mm(vector);
+        x.hypot(y)
     };
     let farthest = |points: &[(f64, f64)]| {
         points
@@ -1082,34 +1091,66 @@ fn footprint_extent(
             .map(|(x, y)| x.hypot(*y))
             .fold(0.0_f64, f64::max)
     };
-    for pad in pads {
-        let trapezoid = pad.metadata.trapezoid_delta.as_ref().map_or(0.0, length);
-        let mut reach = (pad.size_x.hypot(pad.size_y) + trapezoid) / 2.0;
-        for primitive in pad.custom.iter().flat_map(|custom| &custom.primitives) {
-            reach = reach.max(match primitive {
-                Primitive::Segment { start, end, width } => farthest(&[*start, *end]) + width / 2.0,
-                Primitive::Rectangle {
-                    start, end, width, ..
-                } => farthest(&[*start, *end, (start.0, end.1), (end.0, start.1)]) + width / 2.0,
-                Primitive::Arc {
-                    start,
-                    mid,
-                    end,
-                    width,
-                } => {
-                    let (x0, y0, x1, y1) = copperpour_sexp::geometry::arc_bbox(*start, *mid, *end);
-                    farthest(&[(x0, y0), (x1, y1), (x0, y1), (x1, y0)]) + width / 2.0
+    // How far one copper layer reaches from the pad's centre: its offset,
+    // then its shape, or a custom shape's farthest primitive.
+    let copper_reach = |layer: &copperpour_ipc::proto::kiapi::board::types::PadStackLayer| {
+        let mut reach = (length(&layer.size) + length(&layer.trapezoid_delta)) / 2.0;
+        for primitive in layer
+            .custom_shapes
+            .iter()
+            .filter_map(|shape| shape.shape.as_ref())
+        {
+            let width = primitive
+                .attributes
+                .as_ref()
+                .and_then(|attributes| attributes.stroke.as_ref())
+                .and_then(|stroke| stroke.width.as_ref())
+                .map_or(0.0, |width| nm_to_mm(width.value_nm));
+            let outline = match &primitive.geometry {
+                Some(Geometry::Segment(segment)) => {
+                    farthest(&[mm(&segment.start), mm(&segment.end)])
                 }
-                Primitive::Circle {
-                    center,
-                    radius,
-                    width,
-                    ..
-                } => center.0.hypot(center.1) + radius + width / 2.0,
-                Primitive::Polygon { points, width, .. } => farthest(points) + width / 2.0,
-            });
+                Some(Geometry::Rectangle(rectangle)) => {
+                    let ((x0, y0), (x1, y1)) =
+                        (mm(&rectangle.top_left), mm(&rectangle.bottom_right));
+                    farthest(&[(x0, y0), (x1, y1), (x0, y1), (x1, y0)])
+                }
+                Some(Geometry::Arc(arc)) => {
+                    let (x0, y0, x1, y1) = copperpour_sexp::geometry::arc_bbox(
+                        mm(&arc.start),
+                        mm(&arc.mid),
+                        mm(&arc.end),
+                    );
+                    farthest(&[(x0, y0), (x1, y1), (x0, y1), (x1, y0)])
+                }
+                Some(Geometry::Circle(circle)) => {
+                    let ((cx, cy), (px, py)) = (mm(&circle.center), mm(&circle.radius_point));
+                    cx.hypot(cy) + (px - cx).hypot(py - cy)
+                }
+                Some(Geometry::Polygon(polygons)) => farthest(
+                    &polygons
+                        .polygons
+                        .iter()
+                        .filter_map(|polygon| polygon.outline.as_ref())
+                        .flat_map(|outline| &outline.nodes)
+                        .filter_map(|node| match &node.geometry {
+                            Some(poly_line_node::Geometry::Point(point)) => {
+                                Some((nm_to_mm(point.x_nm), nm_to_mm(point.y_nm)))
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                _ => 0.0,
+            };
+            reach = reach.max(outline + width / 2.0);
         }
-        let mut reach = length(&pad.metadata.offset) + reach;
+        length(&layer.offset) + reach
+    };
+    for pad in pads {
+        // The pad's own copper, as the builder sends it, then a front/inner/
+        // back or custom stack's other layers.
+        let own = copperpour_ipc::KiCadIpcClient::pad_copper(pad);
         let stack_layers = pad
             .metadata
             .front_inner_back
@@ -1121,12 +1162,10 @@ fn footprint_extent(
                     .iter()
                     .flat_map(|stack| &stack.layers),
             );
-        for layer in stack_layers {
-            let part = |vector: &Option<_>| vector.as_ref().map_or(0.0, length);
-            reach = reach.max(
-                part(&layer.offset) + (part(&layer.size) + part(&layer.trapezoid_delta)) / 2.0,
-            );
-        }
+        let reach = std::iter::once(&own)
+            .chain(stack_layers)
+            .map(copper_reach)
+            .fold(0.0_f64, f64::max);
         let drill = pad.drill_x.unwrap_or(0.0).hypot(pad.drill_y.unwrap_or(0.0)) / 2.0;
         let reach = reach.max(drill);
         include(pad.x - reach, pad.y - reach);

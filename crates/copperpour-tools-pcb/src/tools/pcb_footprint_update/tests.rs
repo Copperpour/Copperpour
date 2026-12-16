@@ -477,15 +477,15 @@ pub(super) fn graphics_changed(
 
 #[derive(Default)]
 pub(super) struct MutationCapture {
-    begin_count: usize,
-    update_batches: Vec<usize>,
+    pub(super) begin_count: usize,
+    pub(super) update_batches: Vec<usize>,
     updated_items: Vec<Vec<prost_types::Any>>,
     commit_actions: Vec<kiapi::common::commands::CommitAction>,
 }
 
 pub(super) struct PlannerMock {
-    kicad: crate::test_support::MockIpcServer,
-    capture: std::sync::Arc<std::sync::Mutex<MutationCapture>>,
+    pub(super) kicad: crate::test_support::MockIpcServer,
+    pub(super) capture: std::sync::Arc<std::sync::Mutex<MutationCapture>>,
     native_board: std::sync::Arc<std::sync::Mutex<String>>,
     faulty_reply: std::sync::Arc<std::sync::Mutex<Option<FaultyReply>>>,
 }

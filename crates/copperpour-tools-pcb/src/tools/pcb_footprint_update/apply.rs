@@ -847,6 +847,15 @@ pub(super) fn mirror_pad(
         std::mem::swap(&mut corners.top_left, &mut corners.bottom_left);
         std::mem::swap(&mut corners.top_right, &mut corners.bottom_right);
     }
+    // `PAD::FlipPrimitives` mirrors a custom shape's primitives across the
+    // pad's X axis (`EDA_SHAPE::flip`: an arc's ends swap).
+    for primitive in mirrored
+        .custom
+        .iter_mut()
+        .flat_map(|custom| &mut custom.primitives)
+    {
+        mirror_primitive(primitive);
+    }
     // PAD::Flip mirrors every copper layer of a front/inner/back padstack the
     // same way, then `PADSTACK::FlipLayers` swaps the front's copper with the
     // back's, which the builder does. The pad's clearance lives on the front
@@ -863,6 +872,7 @@ pub(super) fn mirror_pad(
             std::mem::swap(&mut corners.top_left, &mut corners.bottom_left);
             std::mem::swap(&mut corners.top_right, &mut corners.bottom_right);
         }
+        layer.custom_shapes.iter_mut().for_each(mirror_shape);
     };
     if let Some(layers) = &mut mirrored.metadata.front_inner_back {
         mirror_copper(&mut layers.inner);
@@ -897,6 +907,80 @@ pub(super) fn mirror_pad(
         .map(|layer| flip_layer(layer, stack))
         .collect::<Result<_, _>>()?;
     Ok(mirrored)
+}
+
+/// A custom pad primitive mirrored across the pad's X axis, as
+/// `EDA_SHAPE::flip` mirrors it: every point's Y negated, and an arc's start
+/// and end swapped.
+fn mirror_primitive(primitive: &mut copperpour_ipc::IpcPadPrimitive) {
+    use copperpour_ipc::IpcPadPrimitive as Primitive;
+    let mirror = |point: &mut (f64, f64)| point.1 = -point.1;
+    match primitive {
+        Primitive::Segment { start, end, .. } | Primitive::Rectangle { start, end, .. } => {
+            mirror(start);
+            mirror(end);
+        }
+        Primitive::Arc {
+            start, mid, end, ..
+        } => {
+            mirror(start);
+            mirror(mid);
+            mirror(end);
+            std::mem::swap(start, end);
+        }
+        Primitive::Circle { center, .. } => mirror(center),
+        Primitive::Polygon { points, .. } => points.iter_mut().for_each(mirror),
+    }
+}
+
+/// [`mirror_primitive`] for a primitive the reader has already built, on a
+/// custom-shaped pad stack layer. The reader builds polygons from points
+/// alone (`builders::pad_primitive`).
+fn mirror_shape(shape: &mut kiapi::board::types::BoardGraphicShape) {
+    use kiapi::common::types::graphic_shape::Geometry;
+    let mirror = |point: &mut Option<kiapi::common::types::Vector2>| {
+        if let Some(point) = point {
+            point.y_nm = -point.y_nm;
+        }
+    };
+    match shape
+        .shape
+        .as_mut()
+        .and_then(|shape| shape.geometry.as_mut())
+    {
+        Some(Geometry::Segment(segment)) => {
+            mirror(&mut segment.start);
+            mirror(&mut segment.end);
+        }
+        Some(Geometry::Rectangle(rectangle)) => {
+            mirror(&mut rectangle.top_left);
+            mirror(&mut rectangle.bottom_right);
+        }
+        Some(Geometry::Arc(arc)) => {
+            mirror(&mut arc.start);
+            mirror(&mut arc.mid);
+            mirror(&mut arc.end);
+            std::mem::swap(&mut arc.start, &mut arc.end);
+        }
+        Some(Geometry::Circle(circle)) => {
+            mirror(&mut circle.center);
+            mirror(&mut circle.radius_point);
+        }
+        Some(Geometry::Polygon(polygons)) => {
+            let outlines = polygons
+                .polygons
+                .iter_mut()
+                .flat_map(|polygon| polygon.outline.iter_mut().chain(&mut polygon.holes));
+            for node in outlines.flat_map(|line| &mut line.nodes) {
+                if let Some(kiapi::common::types::poly_line_node::Geometry::Point(point)) =
+                    &mut node.geometry
+                {
+                    point.y_nm = -point.y_nm;
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Drop the copper a custom pad stack holds for copper layers the board

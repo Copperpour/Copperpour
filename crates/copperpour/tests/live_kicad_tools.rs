@@ -1348,6 +1348,204 @@ fn custom_padstack_places_and_refreshes_on_both_sides() {
     assert!(!j1_differs_from_library(&mut mcp));
 }
 
+/// Each pad's custom primitives on each copper layer of a live footprint,
+/// sorted by pad and layer, with what KiCad assigns a primitive itself left
+/// out: its id, parent, net and layer, which `PCB_SHAPE::Flip` moves to B.Cu
+/// and KiCad's library check does not compare (`primitiveNeedsUpdate`).
+fn live_custom_primitives(
+    footprint: &kiapi::board::types::FootprintInstance,
+) -> Vec<(String, i32, Vec<Vec<u8>>)> {
+    let mut primitives = Vec::new();
+    for item in &footprint.definition.as_ref().unwrap().items {
+        if !item.type_url.ends_with("kiapi.board.types.Pad") {
+            continue;
+        }
+        let pad = kiapi::board::types::Pad::decode(item.value.as_slice()).unwrap();
+        for layer in pad.pad_stack.unwrap().copper_layers {
+            if layer.custom_shapes.is_empty() {
+                continue;
+            }
+            let shapes = layer
+                .custom_shapes
+                .into_iter()
+                .map(|shape| shape.shape.unwrap().encode_to_vec())
+                .collect();
+            primitives.push((pad.number.clone(), layer.layer, shapes));
+        }
+    }
+    primitives.sort();
+    primitives
+}
+
+/// A library footprint with custom-shaped pad stack copper and a plain custom
+/// pad (#1180), placed on both sides of a 4-layer board and refreshed: on the
+/// back, the refresh mirrors each custom primitive as KiCad's own flip does,
+/// and KiCad's DRC library check, which flips its own copy of the library
+/// footprint, finds both footprints the same as the library.
+#[test]
+#[ignore = "requires a running KiCad GUI and a disposable 4-layer board with a project"]
+fn custom_padstack_shapes_place_and_refresh_on_both_sides() {
+    let board = std::path::PathBuf::from(
+        test_env("LIVE_KICAD_BOARD")
+            .expect("COPPERPOUR_LIVE_KICAD_BOARD must name the disposable open board"),
+    );
+    let project = board.with_extension("kicad_pro");
+    assert!(
+        project.is_file(),
+        "the disposable board needs a sibling .kicad_pro"
+    );
+    let socket = std::env::var("KICAD_API_SOCKET").expect("KICAD_API_SOCKET is required");
+    let library_dir = board.parent().unwrap().join("custom-shapes.pretty");
+    let footprint_path = library_dir.join("PinHeader_1x03_P2.54mm_Vertical.kicad_mod");
+    let library_id = "custom-shapes:PinHeader_1x03_P2.54mm_Vertical";
+
+    let ipc = KiCadIpcClient::new(&socket);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match ipc.find_open_board(&board) {
+            Ok(_) => break,
+            Err(error)
+                if error.to_string().contains("AS_NOT_READY")
+                    && std::time::Instant::now() < deadline => {}
+            Err(error) => panic!("KiCad did not open the disposable board: {error:#}"),
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let source = include_str!(
+        "../../copperpour-core/tests/fixtures/padstacks_custom_shapes_kicad10.kicad_mod"
+    );
+    std::fs::create_dir_all(&library_dir).unwrap();
+    std::fs::write(&footprint_path, source).unwrap();
+    let mut mcp = McpProcess::spawn(&socket);
+    mcp.tool(
+        "load_toolset",
+        json!({"name": ["library", "pcb_components", "verification"]}),
+    );
+    mcp.tool(
+        "register_footprint_library",
+        json!({
+            "library_path": library_dir,
+            "nickname": "custom-shapes",
+            "scope": "project",
+            "project": project
+        }),
+    );
+    for (reference, x, rotation, layer) in [("J1", 100.0, 0.0, "F.Cu"), ("J2", 110.0, 90.0, "B.Cu")]
+    {
+        let placed = tool_body(&mcp.tool(
+            "place_component",
+            json!({
+                "board": board,
+                "footprint": library_id,
+                "reference": reference,
+                "x": x,
+                "y": 100.0,
+                "rotation": rotation,
+                "layer": layer
+            }),
+        ));
+        assert!(placed.get("not_carried").is_none(), "{placed}");
+    }
+    // KiCad's own flip of J2: pad 1's In1.Cu and B.Cu on In2_Cu and F_Cu,
+    // pad 2's front and back swapped, and pad 3's own shape.
+    let flipped_by_kicad = live_custom_primitives(&live_footprint(&ipc, &board, "J2"));
+    let layers = flipped_by_kicad
+        .iter()
+        .map(|(pad, layer, _)| (pad.as_str(), *layer))
+        .collect::<Vec<_>>();
+    use kiapi::board::types::BoardLayer::{BlBCu, BlFCu, BlIn2Cu};
+    assert_eq!(
+        layers,
+        [
+            ("1", BlFCu as i32),
+            ("1", BlIn2Cu as i32),
+            ("2", BlFCu as i32),
+            ("2", BlBCu as i32),
+            ("3", BlFCu as i32)
+        ]
+    );
+
+    let plan = |mcp: &mut McpProcess, references: &[&str]| {
+        tool_body(&mcp.tool(
+            "update_footprints_from_library",
+            json!({"board": board, "references": references, "dry_run": true}),
+        ))
+    };
+    let apply = |mcp: &mut McpProcess, plan: &Value| {
+        let mut request = json!({"board": board, "references": ["J1", "J2"], "dry_run": false});
+        request["expected_plan_revision"] = plan["plan_revision"].clone();
+        let applied = tool_body(&mcp.tool("update_footprints_from_library", request));
+        assert_eq!(applied["status"], "applied", "{applied}");
+        assert_eq!(applied["outcome"]["status"], "complete", "{applied}");
+    };
+    // KiCad's library check, which flips its own copy of the library
+    // footprint for J2: the references it finds different from the library.
+    let differ_from_library = |mcp: &mut McpProcess| {
+        ipc.save_board().unwrap();
+        let mut request = footprint_mismatch_drc_arguments(&board);
+        request["rules"] = json!(["lib_footprint_mismatch", "lib_footprint_issues"]);
+        let drc = tool_body(&mcp.tool("run_drc", request));
+        let violations = drc["violations"].as_array().unwrap();
+        assert!(
+            violations
+                .iter()
+                .all(|violation| violation["rule"] == "lib_footprint_mismatch"),
+            "{drc}"
+        );
+        let mut references = violations
+            .iter()
+            .map(|violation| {
+                violation["items"][0]["description"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>();
+        references.sort();
+        references
+    };
+    let front_plan = plan(&mut mcp, &["J1"]);
+    assert_eq!(front_plan["status"], "noop", "{front_plan}");
+    // A footprint KiCad has just flipped holds its drill and pad layers as
+    // flipped until the board is reopened, so its first refresh may rebuild it.
+    let both = plan(&mut mcp, &["J1", "J2"]);
+    if both["status"] == "ready" {
+        apply(&mut mcp, &both);
+    }
+    let both = plan(&mut mcp, &["J1", "J2"]);
+    assert_eq!(both["status"], "noop", "{both}");
+    // The refresh's mirror is KiCad's flip.
+    assert_eq!(
+        live_custom_primitives(&live_footprint(&ipc, &board, "J2")),
+        flipped_by_kicad
+    );
+    assert_eq!(differ_from_library(&mut mcp), Vec::<String>::new());
+
+    // A moved primitive on pad 1's In1.Cu and on pad 3: KiCad's library check
+    // sees both footprints differ, the refresh plans both, and KiCad holds the
+    // update it sends.
+    assert_eq!(source.matches("(xy 0.8 1.1)").count(), 1);
+    assert_eq!(source.matches("(end 0.6 1)").count(), 1);
+    std::fs::write(
+        &footprint_path,
+        source
+            .replace("(xy 0.8 1.1)", "(xy 0.7 1.1)")
+            .replace("(end 0.6 1)", "(end 0.6 0.9)"),
+    )
+    .unwrap();
+    assert_eq!(
+        differ_from_library(&mut mcp),
+        ["Footprint J1", "Footprint J2"]
+    );
+    let changed = plan(&mut mcp, &["J1", "J2"]);
+    assert_eq!(changed["status"], "ready", "{changed}");
+    assert_eq!(changed["coverage"]["changed"]["planned"], 2, "{changed}");
+    apply(&mut mcp, &changed);
+    let both = plan(&mut mcp, &["J1", "J2"]);
+    assert_eq!(both["status"], "noop", "{both}");
+    assert_eq!(differ_from_library(&mut mcp), Vec::<String>::new());
+}
+
 /// What a real KiCad puts in `DocumentSpecifier`, recorded rather than assumed.
 ///
 /// The ambiguity gate in `find_open_board` refuses whenever an open PCB

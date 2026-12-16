@@ -185,10 +185,15 @@ pub(super) fn normalized_items(
                         // A custom pad's primitives come back with the id,
                         // parent and empty net KiCad assigns; a built one has
                         // none until KiCad adds them (`custom_pads_ipc.README.md`).
+                        // A primitive's layer means nothing: `PCB_SHAPE::Flip`
+                        // moves it to B.Cu, a reloaded board holds F.Cu, and
+                        // KiCad's library check does not compare it
+                        // (`primitiveNeedsUpdate`).
                         for shape in &mut layer.custom_shapes {
                             shape.id = None;
                             shape.parent = None;
                             shape.net = None;
+                            shape.layer = 0;
                             // A polygon that repeats its first point is sent
                             // open with every point and held open until the
                             // board is reloaded, then closed: the same loop.

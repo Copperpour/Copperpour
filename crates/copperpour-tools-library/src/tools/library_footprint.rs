@@ -2465,8 +2465,9 @@ pub fn on_board(layer: &kiapi::board::types::PadStackLayer, stack: CopperStack) 
 }
 
 /// One `(layer …)` of a pad stack, as KiCad's `parsePadstack` reads it: the
-/// layer starts with no offset and no trapezoid delta, and a `roundrect` with
-/// a chamfer is a chamfered rectangle. Its `thermal_bridge_angle`, which
+/// layer starts with no offset and no trapezoid delta, a `roundrect` with a
+/// chamfer is a chamfered rectangle, and a `custom` layer has its own anchor
+/// and primitives. Its `thermal_bridge_angle`, which
 /// `formatPadLayer` writes for a trapezoid, sets the front copper's angle,
 /// and `parsePAD` overwrites that at the end of the pad (with the pad's own
 /// angle or its shape's default), so it changes nothing and is only checked.
@@ -2476,6 +2477,7 @@ fn padstack_layer(layer: &SexpNode) -> Result<kiapi::board::types::PadStackLayer
     let (mut shape, mut size, mut offset, mut delta) = (None, None, None, None);
     let (mut rounding, mut chamfer_ratio, mut corners) = (None, None, None);
     let mut seen = BTreeSet::new();
+    let custom = layer.find("shape").and_then(|shape| shape.get(1)?.as_str()) == Some("custom");
     for clause in layer.children().unwrap_or_default().iter().skip(2) {
         let tag = clause
             .head()
@@ -2503,6 +2505,8 @@ fn padstack_layer(layer: &SexpNode) -> Result<kiapi::board::types::PadStackLayer
                 pad_metadata_scalar(clause, tag)?;
             }
             "zone_connect" if inherits_zone_connection(clause) => {}
+            // A custom-shaped layer's anchor and primitives, read below.
+            "options" | "primitives" if custom => {}
             other => bail!("pad stack layer clause '{other}' is not supported"),
         }
     }
@@ -2516,7 +2520,34 @@ fn padstack_layer(layer: &SexpNode) -> Result<kiapi::board::types::PadStackLayer
         "trapezoid" => PadStackShape::PssTrapezoid,
         "roundrect" if chamfered => PadStackShape::PssChamferedrect,
         "roundrect" => PadStackShape::PssRoundrect,
+        "custom" => PadStackShape::PssCustom,
         other => bail!("pad stack layer shape '{other}' is not supported"),
+    };
+    // A custom-shaped layer's anchor and primitives, as a custom pad's own
+    // (`parsePadstack` reads them as `parsePAD` does), pad-local and
+    // unrotated.
+    let (anchor, custom_shapes) = if shape == PadStackShape::PssCustom {
+        let custom = super::pad_primitives::CustomPadShape::from_pad(layer)
+            .and_then(|custom| custom.to_ipc())
+            .map_err(|reason| {
+                anyhow!(
+                    "custom-shaped pad stack layer '{}': {reason}",
+                    layer.get(1).and_then(SexpNode::as_str).unwrap_or_default()
+                )
+            })?;
+        let anchor = match custom.anchor {
+            copperpour_ipc::IpcCustomPadAnchor::Circle => PadStackShape::PssCircle,
+            copperpour_ipc::IpcCustomPadAnchor::Rect => PadStackShape::PssRectangle,
+        };
+        let primitives = custom
+            .primitives
+            .iter()
+            .map(copperpour_ipc::builders::pad_primitive)
+            .collect();
+        (anchor, primitives)
+    } else {
+        // As the builder fills a non-custom pad's front copper.
+        (shape, Vec::new())
     };
     if delta.is_some_and(|delta| delta.x_nm != 0 && delta.y_nm != 0)
         || (delta.is_some() && shape != PadStackShape::PssTrapezoid)
@@ -2553,8 +2584,8 @@ fn padstack_layer(layer: &SexpNode) -> Result<kiapi::board::types::PadStackLayer
         corner_rounding_ratio: rounding.unwrap_or(0.0),
         chamfer_ratio: chamfer_ratio.unwrap_or(0.0),
         chamfered_corners: corners,
-        // As the builder fills a non-custom pad's front copper.
-        custom_anchor_shape: shape as i32,
+        custom_anchor_shape: anchor as i32,
+        custom_shapes,
         trapezoid_delta: delta,
         offset: Some(offset.unwrap_or_default()),
         ..Default::default()
@@ -2664,10 +2695,10 @@ fn check_pad(
         if Margin::ALL.iter().any(|margin| margin.name() == tag) {
             continue;
         }
-        // A front/inner/back pad stack, which placement and the refresh
-        // carry (#1047).
+        // A front/inner/back or custom pad stack, which placement and the
+        // refresh carry (#1047, #1180).
         if tag == "padstack" {
-            check_padstack(child, custom, on_unsupported)?;
+            check_padstack(child, on_unsupported)?;
             continue;
         }
         if !matches!(
@@ -2714,15 +2745,15 @@ fn check_pad(
 
 /// Report what of a pad's `(padstack …)` placement and the refresh leave out.
 /// They carry the front/inner/back and custom modes, and each layer's shape,
-/// size, offset, trapezoid delta, rounding and chamfer (`read_padstack`).
-/// KiCad's API holds one set of zone, thermal and clearance settings per pad,
-/// the front copper's (`PADSTACK::Serialize`; `PadStackLayer.zone_settings`
-/// is reserved), so a layer with its own is left out, and so is custom-shaped
-/// copper. A layer's `(zone_connect -1)`, which KiCad writes on the layers of
-/// a custom stack, inherits the pad's and carries nothing.
+/// size, offset, trapezoid delta, rounding, chamfer and custom shape
+/// (`read_padstack`). KiCad's API holds one set of zone, thermal and
+/// clearance settings per pad, the front copper's (`PADSTACK::Serialize`;
+/// `PadStackLayer.zone_settings` is reserved), so a layer with its own is left
+/// out. A layer's `(zone_connect -1)`, which KiCad writes on the layers of a
+/// custom stack, inherits the pad's and carries nothing. What a custom shape
+/// cannot carry is refused where the pads are read, as for a custom pad.
 fn check_padstack(
     padstack: &SexpNode,
-    custom_front: bool,
     on_unsupported: &mut dyn FnMut(&str, &str) -> Result<()>,
 ) -> Result<()> {
     let mut report = |what: &str| {
@@ -2731,9 +2762,6 @@ fn check_padstack(
             &format!("{what} is not supported by typed library refresh"),
         )
     };
-    if custom_front {
-        report("a custom pad with a pad stack")?;
-    }
     for child in padstack.children().unwrap_or_default().iter().skip(1) {
         match child.head() {
             Some("mode") => match child.get(1).and_then(SexpNode::as_str) {
@@ -2743,11 +2771,6 @@ fn check_padstack(
             Some("layer") => {
                 for clause in child.children().unwrap_or_default().iter().skip(2) {
                     match clause.head() {
-                        Some("shape")
-                            if clause.get(1).and_then(SexpNode::as_str) == Some("custom") =>
-                        {
-                            report("a custom-shaped pad stack layer")?
-                        }
                         Some(
                             "shape"
                             | "size"
@@ -2756,12 +2779,11 @@ fn check_padstack(
                             | "roundrect_rratio"
                             | "chamfer_ratio"
                             | "chamfer"
-                            | "thermal_bridge_angle",
+                            | "thermal_bridge_angle"
+                            | "options"
+                            | "primitives",
                         ) => {}
                         Some("zone_connect") if inherits_zone_connection(clause) => {}
-                        Some("options" | "primitives") => {
-                            report("a custom-shaped pad stack layer")?
-                        }
                         Some(tag) => report(&format!("pad stack layer clause '{tag}'"))?,
                         None => {}
                     }
