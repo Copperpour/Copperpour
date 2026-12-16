@@ -29,6 +29,7 @@ pub fn library_maintenance_tools<F: copperpour_tool_api::tools::ContextFlavor>(
         .chain(tools::library::unregister_tools())
         .chain([
             tools::footprint_rename::tool(),
+            tools::footprint_delete::tool(),
             tools::footprint_rule_areas::tool(),
             tools::symbol_rename::tool(),
             tools::symbol_pins::batch_tool(),

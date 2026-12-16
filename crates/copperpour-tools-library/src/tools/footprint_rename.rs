@@ -445,11 +445,11 @@ fn shown(character: char) -> String {
 }
 
 /// Whether two names are one file on a case-insensitive filesystem.
-fn same_ignoring_case(a: &str, b: &str) -> bool {
+pub(super) fn same_ignoring_case(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-fn is_pretty(path: &Path) -> bool {
+pub(super) fn is_pretty(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {

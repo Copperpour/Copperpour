@@ -247,6 +247,7 @@ pub const OTHER_TOOLS: &[&str] = &[
     "create_symbol",
     "delete_component",
     "delete_custom_rule",
+    "delete_footprint",
     "delete_graphics",
     "delete_netclass",
     "delete_no_connect",

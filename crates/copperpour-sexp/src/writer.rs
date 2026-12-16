@@ -411,6 +411,8 @@ pub fn remove_if_unchanged(path: &Path, expected: &str) -> Result<(), SexpError>
         });
     }
     std::fs::remove_file(path)?;
+    #[cfg(any(test, feature = "test-hooks"))]
+    test_hooks::check_after_publish(path)?;
     sync_parent_directory(parent_directory(path))
 }
 
