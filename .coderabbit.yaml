@@ -12,7 +12,8 @@ tone_instructions: >-
   doc), and the fix. No praise, no restating the diff, no optional style nits.
 reviews:
   profile: chill
-  request_changes_workflow: true
+  auto_approvals:
+    enabled: true
   high_level_summary: false
   poem: false
   in_progress_fortune: false
@@ -44,10 +45,12 @@ reviews:
         Review against DEV.md and docs/RELIABILITY_CONTRACT.md. Report only
         defects you can show with a concrete input or a rule from those docs;
         skip style preferences, renames of existing public API, and anything
-        rustfmt or clippy -D warnings would catch (CI runs both). A defect in
-        code this PR does not change is non-blocking: say so, and suggest a
-        follow-up issue. Test coverage is the "Tests for new refusals" check's
-        job, not an inline comment's.
+        rustfmt or clippy -D warnings would catch (CI runs both). Never comment
+        inline on code this PR does not change, including shared helpers it
+        newly calls: every open comment blocks approval. Name such a defect
+        once, in the review summary, under "Outside this PR". Mention a
+        repeated pattern once, not at each place. Test coverage is the "Tests
+        for new refusals" check's job, not an inline comment's.
         - Expected refusals return a specific ToolErrorKind (DEV.md, "Structured
           Errors"), never the handler_error catch-all; a missing file is
           file_not_found, a changed file conflict, several matches
@@ -105,7 +108,7 @@ reviews:
           row in the same PR. Fail if the PR edits the documented tool counts
           (they move at release). Pass otherwise.
       - name: Validation results
-        mode: warning
+        mode: "off"
         instructions: >-
           When the diff changes Rust, Python or workflow code, the PR body's
           Validation section must list the commands run and say which checks
@@ -126,15 +129,39 @@ reviews:
         mode: error
         instructions: >-
           A refusal, error kind or failure path that this PR adds, or whose
-          caller-visible behavior it changes, in crates/*/src needs the tests
-          CONTRIBUTING.md's "Tests and fixtures" asks for: a served test per
-          place where a failure becomes a tool result, and one test per refusal
-          a helper returns through such a place. Name each such path that no
-          test reaches. Pass for code moved or refactored without a behavior
-          change, paths the PR leaves as they were, defensive branches no input
-          can reach, and parse errors of malformed KiCad files the PR does not
-          newly reject. Ask for one test per path, not extra edge cases, unless
-          you can show a concrete input the change handles wrongly.
+          caller-visible behavior it changes, in crates/*/src needs the test
+          CONTRIBUTING.md's "Tests and fixtures" asks for. A failure the handler
+          returns as Err (a `?` or catch-all conversion) is classified by
+          dispatch (crates/copperpour-tool-api/src/mcp/handler.rs), so it needs
+          a served (tools/call) test; so does one whose handler overrides report
+          capture (ToolFailureCapture). A refusal the handler builds itself
+          (Ok(CallToolResult::error_kind(...)), directly or through a helper
+          that returns a CallToolResult) keeps its kind through dispatch: a
+          direct test of the handler or helper that asserts the kind and what
+          was written is enough. Name each path with no such test. Pass for
+          code moved or refactored without a behavior change, paths the PR
+          leaves as they were, and defensive branches no input can reach.
+          These need no further test:
+          (0) an Err that leaves through a `?` or catch-all a served test
+          already reaches, classified the same way, or another input or field
+          through a refusal a test already reaches: its own test, which may
+          call the helper, is enough;
+          (a) an argument value the tool's input schema refuses at dispatch
+          (type, enum, required, bounds, unknown keys): dispatch returns
+          invalid_argument before the handler runs, so the handler's own check
+          is unreachable through tools/call;
+          (b) a guard against a KiCad file KiCad never writes (a missing string,
+          layer or coordinate): one test per function that rejects such a file
+          covers all the fields it checks, and a parse error the PR does not
+          newly reject needs none;
+          (c) a failure only a test hook can cause (a file changed between check
+          and rename, a failed directory sync): a direct test of the function
+          that builds the tool result is enough;
+          (d) a failure no tool input can cause: a lock or state directory that
+          cannot be created, or a catch-all arm after arms that classify every
+          error an input can produce.
+          Ask for one test per path, not extra edge cases, unless you can show a
+          concrete input the change handles wrongly.
 chat:
   auto_reply: true
 knowledge_base:

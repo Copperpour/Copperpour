@@ -107,10 +107,15 @@ use the existing validation-debt process.
 
 Expected refusals return a stable, specific error kind and a useful diagnostic
 without triggering a bug report. Unexpected failures remain reportable.
-Review new or changed failure paths through the served MCP `tools/call`
-boundary, including raw error responses, propagated `Err` or `?`, and
-catch-all conversions. A refusal returned through a conversion already
-reviewed this way is covered by its own test, which may call the helper.
+Review a new or changed failure path that leaves the handler as `Err` (a
+propagated `?` or a catch-all conversion) through the served MCP `tools/call`
+boundary, because dispatch classifies it, and review there every failure path
+of a handler that overrides report capture. Otherwise, a refusal the handler builds as a
+typed result keeps its kind through dispatch, so its test may call the handler
+or helper directly. An `Err` that leaves through a `?` or catch-all a served
+test already reaches, classified the same way, or another input or field
+through a refusal a test already reaches, needs only its own test, which may
+call the helper.
 
 When issue-report capture is enabled, dispatch captures served results
 classified as `handler_error` or `mutation_outcome_uncertain`, except from
@@ -121,9 +126,10 @@ captured separately from tool results.
 For an isolated served handler and a recording transport,
 see [`tests/issue_reporting.rs`](../crates/copperpour-core/tests/issue_reporting.rs).
 
-- For an expected refusal, assert `isError`, the served `error.kind` and the
-  diagnostic. Use a build with `issue-reporting` and an isolated report
-  store. Verify capture is active under the test's configuration and
+- For an expected refusal, assert `isError`, `error.kind` and the
+  diagnostic. For one that dispatch classifies from an `Err`, use a build
+  with `issue-reporting` and an isolated report store. Verify capture is
+  active under the test's configuration and
   environment, with automatic sending off. Verify the request neither adds
   a pending report nor increments an existing report's count. A notice
   about an older report is not evidence of new capture, and the absence
