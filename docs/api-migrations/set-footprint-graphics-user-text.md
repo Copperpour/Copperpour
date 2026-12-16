@@ -15,11 +15,12 @@ candidate named by its item ID or, when it has none, its layer and `(at …)` po
 Duplicate item IDs still return `conflict`. A `replace` of one user text
 with one `text` item takes the position and text from the item, and the rotation, glyph
 size and thickness when the item gives them; it keeps the others and every other clause
-the text had, such as its layer, ID, hide, justification, bold, italic and font face. A
-bare keyword of a KiCad 7 or older file, such as a bare `hide` or the `unlocked` inside
-`(at …)`, is not kept; upgrading can turn bare keywords into clauses. A KiCad 10 library
-upgrade can also convert a hidden `%R` user text to a `Field4` property that
-`set_footprint_graphics` cannot select.
+the text had, such as its layer, ID, hide, justification, bold, italic and font face.
+The old `render_cache` is dropped so KiCad can rebuild it. A one-for-one text
+replacement refuses bare legacy keywords, such as `hide` or `unlocked` in `(at …)`,
+as `invalid_argument` on `footprint_path`. Apply `upgrade_library` as below, then
+inspect the footprint again. A KiCad 10 library upgrade can convert hidden `%R` user
+text to a `Field4` property that `set_footprint_graphics` cannot select.
 
 A layer selector still matches shapes only, so a layer `replace` or `delete` keeps every
 text. A layer `replace` that includes a `text` item is now refused as

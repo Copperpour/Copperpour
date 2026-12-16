@@ -514,7 +514,10 @@ set_footprint_graphics(
   and `item_id`), or delete it. Select it by `item_id`, or by `{text: "${REFERENCE}"}`
   when it has none (KiCad's own library footprints). The text keeps its layer, ID,
   visibility, justification and font style, and any rotation, size or thickness the item
-  leaves out. A layer `replace` refuses a `text` item.
+  leaves out. The old render cache is dropped so KiCad can rebuild it. Replacing a text
+  with bare legacy keywords is refused. Run `upgrade_library` on the containing
+  `.pretty` directory with `dry_run: false`, then inspect the footprint again.
+  A layer `replace` refuses a `text` item.
 - Move the Reference and Value fields with `set_footprint_metadata`'s `field_placements`
   (run `upgrade_library` first on a footprint that still has them in KiCad 7's older
   form).

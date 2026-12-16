@@ -7,6 +7,7 @@ use copperpour_sexp::writer::{
     apply_edits, edits_as_written_into, find_balanced_block, find_block_with_leading_whitespace,
     find_direct_child_blocks, new_uuid, write_atomic_if_unchanged, SexpEdit,
 };
+use copperpour_sexp::{parse_sexp, SexpNode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -178,7 +179,8 @@ pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          match, ambiguous_target lists their item IDs or their layers and positions. The position and text \
          come from the item, as do its rotation, size and thickness when the item gives \
          them, and every other clause it had (layer, ID, visibility, justification, bold, \
-         italic, font face) is kept; KiCad 7's bare keywords are not. A layer selector matches \
+         italic, font face) is kept. Replacing a user text with bare legacy keywords is refused; \
+         use upgrade_library first. A layer selector matches \
          shapes only, so a layer replace or delete never touches a text (Reference and \
          Value included; move those with set_footprint_metadata's field_placements, after \
          upgrade_library for the older (fp_text reference/value …) form), and a layer \
@@ -1060,17 +1062,42 @@ fn text_sexp(text: &FootprintText, layer: &str, id: &str) -> String {
 /// clause, and each of those three the item leaves out, is kept as written,
 /// so its layer, ID, visibility, justification and font style stay; a
 /// `render_cache` of the old position is dropped for KiCad to rebuild.
-fn rewritten_text(text: &FootprintText, old: &str) -> String {
+fn rewritten_text(text: &FootprintText, old: &str) -> Result<String, FootprintGraphicsError> {
+    let node = parse_sexp(old).map_err(|error| invalid("footprint_path", error.to_string()))?;
+    let at = node.find("at");
+    let effects_node = node.find("effects");
+    let bare_keyword = [
+        (Some(&node), 3),
+        (effects_node, 1),
+        (effects_node.and_then(|effects| effects.find("font")), 1),
+    ]
+    .into_iter()
+    .any(|(node, start)| {
+        node.and_then(SexpNode::children)
+            .unwrap_or_default()
+            .iter()
+            .skip(start)
+            .any(|item| item.as_str().is_some())
+    });
+    let legacy_unlocked = at
+        .and_then(SexpNode::children)
+        .unwrap_or_default()
+        .iter()
+        .skip(3)
+        .any(|item| item.as_str() == Some("unlocked"));
+    if bare_keyword || legacy_unlocked {
+        return Err(invalid(
+            "footprint_path",
+            "user text has bare legacy keywords; run upgrade_library on the containing \
+             .pretty directory with dry_run: false, then inspect the footprint again",
+        ));
+    }
+
     let effects = child_clause(old, "fp_text", "effects");
     let font = effects.and_then(|effects| child_clause(effects, "effects", "font"));
     let angle = text
         .rotation
-        .or_else(|| {
-            copperpour_sexp::parse_sexp(old)
-                .ok()?
-                .find("at")?
-                .get_f64(3)
-        })
+        .or_else(|| at.and_then(|at| at.get_f64(3)))
         .unwrap_or(0.0);
     let kept = |name| font.and_then(|font| child_clause(font, "font", name));
     let size = text
@@ -1090,13 +1117,13 @@ fn rewritten_text(text: &FootprintText, old: &str) -> String {
             .join(" "),
         other_clauses(font, "font", &["size", "thickness"])
     );
-    text_with(
+    Ok(text_with(
         text,
         angle,
         &other_clauses(Some(old), "fp_text", &["at", "effects", "render_cache"]),
         &font,
         &other_clauses(effects, "effects", &["font"]),
-    )
+    ))
 }
 
 /// The direct child lists of the `list` block `block`, with their heads.
@@ -1449,7 +1476,7 @@ fn prepare_mutation(
                 ..
             }],
             [FootprintItem::Text(text)],
-        ) => format!("\n{indent}{}", rewritten_text(text, &source[*start..*end])),
+        ) => format!("\n{indent}{}", rewritten_text(text, &source[*start..*end])?),
         _ => serialize_graphics(&effective_layer, graphics, &indent, preserved_id),
     };
     let matched_count = selected.len();
@@ -2804,7 +2831,8 @@ mod tests {
                     "type": "text",
                     "text": "${REFERENCE}",
                     "at": {"x": 0.0, "y": 4.5},
-                    "rotation": 270
+                    "rotation": 270,
+                    "thickness_mm": 0.12
                 }]
             }),
         )
@@ -2826,6 +2854,7 @@ mod tests {
         assert_eq!(moved["layer"], "F.Fab");
         assert_eq!(moved["at"], json!({"x": 0.0, "y": 4.5}));
         assert_eq!(moved["rotation"], 270.0);
+        assert_eq!(moved["thickness_mm"], 0.12);
 
         let (is_error, body, captured) = crate::test_support::served_tool(
             "set_footprint_graphics",
@@ -3121,49 +3150,139 @@ mod tests {
         .unwrap();
     }
 
-    /// #106: moving a user text keeps every clause the item has no key for,
-    /// here a KiCad 7 text's justification and tstamp.
     #[tokio::test]
-    async fn served_move_by_item_id_keeps_the_texts_other_clauses() {
+    async fn served_refuses_to_move_user_text_with_bare_legacy_keywords() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("Jack.kicad_mod");
-        let fixture =
-            include_str!("../../../copperpour-core/tests/fixtures/cui_ujc_hp_3_kicad7.kicad_mod");
+        // The pre-6 `(module …)` root has its own refusal. Change only that
+        // token in the test copy so the unchanged hidden text reaches this guard.
+        let hidden = include_str!(
+            "../../../copperpour-core/tests/fixtures/library_upgrade/kicad5.pretty/THT_Legacy.kicad_mod"
+        )
+        .replacen("(module ", "(footprint ", 1);
+        for (name, fixture, selector, text) in [
+            ("THT_Legacy", hidden.as_str(), json!({"text": "%R"}), "%R"),
+            (
+                "Jack",
+                include_str!(
+                    "../../../copperpour-core/tests/fixtures/cui_ujc_hp_3_kicad7.kicad_mod"
+                ),
+                json!({"item_id": "494a1375-2afb-4904-85b6-fca45fbcd200"}),
+                "${REFERENCE}",
+            ),
+        ] {
+            let path = temp.path().join(format!("{name}.kicad_mod"));
+            std::fs::write(&path, fixture).unwrap();
+            let root = parse_sexp(fixture).unwrap();
+            let user_text = root
+                .children()
+                .unwrap()
+                .iter()
+                .find(|node| is_user_text(node))
+                .unwrap();
+            assert_eq!(
+                inspect_text(user_text).unwrap().rotation,
+                Some(0.0),
+                "{name}"
+            );
+            let (is_error, body, captured) = crate::test_support::served_tool(
+                "set_footprint_graphics",
+                json!({
+                    "footprint_path": path,
+                    "selector": selector,
+                    "mode": "replace",
+                    "graphics": [{
+                        "type": "text",
+                        "text": text,
+                        "at": {"x": 1.0, "y": 2.0}
+                    }]
+                }),
+            )
+            .await;
+            assert!(is_error, "{name}: {body}");
+            assert_eq!(body["error"]["kind"], "invalid_argument", "{name}");
+            assert_eq!(body["error"]["field"], "footprint_path", "{name}");
+            assert_eq!(
+                body["error"]["reason"],
+                "user text has bare legacy keywords; run upgrade_library on the containing \
+                 .pretty directory with dry_run: false, then inspect the footprint again",
+                "{name}"
+            );
+            assert_eq!(captured, 0, "{name}");
+            assert_eq!(std::fs::read(&path).unwrap(), fixture.as_bytes(), "{name}");
+        }
+    }
+
+    #[test]
+    fn rewrite_refuses_bare_keywords_in_effects_and_font() {
+        let text = FootprintText {
+            text: "L".to_string(),
+            at: Point { x: 1.0, y: 2.0 },
+            rotation: None,
+            font_size_mm: None,
+            thickness_mm: None,
+        };
+        for old in [
+            "(fp_text user L (at 0 0) (layer F.SilkS) (effects (font (size 1 1)) hide))",
+            "(fp_text user L (at 0 0) (layer F.SilkS) (effects (font (size 1 1) bold italic)))",
+        ] {
+            assert!(
+                matches!(
+                    rewritten_text(&text, old),
+                    Err(FootprintGraphicsError::InvalidArgument { field, reason })
+                        if field == "footprint_path" && reason.contains("bare legacy keywords")
+                ),
+                "{old}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn served_move_drops_an_outline_texts_render_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("UserText_OutlineFont.kicad_mod");
+        let fixture = include_str!(
+            "../../../copperpour-core/tests/fixtures/user_text_outline_font_kicad10.kicad_mod"
+        );
         std::fs::write(&path, fixture).unwrap();
-        let listed = inspect_graphics(fixture, Some("F.Fab"))
-            .unwrap()
-            .into_iter()
-            .find(|item| item.graphic_type == "text")
-            .unwrap();
-        // KiCad 7 writes `(at x y unlocked)`, with no angle.
-        assert_eq!(listed.rotation, Some(0.0));
+        let original = parse_sexp(fixture).unwrap();
+        let before = original.find("fp_text").unwrap();
+        assert_eq!(
+            before
+                .find("render_cache")
+                .unwrap()
+                .get(1)
+                .and_then(SexpNode::as_str),
+            Some("L")
+        );
 
         let (is_error, body, captured) = crate::test_support::served_tool(
             "set_footprint_graphics",
             json!({
                 "footprint_path": path,
-                "selector": {"item_id": "494a1375-2afb-4904-85b6-fca45fbcd200"},
+                "selector": {"text": "L"},
                 "mode": "replace",
-                "graphics": [{
-                    "type": "text",
-                    "text": "${REFERENCE}",
-                    "at": {"x": 1.0, "y": 2.0},
-                    "thickness_mm": 0.12
-                }]
+                "graphics": [{"type": "text", "text": "L", "at": {"x": 3.0, "y": 4.0}}]
             }),
         )
         .await;
         assert!(!is_error, "{body}");
         assert_eq!(captured, 0);
+
         let written = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            written.contains(
-                "(fp_text user \"${REFERENCE}\" (at 1 2 0) (layer \"F.Fab\") \
-                 (tstamp 494a1375-2afb-4904-85b6-fca45fbcd200) \
-                 (effects (font (size 1 1) (thickness 0.12)) (justify left bottom)))"
-            ),
-            "{written}"
+        let root = parse_sexp(&written).unwrap();
+        let after = root.find("fp_text").unwrap();
+        assert_eq!(after.get(2).and_then(SexpNode::as_str), Some("L"));
+        assert_eq!(after.find("at").unwrap().finite_pair(), Some((3.0, 4.0)));
+        assert_eq!(
+            after
+                .find("effects")
+                .unwrap()
+                .find("font")
+                .unwrap()
+                .find_str("face"),
+            Some("DejaVu Sans")
         );
+        assert!(after.find("render_cache").is_none(), "{written}");
     }
 
     /// #106: a text that replaces a shape by item_id is written fresh, on the
