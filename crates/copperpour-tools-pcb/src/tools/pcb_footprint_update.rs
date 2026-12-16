@@ -34,8 +34,8 @@ pub(crate) use owned_groups::{owned_group_reasons, refuse_owned_groups};
 
 use plan::{
     coverage_json, parse_filters, plan_response, plan_updates, refuse_group_replacements,
-    reopen_notes, snapshot_routed_nets, CountPair, PlanStatus, Reply, UpdateDiagnostic,
-    UpdateFilters, UpdatePlan,
+    reopen_notes, snapshot_routed_nets, CountPair, PlanStatus, Reply, UpdateCoverage,
+    UpdateDiagnostic, UpdateFilters, UpdatePlan,
 };
 use readback::{uncertain_after_commit, verify_refresh};
 
@@ -256,6 +256,7 @@ pub(crate) async fn handle_update_footprints_from_library(
                         unready_refusal(&error, "was not applied")
                             .unwrap_or_else(|| preflight_conflict(format!("{error:#}"))),
                         &plan,
+                        &plan.coverage,
                     ),
                     &ipc_board_path,
                     "live_editor",
@@ -520,8 +521,12 @@ fn unverified_refresh(
     } else {
         Vec::new()
     };
+    // The plan's coverage, with the footprints the readback verified as the
+    // changes applied: none when nothing verified.
+    let mut coverage = plan.coverage.clone();
+    coverage.changed.applied = completed;
     let result = outcome::extend(
-        with_skips(result, plan),
+        with_skips(result, plan, &coverage),
         json!({
             "plan_revision": plan.plan_revision,
             "update_started": update_started,
@@ -552,8 +557,13 @@ fn unverified_refresh(
 /// `result` with the plan's `skipped_footprints` and their count in
 /// `coverage.skipped_footprint`, for a reply built after planning without
 /// them: a refused or uncertain commit left those footprints out too (#1164).
-/// A reply with no `coverage` gets the plan's whole one.
-fn with_skips(mut result: CallToolResult, plan: &UpdatePlan) -> CallToolResult {
+/// A reply with no `coverage` gets `coverage`: the plan's, with what the
+/// reply's caller counted as applied.
+fn with_skips(
+    mut result: CallToolResult,
+    plan: &UpdatePlan,
+    coverage: &UpdateCoverage,
+) -> CallToolResult {
     let Some(ToolContent::Text { text }) = result.content.first_mut() else {
         return result;
     };
@@ -565,13 +575,13 @@ fn with_skips(mut result: CallToolResult, plan: &UpdatePlan) -> CallToolResult {
         "skipped_footprints".to_string(),
         json!(plan.skipped_footprints),
     );
-    let count = json!(plan.coverage.skipped_footprint);
+    let count = json!(coverage.skipped_footprint);
     match body.get_mut("coverage") {
         Some(serde_json::Value::Object(coverage)) => {
             coverage.insert("skipped_footprint".to_string(), count);
         }
         _ => {
-            body.insert("coverage".to_string(), coverage_json(&plan.coverage));
+            body.insert("coverage".to_string(), coverage_json(coverage));
         }
     }
     if let Ok(serialized) = serde_json::to_string(&body) {

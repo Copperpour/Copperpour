@@ -394,6 +394,8 @@ async fn assert_unconfirmed_publish(fault: FaultyReply) {
     );
     assert_eq!(body["outcome"]["status"], "uncertain");
     assert_eq!(body["outcome"]["completed"], 0);
+    // Nothing verified, so no change counts as applied.
+    assert_eq!(body["coverage"]["changed"]["applied"], 0, "{body}");
     assert_eq!(body["outcome"]["retry"]["safe"], false);
     assert_eq!(body["outcome"]["retry"]["scope"], "inspect_target");
 
@@ -561,6 +563,9 @@ async fn refresh_reports_the_verified_footprint_and_the_graphics_change_not_kept
     assert_eq!(body["outcome"]["status"], "partial");
     assert_eq!(body["outcome"]["completed"], 1);
     assert_eq!(body["outcome"]["failed"], 1);
+    // The coverage counts the verified footprint as applied, as the outcome does.
+    assert_eq!(body["coverage"]["changed"]["planned"], 2, "{body}");
+    assert_eq!(body["coverage"]["changed"]["applied"], 1, "{body}");
 }
 
 #[tokio::test]
