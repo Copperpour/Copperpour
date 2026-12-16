@@ -17,6 +17,7 @@ mod mounting_hole_name_tests;
 mod mounting_hole_tests;
 mod net_count_tests;
 mod open_document_ambiguity_tests;
+mod outline_commit_tests;
 mod rounded_outline_tests;
 mod single_board_lookup_tests;
 mod structured_error_kind_tests;
