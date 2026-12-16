@@ -66,6 +66,11 @@ const COPPER: [Kot; 3] = [Kot::KotPcbTrace, Kot::KotPcbVia, Kot::KotPcbArc];
 const LIMIT: i64 = super::pcb_board_outline::COORDINATE_LIMIT_NM;
 const OUT_OF_RANGE: &str = "a destination is outside KiCad's board coordinate range";
 const SHOWN_BOUNDARY_CONNECTIONS: usize = 100;
+/// KiCad's drop of an update that sent a group leaves that group's members
+/// outside it, though the board text can read as before (measured on KiCad
+/// 10.0.8 and 10.0.9, #1472); no read shows the link.
+const GROUPS_LEFT: &str = "the dropped update can leave group members outside their groups; \
+     check these groups in the PCB Editor before saving or retrying";
 
 type Refusal<T> = Result<T, CallToolResult>;
 
@@ -80,8 +85,7 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "transform_pcb_items",
         "Move or turn footprints, vias, straight and arc tracks, board texts, text boxes, \
          graphics, zones and rule areas as one rigid block in one KiCad commit and undo step; a \
-         group's UUID moves the whole group (KiCad 10.0.7 or newer). Grouped targets are refused \
-         on KiCad 10.0.9 or if the editor version is unknown. Footprints by references, \
+         group's UUID moves the whole group (KiCad 10.0.7 or newer). Footprints by references, \
          any of these by uuids; offset {x,y} mm, or rotation degrees (counterclockwise) about \
          origin {x,y}. Text boxes and rounded rectangles turn by multiples of 90° only. Nothing \
          is rerouted: unselected copper ending on a selected via, track or arc end, or pad is \
@@ -91,7 +95,8 @@ pub(crate) fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
          locked, missing or duplicate targets. Dry run by default; apply needs its \
          expected_plan_revision. UUIDs and nets are kept; targets and groups are read back and \
          the board text is compared after the commit; a KiCad net change is undone by a second \
-         commit. Unconfirmed outcomes are mutation_outcome_uncertain with UUIDs. No save or \
+         commit. Unconfirmed outcomes are mutation_outcome_uncertain with UUIDs, as is a dropped \
+         commit that sent a group: KiCad's rollback can leave its members outside it. No save or \
          refill; a zone's fill is carried, stale until refilled.",
         json!({
             "type": "object",
@@ -1657,6 +1662,34 @@ fn update_order(
         .collect()
 }
 
+/// Why a commit failed, for an uncertain outcome: a late reply's own text
+/// claims a restored board, which a dropped update that sent a group cannot
+/// show.
+fn drop_cause(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<IpcBatchRecovered>() {
+        Some(late) => format!("KiCad answered late; commit {} dropped", late.commit_id),
+        None => format!("{error:#}"),
+    }
+}
+
+/// Stage the removal of every touched group in the open commit, before the
+/// `UpdateItems` that sends them again. `UpdateItems` replaces a group by
+/// building the new one first, which takes from the old one each member
+/// that still points to it (a footprint or a member group), and only then
+/// stages the old one's removal, recording it without those members. KiCad
+/// 10.0.9 rebuilds every group from that record after an undo
+/// (`pcbnew/undo_group_state.cpp`, KiCad ad66c57759), so one undo dropped
+/// them (#1472). A removal staged first records each group whole, and the
+/// update's own removal of it is then ignored (`COMMIT::Stage`,
+/// `common/commit.cpp` at 10.0.9). Sends nothing for no groups.
+fn stage_group_removals(
+    scoped: &KiCadIpcClient,
+    document: &DocumentSpecifier,
+    touched: &[Group],
+) -> anyhow::Result<()> {
+    scoped.delete_items_in(document.clone(), touched.iter().map(group_id).collect())
+}
+
 /// Whether KiCad holds every touched group as it was read: its UUID, name,
 /// lock and members, in any order, since KiCad lists them in an order of its
 /// own after an update (measured on KiCad 10.0.8).
@@ -1979,22 +2012,6 @@ fn apply(
         touched,
         grouped,
     } = resolve(client, document, &contents, request, &board)?;
-    // KiCad 10.0.9 can lose group links on undo. Even a flat group can
-    // select as separate items after a dropped commit (#1472).
-    if !touched.is_empty() {
-        match client.get_kicad_version() {
-            Ok(v) if (v.major, v.minor, v.patch) == (10, 0, 9) => reasons.push(
-                "KiCad 10.0.9 can break groups on undo or rollback; select only ungrouped items"
-                    .into(),
-            ),
-            Ok(v) if v.major != 0 => {}
-            _ => reasons.push(
-                "cannot verify the KiCad version for grouped items; check the editor connection \
-                 or select only ungrouped items"
-                    .into(),
-            ),
-        }
-    }
     let planned = plan(&before, request.transform, &mut reasons);
     // Every reason about the targets comes before a destination out of range.
     if !reasons.is_empty() {
@@ -2096,6 +2113,9 @@ fn apply(
         .collect();
     let mut stale_inside = false;
     let mut update_attempted = false;
+    // Whether an update carrying groups was sent: only its drop can leave
+    // group members outside their groups; staged removals alone revert.
+    let mut groups_sent = false;
     let committed = client.run_commit_recovering_in(document.clone(), UNDO, |scoped| {
         // Recheck after BeginCommit, before any update: the board text and
         // every target's whole message.
@@ -2106,11 +2126,14 @@ fn apply(
             anyhow::bail!("live board changed before the batch update");
         }
         update_attempted = true;
+        stage_group_removals(scoped, document, &touched)?;
+        groups_sent = !touched.is_empty();
         scoped.update_items_in(document.clone(), update_order(&after, Vec::new(), &touched))
     });
     let uncertain = |ids: &[String], reason: String| uncertain(TOOL, "item", path, ids, reason);
     if let Err(error) = committed {
-        if error.downcast_ref::<IpcBatchRecovered>().is_some() {
+        // A dropped grouped update is reported as the drop below is.
+        if error.downcast_ref::<IpcBatchRecovered>().is_some() && !groups_sent {
             return Ok(crate::tools::ipc_recovered_result(&format!("{error:#}")));
         }
         if error.downcast_ref::<IpcOutcomeUnknown>().is_some() {
@@ -2138,13 +2161,23 @@ fn apply(
                     .is_ok_and(|(_, paths)| paths.is_empty())
             });
         return Ok(match as_was {
-            true => blocked(
+            true if !groups_sent => blocked(
                 TOOL,
                 vec![format!("commit failed; the board is as it was: {error:#}")],
             ),
+            true => uncertain(
+                &named,
+                format!(
+                    "commit failed; the board text is as it was, but {GROUPS_LEFT}: {}",
+                    drop_cause(&error)
+                ),
+            ),
             false => uncertain(
                 &named,
-                format!("commit failed and the board could not be shown as it was: {error:#}"),
+                format!(
+                    "commit failed and the board could not be shown as it was: {}",
+                    drop_cause(&error)
+                ),
             ),
         });
     }
@@ -2255,26 +2288,43 @@ fn apply(
     let items = update_order(&before, others, &touched);
     let summary = reasons.join("; ");
     let read = (&observed, &held);
-    Ok(
-        match restore(client, document, &before, read, &copper, items, &touched) {
-            Ok(true) => {
-                reasons.push(
-                    "the move was undone by a second commit, and KiCad's undo history holds \
+    let mut restore_sent_groups = false;
+    let restored = restore(
+        client,
+        document,
+        &before,
+        read,
+        &copper,
+        items,
+        (&touched, &mut restore_sent_groups),
+    );
+    Ok(match restored {
+        Ok(true) => {
+            reasons.push(
+                "the move was undone by a second commit, and KiCad's undo history holds \
                      both steps"
-                        .into(),
-                );
-                blocked(TOOL, reasons)
-            }
-            Ok(false) => uncertain(
+                    .into(),
+            );
+            blocked(TOOL, reasons)
+        }
+        Ok(false) => uncertain(
+            &inspect,
+            format!("net changed; restoration not verified: {summary}"),
+        ),
+        Err(error) => {
+            let groups = match restore_sent_groups {
+                true => format!("; {GROUPS_LEFT}"),
+                false => String::new(),
+            };
+            uncertain(
                 &inspect,
-                format!("net changed; restoration not verified: {summary}"),
-            ),
-            Err(error) => uncertain(
-                &inspect,
-                format!("net changed; restoration failed: {error:#}; {summary}"),
-            ),
-        },
-    )
+                format!(
+                    "net changed; restoration failed: {}{groups}; {summary}",
+                    drop_cause(&error)
+                ),
+            )
+        }
+    })
 }
 
 /// Send `items` back in a second commit, once the targets still read as
@@ -2283,7 +2333,7 @@ fn apply(
 /// holds every target as `before` was sent (a zone but for its fill, which
 /// KiCad may rebuild; a footprint or graphic with its repeated closing points kept open,
 /// [`Item::as_sent`]), the board's copper as `copper` and every touched group
-/// as it was.
+/// as it was. `groups_sent` is set once an update carrying `touched` was sent.
 fn restore(
     client: &KiCadIpcClient,
     document: &DocumentSpecifier,
@@ -2291,7 +2341,7 @@ fn restore(
     (observed, held): (&Items, &Items),
     copper: &Items,
     items: Vec<prost_types::Any>,
-    touched: &[Group],
+    (touched, groups_sent): (&[Group], &mut bool),
 ) -> anyhow::Result<bool> {
     let ids: Vec<_> = before.keys().cloned().collect();
     let unchanged =
@@ -2309,6 +2359,8 @@ fn restore(
                 unchanged(held, &read_board(scoped, document, &COPPER)?, &Items::new()),
                 "the board's copper changed before restoration"
             );
+            stage_group_removals(scoped, document, touched)?;
+            *groups_sent = !touched.is_empty();
             scoped.update_items_in(document.clone(), items)
         },
     )?;
