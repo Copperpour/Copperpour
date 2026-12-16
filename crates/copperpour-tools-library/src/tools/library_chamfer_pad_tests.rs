@@ -142,6 +142,19 @@ async fn chamfers_are_written_in_kicads_form() {
             json!({ "pad_number": "1", "chamfer_ratio": 0.2 }),
             CHAMFERED.replacen("(chamfer_ratio 0.3)", "(chamfer_ratio 0.2)", 1),
         ),
+        (
+            "replace duplicate rounding",
+            unchamfered().replacen(
+                "(roundrect_rratio 0.02)",
+                "(roundrect_rratio 0.02)\n\t\t(roundrect_rratio 0.1)",
+                1,
+            ),
+            json!({
+                "pad_number": "1", "roundrect_rratio": 0.02,
+                "chamfer_ratio": 0.3, "chamfered_corners": ["bottom_right"]
+            }),
+            CHAMFERED.to_string(),
+        ),
     ] {
         let (body, written) = edit(&before, arguments, false).await;
         assert_eq!(written, expected, "{case}: {body}");
@@ -193,6 +206,12 @@ async fn a_chamfer_that_cannot_be_written_is_refused() {
             "pad '1' has a saved chamfer_ratio that cannot be kept (0.7 is outside 0..0.5); pass both chamfer_ratio and chamfered_corners",
         ),
         (
+            saved("(chamfer_ratio 0.3)", "(chamfer_ratio unknown)"),
+            json!({ "pad_number": "1", "chamfered_corners": ["top_left"] }),
+            "chamfer_ratio",
+            "pad '1' has a saved chamfer_ratio that cannot be kept (must be a number when supplied); pass both chamfer_ratio and chamfered_corners",
+        ),
+        (
             saved("(chamfer bottom_right)", "(chamfer bottom_right (future))"),
             json!({ "pad_number": "1", "chamfer_ratio": 0.2 }),
             "chamfered_corners",
@@ -203,6 +222,39 @@ async fn a_chamfer_that_cannot_be_written_is_refused() {
         assert_eq!(body["error"]["field"], field, "{arguments}: {body}");
         assert_eq!(body["error"]["reason"], reason, "{arguments}: {body}");
         assert_eq!(written, before, "{arguments}");
+    }
+}
+
+#[tokio::test]
+async fn chamfer_edit_refuses_rounding_that_placement_cannot_read() {
+    let args = json!({
+        "pad_number": "1", "chamfer_ratio": 0.3, "chamfered_corners": ["bottom_right"]
+    });
+    for (rounding, reason) in [
+        (
+            "(roundrect_rratio 0.02)\n\t\t(roundrect_rratio 0.1)",
+            "chamfered roundrect requires exactly one 'roundrect_rratio'",
+        ),
+        (
+            "(roundrect_rratio 0.7)",
+            "pad 'roundrect_rratio' must be between 0 and 0.5",
+        ),
+        (
+            "(roundrect_rratio unknown)",
+            "pad 'roundrect_rratio' must hold exactly one finite number",
+        ),
+    ] {
+        let before = unchamfered().replacen("(roundrect_rratio 0.02)", rounding, 1);
+        let (body, written) = edit(&before, args.clone(), true).await;
+        assert_eq!(body["error"]["field"], "roundrect_rratio", "{body}");
+        assert_eq!(
+            body["error"]["reason"],
+            format!(
+                "pad '1' cannot keep its rounding: {reason}; pass roundrect_rratio to replace it"
+            ),
+            "{body}"
+        );
+        assert_eq!(written, before);
     }
 }
 

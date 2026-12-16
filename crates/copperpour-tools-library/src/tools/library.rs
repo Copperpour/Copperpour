@@ -484,7 +484,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                         "type": "number",
                         "minimum": 0,
                         "maximum": 0.5,
-                        "description": "Corner radius as a fraction of the pad's smaller side (0..0.5), as KiCad's roundrect_rratio (optional). Only for a roundrect pad, or with shape roundrect in the same call."
+                        "description": "Corner radius as a fraction of the pad's smaller side (0..0.5), as KiCad's roundrect_rratio (optional). Only for a roundrect pad, or with shape roundrect in the same call. Supply it when chamfering a roundrect whose saved rounding is invalid."
                     },
                     "chamfer_ratio": chamfer_ratio_schema("Supply chamfered_corners too unless the pad already has a valid, nonempty corner list."),
                     "chamfered_corners": chamfered_corners_schema("Supply chamfer_ratio too unless the pad already has a valid ratio. Only for a rect or roundrect pad's base shape; per-layer padstack overrides are unchanged. A chamfered rect is saved as roundrect with roundrect_rratio 0. The response reports the previous and current chamfer values and the saved shape. Setting shape without either chamfer field removes the pad's base chamfer."),

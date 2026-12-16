@@ -11,6 +11,8 @@ The pad is written as KiCad writes a chamfered pad: a `roundrect` with
 `rect` becomes a roundrect with `roundrect_rratio 0`, which is KiCad's "Chamfered
 rectangle". Omit `roundrect_rratio` when specifying a `rect` with chamfers. A roundrect
 keeps its rounding ratio, or gets KiCad's default 0.25 when it has none.
+When editing a chamfer, pass `roundrect_rratio` to replace invalid or duplicate saved
+rounding. The edit refuses before writing if it cannot keep the saved rounding.
 `create_footprint` needs both fields together. `edit_footprint_pad` needs both for a pad
 that is not chamfered yet, and can keep the omitted value from the saved pad if it is
 valid. If KiCad saved an empty `(chamfer)` list, supply a nonempty `chamfered_corners`

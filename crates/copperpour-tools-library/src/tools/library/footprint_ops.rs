@@ -1737,8 +1737,22 @@ fn set_pad_chamfer(
             pad_block.replace_range(start..end, "roundrect");
             Some(0.0)
         }
-        "roundrect" if pad.find("roundrect_rratio").is_none() => Some(0.25),
-        "roundrect" => None,
+        "roundrect" => {
+            let saved_rounding = pad.find_all("roundrect_rratio");
+            if saved_rounding.is_empty() {
+                Some(0.25)
+            } else {
+                crate::tools::library_footprint::validate_chamfer_rounding(&saved_rounding).map_err(
+                    |reason| {
+                        (
+                            "roundrect_rratio",
+                            format!("pad '{pad_number}' cannot keep its rounding: {reason}; pass roundrect_rratio to replace it"),
+                        )
+                    },
+                )?;
+                None
+            }
+        }
         other => {
             return Err((
                 if ratio.is_some() {
