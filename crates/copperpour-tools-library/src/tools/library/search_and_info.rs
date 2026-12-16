@@ -657,6 +657,11 @@ pub(super) async fn handle_get_footprint_info<F: crate::tools::ContextFlavor>(
                     Err(reason) => info["custom_shape_unreadable"] = json!(reason),
                 }
             }
+            // A chamfered pad's own chamfer, as edit_footprint_pad takes it.
+            if let Some(corners) = super::footprint_ops::pad_chamfered_corners(pad) {
+                info["chamfer_ratio"] = json!(pad.find("chamfer_ratio").and_then(|r| r.get_f64(1)));
+                info["chamfered_corners"] = json!(corners);
+            }
             pads.push(info);
         }
         response["coordinate_space"] = json!("footprint_local");

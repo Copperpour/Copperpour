@@ -979,6 +979,54 @@ async fn set_footprint_metadata_net_tie_missing_pad_is_refused_without_a_report(
     assert!(events.lock().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn footprint_chamfer_refusals_do_not_change_the_report_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ST_CCLGA.kicad_mod");
+    let before = include_str!("fixtures/issue_85_pad_chamfer.kicad_mod");
+    std::fs::write(&path, before).unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
+    assert!(!is_error, "{body}");
+    for (tool, args, field, reason) in [
+        (
+            "create_footprint",
+            json!({"output": path, "name": "ST_CCLGA", "replace_existing": true, "pads": [{
+                "number": "1", "type": "smd", "shape": "rect",
+                "x": 0, "y": 0, "width": 1.4, "height": 0.35, "chamfer_ratio": 0.3
+            }]}),
+            "pads[0].chamfered_corners",
+            "is required with chamfer_ratio",
+        ),
+        (
+            "edit_footprint_pad",
+            json!({"footprint_path": path, "pad_number": "2", "chamfer_ratio": 0.3}),
+            "chamfered_corners",
+            "pad '2' has no saved chamfered_corners to keep",
+        ),
+    ] {
+        let (is_error, body) = call_tool(&handler, tool, args).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+        assert_eq!(body["error"]["field"], field, "{body}");
+        assert!(
+            body["error"]["reason"].as_str().unwrap().contains(reason),
+            "{body}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert!(handler.issue_reporter().list_pending().is_empty());
+        assert!(events.lock().unwrap().is_empty());
+    }
+}
+
 /// #1226: deleting a symbol the library does not hold, or from a library
 /// that does not exist yet, is the caller's to correct, not a tool failure;
 /// a library that does not parse is refused as malformed.

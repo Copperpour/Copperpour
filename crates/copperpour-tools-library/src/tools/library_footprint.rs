@@ -2349,15 +2349,20 @@ pub fn pad_metadata(
         if shape != "roundrect" || !seen.contains("chamfer") || !seen.contains("chamfer_ratio") {
             bail!("pad chamfering requires a roundrect with both 'chamfer_ratio' and 'chamfer'");
         }
-        let rounding = pad.find_all("roundrect_rratio");
-        let [rounding] = rounding.as_slice() else {
-            bail!("chamfered roundrect requires exactly one 'roundrect_rratio'");
-        };
-        if !(0.0..=0.5).contains(&pad_metadata_scalar(rounding, "roundrect_rratio")?) {
-            bail!("pad 'roundrect_rratio' must be between 0 and 0.5");
-        }
+        validate_chamfer_rounding(&pad.find_all("roundrect_rratio"))?;
     }
     Ok(metadata)
+}
+
+/// Validate the rounding clause shared by saved chamfer edits and placement.
+pub(super) fn validate_chamfer_rounding(rounding: &[&SexpNode]) -> Result<()> {
+    let [rounding] = rounding else {
+        bail!("chamfered roundrect requires exactly one 'roundrect_rratio'");
+    };
+    if !(0.0..=0.5).contains(&pad_metadata_scalar(rounding, "roundrect_rratio")?) {
+        bail!("pad 'roundrect_rratio' must be between 0 and 0.5");
+    }
+    Ok(())
 }
 
 /// The corners a `(chamfer …)` names, `None` for none.
