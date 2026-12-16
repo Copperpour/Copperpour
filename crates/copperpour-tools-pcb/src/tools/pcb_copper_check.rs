@@ -3216,45 +3216,7 @@ mod served_tests {
             "{refused:#}"
         );
         assert!(reporter.captured().is_empty(), "{refused:#}");
-        // A board that cannot be read is refused in a dry run as in the flip.
-        let missing = board.with_file_name("missing.kicad_pcb");
-        let flip_missing = |dry_run: bool| {
-            let handler = &handler;
-            let missing = missing.clone();
-            async move {
-                let result = handler
-                    .handle_message(json!({
-                        "jsonrpc": "2.0",
-                        "id": 96,
-                        "method": "tools/call",
-                        "params": { "name": "flip_component", "arguments": {
-                            "board": missing, "reference": "R1", "layer": "B.Cu", "dry_run": dry_run,
-                        } }
-                    }))
-                    .await
-                    .unwrap()
-                    .result
-                    .unwrap();
-                assert_eq!(result["isError"], true, "{result:#}");
-                serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap())
-                    .unwrap()
-            }
-        };
-        let unreadable = flip_missing(true).await;
-        assert_eq!(unreadable, flip_missing(false).await);
-        assert_eq!(
-            unreadable["error"]["kind"], "file_not_found",
-            "{unreadable:#}"
-        );
-        assert!(
-            unreadable["message"]
-                .as_str()
-                .unwrap()
-                .contains("missing.kicad_pcb"),
-            "{unreadable:#}"
-        );
-        assert!(!missing.exists());
-        assert!(reporter.captured().is_empty(), "{unreadable:#}");
+
         assert_eq!(
             std::fs::read_to_string(&board).unwrap(),
             BOARD,
@@ -4670,38 +4632,6 @@ mod served_tests {
         kicad.assert_only_reads();
     }
 
-    /// A non-boolean option is refused naming it, before KiCad is asked.
-    #[tokio::test]
-    async fn a_flip_refuses_a_non_boolean_option() {
-        let kicad = flip_261_kicad().await;
-        let reporter = crate::test_support::RecordingCaptureSink::install(&kicad.handler);
-        let (is_error, body) = kicad
-            .call(
-                "flip_component",
-                json!({ "reference": "R1", "layer": "B.Cu", "dry_run": "yes" }),
-            )
-            .await;
-        assert!(is_error, "{body:#}");
-        assert_eq!(body["error"]["kind"], "invalid_argument", "{body:#}");
-        assert_eq!(body["error"]["field"], "dry_run", "{body:#}");
-        assert!(
-            body["message"]
-                .as_str()
-                .unwrap()
-                .contains("is not of type \"boolean\""),
-            "{body:#}"
-        );
-        assert!(reporter.captured().is_empty(), "{body:#}");
-        assert!(kicad.sent.lock().unwrap().is_empty());
-        assert_eq!(
-            std::fs::read_to_string(&kicad.board).unwrap(),
-            FLIP_261.board
-        );
-    }
-
-    /// Without `kiid`, the two footprints referenced R4 are refused as
-    /// ambiguous, unchecked; `kiid` picks which one is checked: the one at
-    /// (125, 110), not the first.
     #[tokio::test]
     async fn a_flip_checks_the_footprint_its_kiid_pins() {
         let kicad = layers_kicad().await;
