@@ -152,39 +152,48 @@ async fn a_footprint_saved_meanwhile_is_kept() {
     assert_eq!(files(&library), [(format!("{NAME}.kicad_mod"), saved)]);
 }
 
+/// A server with every toolset loaded, as a client reaches it.
+async fn served_handler() -> crate::mcp::handler::McpHandler {
+    crate::test_handler(ServerConfig {
+        ipc_address: "ipc:///nonexistent-copperpour-test-1188.sock".to_string(),
+        eager_toolsets: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap()
+}
+
+/// `delete_footprint` through `tools/call`: whether the answer is an error,
+/// and its body.
+async fn served_delete(
+    handler: &crate::mcp::handler::McpHandler,
+    arguments: serde_json::Value,
+) -> (bool, serde_json::Value) {
+    let reply = handler
+        .handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1188,
+            "method": "tools/call",
+            "params": { "name": "delete_footprint", "arguments": arguments }
+        }))
+        .await
+        .unwrap();
+    let result = reply.result.expect("tools/call returned a JSON-RPC result");
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    (
+        result["isError"].as_bool().unwrap_or(false),
+        serde_json::from_str::<serde_json::Value>(text).unwrap_or(json!({ "text": text })),
+    )
+}
+
 /// Through `tools/call`, as a client sees it: an argument the schema does not
 /// have and a missing library are refused and the footprint kept; a valid call
 /// removes it.
 #[tokio::test]
 async fn served_delete_footprint_refuses_what_it_cannot_delete() {
     let (_dir, library) = library("Connectors.pretty", &[(NAME, SOURCE)]);
-    let handler = crate::test_handler(ServerConfig {
-        ipc_address: "ipc:///nonexistent-copperpour-test-1188.sock".to_string(),
-        eager_toolsets: true,
-        ..Default::default()
-    })
-    .await
-    .unwrap();
-    let call = |arguments: serde_json::Value| {
-        let handler = &handler;
-        async move {
-            let reply = handler
-                .handle_message(json!({
-                    "jsonrpc": "2.0",
-                    "id": 1188,
-                    "method": "tools/call",
-                    "params": { "name": "delete_footprint", "arguments": arguments }
-                }))
-                .await
-                .unwrap();
-            let result = reply.result.expect("tools/call returned a JSON-RPC result");
-            let text = result["content"][0]["text"].as_str().unwrap_or_default();
-            (
-                result["isError"].as_bool().unwrap_or(false),
-                serde_json::from_str::<serde_json::Value>(text).unwrap_or(json!({ "text": text })),
-            )
-        }
-    };
+    let handler = served_handler().await;
+    let call = |arguments| served_delete(&handler, arguments);
     let (is_error, body) = call(json!({
         "library_path": library,
         "footprint_name": NAME,
@@ -208,6 +217,76 @@ async fn served_delete_footprint_refuses_what_it_cannot_delete() {
     let (is_error, body) = call(json!({ "library_path": library, "footprint_name": NAME })).await;
     assert!(!is_error, "{body}");
     assert!(files(&library).is_empty());
+}
+
+/// A library folder the system will not list is a handler error through
+/// `tools/call`, and the footprint is kept.
+#[cfg(unix)]
+#[tokio::test]
+async fn served_a_library_that_cannot_be_listed_keeps_its_footprints() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, library) = library("Connectors.pretty", &[(NAME, SOURCE)]);
+    let before = files(&library);
+    // Write and search, but no read: the folder cannot be listed.
+    std::fs::set_permissions(&library, std::fs::Permissions::from_mode(0o300)).unwrap();
+    // A user the system lets list it anyway (root) cannot see the failure.
+    if std::fs::read_dir(&library).is_ok() {
+        std::fs::set_permissions(&library, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eprintln!("skipped: this user can list a folder without read permission");
+        return;
+    }
+    let handler = served_handler().await;
+    let (is_error, body) = served_delete(
+        &handler,
+        json!({ "library_path": library, "footprint_name": NAME }),
+    )
+    .await;
+    std::fs::set_permissions(&library, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    // The permission refusal itself, not some other failure on the way.
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("Permission denied")),
+        "{body}"
+    );
+    assert_eq!(files(&library), before);
+}
+
+/// A footprint file the system will not read is a handler error through
+/// `tools/call`, and it is kept: what was not read is not removed.
+#[cfg(unix)]
+#[tokio::test]
+async fn served_a_footprint_that_cannot_be_read_is_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, library) = library("Connectors.pretty", &[(NAME, SOURCE)]);
+    let before = files(&library);
+    let file = library.join(format!("{NAME}.kicad_mod"));
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // A user the system lets read it anyway (root) cannot see the failure.
+    if std::fs::read(&file).is_ok() {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        eprintln!("skipped: this user can read a file without read permission");
+        return;
+    }
+    let handler = served_handler().await;
+    let (is_error, body) = served_delete(
+        &handler,
+        json!({ "library_path": library, "footprint_name": NAME }),
+    )
+    .await;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+    // The permission refusal itself, not some other failure on the way.
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("Permission denied")),
+        "{body}"
+    );
+    assert_eq!(files(&library), before);
 }
 
 /// A read-only footprint file is refused on Windows, where KiCad's
