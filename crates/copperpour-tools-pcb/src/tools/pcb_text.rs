@@ -664,10 +664,11 @@ fn live_error_result(error: anyhow::Error, operation: &str) -> CallToolResult {
                 target: what,
                 reason,
             } => CallToolResult::error_kind(
-                ToolErrorKind::HandlerError {
-                    reason: format!("{what}: {reason}"),
+                ToolErrorKind::StaleTarget {
+                    target: what.clone(),
+                    reason: reason.clone(),
                 },
-                format!("{target}. Nothing was changed, because the result could not be verified."),
+                format!("{target}. Nothing was changed."),
             ),
         };
     }
@@ -685,6 +686,8 @@ fn live_error_result(error: anyhow::Error, operation: &str) -> CallToolResult {
             ),
         );
     }
+    let unsupported = copperpour_ipc::client::ApiStatusError::from_error(&error)
+        .is_some_and(|status| status.is_unsupported());
     let failure = copperpour_ipc::IpcFailure::from_error(error);
     if let Some((status, message)) = crate::tools::unready_status(&failure) {
         return crate::tools::ipc_unready_result(operation, status, message);
@@ -699,6 +702,30 @@ fn live_error_result(error: anyhow::Error, operation: &str) -> CallToolResult {
         }
         failure @ (copperpour_ipc::IpcFailure::Rejected { .. }
         | copperpour_ipc::IpcFailure::Preflight(_)) => {
+            // Copperpour's own refusal before any mutation is an expected
+            // refusal, typed as the board write gate types it (#1566), and a
+            // KiCad that does not provide the command at all is a capability
+            // refusal. Other rejections stay reported `handler_error`s.
+            if let copperpour_ipc::IpcFailure::Preflight(refusal) = &failure {
+                return preflight_live_result(operation, refusal);
+            }
+            if let copperpour_ipc::IpcFailure::Rejected {
+                message,
+                status: Some(status),
+            } = &failure
+                && unsupported
+            {
+                return CallToolResult::error_kind(
+                    ToolErrorKind::UnsupportedCapability {
+                        capability: operation.to_string(),
+                        kicad_version: None,
+                    },
+                    format!(
+                        "{operation} failed: {message}. KiCad does not provide this command \
+                         in this build ({status}); update KiCad and retry. Nothing was applied."
+                    ),
+                );
+            }
             let message = failure.message();
             let recovery = crate::tools::ipc_recovery::for_ipc_failure(&failure);
             CallToolResult::error_kind_with_recovery(
@@ -710,6 +737,40 @@ fn live_error_result(error: anyhow::Error, operation: &str) -> CallToolResult {
             )
         }
     }
+}
+
+/// The typed result for a [`copperpour_ipc::PreflightRefusal`] from a live
+/// text read or edit: Copperpour refused before KiCad kept anything, so the
+/// refusal is expected and carries the preflight recovery guidance. Causes
+/// map as the board write gate maps them (`preflight_refusal_kind`), except
+/// a missing or duplicated footprint, which this file already reports as
+/// `stale_target` / `ambiguous_target` for a [`FootprintTargetError`].
+fn preflight_live_result(
+    operation: &str,
+    refusal: &copperpour_ipc::PreflightRefusal,
+) -> CallToolResult {
+    use copperpour_ipc::PreflightCause;
+    let kind = match &refusal.cause {
+        PreflightCause::MissingReferences { references } => ToolErrorKind::StaleTarget {
+            target: references.join(", "),
+            reason: "no placed footprint has this exact reference".to_string(),
+        },
+        // The cause carries no match count (unlike FootprintTargetError), so
+        // the candidates name the at-least-two matches it proves, as the
+        // FootprintTargetError arm above names its counted ones.
+        PreflightCause::DuplicateReference { reference } => ToolErrorKind::AmbiguousTarget {
+            target: reference.clone(),
+            candidates: vec!["match 0".to_string(), "match 1".to_string()],
+        },
+        _ => crate::tools::pcb_board::preflight_refusal_kind(operation, refusal, |_, field| {
+            field.to_string()
+        }),
+    };
+    CallToolResult::error_kind_with_recovery(
+        kind,
+        format!("{operation} failed: {}", refusal.reason),
+        crate::tools::ipc_recovery::for_preflight_refusal(refusal),
+    )
 }
 
 /// What `mirror: "auto"` decided, read from the state the edit settled on
@@ -1540,6 +1601,9 @@ mod tests {
         pub(super) layer_queries: usize,
         busy: bool,
         busy_at: Option<&'static str>,
+        /// Answer one command (matched by type-name suffix) with this status
+        /// instead of serving it, as a KiCad build without that command does.
+        status_at: Option<(&'static str, kiapi::common::ApiStatusCode)>,
         busy_after_publish: bool,
         unverified_drop: bool,
         drops: usize,
@@ -1605,6 +1669,18 @@ mod tests {
         let asked = held.clone();
         let busy = move |command: &prost_types::Any| {
             let mut held = asked.lock().unwrap();
+            if let Some((name, status)) = held.status_at
+                && command.type_url.ends_with(name)
+            {
+                return Some(kiapi::common::ApiResponse {
+                    status: Some(kiapi::common::ApiResponseStatus {
+                        status: status as i32,
+                        error_message: "refused by the test double".to_string(),
+                    }),
+                    header: None,
+                    message: None,
+                });
+            }
             if held.busy_at == Some("UpdateItems")
                 && command.type_url.ends_with("EndCommit")
                 && commands::EndCommit::decode(command.value.as_slice())
@@ -2068,6 +2144,315 @@ mod tests {
             assert_eq!(held.drops, 1, "{body}");
             assert_eq!(held.updates, 0, "{body}");
         }
+    }
+
+    /// Copperpour's own preflight refusals — a footprint inventory it cannot
+    /// read, a footprint with no KIID to read back by — are expected
+    /// refusals: `plan_blocked` naming the tool, nothing applied, no report
+    /// (#1566). They reached the caller as a reported `handler_error`.
+    #[tokio::test]
+    async fn a_preflight_refusal_is_plan_blocked_through_the_served_dispatch() {
+        for (tool, args) in [
+            ("list_footprint_fields", json!({"reference": "R1"})),
+            (
+                "edit_footprint_field",
+                json!({"reference": "R1", "visible": false}),
+            ),
+        ] {
+            let scene = LiveScene::new(false).await;
+            {
+                let mut held = scene.held.lock().unwrap();
+                // No readable reference: the inventory read refuses (#1566).
+                held.footprints[0]
+                    .reference_field
+                    .as_mut()
+                    .unwrap()
+                    .text
+                    .as_mut()
+                    .unwrap()
+                    .text
+                    .as_mut()
+                    .unwrap()
+                    .text
+                    .clear();
+            }
+            let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+            let (is_error, body) = scene.call(tool, args.clone()).await;
+            assert!(is_error, "{tool}: {body}");
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{tool}: {body}");
+            assert_eq!(body["error"]["operation"], tool, "{body}");
+            assert!(
+                body["error"]["reasons"][0]
+                    .as_str()
+                    .unwrap()
+                    .contains("footprint has no readable reference"),
+                "{body}"
+            );
+            assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
+            assert_eq!(scene.held.lock().unwrap().updates, 0, "{body}");
+            assert!(reporter.captured().is_empty(), "{body}");
+        }
+
+        // A footprint KiCad sent without a KIID cannot be read back after an
+        // edit, so the edit is refused before anything is sent (#1566).
+        let scene = LiveScene::new(false).await;
+        scene.held.lock().unwrap().footprints[0].id = None;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+        let (is_error, body) = scene
+            .call(
+                "edit_footprint_field",
+                json!({"reference": "R1", "visible": false}),
+            )
+            .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(body["error"]["operation"], "edit_footprint_field", "{body}");
+        assert!(
+            body["error"]["reasons"][0]
+                .as_str()
+                .unwrap()
+                .contains("has no KIID"),
+            "{body}"
+        );
+        assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
+        assert_eq!(scene.held.lock().unwrap().updates, 0, "{body}");
+        assert!(reporter.captured().is_empty(), "{body}");
+    }
+
+    /// KiCad answering `AS_UNHANDLED` says this build does not provide the
+    /// command: an expected capability refusal, not a bug to report (#1566).
+    #[tokio::test]
+    async fn an_unhandled_command_is_unsupported_capability_through_the_served_dispatch() {
+        use kiapi::common::ApiStatusCode;
+        for status in [ApiStatusCode::AsUnhandled, ApiStatusCode::AsUnimplemented] {
+            for (tool, args, command) in [
+                ("list_footprint_fields", json!({}), "GetItems"),
+                ("list_board_texts", json!({}), "GetItems"),
+                (
+                    "edit_footprint_field",
+                    json!({"reference": "R1", "visible": false}),
+                    "GetItems",
+                ),
+                (
+                    "edit_footprint_field",
+                    json!({"reference": "R1", "visible": false}),
+                    "UpdateItems",
+                ),
+                (
+                    "edit_board_text",
+                    json!({"uuid": "title", "mirrored": true}),
+                    "GetItems",
+                ),
+                (
+                    "edit_board_text",
+                    json!({"uuid": "title", "mirrored": true}),
+                    "UpdateItems",
+                ),
+                (
+                    "set_footprint_field_style",
+                    json!({"thickness": 0.2}),
+                    "GetItems",
+                ),
+                (
+                    "set_footprint_field_style",
+                    json!({"thickness": 0.2}),
+                    "UpdateItems",
+                ),
+                (
+                    "set_footprint_field_style",
+                    json!({"visible": false}),
+                    "UpdateItems",
+                ),
+            ] {
+                let scene = LiveScene::new(false).await;
+                scene.held.lock().unwrap().status_at = Some((command, status));
+                let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+                let (is_error, body) = scene.call(tool, args.clone()).await;
+                assert!(is_error, "{tool} at {command}: {body}");
+                assert_eq!(
+                    body["error"]["kind"], "unsupported_capability",
+                    "{tool} at {command}: {body}"
+                );
+                assert_eq!(body["error"]["capability"], tool, "{body}");
+                assert!(body["error"]["kicad_version"].is_null(), "{body}");
+                let message = body["message"].as_str().unwrap();
+                assert!(message.contains(status.as_str_name()), "{body}");
+                assert!(message.contains("Nothing was applied"), "{body}");
+                assert_eq!(scene.held.lock().unwrap().updates, 0, "{body}");
+                assert!(reporter.captured().is_empty(), "{body}");
+            }
+        }
+    }
+
+    /// A field KiCad sent without the text needed to describe it cannot be
+    /// edited, and none was attempted: a `stale_target` refusal like a
+    /// missing field, not a reported `handler_error` (#1566).
+    #[tokio::test]
+    async fn an_unreadable_field_is_a_stale_target_refusal_through_the_served_dispatch() {
+        let scene = LiveScene::new(false).await;
+        scene.held.lock().unwrap().footprints[0]
+            .value_field
+            .as_mut()
+            .unwrap()
+            .text = None;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+        let (is_error, body) = scene
+            .call(
+                "edit_footprint_field",
+                json!({"reference": "R1", "field": "value", "visible": false}),
+            )
+            .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "stale_target", "{body}");
+        assert_eq!(body["error"]["target"], "the value field of 'R1'", "{body}");
+        assert!(
+            body["error"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("KiCad sent no text for this field"),
+            "{body}"
+        );
+        assert_eq!(scene.held.lock().unwrap().updates, 0, "{body}");
+        assert!(reporter.captured().is_empty(), "{body}");
+
+        // The board-text sibling refuses the same way through the shared mapping.
+        let scene = LiveScene::new(false).await;
+        scene.held.lock().unwrap().texts[0].text = None;
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+        let (is_error, body) = scene
+            .call(
+                "edit_board_text",
+                json!({"uuid": "title", "mirrored": true}),
+            )
+            .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "stale_target", "{body}");
+        assert_eq!(body["error"]["target"], "board text 'title'", "{body}");
+        assert_eq!(scene.held.lock().unwrap().updates, 0, "{body}");
+        assert!(reporter.captured().is_empty(), "{body}");
+
+        // The batch sibling refuses a named unreadable field the same way,
+        // and a named footprint KiCad sent without a KIID likewise (#1566).
+        for (alter, target, reason) in [
+            (
+                "unreadable",
+                "the value field of 'R1'",
+                "KiCad sent no text for this field",
+            ),
+            ("no kiid", "footprint 'R1'", "KiCad sent no KIID for it"),
+        ] {
+            let scene = LiveScene::new(false).await;
+            {
+                let mut held = scene.held.lock().unwrap();
+                if alter == "unreadable" {
+                    held.footprints[0].value_field.as_mut().unwrap().text = None;
+                } else {
+                    held.footprints[0].id = None;
+                }
+            }
+            let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+            let (is_error, body) = scene
+                .call(
+                    "set_footprint_field_style",
+                    json!({"references": ["R1"], "fields": ["value"], "thickness": 0.2}),
+                )
+                .await;
+            assert!(is_error, "{alter}: {body}");
+            assert_eq!(body["error"]["kind"], "stale_target", "{alter}: {body}");
+            assert_eq!(body["error"]["target"], target, "{alter}: {body}");
+            assert!(
+                body["error"]["reason"].as_str().unwrap().contains(reason),
+                "{body}"
+            );
+            assert_eq!(scene.held.lock().unwrap().updates, 0, "{body}");
+            assert!(reporter.captured().is_empty(), "{body}");
+        }
+    }
+
+    /// Every preflight cause maps to its kind in `preflight_live_result`
+    /// (#1566): the served tests reach `CheckIncomplete`; the other causes
+    /// have no producer in the text paths today, so the mapping is pinned
+    /// here directly instead of rotting untested.
+    #[test]
+    fn every_preflight_cause_maps_to_its_kind() {
+        use copperpour_ipc::{PreflightCause, PreflightRefusal};
+        let cases: Vec<(PreflightRefusal, Value)> = vec![
+            (
+                PreflightRefusal::check_failed("inventory unreadable"),
+                json!({"kind": "plan_blocked", "operation": "edit_footprint_field",
+                       "reasons": ["inventory unreadable"]}),
+            ),
+            (
+                PreflightRefusal::new(
+                    PreflightCause::MissingReferences {
+                        references: vec!["R1".to_string(), "R2".to_string()],
+                    },
+                    "gone",
+                ),
+                json!({"kind": "stale_target", "target": "R1, R2"}),
+            ),
+            (
+                PreflightRefusal::new(
+                    PreflightCause::DuplicateReference {
+                        reference: "R1".to_string(),
+                    },
+                    "twice",
+                ),
+                json!({"kind": "ambiguous_target", "target": "R1",
+                       "candidates": ["match 0", "match 1"]}),
+            ),
+            (
+                PreflightRefusal::new(
+                    PreflightCause::Rotation {
+                        reference: "R1".to_string(),
+                    },
+                    "cannot rotate",
+                ),
+                json!({"kind": "invalid_argument", "field": "rotation",
+                       "reason": "cannot rotate"}),
+            ),
+            (
+                PreflightRefusal::new(
+                    PreflightCause::UnsupportedItem {
+                        reference: "R1".to_string(),
+                        item_type: "zone".to_string(),
+                    },
+                    "carries a zone",
+                ),
+                json!({"kind": "unsupported_capability",
+                       "capability": "edit_footprint_field", "kicad_version": null}),
+            ),
+        ];
+        for (refusal, expected) in cases {
+            let result = preflight_live_result("edit_footprint_field", &refusal);
+            let crate::mcp::protocol::ToolContent::Text { text } = &result.content[0] else {
+                panic!("expected text content");
+            };
+            let body: Value = serde_json::from_str(text).unwrap();
+            for (key, value) in expected.as_object().unwrap() {
+                assert_eq!(body["error"][key], *value, "{body}");
+            }
+            assert_eq!(body["recovery"]["mutation_outcome"], "none", "{body}");
+        }
+    }
+
+    /// A KiCad rejection of a well-formed read is unexpected and stays a
+    /// reported `handler_error`, as `query_traces` keeps it (#1566): typing
+    /// it would hide a possible Copperpour or KiCad bug.
+    #[tokio::test]
+    async fn an_unexpected_bad_request_stays_a_reported_handler_error() {
+        use kiapi::common::ApiStatusCode;
+        let scene = LiveScene::new(false).await;
+        scene.held.lock().unwrap().status_at = Some(("GetItems", ApiStatusCode::AsBadRequest));
+        let reporter = crate::test_support::RecordingCaptureSink::install(&scene.handler);
+        let (is_error, body) = scene.call("list_footprint_fields", json!({})).await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert_eq!(
+            body["recovery"]["evidence"]["status"], "AS_BAD_REQUEST",
+            "{body}"
+        );
+        assert_eq!(reporter.captured().len(), 1, "{body}");
     }
 
     #[tokio::test]
