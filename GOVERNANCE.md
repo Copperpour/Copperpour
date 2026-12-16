@@ -44,21 +44,25 @@ settings or the `main` ruleset.
   Check & Test on `windows-latest` joins them later (see
   [Where CI runs](#where-ci-runs)). Check & Test on `macos-latest` runs on
   each PR but is not required, because GitHub's macOS runners are often busy
-  and the run fails or is cancelled for capacity, not for the code.
+  and the run fails or is cancelled for capacity, not for the code. Check &
+  Test on `ubuntu-24.04-arm` runs on each PR and is not required either.
 - **The required checks on the reviewed head are the merge evidence.** Run the
   full local gate again after a merge only when the merged tree differs from
   what CI tested, or something on `main` gives a specific reason to.
 
 ### Where CI runs
 
-PR CI runs on GitHub Actions: `ci.yml`, plus `windows.yml` and `macos.yml`,
-which run Check & Test, Clippy included, on `windows-latest` and `macos-latest`.
-All three run on each PR and each push to `main`; a new push to a PR cancels its
+PR CI runs on GitHub Actions: `ci.yml`, plus `windows.yml`, `macos.yml` and
+`linux-aarch64.yml`, which run Check & Test, Clippy included, on
+`windows-latest`, `macos-latest` and `ubuntu-24.04-arm`.
+All four run on each PR and each push to `main`; a new push to a PR cancels its
 older runs.
 The required checks are the GitHub Actions app's `ci.yml` checks.
 
-`release.yml` builds every platform's release artifacts on GitHub Actions too,
-and `e2e-kicad.yml` installs KiCad on `windows-latest` and runs the real-KiCad
+`release.yml` builds every platform's release artifacts on GitHub Actions too.
+Its Linux aarch64 builds run on `ubuntu-22.04-arm`, whose glibc floor matches
+the x86_64 Linux build. `e2e-kicad.yml` installs KiCad on `windows-latest` and
+runs the real-KiCad
 gate: weekly, as part of `release.yml`, on demand, and on a PR when a
 maintainer applies the `run:e2e-kicad` label. `freerouting-jar.yml` runs the
 Freerouting bridge's real-Java tests against the released Freerouting JARs:

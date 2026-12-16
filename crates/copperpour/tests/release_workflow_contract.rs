@@ -156,6 +156,245 @@ fn release_workflow_has_a_non_publishing_pre_tag_entry_point() {
     );
 }
 
+/// linux-aarch64.yml is Check & Test only, as macos.yml is: the release
+/// artifacts are built by release.yml, whose publish job is their only
+/// writer (#848).
+#[test]
+fn linux_aarch64_workflow_is_check_only_without_write_access() {
+    let linux = workflow("linux-aarch64.yml");
+
+    assert_eq!(
+        linux["permissions"],
+        serde_json::json!({"contents": "read"}),
+        "the aarch64 check workflow must not hold write access"
+    );
+    let jobs = linux["jobs"]
+        .as_object()
+        .expect("linux-aarch64.yml must have jobs");
+    assert!(
+        !jobs.contains_key("build"),
+        "release artifacts belong to release.yml, not a second tag-triggered workflow"
+    );
+    assert_eq!(
+        jobs["check"]["runs-on"], "ubuntu-24.04-arm",
+        "PR and main checks run on the arm64 runner"
+    );
+    assert!(
+        linux["on"]["push"]["tags"].is_null(),
+        "a v* tag must not start a second, separate release-artifact run"
+    );
+    assert_eq!(
+        linux["on"]["push"]["branches"],
+        serde_json::json!(["main"]),
+        "Check & Test runs on pushes to main"
+    );
+    assert_eq!(
+        linux["on"]["pull_request"]["branches"],
+        serde_json::json!(["main"]),
+        "Check & Test runs on pull requests to main"
+    );
+    for (name, job) in jobs {
+        assert!(
+            job["permissions"].is_null()
+                || job["permissions"] == serde_json::json!({"contents": "read"}),
+            "{name} must not override the read-only top level with write access"
+        );
+    }
+}
+
+/// The Linux aarch64 release artifacts are built on the glibc baseline, the
+/// builders hold no write access, and the merged PCM zip is written from the
+/// three named zips: the aarch64 zip declares linux too, so a glob would
+/// hand the merge a second Linux package (#848).
+#[test]
+fn release_builds_linux_aarch64_without_write_access_and_merges_three_zips() {
+    let release = workflow("release.yml");
+
+    for job in ["build", "pcm-package"] {
+        assert_eq!(
+            release["jobs"][job]["permissions"],
+            serde_json::json!({"contents": "read"}),
+            "{job} builds artifacts without write access"
+        );
+    }
+    let matrix = |job: &str, key: &str, value: &str| {
+        release["jobs"][job]["strategy"]["matrix"]["include"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{job} must have a matrix"))
+            .iter()
+            .find(|entry| entry[key] == value)
+            .unwrap_or_else(|| panic!("{job} matrix must include {key}={value}"))
+            .clone()
+    };
+    assert_eq!(
+        matrix("build", "target", "aarch64-unknown-linux-gnu")["os"],
+        "ubuntu-22.04-arm",
+        "the aarch64 build uses the glibc 2.35 runner, as the x86_64 Linux build does"
+    );
+    assert_eq!(
+        matrix("pcm-package", "platform", "linux-aarch64")["os"],
+        "ubuntu-22.04-arm",
+        "the aarch64 PCM and .mcpb packages are built natively on the glibc baseline runner"
+    );
+
+    let glibc = release["jobs"]["build"]["steps"]
+        .as_array()
+        .expect("build steps must be an array")
+        .iter()
+        .find(|step| step["name"] == "Check the glibc the aarch64 binary needs")
+        .expect("the aarch64 build must check the glibc it needs");
+    assert_eq!(
+        glibc["if"], "matrix.target == 'aarch64-unknown-linux-gnu'",
+        "the glibc check gates only the aarch64 build"
+    );
+    assert!(
+        glibc["run"].as_str().is_some(),
+        "glibc check must have a shell script"
+    );
+
+    let pcm_steps = release["jobs"]["pcm-package"]["steps"]
+        .as_array()
+        .expect("PCM package steps must be an array");
+    let assemble = pcm_steps
+        .iter()
+        .find(|step| step["name"] == "Assemble PCM package (Linux)")
+        .expect("release workflow must assemble the Linux PCM packages");
+    assert!(
+        assemble["if"]
+            .as_str()
+            .expect("assemble step must have a condition")
+            .contains("linux-aarch64"),
+        "the Linux assemble step must also build the aarch64 PCM package"
+    );
+    let mcpb = pcm_steps
+        .iter()
+        .find(|step| step["name"] == "Assemble and validate Claude Desktop (.mcpb) package")
+        .expect("release workflow must assemble the .mcpb packages")["run"]
+        .as_str()
+        .expect(".mcpb step must have a shell script")
+        .to_string();
+    assert!(
+        mcpb.contains("linux-aarch64)") && mcpb.contains("suffix=\"linux-aarch64\""),
+        "the .mcpb step must select the aarch64 binary and name its bundle for linux-aarch64"
+    );
+
+    let merge = release["jobs"]["pcm-submission-metadata"]["steps"]
+        .as_array()
+        .expect("submission metadata steps must be an array")
+        .iter()
+        .find(|step| step["name"] == "Write submission metadata")
+        .and_then(|step| step["run"].as_str())
+        .expect("release workflow must write the submission metadata");
+    for platform in ["windows", "macos", "linux"] {
+        assert!(
+            merge.contains(&format!("\"$version\"-{platform}.zip")),
+            "the merge must name the {platform} zip"
+        );
+    }
+    assert!(
+        !merge.contains("-*.zip"),
+        "a glob would hand the merge the aarch64 zip as a second linux package"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn aarch64_glibc_check_enforces_ceiling_and_requires_glibc_symbols() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let release = workflow("release.yml");
+    let binary_name = release["env"]["BINARY_NAME"]
+        .as_str()
+        .expect("release.yml must define env.BINARY_NAME");
+    let glibc_script = release["jobs"]["build"]["steps"]
+        .as_array()
+        .expect("build steps must be an array")
+        .iter()
+        .find(|step| step["name"] == "Check the glibc the aarch64 binary needs")
+        .and_then(|step| step["run"].as_str())
+        .expect("glibc check must have a shell script");
+    assert!(
+        glibc_script.contains("${{ matrix.target }}"),
+        "glibc check must target the matrix triple"
+    );
+    let script = glibc_script.replace("${{ matrix.target }}", "aarch64-unknown-linux-gnu");
+
+    let stub_dir = tempfile::TempDir::new().unwrap();
+    let stub_path = stub_dir.path().join("objdump");
+    let stub_body = format!(
+        "#!/bin/sh\nif [ \"$#\" -ne 2 ] || [ \"$1\" != \"-T\" ] || [ \"$2\" != \"target/aarch64-unknown-linux-gnu/release/{binary_name}\" ]; then\n  echo \"unexpected objdump args: $*\" >&2\n  exit 2\nfi\nprintf '%s' \"$MOCK_OBJDUMP_OUTPUT\"\n"
+    );
+    std::fs::write(&stub_path, stub_body).unwrap();
+    std::fs::set_permissions(&stub_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let existing_path = std::env::var_os("PATH").unwrap_or_default();
+    let path_env = std::env::join_paths(
+        std::iter::once(stub_dir.path().to_path_buf()).chain(std::env::split_paths(&existing_path)),
+    )
+    .unwrap();
+
+    let cases = [
+        (
+            "GLIBC_2.35 passes",
+            "0000000000000000      DF *UND*\t0000000000000000  GLIBC_2.9   memcpy\n\
+             0000000000000000      DF *UND*\t0000000000000000  GLIBC_2.17  pthread_create\n\
+             0000000000000000      DF *UND*\t0000000000000000  GLIBC_2.35  arc4random\n",
+            true,
+            "The binary needs GLIBC_2.35",
+        ),
+        (
+            "GLIBC_2.36 boundary passes",
+            "0000000000000000      DF *UND*\t0000000000000000  GLIBC_2.17  pthread_create\n\
+             0000000000000000      DF *UND*\t0000000000000000  GLIBC_2.36  arc4random\n",
+            true,
+            "The binary needs GLIBC_2.36",
+        ),
+        (
+            "GLIBC_2.38 exceeds ceiling",
+            "0000000000000000      DF *UND*\t0000000000000000  GLIBC_2.17  pthread_create\n\
+             0000000000000000      DF *UND*\t0000000000000000  GLIBC_2.35  dlopen\n\
+             0000000000000000      DF *UND*\t0000000000000000  GLIBC_2.38  __isoc23_strtol\n",
+            false,
+            "::error::the binary needs GLIBC_2.38",
+        ),
+        (
+            "non-GLIBC symbols only fails closed",
+            "DYNAMIC SYMBOL TABLE:\n\
+             0000000000000000      DF *UND*\t0000000000000000  GCC_3.0     _Unwind_Resume\n",
+            false,
+            "::error::no GLIBC symbols found",
+        ),
+        (
+            "empty objdump output fails closed",
+            "",
+            false,
+            "::error::no GLIBC symbols found",
+        ),
+    ];
+
+    for (case, output, expect_ok, expected_stdout) in cases {
+        let result = Command::new("bash")
+            .args(["--noprofile", "--norc", "-c", &script])
+            .env_remove("BASH_ENV")
+            .env("PATH", &path_env)
+            .env("BINARY_NAME", binary_name)
+            .env("MOCK_OBJDUMP_OUTPUT", output)
+            .output()
+            .expect("Bash must be available to run the glibc check");
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(
+            result.status.success(),
+            expect_ok,
+            "{case}: stdout={stdout:?} stderr={stderr:?}"
+        );
+        assert!(
+            stdout.contains(expected_stdout),
+            "{case}: expected stdout to contain {expected_stdout:?}, got stdout={stdout:?} stderr={stderr:?}"
+        );
+    }
+}
+
 #[test]
 fn release_pcm_validation_uses_the_effective_release_version() {
     let release = workflow("release.yml");
@@ -203,7 +442,12 @@ fn pcm_submission_metadata_uses_the_effective_release_version() {
 
 #[test]
 fn workflows_do_not_depend_on_node20_setup_protoc() {
-    for name in ["ci.yml", "e2e-kicad.yml", "release.yml"] {
+    for name in [
+        "ci.yml",
+        "e2e-kicad.yml",
+        "release.yml",
+        "linux-aarch64.yml",
+    ] {
         let source =
             std::fs::read_to_string(repository_root().join(".github/workflows").join(name))
                 .unwrap_or_else(|error| panic!("failed to read {name}: {error}"));

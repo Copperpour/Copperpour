@@ -69,6 +69,9 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04 # glibc 2.35 baseline for Linux release binaries
             archive: tar.gz
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm # glibc 2.35 baseline, as the x86_64 Linux build (#848)
+            archive: tar.gz
           - target: x86_64-apple-darwin
             os: macos-latest
             archive: tar.gz
@@ -110,6 +113,26 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }} -p copperpour
 
+      # The aarch64 binary must run wherever the x86_64 release does: it
+      # needs GLIBC_2.36 at most. ubuntu-22.04-arm (glibc 2.35) keeps this
+      # build at that floor; fail if a newer runner image raises it. When
+      # GitHub retires 22.04-arm, build in a Debian 12 container instead.
+      - name: Check the glibc the aarch64 binary needs
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          set -euo pipefail
+          newest="$(objdump -T "target/${{ matrix.target }}/release/$BINARY_NAME" \
+            | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1 || true)"
+          if [ -z "$newest" ]; then
+            echo "::error::no GLIBC symbols found; not a dynamic GNU binary?"
+            exit 1
+          fi
+          echo "The binary needs $newest"
+          if [ "$(printf '%s\n' "$newest" GLIBC_2.36 | sort -V | tail -n 1)" != GLIBC_2.36 ]; then
+            echo "::error::the binary needs $newest; the x86_64 release needs GLIBC_2.36 at most"
+            exit 1
+          fi
+
       - name: Package (Unix)
         if: runner.os != 'Windows'
         run: |
@@ -145,6 +168,8 @@ jobs:
             os: macos-latest
           - platform: linux
             os: ubuntu-22.04 # Same glibc baseline as the Linux release tarball
+          - platform: linux-aarch64
+            os: ubuntu-22.04-arm # Same glibc baseline as the Linux release tarball (#848)
     steps:
       - uses: actions/checkout@v7
 
@@ -219,12 +244,12 @@ jobs:
             --platform macos --out dist
 
       - name: Assemble PCM package (Linux)
-        if: matrix.platform == 'linux'
+        if: matrix.platform == 'linux' || matrix.platform == 'linux-aarch64'
         run: |
           version="${RELEASE_VERSION#v}"
           ./packaging/build-pcm.sh --version "$version" \
             --binary target/release/copperpour \
-            --platform linux --out dist
+            --platform "${{ matrix.platform }}" --out dist
 
       # Gate: the package must declare the platform it carries, and the bundled
       # binary must actually be that platform's executable format.
@@ -258,6 +283,10 @@ jobs:
             linux)
               binary="target/release/copperpour"
               suffix="linux-x86_64"
+              ;;
+            linux-aarch64)
+              binary="target/release/copperpour"
+              suffix="linux-aarch64"
               ;;
           esac
           python packaging/build-mcpb.py --version "$version" \
@@ -315,8 +344,14 @@ jobs:
           set -euo pipefail
           python -m pip install jsonschema
           version="${RELEASE_VERSION#v}"
+          # Name the three zips: the Linux aarch64 zip also declares linux,
+          # so a glob would hand the merge a second Linux package, which it
+          # refuses. The aarch64 zip is published on its own (its download
+          # cap is the merged zip's; see build-pcm.sh --platform linux-aarch64).
           python packaging/merge-pcm.py --version "$version" --out merged \
-            dist/copperpour-pcm-v"$version"-*.zip
+            dist/copperpour-pcm-v"$version"-windows.zip \
+            dist/copperpour-pcm-v"$version"-macos.zip \
+            dist/copperpour-pcm-v"$version"-linux.zip
           python packaging/pcm-submission-metadata.py --version "$version" \
             --base-url "https://github.com/${{ github.repository }}/releases/download/v$version/" \
             --out "metadata/copperpour-pcm-v$version-metadata.json" \

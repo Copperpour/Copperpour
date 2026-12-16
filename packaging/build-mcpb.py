@@ -9,7 +9,8 @@ Produces a reproducible, self-contained .mcpb (ZIP archive) containing:
 
 Usage:
   python packaging/build-mcpb.py [--version X.Y.Z] [--binary PATH]
-                                 [--platform windows|macos|linux] [--out DIR]
+                                 [--platform windows|macos|linux|linux-aarch64]
+                                 [--out DIR]
 
 Defaults: version from Cargo.toml, platform from the host OS, binary from
 target/release/copperpour[.exe], output to dist/.
@@ -22,6 +23,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform as host_platform
 import re
 import sys
 import tempfile
@@ -59,6 +61,15 @@ PLATFORMS = {
         "entry_point": "server/copperpour",
         "exec_mode": 0o100755,
     },
+    # MCPB has a platform dimension but no CPU one, so this bundle declares
+    # linux like the x86_64 one, and only its file name tells them apart.
+    "linux-aarch64": {
+        "mcpb_platform": "linux",
+        "artifact_suffix": "linux-aarch64",
+        "binary_name": "copperpour",
+        "entry_point": "server/copperpour",
+        "exec_mode": 0o100755,
+    },
 }
 
 DATA_MODE = 0o100644
@@ -78,6 +89,10 @@ def default_platform() -> str:
     if sys.platform == "darwin":
         return "macos"
     if sys.platform.startswith("linux"):
+        # The bundle name is the only CPU discriminator (compatibility
+        # declares just "linux"), so an arm64 host defaults to its bundle.
+        if host_platform.machine() in ("aarch64", "arm64"):
+            return "linux-aarch64"
         return "linux"
     raise RuntimeError(f"Unsupported host platform {sys.platform!r}; pass --platform")
 
