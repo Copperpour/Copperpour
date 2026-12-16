@@ -114,6 +114,12 @@ fn handle_check_schematic_page_fit(args: &Value) -> anyhow::Result<CallToolResul
     })))
 }
 
+/// The saved sheet's inner frame and title block, as `check_schematic_page_fit`
+/// reads them.
+pub fn schematic_drawing_area(path: &Path, tree: &SexpNode) -> Result<DrawingArea, &'static str> {
+    drawing_area(path, paper_size(tree), &mut PlotSettings::default()).1
+}
+
 fn paper_size(tree: &SexpNode) -> Result<(f64, f64), &'static str> {
     let Some(paper) = tree.find("paper") else {
         return paper_dimensions("A4").map_err(|_| "invalid_paper_size");

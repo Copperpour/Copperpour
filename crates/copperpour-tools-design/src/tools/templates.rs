@@ -4,9 +4,12 @@
 //! shipped as embedded defaults. Claude retrieves a template and adapts it to the
 //! user's project — this prevents hallucinating component values.
 
+use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
 use crate::tool;
 use crate::tools::{get_path, invalid_arg, require_str, ToolContext, ToolDef};
+use copperpour_sexp::schematic::{find_lib_symbol, symbol_bounds_for_instance, symbol_instance};
+use copperpour_sexp::text_bounds::symbol_field_extent;
 use serde_json::json;
 use std::path::PathBuf;
 use tracing::{debug, info, warn};
@@ -24,7 +27,7 @@ fn builtin_templates() -> Vec<serde_json::Value> {
             "components": [
                 {"ref_prefix": "J", "lib_id": "Connector:USB_C_Receptacle_USB2.0_16P", "value": "USB_C", "notes": "USB-C receptacle, 16-pin USB 2.0"},
                 {"ref_prefix": "R", "lib_id": "Device:R", "value": "5.1k", "quantity": 2, "package": "0402", "notes": "CC1 and CC2 pull-down — required for 5V default current"},
-                {"ref_prefix": "D", "lib_id": "Device:D_TVS", "value": "PRTR5V0U2X", "quantity": 1, "notes": "ESD protection on D+/D-"},
+                {"ref_prefix": "D", "lib_id": "Power_Protection:PRTR5V0U2X", "value": "PRTR5V0U2X", "quantity": 1, "notes": "ESD protection on D+/D-"},
                 {"ref_prefix": "C", "lib_id": "Device:C", "value": "100nF", "quantity": 1, "package": "0402", "notes": "VBUS decoupling"}
             ],
             "connections": [
@@ -33,7 +36,13 @@ fn builtin_templates() -> Vec<serde_json::Value> {
                 {"from": "J.CC2", "via": "R2", "to_net": "GND", "notes": "5.1k pull-down"},
                 {"from": "J.D+", "to_net": "USB_DP", "notes": "USB data positive"},
                 {"from": "J.D-", "to_net": "USB_DN", "notes": "USB data negative"},
-                {"from": "J.GND", "to_net": "GND", "notes": "Ground"}
+                {"from": "J.GND", "to_net": "GND", "notes": "Ground"},
+                {"from": "D.I/O1", "to_net": "USB_DP", "notes": "ESD clamp on D+"},
+                {"from": "D.I/O2", "to_net": "USB_DN", "notes": "ESD clamp on D-"},
+                {"from": "D.VCC", "to_net": "VUSB"},
+                {"from": "D.GND", "to_net": "GND"},
+                {"from": "C1.1", "to_net": "VUSB", "notes": "VBUS decoupling at the connector"},
+                {"from": "C1.2", "to_net": "GND"}
             ],
             "design_notes": "CC resistor value is critical: 5.1k ±1% for default 5V/900mA. For USB 2.0 only, connect D+/D- directly to MCU. For USB 3.x, route TX/RX as controlled impedance pairs.",
             "references": ["USB Type-C Spec Rev 2.0, Table 4-25"]
@@ -183,13 +192,24 @@ fn builtin_templates() -> Vec<serde_json::Value> {
             ],
             "connections": [
                 {"from": "U.VIN", "to_net": "VIN", "notes": "Input power"},
+                {"from": "U.EN", "to_net": "VIN", "notes": "EN is active high and must be pulled up to run; tied to VIN here"},
+                {"from": "C1.1", "to_net": "VIN", "notes": "C1, C2: input capacitors at the VIN pin"},
+                {"from": "C1.2", "to_net": "GND"},
+                {"from": "C2.1", "to_net": "VIN"},
+                {"from": "C2.2", "to_net": "GND"},
                 {"from": "U.SW", "to": "L1.1", "notes": "Switch node to inductor"},
+                {"from": "U.VBST", "to": "C5.1", "notes": "C5: bootstrap cap from VBST to SW"},
+                {"from": "U.SW", "to": "C5.2"},
                 {"from": "L1.2", "to_net": "VOUT", "notes": "Inductor output"},
-                {"from": "U.VFB", "via": "voltage divider R_top/R_bot", "to_net": "VOUT", "notes": "Feedback voltage divider"},
-                {"from": "U.VBST", "notes": "Bootstrap cap from VBST to SW"},
+                {"from": "C3.1", "to_net": "VOUT", "notes": "C3, C4: output capacitors"},
+                {"from": "C3.2", "to_net": "GND"},
+                {"from": "C4.1", "to_net": "VOUT"},
+                {"from": "C4.2", "to_net": "GND"},
+                {"from": "U.VFB", "via": "R1", "to_net": "VOUT", "notes": "R1: feedback upper resistor"},
+                {"from": "U.VFB", "via": "R2", "to_net": "GND", "notes": "R2: feedback lower resistor"},
                 {"from": "U.GND", "to_net": "GND", "notes": "Power ground — kelvin sense to output cap GND"}
             ],
-            "design_notes": "Layout is critical: keep input caps close to VIN/GND pins, keep SW trace short and wide (high di/dt), keep feedback divider close to FB pin away from SW node. Ground plane under inductor improves EMI. Calculate passives from datasheet — do NOT guess values.",
+            "design_notes": "C1-C5 and R1-R2 in the connections count each prefix's parts in component-list order; apply_template numbers them from the schematic's next free reference. Layout is critical: keep input caps close to VIN/GND pins, keep SW trace short and wide (high di/dt), keep feedback divider close to FB pin away from SW node. Ground plane under inductor improves EMI. Calculate passives from datasheet — do NOT guess values.",
             "references": ["TI SLVA477: Application Note for TPS563200"]
         }),
     ]
@@ -273,7 +293,12 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         tool!(
             "apply_template",
             "Instantiate a reference circuit template into the current schematic. Places components \
-             in a column, then wires resolvable connection-map entries with short labelled stubs. \
+             in a column from position_x/position_y and, when the sheet's drawing area is known, \
+             continues in new columns to the right before the frame's bottom or the title block; \
+             a template that still cannot fit inside the frame, with room for its labels, is \
+             refused as plan_blocked before anything is written. An unreadable drawing area is \
+             named in drawing_area_unavailable and leaves one unbounded column. Then wires \
+             resolvable connection-map entries with short labelled stubs. \
              net_mappings renames template nets. Inspect connections_made, connections_unresolved \
              and unconnected_pins; unresolved pins still need wiring or no-connect flags. \
              connections_to_wire is a deprecated copy of the map, not outstanding work. \
@@ -507,9 +532,10 @@ async fn handle_apply_template(
     let mut ref_counters: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
 
-    // Place components in a column layout
-    let spacing_y = 15.24; // mm, on the 1.27 mm schematic grid
-    let mut previous_bottom: Option<f64> = None;
+    // Place each part at the base first, to learn its extent around its origin.
+    let mut extents = Vec::new();
+    let mut origin = (base_x, base_y);
+    let mut candidate = None;
     for comp in components.iter() {
         let ref_prefix = comp["ref_prefix"].as_str().unwrap_or("U");
         let lib_id = comp["lib_id"].as_str().unwrap_or("Device:R");
@@ -524,15 +550,13 @@ async fn handle_apply_template(
             let reference = format!("{}{}", ref_prefix, counter);
             *counter += 1;
 
-            let x = base_x;
-            let y = base_y + (placed.len() as f64) * spacing_y;
             let placement = match crate::tools::sch_components::place_one_component(
                 &mut sch,
                 &context.instance_paths,
                 &context.project_name,
                 lib_id,
-                x,
-                y,
+                base_x,
+                base_y,
                 None,
                 None,
                 Some(&reference),
@@ -547,47 +571,46 @@ async fn handle_apply_template(
                 Ok(placement) => placement,
                 Err(error) => return Ok(error),
             };
-            // Leave room for stubs even after a tall IC. A fixed pitch put
-            // the following passive inside the IC's drawing (#89).
             let tree = copperpour_sexp::parse_sexp(&sch.to_source())?;
-            let instances = copperpour_sexp::schematic::extract_symbol_instances(&tree);
             let libraries = tree
                 .find("lib_symbols")
                 .map(|node| node.find_all("symbol"))
                 .unwrap_or_default();
-            let bounds = instances
-                .iter()
-                .find(|instance| instance.uuid.as_deref() == Some(placement.uuid.as_str()))
-                .and_then(|instance| {
-                    copperpour_sexp::schematic::find_lib_symbol(&libraries, instance).and_then(
-                        |symbol| {
-                            copperpour_sexp::schematic::symbol_bounds_for_instance(symbol, instance)
-                        },
-                    )
+            let bounds = tree
+                .find_all("symbol")
+                .into_iter()
+                .find(|node| node.find_str("uuid") == Some(placement.uuid.as_str()))
+                .and_then(|node| {
+                    let instance = symbol_instance(node)?;
+                    let lib = find_lib_symbol(&libraries, &instance);
+                    let body = lib.and_then(|symbol| symbol_bounds_for_instance(symbol, &instance));
+                    let fields = node
+                        .find_all("property")
+                        .into_iter()
+                        .filter_map(|property| {
+                            symbol_field_extent(property, &instance, lib)
+                                .ok()
+                                .flatten()
+                                .map(|extent| extent.bounds)
+                        });
+                    body.into_iter().chain(fields).reduce(|mut bounds, next| {
+                        bounds.include(next.min_x, next.min_y);
+                        bounds.include(next.max_x, next.max_y);
+                        bounds
+                    })
                 });
-            let (x, mut y) = sch
+            let (x, y) = sch
                 .symbols
                 .iter()
                 .find(|symbol| symbol.uuid == placement.uuid)
                 .expect("just placed symbol")
                 .position();
-            if let Some(bounds) = bounds {
-                let shift = previous_bottom.map_or(0.0, |bottom| {
-                    ((bottom + 10.16 - bounds.min_y).max(0.0) / 1.27).ceil() * 1.27
-                });
-                if shift > 0.0 {
-                    let symbol = sch
-                        .symbols
-                        .iter_mut()
-                        .find(|symbol| symbol.uuid == placement.uuid)
-                        .expect("just placed symbol");
-                    symbol.translate(0.0, shift);
-                    y = symbol.at.y;
-                }
-                previous_bottom = Some(bounds.max_y + shift);
-            }
+            extents.push(bounds.map_or((0.0, 0.0, 0.0, 0.0), |b| {
+                (b.min_x - x, b.min_y - y, b.max_x - x, b.max_y - y)
+            }));
+            candidate = Some(tree);
+            origin = (x, y);
             placed_targets.push((placement.uuid, reference.clone()));
-
             placed.push(json!({
                 "reference": reference,
                 "lib_id": lib_id,
@@ -598,6 +621,51 @@ async fn handle_apply_template(
 
             debug!(target: "copperpour_core::tools::templates", reference = %reference, lib_id = %lib_id, value = %value, "Placed template component");
         }
+    }
+
+    // Then spread them over the sheet's drawing area (#89). Nothing is
+    // written yet, so a template that cannot fit is refused intact.
+    let area = crate::tools::schematic_drawing_area(&sch_path, &before_tree);
+    let room = candidate.as_ref().map_or(LABEL_ROOM, |tree| {
+        let plan = plan_template_connections(tree, &tmpl, &net_mappings, ref_start);
+        label_room(plan.nets.keys().map(String::as_str))
+    });
+    let spots = match template_layout(&extents, origin, area.ok(), room) {
+        Ok(spots) => spots,
+        Err((index, edge)) => {
+            let part = &placed[index];
+            let advice = if matches!(edge, "left edge" | "top edge") {
+                "Move the template away from that edge"
+            } else {
+                "Move the template away from that edge, use a larger page, or apply it on a \
+                 sheet of its own"
+            };
+            let message = format!(
+                "apply_template wrote nothing: placed from ({}, {}), the template's {} parts \
+                 and their wiring labels do not fit inside the sheet's drawing frame clear of \
+                 its title block; {} ({}) would come too close to the frame's {edge}. \
+                 {advice}.",
+                origin.0,
+                origin.1,
+                placed.len(),
+                part["reference"].as_str().unwrap_or_default(),
+                part["lib_id"].as_str().unwrap_or_default(),
+            );
+            return Ok(CallToolResult::error_kind(
+                ToolErrorKind::PlanBlocked {
+                    operation: "apply_template".into(),
+                    reasons: vec![message.clone()],
+                },
+                message,
+            ));
+        }
+    };
+    for ((uuid, _), (x, y)) in placed_targets.iter().zip(spots) {
+        sch.symbols
+            .iter_mut()
+            .find(|symbol| symbol.uuid == *uuid)
+            .expect("just placed symbol")
+            .translate(x - origin.0, y - origin.1);
     }
 
     // The editor's overwrite is an atomic compare-and-swap against the exact
@@ -711,6 +779,9 @@ async fn handle_apply_template(
         "design_notes": tmpl["design_notes"],
         "next_steps": "The reported connections were wired. Inspect unresolved entries and unconnected pins; do not wire the deprecated connections_to_wire guide again.",
     });
+    if let Err(reason) = area {
+        response["drawing_area_unavailable"] = json!(reason);
+    }
     if !response["connections_unresolved"]
         .as_array()
         .is_some_and(Vec::is_empty)
@@ -804,30 +875,32 @@ fn resolve_template_endpoint(
     }
 }
 
-/// Connect the placed template parts as its connection map says.
+struct TemplateWiringPlan {
+    pins: std::collections::HashMap<String, Vec<(String, String)>>,
+    nets: std::collections::BTreeMap<String, Vec<TemplatePin>>,
+    made: Vec<serde_json::Value>,
+    unresolved: Vec<serde_json::Value>,
+}
+
+/// Resolve the template's connection map before measuring or writing its labels.
 ///
 /// Entries take four shapes: `from` a pin `to_net` a net; `from` a pin `via` a
 /// two-pin part (pin 1 on the `from` side, pin 2 on `to_net`); `from` a pin
 /// `to` another pin; and `from` an outside signal (no `.`) `to` a pin. Nets go
 /// through `net_mappings`; a net between two template pins is named after
-/// the first pin number, such as `J1_A5`. Each net is drawn with
-/// [`handle_batch_connect_to_net`](crate::tools::sch_batch::handle_batch_connect_to_net):
-/// a 2.54 mm stub and a label per pin.
-async fn wire_template_connections(
-    sch_path: &std::path::Path,
+/// the first pin number, such as `J1_A5`.
+fn plan_template_connections(
+    tree: &copperpour_sexp::SexpNode,
     tmpl: &serde_json::Value,
     net_mappings: &std::collections::HashMap<String, String>,
     ref_start: usize,
-    existing_nets: &std::collections::HashSet<String>,
-    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
-) -> anyhow::Result<TemplateWiring> {
+) -> TemplateWiringPlan {
     use std::collections::{BTreeMap, HashMap, HashSet};
 
     let references = template_references(tmpl, ref_start);
     let placed: HashSet<&String> = references.values().collect();
-    let (_, tree) = copperpour_sexp::schematic::read_schematic(sch_path)?;
     let mut pins: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    for (instance, instance_pins) in crate::tools::placed_pins_by_reference(&tree) {
+    for (instance, instance_pins) in crate::tools::placed_pins_by_reference(tree) {
         if placed.contains(&instance.reference) {
             pins.entry(instance.reference.clone()).or_default().extend(
                 instance_pins
@@ -938,6 +1011,32 @@ async fn wire_template_connections(
             }
         });
     }
+    TemplateWiringPlan {
+        pins,
+        nets,
+        made,
+        unresolved,
+    }
+}
+
+/// Draw the saved template's connections with a 2.54 mm stub and a label per pin.
+async fn wire_template_connections(
+    sch_path: &std::path::Path,
+    tmpl: &serde_json::Value,
+    net_mappings: &std::collections::HashMap<String, String>,
+    ref_start: usize,
+    existing_nets: &std::collections::HashSet<String>,
+    ctx: &ToolContext<impl crate::tools::ContextFlavor>,
+) -> anyhow::Result<TemplateWiring> {
+    use std::collections::{HashMap, HashSet};
+
+    let (_, tree) = copperpour_sexp::schematic::read_schematic(sch_path)?;
+    let TemplateWiringPlan {
+        pins,
+        mut nets,
+        mut made,
+        mut unresolved,
+    } = plan_template_connections(&tree, tmpl, net_mappings, ref_start);
     let mut wired: HashMap<TemplatePin, String> = HashMap::new();
     let mut wiring_errors: Vec<String> = Vec::new();
     let mut written_nets: Vec<String> = Vec::new();
@@ -1167,6 +1266,84 @@ async fn handle_list_categories(
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
+/// Room beyond a part's pins for a 2.54 mm stub and a short label such as
+/// `VCC_3V3`; the least [`label_room`] gives.
+const LABEL_ROOM: f64 = 12.7;
+/// Vertical space between parts in a column, for the stubs and labels of
+/// pins that face each other.
+const ROW_GAP: f64 = 10.16;
+
+/// Room beside a part for a stub and the widest of `nets`' labels, as KiCad
+/// draws a net label at the default 1.27 mm size; at least [`LABEL_ROOM`].
+fn label_room<'a>(nets: impl Iterator<Item = &'a str>) -> f64 {
+    nets.filter_map(|net| {
+        let label = copperpour_sexp::parse_sexp(&format!(
+            "(label {} (at 0 0 0) (effects (font (size 1.27 1.27)) (justify left bottom)))",
+            copperpour_sexp::title_block::quote(net)
+        ))
+        .ok()?;
+        let extent = copperpour_sexp::text_bounds::label_extent(
+            &label,
+            copperpour_sexp::schematic::LabelKind::NetLabel,
+        )?;
+        Some(2.54 + extent.bounds.max_x - extent.bounds.min_x)
+    })
+    .fold(LABEL_ROOM, f64::max)
+}
+
+/// Origins for parts whose bounds around their own origin are `extents`: a
+/// column down from `origin`, continued in a new column to the right, level
+/// with the first part's top, where the next part would reach the frame's
+/// bottom or the title block. Labels run sideways, so each part keeps `room`
+/// beside it and [`LABEL_ROOM`] above and below, inside the frame and clear of
+/// the title block. `Err` is the first part that cannot fit and the frame edge
+/// it would come too close to; an unknown `area` leaves the column unbounded.
+fn template_layout(
+    extents: &[copperpour_sexp::bounds::Bbox],
+    origin: (f64, f64),
+    area: Option<copperpour_sexp::drawing_sheet::DrawingArea>,
+    room: f64,
+) -> Result<Vec<(f64, f64)>, (usize, &'static str)> {
+    let grid = |v: f64| ((v / 1.27) - 1e-6).ceil() * 1.27;
+    let top_edge = origin.1 + extents.first().map_or(0.0, |e| e.1);
+    let (mut x, mut bottom, mut right) = (origin.0, None::<f64>, f64::NEG_INFINITY);
+    let mut spots = Vec::new();
+    for (index, &(min_x, min_y, max_x, max_y)) in extents.iter().enumerate() {
+        let mut y = bottom.map_or(origin.1, |bottom| grid(bottom + ROW_GAP - min_y));
+        if let Some(area) = area {
+            let (left, top, frame_right, frame_bottom) = area.frame;
+            let title = area.title_block;
+            let floor = |x: f64| {
+                if x + max_x + room > title.0 {
+                    title.1 - LABEL_ROOM
+                } else {
+                    frame_bottom - LABEL_ROOM
+                }
+            };
+            if bottom.is_some() && y + max_y > floor(x) {
+                let reach = extents[index..].iter().map(|e| e.0).fold(0.0, f64::min);
+                x = grid(right + 2.0 * room - reach);
+                y = grid(top_edge - min_y);
+            }
+            let crossed = [
+                (x + min_x < left + room, "left edge"),
+                (x + max_x > frame_right - room, "right edge"),
+                (y + min_y < top + LABEL_ROOM, "top edge"),
+                (y + max_y > floor(x), "bottom edge or title block"),
+            ]
+            .into_iter()
+            .find(|(crossed, _)| *crossed);
+            if let Some((_, edge)) = crossed {
+                return Err((index, edge));
+            }
+        }
+        bottom = Some(y + max_y);
+        right = right.max(x + max_x);
+        spots.push((x, y));
+    }
+    Ok(spots)
+}
+
 /// Find the next available reference number by scanning existing references in the schematic.
 fn find_next_ref_number(content: &str) -> usize {
     let mut max_ref = 0usize;
@@ -1200,7 +1377,6 @@ mod tests {
     use super::*;
 
     use crate::tools::{ServerConfig, KICAD_ENV_LOCK};
-    use std::collections::BTreeSet;
     use std::path::Path;
     use std::sync::Arc;
 
@@ -1963,7 +2139,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let result = handle_apply_template(&json!({"schematic":schematic,"template_id":"test_repeated_names","position_x":230.0,"position_y":101.6}), &ctx).await.unwrap();
+        let result = handle_apply_template(&json!({"schematic":schematic,"template_id":"test_repeated_names","position_x":230.0,"position_y":76.2}), &ctx).await.unwrap();
         assert!(!result.is_error, "{result:?}");
         let body: serde_json::Value =
             serde_json::from_str(&crate::tools::sch_batch::error_text(&result)).unwrap();
@@ -2590,50 +2766,18 @@ mod tests {
         assert_eq!(std::fs::read(&schematic).unwrap(), before);
     }
 
-    /// Every name a pin answers to: its number, its name and its alternate
-    /// functions (`(alternate "SYS_JTMS-SWDIO" …)`).
-    fn pin_names(symbol: &copperpour_schematic_editor::sexp::SexpNode, out: &mut BTreeSet<String>) {
-        for child in symbol.args() {
-            if child.tag() == Some("pin") {
-                for tag in ["name", "number", "alternate"] {
-                    for node in child.find_all(tag) {
-                        if let Some(value) = node.value() {
-                            out.insert(value.to_string());
-                        }
-                    }
-                }
-            } else {
-                pin_names(child, out);
-            }
+    /// The bundled templates are complete reference circuits (#89, #783):
+    /// every symbol and map entry resolves on the installed KiCad library,
+    /// every pin the circuit uses is wired, and from the default
+    /// position the parts and labels fit a blank A4 sheet clear of its title
+    /// block. Skips when no KiCad symbol library is installed.
+    #[tokio::test]
+    async fn builtin_templates_apply_complete_inside_an_a4_frame() {
+        if !in_isolated_home(
+            "tools::templates::tests::builtin_templates_apply_complete_inside_an_a4_frame",
+        ) {
+            return;
         }
-    }
-
-    /// `"U.VIN"` → (`"U"`, `None`, `"VIN"`); `"C2.1"` → (`"C"`, `Some(2)`, `"1"`).
-    /// Endpoints without a pin (`"GPIO"`) are not pin references.
-    fn split_endpoint(endpoint: &str) -> Option<(&str, Option<usize>, &str)> {
-        let (designator, pin) = endpoint.split_once('.')?;
-        let digits = designator.trim_start_matches(|c: char| c.is_ascii_alphabetic());
-        let prefix = &designator[..designator.len() - digits.len()];
-        let index = if digits.is_empty() {
-            None
-        } else {
-            Some(digits.parse().ok()?)
-        };
-        Some((prefix, index, pin))
-    }
-
-    /// The bundled templates name real KiCad symbols and real pins (#783).
-    ///
-    /// Templates are hand-written JSON that nothing compiles: `Conn_ARM_SWD_10`
-    /// and `USB_C_Receptacle_USB2.0` are not in KiCad 10's library, so
-    /// `apply_template` refused both templates outright, and maps such as
-    /// `U.VIN` on AMS1117 (whose pins are `VI`/`VO`) sent the agent to pins
-    /// that do not exist. Checked against the installed library, so the next
-    /// KiCad rename fails here rather than in a user's schematic. Skips when
-    /// no KiCad symbol library is installed.
-    #[test]
-    fn builtin_templates_name_symbols_and_pins_that_exist_in_kicad() {
-        let _guard = KICAD_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if crate::tools::find_kicad_library_dirs("symbols").is_empty() {
             // The E2E workflow installs KiCad and exports KICAD_CLI; a skip
             // there would mean the check never runs anywhere.
@@ -2644,64 +2788,243 @@ mod tests {
             eprintln!("skipped: no installed KiCad symbol library");
             return;
         }
-        let source = crate::tools::library::KiCadSymbolSource::new(None);
+        let ctx = test_ctx();
         let mut problems = Vec::new();
-
         for template in builtin_templates() {
             let id = template["id"].as_str().unwrap();
-            // Expand quantities so `C2` means the template's second capacitor.
-            let mut parts: Vec<(String, String, BTreeSet<String>)> = Vec::new();
-            for component in template["components"].as_array().unwrap() {
-                let prefix = component["ref_prefix"].as_str().unwrap().to_string();
-                let lib_id = component["lib_id"].as_str().unwrap().to_string();
-                let mut pins = BTreeSet::new();
-                match copperpour_schematic_editor::library::resolve_lib_symbol_flattened_node(
-                    &lib_id, &source,
-                ) {
-                    Some(symbol) => {
-                        pin_names(&symbol, &mut pins);
-                        if pins.is_empty() {
-                            problems.push(format!("{id}: read no pins from {lib_id}"));
-                        }
-                    }
-                    None => problems.push(format!("{id}: {lib_id} is not in the KiCad library")),
-                }
-                for _ in 0..component["quantity"].as_u64().unwrap_or(1) {
-                    parts.push((prefix.clone(), lib_id.clone(), pins.clone()));
+            let dir = tempfile::tempdir().unwrap();
+            let created = call_registered(
+                crate::tools::project::tools(),
+                "create_project",
+                json!({"path": dir.path(), "name": "a4"}),
+                ctx.clone(),
+            )
+            .await;
+            assert!(!created.is_error, "{created:?}");
+            let schematic = dir.path().join("a4.kicad_sch");
+            let result =
+                handle_apply_template(&json!({"schematic": schematic, "template_id": id}), &ctx)
+                    .await
+                    .unwrap();
+            let text = crate::tools::sch_batch::error_text(&result);
+            if result.is_error {
+                problems.push(format!("{id}: {text}"));
+                continue;
+            }
+            let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for entry in body["connections_unresolved"].as_array().unwrap() {
+                problems.push(format!("{id}: unresolved {entry}"));
+            }
+            // Only pins the circuit leaves open: USB-C SBU and shield and the
+            // LDO's NC pin. The MCU and debug header have too many spare pins
+            // to list, so their pins are not checked here.
+            let open = |pin: &str| match id {
+                "usb_c_5v_sink" => ["J1.A8", "J1.B8", "J1.SH"].contains(&pin),
+                "ldo_3v3" => pin == "U1.4",
+                "stm32_minimal" => pin.starts_with("U1.") || pin.starts_with("J1."),
+                _ => false,
+            };
+            // The buck's switch node keeps its name from before C5 was mapped.
+            for entry in body["connections_made"].as_array().unwrap() {
+                let net = entry["net"].as_str().unwrap();
+                if id == "buck_converter" && net.starts_with('C') {
+                    problems.push(format!("{id}: switch node renamed {net}"));
                 }
             }
-
-            for connection in template["connections"].as_array().unwrap() {
-                for key in ["from", "to"] {
-                    let Some(endpoint) = connection[key].as_str() else {
-                        continue;
-                    };
-                    let Some((prefix, index, pin)) = split_endpoint(endpoint) else {
-                        continue;
-                    };
-                    let candidates: Vec<_> = parts.iter().filter(|p| p.0 == prefix).collect();
-                    let part = match index {
-                        Some(n) => candidates.get(n.wrapping_sub(1)).copied(),
-                        None if candidates.iter().all(|p| p.1 == candidates[0].1) => {
-                            candidates.first().copied()
-                        }
-                        None => None,
-                    };
-                    match part {
-                        None => problems.push(format!("{id}: {endpoint} names no single part")),
-                        Some((_, lib_id, pins)) if !pins.is_empty() && !pins.contains(pin) => {
-                            problems.push(format!("{id}: {endpoint} — {lib_id} has no pin {pin}"))
-                        }
-                        Some(_) => {}
-                    }
+            for pin in body["unconnected_pins"].as_array().unwrap() {
+                let pin = pin.as_str().unwrap();
+                if !open(pin) {
+                    problems.push(format!("{id}: {pin} is not wired"));
                 }
+            }
+            let fit = call_registered(
+                copperpour_tools_schematic::tools::sch_readability::tools(),
+                "check_schematic_page_fit",
+                json!({"schematic": schematic}),
+                ctx.clone(),
+            )
+            .await;
+            let fit: serde_json::Value =
+                serde_json::from_str(&crate::tools::sch_batch::error_text(&fit)).unwrap();
+            if fit["fits"] != true {
+                problems.push(format!("{id}: does not fit A4: {fit}"));
             }
         }
-
         assert!(
             problems.is_empty(),
-            "templates disagree with the KiCad library:\n  {}",
+            "bundled templates are incomplete:\n  {}",
             problems.join("\n  ")
         );
+    }
+
+    /// Twenty resistors from the default position overrun A4's frame as one
+    /// column. They continue in columns to the right, shorter where a column
+    /// reaches the title block, so the saved sheet fits (#89).
+    #[tokio::test]
+    async fn apply_template_wraps_columns_inside_the_frame_and_clear_of_the_title_block() {
+        if !in_isolated_home(
+            "tools::templates::tests::apply_template_wraps_columns_inside_the_frame_and_clear_of_the_title_block",
+        ) {
+            return;
+        }
+        let (_dir, schematic) = wiring_fixture();
+        write_many_resistors();
+        let ctx = test_ctx();
+        let result = handle_apply_template(
+            &json!({"schematic": schematic, "template_id": "test_many_resistors"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(&crate::tools::sch_batch::error_text(&result)).unwrap();
+        assert!(!result.is_error, "{body}");
+        assert_eq!(body["components_placed"].as_array().unwrap().len(), 20);
+        assert!(body.get("drawing_area_unavailable").is_none(), "{body}");
+        // Left of the title block, the first column runs below its top (y=166).
+        let placed = body["components_placed"].as_array().unwrap();
+        assert!(
+            placed
+                .iter()
+                .any(|part| part["y"].as_f64().unwrap() > 166.0),
+            "{body}"
+        );
+        // The description promises what this test and the refusal test show.
+        let description = tools::<crate::tools::Standalone>()
+            .into_iter()
+            .find(|tool| tool.name == "apply_template")
+            .unwrap()
+            .description;
+        for promise in [
+            "new columns to the right",
+            "refused as plan_blocked",
+            "wires",
+        ] {
+            assert!(description.contains(promise), "{description}");
+        }
+        let fit = call_registered(
+            copperpour_tools_schematic::tools::sch_readability::tools(),
+            "check_schematic_page_fit",
+            json!({"schematic": schematic}),
+            ctx,
+        )
+        .await;
+        let fit: serde_json::Value =
+            serde_json::from_str(&crate::tools::sch_batch::error_text(&fit)).unwrap();
+        assert_eq!(fit["fits"], true, "{fit}");
+    }
+
+    #[tokio::test]
+    async fn apply_template_reserves_room_for_generated_labels_and_visible_fields() {
+        if !in_isolated_home(
+            "tools::templates::tests::apply_template_reserves_room_for_generated_labels_and_visible_fields",
+        ) {
+            return;
+        }
+        let (_dir, schematic) = wiring_fixture();
+        let before = std::fs::read(&schematic).unwrap();
+        std::fs::write(
+            user_templates_dir().unwrap().join("joined_resistors.json"),
+            serde_json::to_vec(&json!({
+                "id": "test_joined_resistors",
+                "components": [{"ref_prefix": "R", "lib_id": "Device:R", "quantity": 2}],
+                "connections": [{"from": "R1.1", "to": "R2.1"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            user_templates_dir()
+                .unwrap()
+                .join("precision_resistor.json"),
+            serde_json::to_vec(&json!({
+                "id": "test_precision_resistor",
+                "components": [{"ref_prefix": "R", "lib_id": "Device:R",
+                    "value": "10k 0.1% 25ppm 0.125W thin-film AEC-Q200"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let handler = crate::test_handler(ServerConfig {
+            eager_toolsets: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        for (template, x, y, ref_start, expected) in [
+            (
+                "test_joined_resistors",
+                267.97,
+                100.33,
+                1000000000,
+                "R1000000000 (Device:R) would come too close to the frame's right edge",
+            ),
+            (
+                "test_precision_resistor",
+                100.33,
+                29.21,
+                100,
+                "R100 (Device:R) would come too close to the frame's top edge",
+            ),
+        ] {
+            let body = served_refusal(
+                &handler,
+                "apply_template",
+                json!({"schematic": schematic, "template_id": template,
+                    "position_x": x, "position_y": y, "ref_start": ref_start}),
+            )
+            .await;
+            assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+            assert!(
+                body["message"].as_str().unwrap().contains(expected),
+                "{body}"
+            );
+            assert_eq!(std::fs::read(&schematic).unwrap(), before);
+        }
+    }
+
+    /// On a page whose drawing area cannot be read, such as a `User` size,
+    /// the parts stay in one unbounded column and the reply says why.
+    #[tokio::test]
+    async fn apply_template_discloses_an_unknown_drawing_area() {
+        if !in_isolated_home(
+            "tools::templates::tests::apply_template_discloses_an_unknown_drawing_area",
+        ) {
+            return;
+        }
+        let (_dir, schematic) = wiring_fixture();
+        let source = std::fs::read_to_string(&schematic).unwrap();
+        let user = source.replacen("(paper \"A4\")", "(paper \"User\" 297 210)", 1);
+        assert_ne!(user, source);
+        std::fs::write(&schematic, user).unwrap();
+        write_many_resistors();
+        let result = handle_apply_template(
+            &json!({"schematic": schematic, "template_id": "test_many_resistors"}),
+            &test_ctx(),
+        )
+        .await
+        .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(&crate::tools::sch_batch::error_text(&result)).unwrap();
+        assert!(!result.is_error, "{body}");
+        assert_eq!(body["drawing_area_unavailable"], "unsupported_paper_size");
+        let placed = body["components_placed"].as_array().unwrap();
+        assert_eq!(placed.len(), 20);
+        assert!(
+            placed.iter().all(|part| part["x"] == placed[0]["x"]),
+            "{body}"
+        );
+    }
+
+    /// Run only inside [`in_isolated_home`], since it writes a user template.
+    fn write_many_resistors() {
+        std::fs::write(
+            user_templates_dir().unwrap().join("many_resistors.json"),
+            serde_json::to_vec(&json!({"id": "test_many_resistors", "components": [
+                {"ref_prefix": "R", "lib_id": "Device:R", "value": "1k", "quantity": 20}
+            ], "connections": []}))
+            .unwrap(),
+        )
+        .unwrap();
     }
 }

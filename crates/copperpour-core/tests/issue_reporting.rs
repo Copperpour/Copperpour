@@ -2675,6 +2675,86 @@ async fn set_footprint_rule_areas_refusals_add_no_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+/// #89: a template placed where its parts cannot fit inside the sheet's
+/// drawing frame is an expected refusal, made before anything is written,
+/// so with capture active it files no report.
+#[tokio::test]
+async fn apply_template_page_fit_refusal_adds_no_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let sheet = dir.path().join("pullups.kicad_sch");
+    for (source, destination) in [
+        ("template_wiring_kicad10.kicad_sch", &sheet),
+        (
+            "template_wiring_kicad10.kicad_pro",
+            &sheet.with_extension("kicad_pro"),
+        ),
+    ] {
+        std::fs::copy(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(source),
+            destination,
+        )
+        .unwrap();
+    }
+    let before = std::fs::read(&sheet).unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "templates"})).await;
+    assert!(!is_error, "{body}");
+
+    // By each edge of the A4 frame; the last fits with the template's own
+    // net names, but a long mapped name needs more room for its label.
+    for (x, y, mappings, edge) in [
+        (20.32, 100.33, json!({}), "left edge"),
+        (274.32, 100.33, json!({}), "right edge"),
+        (100.33, 25.4, json!({}), "top edge"),
+        (100.33, 182.88, json!({}), "bottom edge or title block"),
+        (
+            264.16,
+            100.33,
+            json!({"SDA": "I2C_EXTERNAL_SENSOR_SDA"}),
+            "right edge",
+        ),
+    ] {
+        let (is_error, body) = call_tool(
+            &handler,
+            "apply_template",
+            json!({"schematic": sheet, "template_id": "i2c_pullups",
+                "position_x": x, "position_y": y, "net_mappings": mappings}),
+        )
+        .await;
+        assert!(is_error, "{body}");
+        assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+        assert_eq!(body["error"]["operation"], "apply_template", "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("apply_template wrote nothing:")
+                && message.contains(&format!(
+                    "R3 (Device:R) would come too close to the frame's {edge}."
+                )),
+            "{body}"
+        );
+        // A larger page moves only the right and bottom edges.
+        assert_eq!(
+            message.contains("use a larger page"),
+            !matches!(edge, "left edge" | "top edge"),
+            "{body}"
+        );
+        assert_eq!(body["error"]["reasons"], json!([message]), "{body}");
+        assert!(handler.issue_reporter().list_pending().is_empty(), "{body}");
+        assert_eq!(std::fs::read(&sheet).unwrap(), before, "({x}, {y})");
+    }
+    assert!(events.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn two_pin_power_symbol_refusal_names_explicit_lib_id() {
     let dir = tempfile::tempdir().unwrap();
