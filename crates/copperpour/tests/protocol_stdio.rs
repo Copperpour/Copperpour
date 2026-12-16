@@ -1869,7 +1869,7 @@ fn an_absent_user_configuration_reports_defaults_over_stdio() {
 /// The served binary compares installed guidance with its own bundle once per
 /// installed version and tells both the model and `get_installation_info`
 /// (#728). It writes only its record under `.copperpour`, and a second start
-/// with the same install neither rescans nor repeats the notice.
+/// with the same install does not repeat the notice.
 /// On Windows too: `COPPERPOUR_HOME` redirects the home the child reads, which
 /// `HOME` cannot do there (#1217).
 #[test]
@@ -1919,8 +1919,6 @@ fn a_legacy_guidance_marker_is_reported_on_the_first_start_only() {
     let result = p.call_tool("get_installation_info", json!({}));
     let guidance = &McpProcess::tool_body(&result)["guidance"];
     assert_eq!(guidance["claude"]["state"], "out_of_sync");
-    assert_eq!(guidance["claude"]["checked"], "earlier");
-    assert!(guidance["claude"].get("files").is_none(), "{guidance}");
     drop(p);
 
     for dir in [".claude", ".agents"] {
@@ -2009,7 +2007,6 @@ fn a_stale_guidance_check_record_rechecks_once_over_stdio() {
         copperpour_core::guidance::SESSION_RULES
     );
     let body = McpProcess::tool_body(&p.call_tool("get_installation_info", json!({})));
-    assert_eq!(body["guidance"]["claude"]["checked"], "earlier");
     assert_eq!(body["guidance"]["claude"]["state"], "out_of_sync");
     drop(p);
 
@@ -2127,6 +2124,47 @@ fn guidance_drift_notice_survives_idle_session_and_attaches_to_first_tool_call()
         loaded_again.get("guidance_notice").is_none(),
         "later session must stay quiet once the notice was delivered: {loaded_again}"
     );
+}
+
+/// `copperpour init` run while a server is up shows in that session's next
+/// `get_installation_info`, while the session keeps its one drift notice (#1599).
+#[cfg(unix)]
+#[test]
+fn get_installation_info_sees_init_run_during_the_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = || {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_copperpour"))
+            .args(["init", "--client", "claude"])
+            .env("HOME", tmp.path())
+            .env("COPPERPOUR_HOME", tmp.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "copperpour init failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    init();
+    std::fs::write(
+        tmp.path().join(".claude/skills/copperpour/SKILL.md"),
+        "local edit",
+    )
+    .unwrap();
+
+    let mut p = McpProcess::spawn_configured(Some(tmp.path()), true);
+    let before = McpProcess::tool_body(&p.call_tool("get_installation_info", json!({})));
+    assert_eq!(
+        before["guidance"]["claude"]["state"], "out_of_sync",
+        "{before}"
+    );
+    let notice = before["guidance_notice"].as_str().expect("drift notice");
+
+    init();
+    let after = McpProcess::tool_body(&p.call_tool("get_installation_info", json!({})));
+    assert_eq!(after["guidance"]["claude"]["state"], "current", "{after}");
+    assert_eq!(after["guidance"]["claude"]["checked"], "now");
+    assert_eq!(after["guidance_notice"], notice, "one notice per session");
 }
 
 /// Regression for #698 over real stdio: when built with a commit SHA,

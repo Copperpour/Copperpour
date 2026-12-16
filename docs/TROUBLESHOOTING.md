@@ -209,9 +209,11 @@ A session that exits after `initialize` without calling a tool does not consume
 the notice. Later starts with the same marker and embedded bundle read the
 record instead of rescanning and give no notice. Running `copperpour init`
 starts a new check; upgrading to a binary with an unchanged guidance bundle
-stays quiet. `get_installation_info` reports the result under `guidance`; its
-`checked` field is `now` for a scan in this process, with per-file detail, or
-`earlier` for a recorded state without it. `copperpour status` always scans and
+stays quiet. `get_installation_info` inspects the installed guidance again on
+each call and reports it under `guidance` with per-file detail (`checked` is
+`now`), so a fix such as `init` shows without restarting the server. The
+session keeps attaching the `guidance_notice` it started with even after such a
+fix; read `guidance` for the current state. `copperpour status` always scans and
 never modifies files. Run the reported `init` command to overwrite remaining
 `different` files (back up any edits you made first).
 

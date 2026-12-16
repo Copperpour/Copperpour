@@ -1633,7 +1633,8 @@ fn is_copperpour_executable(path: &str) -> bool {
 /// recorded on scan. Later processes with the same marker and bundle digest
 /// read the record, so guidance the user chose to keep is not reported on every
 /// start, while an upgraded binary whose skills, agents, or hook matchers
-/// changed re-checks once (#697). `copperpour status` still scans on demand.
+/// changed re-checks once (#697). `copperpour status` and
+/// `get_installation_info` (via `detail`) still scan on demand.
 pub struct InstalledGuidanceProbe {
     paths: InstallPaths,
     exe: String,
@@ -1720,7 +1721,6 @@ struct PendingGuidanceRecord {
 }
 
 struct GuidanceReading {
-    detail: serde_json::Value,
     notice: Option<String>,
     pending_records: Vec<PendingGuidanceRecord>,
 }
@@ -1752,10 +1752,6 @@ impl InstalledGuidanceProbe {
     }
 
     fn read(&self) -> GuidanceReading {
-        let mut detail = serde_json::json!({
-            "probe_status": "ok",
-            "bundle_version": self.bundle_version,
-        });
         let mut notices = Vec::new();
         let mut pending_records = Vec::new();
         for client in [InstallClient::Claude, InstallClient::Codex] {
@@ -1772,94 +1768,70 @@ impl InstalledGuidanceProbe {
                 && read_installed_manifest(client, &self.paths, marker.as_ref())
                     .is_some_and(|manifest| manifest.marker_advance_pending(marker.as_ref()));
             let pending = self.paths.pending_guidance(client).exists() || marker_advance_pending;
-            let cached = if pending {
-                None
-            } else {
-                recorded_state(&record, &key)
-            };
-            detail[client.id()] = match cached {
-                Some(state) => serde_json::json!({
-                    "state": state,
-                    "checked": "earlier",
-                    "marker": marker.as_ref().map(MarkerInfo::to_json),
-                }),
-                None => {
-                    let mut guidance = inspect_guidance(client, &self.paths, &self.exe);
-                    let needs_refresh = pending
-                        || match guidance.state() {
-                            GuidanceState::OutOfSync => true,
-                            GuidanceState::Current => read_installed_manifest(
-                                client,
-                                &self.paths,
-                                guidance.marker.as_ref(),
-                            )
+            if !pending && recorded_state(&record, &key).is_some() {
+                continue;
+            }
+            let mut guidance = inspect_guidance(client, &self.paths, &self.exe);
+            let needs_refresh = pending
+                || match guidance.state() {
+                    GuidanceState::OutOfSync => true,
+                    GuidanceState::Current => {
+                        read_installed_manifest(client, &self.paths, guidance.marker.as_ref())
                             .is_some_and(|manifest| {
                                 ownership_needs_refresh(client, &self.paths, &self.exe, &manifest)
-                            }),
-                            GuidanceState::NotInstalled => false,
-                        };
-                    let retry_needed = if needs_refresh {
-                        match refresh_owned_guidance(client, &self.paths, &self.exe, &mut guidance)
-                        {
-                            Ok(refresh) => {
-                                // This digest and the refreshed status were observed under the
-                                // same lock. A later write cannot relabel a pending notice.
-                                key = Self::checked_key(
-                                    guidance.marker.as_ref(),
-                                    digest,
-                                    refresh.ownership_digest.as_deref(),
-                                );
-                                if refresh.uncertain {
-                                    notices.push(GUIDANCE_UPDATE_UNCERTAIN.to_owned());
-                                }
-                                refresh.uncertain || refresh.failed
-                            }
-                            Err(error) => {
-                                tracing::warn!(
-                                    "could not refresh {client} native guidance: {error:#}"
-                                );
-                                true
-                            }
-                        }
-                    } else {
-                        // Status inspection takes no write lock. Cache only if the
-                        // ownership files still identify the same snapshot.
-                        let observed = guidance_manifest_digest(&manifest_path);
-                        key != Self::checked_key(
+                            })
+                    }
+                    GuidanceState::NotInstalled => false,
+                };
+            let retry_needed = if needs_refresh {
+                match refresh_owned_guidance(client, &self.paths, &self.exe, &mut guidance) {
+                    Ok(refresh) => {
+                        // This digest and the refreshed status were observed under the
+                        // same lock. A later write cannot relabel a pending notice.
+                        key = Self::checked_key(
                             guidance.marker.as_ref(),
                             digest,
-                            observed.as_deref(),
-                        )
-                    };
-                    let state = guidance.state();
-                    if let Some(notice) = guidance.notice() {
-                        notices.push(notice);
-                        // Defer recording an `out_of_sync` check until a
-                        // tool call consumes the notice (#722), so a
-                        // non-KiCad session that only runs `initialize`
-                        // does not silence the next session.
-                        if !retry_needed {
-                            pending_records.push(PendingGuidanceRecord {
-                                client,
-                                path: record,
-                                key,
-                                state,
-                            });
-                        }
-                    } else if !retry_needed && let Err(error) = record_state(&record, &key, state) {
-                        tracing::warn!(
-                            "could not record the {client} guidance check at {}: {error:#}",
-                            record.display()
+                            refresh.ownership_digest.as_deref(),
                         );
+                        if refresh.uncertain {
+                            notices.push(GUIDANCE_UPDATE_UNCERTAIN.to_owned());
+                        }
+                        refresh.uncertain || refresh.failed
                     }
-                    let mut entry = guidance.to_json();
-                    entry["checked"] = "now".into();
-                    entry
+                    Err(error) => {
+                        tracing::warn!("could not refresh {client} native guidance: {error:#}");
+                        true
+                    }
                 }
+            } else {
+                // Status inspection takes no write lock. Cache only if the
+                // ownership files still identify the same snapshot.
+                let observed = guidance_manifest_digest(&manifest_path);
+                key != Self::checked_key(guidance.marker.as_ref(), digest, observed.as_deref())
             };
+            let state = guidance.state();
+            if let Some(notice) = guidance.notice() {
+                notices.push(notice);
+                // Defer recording an `out_of_sync` check until a
+                // tool call consumes the notice (#722), so a
+                // non-KiCad session that only runs `initialize`
+                // does not silence the next session.
+                if !retry_needed {
+                    pending_records.push(PendingGuidanceRecord {
+                        client,
+                        path: record,
+                        key,
+                        state,
+                    });
+                }
+            } else if !retry_needed && let Err(error) = record_state(&record, &key, state) {
+                tracing::warn!(
+                    "could not record the {client} guidance check at {}: {error:#}",
+                    record.display()
+                );
+            }
         }
         GuidanceReading {
-            detail,
             notice: (!notices.is_empty()).then(|| notices.join("\n")),
             pending_records,
         }
@@ -1891,8 +1863,21 @@ impl InstalledGuidanceProbe {
 }
 
 impl copperpour_core::guidance::GuidanceProbe for InstalledGuidanceProbe {
+    /// Inspects again on every call, read-only, so a fix made while the server
+    /// runs (such as `copperpour init`) shows at once (#1599). The startup check
+    /// runs first because it may refresh owned guidance.
     fn detail(&self) -> serde_json::Value {
-        self.with_reading(|reading| reading.detail.clone())
+        self.with_reading(|_| ());
+        let mut detail = serde_json::json!({
+            "probe_status": "ok",
+            "bundle_version": self.bundle_version,
+        });
+        for client in [InstallClient::Claude, InstallClient::Codex] {
+            let mut entry = inspect_guidance(client, &self.paths, &self.exe).to_json();
+            entry["checked"] = "now".into();
+            detail[client.id()] = entry;
+        }
+        detail
     }
 
     fn peek_notice(&self) -> Option<String> {
@@ -3990,6 +3975,12 @@ mod tests {
         InstalledGuidanceProbe::at(test_paths(temp), this_exe())
     }
 
+    /// The state a start recorded under `.copperpour` for `client`.
+    fn recorded_check(paths: &InstallPaths, client: InstallClient) -> serde_json::Value {
+        let record = fs::read_to_string(paths.guidance_checked(client)).unwrap();
+        serde_json::from_str::<serde_json::Value>(&record).unwrap()["state"].clone()
+    }
+
     fn write_marker(path: PathBuf, version: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, version).unwrap();
@@ -4054,7 +4045,6 @@ mod tests {
         assert_eq!(notice.lines().count(), 1, "{notice}");
         assert!(notice.starts_with("Copperpour Claude guidance (installed by v0.2.2)"));
         assert_eq!(first.take_notice(), None, "one advisory per install");
-        assert_eq!(first.detail(), detail, "one scan per process");
 
         let expected_version = build_version_label();
         for (client, state, version, legacy) in [
@@ -4082,8 +4072,9 @@ mod tests {
         }
     }
 
-    /// A later start with the same install reads the record: no rescan, so
-    /// neither a customized file nor the recorded drift is reported again.
+    /// A later start with the same install reads the record and gives no
+    /// notice, while `get_installation_info` still reports the files as they
+    /// are (#1599).
     #[test]
     fn a_later_start_with_the_same_install_reuses_the_record_and_stays_quiet() {
         use copperpour_core::guidance::GuidanceProbe;
@@ -4104,17 +4095,10 @@ mod tests {
         let later = start(&temp);
         assert_eq!(later.take_notice(), None);
         let detail = later.detail();
-        for (client, state) in [("claude", "out_of_sync"), ("codex", "current")] {
-            assert_eq!(detail[client]["checked"], "earlier", "{client}");
-            assert_eq!(detail[client]["state"], state, "{client}");
-            assert!(detail[client].get("files").is_none(), "{client}: rescanned");
-        }
+        assert_eq!(detail["claude"]["state"], "out_of_sync");
         assert_eq!(detail["claude"]["marker"]["version"], "0.2.2");
-        assert_eq!(
-            inspect_guidance(InstallClient::Codex, &paths, &this_exe()).state(),
-            GuidanceState::OutOfSync,
-            "`copperpour status` still scans"
-        );
+        assert_eq!(detail["codex"]["state"], "out_of_sync");
+        assert_eq!(detail["codex"]["checked"], "now");
     }
 
     /// A new install marker is checked and reported once more, then quiet
@@ -4126,15 +4110,15 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let paths = test_paths(&temp);
         write_marker(paths.legacy_marker(), "0.2.2");
+        write_marker(paths.marker(InstallClient::Codex), "0.9.0");
         assert!(start(&temp).take_notice().is_some());
         assert_eq!(start(&temp).take_notice(), None);
 
         write_marker(paths.legacy_marker(), "0.2.3");
         let changed = start(&temp);
-        assert_eq!(changed.detail()["claude"]["checked"], "now");
-        assert_eq!(changed.detail()["codex"]["checked"], "earlier");
         let notice = changed.take_notice().unwrap();
         assert!(notice.starts_with("Copperpour Claude guidance (installed by v0.2.3)"));
+        assert!(!notice.contains("Copperpour Codex guidance"), "{notice}");
         assert_eq!(start(&temp).take_notice(), None);
 
         // A binary update with the same embedded bundle stays quiet.
@@ -4143,7 +4127,6 @@ mod tests {
             ..start(&temp)
         };
         assert_eq!(same_bundle.detail()["bundle_version"], "0.0.1");
-        assert_eq!(same_bundle.detail()["claude"]["checked"], "earlier");
         assert_eq!(same_bundle.take_notice(), None);
 
         // A binary update whose Claude bundle changed re-checks Claude once,
@@ -4154,17 +4137,15 @@ mod tests {
             bundle_digests: upgraded_digests.clone(),
             ..start(&temp)
         };
-        assert_eq!(upgraded_claude.detail()["claude"]["checked"], "now");
-        assert_eq!(upgraded_claude.detail()["codex"]["checked"], "earlier");
         let notice = upgraded_claude.take_notice().unwrap();
         assert!(notice.starts_with("Copperpour Claude guidance (installed by v0.2.3)"));
+        assert!(!notice.contains("Copperpour Codex guidance"), "{notice}");
 
         // A second start with that same upgraded bundle stays quiet.
         let upgraded_again = InstalledGuidanceProbe {
             bundle_digests: upgraded_digests,
             ..start(&temp)
         };
-        assert_eq!(upgraded_again.detail()["claude"]["checked"], "earlier");
         assert_eq!(upgraded_again.take_notice(), None);
     }
 
@@ -4184,8 +4165,6 @@ mod tests {
             bundle_digests: upgraded_digests.clone(),
             ..start(&temp)
         };
-        assert_eq!(upgraded.detail()["claude"]["checked"], "earlier");
-        assert_eq!(upgraded.detail()["codex"]["checked"], "now");
         let notice = upgraded.take_notice().unwrap();
         assert!(notice.starts_with("Copperpour Codex guidance (installed by v0.16.1)"));
         assert!(!notice.contains("Copperpour Claude guidance"));
@@ -4194,7 +4173,6 @@ mod tests {
             bundle_digests: upgraded_digests,
             ..start(&temp)
         };
-        assert_eq!(second.detail()["codex"]["checked"], "earlier");
         assert_eq!(second.take_notice(), None);
     }
 
@@ -4221,8 +4199,7 @@ mod tests {
 
         // Next process after an idle session still rescans Claude and offers the notice.
         let active = start(&temp);
-        assert_eq!(active.detail()["claude"]["checked"], "now");
-        assert_eq!(active.detail()["codex"]["checked"], "earlier");
+        assert_eq!(active.peek_notice().as_deref(), Some(peeked.as_str()));
         assert!(!paths.guidance_checked(InstallClient::Claude).exists());
         assert_eq!(active.take_notice().as_deref(), Some(peeked.as_str()));
         assert!(paths.guidance_checked(InstallClient::Claude).exists());
@@ -4230,7 +4207,6 @@ mod tests {
 
         // Once taken, a later process reuses the record and stays quiet.
         let later = start(&temp);
-        assert_eq!(later.detail()["claude"]["checked"], "earlier");
         assert_eq!(later.peek_notice(), None);
         assert_eq!(later.take_notice(), None);
     }
@@ -4347,8 +4323,8 @@ mod tests {
         assert_eq!(detail["claude"]["checked"], "now");
         assert_eq!(detail["claude"]["state"], "current");
         assert_eq!(detail["claude"]["marker"]["version"], build_version_label());
+        assert_eq!(recorded_check(&paths, InstallClient::Claude), "current");
         assert_eq!(reinstalled.take_notice(), None);
-        assert_eq!(start(&temp).detail()["claude"]["checked"], "earlier");
     }
 
     #[test]
@@ -4692,9 +4668,10 @@ mod tests {
             let after = inspect_guidance(client, &paths, &this_exe());
             assert_eq!(after.state(), GuidanceState::Current, "{client}");
 
-            // Next start uses the cached record and stays quiet.
+            // Next start uses the cached record and stays quiet, even about an
+            // edit a rescan would report.
+            fs::write(&managed_files(client, &paths)[0].path, "mine").unwrap();
             let later = start(&temp);
-            assert_eq!(later.detail()[&key]["checked"], "earlier", "{client}");
             assert_eq!(later.take_notice(), None, "{client}");
         }
     }
@@ -4867,7 +4844,7 @@ mod tests {
         fs::write(&file.path, "user edits").unwrap();
         assert!(start(&temp).take_notice().is_some());
         assert_eq!(start(&temp).detail()["codex"]["state"], "out_of_sync");
-        assert_eq!(start(&temp).detail()["codex"]["checked"], "earlier");
+        assert_eq!(recorded_check(&paths, client), "out_of_sync");
 
         fs::write(&file.path, file.content).unwrap();
         assert_eq!(
@@ -4875,9 +4852,8 @@ mod tests {
             "Native guidance ownership records updated."
         );
         assert_eq!(fs::read(paths.marker(client)).unwrap(), initial_marker);
-        let evidence = start(&temp).detail();
-        assert_eq!(evidence["codex"]["state"], "current");
-        assert_eq!(evidence["codex"]["checked"], "now");
+        assert_eq!(start(&temp).detail()["codex"]["state"], "current");
+        assert_eq!(recorded_check(&paths, client), "current", "rechecked");
     }
 
     #[test]
@@ -4966,7 +4942,7 @@ mod tests {
             manifest.files.remove(&key).unwrap();
             write_installed_manifest(client, &paths, &manifest).unwrap();
             assert_eq!(start(&temp).detail()["codex"]["state"], "current");
-            assert_eq!(start(&temp).detail()["codex"]["checked"], "earlier");
+            assert_eq!(recorded_check(&paths, client), "current");
             fs::remove_file(&file.path).unwrap();
 
             // Interrupt after publish and before persisting ownership, leaving
@@ -5008,8 +4984,7 @@ mod tests {
                 .unwrap()
                 .files
                 .contains_key(&key));
-            let detail = start(&temp).detail();
-            assert_eq!(detail["codex"]["checked"], "now");
+            start(&temp).detail();
             let stored = read_installed_manifest(client, &paths, Some(&marker)).unwrap();
             if matches!(intervention, "none" | "newer bundle") {
                 assert_eq!(stored.files[&key], sha256_hex(file.content.as_bytes()));
