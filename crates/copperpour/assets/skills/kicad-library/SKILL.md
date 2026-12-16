@@ -505,6 +505,9 @@ set_footprint_graphics(
   `delete`).
 - Selecting by item ID (`{item_id: "..."}` from `get_footprint_info`) targets one shape
   or user text on its existing layer (`replace` or `delete` only; `append` is refused).
+- Each item gives `type` and the fields the tool description lists for that type, in
+  millimetres with points as `{x, y}`. Every shape needs its stroke width. An item has no
+  `layer`: it goes on `selector.layer`, or on the replaced item's layer.
 - `append` preserves existing supported graphics on the selected layer.
 - `replace` replaces the selected graphic(s) in one atomic write.
 - `delete` removes the selected graphic(s).
@@ -533,8 +536,8 @@ set_footprint_graphics(
 ### Existing Footprint Metadata
 
 Use `set_footprint_metadata` to replace a footprint description, search tags,
-KiCad footprint attributes, or its Value text without changing pads, graphics,
-properties, groups, or 3D models.
+KiCad footprint attributes, net-tie pad groups, or its Value text without changing pads,
+graphics, properties, groups, or 3D models.
 
 ```text
 set_footprint_metadata(
@@ -553,6 +556,13 @@ set_footprint_metadata(
   in the response.
 - `exclude_from_pos_files` omits the footprint from pick-and-place output without
   implicitly adding `exclude_from_bom`.
+- `net_tie_pad_groups` makes the footprint a net tie, so its copper graphics may join
+  the pads of each group: `["1, 2"]` for two feed pads, one string per group with the
+  pad numbers separated by commas. It replaces every explicit group; an empty array
+  removes them. Add the pads first: a group naming a pad the footprint lacks, or a pad in
+  two groups, is refused. `get_footprint_info` lists the groups as `net_tie_pad_groups`.
+  An older footprint that is a net tie only by its "net tie" tags ties every pad until
+  upgraded: run `upgrade_library` on its `.pretty` directory with `dry_run: false` first.
 - `value` replaces only the Value field's text, for example after the footprint
   was renamed outside `rename_footprint` and kept its old Value. Its position,
   layer and effects stay; a footprint without a Value is refused.

@@ -230,7 +230,7 @@ pub fn read(
 
 /// The footprint children KiCad writes before its own margins
 /// (`PCB_IO_KICAD_SEXPR::format( const FOOTPRINT* )`, 10.0.8).
-const BEFORE_FOOTPRINT_MARGINS: &[&str] = &[
+pub(super) const BEFORE_FOOTPRINT_MARGINS: &[&str] = &[
     "version",
     "generator",
     "generator_version",
@@ -256,6 +256,30 @@ const BEFORE_FOOTPRINT_MARGINS: &[&str] = &[
 /// KiCad writes it: after the properties, path and sheet, before
 /// `clearance`, `zone_connect`, `attr` and the items.
 pub fn set_footprint_margin(source: String, margin: Margin, setting: &Setting) -> String {
+    let earlier = &Margin::ALL[..Margin::ALL.iter().position(|m| *m == margin).unwrap()];
+    let comes_before = |head: &str| {
+        BEFORE_FOOTPRINT_MARGINS.contains(&head)
+            || earlier
+                .iter()
+                .any(|earlier| earlier.footprint_tokens().contains(&head))
+    };
+    set_footprint_child(
+        source,
+        margin.footprint_tokens(),
+        comes_before,
+        setting.child(margin),
+    )
+}
+
+/// Replace the footprint's first child headed by one of `tokens` with
+/// `child` and delete the others, or, when it has none, insert `child` after
+/// the last child `comes_before` names. `None` deletes every such child.
+pub(super) fn set_footprint_child(
+    source: String,
+    tokens: &[&str],
+    comes_before: impl Fn(&str) -> bool,
+    child: Option<String>,
+) -> String {
     let children: Vec<(usize, usize, String)> = find_direct_child_blocks(&source, "footprint")
         .into_iter()
         .filter_map(|(start, end)| {
@@ -263,7 +287,6 @@ pub fn set_footprint_margin(source: String, margin: Margin, setting: &Setting) -
             Some((start, end, head))
         })
         .collect();
-    let tokens = margin.footprint_tokens();
     let existing: Vec<(usize, usize)> = children
         .iter()
         .filter(|(_, _, head)| tokens.contains(&head.as_str()))
@@ -278,7 +301,7 @@ pub fn set_footprint_margin(source: String, margin: Margin, setting: &Setting) -
     let delete = |edits: &mut Vec<SexpEdit>, &(start, end): &(usize, usize)| {
         edits.push(SexpEdit::delete(whitespace_before(start), end));
     };
-    match (setting.child(margin), existing.split_first()) {
+    match (child, existing.split_first()) {
         (Some(child), Some((&(start, end), rest))) => {
             edits.push(SexpEdit::replace(start, end, child));
             for range in rest {
@@ -286,13 +309,6 @@ pub fn set_footprint_margin(source: String, margin: Margin, setting: &Setting) -
             }
         }
         (Some(child), None) => {
-            let earlier = &Margin::ALL[..Margin::ALL.iter().position(|m| *m == margin).unwrap()];
-            let comes_before = |head: &str| {
-                BEFORE_FOOTPRINT_MARGINS.contains(&head)
-                    || earlier
-                        .iter()
-                        .any(|earlier| earlier.footprint_tokens().contains(&head))
-            };
             let anchor = children.iter().rfind(|(_, _, head)| comes_before(head));
             if let Some(&(start, end, _)) = anchor {
                 let separator = &source[whitespace_before(start)..start];

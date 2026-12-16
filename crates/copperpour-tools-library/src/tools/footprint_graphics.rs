@@ -98,7 +98,11 @@ fn graphics_schema() -> serde_json::Value {
     );
     let mut variants = shape_variants(&["none", "solid"]);
     variants.push(primitive_schema("text", text, &["type", "text", "at"]));
-    json!({ "type": "array", "items": { "oneOf": variants } })
+    json!({
+        "type": "array",
+        "description": "Items to write, each with type and the fields that type requires; no per-item layer (see the tool description)",
+        "items": { "oneOf": variants }
+    })
 }
 
 /// The primitive vocabulary, shared with `create_symbol` so the two domains
@@ -171,8 +175,14 @@ pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
         "Atomically append, replace, or delete graphical primitives in an existing \
          .kicad_mod footprint, selected by layer, by a single graphic's item_id (from \
          get_footprint_info), or by a single user text's exact text (replace and delete \
-         only for the last two). Each item's type is line, arc, rect, circle, poly or text; \
-         rect, circle and poly also require fill (none or solid). A text is written as a user \
+         only for the last two). Each graphics item gives its type and the fields that type \
+         requires, in millimetres, each point as {x, y}: line takes start, end and \
+         stroke_width_mm; arc start, mid, end and stroke_width_mm; rect start, end, \
+         stroke_width_mm and fill; circle center, radius_mm, stroke_width_mm and fill; poly \
+         points (at least three), stroke_width_mm and fill; text text and at, with optional \
+         rotation (degrees), font_size_mm ({height, width}) and thickness_mm. fill is none or \
+         solid. An item has no layer field: it goes on selector.layer, or on the layer of the \
+         graphic or text it replaces. A text is written as a user \
          text (fp_text user) with a new UUID, mirrored on a back layer. To move or change a \
          user text, replace it with one text item, selected by item_id or, for one without \
          an ID as in KiCad's own library footprints, by selector.text. If several user texts \
@@ -2023,6 +2033,15 @@ mod tests {
                 json!(["type", "text", "at"]),
             ]
         );
+        // #1466: the description names each type's fields, and where the
+        // layer comes from, since an item has none.
+        for named in [
+            "line takes start, end and stroke_width_mm",
+            "circle center, radius_mm, stroke_width_mm and fill",
+            "An item has no layer field: it goes on selector.layer",
+        ] {
+            assert!(tool.description.contains(named), "{named}");
+        }
     }
 
     #[test]

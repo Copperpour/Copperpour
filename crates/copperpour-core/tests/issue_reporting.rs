@@ -916,6 +916,45 @@ async fn create_footprint_unsupported_pad_layer_is_refused_without_a_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+/// #1466: a net-tie pad group naming a pad the footprint lacks is the
+/// caller's to correct, refused on its argument before anything is written.
+#[tokio::test]
+async fn set_footprint_metadata_net_tie_missing_pad_is_refused_without_a_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let footprint = dir.path().join("NetTie.kicad_mod");
+    let source = include_str!("fixtures/net_tie_2_smd_pad0.5mm_kicad10.kicad_mod");
+    std::fs::write(&footprint, source).unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let config = handler.issue_reporter().effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (is_error, body) = call_tool(&handler, "load_toolset", json!({"name": "library"})).await;
+    assert!(!is_error, "{body}");
+
+    let (is_error, body) = call_tool(
+        &handler,
+        "set_footprint_metadata",
+        json!({"footprint_path": footprint, "net_tie_pad_groups": ["1, 3"]}),
+    )
+    .await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], "invalid_argument", "{body}");
+    assert_eq!(body["error"]["field"], "net_tie_pad_groups", "{body}");
+    assert_eq!(
+        body["error"]["reason"],
+        "net-tie pad group \"1, 3\" names pad '3', which the footprint does not have",
+        "{body}"
+    );
+    assert_eq!(std::fs::read_to_string(&footprint).unwrap(), source);
+    assert!(handler.issue_reporter().list_pending().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+}
+
 /// #1226: deleting a symbol the library does not hold, or from a library
 /// that does not exist yet, is the caller's to correct, not a tool failure;
 /// a library that does not parse is refused as malformed.

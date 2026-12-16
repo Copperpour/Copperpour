@@ -26,11 +26,11 @@ pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
     tool!(
         "set_footprint_metadata",
         "Atomically replace a footprint's description, tags, supported attributes, Value text, \
-         or its own solder mask and paste margins, and move, turn, hide, re-layer, resize or \
-         restyle its fields (field_placements), while preserving pads, graphics, properties, \
-         groups, and models. Reports each changed field's previous and current value, and warns \
-         when attributes drop the footprint type (smd/through_hole) or an attribute it does not \
-         accept.",
+         its own solder mask and paste margins, or its net-tie pad groups, and move, turn, hide, \
+         re-layer, resize or restyle its fields (field_placements), while preserving pads, \
+         graphics, properties, groups, and models. Reports each changed field's previous and \
+         current value, and warns when attributes drop the footprint type (smd/through_hole) or \
+         an attribute it does not accept.",
         json!({
             "type": "object",
             "properties": {
@@ -62,6 +62,11 @@ pub fn tool<F: crate::tools::ContextFlavor>() -> ToolDef<F> {
                 "solder_mask_margin": Margin::Mask.schema("footprint"),
                 "solder_paste_margin": Margin::Paste.schema("footprint"),
                 "solder_paste_margin_ratio": Margin::PasteRatio.schema("footprint"),
+                "net_tie_pad_groups": {
+                    "type": "array",
+                    "description": "Replacement net-tie pad groups, each the numbers of the pads one net tie joins, separated by commas, such as \"1, 2\"; copper graphics may then join those pads. Each pad number is trimmed and the numbers joined with \", \", as KiCad's own net ties hold them; the groups are then checked as placement and the library refresh check them, so every pad must be in the footprint, and in one group only. An empty array removes the net_tie_pad_groups block; a footprint of format 20220815 or older that is a net tie by its \"net tie\" tags needs upgrade_library first",
+                    "items": { "type": "string" }
+                },
                 "field_placements": super::footprint_field_placements::schema()
             },
             "required": ["footprint_path"],
@@ -80,6 +85,8 @@ struct MetadataUpdate {
     value: Option<String>,
     /// The footprint's own margins to set, in KiCad's order.
     margins: Vec<(Margin, Setting)>,
+    /// Net-tie pad groups, each joined with ", " as KiCad writes it.
+    net_tie_pad_groups: Option<Vec<String>>,
     /// Fields to place, in name order (#1080).
     field_placements: Vec<(String, FieldPlacement)>,
 }
@@ -185,6 +192,20 @@ fn parse_update(args: &serde_json::Value) -> Result<MetadataUpdate, MetadataErro
     let value = optional_string(args, "value")?;
     let margins = solder_margins::requested(args)
         .map_err(|refusal| invalid(refusal.field, refusal.reason))?;
+    // KiCad reads a group as the pad numbers between its commas, trimmed
+    // (`MapPadNumbersToNetTieGroups`), and writes them joined with ", ".
+    let net_tie_pad_groups = optional_string_array(args, "net_tie_pad_groups")?.map(|groups| {
+        groups
+            .iter()
+            .map(|group| {
+                group
+                    .split(',')
+                    .map(str::trim)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .collect::<Vec<_>>()
+    });
     let field_placements = super::footprint_field_placements::parse(args)
         .map_err(|(field, reason)| invalid(&field, reason))?;
     if description.is_none()
@@ -192,12 +213,14 @@ fn parse_update(args: &serde_json::Value) -> Result<MetadataUpdate, MetadataErro
         && attributes.is_none()
         && value.is_none()
         && margins.is_empty()
+        && net_tie_pad_groups.is_none()
         && field_placements.is_empty()
     {
         return Err(invalid(
             "metadata",
             "at least one of description, tags, attributes, value, solder_mask_margin, \
-             solder_paste_margin, solder_paste_margin_ratio or field_placements must be supplied",
+             solder_paste_margin, solder_paste_margin_ratio, net_tie_pad_groups or \
+             field_placements must be supplied",
         ));
     }
     Ok(MetadataUpdate {
@@ -206,6 +229,7 @@ fn parse_update(args: &serde_json::Value) -> Result<MetadataUpdate, MetadataErro
         attributes,
         value,
         margins,
+        net_tie_pad_groups,
         field_placements,
     })
 }
@@ -369,6 +393,13 @@ fn prepare_mutation(
     for (margin, setting) in &update.margins {
         replacement = solder_margins::set_footprint_margin(replacement, *margin, setting);
     }
+    if let Some(groups) = &update.net_tie_pad_groups {
+        let clause = (!groups.is_empty()).then(|| {
+            let quoted: Vec<String> = groups.iter().map(|group| quote_string(group)).collect();
+            format!("(net_tie_pad_groups {})", quoted.join(" "))
+        });
+        replacement = set_net_tie_pad_groups(replacement, clause);
+    }
     // Fields last, on the footprint as written so far (#1080).
     let (placed, placements) =
         super::footprint_field_placements::apply(&replacement, &update.field_placements)
@@ -384,6 +415,11 @@ fn prepare_mutation(
             "metadata",
             "replacement changed the footprint root",
         ));
+    }
+    // What placement and the library refresh refuse is refused here.
+    if update.net_tie_pad_groups.is_some() {
+        crate::tools::library_footprint::net_ties(&parsed)
+            .map_err(|error| invalid("net_tie_pad_groups", error.to_string()))?;
     }
 
     // Both sides read the same way, `current` off the replacement itself.
@@ -434,6 +470,14 @@ fn prepare_mutation(
             );
         }
     }
+    let (previous, current) = (net_tie_pad_groups(&root), net_tie_pad_groups(&parsed));
+    if previous != current {
+        changed_fields.push("net_tie_pad_groups");
+        changes.insert(
+            "net_tie_pad_groups".to_string(),
+            json!({ "previous": previous, "current": current }),
+        );
+    }
     // Untouched attributes read the same on both sides, so they warn nothing.
     let warnings = attribute_warnings(&before.attributes, &after.attributes);
 
@@ -444,6 +488,41 @@ fn prepare_mutation(
         placements,
         warnings,
     })
+}
+
+/// The footprint children KiCad writes before its net-tie pad groups
+/// (`PCB_IO_KICAD_SEXPR::format( const FOOTPRINT* )`, 10.0.8).
+const BEFORE_NET_TIE_PAD_GROUPS: &[&str] = &[
+    "solder_mask_margin",
+    "solder_paste_margin",
+    "solder_paste_margin_ratio",
+    "solder_paste_ratio",
+    "clearance",
+    "zone_connect",
+    "attr",
+    "stackup",
+    "private_layers",
+];
+
+/// Set the footprint's `(net_tie_pad_groups …)` clause, or remove it for
+/// `None`, where KiCad writes it: after `attr` and `private_layers`, before
+/// `duplicate_pad_numbers_are_jumpers` and the items.
+fn set_net_tie_pad_groups(source: String, clause: Option<String>) -> String {
+    let comes_before = |head: &str| {
+        solder_margins::BEFORE_FOOTPRINT_MARGINS.contains(&head)
+            || BEFORE_NET_TIE_PAD_GROUPS.contains(&head)
+    };
+    solder_margins::set_footprint_child(source, &["net_tie_pad_groups"], comes_before, clause)
+}
+
+/// The groups of a footprint's `(net_tie_pad_groups …)` clauses, as written.
+pub(crate) fn net_tie_pad_groups(root: &copperpour_sexp::SexpNode) -> Vec<String> {
+    root.find_all("net_tie_pad_groups")
+        .into_iter()
+        .flat_map(|clause| clause.children().unwrap_or_default().iter().skip(1))
+        .filter_map(copperpour_sexp::SexpNode::as_str)
+        .map(str::to_string)
+        .collect()
 }
 
 /// A footprint's metadata as the response reports it: an absent block reads
@@ -1282,4 +1361,132 @@ mod tests {
     }
 
     use solder_margins::without_uuids;
+
+    // KiCad 10.0.8's stock net ties; provenance in
+    // tests/fixtures/net_tie_kicad10.README.md.
+    const NET_TIE_2: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/net_tie_2_smd_pad0.5mm_kicad10.kicad_mod"
+    );
+    const NET_TIE_3: &str = include_str!(
+        "../../../copperpour-core/tests/fixtures/net_tie_3_tht_pad0.3mm_kicad10.kicad_mod"
+    );
+    const NET_TIE_2_LINE: &str = "\t(net_tie_pad_groups \"1, 2\")\n";
+
+    const NET_TIE_2_ATTR: &str =
+        "\t(attr exclude_from_pos_files exclude_from_bom allow_missing_courtyard)\n";
+
+    /// `tool` served on a footprint holding `source`: whether it refused,
+    /// its body, and the file afterwards.
+    async fn served_on(
+        source: &str,
+        tool: &str,
+        mut arguments: serde_json::Value,
+    ) -> (bool, serde_json::Value, String) {
+        let (_dir, path) = crate::test_support::temp_file("NetTie.kicad_mod", source);
+        arguments["footprint_path"] = json!(path.display().to_string());
+        let (is_error, body, _) = crate::test_support::served_tool(tool, arguments).await;
+        (is_error, body, std::fs::read_to_string(&path).unwrap())
+    }
+
+    #[tokio::test]
+    async fn net_tie_pad_groups_are_written_as_kicad_writes_them() {
+        let bare = NET_TIE_2.replace(NET_TIE_2_LINE, "");
+        assert_ne!(bare, NET_TIE_2);
+        let (_, info, _) = served_on(&bare, "get_footprint_info", json!({})).await;
+        assert_eq!(info["net_tie_pad_groups"], json!([]), "{info}");
+
+        // Each pad number trimmed and joined with ", ", as the stock net ties
+        // hold them.
+        let (is_error, body, written) = served_on(
+            &bare,
+            "set_footprint_metadata",
+            json!({ "net_tie_pad_groups": [" 1,2 "] }),
+        )
+        .await;
+        assert!(!is_error, "{body}");
+        assert_eq!(written, NET_TIE_2, "after attr, as KiCad writes it");
+        assert_eq!(body["changed_fields"], json!(["net_tie_pad_groups"]));
+        assert_eq!(
+            body["changes"],
+            json!({ "net_tie_pad_groups": { "previous": [], "current": ["1, 2"] } })
+        );
+
+        let (_, info, _) = served_on(&written, "get_footprint_info", json!({})).await;
+        assert_eq!(info["net_tie_pad_groups"], json!(["1, 2"]), "{info}");
+    }
+
+    #[test]
+    fn without_attr_net_tie_pad_groups_follow_the_properties() {
+        let without_attr = NET_TIE_2.replace(NET_TIE_2_ATTR, "");
+        let update = parse_update(&json!({ "net_tie_pad_groups": ["1, 2"] })).unwrap();
+        let prepared =
+            prepare_mutation(&without_attr.replace(NET_TIE_2_LINE, ""), &update).unwrap();
+        assert_eq!(prepared.replacement, without_attr);
+    }
+
+    #[tokio::test]
+    async fn an_empty_net_tie_list_removes_the_block() {
+        let (is_error, body, written) = served_on(
+            NET_TIE_2,
+            "set_footprint_metadata",
+            json!({ "net_tie_pad_groups": [] }),
+        )
+        .await;
+        assert!(!is_error, "{body}");
+        assert_eq!(written, NET_TIE_2.replace(NET_TIE_2_LINE, ""));
+        assert_eq!(
+            body["changes"],
+            json!({ "net_tie_pad_groups": { "previous": ["1, 2"], "current": [] } })
+        );
+    }
+
+    #[test]
+    fn net_tie_pad_groups_are_replaced_in_place_and_unchanged_ones_not_reported() {
+        let update = parse_update(&json!({ "net_tie_pad_groups": ["1, 2", "3"] })).unwrap();
+        let prepared = prepare_mutation(NET_TIE_3, &update).unwrap();
+        assert_eq!(
+            prepared.replacement,
+            NET_TIE_3.replace(
+                "(net_tie_pad_groups \"1, 2, 3\")",
+                "(net_tie_pad_groups \"1, 2\" \"3\")"
+            )
+        );
+
+        let update = parse_update(&json!({ "net_tie_pad_groups": ["1, 2, 3"] })).unwrap();
+        let prepared = prepare_mutation(NET_TIE_3, &update).unwrap();
+        assert_eq!(prepared.replacement, NET_TIE_3);
+        assert!(prepared.changed_fields.is_empty());
+        assert!(prepared.changes.is_empty());
+    }
+
+    /// A group placement or the library refresh would refuse is refused on
+    /// its argument; the served refusal, with nothing written or reported, is
+    /// in copperpour-core's tests/issue_reporting.rs.
+    #[test]
+    fn a_net_tie_group_naming_a_missing_pad_is_refused() {
+        let update = parse_update(&json!({ "net_tie_pad_groups": ["1, 3"] })).unwrap();
+        let error = prepare_mutation(NET_TIE_2, &update).unwrap_err();
+        assert_eq!(error.field, "net_tie_pad_groups");
+        assert_eq!(
+            error.reason,
+            "net-tie pad group \"1, 3\" names pad '3', which the footprint does not have"
+        );
+    }
+
+    /// Only a call that sets the groups checks them, so a footprint whose
+    /// groups are not written with ", " keeps taking other edits, its groups
+    /// untouched.
+    #[tokio::test]
+    async fn other_edits_leave_existing_net_tie_groups_unchecked() {
+        let source = NET_TIE_2.replace("\"1, 2\"", "\"1,2\"");
+        let (is_error, body, written) = served_on(
+            &source,
+            "set_footprint_metadata",
+            json!({ "description": "tie" }),
+        )
+        .await;
+        assert!(!is_error, "{body}");
+        let (_, info, _) = served_on(&written, "get_footprint_info", json!({})).await;
+        assert_eq!(info["net_tie_pad_groups"], json!(["1,2"]), "{info}");
+    }
 }
