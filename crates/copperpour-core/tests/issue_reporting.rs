@@ -394,8 +394,8 @@ async fn batch_connect_to_net_refusals_add_no_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
-/// #1459: the typed refusals of `batch_connect_pins`, `connect_to_net`,
-/// `connect_passthrough` and `add_schematic_connection` are expected
+/// #1459, #1516: the typed refusals of `batch_connect_pins`, `connect_to_net`,
+/// `connect_passthrough`, `add_schematic_connection` and `connect_pins` are expected
 /// failures, so with capture active they file no report — the generic
 /// `handler_error` they replaced was captured as a bug.
 #[tokio::test]
@@ -430,7 +430,7 @@ async fn connect_tools_refusals_add_no_report() {
     }
 
     let missing = dir.path().join("missing.kicad_sch");
-    let cases: [(&str, Value, &str); 6] = [
+    let cases: [(&str, Value, &str); 9] = [
         (
             "batch_connect_pins",
             json!({"schematic": sheet, "connections": [
@@ -464,6 +464,21 @@ async fn connect_tools_refusals_add_no_report() {
             "add_schematic_connection",
             json!({"schematic": missing, "x1": 30.0, "y1": 30.0, "x2": 40.0, "y2": 30.0}),
             "file_not_found",
+        ),
+        (
+            "connect_pins",
+            json!({"schematic": missing, "ref1": "U1", "pin1": "1", "ref2": "U1", "pin2": "2"}),
+            "file_not_found",
+        ),
+        (
+            "connect_pins",
+            json!({"schematic": malformed, "ref1": "U1", "pin1": "1", "ref2": "U1", "pin2": "2"}),
+            "malformed_file",
+        ),
+        (
+            "connect_pins",
+            json!({"schematic": dir.path(), "ref1": "U1", "pin1": "1", "ref2": "U1", "pin2": "2"}),
+            "invalid_argument",
         ),
     ];
     for (tool, arguments, kind) in cases {
