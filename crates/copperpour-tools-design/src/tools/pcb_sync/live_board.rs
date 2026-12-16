@@ -1345,6 +1345,11 @@ pub(super) fn board_footprint_from_instance(
             .as_ref()
             .map(|attributes| attributes.exclude_from_bill_of_materials)
             .unwrap_or(false),
+        exclude_from_pos_files: footprint
+            .attributes
+            .as_ref()
+            .map(|attributes| attributes.exclude_from_position_files)
+            .unwrap_or(false),
         not_in_schematic: footprint
             .attributes
             .as_ref()

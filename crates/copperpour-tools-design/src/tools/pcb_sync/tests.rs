@@ -161,6 +161,7 @@ fn resistor(reference: &str, symbol_path: &str) -> DesignComponent {
         other_unit_paths: Vec::new(),
         dnp: false,
         exclude_from_bom: false,
+        exclude_from_pos_files: false,
         pad_nets: BTreeMap::from([
             ("1".to_string(), "VCC".to_string()),
             ("2".to_string(), "GND".to_string()),
@@ -191,6 +192,7 @@ fn board_resistor(reference: &str, symbol_path: Option<&str>) -> BoardFootprint 
         locked: false,
         dnp: false,
         exclude_from_bom: false,
+        exclude_from_pos_files: false,
         not_in_schematic: false,
         fields: BTreeMap::new(),
         sheet: SymbolSheet::default(),
@@ -499,6 +501,7 @@ fn updated_with(
         symbol_path: "/root/r1".to_string(),
         dnp: false,
         exclude_from_bom: false,
+        exclude_from_pos_files: false,
         pad_nets: board.pad_nets.clone(),
         unconnected_pins: BTreeSet::new(),
         pad_pins: BTreeMap::new(),
@@ -933,6 +936,7 @@ fn planned_add(reference: &str, footprint_id: &str, pads: &[&str]) -> PlannedCha
         symbol_path: format!("/{reference}-uuid"),
         dnp: false,
         exclude_from_bom: false,
+        exclude_from_pos_files: false,
         pad_nets: pads
             .iter()
             .map(|pad| (pad.to_string(), format!("{reference}-{pad}")))

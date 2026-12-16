@@ -28,6 +28,7 @@ fn syncing_a_footprint_leaves_its_graphics_as_graphics() {
         symbol_path: "/root/u1".to_string(),
         dnp: false,
         exclude_from_bom: false,
+        exclude_from_pos_files: false,
         pad_nets: BTreeMap::from([("1".to_string(), "GND".to_string())]),
         unconnected_pins: BTreeSet::new(),
         pad_pins: BTreeMap::new(),
@@ -118,6 +119,49 @@ fn a_part_excluded_from_the_bom_stays_on_the_board() {
     assert_eq!(skipped, ["H1"]);
 }
 
+/// The units of one multi-unit symbol must agree on Exclude from position
+/// files as they must on board, BOM and DNP, since the footprint can carry
+/// only one value (#1165).
+#[test]
+fn units_that_disagree_on_position_files_are_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let schematic = directory.path().join("units.kicad_sch");
+    let unit = |uuid: &str, unit: u32, in_pos_files: &str| {
+        format!(
+            "(symbol (lib_id \"x:y\") (unit {unit}) (in_bom yes) (on_board yes) \
+                 (in_pos_files {in_pos_files}) (dnp no) (uuid \"{uuid}\") (instances \
+                 (project \"p\" (path \"/root\" (reference \"U1\") (unit {unit})))))"
+        )
+    };
+    let flags = |second: &str| {
+        std::fs::write(
+            &schematic,
+            format!(
+                "(kicad_sch (uuid \"root\") {} {})",
+                unit("u1a", 1, "no"),
+                unit("u1b", 2, second)
+            ),
+        )
+        .unwrap();
+        let mut design = ExportedDesign {
+            root_sheet_uuid: None,
+            components: vec![resistor("U1", "/root/u1a")],
+            skipped: Vec::new(),
+            unassigned: Vec::new(),
+            net_names: BTreeSet::new(),
+        };
+        apply_saved_symbol_flags(std::slice::from_ref(&schematic), &mut design).map(|()| design)
+    };
+
+    let error = flags("yes").expect_err("units that disagree must be refused");
+    assert!(
+        format!("{error:#}").contains("inconsistent board/BOM/position-file/DNP flags"),
+        "{error:#}"
+    );
+    let design = flags("no").unwrap();
+    assert!(design.components[0].exclude_from_pos_files);
+}
+
 /// The flags `edit_schematic_component` sets reach the plan through the
 /// sheet this module reads them from (#34): U1 excluded from the board is
 /// skipped by flag instead of added, and R1 excluded from the BOM is added
@@ -200,6 +244,7 @@ fn a_footprint_carries_its_symbol_s_exclude_from_bom() {
             "/root/tp1",
             false,
             exclude_from_bom,
+            false,
             &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
@@ -218,6 +263,119 @@ fn a_footprint_carries_its_symbol_s_exclude_from_bom() {
     }
 }
 
+/// The symbol's Exclude from position files reaches the footprint and its
+/// definition, as KiCad's Update PCB sets it (#1165).
+#[test]
+fn a_footprint_carries_its_symbol_s_exclude_from_pos_files() {
+    use copperpour_ipc::proto::kiapi;
+    use prost::Message;
+    let item = footprint_with_artwork("TP1");
+    let mut footprint =
+        kiapi::board::types::FootprintInstance::decode(item.value.as_slice()).unwrap();
+
+    for exclude_from_pos_files in [true, false] {
+        apply_footprint_fields(
+            &mut footprint,
+            "TP1",
+            "TP",
+            "/root/tp1",
+            false,
+            false,
+            exclude_from_pos_files,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let instance = footprint.attributes.as_ref().unwrap();
+        let definition = footprint
+            .definition
+            .as_ref()
+            .unwrap()
+            .attributes
+            .as_ref()
+            .unwrap();
+        assert_eq!(instance.exclude_from_position_files, exclude_from_pos_files);
+        assert_eq!(
+            definition.exclude_from_position_files,
+            exclude_from_pos_files
+        );
+        assert!(!instance.exclude_from_bill_of_materials);
+    }
+}
+
+/// `in_pos_files` set with `edit_schematic_component` reaches the plan
+/// through the saved sheet (#1165): R1 is added with its footprint excluded
+/// from position files, U1 is not. The sheet is KiCad-saved.
+#[tokio::test]
+async fn an_edited_position_file_flag_changes_the_plan() {
+    let directory = tempfile::tempdir().unwrap();
+    let schematic = directory.path().join("flags.kicad_sch");
+    std::fs::write(
+        &schematic,
+        include_str!("../../../../../copperpour-core/tests/fixtures/dnp_kicad10.kicad_sch"),
+    )
+    .unwrap();
+    let plan = || {
+        let mut design = ExportedDesign {
+            root_sheet_uuid: None,
+            components: vec![resistor("U1", "/u1"), resistor("R1", "/r1")],
+            skipped: Vec::new(),
+            unassigned: Vec::new(),
+            net_names: BTreeSet::new(),
+        };
+        apply_saved_symbol_flags(std::slice::from_ref(&schematic), &mut design).unwrap();
+        plan_sync("netlist", &design, &board_with(Vec::new()))
+    };
+    let added = |plan: &SyncPlan| {
+        plan.changes
+            .iter()
+            .filter_map(|change| match change {
+                PlannedChange::Add {
+                    reference,
+                    exclude_from_pos_files,
+                    ..
+                } => Some((reference.clone(), *exclude_from_pos_files)),
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+
+    let before = added(&plan());
+    assert_eq!(before.get("R1"), Some(&false), "{before:?}");
+    assert_eq!(before.get("U1"), Some(&false), "{before:?}");
+
+    let edit = crate::tools::sch_components::tools()
+        .into_iter()
+        .find(|tool| tool.name == "edit_schematic_component")
+        .unwrap();
+    let context = std::sync::Arc::new(crate::tools::ToolContext::<crate::tools::Standalone>::new(
+        crate::tools::ServerConfig::default(),
+        std::sync::Arc::new(crate::router::ToolRouter::empty()),
+    ));
+    let args = serde_json::json!({
+        "schematic": schematic.display().to_string(),
+        "reference": "R1",
+        "in_pos_files": false
+    });
+    let result = (edit.handler)(&args, context).await.unwrap();
+    assert!(!result.is_error, "{:?}", result.content);
+
+    let after_plan = plan();
+    let after = added(&after_plan);
+    assert_eq!(after.get("R1"), Some(&true), "{after:?}");
+    assert_eq!(after.get("U1"), Some(&false), "{after:?}");
+    let reported = serde_json::to_value(&after_plan.changes).unwrap();
+    assert!(
+        reported
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|change| change["reference"] == "R1" && change["exclude_from_pos_files"] == true),
+        "{reported}"
+    );
+}
+
 /// The add path calls `apply_footprint_fields` too (`build_mutation_items`),
 /// so a brand-new footprint was corrupted before it ever reached KiCad.
 #[test]
@@ -234,6 +392,7 @@ fn a_newly_added_footprint_keeps_its_graphics_too() {
         "U2",
         "NE555",
         "/root/u2",
+        false,
         false,
         false,
         &BTreeMap::from([("1".to_string(), "VCC".to_string())]),
@@ -344,6 +503,7 @@ fn an_undecodable_pad_is_reported_not_skipped() {
         "/root/u3",
         false,
         false,
+        false,
         &BTreeMap::from([("1".to_string(), "VCC".to_string())]),
         &BTreeMap::new(),
         &BTreeMap::new(),
@@ -405,6 +565,7 @@ fn update_item_changes_only_schematic_owned_fields() {
         symbol_path: "/root/symbol".to_string(),
         dnp: true,
         exclude_from_bom: false,
+        exclude_from_pos_files: false,
         pad_nets: BTreeMap::from([("1".to_string(), "VCC".to_string())]),
         unconnected_pins: BTreeSet::new(),
         pad_pins: BTreeMap::new(),
@@ -1093,6 +1254,55 @@ async fn a_board_footprint_missing_a_connected_pad_is_skipped_and_the_rest_appli
     let sent = served.sent_footprints();
     assert_eq!(sent.len(), 1);
     assert_eq!(field_text(sent[0].reference_field.as_ref()), "C1");
+}
+
+/// Over a served sync, R1 excluded from position files (the saved sheet's
+/// `(in_pos_files no)`, as `edit_schematic_component` writes it, and the
+/// netlist's property, as KiCad exports it) is updated on the board, and the
+/// next dry run reads the flag back from the live footprint, so nothing more
+/// is planned (#1165).
+#[tokio::test]
+async fn a_synced_position_file_exclusion_is_read_back_from_the_board() {
+    use copperpour_ipc::proto::kiapi::board::types::FootprintInstance;
+    let served = ServedSync::holding(holding_r1()).await;
+    let plain = r1_netlist_with("10k", "Resistor_SMD:R_0402", "", "");
+    // Bring the held R1 in line with the netlist first, so that what follows
+    // changes only the flag.
+    served.apply(&plain).await;
+    let baseline = served.dry_run(&plain).await;
+    assert_eq!(baseline["status"], "noop", "{baseline:#}");
+
+    let schematic = std::fs::read_to_string(&served.schematic).unwrap();
+    let r1 = schematic
+        .find("(reference \"R1\")")
+        .expect("the fixture places R1");
+    // R1's own placed symbol, not an earlier one: its flag lies between its
+    // `(lib_id …)` and its instance's reference.
+    let start = schematic[..r1]
+        .rfind("(lib_id ")
+        .expect("R1 is a placed symbol");
+    let flag = start
+        + schematic[start..r1]
+            .find("(in_pos_files yes)")
+            .expect("R1 is in position files in the fixture");
+    let mut excluded = schematic;
+    excluded.replace_range(flag..flag + "(in_pos_files yes)".len(), "(in_pos_files no)");
+    std::fs::write(&served.schematic, excluded).unwrap();
+    let marked = plain.replacen(
+        "(tstamps \"symbol-uuid\"))",
+        "(tstamps \"symbol-uuid\")\n      (property (name \"exclude_from_pos_files\")))",
+        1,
+    );
+    assert_ne!(marked, plain, "R1's entry not found");
+
+    let applied = served.apply(&marked).await;
+    assert_eq!(applied["status"], "applied", "{applied:#}");
+    let held = served.held.lock().unwrap().clone();
+    let r1 = FootprintInstance::decode(held[0].value.as_slice()).unwrap();
+    assert!(r1.attributes.as_ref().unwrap().exclude_from_position_files);
+
+    let again = served.dry_run(&marked).await;
+    assert_eq!(again["status"], "noop", "{again:#}");
 }
 
 /// The real-board case: a keyed header's footprint has no pad at the
@@ -2663,6 +2873,7 @@ fn the_schematic_decides_dnp_over_the_library() {
         symbol_path: "/c1-uuid".into(),
         dnp,
         exclude_from_bom: false,
+        exclude_from_pos_files: false,
         pad_nets: BTreeMap::new(),
         unconnected_pins: BTreeSet::new(),
         pad_pins: BTreeMap::new(),

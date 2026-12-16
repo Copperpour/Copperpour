@@ -678,13 +678,12 @@ async fn a_linked_footprint_warns_that_the_sync_sets_dnp_again() {
     assert_eq!(body["linked_to_schematic"], true);
     let warning = body["warning"].as_str().unwrap();
     assert!(
-        warning.contains("update_pcb_from_schematic sets dnp from the symbol"),
+        warning.contains(
+            "update_pcb_from_schematic sets dnp and exclude_from_pos_files from the symbol"
+        ),
         "{warning}"
     );
-    assert!(
-        !warning.contains("exclude_from_pos_files"),
-        "the sync does not set the position-file exclusion: {warning}"
-    );
+    assert!(warning.contains("in_pos_files)"), "{warning}");
 }
 
 #[tokio::test]

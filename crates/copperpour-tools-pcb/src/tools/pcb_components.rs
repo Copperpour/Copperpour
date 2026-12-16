@@ -285,9 +285,10 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              footprint over IPC and can drop symbol-unit mappings on KiCad 10.0–10.0.7. Rule areas \
              inside footprints can also change. Readback verifies neither. See 'Footprint unit \
              metadata disappears after a live PCB edit' in Troubleshooting. \
-             update_pcb_from_schematic sets dnp and exclude_from_bom from a linked footprint's \
-             symbol again. With no property named, reports the footprint without changing it. Does \
-             not save. Requires KiCad running with the board open.",
+             update_pcb_from_schematic sets dnp, exclude_from_bom and exclude_from_pos_files \
+             from a linked footprint's symbol again. With no property named, reports the \
+             footprint without changing it. Does not save. Requires KiCad running with the board \
+             open.",
             json!({
                 "type": "object",
                 "properties": {

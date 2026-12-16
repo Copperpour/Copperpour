@@ -217,6 +217,12 @@ pub(super) fn parse_exported_netlist(source: &str) -> Result<ExportedDesign> {
             property.find_str("name") == Some("exclude_from_bom")
                 || property.get(1).and_then(SexpNode::as_str) == Some("exclude_from_bom")
         });
+        // KiCad's netlist names the component's Exclude from position files
+        // the same way (`NETLIST_EXPORTER_XML`, `ResolveExcludedFromPosFiles`).
+        let exclude_from_pos_files = component_node.find_all("property").iter().any(|property| {
+            property.find_str("name") == Some("exclude_from_pos_files")
+                || property.get(1).and_then(SexpNode::as_str) == Some("exclude_from_pos_files")
+        });
 
         let value = required_value(component_node, "value")?;
         // kicad-cli writes no `(footprint …)` node at all for a symbol whose
@@ -255,6 +261,7 @@ pub(super) fn parse_exported_netlist(source: &str) -> Result<ExportedDesign> {
             other_unit_paths,
             dnp,
             exclude_from_bom,
+            exclude_from_pos_files,
             pad_nets: BTreeMap::new(),
             pad_pins: BTreeMap::new(),
             unconnected_pins: BTreeSet::new(),
@@ -573,6 +580,7 @@ pub(super) fn apply_saved_symbol_flags(
         symbol_path: String,
         in_bom: bool,
         on_board: bool,
+        in_pos_files: bool,
         dnp: bool,
     }
 
@@ -625,12 +633,14 @@ pub(super) fn apply_saved_symbol_flags(
                 };
                 let in_bom = symbol.find_str("in_bom") != Some("no");
                 let on_board = symbol.find_str("on_board") != Some("no");
+                let in_pos_files = symbol.find_str("in_pos_files") != Some("no");
                 let dnp = symbol.find_str("dnp") == Some("yes");
                 self.flags.push(Flags {
                     reference: reference.to_string(),
                     symbol_path: format!("{sheet_path}/{uuid}").replace("//", "/"),
                     in_bom,
                     on_board,
+                    in_pos_files,
                     dnp,
                 });
             }
@@ -675,10 +685,11 @@ pub(super) fn apply_saved_symbol_flags(
         if entries.iter().any(|entry| {
             entry.in_bom != entries[0].in_bom
                 || entry.on_board != entries[0].on_board
+                || entry.in_pos_files != entries[0].in_pos_files
                 || entry.dnp != entries[0].dnp
         }) {
             return Err(DesignRefusal::plan_blocked(format!(
-                "multi-unit reference {reference} has inconsistent board/BOM/DNP flags"
+                "multi-unit reference {reference} has inconsistent board/BOM/position-file/DNP flags"
             )));
         }
     }
@@ -706,6 +717,7 @@ pub(super) fn apply_saved_symbol_flags(
         }
         component.dnp = entry.dnp;
         component.exclude_from_bom = !entry.in_bom;
+        component.exclude_from_pos_files = !entry.in_pos_files;
         true
     });
     // The same flag governs a component with no footprint: excluded from the

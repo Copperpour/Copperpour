@@ -297,6 +297,7 @@ pub(super) fn plan_sync_acknowledging(
                 symbol_path: component.symbol_path.clone(),
                 dnp: component.dnp,
                 exclude_from_bom: component.exclude_from_bom,
+                exclude_from_pos_files: component.exclude_from_pos_files,
                 pad_nets: component.pad_nets.clone(),
                 unconnected_pins: component.unconnected_pins.clone(),
                 pad_pins: component.pad_pins.clone(),
@@ -480,6 +481,7 @@ pub(super) fn plan_sync_acknowledging(
             || footprint.symbol_path.is_none()
             || footprint.dnp != component.dnp
             || footprint.exclude_from_bom != component.exclude_from_bom
+            || footprint.exclude_from_pos_files != component.exclude_from_pos_files
             || changed_pads > 0
             || !changed_fields.is_empty();
         if differs_beyond_sheet || footprint.sheet != component.sheet || !pad_pins.is_empty() {
@@ -490,6 +492,7 @@ pub(super) fn plan_sync_acknowledging(
                 symbol_path: preserved_symbol_path.to_string(),
                 dnp: component.dnp,
                 exclude_from_bom: component.exclude_from_bom,
+                exclude_from_pos_files: component.exclude_from_pos_files,
                 pad_nets,
                 unconnected_pins: component.unconnected_pins.clone(),
                 pad_pins,

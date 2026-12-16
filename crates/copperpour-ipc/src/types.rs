@@ -1474,7 +1474,8 @@ pub struct IpcFootprintState {
     pub exclude_from_pos_files: bool,
     pub locked: bool,
     /// Whether the footprint belongs to a schematic symbol, whose reference,
-    /// DNP and BOM exclusion `update_pcb_from_schematic` carries to the board.
+    /// DNP, BOM exclusion and position-file exclusion `update_pcb_from_schematic`
+    /// carries to the board.
     pub linked_to_schematic: bool,
 }
 
