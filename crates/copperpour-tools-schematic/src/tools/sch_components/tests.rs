@@ -3191,3 +3191,104 @@ async fn replace_component_refuses_a_repeated_selected_lib_id_without_writing() 
 
 #[path = "update_fields_tests.rs"]
 mod update_fields_tests;
+
+/// A new sheet holding a placed `Device:R` R1, with the symbol directory's
+/// guard held for the caller.
+async fn sheet_with_r1(
+    name: &str,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::sync::MutexGuard<'static, ()>,
+) {
+    let (dir, env) = stub_symbol_dir();
+    let path = dir.path().join(name);
+    let ctx = test_ctx();
+    handle_create_schematic(&json!({ "path": path.display().to_string() }), &ctx)
+        .await
+        .unwrap();
+    handle_add_schematic_component(
+        &json!({"schematic": path.display().to_string(), "lib_id": "Device:R",
+                "reference": "R1", "x": 127.0, "y": 101.6}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    (dir, path, env)
+}
+
+/// #919: a private field, which KiCad writes as `(property private "NAME" …)`
+/// (`SCH_IO_KICAD_SEXPR::saveField`), is moved and restyled like any other
+/// and stays private.
+#[tokio::test]
+async fn field_placements_move_and_restyle_a_private_field() {
+    let (_dir, path, _env) = sheet_with_r1("private.kicad_sch").await;
+    let content = std::fs::read_to_string(&path).unwrap();
+    let reference = content.rfind("(property \"Reference\"").unwrap();
+    let line_start = content[..reference].rfind('\n').unwrap() + 1;
+    let indent = &content[line_start..reference];
+    let private = format!(
+        "(property private \"Note\" \"bench only\"\n{indent}\t(at 127 104.14 0)\n{indent}\t(effects\n{indent}\t\t(font\n{indent}\t\t\t(size 1.27 1.27)\n{indent}\t\t)\n{indent}\t)\n{indent})\n{indent}"
+    );
+    let mut content = content;
+    content.insert_str(reference, &private);
+    std::fs::write(&path, &content).unwrap();
+
+    let result = super::properties::handle_edit_schematic_component(
+        &json!({"schematic": path.display().to_string(), "reference": "R1",
+                "field_placements": {"Note": {"x": 130.81, "y": 104.14, "italic": true}}}),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!result.is_error, "{:?}", result.content);
+    let written = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    let at = written.find("(property private \"Note\"").unwrap();
+    let (start, end) = copperpour_sexp::writer::find_balanced_block(&written, at).unwrap();
+    let property = &written[start..end];
+    assert!(property.contains("(at 130.81 104.14 0)"), "{property}");
+    assert!(property.contains("(italic yes)"), "{property}");
+}
+
+/// #919: a field without `(effects …)` that shares its line with the text
+/// before it (a symbol written on fewer lines) gets the block indented from
+/// the line's own whitespace, and the sheet still parses.
+#[tokio::test]
+async fn a_field_sharing_its_line_gets_a_block_indented_from_the_line() {
+    let (_dir, path, _env) = sheet_with_r1("oneline.kicad_sch").await;
+    let mut content = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    let property = content.rfind("(property \"Reference\"").unwrap();
+    let effects = property + content[property..].find("(effects").unwrap();
+    let (_, end) = copperpour_sexp::writer::find_balanced_block(&content, effects).unwrap();
+    let effects_line = content[..effects].rfind('\n').unwrap();
+    content.replace_range(effects_line..end, "");
+    // Join the property onto the line before it.
+    let line_start = content[..property].rfind('\n').unwrap();
+    let previous = content[..line_start].trim_end().len();
+    content.replace_range(previous..property, " ");
+    std::fs::write(&path, &content).unwrap();
+    let before_opens = content.matches('(').count();
+
+    let result = super::properties::handle_edit_schematic_component(
+        &json!({"schematic": path.display().to_string(), "reference": "R1",
+                "field_placements": {"Reference": {"bold": true}}}),
+        &test_ctx(),
+    )
+    .await
+    .unwrap();
+    assert!(!result.is_error, "{:?}", result.content);
+    let written = std::fs::read_to_string(&path).unwrap();
+    copperpour_sexp::parse_sexp(&written).unwrap();
+    // Only the new block's lists were added: effects, font, size, bold.
+    assert_eq!(written.matches('(').count(), before_opens + 4);
+    assert!(
+        written.contains(
+            "\n\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 1.27 1.27)\n\t\t\t\t\t(bold yes)"
+        ),
+        "{written}"
+    );
+}

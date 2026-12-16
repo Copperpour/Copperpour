@@ -18,8 +18,8 @@ use copperpour_sexp::{
     parse_sexp,
     schematic::parse_at,
     writer::{
-        apply_edits, block_tag, escape_string, find_block_with_leading_whitespace,
-        find_direct_child_blocks, quote_string, SexpEdit,
+        apply_edits, block_tag, find_block_with_leading_whitespace, find_direct_child_blocks,
+        quote_string, SexpEdit,
     },
     SchematicCommand,
 };
@@ -259,20 +259,6 @@ fn remove_field_names(args: &serde_json::Value) -> Result<Vec<String>, CallToolR
 pub(crate) struct PropertyWriteCounts {
     pub(crate) updated: usize,
     pub(crate) added: usize,
-}
-
-pub(super) fn closing_quote(content: &str, value_start: usize) -> Option<usize> {
-    let mut escaped = false;
-    for (offset, ch) in content[value_start..].char_indices() {
-        if escaped {
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
-        } else if ch == '"' {
-            return Some(value_start + offset);
-        }
-    }
-    None
 }
 
 /// Build the insertion for a custom property in one placed unit's block.
@@ -1004,8 +990,6 @@ fn set_property_style(
     } else {
         "\n"
     };
-    let escaped_field = escape_string(field);
-    let field_search = format!(r#"(property "{escaped_field}" ""#);
     let mut edits = Vec::new();
     let mut touched = 0usize;
     for (start, end) in find_all_symbol_instance_blocks(content, reference) {
@@ -1015,16 +999,8 @@ fn set_property_style(
         {
             continue;
         }
-        let Some(relative) = block.find(&field_search) else {
-            return Err(PlacementRefusal::TargetMissing(format!(
-                "'{reference}' has no '{field}' property on one of its placed units"
-            )));
-        };
-        let (prop_start, prop_end) =
-            copperpour_sexp::writer::find_enclosing_block(content, "property", start + relative)
-                .ok_or_else(malformed)?;
-        let value_start = start + relative + field_search.len();
-        let body_start = closing_quote(content, value_start).ok_or_else(malformed)? + 1;
+        let ((prop_start, prop_end), body_start) =
+            field_property(content, (start, end), reference, field)?;
         // The property's own `(effects …)`, searched after its value, which is
         // arbitrary text.
         let effects = match content[body_start..prop_end].find("(effects") {
@@ -1069,8 +1045,11 @@ fn set_property_style(
                 // hand-written files can lack it. The block goes after the
                 // property's last child, one level deeper than the property,
                 // so a `)` on its own line keeps that line.
+                // The property's own line indentation, not text before it on
+                // that line (a symbol written on one line).
                 let line_start = content[..prop_start].rfind('\n').map_or(0, |nl| nl + 1);
-                let indent = format!("{}\t", &content[line_start..prop_start]);
+                let line = &content[line_start..prop_start];
+                let indent = format!("{}\t", &line[..line.len() - line.trim_start().len()]);
                 let close = prop_end - 1;
                 let before_close = content[..close].trim_end_matches([' ', '\t']);
                 let at = match before_close.strip_suffix('\n') {
@@ -1095,6 +1074,30 @@ fn set_property_style(
     Ok((apply_edits(content.to_string(), edits), touched))
 }
 
+/// The `(property …)` named `field` among the placed symbol's own children,
+/// public or private (KiCad writes `(property private "NAME" …)`,
+/// `SCH_IO_KICAD_SEXPR::saveField`, 10.0.9): its span, and where its body
+/// starts, after the value, which is arbitrary text.
+fn field_property(
+    content: &str,
+    (start, end): (usize, usize),
+    reference: &str,
+    field: &str,
+) -> Result<((usize, usize), usize), PlacementRefusal> {
+    let properties = symbol_fields::symbol_properties(content, start, end).map_err(|reason| {
+        PlacementRefusal::MalformedFile(format!("'{reference}' is malformed: {reason}"))
+    })?;
+    let property = properties
+        .into_iter()
+        .find(|property| property.name == field)
+        .ok_or_else(|| {
+            PlacementRefusal::TargetMissing(format!(
+                "'{reference}' has no '{field}' property on one of its placed units"
+            ))
+        })?;
+    Ok((property.block, property.value_span.1))
+}
+
 fn set_property_placement(
     content: &str,
     reference: &str,
@@ -1108,8 +1111,6 @@ fn set_property_placement(
             "symbol '{reference}' not found in this schematic"
         )));
     }
-    let escaped_field = escape_string(field);
-    let field_search = format!(r#"(property "{escaped_field}" ""#);
     let mut edits = Vec::new();
     let mut touched = 0usize;
 
@@ -1121,31 +1122,14 @@ fn set_property_placement(
                 continue;
             }
         }
-        let Some(relative) = block.find(&field_search) else {
-            return Err(PlacementRefusal::TargetMissing(format!(
-                "'{reference}' has no '{field}' property on one of its placed units"
-            )));
-        };
-        let (_prop_start, prop_end) =
-            copperpour_sexp::writer::find_enclosing_block(content, "property", start + relative)
-                .ok_or_else(|| {
-                    PlacementRefusal::MalformedFile(format!(
-                        "'{field}' property on '{reference}' is malformed"
-                    ))
-                })?;
+        let ((_prop_start, prop_end), body_start) =
+            field_property(content, (start, end), reference, field)?;
 
         // Everything below searches for tokens *after* the property's value
         // string. A field value is arbitrary text and may contain "(at " or
         // "(hide " — searching the whole property block rewrites the value
         // instead of the placement, and the result is still valid
         // S-expression, so nothing downstream notices.
-        let value_start = start + relative + field_search.len();
-        let value_end = closing_quote(content, value_start).ok_or_else(|| {
-            PlacementRefusal::MalformedFile(format!(
-                "'{field}' property on '{reference}' is malformed"
-            ))
-        })?;
-        let body_start = value_end + 1;
         let property = &content[body_start..prop_end];
 
         // The field's own (at x y [rot]); a property carries exactly one.
