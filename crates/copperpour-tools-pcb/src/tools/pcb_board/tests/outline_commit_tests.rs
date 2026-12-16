@@ -197,6 +197,24 @@ async fn a_rejected_primitive_drops_the_whole_outline() {
     assert_eq!(seen.end_actions, [CommitAction::CmaDrop as i32]);
 }
 
+/// Check one failed commit step: the served kind and diagnostic, and the
+/// commit commands KiCad received.
+async fn fails_with(
+    fault: Fault,
+    commands: &[&str],
+    end_actions: &[i32],
+    kind: &str,
+    diagnostic: &str,
+) {
+    let (body, is_error, seen) = outline_over_kicad(fault).await;
+    assert!(is_error, "{body}");
+    assert_eq!(body["error"]["kind"], kind, "{body}");
+    let reason = body["error"]["reason"].as_str().unwrap();
+    assert!(reason.contains(diagnostic), "{reason}");
+    assert_eq!(seen.commands, commands, "{body}");
+    assert_eq!(seen.end_actions, end_actions, "{body}");
+}
+
 /// A refusal before the batch, of the whole batch, or of its publication
 /// fails, after a drop request once the commit is open; a publish answered
 /// with a reply of the wrong type is uncertain and is not dropped blindly.
@@ -205,43 +223,37 @@ async fn a_failed_commit_step_fails_without_touching_the_file() {
     let commit = CommitAction::CmaCommit as i32;
     let drop = CommitAction::CmaDrop as i32;
     let created = ["BeginCommit", "CreateItems", "EndCommit"];
-    let cases: [(Fault, &[&str], &[i32], &str, &str); 4] = [
-        (
-            Fault::RefuseBegin,
-            &["BeginCommit"],
-            &[],
-            "handler_error",
-            "mock refusal",
-        ),
-        (
-            Fault::RefuseCreate,
-            &created,
-            &[drop],
-            "handler_error",
-            "KiCad batch failed; changes dropped",
-        ),
-        (
-            Fault::RefusePublish,
-            &["BeginCommit", "CreateItems", "EndCommit", "EndCommit"],
-            &[commit, drop],
-            "handler_error",
-            "failed to publish KiCad commit; changes dropped",
-        ),
-        (
-            Fault::MistypedPublish,
-            &created,
-            &[commit],
-            "ipc_outcome_unknown",
-            "publish outcome unknown",
-        ),
-    ];
-    for (fault, commands, end_actions, kind, diagnostic) in cases {
-        let (body, is_error, seen) = outline_over_kicad(fault).await;
-        assert!(is_error, "{body}");
-        assert_eq!(body["error"]["kind"], kind, "{body}");
-        let reason = body["error"]["reason"].as_str().unwrap();
-        assert!(reason.contains(diagnostic), "{reason}");
-        assert_eq!(seen.commands, commands, "{body}");
-        assert_eq!(seen.end_actions, end_actions, "{body}");
-    }
+    fails_with(
+        Fault::RefuseBegin,
+        &["BeginCommit"],
+        &[],
+        "handler_error",
+        "mock refusal",
+    )
+    .await;
+    fails_with(
+        Fault::RefuseCreate,
+        &created,
+        &[drop],
+        "handler_error",
+        "KiCad batch failed; changes dropped",
+    )
+    .await;
+    let published_then_dropped = ["BeginCommit", "CreateItems", "EndCommit", "EndCommit"];
+    fails_with(
+        Fault::RefusePublish,
+        &published_then_dropped,
+        &[commit, drop],
+        "handler_error",
+        "failed to publish KiCad commit; changes dropped",
+    )
+    .await;
+    fails_with(
+        Fault::MistypedPublish,
+        &created,
+        &[commit],
+        "ipc_outcome_unknown",
+        "publish outcome unknown",
+    )
+    .await;
 }
