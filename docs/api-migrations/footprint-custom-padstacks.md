@@ -27,7 +27,8 @@ A layer may also be custom-shaped, in either pad stack mode, and a custom pad ma
 pad stack: placement and the refresh carry each layer's `(options (anchor …))` and
 `(primitives …)`, and the refresh compares and verifies them. A custom-shaped layer is
 refused, naming the pad and the layer, for what a custom pad's own shape is refused for,
-such as a `gr_curve` primitive. On a footprint on the back, the refresh and the sync's
+such as a `gr_curve` primitive or, now for both, a primitive outside KiCad's coordinate
+range. On a footprint on the back, the refresh and the sync's
 replacement now mirror each custom primitive, of a custom pad as of a custom-shaped layer,
 as KiCad's flip does; they used to send a back-side custom pad's primitives unmirrored.
 The refresh no longer compares a primitive's layer, which KiCad's flip moves to B.Cu and

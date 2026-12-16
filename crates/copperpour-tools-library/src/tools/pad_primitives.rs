@@ -280,7 +280,7 @@ impl CustomPadShape {
         }
         let xy = |point: &Point| (point.x, point.y);
         let filled = |fill: &Fill| matches!(fill, Fill::Solid);
-        let primitives = self
+        let primitives: Vec<IpcPadPrimitive> = self
             .primitives
             .iter()
             .map(|primitive| match primitive {
@@ -337,6 +337,39 @@ impl CustomPadShape {
                 },
             })
             .collect();
+        // Each point and width in KiCad's coordinate range before it is
+        // narrowed to nanometres, so a flip can negate it.
+        for (index, primitive) in primitives.iter().enumerate() {
+            let (points, width) = match primitive {
+                IpcPadPrimitive::Segment { start, end, width }
+                | IpcPadPrimitive::Rectangle {
+                    start, end, width, ..
+                } => (vec![*start, *end], width),
+                IpcPadPrimitive::Arc {
+                    start,
+                    mid,
+                    end,
+                    width,
+                } => (vec![*start, *mid, *end], width),
+                IpcPadPrimitive::Circle {
+                    center,
+                    radius,
+                    width,
+                    ..
+                } => (vec![*center, (center.0 + radius, center.1)], width),
+                IpcPadPrimitive::Polygon { points, width, .. } => (points.clone(), width),
+            };
+            if points
+                .into_iter()
+                .flat_map(|(x, y)| [x, y])
+                .chain([*width])
+                .any(|mm| (mm * 1e6).round().abs() > f64::from(i32::MAX - 10))
+            {
+                return Err(format!(
+                    "primitive {index} is outside KiCad's coordinate range"
+                ));
+            }
+        }
         Ok(copperpour_ipc::IpcCustomPadShape {
             anchor: match self.anchor {
                 Anchor::Circle => copperpour_ipc::IpcCustomPadAnchor::Circle,

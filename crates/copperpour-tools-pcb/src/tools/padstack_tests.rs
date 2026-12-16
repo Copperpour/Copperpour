@@ -352,6 +352,17 @@ fn a_malformed_padstack_is_refused_with_the_pad_named() {
             CUSTOM.replacen("(layer \"In5.Cu\"", "(layer \"In4.Cu\"", 1),
             "duplicate pad stack layer 'In4.Cu'",
         ),
+        // A primitive point a flip could not negate, on a layer and on a
+        // custom pad's own shape, which fills the layers a stack leaves out.
+        (
+            SHAPES.replacen("(start 0 0)", "(start 0 -1e30)", 1),
+            "custom-shaped pad stack layer 'B.Cu': primitive 0 is outside KiCad's coordinate \
+             range",
+        ),
+        (
+            SHAPES.replace("(center 0 0.5)", "(center 0 -1e30)"),
+            "custom pad '2': primitive 0 is outside KiCad's coordinate range",
+        ),
         // KiCad writes a layer's primitives only for a custom shape
         // (`formatPadLayer`), and sends whatever it holds (`PADSTACK::Serialize`).
         (
