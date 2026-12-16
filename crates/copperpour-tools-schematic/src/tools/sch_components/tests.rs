@@ -979,6 +979,214 @@ async fn replace_component_sets_validated_unit() {
     assert_eq!(sch.symbols.by_reference("U1").unwrap().unit, 2);
 }
 
+/// The effects block of `field` on the sheet's one placed symbol, as written:
+/// the last such property, after the embedded library definitions.
+fn field_effects(path: &std::path::Path, field: &str) -> String {
+    let content = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    let property = content
+        .rfind(&format!("(property \"{field}\""))
+        .and_then(|at| content[at..].find("(effects").map(|rel| at + rel))
+        .unwrap();
+    let (start, end) = copperpour_sexp::writer::find_balanced_block(&content, property).unwrap();
+    content[start..end].to_string()
+}
+
+/// #919: size, justification, bold and italic land in the field's
+/// `(effects …)` exactly as KiCad 10.0.9 writes them (checked by a
+/// `kicad-cli sch upgrade --force` of the same edit on stock Device:R, which
+/// kept both blocks), and the readback reports them.
+#[tokio::test]
+async fn field_placements_set_the_text_style_as_kicad_writes_it() {
+    let (dir, _env) = stub_symbol_dir();
+    let path = dir.path().join("style.kicad_sch");
+    let ctx = test_ctx();
+    handle_create_schematic(&json!({ "path": path.display().to_string() }), &ctx)
+        .await
+        .unwrap();
+    handle_add_schematic_component(
+        &json!({"schematic": path.display().to_string(), "lib_id": "Device:R",
+                "reference": "R1", "x": 127.0, "y": 101.6}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+
+    let result = super::properties::handle_edit_schematic_component(
+        &json!({
+            "schematic": path.display().to_string(),
+            "reference": "R1",
+            "verbose": true,
+            "field_placements": {
+                "Reference": {"size": 1.016, "justify": {"horizontal": "left"}, "bold": true},
+                "Value": {"italic": true, "justify": {"vertical": "bottom"}}
+            }
+        }),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert!(!result.is_error, "{:?}", result.content);
+    assert_eq!(
+        field_effects(&path, "Reference"),
+        "(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 1.016 1.016)\n\t\t\t\t\t(bold yes)\n\t\t\t\t)\n\t\t\t\t(justify left)\n\t\t\t)"
+    );
+    assert_eq!(
+        field_effects(&path, "Value"),
+        "(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 1.27 1.27)\n\t\t\t\t\t(italic yes)\n\t\t\t\t)\n\t\t\t\t(justify bottom)\n\t\t\t)"
+    );
+    let body: serde_json::Value = serde_json::from_str(&content_text(&result)).unwrap();
+    let reference = &body["units"][0]["field_placements"]["Reference"];
+    assert_eq!(reference["size"], 1.016, "{body}");
+    assert_eq!(reference["justify"]["horizontal"], "left", "{body}");
+    assert_eq!(reference["bold"], true, "{body}");
+    assert_eq!(
+        body["units"][0]["field_placements"]["Value"]["italic"], true,
+        "{body}"
+    );
+}
+
+/// #919: a style the tool cannot write is refused per field, and a call
+/// whose only field is refused writes nothing.
+#[tokio::test]
+async fn field_placements_refuse_a_bad_style() {
+    let (dir, _env) = stub_symbol_dir();
+    let path = dir.path().join("bad_style.kicad_sch");
+    let ctx = test_ctx();
+    handle_create_schematic(&json!({ "path": path.display().to_string() }), &ctx)
+        .await
+        .unwrap();
+    handle_add_schematic_component(
+        &json!({"schematic": path.display().to_string(), "lib_id": "Device:R",
+                "reference": "R1", "x": 127.0, "y": 101.6}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    for (style, why) in [
+        (json!({"size": 0}), "size"),
+        (json!({"size": 250.5}), "size"),
+        (json!({"width": 0.0004}), "width"),
+        (json!({"bold": "yes"}), "bold"),
+        (
+            json!({"justify": {"horizontal": "middle"}}),
+            "justify.horizontal",
+        ),
+        (json!({"justify": "left"}), "justify"),
+    ] {
+        let result = super::properties::handle_edit_schematic_component(
+            &json!({"schematic": path.display().to_string(), "reference": "R1",
+                    "field_placements": {"Reference": style}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let text = content_text(&result);
+        assert!(text.contains(why), "{why}: {text}");
+        assert_eq!(
+            crate::mcp::error::extract_error_kind(&result).as_deref(),
+            Some("invalid_argument"),
+            "{why}: {text}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{why}");
+    }
+}
+
+/// #919: a size is rounded to KiCad's 0.0001 mm, as KiCad would save it.
+#[tokio::test]
+async fn field_placements_round_a_size_to_kicads_step() {
+    let (dir, _env) = stub_symbol_dir();
+    let path = dir.path().join("round.kicad_sch");
+    let ctx = test_ctx();
+    handle_create_schematic(&json!({ "path": path.display().to_string() }), &ctx)
+        .await
+        .unwrap();
+    handle_add_schematic_component(
+        &json!({"schematic": path.display().to_string(), "lib_id": "Device:R",
+                "reference": "R1", "x": 127.0, "y": 101.6}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    let result = super::properties::handle_edit_schematic_component(
+        &json!({"schematic": path.display().to_string(), "reference": "R1",
+                "field_placements": {"Reference": {"size": 1.016789}}}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert!(!result.is_error, "{:?}", result.content);
+    assert!(
+        field_effects(&path, "Reference").contains("(size 1.0168 1.0168)"),
+        "{}",
+        field_effects(&path, "Reference")
+    );
+}
+
+/// #919: a field without `(effects …)` (KiCad's `saveField` leaves it out
+/// for default formatting at the default size) gets the block after its last
+/// child, the property's `)` on its own line, with the file's line endings,
+/// and a position set in the same entry lands too.
+#[tokio::test]
+async fn a_field_without_effects_gets_its_block_in_kicads_layout() {
+    for newline in ["\n", "\r\n"] {
+        let (dir, _env) = stub_symbol_dir();
+        let path = dir.path().join("bare.kicad_sch");
+        let ctx = test_ctx();
+        handle_create_schematic(&json!({ "path": path.display().to_string() }), &ctx)
+            .await
+            .unwrap();
+        handle_add_schematic_component(
+            &json!({"schematic": path.display().to_string(), "lib_id": "Device:R",
+                    "reference": "R1", "x": 127.0, "y": 101.6}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        // Take the placed Reference's block out.
+        let mut content = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\r\n", "\n");
+        let property = content.rfind("(property \"Reference\"").unwrap();
+        let effects = property + content[property..].find("(effects").unwrap();
+        let (_, end) = copperpour_sexp::writer::find_balanced_block(&content, effects).unwrap();
+        let line_start = content[..effects].rfind('\n').unwrap();
+        content.replace_range(line_start..end, "");
+        std::fs::write(&path, content.replace('\n', newline)).unwrap();
+
+        let result = super::properties::handle_edit_schematic_component(
+            &json!({"schematic": path.display().to_string(), "reference": "R1",
+                    "field_placements": {"Reference": {"x": 130.81, "y": 99.06,
+                                                       "size": 1.016, "bold": true}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert!(!result.is_error, "{:?}", result.content);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            written.matches('\n').count(),
+            written.matches(newline).count(),
+            "mixed line endings"
+        );
+        let written = written.replace("\r\n", "\n");
+        let at = written.rfind("(property \"Reference\"").unwrap();
+        let (start, end) = copperpour_sexp::writer::find_balanced_block(&written, at).unwrap();
+        let property = &written[start..end];
+        assert!(
+            !property.lines().any(|line| line.trim().is_empty()),
+            "{property}"
+        );
+        assert!(property.contains("(at 130.81 99.06 0)"), "{property}");
+        assert!(
+            property.ends_with(
+                "\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 1.016 1.016)\n\t\t\t\t\t(bold yes)\n\t\t\t\t)\n\t\t\t)\n\t\t)"
+            ),
+            "{property}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn add_component_repairs_legacy_file_without_root_uuid() {
     let (dir, _env) = stub_symbol_dir();

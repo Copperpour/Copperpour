@@ -624,12 +624,25 @@ fn apply_field_placements(
                     }
                 },
             }
+            match parse_field_style(spec) {
+                Ok(style) => placement.style = style,
+                Err(errors) => {
+                    for error in errors {
+                        plan.errors.push(format!("{name}.{error}"));
+                        plan.error_kinds.push(EditErrorKind::InvalidArgument {
+                            field: "field_placements",
+                        });
+                    }
+                    bad = true;
+                }
+            }
             if bad {
                 continue;
             }
             if placement.is_empty() {
                 plan.errors.push(format!(
-                    "{name}: field_placements entry sets nothing — give x, y, rotation or hide"
+                    "{name}: field_placements entry sets nothing — give x, y, rotation, hide, \
+                     size, width, justify, bold or italic"
                 ));
                 plan.error_kinds.push(EditErrorKind::InvalidArgument {
                     field: "field_placements",
@@ -650,7 +663,14 @@ fn apply_field_placements(
                     .push(EditErrorKind::InvalidArgument { field: "unit" });
                 continue;
             }
-            match set_property_placement(content, reference, name, &placement, only_unit) {
+            let placed = set_property_placement(content, reference, name, &placement, only_unit)
+                .and_then(|(updated, touched)| {
+                    if placement.style.is_empty() {
+                        return Ok((updated, touched));
+                    }
+                    set_property_style(&updated, reference, name, &placement.style, only_unit)
+                });
+            match placed {
                 Ok((updated, touched)) => {
                     *content = updated;
                     plan.applied.push((name.clone(), placement));
@@ -750,11 +770,17 @@ pub(super) struct FieldPlacement {
     pub(super) y: Option<f64>,
     pub(super) rotation: Option<f64>,
     pub(super) hide: Option<bool>,
+    /// Text size, justification, bold and italic (#919).
+    pub(super) style: super::field_style::FieldStyle,
 }
 
 impl FieldPlacement {
     fn is_empty(&self) -> bool {
-        self.x.is_none() && self.y.is_none() && self.rotation.is_none() && self.hide.is_none()
+        self.x.is_none()
+            && self.y.is_none()
+            && self.rotation.is_none()
+            && self.hide.is_none()
+            && self.style.is_empty()
     }
 
     fn moves_the_text(&self) -> bool {
@@ -786,6 +812,24 @@ pub(super) fn placement_landed(seen: &serde_json::Value, placement: &FieldPlacem
         && placement
             .hide
             .is_none_or(|want| seen["hide"].as_bool() == Some(want))
+        && agrees("size", placement.style.size)
+        && agrees("width", placement.style.width.or(placement.style.size))
+        && placement
+            .style
+            .horizontal
+            .is_none_or(|want| seen["justify"]["horizontal"] == want)
+        && placement
+            .style
+            .vertical
+            .is_none_or(|want| seen["justify"]["vertical"] == want)
+        && placement
+            .style
+            .bold
+            .is_none_or(|want| seen["bold"].as_bool() == Some(want))
+        && placement
+            .style
+            .italic
+            .is_none_or(|want| seen["italic"].as_bool() == Some(want))
 }
 
 /// Move or hide one field's text on a placed symbol.
@@ -861,6 +905,194 @@ pub(super) fn symbol_unit_from_block(
             "placed unit of '{reference}' carries more than one (unit …)"
         ))),
     }
+}
+
+/// The style keys of one `field_placements` entry, or what is wrong with them.
+/// KiCad clamps text to this range when it loads a sheet
+/// (`TEXT_MIN_SIZE_MM`, `TEXT_MAX_SIZE_MM`, `include/eda_text.h`;
+/// `EDA_TEXT::SetTextSize`, called by `parseEDA_TEXT`, 10.0.9).
+const TEXT_SIZE_MM: std::ops::RangeInclusive<f64> = 0.001..=250.0;
+
+/// Schematic text sizes are whole 100 nm steps (`SCH_IU_PER_MM`), so a size
+/// is rounded to the 0.0001 mm KiCad writes.
+fn round_to_schematic_iu(mm: f64) -> f64 {
+    (mm * 1e4).round() / 1e4
+}
+
+fn parse_field_style(
+    spec: &serde_json::Map<String, serde_json::Value>,
+) -> Result<super::field_style::FieldStyle, Vec<String>> {
+    let mut style = super::field_style::FieldStyle::default();
+    let mut errors = Vec::new();
+    for (key, slot) in [("size", &mut style.size), ("width", &mut style.width)] {
+        match spec.get(key) {
+            None | Some(serde_json::Value::Null) => {}
+            Some(value) => match value.as_f64() {
+                Some(mm) if TEXT_SIZE_MM.contains(&round_to_schematic_iu(mm)) => {
+                    *slot = Some(round_to_schematic_iu(mm));
+                }
+                _ => errors.push(format!("{key}: expected a number of mm from 0.001 to 250")),
+            },
+        }
+    }
+    for (key, slot) in [("bold", &mut style.bold), ("italic", &mut style.italic)] {
+        match spec.get(key) {
+            None | Some(serde_json::Value::Null) => {}
+            Some(value) => match value.as_bool() {
+                Some(flag) => *slot = Some(flag),
+                None => errors.push(format!("{key}: expected true or false")),
+            },
+        }
+    }
+    match spec.get("justify") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Object(justify)) => {
+            for (axis, choices, slot) in [
+                (
+                    "horizontal",
+                    ["left", "center", "right"],
+                    &mut style.horizontal,
+                ),
+                ("vertical", ["top", "center", "bottom"], &mut style.vertical),
+            ] {
+                match justify.get(axis) {
+                    None | Some(serde_json::Value::Null) => {}
+                    Some(value) => match choices
+                        .into_iter()
+                        .find(|choice| value.as_str() == Some(choice))
+                    {
+                        Some(choice) => *slot = Some(choice),
+                        None => errors.push(format!(
+                            "justify.{axis}: expected one of {}",
+                            choices.join(", ")
+                        )),
+                    },
+                }
+            }
+            if let Some(other) = justify
+                .keys()
+                .find(|key| !matches!(key.as_str(), "horizontal" | "vertical"))
+            {
+                errors.push(format!("justify.{other}: expected horizontal or vertical"));
+            }
+        }
+        Some(_) => {
+            errors.push("justify: expected an object with horizontal and/or vertical".to_string())
+        }
+    }
+    if errors.is_empty() {
+        Ok(style)
+    } else {
+        Err(errors)
+    }
+}
+
+/// Rewrite one field's `(effects …)` with `style`, laid out as KiCad lays it
+/// out and indented as the block it replaces (#919).
+fn set_property_style(
+    content: &str,
+    reference: &str,
+    field: &str,
+    style: &super::field_style::FieldStyle,
+    only_unit: Option<u32>,
+) -> Result<(String, usize), PlacementRefusal> {
+    let malformed = || {
+        PlacementRefusal::MalformedFile(format!("'{field}' property on '{reference}' is malformed"))
+    };
+    let newline = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let escaped_field = escape_string(field);
+    let field_search = format!(r#"(property "{escaped_field}" ""#);
+    let mut edits = Vec::new();
+    let mut touched = 0usize;
+    for (start, end) in find_all_symbol_instance_blocks(content, reference) {
+        let block = &content[start..end];
+        if let Some(wanted) = only_unit
+            && symbol_unit_from_block(block, reference)? != wanted
+        {
+            continue;
+        }
+        let Some(relative) = block.find(&field_search) else {
+            return Err(PlacementRefusal::TargetMissing(format!(
+                "'{reference}' has no '{field}' property on one of its placed units"
+            )));
+        };
+        let (prop_start, prop_end) =
+            copperpour_sexp::writer::find_enclosing_block(content, "property", start + relative)
+                .ok_or_else(malformed)?;
+        let value_start = start + relative + field_search.len();
+        let body_start = closing_quote(content, value_start).ok_or_else(malformed)? + 1;
+        // The property's own `(effects …)`, searched after its value, which is
+        // arbitrary text.
+        let effects = match content[body_start..prop_end].find("(effects") {
+            Some(rel) => Some(
+                copperpour_sexp::writer::find_balanced_block(content, body_start + rel)
+                    .ok_or_else(malformed)?,
+            ),
+            None => None,
+        };
+        let compact =
+            super::field_style::restyle(effects.map(|(from, to)| &content[from..to]), style)
+                .map_err(|reason| {
+                    PlacementRefusal::MalformedFile(format!(
+                        "'{field}' effects on '{reference}' do not parse: {reason}"
+                    ))
+                })?;
+        let laid_out = copperpour_sexp::prettify(&compact);
+        let lines: Vec<&str> = laid_out.trim_end().lines().collect();
+        match effects {
+            Some((from, to)) => {
+                let line_start = content[..from].rfind('\n').map_or(0, |nl| nl + 1);
+                let before = &content[line_start..from];
+                let indent = if before.trim().is_empty() { before } else { "" };
+                let text = lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, line)| {
+                        if i == 0 {
+                            line.to_string()
+                        } else {
+                            format!("{indent}{line}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(newline);
+                edits.push(SexpEdit::replace(from, to, text));
+            }
+            None => {
+                // A field may have no `(effects …)`: KiCad leaves it out when
+                // `EDA_TEXT::IsDefaultFormatting` holds at the default size
+                // (`SCH_IO_KICAD_SEXPR::saveField`, 10.0.9), and older or
+                // hand-written files can lack it. The block goes after the
+                // property's last child, one level deeper than the property,
+                // so a `)` on its own line keeps that line.
+                let line_start = content[..prop_start].rfind('\n').map_or(0, |nl| nl + 1);
+                let indent = format!("{}\t", &content[line_start..prop_start]);
+                let close = prop_end - 1;
+                let before_close = content[..close].trim_end_matches([' ', '\t']);
+                let at = match before_close.strip_suffix('\n') {
+                    Some(rest) => rest.strip_suffix('\r').unwrap_or(rest).len(),
+                    None => close,
+                };
+                let text = lines
+                    .iter()
+                    .map(|line| format!("{newline}{indent}{line}"))
+                    .collect::<String>();
+                edits.push(SexpEdit::insert(at, text));
+            }
+        }
+        touched += 1;
+    }
+    if touched == 0 {
+        return Err(PlacementRefusal::TargetMissing(format!(
+            "'{reference}' has no placed unit {}",
+            only_unit.map(|u| u.to_string()).unwrap_or_default()
+        )));
+    }
+    Ok((apply_edits(content.to_string(), edits), touched))
 }
 
 fn set_property_placement(

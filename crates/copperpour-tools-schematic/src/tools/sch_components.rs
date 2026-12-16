@@ -5,6 +5,7 @@
 //! `copperpour_sexp::geometry::transform_pin`.
 
 mod deletion;
+mod field_style;
 mod library_ops;
 mod placement;
 mod properties;
@@ -156,14 +157,27 @@ pub fn requested_schematic_scope(args: &serde_json::Value) -> Result<&'static st
 pub(crate) fn field_placements_schema() -> serde_json::Value {
     json!({
         "type": "object",
-        "description": "Move or hide a field's text, keyed by field name (Reference, Value, Footprint, or a custom property). Each entry may set x, y, rotation and hide; an omitted part is left as the file has it. Coordinates are absolute schematic millimetres, as KiCad stores them — not offsets from the body; rotation is stored relative to the parent symbol (so on a 90° or 270° symbol, rotation: 90 draws horizontally).",
+        "description": "Move, hide or restyle a field's text, keyed by field name (Reference, Value, Footprint, or a custom property). Each entry may set x, y, rotation, hide, size, width, justify, bold and italic; an omitted part is left as the file has it. Coordinates are absolute schematic millimetres, as KiCad stores them — not offsets from the body; rotation is stored relative to the parent symbol (so on a 90° or 270° symbol, rotation: 90 draws horizontally).",
         "additionalProperties": {
             "type": "object",
             "properties": {
                 "x": { "type": "number" },
                 "y": { "type": "number" },
                 "rotation": { "type": "number", "description": "Field text rotation in degrees, stored relative to the parent symbol as KiCad does (not an absolute sheet angle — on a 90° or 270° symbol, rotation: 0 draws vertically and rotation: 90 draws horizontally; see units[].field_placements.<name>.drawn_orientation in the response)." },
-                "hide": { "type": "boolean", "description": "true hides the field's text on the sheet; false shows it." }
+                "hide": { "type": "boolean", "description": "true hides the field's text on the sheet; false shows it." },
+                "size": { "type": "number", "minimum": 0.001, "maximum": 250, "description": "Text height in mm, from 0.001 to 250 as KiCad allows, rounded to KiCad's 0.0001 mm; also the width unless width is given." },
+                "width": { "type": "number", "minimum": 0.001, "maximum": 250, "description": "Text width in mm, from 0.001 to 250, rounded to 0.0001 mm." },
+                "justify": {
+                    "type": "object",
+                    "description": "Text justification, stored relative to the parent symbol as KiCad stores it: on a rotated or mirrored symbol KiCad may draw left as right or top as bottom.",
+                    "properties": {
+                        "horizontal": { "type": "string", "enum": ["left", "center", "right"] },
+                        "vertical": { "type": "string", "enum": ["top", "center", "bottom"] }
+                    },
+                    "additionalProperties": false
+                },
+                "bold": { "type": "boolean" },
+                "italic": { "type": "boolean" }
             }
         }
     })
@@ -222,7 +236,7 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
         ),
         tool!(
             "edit_schematic_component",
-            "Update fields (Reference, Value, Footprint, custom properties), KiCad's native do-not-populate (DNP) attribute and its Exclude from BOM, board, simulation and position files flags consistently across every placed unit of a component, remove custom properties, and move or hide the text of any field. On a sheet placed more than once, the change reaches every instance of the sheet.",
+            "Update fields (Reference, Value, Footprint, custom properties), KiCad's native do-not-populate (DNP) attribute and its Exclude from BOM, board, simulation and position files flags consistently across every placed unit of a component, remove custom properties, and move, hide or restyle (size, justification, bold, italic) the text of any field. On a sheet placed more than once, the change reaches every instance of the sheet.",
             json!({
                 "type": "object",
                 "properties": {

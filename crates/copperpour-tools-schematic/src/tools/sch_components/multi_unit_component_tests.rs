@@ -1260,6 +1260,7 @@ fn placement_landed_compares_only_what_was_requested() {
         y,
         rotation,
         hide,
+        ..Default::default()
     };
     assert!(placement_landed(&seen, &want(Some(10.0), None, None, None)));
     assert!(placement_landed(
@@ -1287,6 +1288,64 @@ fn placement_landed_compares_only_what_was_requested() {
     ));
 }
 
+/// #919: the style parts are compared too, and only those requested; a size
+/// alone also asks for that width.
+#[test]
+fn placement_landed_compares_the_requested_style() {
+    use super::field_style::FieldStyle;
+    let seen = json!({
+        "x": 10.0, "y": 20.0, "rotation": 0.0, "hide": false,
+        "size": 1.016, "width": 1.016,
+        "justify": {"horizontal": "left", "vertical": "center"},
+        "bold": false, "italic": true
+    });
+    let want = |style: FieldStyle| FieldPlacement {
+        style,
+        ..Default::default()
+    };
+    let style = |f: &dyn Fn(&mut FieldStyle)| {
+        let mut s = FieldStyle::default();
+        f(&mut s);
+        s
+    };
+    assert!(placement_landed(
+        &seen,
+        &want(style(&|s| s.size = Some(1.016)))
+    ));
+    assert!(placement_landed(
+        &seen,
+        &want(style(&|s| s.horizontal = Some("left")))
+    ));
+    assert!(placement_landed(
+        &seen,
+        &want(style(&|s| s.italic = Some(true)))
+    ));
+    assert!(!placement_landed(
+        &seen,
+        &want(style(&|s| s.size = Some(1.27)))
+    ));
+    // A wrong height alone, the width as saved.
+    assert!(!placement_landed(
+        &seen,
+        &want(style(&|s| {
+            s.size = Some(1.27);
+            s.width = Some(1.016);
+        }))
+    ));
+    assert!(!placement_landed(
+        &seen,
+        &want(style(&|s| s.width = Some(2.0)))
+    ));
+    assert!(!placement_landed(
+        &seen,
+        &want(style(&|s| s.vertical = Some("top")))
+    ));
+    assert!(!placement_landed(
+        &seen,
+        &want(style(&|s| s.bold = Some(true)))
+    ));
+}
+
 #[test]
 fn placement_landed_compares_normalised_rotation() {
     let seen_90 = json!({ "x": 10.0, "y": 20.0, "rotation": 90.0, "hide": false });
@@ -1296,6 +1355,7 @@ fn placement_landed_compares_normalised_rotation() {
         y: None,
         rotation: Some(rotation),
         hide: None,
+        ..Default::default()
     };
     assert!(placement_landed(&seen_90, &want(450.0)));
     assert!(placement_landed(&seen_90, &want(-270.0)));
