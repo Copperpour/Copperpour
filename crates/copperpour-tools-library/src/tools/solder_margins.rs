@@ -13,7 +13,7 @@ pub const ZERO_IS_INHERITED: u32 = 20240201;
 
 /// The largest board unit KiCad keeps; it clamps a larger value
 /// (`INT_LIMIT` in `pcb_io_kicad_sexpr_parser.cpp`).
-const BOARD_UNIT_LIMIT: i64 = i32::MAX as i64 - 10;
+pub(crate) const BOARD_UNIT_LIMIT: i64 = i32::MAX as i64 - 10;
 
 /// The three margins, in the order KiCad writes them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

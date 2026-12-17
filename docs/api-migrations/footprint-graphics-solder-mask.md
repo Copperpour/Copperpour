@@ -14,13 +14,15 @@ Now:
 - `set_footprint_graphics`: `selector.layer: "F.Cu"` and `selector.item_id` find it, and
   `delete` removes it. An `F.Mask` selector does not select it.
 - A shape (not a text) on `F.Cu` or `B.Cu` takes `solder_mask` (default `false`) and, with
-  `solder_mask: true`, `solder_mask_margin_mm`. They are written as KiCad writes them:
-  `(layers "F.Cu" "F.Mask")`, then `(solder_mask_margin …)`. On any other layer
-  `solder_mask: true` is `invalid_argument`; so is a margin without `solder_mask: true`, and
-  either key on a text.
+  `solder_mask: true`, `solder_mask_margin_mm`: a length, rounded to the nanometre and within
+  the about 2147 mm KiCad keeps, or `inherited` for no margin of the shape's own. They are
+  written as KiCad writes them: `(layers "F.Cu" "F.Mask")`, then `(solder_mask_margin …)`.
+  On any other layer `solder_mask: true` is `invalid_argument`; so is a margin without
+  `solder_mask: true`, a margin out of range, and either key on a text.
 - A `replace` that selects copper whose mask is open needs `solder_mask` on each
   replacement shape: `true` keeps an opening over it, `false` closes it. Without it the
-  call is `invalid_argument` and nothing is written. Replacing other copper needs neither key.
-  The replaced shape's own margin is not carried over: a replacement with `solder_mask: true`
-  keeps a margin only if it gives `solder_mask_margin_mm`.
+  call is `invalid_argument` and nothing is written. When that copper has its own margin, each
+  replacement with `solder_mask: true` also needs `solder_mask_margin_mm` (the same value
+  keeps it, `inherited` drops it), or the call is `invalid_argument`. Replacing other copper
+  needs neither key.
 - Any other layer list, such as `(layers "F.Cu" "B.Mask")`, is refused by name.
