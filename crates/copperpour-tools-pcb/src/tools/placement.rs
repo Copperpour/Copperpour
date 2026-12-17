@@ -770,12 +770,14 @@ async fn handle_score_placement(
             "detail": decoupling_violations
                 .iter()
                 .map(|v| format!(
-                    "{} ({}, limit {} mm) is {} mm from IC {} via {} ({} references)",
+                    "{} ({}, limit {} mm) is {} mm from IC {}{} via {} ({} references)",
                     v.cap,
                     v.value,
                     v.limit_mm,
                     round3(v.distance_mm),
                     v.ic,
+                    pins.get(v.cap.as_str())
+                        .map_or_else(String::new, |pin| format!(" pin {}", pin.pad.pad_number)),
                     v.qualifying_net,
                     v.net_reference_count,
                 ))

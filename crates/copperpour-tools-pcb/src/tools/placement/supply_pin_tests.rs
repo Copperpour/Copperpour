@@ -97,6 +97,10 @@ async fn a_displaced_cap_is_judged_against_its_own_pin_even_beside_another_vdd()
     assert_eq!(body["score"], 85, "{body}");
     assert_eq!(body["deductions"][0]["references"], json!(["C1"]));
     assert_eq!(
+        body["deductions"][0]["detail"],
+        "C1 (100nF, limit 2.5 mm) is 12.065 mm from IC U1 pin 1 via +3V3 (9 references)"
+    );
+    assert_eq!(
         body["decoupling_associations"],
         json!([
             {
@@ -158,6 +162,11 @@ async fn a_named_pin_overrides_automatic_scoring_only_for_its_capacitor() {
     let rows = &body["decoupling_associations"];
     assert_eq!(rows[0]["distance_mm"], 3.635, "{body}");
     assert_eq!(rows[0]["pin_number"], "8");
+    assert_eq!(
+        body["deductions"][0]["detail"],
+        "C2 (100nF, limit 2.5 mm) is 3.635 mm from IC U1 pin 8 via VCC (4 references); \
+         C1 (100nF, limit 2.5 mm) is 2.642 mm from IC U1 via VCC (4 references)"
+    );
     // C1 still measures from (20, 15) to the courtyard corner at (21.3, 17.3).
     assert_eq!(
         rows[1],
