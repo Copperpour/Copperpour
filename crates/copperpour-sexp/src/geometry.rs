@@ -203,7 +203,7 @@ pub fn rotate_about(
     origin_y: f64,
     rotation_deg: f64,
 ) -> (f64, f64) {
-    let theta = rotation_deg * PI / 180.0;
+    let theta = (rotation_deg % 360.0).to_radians();
     let cos_t = theta.cos();
     let sin_t = theta.sin();
     (
@@ -788,5 +788,25 @@ mod tests {
         assert!(point_on_segment(0.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.01));
         // Off segment
         assert!(!point_on_segment(5.0, 1.0, 0.0, 0.0, 10.0, 0.0, 0.01));
+    }
+
+    #[test]
+    fn rotate_about_huge_angle_reduces_before_radians() {
+        for deg in [1e308, -1e308] {
+            let got = rotate_about(2.54, -1.27, 123.73, 60.6, deg);
+            let expected = rotate_about(2.54, -1.27, 123.73, 60.6, deg % 360.0);
+            assert!(got.0.is_finite() && got.1.is_finite(), "{deg}: {got:?}");
+            assert!(
+                (got.0 - expected.0).abs() < 1e-9,
+                "{deg}: {got:?} vs {expected:?}"
+            );
+            assert!(
+                (got.1 - expected.1).abs() < 1e-9,
+                "{deg}: {got:?} vs {expected:?}"
+            );
+
+            let pad_got = transform_pad(2.54, -1.27, 123.73, 60.6, deg);
+            assert_eq!(pad_got, got);
+        }
     }
 }

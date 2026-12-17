@@ -1813,7 +1813,13 @@ fn read_saved_zone(
             .and_then(pts_ring);
         let ring = match outline {
             Outline::Board => ring,
-            Outline::Placed(place) => ring.map(|ring| ring.into_iter().map(place).collect()),
+            Outline::Placed(place) => ring.and_then(|ring| {
+                let placed: Vec<P> = ring.into_iter().map(place).collect();
+                placed
+                    .iter()
+                    .all(|&(x, y)| x.is_finite() && y.is_finite())
+                    .then_some(placed)
+            }),
             Outline::Unplaced => {
                 if forbids("vias") || forbids("tracks") {
                     model.skip("footprint rule area");

@@ -3964,3 +3964,72 @@ async fn a_footprint_placed_beyond_the_boards_range_is_skipped_and_counted() {
         "{body:#}"
     );
 }
+
+#[test]
+fn a_huge_footprint_rotation_still_places_its_rule_area_with_finite_bounds() {
+    let original = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/zone_stitching_footprint_keepout.kicad_pcb"
+    );
+    let from = "\t\t\t(translate 123.73 60.6)\n\t\t\t(rotate 0)";
+    assert_eq!(original.matches(from).count(), 1);
+    let huge_board = original.replace(from, "\t\t\t(translate 123.73 60.6)\n\t\t\t(rotate 1e308)");
+    let mod_deg = 1e308_f64 % 360.0;
+    let mod_board = original.replace(
+        from,
+        &format!("\t\t\t(translate 123.73 60.6)\n\t\t\t(rotate {mod_deg})"),
+    );
+
+    let model = saved_model(&huge_board, "GND").unwrap();
+    let expected = saved_model(&mod_board, "GND").unwrap();
+    assert_eq!(model.keepouts.len(), 1);
+    assert!(model.skipped.is_empty(), "{:?}", model.skipped);
+    assert!(
+        model.keepouts[0]
+            .ring
+            .iter()
+            .all(|&(x, y)| x.is_finite() && y.is_finite()),
+        "{:?}",
+        model.keepouts[0].ring
+    );
+    let bb = model.keepouts[0].bbox;
+    let exp_bb = expected.keepouts[0].bbox;
+    for (got, exp) in [
+        (bb.min_x, exp_bb.min_x),
+        (bb.min_y, exp_bb.min_y),
+        (bb.max_x, exp_bb.max_x),
+        (bb.max_y, exp_bb.max_y),
+    ] {
+        assert!(got.is_finite(), "{bb:?}");
+        assert!((got - exp).abs() < 1e-9, "{bb:?} vs {exp_bb:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_footprint_rule_area_whose_transformed_ring_overflows_is_skipped() {
+    let original = include_str!(
+        "../../../copperpour-sexp/tests/fixtures/kicad_10_99_footprint_frame/zone_stitching_footprint_keepout.kicad_pcb"
+    );
+    let from_transform = "\t\t\t(translate 123.73 60.6)\n\t\t\t(rotate 0)";
+    let from_xy = "(xy 2.54 0)";
+    assert_eq!(original.matches(from_transform).count(), 1);
+    assert_eq!(original.matches(from_xy).count(), 1);
+    let board = original
+        .replace(
+            from_transform,
+            "\t\t\t(translate 123.73 60.6)\n\t\t\t(rotate 45)",
+        )
+        .replace(from_xy, "(xy 1.5e308 1.5e308)");
+
+    let model = saved_model(&board, "GND").unwrap();
+    assert!(model.keepouts.is_empty(), "{:?}", model.keepouts);
+    assert_eq!(model.skipped, BTreeMap::from([("rule area", 1)]));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("overflow_rule_area.kicad_pcb");
+    std::fs::write(&path, &board).unwrap();
+    let (is_error, body) =
+        served(json!({ "board": path, "net": "GND", "board_source": "saved" })).await;
+    assert!(!is_error, "{body:#}");
+    assert_eq!(body["coverage"]["status"], "partial", "{body:#}");
+    assert_eq!(body["skipped_items"], json!({ "rule area": 1 }), "{body:#}");
+}
