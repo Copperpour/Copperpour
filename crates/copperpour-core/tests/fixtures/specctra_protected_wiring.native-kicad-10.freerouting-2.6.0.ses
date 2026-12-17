@@ -1,0 +1,134 @@
+(session "specctra_protected_wiring.native-kicad-10"
+  (base_design "specctra_protected_wiring.native-kicad-10")
+  (placement
+    (resolution um 10)
+    (component "Resistor_SMD:R_0402"
+      (place R1 1000000 -500000 front 0)
+      (place R2 1100000 -500000 front 0)
+    )
+    (component "BGA-24_8x8mm_Layout5x5_P1.0mm"
+      (place U1 950000 -400000 front 0)
+    )
+  )
+  (was_is
+  )
+  (routes 
+    (resolution um 10)
+    (parser
+      (host_cad "KiCad's Pcbnew")
+      (host_version "10.0.8-10.0.8~ubuntu24.04.1")
+    )
+    (library_out 
+      (padstack "Via[0-3]_600:300_um"
+        (shape
+          (circle F.Cu 6000 0 0)
+        )
+        (shape
+          (circle In1.Cu 6000 0 0)
+        )
+        (shape
+          (circle In2.Cu 6000 0 0)
+        )
+        (shape
+          (circle B.Cu 6000 0 0)
+        )
+        (attach off)
+      )
+    )
+    (network_out 
+      (net VCC
+        (wire
+          (path In1.Cu 2000
+            995000 -494483
+            995000 -400000
+            985000 -390000
+          )
+        )
+        (via "Via[0-3]_600:300_um" 985000 -390000
+        )
+        (wire
+          (path In2.Cu 2000
+            995000 -494483
+            995849 -493634
+            1104151 -493634
+            1105000 -494483
+          )
+        )
+        (via "Via[0-3]_600:300_um" 995000 -494483
+        )
+        (wire
+          (path F.Cu 2000
+            1105000 -500000
+            1105000 -494483
+          )
+        )
+        (via "Via[0-3]_600:300_um" 1105000 -494483
+        )
+        (wire
+          (path F.Cu 2000
+            995000 -500000
+            995000 -494483
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            960000 -435000
+            960000 -459483
+            995000 -494483
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            970000 -390000
+            985000 -390000
+          )
+          (type protect)
+        )
+        (wire
+          (path F.Cu 2000
+            960000 -420000
+            960000 -435000
+          )
+          (type protect)
+        )
+      )
+      (net GND
+        (wire
+          (path F.Cu 2000
+            940000 -420000
+            945383 -414617
+            965383 -414617
+            970000 -410000
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            1095000 -500000
+            1005000 -500000
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            985000 -410000
+            1005000 -430000
+            1005000 -500000
+          )
+        )
+        (wire
+          (path F.Cu 2000
+            970000 -410000
+            985000 -410000
+          )
+          (type protect)
+        )
+        (wire
+          (path F.Cu 2000
+            940000 -420000
+            940000 -435000
+          )
+          (type protect)
+        )
+      )
+    )
+  )
+)

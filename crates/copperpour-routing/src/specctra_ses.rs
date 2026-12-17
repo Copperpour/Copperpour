@@ -853,7 +853,8 @@ fn parse_network(
             bail!("SES route refers to unknown net '{net_name}'");
         }
         for wire in net_node.find_all("wire") {
-            require_direct_shape(wire, 0, &["path", "qarc"])?;
+            require_direct_shape(wire, 0, &["path", "qarc", "type"])?;
+            require_protect_type(wire, "wire", net_name)?;
             let path = optional_child(wire, "path")?;
             let qarc = optional_child(wire, "qarc")?;
             match (path, qarc) {
@@ -1003,12 +1004,7 @@ fn parse_network(
                     bail!("SES via net does not match enclosing net '{net_name}'");
                 }
             }
-            if let Some(kind) = optional_child(via_node, "type")? {
-                require_direct_shape(kind, 1, &[])?;
-                if atom(kind, 1, "via type")? != "protect" {
-                    bail!("SES via has unsupported type");
-                }
-            }
+            require_protect_type(via_node, "via", net_name)?;
             let x_um = scaled(number(via_node, 2, "via x")?, resolution, "via x")?;
             let y_um = scaled(number(via_node, 3, "via y")?, resolution, "via y")?;
             let x_mm = x_um / UM_PER_MM;
@@ -1046,6 +1042,20 @@ fn parse_resolution(node: &SexpNode) -> Result<f64> {
 fn require_head(node: &SexpNode, expected: &str) -> Result<()> {
     if node.head() != Some(expected) {
         bail!("expected ({expected} ...), got {:?}", node.head());
+    }
+    Ok(())
+}
+
+/// Freerouting writes `(type protect)` on a wire or via it holds fixed, such
+/// as an exit stub it has not yet released or a BGA escape; KiCad's SES
+/// import keeps either as ordinary copper, and so does this one.
+fn require_protect_type(node: &SexpNode, item: &str, net_name: &str) -> Result<()> {
+    if let Some(kind) = optional_child(node, "type")? {
+        require_direct_shape(kind, 1, &[])?;
+        let kind = atom(kind, 1, &format!("{item} type"))?;
+        if kind != "protect" {
+            bail!("SES {item} for net '{net_name}' has unsupported type '{kind}'");
+        }
     }
     Ok(())
 }
@@ -1948,6 +1958,52 @@ mod tests {
         let ses = sample_ses().replace("(net GND) (type protect)", "(net VCC) (type protect)");
         let error = parse_import_plan(&board, &source, &manifest, &ses).unwrap_err();
         assert!(error.to_string().contains("enclosing net"), "{error:#}");
+    }
+
+    /// Freerouting, not KiCad, writes this mark, after a held wire's path
+    /// (`SesWriter.java:406-418` at v2.6.0); here it is added by hand to
+    /// `sample_ses`. Freerouting's own session is tested beside the native
+    /// export (`native_profile_protected_wiring_session_imports`).
+    #[test]
+    fn protected_wire_imports_as_ordinary_copper() {
+        let (_dir, board, source, manifest) = fixture();
+        let ses = sample_ses().replace("1050000 -510000))", "1050000 -510000) (type protect))");
+        assert_ne!(ses, sample_ses());
+        let marked = parse_import_plan(&board, &source, &manifest, &ses).unwrap();
+        let unmarked = parse_import_plan(&board, &source, &manifest, sample_ses()).unwrap();
+        assert_eq!(marked.tracks.len(), 2);
+        assert_eq!(marked, unmarked);
+    }
+
+    /// Freerouting writes no type but `protect`, and leaves an item it holds
+    /// as `fix` out of the session (`SesWriter.java:325-326` at v2.6.0), so
+    /// these are inline; anything but a lone `protect` is refused, on a wire
+    /// as on a via.
+    #[test]
+    fn type_other_than_protect_is_refused() {
+        let (_dir, board, source, manifest) = fixture();
+        for (from, to, refusal) in [
+            (
+                "1050000 -510000))",
+                "1050000 -510000) (type fix))",
+                "SES wire for net 'GND' has unsupported type 'fix'",
+            ),
+            (
+                "1050000 -510000))",
+                "1050000 -510000) (type protect fix))",
+                "unexpected SES value inside 'type'",
+            ),
+            (
+                "(type protect)",
+                "(type fix)",
+                "SES via for net 'GND' has unsupported type 'fix'",
+            ),
+        ] {
+            let ses = sample_ses().replacen(from, to, 1);
+            assert_ne!(ses, sample_ses());
+            let error = parse_import_plan(&board, &source, &manifest, &ses).unwrap_err();
+            assert!(error.to_string().contains(refusal), "{to}: {error:#}");
+        }
     }
 
     #[test]

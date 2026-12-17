@@ -1,0 +1,131 @@
+(pcb board.dsn
+  (parser
+    (string_quote ")
+    (space_in_quoted_tokens on)
+    (host_cad "KiCad's Pcbnew")
+    (host_version "10.0.8-10.0.8~ubuntu24.04.1")
+  )
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu
+      (type signal)
+      (property
+        (index 0)
+      )
+    )
+    (layer In1.Cu
+      (type signal)
+      (property
+        (index 1)
+      )
+    )
+    (layer In2.Cu
+      (type signal)
+      (property
+        (index 2)
+      )
+    )
+    (layer B.Cu
+      (type signal)
+      (property
+        (index 3)
+      )
+    )
+    (boundary
+      (path pcb 0  130000 -70000  80000 -70000  80000 -30000  130000 -30000
+            130000 -70000)
+    )
+    (via "Via[0-3]_600:300_um")
+    (rule
+      (width 200)
+      (clearance 200)
+      (clearance 50 (type smd_smd))
+    )
+  )
+  (placement
+    (component Resistor_SMD:R_0402
+      (place R1 100000 -50000 front 0 (PN 10k))
+      (place R2 110000 -50000 front 0 (PN 4.7k))
+    )
+    (component "BGA-24_8x8mm_Layout5x5_P1.0mm"
+      (place U1 95000 -40000 front 0 (PN "BGA-24_8x8mm_Layout5x5_P1.0mm"))
+    )
+  )
+  (library
+    (image Resistor_SMD:R_0402
+      (pin Rect[T]Pad_600.000000x500.000000_um 1 -500 0)
+      (pin Rect[T]Pad_600.000000x500.000000_um 2 500 0)
+    )
+    (image "BGA-24_8x8mm_Layout5x5_P1.0mm"
+      (outline (polygon signal 0  4995 -4995  -4995 -4995  -4995 4995  4995 4995))
+      (outline (path signal 120  -4110 -4110  -4110 3110))
+      (outline (path signal 120  -3110 4110  4110 4110))
+      (outline (path signal 120  4110 4110  4110 -4110))
+      (outline (path signal 120  4110 -4110  -4110 -4110))
+      (outline (path signal 100  -4000 3000  -3000 4000))
+      (outline (path signal 100  -4000 -4000  -4000 3000))
+      (outline (path signal 100  -3000 4000  4000 4000))
+      (outline (path signal 100  4000 4000  4000 -4000))
+      (outline (path signal 100  4000 -4000  -4000 -4000))
+      (pin Round[T]Pad_320.000000_um A2 -1000 2000)
+      (pin Round[T]Pad_320.000000_um A3 0 2000)
+      (pin Round[T]Pad_320.000000_um A4 1000 2000)
+      (pin Round[T]Pad_320.000000_um A5 2000 2000)
+      (pin Round[T]Pad_320.000000_um B1 -2000 1000)
+      (pin Round[T]Pad_320.000000_um B2 -1000 1000)
+      (pin Round[T]Pad_320.000000_um B3 0 1000)
+      (pin Round[T]Pad_320.000000_um B4 1000 1000)
+      (pin Round[T]Pad_320.000000_um B5 2000 1000)
+      (pin Round[T]Pad_320.000000_um C1 -2000 0)
+      (pin Round[T]Pad_320.000000_um C2 -1000 0)
+      (pin Round[T]Pad_320.000000_um C3 0 0)
+      (pin Round[T]Pad_320.000000_um C4 1000 0)
+      (pin Round[T]Pad_320.000000_um C5 2000 0)
+      (pin Round[T]Pad_320.000000_um D1 -2000 -1000)
+      (pin Round[T]Pad_320.000000_um D2 -1000 -1000)
+      (pin Round[T]Pad_320.000000_um D3 0 -1000)
+      (pin Round[T]Pad_320.000000_um D4 1000 -1000)
+      (pin Round[T]Pad_320.000000_um D5 2000 -1000)
+      (pin Round[T]Pad_320.000000_um E1 -2000 -2000)
+      (pin Round[T]Pad_320.000000_um E2 -1000 -2000)
+      (pin Round[T]Pad_320.000000_um E3 0 -2000)
+      (pin Round[T]Pad_320.000000_um E4 1000 -2000)
+      (pin Round[T]Pad_320.000000_um E5 2000 -2000)
+    )
+    (padstack Round[T]Pad_320.000000_um
+      (shape (circle F.Cu 320))
+      (attach off)
+    )
+    (padstack Rect[T]Pad_600.000000x500.000000_um
+      (shape (rect F.Cu -300 -250 300 250))
+      (attach off)
+    )
+    (padstack "Via[0-3]_600:300_um"
+      (shape (circle F.Cu 600))
+      (shape (circle In1.Cu 600))
+      (shape (circle In2.Cu 600))
+      (shape (circle B.Cu 600))
+      (attach off)
+    )
+  )
+  (network
+    (net VCC
+      (pins R1-1 R2-2 U1-B5 U1-E4)
+    )
+    (net GND
+      (pins R1-2 R2-1 U1-D5 U1-E2)
+    )
+    (class kicad_default GND VCC
+      (circuit
+        (use_via "Via[0-3]_600:300_um")
+      )
+      (rule
+        (width 200)
+        (clearance 200)
+      )
+    )
+  )
+  (wiring
+  )
+)
