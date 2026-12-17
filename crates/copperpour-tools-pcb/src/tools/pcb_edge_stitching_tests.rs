@@ -32,6 +32,34 @@ async fn served(arguments: Value) -> (bool, Value) {
 const FIXTURE: &str =
     include_str!("../../../copperpour-core/tests/fixtures/edge_stitching_kicad10.kicad_pcb");
 
+/// A fence of two loops, one of them with a single position (its README).
+const TWO_LOBES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/edge_stitching_two_lobes_kicad10.kicad_pcb"
+);
+
+/// The two-lobe board without the via in its small lobe, so that the small
+/// lobe's one position gets a planned via.
+fn two_lobes_with_an_empty_small_lobe() -> String {
+    let text = lf(TWO_LOBES);
+    let start = text
+        .find("\t(via\n\t\t(at 142.7 64.25)")
+        .expect("the small lobe's via");
+    let end = start + text[start..].find("\n\t)\n").expect("its end") + "\n\t)\n".len();
+    format!("{}{}", &text[..start], &text[end..])
+}
+
+/// Each board the replanning tests run on, named.
+fn boards() -> Vec<(&'static str, String)> {
+    vec![
+        ("one loop", FIXTURE.to_string()),
+        ("two lobes", TWO_LOBES.to_string()),
+        (
+            "two lobes, small lobe empty",
+            two_lobes_with_an_empty_small_lobe(),
+        ),
+    ]
+}
+
 fn board_in_temp_dir(text: &str) -> (tempfile::TempDir, PathBuf) {
     copperpour_tool_api::test_support::temp_file("edge_stitching.kicad_pcb", text)
 }
@@ -86,7 +114,13 @@ fn with_plan(text: &str, plan: &Value) -> String {
             uuid::Uuid::new_v4()
         );
     }
-    let at = text.find("\n\t(zone\n").unwrap() + 1;
+    // Where KiCad writes vias: before the zones, or before the closing
+    // `(embedded_fonts …)` on a board without zones.
+    let at = text
+        .find("\n\t(zone\n")
+        .or_else(|| text.find("\n\t(embedded_fonts"))
+        .unwrap()
+        + 1;
     format!("{}{copper}{}", &text[..at], &text[at..])
 }
 
@@ -239,33 +273,103 @@ async fn a_shift_stays_under_half_the_step() {
 /// positions they project onto, and its own vias project back onto theirs.
 #[tokio::test]
 async fn planning_again_over_another_fence_adds_nothing() {
-    for (before, spacing) in [(3.3, 5.0), (7.5, 2.0), (5.0, 3.0)] {
-        let (_dir, _board, other) = fence(FIXTURE, json!({ "spacing_mm": before })).await;
-        let board = with_plan(FIXTURE, &other["plan"]);
-        let arguments = json!({ "spacing_mm": spacing });
-        let (_dir, _board, first) = fence(&board, arguments.clone()).await;
-        let case = format!("{before} then {spacing}");
-        assert!(
-            first["existing_count"].as_u64().unwrap() > 0,
-            "{case}: {first:#}"
-        );
-        // Each planned via keeps half the spacing from the vias already there.
-        for via in first["plan"]["vias"].as_array().unwrap() {
-            let at = point(&via["position"]);
-            for there in other["plan"]["vias"].as_array().unwrap() {
-                let d = dist(at, point(&there["position"]));
-                assert!(d >= spacing / 2.0, "{case}: {at:?} {d}: {first:#}");
+    for (name, original) in boards() {
+        for (before, spacing) in [(3.3, 5.0), (7.5, 2.0), (5.0, 3.0)] {
+            let (_dir, _board, other) = fence(&original, json!({ "spacing_mm": before })).await;
+            let board = with_plan(&original, &other["plan"]);
+            let arguments = json!({ "spacing_mm": spacing });
+            let (_dir, _board, first) = fence(&board, arguments.clone()).await;
+            let case = format!("{name}: {before} then {spacing}");
+            assert!(
+                first["existing_count"].as_u64().unwrap() > 0,
+                "{case}: {first:#}"
+            );
+            // Each planned via keeps half the spacing from the vias already there.
+            for via in first["plan"]["vias"].as_array().unwrap() {
+                let at = point(&via["position"]);
+                for there in other["plan"]["vias"].as_array().unwrap() {
+                    let d = dist(at, point(&there["position"]));
+                    assert!(d >= spacing / 2.0, "{case}: {at:?} {d}: {first:#}");
+                }
             }
+            let stitched = with_plan(&board, &first["plan"]);
+            let (_dir, _board, again) = fence(&stitched, arguments).await;
+            assert_eq!(again["planned_count"], 0, "{case}: {again:#}");
+            assert_eq!(
+                indices(&again, "dropped"),
+                indices(&first, "dropped"),
+                "{case}: {again:#}"
+            );
         }
-        let stitched = with_plan(&board, &first["plan"]);
-        let (_dir, _board, again) = fence(&stitched, arguments).await;
-        assert_eq!(again["planned_count"], 0, "{case}: {again:#}");
-        assert_eq!(
-            indices(&again, "dropped"),
-            indices(&first, "dropped"),
-            "{case}: {again:#}"
-        );
     }
+}
+
+/// Each loop gets its own positions and step; a loop shorter than one and a
+/// half spacings gets one position; the reports name the loop.
+#[tokio::test]
+async fn two_loops_get_their_own_positions() {
+    let (_dir, _board, body) = fence(TWO_LOBES, json!({})).await;
+    assert_eq!(body["status"], "planned", "{body:#}");
+    assert_eq!(body["coverage"]["status"], "complete", "{body:#}");
+    let loops = body["loops"].as_array().unwrap();
+    assert_eq!(loops.len(), 2, "{body:#}");
+    assert_eq!(loops[0]["position_count"], 27, "{body:#}");
+    assert_eq!(loops[0]["step_mm"], 4.961, "{body:#}");
+    assert_eq!(loops[1]["position_count"], 1, "{body:#}");
+    assert_eq!(loops[1]["step_mm"], loops[1]["length_mm"], "{body:#}");
+    assert_eq!(point(&loops[1]["start"]), (142.808, 63.56), "{body:#}");
+    let existing: Vec<(u64, u64, P)> = body["existing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["loop"].as_u64().unwrap(),
+                e["index"].as_u64().unwrap(),
+                point(&e["via"]),
+            )
+        })
+        .collect();
+    assert_eq!(
+        existing,
+        [(0, 3, (118.0, 50.81)), (1, 0, (142.7, 64.25))],
+        "{body:#}"
+    );
+    assert_eq!(body["planned_count"], 26, "{body:#}");
+
+    // Without the via in the small lobe, its one position gets a via, at the
+    // loop's start.
+    let (_dir, _board, body) = fence(&two_lobes_with_an_empty_small_lobe(), json!({})).await;
+    assert_eq!(body["planned_count"], 27, "{body:#}");
+    let last = body["plan"]["vias"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert!(
+        dist(point(&last["position"]), (142.808, 63.56)) < 1e-3,
+        "{body:#}"
+    );
+}
+
+/// A via within half the spacing of two loops covers a position of the loop
+/// nearer to it only.
+#[tokio::test]
+async fn a_via_near_two_loops_covers_a_position_of_the_nearer() {
+    // At spacing 7 the via in the small lobe, 0.22 mm from its loop, is also
+    // within 3.5 mm (3.0 mm) of the large lobe's.
+    let (_dir, _board, body) = fence(TWO_LOBES, json!({ "spacing_mm": 7.0 })).await;
+    let covering: Vec<(u64, u64)> = body["existing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| point(&e["via"]) == (142.7, 64.25))
+        .map(|e| (e["loop"].as_u64().unwrap(), e["index"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(covering, [(1, 0)], "{body:#}");
+    assert_eq!(body["loops"][0]["position_count"], 19, "{body:#}");
+    assert_eq!(body["planned_count"], 18, "{body:#}");
 }
 
 /// Gaps are measured from where an existing via stands along the path, not
@@ -304,25 +408,27 @@ async fn a_gap_is_measured_from_the_existing_via() {
 /// the same positions, whatever the spacing and the shift allowed.
 #[tokio::test]
 async fn planning_again_adds_nothing_for_any_spacing_or_shift() {
-    for spacing in [1.5, 2.0, 2.5, 3.0, 3.3, 4.0, 5.0, 7.5] {
-        for max_shift in [0.5, 2.0, 4.0] {
-            let arguments = json!({ "spacing_mm": spacing, "max_shift_mm": max_shift });
-            let (_dir, _board, first) = fence(FIXTURE, arguments.clone()).await;
-            let stitched = with_plan(FIXTURE, &first["plan"]);
-            let (_dir, _board, again) = fence(&stitched, arguments).await;
-            let case = format!("spacing {spacing}, max_shift {max_shift}");
-            assert_eq!(again["planned_count"], 0, "{case}: {again:#}");
-            assert_eq!(
-                again["existing_count"].as_u64().unwrap(),
-                first["planned_count"].as_u64().unwrap()
-                    + first["existing_count"].as_u64().unwrap(),
-                "{case}: {again:#}"
-            );
-            assert_eq!(
-                indices(&again, "dropped"),
-                indices(&first, "dropped"),
-                "{case}: {again:#}"
-            );
+    for (name, board) in boards() {
+        for spacing in [1.5, 2.0, 2.5, 3.0, 3.3, 4.0, 5.0, 7.5] {
+            for max_shift in [0.5, 2.0, 4.0] {
+                let arguments = json!({ "spacing_mm": spacing, "max_shift_mm": max_shift });
+                let (_dir, _board, first) = fence(&board, arguments.clone()).await;
+                let stitched = with_plan(&board, &first["plan"]);
+                let (_dir, _board, again) = fence(&stitched, arguments).await;
+                let case = format!("{name}, spacing {spacing}, max_shift {max_shift}");
+                assert_eq!(again["planned_count"], 0, "{case}: {again:#}");
+                assert_eq!(
+                    again["existing_count"].as_u64().unwrap(),
+                    first["planned_count"].as_u64().unwrap()
+                        + first["existing_count"].as_u64().unwrap(),
+                    "{case}: {again:#}"
+                );
+                assert_eq!(
+                    indices(&again, "dropped"),
+                    indices(&first, "dropped"),
+                    "{case}: {again:#}"
+                );
+            }
         }
     }
 }
@@ -660,6 +766,29 @@ async fn kicad_drc_finds_no_error_after_the_plan() {
             .any(|e| e.starts_with("copper_edge_clearance:")),
         "{found:#?}"
     );
+
+    // The two-lobe board, with its plans for spacing 5 and 7.
+    for spacing in [5.0, 7.0] {
+        let (_dir, board, body) = fence(TWO_LOBES, json!({ "spacing_mm": spacing })).await;
+        let before = errors(&board);
+        assert!(before.is_empty(), "{before:#?}");
+        std::fs::write(&board, with_plan(TWO_LOBES, &body["plan"])).unwrap();
+        let after = errors(&board);
+        assert!(after.is_empty(), "spacing {spacing}: {after:#?}");
+    }
+    // The control: a GND via in the neck, its copper 0.45 mm from both edges.
+    let (_dir, board) = board_in_temp_dir(TWO_LOBES);
+    let bad = json!({ "vias": [
+        { "position": { "x": 141.0, "y": 64.25 }, "size": 0.6, "drill": 0.3, "net": "GND" },
+    ]});
+    std::fs::write(&board, with_plan(TWO_LOBES, &bad)).unwrap();
+    let found = errors(&board);
+    assert!(
+        found
+            .iter()
+            .any(|e| e.starts_with("copper_edge_clearance:")),
+        "{found:#?}"
+    );
 }
 
 fn loop_length(points: &[P]) -> f64 {
@@ -667,22 +796,14 @@ fn loop_length(points: &[P]) -> f64 {
 }
 
 /// A long slanted segment takes as many cells as its length, not its
-/// bounding box's area, and a clipped one only those inside the box; so a
-/// sharp corner, whose moved edges meet far away, is inset quickly.
+/// bounding box's area.
 #[test]
 fn a_long_slanted_segment_takes_cells_by_its_length() {
     let tip = [(0.0, 0.02), (0.02, 0.0), (100.0, 100.0)];
-    let entries: usize = segment_index(&tip, 1.62, None).values().map(Vec::len).sum();
+    let entries: usize = segment_index(&tip, 1.62).values().map(Vec::len).sum();
     // Two sides of about 141 mm, about 87 cells each by length, 3800 by area.
     assert!(entries < 400, "{entries}");
-    let long = [(0.0, 0.0), (10_000.0, 10_000.0), (0.0, 1.0)];
-    let entries: usize = segment_index(&long, 1.0, Some(((0.0, 0.0), (10.0, 10.0))))
-        .values()
-        .map(Vec::len)
-        .sum();
-    assert!(entries < 100, "{entries}");
-    // The tip is thinner than the inset: no loop, and no 8 m long meeting
-    // point indexed on the way.
+    // The tip is thinner than the inset: no loop.
     assert!(inset_path(&tip, 0.81).0.is_empty());
 }
 
@@ -691,7 +812,7 @@ fn a_long_slanted_segment_takes_cells_by_its_length() {
 #[test]
 fn a_segment_on_a_cell_edge_is_in_the_cells_on_both_sides() {
     let ring = [(0.2, 1.0), (0.8, 1.0), (1.0, 0.5)];
-    let index = segment_index(&ring, 1.0, None);
+    let index = segment_index(&ring, 1.0);
     let cells_of = |i: usize| -> Vec<(i64, i64)> {
         let mut cells: Vec<(i64, i64)> = index
             .iter()
@@ -799,6 +920,45 @@ fn a_corner_into_the_outline_becomes_an_arc() {
         loop_length(&loops[0])
     );
     assert_at_inset(&ring, &loops[0], 1.0, 0.002);
+}
+
+/// A lobe behind a neck, whose sides beside the neck's mouth are shorter than
+/// the inset, keeps its loop: its corners are where the arcs round the mouth
+/// meet its moved top and bottom edges, not where its short sides' moved
+/// edges would meet them.
+#[test]
+fn a_lobe_with_sides_shorter_than_the_inset_keeps_its_loop() {
+    // The two-lobe fixture's outline (edge_stitching_two_lobes_kicad10).
+    let ring = vec![
+        (100.0, 50.0),
+        (140.0, 50.0),
+        (140.0, 63.5),
+        (142.0, 63.5),
+        (142.0, 62.75),
+        (145.5, 62.75),
+        (145.5, 65.75),
+        (142.0, 65.75),
+        (142.0, 65.0),
+        (140.0, 65.0),
+        (140.0, 80.0),
+        (100.0, 80.0),
+    ];
+    let loops = inset_loops(&ring, 0.81);
+    assert_eq!(loops.len(), 2, "{loops:?}");
+    for l in &loops {
+        assert_at_inset(&ring, l, 0.81, 0.002);
+    }
+    // The small lobe's loop: its right side and its top and bottom edges,
+    // 3.5 - 0.81 - 0.8078 mm long where the arcs round the mouth take over.
+    let small = loops
+        .iter()
+        .find(|l| l.iter().all(|p| p.0 > 141.0))
+        .expect("the small lobe's loop");
+    let xs = small.iter().map(|p| p.0);
+    let (lo, hi) = xs.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+    assert!((hi - 144.69).abs() < 1e-6, "{hi}");
+    // The two arcs round the mouth's corners meet 0.306 mm right of the mouth.
+    assert!((lo - 142.306).abs() < 0.002, "{lo}");
 }
 
 #[test]

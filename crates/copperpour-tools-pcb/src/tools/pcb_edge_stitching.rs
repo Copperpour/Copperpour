@@ -292,53 +292,16 @@ fn near_ring_dist(
     best
 }
 
-/// The part of segment `a`-`b` inside the box `lo`-`hi` (Liang-Barsky), if
-/// any.
-fn clip_segment(a: P, b: P, lo: P, hi: P) -> Option<(P, P)> {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let (mut t0, mut t1) = (0.0f64, 1.0f64);
-    for (p, q) in [
-        (-dx, a.0 - lo.0),
-        (dx, hi.0 - a.0),
-        (-dy, a.1 - lo.1),
-        (dy, hi.1 - a.1),
-    ] {
-        if p == 0.0 {
-            if q < 0.0 {
-                return None;
-            }
-        } else {
-            let r = q / p;
-            if p < 0.0 {
-                t0 = t0.max(r);
-            } else {
-                t1 = t1.min(r);
-            }
-        }
-    }
-    (t0 <= t1).then_some((
-        (a.0 + t0 * dx, a.1 + t0 * dy),
-        (a.0 + t1 * dx, a.1 + t1 * dy),
-    ))
-}
-
 /// Bucket each segment of the closed `points` by the cells of size `cell` it
 /// passes through, column by column, so a long slanted segment takes as many
 /// cells as its length, not its bounding box's area. Each range is grown by
 /// [`PATH_EPSILON_MM`], so that rounding at a cell's edge never leaves out the
-/// cell beside it. With `clip`, only the part of each segment inside that box
-/// is bucketed.
-fn segment_index(points: &[P], cell: f64, clip: Option<(P, P)>) -> HashMap<(i64, i64), Vec<usize>> {
+/// cell beside it.
+fn segment_index(points: &[P], cell: f64) -> HashMap<(i64, i64), Vec<usize>> {
     let n = points.len();
     let mut index: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     for i in 0..n {
         let (a, b) = (points[i], points[(i + 1) % n]);
-        let Some((a, b)) = (match clip {
-            Some((lo, hi)) => clip_segment(a, b, lo, hi),
-            None => Some((a, b)),
-        }) else {
-            continue;
-        };
         let (x_lo, x_hi) = (a.0.min(b.0), a.0.max(b.0));
         let y_at = |x: f64| {
             if b.0 == a.0 {
@@ -392,10 +355,14 @@ fn inset_path(ring: &[P], d: f64) -> (Vec<Vec<P>>, usize) {
     // The inside is left of each edge.
     let normal = |u: P| (-u.1, u.0);
 
-    // The raw offset: each edge moved inward; a corner into the board as the
-    // meeting point of its two moved edges, a corner into the outline as an
-    // arc of radius `d` round it, drawn outside the arc so that no point of
-    // it is closer than `d`.
+    // The raw offset: each edge moved inward, whole; at a corner into the
+    // board the two moved edges are joined straight (closer than `d` to the
+    // corner, so cut away below) and the corner forms where they cross; a
+    // corner into the outline is an arc of radius `d` round it, drawn outside
+    // the arc so that no point of it is closer than `d`. Joining at the moved
+    // edges' meeting point instead would miss the corner when an edge is
+    // shorter than its moved neighbours reach, and puts the point of a sharp
+    // corner far outside the ring.
     let mut raw: Vec<P> = Vec::new();
     for (j, &v) in ring.iter().enumerate() {
         let (ui, uj) = (dir((j + n - 1) % n), dir(j));
@@ -405,9 +372,8 @@ fn inset_path(ring: &[P], d: f64) -> (Vec<Vec<P>>, usize) {
         let turn = ui.0 * uj.1 - ui.1 * uj.0;
         let along = ui.0 * uj.0 + ui.1 * uj.1;
         if turn > 1e-12 {
-            // Meet: a + t ui = b + s uj.
-            let t = ((b.0 - a.0) * uj.1 - (b.1 - a.1) * uj.0) / turn;
-            raw.push((a.0 + t * ui.0, a.1 + t * ui.1));
+            raw.push(a);
+            raw.push(b);
         } else if turn < -1e-12 || along < 0.0 {
             let start = ni.1.atan2(ni.0);
             let mut sweep = nj.1.atan2(nj.0) - start;
@@ -443,19 +409,9 @@ fn inset_path(ring: &[P], d: f64) -> (Vec<Vec<P>>, usize) {
         return (Vec::new(), 0);
     }
 
-    // Split the raw offset where it crosses itself. A sharp corner into the
-    // board puts its meeting point far away; only crossings near the ring
-    // matter, since a kept piece lies inside it and every piece reaching out of
-    // the ring's box is cut away, so the raw offset is indexed within that box
-    // (grown by a cell) only.
+    // Split the raw offset where it crosses itself.
     let cell = (d * 2.0).max(0.5);
-    let (mut lo, mut hi) = (ring[0], ring[0]);
-    for p in &ring {
-        lo = (lo.0.min(p.0), lo.1.min(p.1));
-        hi = (hi.0.max(p.0), hi.1.max(p.1));
-    }
-    let raw_box = ((lo.0 - cell, lo.1 - cell), (hi.0 + cell, hi.1 + cell));
-    let raw_index = segment_index(&raw, cell, Some(raw_box));
+    let raw_index = segment_index(&raw, cell);
     let mut cuts: Vec<Vec<f64>> = vec![vec![0.0, 1.0]; m];
     for list in raw_index.values() {
         for (x, &i) in list.iter().enumerate() {
@@ -474,7 +430,7 @@ fn inset_path(ring: &[P], d: f64) -> (Vec<Vec<P>>, usize) {
 
     // Keep the pieces that are inside the ring and `d` from it.
     let ring_cell = (d * 2.0).max(0.5);
-    let ring_index = segment_index(&ring, ring_cell, None);
+    let ring_index = segment_index(&ring, ring_cell);
     let mut pieces: Vec<(P, P)> = Vec::new();
     for i in 0..m {
         let (a, b) = (raw[i], raw[(i + 1) % m]);
