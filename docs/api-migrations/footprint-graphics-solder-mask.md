@@ -1,0 +1,24 @@
+### Footprint graphics: copper with solder mask is read, selected and written (minor release)
+
+KiCad writes a copper graphic whose "Solder mask" is on as `(layers "F.Cu" "F.Mask")` (or
+`B.Cu` / `B.Mask`), with `(solder_mask_margin …)` for a local margin. Before,
+`get_footprint_info` with `include_graphics` refused the whole footprint ("graphic layer
+is missing"), `set_footprint_graphics` refused such a graphic by `item_id`, a `layer:
+"F.Cu"` selector skipped it while reporting success, and no new shape could open the mask.
+
+Now:
+
+- `get_footprint_info` lists it on its copper layer with `solder_mask: true`, plus
+  `solder_mask_margin_mm` when the graphic sets its own margin. Other graphics have
+  neither key.
+- `set_footprint_graphics`: `selector.layer: "F.Cu"` and `selector.item_id` find it, and
+  `delete` removes it. An `F.Mask` selector does not select it.
+- A shape (not a text) on `F.Cu` or `B.Cu` takes `solder_mask` (default `false`) and, with
+  `solder_mask: true`, `solder_mask_margin_mm`. They are written as KiCad writes them:
+  `(layers "F.Cu" "F.Mask")`, then `(solder_mask_margin …)`. On any other layer
+  `solder_mask: true` is `invalid_argument`; so is a margin without `solder_mask: true`, and
+  either key on a text.
+- A `replace` that selects copper whose mask is open needs `solder_mask` on each
+  replacement shape: `true` keeps an opening over it, `false` closes it. Without it the
+  call is `invalid_argument` and nothing is written. Replacing other copper needs neither key.
+- Any other layer list, such as `(layers "F.Cu" "B.Mask")`, is refused by name.
