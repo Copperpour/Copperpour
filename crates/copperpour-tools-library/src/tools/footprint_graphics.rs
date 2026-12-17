@@ -2378,22 +2378,8 @@ mod tests {
             (GraphicsSelector::Layer("F.Cu"), MASKED_F_CU),
             (GraphicsSelector::ItemId(MASKED_B_CU), MASKED_B_CU),
         ] {
-            let error = prepare_mutation(
-                MASKED_COPPER,
-                selector,
-                GraphicsMode::Replace,
-                &[masked_rect(None, None)],
-            )
-            .expect_err("refused");
-            match error {
-                FootprintGraphicsError::InvalidArgument { field, reason } => {
-                    assert_eq!(field, "graphics");
-                    assert!(reason.contains(name), "{reason}");
-                    assert!(reason.contains("solder mask open"), "{reason}");
-                }
-                other => panic!("expected invalid_argument, got {other:?}"),
-            }
-            // A text cannot say, so it cannot replace masked copper either.
+            // A text cannot say, so it cannot replace masked copper either; and
+            // one shape that says is not enough when another does not.
             let text = FootprintItem::Text(FootprintText {
                 text: "GND".to_string(),
                 at: Point { x: 0.0, y: 0.0 },
@@ -2401,13 +2387,23 @@ mod tests {
                 font_size_mm: None,
                 thickness_mm: None,
             });
-            assert!(prepare_mutation(
-                MASKED_COPPER,
-                selector,
-                GraphicsMode::Replace,
-                &[masked_rect(Some(true), None), text],
-            )
-            .is_err());
+            for graphics in [
+                vec![masked_rect(None, None)],
+                vec![masked_rect(Some(true), None), masked_rect(None, None)],
+                vec![masked_rect(Some(false), None), text],
+            ] {
+                let error =
+                    prepare_mutation(MASKED_COPPER, selector, GraphicsMode::Replace, &graphics)
+                        .expect_err("refused");
+                match error {
+                    FootprintGraphicsError::InvalidArgument { field, reason } => {
+                        assert_eq!(field, "graphics");
+                        assert!(reason.contains(name), "{reason}");
+                        assert!(reason.contains("solder mask open"), "{reason}");
+                    }
+                    other => panic!("expected invalid_argument, got {other:?}"),
+                }
+            }
         }
 
         // true keeps an opening: one for one, with the graphic's uuid.

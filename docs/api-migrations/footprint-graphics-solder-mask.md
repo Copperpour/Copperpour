@@ -21,4 +21,6 @@ Now:
 - A `replace` that selects copper whose mask is open needs `solder_mask` on each
   replacement shape: `true` keeps an opening over it, `false` closes it. Without it the
   call is `invalid_argument` and nothing is written. Replacing other copper needs neither key.
+  The replaced shape's own margin is not carried over: a replacement with `solder_mask: true`
+  keeps a margin only if it gives `solder_mask_margin_mm`.
 - Any other layer list, such as `(layers "F.Cu" "B.Mask")`, is refused by name.
