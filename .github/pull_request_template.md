@@ -60,9 +60,11 @@ API migration: none — <reason>
 <!-- Complete for affected tool behavior using docs/RELIABILITY_CONTRACT.md.
 Keep answers short. Remove this table for documentation-only/mechanical changes;
 mark individual inapplicable rows with a reason. Do not invent runtime evidence.
-For new or changed failure paths, cite the served test and result under
-"Invalid/unsupported inputs and structured errors". Include the stable kind,
-diagnostic and isolated report-store check for expected refusals. When
+For new or changed failure paths, cite the test and result under
+"Invalid/unsupported inputs and structured errors": served for a failure the
+handler returns as `Err`, or from a handler that overrides report capture.
+Include the stable kind and diagnostic, and the isolated report-store check for
+an expected refusal dispatch classifies. When
 unexpected-failure classification changes, cite a test that verifies an
 unexpected failure is still captured. Record any affected partial or
 uncertain outcome evidence in the mutation/recovery rows.
@@ -98,7 +100,7 @@ uncertain outcome evidence in the mutation/recovery rows.
   focused refresh review; changed behavior received substantive re-review.
 - [ ] New names follow `docs/NAMING_CONVENTIONS.md`; public renames include compatibility handling.
 - [ ] Each changed behavior and each new refusal has a test ([Tests and fixtures](https://github.com/Copperpour/Copperpour/blob/main/CONTRIBUTING.md#tests-and-fixtures)).
-- [ ] New or changed failure paths include served evidence required by the
+- [ ] New or changed failure paths include the evidence required by the
   [failure reporting contract](https://github.com/Copperpour/Copperpour/blob/main/docs/RELIABILITY_CONTRACT.md#failure-classification-and-reporting).
 - [ ] File mutations are atomic and preserve unrelated content.
 - [ ] IPC mutations verify the requested board; atomic/partial behavior and safe recovery are explicit under the reliability contract.

@@ -92,11 +92,24 @@ Test what the PR changes, not every corner case:
 - One test per behavior the PR adds or changes, and one per new refusal or
   error path. Edge cases need a test only when the issue names them or the
   code branches on them.
-- A test through the served tool (`tools/call`) is needed for each place
-  where a refusal or failure becomes a tool result (a constructed error kind,
-  a `?` or catch-all conversion), and for each point where it can happen
-  relative to a write. A refusal that a helper returns through a place
-  already tested this way needs only its own test, which may call the helper.
+- One test per refusal or failure that becomes a tool result, at each point
+  where it can happen relative to a write, asserting the error kind and what
+  was or wasn't written. A failure the handler returns as `Err` (a `?` or
+  catch-all conversion) is classified by dispatch, so its test goes through
+  the served tool (`tools/call`); so does one whose handler overrides report
+  capture. A refusal the handler builds itself
+  (`CallToolResult::error_kind`) keeps its kind through dispatch, so a test
+  that calls the handler or helper directly is enough. An `Err` that leaves
+  through a `?` or catch-all a served test already reaches, and that dispatch
+  classifies the same way, needs only its own test, which may call the helper;
+  so does another input or field through a refusal a test already reaches.
+  These need no test of their own: an argument value the tool's input schema
+  refuses at dispatch, which never reaches the handler; and a failure no tool
+  input can cause (a lock directory that cannot be created). A failure only a
+  test hook can cause (a file changed between check and rename, a failed
+  directory sync) may be tested by calling the function that builds the
+  result. A function that rejects a KiCad file KiCad never writes needs one
+  test, not one per field it checks.
 - A test asserts what the tool wrote or returned, read back from the result,
   not values echoed from the request
   ([Evidence](GOVERNANCE.md#evidence)).
@@ -157,7 +170,7 @@ The `PR shape` CI job checks the items marked **(CI)**.
 5. **Errors.** Expected refusals use a specific `ToolErrorKind` from
    [DEV.md](DEV.md#structured-errors). Several matching targets are `ambiguous_target` with
    `candidates` the caller can pass back; a changed file is `conflict`. An
-   unproven write stays reportable as `mutation_outcome_uncertain`. Reviewers require served
+   unproven write stays reportable as `mutation_outcome_uncertain`. Reviewers require
    [failure-classification and reporting evidence](docs/RELIABILITY_CONTRACT.md#failure-classification-and-reporting)
    for new or changed failure paths, as [Tests and fixtures](#tests-and-fixtures) scopes it.
 6. **Writes.** File and IPC writes follow the [reliability contract](docs/RELIABILITY_CONTRACT.md):
