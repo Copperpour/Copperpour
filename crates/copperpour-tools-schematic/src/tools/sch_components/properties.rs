@@ -975,7 +975,7 @@ fn parse_field_style(
 
 /// Rewrite one field's `(effects …)` with `style`, laid out as KiCad lays it
 /// out and indented as the block it replaces (#919).
-fn set_property_style(
+pub(super) fn set_property_style(
     content: &str,
     reference: &str,
     field: &str,
@@ -1098,7 +1098,7 @@ fn field_property(
     Ok((property.block, property.value_span.1))
 }
 
-fn set_property_placement(
+pub(super) fn set_property_placement(
     content: &str,
     reference: &str,
     field: &str,

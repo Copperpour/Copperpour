@@ -78,7 +78,10 @@ use copperpour_sexp::{
 #[cfg(test)]
 use deletion::{component_delete_commit_refusal, plan_component_deletion};
 #[cfg(test)]
-use properties::{placement_landed, symbol_unit_from_block, FieldPlacement, PlacementRefusal};
+use properties::{
+    placement_landed, set_property_placement, set_property_style, symbol_unit_from_block,
+    FieldPlacement, PlacementRefusal,
+};
 #[cfg(test)]
 use query::{pin_locations_for_reference, schematic_view_dir};
 #[cfg(test)]

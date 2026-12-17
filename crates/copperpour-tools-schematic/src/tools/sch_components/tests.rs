@@ -1167,6 +1167,89 @@ async fn field_placements_refuse_a_style_on_a_symbol_with_a_broken_field() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
+/// #919: a symbol with two fields of one name. KiCad writes no such symbol;
+/// reading one, it renames the second field to `Value_1`
+/// (`SCH_IO_KICAD_SEXPR_PARSER::parseSchField` and `parseSchematicSymbol`,
+/// 10.0.9), so which field a request means is a guess. Through the tool, the
+/// target check that runs before any field edit (`component_target_from_source`)
+/// refuses the symbol as an ambiguous target, whichever field the request
+/// names, and the file is left as it was. Behind that check, the placement and
+/// style steps read the fields through `symbol_fields::symbol_properties` and
+/// refuse the symbol themselves as a malformed file.
+#[tokio::test]
+async fn field_placements_refuse_a_symbol_with_two_fields_of_one_name() {
+    let (_dir, path, _env) = sheet_with_r1("duplicate_field.kicad_sch").await;
+    let mut content = std::fs::read_to_string(&path).unwrap();
+    let reference = content.rfind("(property \"Reference\"").unwrap();
+    content.insert_str(reference, "(property \"Value\" \"10k\" (at 0 0 0)) ");
+    std::fs::write(&path, &content).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    for field in ["Value", "Reference"] {
+        for (spec, what) in [
+            (json!({"x": 130.0, "y": 100.0}), "position"),
+            (json!({"italic": true}), "style"),
+        ] {
+            let why = format!("{what} of {field}");
+            let result = super::properties::handle_edit_schematic_component(
+                &json!({"schematic": path.display().to_string(), "reference": "R1",
+                        "field_placements": {field: spec}}),
+                &test_ctx(),
+            )
+            .await
+            .unwrap();
+            let text = content_text(&result);
+            assert_eq!(
+                crate::mcp::error::extract_error_kind(&result).as_deref(),
+                Some("ambiguous_target"),
+                "{why}: {text}"
+            );
+            let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                body["error"]["target"], "component R1 unit 1 field Value",
+                "{why}: {text}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{why}");
+        }
+    }
+
+    let style = super::field_style::FieldStyle {
+        italic: Some(true),
+        ..Default::default()
+    };
+    let position = FieldPlacement {
+        x: Some(130.0),
+        y: Some(100.0),
+        ..Default::default()
+    };
+    let styled = FieldPlacement {
+        style,
+        ..Default::default()
+    };
+    for (why, step) in [
+        (
+            "position",
+            set_property_placement(&content, "R1", "Reference", &position, None),
+        ),
+        (
+            "style through the placement step",
+            set_property_placement(&content, "R1", "Reference", &styled, None),
+        ),
+        (
+            "style",
+            set_property_style(&content, "R1", "Reference", &style, None),
+        ),
+    ] {
+        match step {
+            Err(PlacementRefusal::MalformedFile(reason)) => assert_eq!(
+                reason, "'R1' is malformed: the symbol has two 'Value' fields",
+                "{why}"
+            ),
+            other => panic!("{why}: expected a malformed-file refusal, got {other:?}"),
+        }
+    }
+}
+
 /// #919: a size is rounded to KiCad's 0.0001 mm, as KiCad would save it.
 #[tokio::test]
 async fn field_placements_round_a_size_to_kicads_step() {
