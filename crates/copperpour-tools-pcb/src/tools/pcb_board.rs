@@ -16,6 +16,7 @@ mod layers;
 mod mounting_hole;
 mod outline;
 mod page;
+pub(super) mod page_fit;
 mod svg_logo;
 #[cfg(test)]
 mod tests;

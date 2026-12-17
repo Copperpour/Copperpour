@@ -382,6 +382,99 @@ async fn import_svg_logo_unreadable_or_malformed_svg_adds_no_report() {
     assert!(events.lock().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn board_page_fit_refusals_leave_the_report_store_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.kicad_pcb");
+    let empty = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    let wrong = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/page_fit_custom_marked.kicad_wks");
+    let before = std::fs::read(&wrong).unwrap();
+    let (handler, events) = make_handler(
+        IssueReportingConfig::default(),
+        dir.path().join("reports"),
+        None,
+        None,
+    )
+    .await;
+    let reporter = handler.issue_reporter();
+    let config = reporter.effective_config();
+    assert!(config.enabled && config.capture && !config.automatic);
+    let (error, body) = call_tool(&handler, "load_toolset", json!({"name":"pcb_export"})).await;
+    assert!(!error, "{body}");
+    let name = "check_board_page_fit";
+    #[cfg(unix)]
+    {
+        // A symlink loop fails the document read, not the format check.
+        let link = dir.path().join("loop.kicad_pcb");
+        std::os::unix::fs::symlink(&link, &link).unwrap();
+        let (error, body) = call_tool(&handler, name, json!({"board":link})).await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], "handler_error", "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Tool error: IO error:"),
+            "{body}"
+        );
+        assert_eq!(reporter.list_pending().len(), 1);
+    }
+    let reports = || {
+        reporter
+            .list_pending()
+            .into_iter()
+            .map(|r| (r.id, r.count))
+            .collect::<Vec<_>>()
+    };
+    let initial = reports();
+    for (args, kind, message) in [
+        (
+            json!({"board":dir.path()}),
+            "invalid_argument",
+            "expected a .kicad_pcb",
+        ),
+        (
+            json!({"board":""}),
+            "invalid_argument",
+            "expected a .kicad_pcb",
+        ),
+        (
+            json!({"board":missing}),
+            "file_not_found",
+            "missing.kicad_pcb",
+        ),
+        (
+            json!({"board":wrong}),
+            "malformed_file",
+            "expected a kicad_pcb",
+        ),
+        (
+            json!({"board":empty.path()}),
+            "malformed_file",
+            "Cannot check page fit",
+        ),
+        (
+            json!({"board":wrong,"board_source":"live"}),
+            "invalid_argument",
+            "board_source",
+        ),
+    ] {
+        let (error, body) = call_tool(&handler, name, args).await;
+        assert!(error, "{body}");
+        assert_eq!(body["error"]["kind"], kind, "{body}");
+        assert!(
+            body["message"].as_str().unwrap().contains(message),
+            "{body}"
+        );
+        assert_eq!(reports(), initial);
+    }
+    assert!(!missing.exists());
+    assert_eq!(empty.as_file().metadata().unwrap().len(), 0);
+    assert_eq!(std::fs::read(wrong).unwrap(), before);
+    assert!(events.lock().unwrap().is_empty());
+}
+
 /// #1573: with no KiCad holding the board, a missing board or a directory
 /// given as the board is refused on the saved-file path and files no report;
 /// both used to be a captured `handler_error`.

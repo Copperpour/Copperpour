@@ -435,11 +435,13 @@ Live `move_component`, `rotate_component`, `set_component_placements`, `align_co
 ---
 
 ### `pcb_export` · 15 tools
-**Purpose:** Gerber, PDF, SVG, 3D model, BOM, revision-bound Specctra DSN, pick-and-place, DRC, DXF/GenCAD/IPC-2581/ODB++.
+**Purpose:** Drawing-sheet fit, Gerber, PDF, SVG, 3D model, BOM, revision-bound
+Specctra DSN, pick-and-place, DRC, DXF/GenCAD/IPC-2581/ODB++.
 **Source:** [`crates/copperpour-tools-pcb/src/tools/pcb_export.rs`](crates/copperpour-tools-pcb/src/tools/pcb_export.rs)
 
 | Tool | Description |
 |------|-------------|
+| `check_board_page_fit` | Check saved Edge.Cuts and item boxes against the inner frame and title block. Report conflicts and measurement gaps. For a fully measured non-fit, suggest a landscape ISO A paper and whole-mm centring move when the items box clears both by 5 mm. |
 | `export_gerber` | Export Gerber production files for all copper/mask layers using kicad-cli. |
 | `export_pdf` | Export selected PCB layers to one PDF file using kicad-cli, optionally in black and white. Without `layers`, plots the front view: F.Cu, F.Mask, F.SilkS, and Edge.Cuts. |
 | `export_svg` | Export selected PCB layers to one SVG file using kicad-cli, optionally in black and white. Without `layers`, plots the front view: F.Cu, F.Mask, F.SilkS, and Edge.Cuts. |

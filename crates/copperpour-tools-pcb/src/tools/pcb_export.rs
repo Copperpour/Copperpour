@@ -180,6 +180,7 @@ pub fn validate_position_values(
 
 pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
     vec![
+        super::pcb_board::page_fit::tool(),
         tool!(
             "export_gerber",
             "Export Gerber production files from the saved .kicad_pcb file on disk (unsaved KiCad \
