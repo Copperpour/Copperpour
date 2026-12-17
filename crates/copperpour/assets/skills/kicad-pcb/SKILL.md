@@ -240,9 +240,11 @@ an unproved outline is not completion evidence.
 - `score_placement` reports a 0-100 score with named deductions. Hard failures
   (courtyard overlaps, parts outside a proven outline) decide the verdict
   regardless of the number, and a board with no outline can never pass.
-  **decoupling_associations** names the non-ground, bounded-fanout evidence used
-  for cap-to-IC distance checks; **unproven_decoupling_caps** identifies caps the
-  scorer deliberately did not guess about. `interface_filter_caps` lists caps
+  Automatic decoupling checks require a shared non-ground net with at most
+  eight references. If you know which supply pin a capacitor serves, pass
+  `decoupling_associations` to measure pad-to-pad distance even on a larger
+  rail. The result names the pin for each scored explicit pair. Treat
+  **unproven_decoupling_caps** as unresolved. `interface_filter_caps` lists caps
   within their family limit of a connector carrying every one of their nets;
   do not drag those cable-filtering parts toward an IC.
 - Outside-outline and connector-edge evidence applies only to a provably

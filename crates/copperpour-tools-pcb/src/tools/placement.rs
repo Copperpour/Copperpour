@@ -57,6 +57,9 @@ mod plan_status;
 mod repeat_layout;
 #[cfg(test)]
 mod repeat_layout_tests;
+#[cfg(test)]
+mod supply_pin_tests;
+mod supply_pins;
 
 use crate::mcp::error::ToolErrorKind;
 use crate::mcp::protocol::CallToolResult;
@@ -107,7 +110,9 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
          footprints they choose, a footprint meeting both when both are given, each against \
          the whole board: an overlap counts when either part is chosen, and a chosen \
          capacitor is judged against any IC. A reference not on the board, or a sheet no \
-         footprint is on, is refused. \
+         footprint is on, is refused. Pass 'decoupling_associations' to measure from \
+         a capacitor pad to a named IC supply pin on the same non-ground net, even \
+         on a rail with more than eight references. Invalid pairs refuse the call. \
          Reads the exact board open in KiCad when reachable and falls back to the saved file \
          only when it can say why ('board_source' selects auto, live, or saved).",
             json!({
@@ -130,6 +135,19 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
                         "type": "string",
                         "minLength": 1,
                         "description": "Only the footprints whose symbols are on this sheet or a sheet below it, by its path, e.g. \"/Channel 1/\""
+                    },
+                    "decoupling_associations": {
+                        "type": "array",
+                        "description": "One entry per explicitly paired capacitor. Validated against the whole board, scored only for selected capacitors. Reports pin_number and the shortest pad-anchor distance in mm instead of automatic pairing and connector exemptions. Omit or pass [] for automatic checks only.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "capacitor_reference": { "type": "string", "minLength": 1, "description": "C reference, 100 nF, 1 µF or 10 µF family" },
+                                "ic_reference": { "type": "string", "minLength": 1, "description": "U reference" },
+                                "pin_number": { "type": "string", "minLength": 1, "description": "Supply pin's pad number on that IC, e.g. '17'" }
+                            },
+                            "required": ["capacitor_reference", "ic_reference", "pin_number"]
+                        }
                     },
                     "board_source": board_source::board_source_schema()
                 },
@@ -331,6 +349,10 @@ async fn handle_score_placement(
         Ok(refs) => refs,
         Err(refusal) => return Ok(refusal),
     };
+    let requests = match supply_pins::parse(args) {
+        Ok(requests) => requests,
+        Err(refusal) => return Ok(refusal),
+    };
     let references = match opt_str_list(args, "references") {
         Ok(Some(references)) if references.is_empty() => {
             return Ok(invalid_arg("references", "must not be empty"))
@@ -499,6 +521,10 @@ async fn handle_score_placement(
     };
     let index = PcbConnectivityIndex::build(&tree);
     let values = footprint_values(&tree);
+    let pins = match supply_pins::resolve(&requests, &tree, &parts, &values, &index) {
+        Ok(pins) => pins,
+        Err(refusal) => return Ok(refusal),
+    };
 
     // ── Hard failure (a): same-side courtyard-bbox overlaps ─────────────────
     // Opposite sides never collide (a Front part and a Back part share x/y but
@@ -686,7 +712,7 @@ async fn handle_score_placement(
         interface_filter_caps,
         associations: decoupling_associations,
         unproven_caps: unproven_decoupling_caps,
-    } = decoupling_check(&parts, &index, &values, &selected);
+    } = decoupling_check(&parts, &index, &values, &selected, &pins);
 
     // ── Soft score (ported weight table — see the module docs) ──────────────
     let overlap_deduction = (overlap_pairs as i64 * OVERLAP_POINTS).min(OVERLAP_CAP);
@@ -744,12 +770,14 @@ async fn handle_score_placement(
             "detail": decoupling_violations
                 .iter()
                 .map(|v| format!(
-                    "{} ({}, limit {} mm) is {} mm from IC {} via {} ({} references)",
+                    "{} ({}, limit {} mm) is {} mm from IC {}{} via {} ({} references)",
                     v.cap,
                     v.value,
                     v.limit_mm,
                     round3(v.distance_mm),
                     v.ic,
+                    pins.get(v.cap.as_str())
+                        .map_or_else(String::new, |pin| format!(" pin {}", pin.pad.pad_number)),
                     v.qualifying_net,
                     v.net_reference_count,
                 ))
@@ -869,16 +897,22 @@ async fn handle_score_placement(
             .collect::<Vec<_>>(),
         "decoupling_associations": decoupling_associations
             .iter()
-            .map(|association| json!({
-                "reference": association.cap,
-                "value": association.value,
-                "ic": association.ic,
-                "qualifying_net": association.qualifying_net,
-                "net_reference_count": association.net_reference_count,
-                "distance_mm": round3(association.distance_mm),
-                "limit_mm": association.limit_mm,
-                "status": association.status,
-            }))
+            .map(|association| {
+                let mut row = json!({
+                    "reference": association.cap,
+                    "value": association.value,
+                    "ic": association.ic,
+                    "qualifying_net": association.qualifying_net,
+                    "net_reference_count": association.net_reference_count,
+                    "distance_mm": round3(association.distance_mm),
+                    "limit_mm": association.limit_mm,
+                    "status": association.status,
+                });
+                if let Some(pin) = pins.get(association.cap.as_str()) {
+                    row["pin_number"] = json!(pin.pad.pad_number);
+                }
+                row
+            })
             .collect::<Vec<_>>(),
         "interface_filter_caps": interface_filter_caps
             .iter()
@@ -2242,8 +2276,9 @@ struct InterfaceFilterCap {
     limit_mm: f64,
 }
 
-/// Check every family-classified capacitor (C*) against the nearest IC (U*)
-/// that shares a net with it. A cap sharing no net with any IC is not a
+/// Check a capacitor against its explicit supply pin when given. Otherwise
+/// use the nearest qualifying IC and the connector exemption below.
+/// A cap sharing no net with any IC is not a
 /// violation — it is reported separately as uncoupled, because "nothing to
 /// decouple" and "too far from what it decouples" are different findings.
 ///
@@ -2272,6 +2307,7 @@ fn decoupling_check(
     index: &PcbConnectivityIndex,
     values: &HashMap<String, String>,
     judged: &[bool],
+    pins: &HashMap<&str, supply_pins::SupplyPin<'_>>,
 ) -> DecouplingCheck {
     // Net set per reference, from the connectivity index — keyed by name, so
     // both file formats resolve identically.
@@ -2328,13 +2364,23 @@ fn decoupling_check(
         };
         let cap_nets = nets_by_ref.get(reference);
         let center = bbox_center(c.bbox);
-        match nearest_decoupling_association(
-            &ics,
-            cap_nets,
-            &nets_by_ref,
-            &references_by_net,
-            center,
-        ) {
+        let pin = pins.get(reference);
+        let association = match pin {
+            Some(pin) => Some(DecouplingMatch {
+                ic: pin.pad.reference.clone(),
+                qualifying_net: pin.net.to_owned(),
+                net_reference_count: references_by_net[pin.net].len(),
+                distance_mm: pin.distance_mm,
+            }),
+            None => nearest_decoupling_association(
+                &ics,
+                cap_nets,
+                &nets_by_ref,
+                &references_by_net,
+                center,
+            ),
+        };
+        match association {
             None => {
                 uncoupled.push(reference.to_string());
                 unproven.push(UnprovenDecouplingCap {
@@ -2368,17 +2414,21 @@ fn decoupling_check(
                 // shared-net connector's own pins is filtering that cable
                 // (#411). Same limit, measured against the connector, so this
                 // cannot swallow a cap that is far from everything.
-                match nearest_interface_connector(
-                    &connectors,
-                    cap_nets,
-                    side_by_ref.get(reference).copied(),
-                    &nets_by_ref,
-                    &through_nets_by_ref,
-                    &side_by_ref,
-                    center,
-                )
-                .filter(|(_, connector_distance_mm)| *connector_distance_mm <= limit_mm)
-                {
+                let filter = if pin.is_some() {
+                    None // The caller has identified this as a bypass capacitor.
+                } else {
+                    nearest_interface_connector(
+                        &connectors,
+                        cap_nets,
+                        side_by_ref.get(reference).copied(),
+                        &nets_by_ref,
+                        &through_nets_by_ref,
+                        &side_by_ref,
+                        center,
+                    )
+                    .filter(|(_, connector_distance_mm)| *connector_distance_mm <= limit_mm)
+                };
+                match filter {
                     Some((connector, connector_distance_mm)) => {
                         interface_filters.push(InterfaceFilterCap {
                             cap: reference.to_string(),
@@ -2765,7 +2815,7 @@ mod tests {
 
     /// KiCad-authored fixture: SOIC-8 U1, 0402 C1/C2 on VCC/GND, R1, J1
     /// header, BGA U2, TP1/TP2, 60×45 outline, routed VCC.
-    const FIXTURE: &str = concat!(
+    pub(super) const FIXTURE: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../copperpour-sexp/tests/fixtures/placement/placement_fixture.kicad_pcb"
     );
@@ -5955,7 +6005,10 @@ mod tests {
 
     /// `score_placement` on `board` with `scope` (`references` and
     /// `sheet_name`) added to its arguments.
-    async fn score_scoped(board: &std::path::Path, scope: serde_json::Value) -> serde_json::Value {
+    pub(super) async fn score_scoped(
+        board: &std::path::Path,
+        scope: serde_json::Value,
+    ) -> serde_json::Value {
         let mut arguments = json!({ "board": board });
         for (key, value) in scope.as_object().unwrap() {
             arguments[key] = value.clone();
