@@ -111,7 +111,9 @@ pub(super) fn build_pcb(
             // `(keepout "" (circle signal <diameter> <x> <y>))` on every
             // signal layer. KiCad's own Specctra export writes the drill
             // grown by twice the board's minimum hole clearance, one circle
-            // per copper layer; `signal` names the same layers.
+            // per copper layer; `signal` names the same layers. A slot is
+            // the same grown by that clearance, as a `path` of its width
+            // between its two centres, the form of an oval pad's copper.
             keepouts: dsn::Keepouts(
                 footprint
                     .holes
@@ -120,14 +122,21 @@ pub(super) fn build_pcb(
                         kind: dsn::KeepoutKind::Normal,
                         id_: String::new(),
                         sequence_number: None,
-                        shape: dsn::Shape::Circle(dsn::Circle {
-                            layer: "signal".to_string(),
-                            diameter: (hole.drill_um + 2 * hole_clearance_um) as f64,
-                            offset: Some(dsn::Point {
-                                x: hole.x_um,
-                                y: hole.y_um,
+                        shape: match hole.slot_ends() {
+                            Some(ends) => dsn::Shape::Path(dsn::Path {
+                                layer: "signal".to_string(),
+                                width: (hole.drill_um + 2 * hole_clearance_um) as f64,
+                                coords: ends.map(|(x, y)| dsn::Point { x, y }).to_vec(),
                             }),
-                        }),
+                            None => dsn::Shape::Circle(dsn::Circle {
+                                layer: "signal".to_string(),
+                                diameter: (hole.drill_um + 2 * hole_clearance_um) as f64,
+                                offset: Some(dsn::Point {
+                                    x: hole.x_um,
+                                    y: hole.y_um,
+                                }),
+                            }),
+                        },
                         rule: None,
                     })
                     .collect(),
@@ -311,7 +320,24 @@ pub(super) fn build_pcb(
     })
 }
 
+/// A coordinate as KiCad's Specctra writer prints it, `%.6g` (six significant figures;
+/// `RECTANGLE::Format`, `PATH::Format` and `CIRCLE::Format`, specctra.h:467-478, :610-636,
+/// :746-749), read back. A sum with
+/// an offset can differ from it in the last bit or print as 17 digits.
+pub(super) fn kicad_text(value: f64) -> f64 {
+    format!("{value:.5e}").parse().unwrap_or(value) + 0.0
+}
+
+/// A padstack's copper offset in DSN micrometres, as KiCad's exporter computes it.
+pub(super) fn offset_um(key: &PadstackKey) -> (f64, f64) {
+    (
+        key.offset_x_nm as f64 / NM_PER_UM,
+        key.offset_y_nm as f64 / NM_PER_UM,
+    )
+}
+
 fn padstack(name: &str, key: &PadstackKey) -> dsn::Padstack {
+    let (offset_x, offset_y) = offset_um(key);
     let shapes = key
         .layers
         .iter()
@@ -319,21 +345,27 @@ fn padstack(name: &str, key: &PadstackKey) -> dsn::Padstack {
             PadShape::Circle => dsn::Shape::Circle(dsn::Circle {
                 layer: layer.clone(),
                 diameter: key.size_x_um as f64,
-                offset: None,
+                offset: (key.offset_x_nm != 0 || key.offset_y_nm != 0).then_some(dsn::Point {
+                    x: kicad_text(offset_x),
+                    y: kicad_text(offset_y),
+                }),
             }),
             PadShape::Rect => dsn::Shape::Rect(dsn::Rect {
                 layer: layer.clone(),
-                x1: -(key.size_x_um as f64) / 2.0,
-                y1: -(key.size_y_um as f64) / 2.0,
-                x2: key.size_x_um as f64 / 2.0,
-                y2: key.size_y_um as f64 / 2.0,
+                x1: kicad_text(-(key.size_x_um as f64) / 2.0 + offset_x),
+                y1: kicad_text(-(key.size_y_um as f64) / 2.0 + offset_y),
+                x2: kicad_text(key.size_x_um as f64 / 2.0 + offset_x),
+                y2: kicad_text(key.size_y_um as f64 / 2.0 + offset_y),
             }),
             PadShape::Oval => dsn::Shape::Path(dsn::Path {
                 layer: layer.clone(),
                 width: key.size_x_um.min(key.size_y_um) as f64,
                 coords: oval_spine(key.size_x_um, key.size_y_um)
                     .into_iter()
-                    .map(|(x, y)| dsn::Point { x, y })
+                    .map(|(x, y)| dsn::Point {
+                        x: kicad_text(x + offset_x),
+                        y: kicad_text(y + offset_y),
+                    })
                     .collect(),
             }),
             // Specctra has no rounded rectangle, so KiCad writes a polygon too.
@@ -346,7 +378,10 @@ fn padstack(name: &str, key: &PadstackKey) -> dsn::Padstack {
                     key.corner_radius_um.unwrap_or(0),
                 )
                 .into_iter()
-                .map(|(x, y)| dsn::Point { x, y })
+                .map(|(x, y)| dsn::Point {
+                    x: kicad_text(x + offset_x),
+                    y: kicad_text(y + offset_y),
+                })
                 .collect(),
             }),
             PadShape::Custom => unreachable!("export_rust refuses a custom pad before writing"),
@@ -495,6 +530,7 @@ pub(super) fn build_manifest(
                     dsn_pin: format!("{}-{}", footprint.reference, pad.pin),
                     net: pad.net.clone(),
                     padstack_name: padstack_names[&pad.padstack].clone(),
+                    drill_um: pad.drill_um,
                 })
                 .collect(),
             non_copper_pads: footprint
@@ -517,6 +553,11 @@ pub(super) fn build_manifest(
                         x_nm,
                         y_nm,
                         drill_um: hole.drill_um,
+                        drill_length_um: hole.slot.as_ref().map(|slot| slot.length_um),
+                        drill_direction_degrees: hole
+                            .slot
+                            .as_ref()
+                            .map(|slot| slot.direction_mdeg() as f64 / 1_000.0),
                     }
                 })
                 .collect(),
@@ -540,7 +581,9 @@ pub(super) fn build_manifest(
             size_x_um: key.size_x_um,
             size_y_um: key.size_y_um,
             corner_radius_um: key.corner_radius_um,
-            drill_um: key.drill_um,
+            offset_x_nm: (key.offset_x_nm != 0 || key.offset_y_nm != 0).then_some(key.offset_x_nm),
+            offset_y_nm: (key.offset_x_nm != 0 || key.offset_y_nm != 0).then_some(key.offset_y_nm),
+            drill_um: None,
         })
         .collect::<Vec<_>>();
     padstacks.extend(via_names.iter().map(|(rule, name)| ManifestPadstack {
@@ -551,6 +594,8 @@ pub(super) fn build_manifest(
         size_x_um: rule.via_diameter_um,
         size_y_um: rule.via_diameter_um,
         corner_radius_um: None,
+        offset_x_nm: None,
+        offset_y_nm: None,
         drill_um: Some(rule.via_drill_um),
     }));
     padstacks.sort_by(|left, right| left.name.cmp(&right.name));

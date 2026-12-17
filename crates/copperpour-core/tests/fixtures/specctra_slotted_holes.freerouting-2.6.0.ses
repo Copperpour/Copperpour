@@ -1,0 +1,87 @@
+(session "specctra_slotted_holes.rust"
+  (base_design "specctra_slotted_holes.rust")
+  (placement
+    (resolution um 10)
+    (component "copperpour_image_H1"
+      (place H1 1050000 -540000 front 90)
+    )
+    (component "copperpour_image_H2"
+      (place H2 1200000 -450000 back 160)
+    )
+    (component "copperpour_image_H3"
+      (place H3 950000 -400000 front 0)
+    )
+    (component "copperpour_image_R1"
+      (place R1 1000000 -500000 front 0)
+    )
+    (component "copperpour_image_R2"
+      (place R2 1100000 -500000 front 0)
+    )
+  )
+  (was_is
+  )
+  (routes 
+    (resolution um 10)
+    (parser
+      (host_cad Copperpour)
+      (host_version "0.20.0")
+    )
+    (library_out 
+      (padstack "copperpour_via_0001"
+        (shape
+          (circle F.Cu 6000 0 0)
+        )
+        (shape
+          (circle B.Cu 6000 0 0)
+        )
+        (attach off)
+      )
+    )
+    (network_out 
+      (net GND
+        (wire
+          (path F.Cu 2500
+            1005000 -500000
+            1005000 -505767
+          )
+        )
+        (wire
+          (path F.Cu 2500
+            1095000 -500000
+            1095000 -505767
+          )
+        )
+        (wire
+          (path F.Cu 2500
+            1095000 -505767
+            1084993 -515774
+            1015007 -515774
+            1005000 -505767
+          )
+        )
+      )
+      (net VCC
+        (wire
+          (path F.Cu 2500
+            995000 -500000
+            995000 -494233
+          )
+        )
+        (wire
+          (path F.Cu 2500
+            1105000 -500000
+            1105000 -494233
+          )
+        )
+        (wire
+          (path F.Cu 2500
+            1105000 -494233
+            1094941 -484174
+            1005059 -484174
+            995000 -494233
+          )
+        )
+      )
+    )
+  )
+)

@@ -65,6 +65,50 @@ const SAME_FP_BOTH_SIDES_SES: &str = include_str!(
 const SAME_FP_BOTH_SIDES_APPLIED: &str = include_str!(
     "../../../copperpour-core/tests/fixtures/specctra_same_footprint_both_sides.native-kicad-10.applied.kicad_pcb"
 );
+/// Connectors with plated slots, pads whose copper is offset from the hole, two headers
+/// and two custom-shape pads whose copper is shared and whose drills differ, and
+/// non-plated slots, each with KiCad's native DSN and Freerouting 2.6.0's session. The
+/// session of the slots' board is of the Rust writer's own DSN.
+const SLOTTED_PADS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_slotted_pads.kicad_pcb");
+const SLOTTED_PADS_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_slotted_pads.native-kicad-10.dsn"
+);
+const SLOTTED_PADS_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_slotted_pads.native-kicad-10.freerouting-2.6.0.ses"
+);
+const PAD_OFFSETS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_pad_offsets.kicad_pcb");
+const PAD_OFFSETS_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_pad_offsets.native-kicad-10.dsn"
+);
+const PAD_OFFSETS_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_pad_offsets.native-kicad-10.freerouting-2.6.0.ses"
+);
+const PADSTACK_DRILLS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_padstack_drills.kicad_pcb");
+const PADSTACK_DRILLS_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_padstack_drills.native-kicad-10.dsn"
+);
+const PADSTACK_DRILLS_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_padstack_drills.native-kicad-10.freerouting-2.6.0.ses"
+);
+const CUSTOM_DRILLS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_custom_drills.kicad_pcb");
+const CUSTOM_DRILLS_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_custom_drills.native-kicad-10.dsn"
+);
+const CUSTOM_DRILLS_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_custom_drills.native-kicad-10.freerouting-2.6.0.ses"
+);
+const SLOTTED_HOLES: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_slotted_holes.kicad_pcb");
+const SLOTTED_HOLES_DSN: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_slotted_holes.native-kicad-10.dsn"
+);
+const SLOTTED_HOLES_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_slotted_holes.freerouting-2.6.0.ses"
+);
 /// Stock footprints with custom-shape pads, a microphone's ground ring and a
 /// VQFN's corner pads, and KiCad's native DSN of them (#1465).
 const CUSTOM_PADS: &str =
@@ -718,6 +762,182 @@ fn run_isolated_native_profile(test_name: &str, group: &str) {
                     }
                 }
             }
+            "slotted-pads" => {
+                // Slotted pads and pads of one copper with different drills adopt
+                // KiCad's DSN: each pin keeps its own drill under KiCad's padstack,
+                // and Freerouting's session for that DSN plans through the manifest.
+                for (label, board, dsn, ses, drills, unique_padstack, offsets) in [
+                    (
+                        "slotted-pads",
+                        SLOTTED_PADS,
+                        SLOTTED_PADS_DSN,
+                        SLOTTED_PADS_SES,
+                        vec![("J1", "1", 600), ("J3", "1", 500), ("J2", "1", 800)],
+                        Some(("J1", "1", "J3", "1")),
+                        vec![],
+                    ),
+                    (
+                        "padstack-drills",
+                        PADSTACK_DRILLS,
+                        PADSTACK_DRILLS_DSN,
+                        PADSTACK_DRILLS_SES,
+                        vec![("J1", "1", 1000), ("J2", "1", 800)],
+                        Some(("J1", "1", "J2", "1")),
+                        vec![],
+                    ),
+                    (
+                        "custom-drills",
+                        CUSTOM_DRILLS,
+                        CUSTOM_DRILLS_DSN,
+                        CUSTOM_DRILLS_SES,
+                        vec![("J1", "1", 500), ("J1", "2", 700)],
+                        Some(("J1", "1", "J1", "2")),
+                        vec![],
+                    ),
+                    (
+                        "pad-offsets",
+                        PAD_OFFSETS,
+                        PAD_OFFSETS_DSN,
+                        PAD_OFFSETS_SES,
+                        vec![("J1", "1", 500), ("J1", "2", 600), ("J2", "2", 500), ("J4", "1", 500)],
+                        None,
+                        // KiCad's DSN axes: a bottom pad's offset is not negated.
+                        vec![
+                            ("J1", "1", 200_000, 150_000),
+                            ("J2", "1", 300_000, -100_000),
+                            ("J4", "1", 150_000, -200_000),
+                        ],
+                    ),
+                ] {
+                    for mode in ["require", "prefer"] {
+                        let label = format!("{label}-{mode}");
+                        let (error, body, count, dsn_written, manifest) =
+                            scenario(&root, &label, board, Some(dsn), mode, None, false).await;
+                        assert!(!error, "{body}");
+                        assert_eq!(body["method"], "kicad10_native_actionplugin", "{body}");
+                        assert_eq!(count, 1);
+                        assert!(dsn_written && manifest);
+                        let case = root.join(&label);
+                        let manifest_text =
+                            std::fs::read_to_string(case.join("board.dsn.copperpour.json"))
+                                .unwrap();
+                        let plan = crate::specctra_ses::parse_import_plan(
+                            &case.join("board.kicad_pcb"),
+                            board,
+                            &manifest_text,
+                            ses,
+                        )
+                        .unwrap();
+                        assert!(!plan.tracks.is_empty(), "{label}");
+                        let written: Value = serde_json::from_str(&manifest_text).unwrap();
+                        let pin = |reference: &str, number: &str| {
+                            written["components"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .find(|component| component["reference"] == reference)
+                                .and_then(|component| {
+                                    component["pads"]
+                                        .as_array()
+                                        .unwrap()
+                                        .iter()
+                                        .find(|pin| pin["pad_number"] == number)
+                                })
+                                .unwrap()
+                                .clone()
+                        };
+                        for (reference, number, drill) in &drills {
+                            assert_eq!(
+                                pin(reference, number)["drill_um"],
+                                json!(drill),
+                                "{reference}-{number}"
+                            );
+                        }
+                        // KiCad names a pad's padstack by its copper, so pads whose
+                        // drills differ share one entry; the manifest has it once.
+                        if let Some((a, an, b, bn)) = unique_padstack {
+                            assert_eq!(
+                                pin(a, an)["padstack_name"],
+                                pin(b, bn)["padstack_name"]
+                            );
+                        }
+                        for (reference, number, x_nm, y_nm) in &offsets {
+                            let name = pin(reference, number)["padstack_name"].clone();
+                            let entry = written["padstacks"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .find(|padstack| padstack["name"] == name)
+                                .unwrap();
+                            assert_eq!(
+                                (&entry["offset_x_nm"], &entry["offset_y_nm"]),
+                                (&json!(x_nm), &json!(y_nm)),
+                                "{reference}-{number}: {entry}"
+                            );
+                        }
+                        let names = written["padstacks"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|padstack| padstack["name"].as_str().unwrap())
+                            .collect::<Vec<_>>();
+                        let distinct = names.iter().collect::<std::collections::BTreeSet<_>>();
+                        assert_eq!(names.len(), distinct.len(), "{names:?}");
+                        assert!(written["padstacks"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|padstack| padstack["purpose"] == "pad")
+                            .all(|padstack| padstack["drill_um"].is_null()));
+                    }
+                }
+                // Adoption does not read the keep-outs KiCad writes for holes, so a board
+                // with a non-plated slot is not adopted: `require` refuses it, `prefer`
+                // writes the Rust DSN, whose slots are keep-outs, and its session plans.
+                let reason = "KiCad's native DSN has no keep-out for the non-plated slot of H1; export it with the Rust writer";
+                let (error, body, count, dsn, manifest) = scenario(
+                    &root,
+                    "slotted-holes-require",
+                    SLOTTED_HOLES,
+                    Some(SLOTTED_HOLES_DSN),
+                    "require",
+                    None,
+                    false,
+                )
+                .await;
+                assert!(error, "{body}");
+                assert_eq!(body["error"]["kind"], "plan_blocked", "{body}");
+                assert_eq!(body["error"]["reasons"], json!([reason]), "{body}");
+                assert_eq!(count, 1);
+                assert!(!dsn && !manifest);
+                let (error, body, count, dsn, manifest) = scenario(
+                    &root,
+                    "slotted-holes-prefer",
+                    SLOTTED_HOLES,
+                    Some(SLOTTED_HOLES_DSN),
+                    "prefer",
+                    None,
+                    false,
+                )
+                .await;
+                assert!(!error, "{body}");
+                assert_eq!(body["method"], "kicad_ipc_snapshot", "{body}");
+                assert_eq!(count, 1);
+                assert!(dsn && manifest);
+                let case = root.join("slotted-holes-prefer");
+                let written = std::fs::read_to_string(case.join("board.dsn")).unwrap();
+                assert_eq!(written.matches("(keepout \"\"\n        (path signal").count(), 4, "{written}");
+                let manifest_text =
+                    std::fs::read_to_string(case.join("board.dsn.copperpour.json")).unwrap();
+                let plan = crate::specctra_ses::parse_import_plan(
+                    &case.join("board.kicad_pcb"),
+                    SLOTTED_HOLES,
+                    &manifest_text,
+                    SLOTTED_HOLES_SES,
+                )
+                .unwrap();
+                assert!(!plan.tracks.is_empty());
+            }
             "custom-pads" => {
                 // KiCad's padstack for each custom pad, from its native DSN.
                 let ring = "Cust[T]Pad_300.000000x300.000000_1625.002000x1625.002000_35_um_E46537D40370FB5E1C38ED69ADFEA023";
@@ -959,6 +1179,16 @@ fn native_profile_repeated_pad_numbers_adopt_kicads_names() {
     run_isolated_native_profile(
         "native_profile_repeated_pad_numbers_adopt_kicads_names",
         "repeated-pads",
+    );
+}
+
+/// Slotted pads, pads of one copper with different drills, and non-plated slots through
+/// the native bridge: adopted, or refused where KiCad's DSN lacks the slot keep-out.
+#[test]
+fn native_profile_slotted_pads_export_natively() {
+    run_isolated_native_profile(
+        "native_profile_slotted_pads_export_natively",
+        "slotted-pads",
     );
 }
 

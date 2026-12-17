@@ -167,6 +167,12 @@ struct ManifestHole {
     x_nm: i64,
     y_nm: i64,
     drill_um: i64,
+    /// A slot's length; absent for a round hole. From schema 9.
+    #[serde(default)]
+    drill_length_um: Option<i64>,
+    /// A slot's direction in degrees from 0 up to 180. From schema 9.
+    #[serde(default)]
+    drill_direction_degrees: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -179,6 +185,9 @@ struct ManifestPin {
     dsn_pin: String,
     net: Option<String>,
     padstack_name: String,
+    /// A through-hole pad's drill, from schema 9; routing does not use it.
+    #[serde(default, rename = "drill_um")]
+    _drill_um: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -200,6 +209,11 @@ struct ManifestPadstack {
     size_y_um: i64,
     #[serde(default, rename = "corner_radius_um")]
     _corner_radius_um: Option<serde::de::IgnoredAny>,
+    /// The copper's offset from the pad, from schema 9; routing does not use it.
+    #[serde(default, rename = "offset_x_nm")]
+    _offset_x_nm: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "offset_y_nm")]
+    _offset_y_nm: Option<serde::de::IgnoredAny>,
     drill_um: Option<i64>,
 }
 
@@ -485,6 +499,10 @@ fn validate_pins_against_board(board_source: &str, manifest: &Manifest) -> Resul
                 x_nm: hole.x_nm,
                 y_nm: hole.y_nm,
                 drill_um: hole.drill_um,
+                drill_length_um: hole.drill_length_um,
+                drill_direction_mdeg: hole
+                    .drill_direction_degrees
+                    .map(|degrees| (degrees * 1_000.0).round() as i64),
             })
             .collect::<Vec<_>>();
         recorded.sort();
@@ -648,6 +666,40 @@ fn validate_manifest_relations(manifest: &Manifest) -> Result<()> {
                     component.reference
                 );
             }
+        }
+    }
+    // A padstack's copper offset, a through-hole pad's drill and a hole's slot are
+    // schema 9's keys; earlier schemas never recorded them.
+    if manifest.schema_version < 9 {
+        if manifest
+            .padstacks
+            .iter()
+            .any(|padstack| padstack._offset_x_nm.is_some() || padstack._offset_y_nm.is_some())
+        {
+            bail!(
+                "manifest records padstack offsets under schema {}, before 9",
+                manifest.schema_version
+            );
+        }
+        if manifest
+            .components
+            .iter()
+            .any(|component| component.pads.iter().any(|pin| pin._drill_um.is_some()))
+        {
+            bail!(
+                "manifest records pad drills under schema {}, before 9",
+                manifest.schema_version
+            );
+        }
+        if manifest.components.iter().any(|component| {
+            component.holes.iter().any(|hole| {
+                hole.drill_length_um.is_some() || hole.drill_direction_degrees.is_some()
+            })
+        }) {
+            bail!(
+                "manifest records slots under schema {}, before 9",
+                manifest.schema_version
+            );
         }
     }
     // The profile's side is the components' sides, as the export derives it.
@@ -1675,8 +1727,8 @@ mod tests {
     type ManifestCase = (&'static str, fn(&mut serde_json::Value), &'static str);
 
     /// The board must still have each recorded hole, where and as large as
-    /// it was exported; a manifest that records holes needs schema 6, and a
-    /// hole needs a UUID of its own.
+    /// it was exported; a manifest that records holes needs schema 6, a pad's drill or a
+    /// padstack's offset needs schema 9, and a hole needs a UUID of its own.
     #[test]
     fn a_manifest_whose_holes_differ_from_the_live_board_is_refused() {
         let (_dir, board, source, manifest) = holes_fixture();
@@ -1691,7 +1743,20 @@ mod tests {
         assert_eq!(check(&manifest), "ok");
         let mismatch = "routing manifest non-plated holes of SW2 do not match the live board";
         let invalid = "manifest contains an invalid non-plated hole for SW2";
-        let cases: [ManifestCase; 6] = [
+        let cases: [ManifestCase; 8] = [
+            (
+                "padstack offset under schema 8",
+                |m| {
+                    m["schema_version"] = 8.into();
+                    m["padstacks"][0]["offset_x_nm"] = 100_000.into();
+                },
+                "manifest records padstack offsets under schema 8, before 9",
+            ),
+            (
+                "pad drill under schema 8",
+                |m| m["schema_version"] = 8.into(),
+                "manifest records pad drills under schema 8, before 9",
+            ),
             (
                 "drill",
                 |m| component_mut(m, "SW2")["holes"][0]["drill_um"] = 1600.into(),
@@ -1740,6 +1805,144 @@ mod tests {
                 check(&edited)
             );
         }
+    }
+
+    /// The slotted holes board (see its README): unnumbered round and oval holes in
+    /// two footprints, one on the bottom.
+    const SLOTTED_HOLES: &str =
+        include_str!("../../copperpour-core/tests/fixtures/specctra_slotted_holes.kicad_pcb");
+
+    /// A slot's length is recorded and checked as the hole's drill is: the live board
+    /// must have each slot as long as it was exported, a round hole must stay round,
+    /// a slot needs schema 9, and a hole's UUID must name the same hole.
+    #[test]
+    fn a_manifest_whose_slots_differ_from_the_live_board_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board.kicad_pcb");
+        std::fs::write(&board, SLOTTED_HOLES).unwrap();
+        let export = export_dsn(&board, SLOTTED_HOLES, &rules()).unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&export.manifest).unwrap();
+        let check = |edited: &serde_json::Value| {
+            let edited: Manifest = serde_json::from_value(edited.clone()).unwrap();
+            match validate_manifest(&board, SLOTTED_HOLES, &edited) {
+                Ok(()) => "ok".to_string(),
+                Err(error) => format!("{error:#}"),
+            }
+        };
+        assert_eq!(check(&manifest), "ok");
+        let mismatch = "routing manifest non-plated holes of H1 do not match the live board";
+        let cases: [ManifestCase; 7] = [
+            (
+                "slot under schema 8",
+                |m| m["schema_version"] = 8.into(),
+                "manifest records slots under schema 8, before 9",
+            ),
+            (
+                "slot direction under schema 8",
+                |m| {
+                    m["schema_version"] = 8.into();
+                    for reference in ["H1", "H2"] {
+                        for hole in component_mut(m, reference)["holes"].as_array_mut().unwrap() {
+                            hole.as_object_mut().unwrap().remove("drill_length_um");
+                        }
+                    }
+                },
+                "manifest records slots under schema 8, before 9",
+            ),
+            (
+                "slot length",
+                |m| {
+                    let hole = component_mut(m, "H1")["holes"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|hole| hole.get("drill_length_um").is_some())
+                        .unwrap();
+                    hole["drill_length_um"] = 2100.into();
+                },
+                mismatch,
+            ),
+            (
+                "slot recorded as round",
+                |m| {
+                    let hole = component_mut(m, "H1")["holes"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|hole| hole.get("drill_length_um").is_some())
+                        .unwrap();
+                    hole.as_object_mut().unwrap().remove("drill_length_um");
+                },
+                mismatch,
+            ),
+            (
+                "slot turned a quarter turn",
+                |m| {
+                    let hole = component_mut(m, "H1")["holes"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|hole| hole.get("drill_length_um").is_some())
+                        .unwrap();
+                    let turned = (hole["drill_direction_degrees"].as_f64().unwrap() + 90.0) % 180.0;
+                    hole["drill_direction_degrees"] = turned.into();
+                },
+                mismatch,
+            ),
+            (
+                "round recorded as a slot",
+                |m| {
+                    let hole = component_mut(m, "H1")["holes"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|hole| hole.get("drill_length_um").is_none())
+                        .unwrap();
+                    hole["drill_length_um"] = 1500.into();
+                },
+                mismatch,
+            ),
+            (
+                "uuids swapped",
+                |m| {
+                    let holes = component_mut(m, "H1")["holes"].as_array_mut().unwrap();
+                    let first = holes[0]["pad_uuid"].clone();
+                    holes[0]["pad_uuid"] = holes[1]["pad_uuid"].clone();
+                    holes[1]["pad_uuid"] = first;
+                },
+                mismatch,
+            ),
+        ];
+        for (label, edit, expected) in cases {
+            let mut edited = manifest.clone();
+            edit(&mut edited);
+            assert!(
+                check(&edited).contains(expected),
+                "{label}: {}",
+                check(&edited)
+            );
+        }
+    }
+
+    /// A manifest written before schema 9 has its pad's drill on the padstack and none on
+    /// its pins, and still imports: the import reads no pad's drill.
+    #[test]
+    fn a_manifest_of_schema_8_without_pin_drills_still_validates() {
+        let (_dir, board, source, manifest) = holes_fixture();
+        let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        manifest["schema_version"] = 8.into();
+        for component in manifest["components"].as_array_mut().unwrap() {
+            for pin in component["pads"].as_array_mut().unwrap() {
+                pin.as_object_mut().unwrap().remove("drill_um");
+            }
+        }
+        for padstack in manifest["padstacks"].as_array_mut().unwrap() {
+            if padstack["purpose"] == "pad" {
+                padstack["drill_um"] = 600.into();
+            }
+        }
+        let edited: Manifest = serde_json::from_value(manifest).unwrap();
+        validate_manifest(&board, &source, &edited).unwrap();
     }
 
     /// Every manifest pin must be the live board's pad with that UUID,

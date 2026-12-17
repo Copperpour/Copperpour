@@ -242,7 +242,10 @@ Shared import-safety checks run first in every mode: the supported copper stack,
 representable SMD and all-copper through-hole pads, routing rules, locked-routing
 inventory and zone representation. Non-plated holes are written as keep-out circles
 in their footprint's image, grown by twice the board's minimum hole clearance as
-KiCad's exporter grows them, and recorded in the manifest with their drill. They retain main’s multilayer, both-side and
+KiCad's exporter grows them, and recorded in the manifest with their drill. A non-plated
+slot is a keep-out `path` of its oval in the Rust writer's image, recorded with its length
+and direction; native adoption refuses a board with one.
+They retain main’s multilayer, both-side and
 copper-plane support. Rule areas, custom `.kicad_dru` files, nonuniform per-layer
 pad geometry and other unsupported manifest features remain refused. A native
 exporter cannot bypass those checks. Custom rules are refused because neither

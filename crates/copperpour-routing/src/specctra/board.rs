@@ -1,11 +1,11 @@
 //! Read routing features and footprint identities from a KiCad board snapshot.
 
 use super::{
-    finite_number, finite_um, finite_um_f64, point_um, positive_um, snap_nm_um, CopperZoneModel,
-    FootprintModel, HoleIdentity, HoleModel, LiveFootprint, LockedRouting, LockedTrackModel,
-    LockedViaModel, ManifestPointUm, ManifestRuleArea, ManifestZoneCount, NonCopperPadIdentity,
-    NonCopperPadModel, PadModel, PadShape, PadstackKey, PinIdentity, RuleAreaKind, RuleAreaModel,
-    Side, UM_PER_MM,
+    finite_nm, finite_number, finite_um, finite_um_f64, point_um, positive_um, snap_nm_um,
+    CopperZoneModel, FootprintModel, HoleIdentity, HoleModel, LiveFootprint, LockedRouting,
+    LockedTrackModel, LockedViaModel, ManifestPointUm, ManifestRuleArea, ManifestZoneCount,
+    NonCopperPadIdentity, NonCopperPadModel, PadModel, PadShape, PadstackKey, PinIdentity,
+    RuleAreaKind, RuleAreaModel, Side, SlotModel, UM_PER_MM,
 };
 use anyhow::{bail, Context, Result};
 use copperpour_sexp::{parse_sexp, SexpNode};
@@ -519,10 +519,11 @@ pub(super) fn footprints(
         let mut holes = Vec::new();
         for pad in footprint.find_all("pad") {
             // A non-plated hole carries no net and is not routed: KiCad's
-            // export writes it as a keep-out circle in the image, and so does
-            // this one. It is usually unnumbered.
+            // export writes a round one as a keep-out circle in the image, and
+            // so does this one; a slot is a path keep-out here, which KiCad
+            // does not write. It is usually unnumbered.
             if pad.get(2).and_then(SexpNode::as_str) == Some("np_thru_hole") {
-                let hole = hole_model(pad, &reference, side)?;
+                let hole = hole_model(pad, &reference, side, rotation_degrees)?;
                 if !pad_uuids.insert(hole.uuid.clone()) {
                     bail!(
                         "non-plated hole of {reference} repeats the UUID {} of another pad",
@@ -643,15 +644,21 @@ pub(super) fn footprints(
                     "unsupported first routing profile: pad {reference}-{number} removes copper on unused layers"
                 );
             }
-            if let Some(offset) = pad.find("offset") {
-                let offset_x_um = finite_um(offset.get_f64(1), "pad offset x")?;
-                let offset_y_um = finite_um(offset.get_f64(2), "pad offset y")?;
-                if offset_x_um != 0 || offset_y_um != 0 {
-                    bail!(
-                        "unsupported first routing profile: pad {reference}-{number} has a non-zero shape offset"
-                    );
+            // KiCad files the copper's offset from the pad's position inside the drill,
+            // `(drill ... (offset x y))`, for an SMD pad as `(drill (offset x y))`
+            // (pcb_io_kicad_sexpr.cpp:1722-1741). Its exporter shifts the copper by
+            // it, y negated as for every DSN coordinate (specctra_export.cpp:289-302);
+            // a bottom pad's offset is mirrored first, as the bottom footprint is
+            // flipped, so its y is not negated.
+            let drill = pad.find("drill");
+            let (offset_x_nm, offset_y_nm) = match drill.and_then(|drill| drill.find("offset")) {
+                Some(offset) => {
+                    let x = finite_nm(offset.get_f64(1), "pad offset x")?;
+                    let y = finite_nm(offset.get_f64(2), "pad offset y")?;
+                    (x, if side == Side::Front { -y } else { y })
                 }
-            }
+                None => (0, 0),
+            };
             let layers = pad
                 .find("layers")
                 .and_then(SexpNode::children)
@@ -696,17 +703,71 @@ pub(super) fn footprints(
                         layers.join(", ")
                     );
                 }
-                let drill = pad.find("drill").context("through-hole pad has no drill")?;
-                if drill.get(1).and_then(SexpNode::as_str) == Some("oval") {
-                    bail!("unsupported through-hole pad {reference}-{number}: oval drill");
-                }
-                let drill_um = positive_um(drill.get_f64(1), "pad drill")?;
-                if drill_um >= size_x_um.min(size_y_um) {
+                let drill = drill.context("through-hole pad has no drill")?;
+                // `(drill d)` or `(drill oval x [y])`, in the pad's own frame. KiCad
+                // leaves y out when it equals x.
+                let slot = drill.get(1).and_then(SexpNode::as_str) == Some("oval");
+                let (drill_x_um, drill_y_um) = if slot {
+                    let x = positive_um(drill.get_f64(2), "pad drill")?;
+                    let y = match drill.get(3).and_then(SexpNode::as_str) {
+                        Some(_) => positive_um(drill.get_f64(3), "pad drill")?,
+                        // Absent, or the `(offset ...)` list.
+                        None => x,
+                    };
+                    (x, y)
+                } else {
+                    let round = positive_um(drill.get_f64(1), "pad drill")?;
+                    (round, round)
+                };
+                // The router sees the copper alone, so the hole must lie strictly inside
+                // it on every layer or a track could cross the barrel.
+                // A custom pad is judged by its anchor, a circle where the anchor is one:
+                // whether its primitives cover the hole is not read.
+                let judged = if shape == PadShape::Custom
+                    && pad
+                        .find("options")
+                        .and_then(|options| options.find_str("anchor"))
+                        == Some("circle")
+                {
+                    PadShape::Circle
+                } else {
+                    shape
+                };
+                if !hole_inside_copper(
+                    judged,
+                    (size_x_um, size_y_um),
+                    corner_radius_um,
+                    (drill_x_um, drill_y_um),
+                    (offset_x_nm, offset_y_nm),
+                ) {
+                    let what = if slot && drill_x_um != drill_y_um {
+                        format!("slot {drill_x_um} x {drill_y_um} um")
+                    } else if slot {
+                        // `(drill oval x)` is a round hole.
+                        format!("hole {drill_x_um} um")
+                    } else {
+                        format!("drill {drill_x_um} um")
+                    };
+                    let shifted = if offset_x_nm != 0 || offset_y_nm != 0 {
+                        format!(
+                            " with its copper offset {} x {} um",
+                            offset_x_nm.abs() as f64 / 1_000.0,
+                            offset_y_nm.abs() as f64 / 1_000.0
+                        )
+                    } else {
+                        String::new()
+                    };
+                    if shifted.is_empty() {
+                        bail!(
+                            "pad {reference}-{number} {what} is not smaller than its copper size"
+                        );
+                    }
                     bail!(
-                        "pad {reference}-{number} drill {drill_um} um is not smaller than its copper size"
+                        "pad {reference}-{number} {what}{shifted} does not lie inside its copper"
                     );
                 }
-                (copper_layers.to_vec(), Some(drill_um))
+                // A slot is recorded by its width, its shorter side.
+                (copper_layers.to_vec(), Some(drill_x_um.min(drill_y_um)))
             };
             let net = pad
                 .find("net")
@@ -725,7 +786,8 @@ pub(super) fn footprints(
                     size_x_um,
                     size_y_um,
                     corner_radius_um,
-                    drill_um,
+                    offset_x_nm,
+                    offset_y_nm,
                     // Per side: KiCad exports a back copy unflipped.
                     custom_copper: (shape == PadShape::Custom).then(|| {
                         format!(
@@ -735,6 +797,7 @@ pub(super) fn footprints(
                         )
                     }),
                 },
+                drill_um,
             });
         }
         // A mounting hole is a footprint of holes alone; anything else
@@ -766,9 +829,16 @@ pub(super) fn footprints(
 /// One non-plated hole of a footprint, in its image's frame, where KiCad's
 /// Specctra export places the keep-out: pin coordinates. The keep-out's
 /// diameter (the drill plus twice the board's hole clearance) is the
-/// writer's. Refused when the router would need more than a round hole: an
-/// oval drill, a drill or shape offset, or copper around the hole.
-fn hole_model(pad: &SexpNode, reference: &str, side: Side) -> Result<HoleModel> {
+/// writer's. An oval drill (a slot) is a keep-out of its oval, which KiCad's
+/// export does not write. Refused when the router would need more than that: a
+/// drill offset (KiCad files a pad's copper offset inside its drill), or copper
+/// around the hole.
+fn hole_model(
+    pad: &SexpNode,
+    reference: &str,
+    side: Side,
+    rotation_degrees: f64,
+) -> Result<HoleModel> {
     let number = pad
         .get(1)
         .and_then(SexpNode::as_str)
@@ -788,13 +858,23 @@ fn hole_model(pad: &SexpNode, reference: &str, side: Side) -> Result<HoleModel> 
     let drill = pad
         .find("drill")
         .with_context(|| format!("{label} has no drill"))?;
-    if drill.get(1).and_then(SexpNode::as_str) == Some("oval") {
-        bail!("unsupported first routing profile: {label} has an oval drill");
-    }
     if drill.find("offset").is_some() {
         bail!("unsupported first routing profile: {label} has a drill offset");
     }
-    let drill_um = positive_um(drill.get_f64(1), "hole drill")?;
+    // `(drill d)` or `(drill oval x [y])`, in the pad's own frame; an oval drill
+    // of equal sides is a round hole.
+    let (drill_x_um, drill_y_um) = if drill.get(1).and_then(SexpNode::as_str) == Some("oval") {
+        let x = positive_um(drill.get_f64(2), "hole drill")?;
+        let y = match drill.get(3).and_then(SexpNode::as_str) {
+            Some(_) => positive_um(drill.get_f64(3), "hole drill")?,
+            None => x,
+        };
+        (x, y)
+    } else {
+        let round = positive_um(drill.get_f64(1), "hole drill")?;
+        (round, round)
+    };
+    let drill_um = drill_x_um.min(drill_y_um);
     // A copper ring around a non-plated hole is copper on no net, which the
     // DSN cannot carry; KiCad only keeps copper there when the pad is larger
     // than its hole.
@@ -811,14 +891,8 @@ fn hole_model(pad: &SexpNode, reference: &str, side: Side) -> Result<HoleModel> 
         .skip(1)
         .filter_map(SexpNode::as_str)
         .any(|layer| layer.ends_with(".Cu"));
-    if has_copper_layer && size_x_um.max(size_y_um) > drill_um {
+    if has_copper_layer && (size_x_um > drill_x_um || size_y_um > drill_y_um) {
         bail!("unsupported first routing profile: {label} has copper around its hole");
-    }
-    if let Some(offset) = pad.find("offset")
-        && (finite_um(offset.get_f64(1), "hole offset x")? != 0
-            || finite_um(offset.get_f64(2), "hole offset y")? != 0)
-    {
-        bail!("unsupported first routing profile: {label} has a non-zero shape offset");
     }
     let at = pad
         .find("at")
@@ -831,12 +905,32 @@ fn hole_model(pad: &SexpNode, reference: &str, side: Side) -> Result<HoleModel> 
         Side::Front => snap_nm_um(-file_y_um),
         Side::Back => snap_nm_um(file_y_um),
     };
+    // A slot's long side lies along the pad's x axis, or its y axis when the drill
+    // is longer in y, and the pad turns as a pin does.
+    let slot = if drill_x_um == drill_y_um {
+        None
+    } else {
+        let pad_degrees = finite_number(at.get_f64(3).or(Some(0.0)), "hole rotation")?;
+        let pin_degrees = match side {
+            Side::Front => pin_rotation(pad_degrees, rotation_degrees),
+            Side::Back => pin_rotation(rotation_degrees, pad_degrees),
+        };
+        Some(SlotModel {
+            length_um: drill_x_um.max(drill_y_um),
+            degrees: if drill_y_um > drill_x_um {
+                pin_degrees + 90.0
+            } else {
+                pin_degrees
+            },
+        })
+    };
     Ok(HoleModel {
         number,
         uuid,
         x_um,
         y_um,
         drill_um,
+        slot,
     })
 }
 
@@ -886,6 +980,11 @@ pub fn board_pin_identities(board_source: &str) -> Result<BTreeMap<String, LiveF
                                     x_nm,
                                     y_nm,
                                     drill_um: hole.drill_um,
+                                    drill_length_um: hole.slot.as_ref().map(|slot| slot.length_um),
+                                    drill_direction_mdeg: hole
+                                        .slot
+                                        .as_ref()
+                                        .map(SlotModel::direction_mdeg),
                                 }
                             })
                             .collect::<Vec<_>>();
@@ -926,6 +1025,45 @@ fn dsn_pin_names(reference: &str, pads: &mut [PadModel]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether a drill (a round hole, or a slot as the stadium of its two end circles) lies
+/// strictly inside a pad's copper, which is offset from the hole. The copper is a rounded
+/// rectangle: a rectangle (and a custom pad, as the box of its anchor) has no rounding, an
+/// oval is rounded by half its shorter side, a circle (and a custom pad with a circular
+/// anchor) by half its size. Both are convex, so the hole is inside when each end circle
+/// is: its distance to the copper's edge exceeds its radius. The sign of an offset does not
+/// matter, the hole being symmetric about its centre.
+pub(super) fn hole_inside_copper(
+    shape: PadShape,
+    (size_x_um, size_y_um): (i64, i64),
+    corner_radius_um: Option<i64>,
+    (drill_x_um, drill_y_um): (i64, i64),
+    (offset_x_nm, offset_y_nm): (i64, i64),
+) -> bool {
+    // Nanometres, from the pad's centre of copper.
+    let half_x = size_x_um as f64 * 500.0;
+    let half_y = size_y_um as f64 * 500.0;
+    let radius = match shape {
+        PadShape::Circle | PadShape::Oval => half_x.min(half_y),
+        PadShape::RoundRect => corner_radius_um.unwrap_or(0) as f64 * 1_000.0,
+        PadShape::Rect | PadShape::Custom => 0.0,
+    };
+    let hole_radius = drill_x_um.min(drill_y_um) as f64 * 500.0;
+    let reach = (drill_x_um - drill_y_um).abs() as f64 * 500.0;
+    let ends = if drill_x_um > drill_y_um {
+        [(-reach, 0.0), (reach, 0.0)]
+    } else {
+        [(0.0, -reach), (0.0, reach)]
+    };
+    ends.iter().all(|(end_x, end_y)| {
+        // The end's position from the copper's centre, and the distance from there to
+        // the copper's edge, negative inside it.
+        let from_x = (end_x - offset_x_nm as f64).abs() - (half_x - radius);
+        let from_y = (end_y - offset_y_nm as f64).abs() - (half_y - radius);
+        let to_edge = from_x.max(0.0).hypot(from_y.max(0.0)) + from_x.max(from_y).min(0.0) - radius;
+        to_edge + hole_radius < 0.0
+    })
 }
 
 /// KiCad's corner radius, `min(width, height) * roundrect_rratio` rounded to

@@ -1,7 +1,7 @@
 //! Adopt KiCad-generated DSN by correlating it with the validated board.
 
 use super::outline::closed_outline;
-use super::writer::{oval_spine, roundrect_outline};
+use super::writer::{kicad_text, offset_um, oval_spine, roundrect_outline};
 use super::{
     class_name, dsn_resolution_nm, DsnPinNames, ExportBundle, Manifest, ManifestPadstack, PadShape,
     RoutingSnapshot, RuleAreaKind, I64_UPPER_EXCLUSIVE, PIN_POSITION_TOLERANCE_UM,
@@ -47,6 +47,7 @@ impl RoutingSnapshot {
     pub(super) fn identity(&self) -> Result<DsnIdentity> {
         let mut padstacks = BTreeMap::new();
         for (key, name) in &self.padstack_names {
+            let (offset_x, offset_y) = offset_um(key);
             padstacks.insert(
                 name.clone(),
                 key.layers
@@ -56,16 +57,20 @@ impl RoutingSnapshot {
                             PadShape::Circle => DsnShapeIdentity::Circle {
                                 layer: layer.clone(),
                                 diameter: key.size_x_um,
+                                offset: (
+                                    OrderedF64::new(kicad_text(offset_x))?,
+                                    OrderedF64::new(kicad_text(offset_y))?,
+                                ),
                             },
                             PadShape::Rect => {
                                 let (x, y) =
                                     (key.size_x_um as f64 / 2.0, key.size_y_um as f64 / 2.0);
                                 DsnShapeIdentity::Rect {
                                     layer: layer.clone(),
-                                    x1: OrderedF64::new(-x)?,
-                                    y1: OrderedF64::new(-y)?,
-                                    x2: OrderedF64::new(x)?,
-                                    y2: OrderedF64::new(y)?,
+                                    x1: OrderedF64::new(kicad_text(-x + offset_x))?,
+                                    y1: OrderedF64::new(kicad_text(-y + offset_y))?,
+                                    x2: OrderedF64::new(kicad_text(x + offset_x))?,
+                                    y2: OrderedF64::new(kicad_text(y + offset_y))?,
                                 }
                             }
                             PadShape::RoundRect => DsnShapeIdentity::Polygon {
@@ -76,7 +81,12 @@ impl RoutingSnapshot {
                                     key.corner_radius_um.unwrap_or(0),
                                 )
                                 .into_iter()
-                                .map(|(x, y)| Ok((OrderedF64::new(x)?, OrderedF64::new(y)?)))
+                                .map(|(x, y)| {
+                                    Ok((
+                                        OrderedF64::new(x + offset_x)?,
+                                        OrderedF64::new(y + offset_y)?,
+                                    ))
+                                })
                                 .collect::<Result<_>>()?,
                             },
                             PadShape::Oval => DsnShapeIdentity::Path {
@@ -84,7 +94,12 @@ impl RoutingSnapshot {
                                 width: OrderedF64::new(key.size_x_um.min(key.size_y_um) as f64)?,
                                 points: oval_spine(key.size_x_um, key.size_y_um)
                                     .into_iter()
-                                    .map(|(x, y)| Ok((OrderedF64::new(x)?, OrderedF64::new(y)?)))
+                                    .map(|(x, y)| {
+                                        Ok((
+                                            OrderedF64::new(kicad_text(x + offset_x))?,
+                                            OrderedF64::new(kicad_text(y + offset_y))?,
+                                        ))
+                                    })
                                     .collect::<Result<_>>()?,
                             },
                             // Never compared: `pad_geometry_matches` checks only its layers.
@@ -105,6 +120,7 @@ impl RoutingSnapshot {
                     .map(|layer| DsnShapeIdentity::Circle {
                         layer: layer.clone(),
                         diameter: rule.via_diameter_um,
+                        offset: (OrderedF64::ZERO, OrderedF64::ZERO),
                     })
                     .collect(),
             );
@@ -213,6 +229,8 @@ impl RoutingSnapshot {
 /// Compatibility test entry point for the existing Rust/native differential
 /// corpus. Production adopts against RoutingSnapshot::identity, without first
 /// generating a Rust DSN or checking its outline.
+/// Its baseline is read from the Rust DSN text, whose coordinates the writer prints through
+/// `kicad_text` as KiCad does, so the six-figure snapping reaches it there and not here.
 #[cfg(any(test, feature = "test-support"))]
 pub fn adopt_native_dsn(baseline: ExportBundle, native_dsn: String) -> Result<ExportBundle> {
     let tree = parse_dsn_sexp(&baseline.dsn).context("parse Copperpour baseline DSN")?;
@@ -226,6 +244,22 @@ fn adopt_native_with_identity(
 ) -> Result<ExportBundle> {
     let mut manifest: Manifest =
         serde_json::from_str(&baseline.manifest).context("parse baseline routing manifest")?;
+    // Adoption does not use the keep-outs KiCad writes for holes, and KiCad writes a keep-out
+    // for a non-plated hole only as a circle of the drill's x size plus twice the hole
+    // clearance, for a pad of circular shape (specctra_export.cpp:213, :630-633): a slot is
+    // covered only when x is its longer side, and a slot with copper layers is a pad. The
+    // Rust DSN keeps the router clear of the slot, so a board with one is refused here.
+    if let Some(component) = manifest.components.iter().find(|component| {
+        component
+            .holes
+            .iter()
+            .any(|hole| hole.drill_length_um.is_some())
+    }) {
+        bail!(
+            "KiCad's native DSN has no keep-out for the non-plated slot of {}; export it with the Rust writer",
+            component.reference
+        );
+    }
     validate_dsn_syntax(&native_dsn, "KiCad native DSN")?;
     let native_tree = parse_dsn_sexp(&native_dsn).context("parse KiCad native DSN")?;
     let native_identity = dsn_identity(&native_tree)?;
@@ -245,7 +279,6 @@ fn adopt_native_with_identity(
         &pad_models,
         &pin_renames,
     )?;
-    refuse_merged_padstacks(&manifest, &padstack_names)?;
     validate_native_nets(&baseline_identity, &native_identity, &pin_renames)?;
     if baseline_identity.planes != native_identity.planes {
         bail!("native DSN changed the copper-zone planes");
@@ -309,6 +342,7 @@ fn adopt_native_with_identity(
         .sort_by(|left, right| left.name.cmp(&right.name));
     // KiCad names a via by its size, so classes that share one share its name.
     manifest.padstacks.dedup();
+    refuse_repeated_padstack_names(&manifest.padstacks)?;
     if !pin_renames.is_empty() {
         manifest.dsn_pin_names = DsnPinNames::Kicad;
     }
@@ -340,6 +374,9 @@ struct DsnPinIdentity {
 pub(super) struct OrderedF64(u64);
 
 impl OrderedF64 {
+    /// Zero, the bits of `0.0`.
+    const ZERO: Self = Self(0);
+
     pub(super) fn new(value: f64) -> Result<Self> {
         if !value.is_finite() {
             bail!("DSN contains a non-finite number");
@@ -365,8 +402,11 @@ pub(super) enum DsnShapeIdentity {
     Circle {
         layer: String,
         diameter: i64,
+        /// The centre's offset in the padstack; zero when KiCad writes none.
+        offset: (OrderedF64, OrderedF64),
     },
-    /// An odd-micrometre side puts the corners on a half micrometre.
+    /// An odd-micrometre side or an offset puts the corners off whole micrometres; they are
+    /// compared as KiCad prints them, to six figures.
     Rect {
         layer: String,
         x1: OrderedF64,
@@ -703,6 +743,16 @@ pub(super) fn dsn_identity(root: &SexpNode) -> Result<DsnIdentity> {
                     Some("circle") => Ok(DsnShapeIdentity::Circle {
                         layer: dsn_atom(geometry, 1, "circle layer")?.to_string(),
                         diameter: dsn_integer(geometry, 2, "circle diameter")?,
+                        // The centre is optional; the Specctra parser has refused any other
+                        // number of items already.
+                        offset: if geometry.children().map_or(0, <[SexpNode]>::len) > 3 {
+                            (
+                                OrderedF64::new(dsn_number(geometry, 3, "circle x")? + 0.0)?,
+                                OrderedF64::new(dsn_number(geometry, 4, "circle y")? + 0.0)?,
+                            )
+                        } else {
+                            (OrderedF64::ZERO, OrderedF64::ZERO)
+                        },
                     }),
                     Some("rect") => Ok(DsnShapeIdentity::Rect {
                         layer: dsn_atom(geometry, 1, "rect layer")?.to_string(),
@@ -1026,79 +1076,20 @@ fn correlate_components(
     Ok(padstacks)
 }
 
-/// KiCad names a pad's padstack after its copper only, so two pads that share
-/// a shape but not a drill get one native padstack. The reverse manifest would
-/// then hold that name twice, and the importer refuses such a manifest only
-/// after routing. Refuse the adoption instead, naming the pads on each side.
-fn refuse_merged_padstacks(
-    manifest: &Manifest,
-    padstack_names: &BTreeMap<String, String>,
-) -> Result<()> {
-    let mut by_native: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (baseline, native) in padstack_names {
-        by_native.entry(native).or_default().push(baseline);
-    }
-    // KiCad exports a back footprint unflipped, so a custom pad on both sides
-    // is two padstacks of the board model and one of KiCad's. They may share
-    // it when their entries differ only in name, which the manifest then
-    // holds once.
-    let entries = manifest
-        .padstacks
-        .iter()
-        .map(|padstack| {
-            let entry = (
-                padstack.shape,
-                &padstack.layers,
-                padstack.size_x_um,
-                padstack.size_y_um,
-                padstack.corner_radius_um,
-                padstack.drill_um,
+/// The importer refuses a manifest that names one padstack twice, after the routing is done. Pads
+/// of one copper share KiCad's padstack and, once identical entries are merged, the manifest has
+/// it once, the drill being on each pin. Entries that still differ cannot be one native padstack.
+pub(super) fn refuse_repeated_padstack_names(padstacks: &[ManifestPadstack]) -> Result<()> {
+    let mut names = BTreeSet::new();
+    for padstack in padstacks {
+        if !names.insert(padstack.name.as_str()) {
+            bail!(
+                "KiCad native DSN gives one padstack '{}' to pads that the Rust export keeps apart",
+                padstack.name
             );
-            (padstack.name.as_str(), entry)
-        })
-        .collect::<BTreeMap<_, _>>();
-    let Some((native, merged)) = by_native.iter().find(|(_, merged)| {
-        let kinds = merged
-            .iter()
-            .filter_map(|name| entries.get(name))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        merged.len() > 1 && !matches!(kinds[..], [(PadShape::Custom, ..)])
-    }) else {
-        return Ok(());
-    };
-    let sides = merged
-        .iter()
-        .map(|baseline| {
-            let pads = manifest
-                .components
-                .iter()
-                .flat_map(|component| {
-                    component
-                        .pads
-                        .iter()
-                        .filter(|pin| pin.padstack_name == *baseline)
-                        .map(move |pin| format!("{}-{}", component.reference, pin.pad_number))
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let drill = match manifest
-                .padstacks
-                .iter()
-                .find(|padstack| padstack.name == *baseline)
-                .and_then(|padstack| padstack.drill_um)
-            {
-                Some(drill_um) => format!("drill {drill_um} um"),
-                None => "no drill".to_string(),
-            };
-            format!("{pads} ({drill})")
-        })
-        .collect::<Vec<_>>()
-        .join(" and ");
-    bail!(
-        "KiCad native DSN gives one padstack '{native}' to pads that the Rust export keeps apart: {sides}"
-    );
+        }
+    }
+    Ok(())
 }
 
 /// A rounded rectangle is judged against its pad. A custom pad's copper comes
@@ -1263,16 +1254,21 @@ pub(super) fn polygons_trace_roundrect(
     let Some(radius_um) = model.corner_radius_um else {
         return false;
     };
+    let offset = (
+        model.offset_x_nm.unwrap_or(0) as f64 / 1_000.0,
+        model.offset_y_nm.unwrap_or(0) as f64 / 1_000.0,
+    );
     shapes.len() == model.layers.len()
         && shapes.iter().zip(&model.layers).all(|(shape, layer)| {
             matches!(shape, DsnShapeIdentity::Polygon { layer: shape_layer, points }
                 if shape_layer == layer
-                    && polygon_traces_roundrect(points, model.size_x_um, model.size_y_um, radius_um))
+                    && polygon_traces_roundrect(points, offset, model.size_x_um, model.size_y_um, radius_um))
         })
 }
 
 fn polygon_traces_roundrect(
     points: &[(OrderedF64, OrderedF64)],
+    (offset_x, offset_y): (f64, f64),
     size_x_um: i64,
     size_y_um: i64,
     radius_um: i64,
@@ -1299,8 +1295,8 @@ fn polygon_traces_roundrect(
         f64::NEG_INFINITY,
     );
     for edge in points.windows(2) {
-        let (start_x, start_y) = (edge[0].0.value(), edge[0].1.value());
-        let (end_x, end_y) = (edge[1].0.value(), edge[1].1.value());
+        let (start_x, start_y) = (edge[0].0.value() - offset_x, edge[0].1.value() - offset_y);
+        let (end_x, end_y) = (edge[1].0.value() - offset_x, edge[1].1.value() - offset_y);
         if off_outline(start_x, start_y)
             || off_outline((start_x + end_x) / 2.0, (start_y + end_y) / 2.0)
         {

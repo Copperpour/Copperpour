@@ -374,9 +374,12 @@ pub fn tools<F: crate::tools::ContextFlavor>() -> Vec<ToolDef<F>> {
              Rust writer, requiring one closed Edge.Cuts loop of lines/circular arcs (flattened \
              within board max_error), and no custom-shape pad (refused as `plan_blocked`); \
              the native exporter writes custom pads, and adoption checks that each is one \
-             polygon on each of its layers. The Rust writer reads max_error and the minimum hole \
-             clearance from the saved .kicad_pro, so save the project after a Board Setup \
-             change. On KiCad 10, 'prefer'/'require' first try the \
+             polygon on each of its layers. A non-plated slot is a keep-out of the Rust writer's \
+             DSN only: adoption does not read the keep-outs KiCad writes for holes, so it \
+             refuses such a board (`plan_blocked` under 'require'; 'prefer' falls back). The Rust \
+             writer reads max_error and the minimum hole clearance from the saved .kicad_pro, so \
+             save the project after a Board Setup change. On KiCad 10, 'prefer'/'require' first \
+             try the \
              authenticated ActionPlugin native exporter and validate its identities against the \
              snapshot model, without running Rust outline checks. Native boundaries may contain \
              circular cutouts. 'prefer' falls back to Rust only if native is unavailable or fails \

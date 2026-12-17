@@ -1,7 +1,9 @@
-use super::board::{exact_rule_area_um, pin_rotation, roundrect_corner_radius_um};
+use super::board::{
+    exact_rule_area_um, hole_inside_copper, pin_rotation, roundrect_corner_radius_um,
+};
 use super::native::{
     dsn_identity, normalize_courtyard_outline_polygons, parse_dsn_sexp, polygons_trace_roundrect,
-    validate_dsn_syntax, DsnShapeIdentity, OrderedF64,
+    refuse_repeated_padstack_names, validate_dsn_syntax, DsnShapeIdentity, OrderedF64,
 };
 use super::outline::outline_arc_points;
 use super::writer::{oval_spine, roundrect_outline};
@@ -121,6 +123,8 @@ fn roundrect_outline_encloses_the_pad_within_its_error() {
             size_x_um: size_x,
             size_y_um: size_y,
             corner_radius_um: Some(radius),
+            offset_x_nm: None,
+            offset_y_nm: None,
             drill_um: None,
         };
         let (half_x, half_y, r) = (size_x as f64 / 2.0, size_y as f64 / 2.0, radius as f64);
@@ -356,6 +360,8 @@ fn kicad_roundrect_polygon_traces_only_its_own_pad() {
         size_x_um,
         size_y_um,
         corner_radius_um: Some(corner_radius_um),
+        offset_x_nm: None,
+        offset_y_nm: None,
         drill_um: None,
     };
     assert!(polygons_trace_roundrect(shapes, &model(540, 640, 135)));
@@ -750,21 +756,1102 @@ fn an_oval_spine_runs_along_the_longer_side() {
     assert_eq!(oval_spine(700, 700), [(0.0, 0.0), (0.0, 0.0)]);
 }
 
-/// An oval pad with an oval drill (a slot) is still refused: Specctra's
-/// padstacks can't carry the slot.
+/// Three connectors with plated slots, built in `pcbnew` (see its README): J1, turned 90
+/// degrees, has a rectangle with a `1 x 0.6` mm slot and an oval with a `0.75 x 1.2` mm
+/// slot; J2 has a rectangle with an oval drill of equal sides, which KiCad writes as one
+/// number, and an oval with a round drill; J3 has the copper of J1's two pads with narrower
+/// drills (a `1 x 0.5` mm slot, a round `0.5` mm), which KiCad gives J1's padstacks.
+const SLOTTED_PADS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_slotted_pads.kicad_pcb");
+const SLOTTED_PADS_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_slotted_pads.native-kicad-10.dsn"
+);
+
+/// One connector whose pad 1 is a `1.2 x 1.75` mm rectangle with a hole as wide as its
+/// copper (a `1.2 x 0.6` mm slot, or a round `1.2` mm drill) or as long as its copper (a
+/// `0.75 x 1.75` mm slot); or whose copper, shifted off its hole, no longer covers it: a round
+/// drill shifted along x, a slot along y, and on a `1.6` mm circle a round drill shifted
+/// along both axes and a slot shifted across its length, which a test of the copper's
+/// bounding box passes.
+const SLOT_EQUALS_COPPER_X: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_slot_equals_copper_x.kicad_pcb");
+const SLOT_EQUALS_COPPER_Y: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_slot_equals_copper_y.kicad_pcb");
+const ROUND_DRILL_EQUALS_COPPER: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_round_drill_equals_copper.kicad_pcb"
+);
+const OFFSET_LEAVES_HOLE_X: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_offset_leaves_hole_x.kicad_pcb");
+const OFFSET_LEAVES_HOLE_Y: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_offset_leaves_hole_y.kicad_pcb");
+const OFFSET_LEAVES_HOLE_CIRCLE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_offset_leaves_hole_circle.kicad_pcb"
+);
+const OFFSET_LEAVES_SLOT_CIRCLE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_offset_leaves_slot_circle.kicad_pcb"
+);
+
+/// The drill a manifest records for each pad, by `<reference>-<number>`.
+fn pin_drills(manifest: &str) -> BTreeMap<String, Option<i64>> {
+    let manifest: Manifest = serde_json::from_str(manifest).unwrap();
+    manifest
+        .components
+        .iter()
+        .flat_map(|component| {
+            component.pads.iter().map(|pin| {
+                (
+                    format!("{}-{}", component.reference, pin.pad_number),
+                    pin.drill_um,
+                )
+            })
+        })
+        .collect()
+}
+
+/// A padstack of a DSN, from its `(padstack` to its closing line.
+fn padstack_block<'a>(dsn: &'a str, name: &str) -> &'a str {
+    let start = dsn.find(&format!("(padstack {name}\n")).unwrap();
+    &dsn[start..start + dsn[start..].find("\n    )").unwrap()]
+}
+
+/// The copper a DSN gives a pad: the shapes of the padstack its pin names, in one line.
+fn pin_copper(dsn: &str, reference: &str, number: &str) -> String {
+    let place = dsn.find(&format!("(place {reference} ")).unwrap();
+    let component = dsn[..place].rfind("(component ").unwrap() + "(component ".len();
+    let image = dsn[component..].split_whitespace().next().unwrap();
+    let image_at = dsn.find(&format!("(image {image}\n")).unwrap();
+    let image_block = &dsn[image_at..image_at + dsn[image_at..].find("\n    )").unwrap()];
+    // A pin with a rotation is written over several lines.
+    let flat = image_block.split_whitespace().collect::<Vec<_>>().join(" ");
+    let padstack = flat
+        .split("(pin ")
+        .skip(1)
+        .find_map(|pin| {
+            let mut words = pin.split_whitespace();
+            let padstack = words.next()?;
+            let first = words.next()?;
+            let number_word = if first == "(rotate" {
+                words.nth(1)?
+            } else {
+                first
+            };
+            (number_word == number).then_some(padstack)
+        })
+        .unwrap_or_else(|| panic!("no pin {number} in {image_block}"));
+    let shapes = padstack_block(dsn, padstack).split_once('\n').unwrap().1;
+    shapes
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("( ", "(")
+        .replace(" )", ")")
+}
+
+/// A pad with an oval drill (a slot) is the copper KiCad's own exporter writes, which has
+/// no drill, round or oval; the manifest records the slot's shorter side.
 #[test]
-fn an_oval_drill_is_still_refused() {
-    let at = OVAL_PADS.find("(pad \"2\" thru_hole oval").unwrap();
-    let drill = at + OVAL_PADS[at..].find("(drill 0.75)").unwrap();
-    let slotted = format!(
-        "{}(drill oval 0.75 1.2){}",
-        &OVAL_PADS[..drill],
-        &OVAL_PADS[drill + "(drill 0.75)".len()..]
+fn slotted_pads_export_the_copper_kicad_writes() {
+    let bundle = export_dsn(Path::new("board.kicad_pcb"), SLOTTED_PADS, &rules()).unwrap();
+    for (reference, number) in [
+        ("J1", "1"),
+        ("J1", "2"),
+        ("J2", "1"),
+        ("J2", "2"),
+        ("J3", "1"),
+        ("J3", "2"),
+    ] {
+        assert_eq!(
+            pin_copper(&bundle.dsn, reference, number),
+            pin_copper(SLOTTED_PADS_NATIVE, reference, number),
+            "{reference}-{number}"
+        );
+    }
+    assert_eq!(
+        pin_copper(&bundle.dsn, "J1", "1"),
+        "(shape (rect F.Cu -600 -875 600 875)) (shape (rect B.Cu -600 -875 600 875)) (attach off)"
     );
-    let error = export_dsn(Path::new("board.kicad_pcb"), &slotted, &rules())
+    assert_eq!(
+        pin_copper(&bundle.dsn, "J1", "2"),
+        "(shape (path F.Cu 1200 0 -275 0 275)) (shape (path B.Cu 1200 0 -275 0 275)) (attach off)"
+    );
+    let drills = pin_drills(&bundle.manifest);
+    for (pin, drill) in [
+        ("J1-1", 600),
+        ("J1-2", 750),
+        ("J2-1", 800),
+        ("J2-2", 750),
+        ("J3-1", 500),
+        ("J3-2", 500),
+    ] {
+        assert_eq!(drills[pin], Some(drill), "{pin}: {drills:?}");
+    }
+}
+
+/// KiCad's DSN of the board is adopted, as `native_bridge_mode` `prefer` and `require` do,
+/// and the manifest keeps each pad's drill.
+#[test]
+fn a_native_dsn_of_slotted_pads_is_adopted() {
+    let adopted = prepare_export(
+        Path::new("board.kicad_pcb"),
+        SLOTTED_PADS,
+        &native_fixture_rules(),
+    )
+    .and_then(|snapshot| snapshot.adopt_native(SLOTTED_PADS_NATIVE.to_string()))
+    .unwrap();
+    assert_eq!(adopted.dsn, SLOTTED_PADS_NATIVE);
+    let drills = pin_drills(&adopted.manifest);
+    for (pin, drill) in [
+        ("J1-1", 600),
+        ("J1-2", 750),
+        ("J2-1", 800),
+        ("J2-2", 750),
+        ("J3-1", 500),
+        ("J3-2", 500),
+    ] {
+        assert_eq!(drills[pin], Some(drill), "{pin}: {drills:?}");
+    }
+}
+
+/// KiCad writes an oval drill of equal sides as one number; both sides are that number.
+#[test]
+fn a_one_number_oval_drill_is_read_as_equal_sides() {
+    assert!(SLOTTED_PADS.contains("(drill oval 0.8)"));
+    let bundle = export_dsn(Path::new("board.kicad_pcb"), SLOTTED_PADS, &rules()).unwrap();
+    assert_eq!(pin_drills(&bundle.manifest)["J2-1"], Some(800));
+    // As wide as its copper, it is refused with both sides 1400.
+    let wide = SLOTTED_PADS.replacen("(drill oval 0.8)", "(drill oval 1.4)", 1);
+    assert_ne!(wide, SLOTTED_PADS);
+    let error = export_dsn(Path::new("board.kicad_pcb"), &wide, &rules())
         .unwrap_err()
         .to_string();
-    assert!(error.contains("pad J1-2: oval drill"), "{error}");
+    assert!(
+        error.contains("pad J2-1 hole 1400 um is not smaller than its copper size"),
+        "{error}"
+    );
+}
+
+/// A slot lies inside its copper on each axis of the pad, as a round drill does: the
+/// router sees the copper alone. A hole as large as the copper is refused.
+#[test]
+fn a_slot_not_smaller_than_its_copper_is_refused() {
+    for (board, refusal) in [
+        (
+            SLOT_EQUALS_COPPER_X,
+            "pad J1-1 slot 1200 x 600 um is not smaller than its copper size",
+        ),
+        (
+            SLOT_EQUALS_COPPER_Y,
+            "pad J1-1 slot 750 x 1750 um is not smaller than its copper size",
+        ),
+    ] {
+        let error = export_dsn(Path::new("board.kicad_pcb"), board, &rules())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(refusal), "{error}");
+    }
+}
+
+/// A round drill as wide as its copper is refused, with the message it has always had.
+#[test]
+fn a_round_drill_not_smaller_than_its_copper_is_refused() {
+    let error = export_dsn(
+        Path::new("board.kicad_pcb"),
+        ROUND_DRILL_EQUALS_COPPER,
+        &rules(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("pad J1-1 drill 1200 um is not smaller than its copper size"),
+        "{error}"
+    );
+}
+
+/// The copper's offset moves it off the hole, and the router sees the copper alone: a
+/// hole that the offset copper no longer covers on an axis is refused, round or slot.
+#[test]
+fn an_offset_that_leaves_the_hole_outside_its_copper_is_refused() {
+    for (board, refusal) in [
+        (
+            OFFSET_LEAVES_HOLE_X,
+            "pad J1-1 drill 750 um with its copper offset 300 x 0 um does not lie inside its copper",
+        ),
+        (
+            OFFSET_LEAVES_HOLE_Y,
+            "pad J1-1 slot 600 x 1000 um with its copper offset 0 x 400 um does not lie inside its copper",
+        ),
+        // The hole is inside the circle's bounding box but not the circle.
+        (
+            OFFSET_LEAVES_HOLE_CIRCLE,
+            "pad J1-1 drill 600 um with its copper offset 450 x 450 um does not lie inside its copper",
+        ),
+        (
+            OFFSET_LEAVES_SLOT_CIRCLE,
+            "pad J1-1 slot 400 x 1200 um with its copper offset 500 x 0 um does not lie inside its copper",
+        ),
+    ] {
+        let error = export_dsn(Path::new("board.kicad_pcb"), board, &rules())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(refusal), "{error}");
+    }
+}
+
+/// A hole is judged against its copper's shape, not its bounding box: each case below is
+/// inside the box on both axes. A circle, an oval and a rounded rectangle, with a round
+/// drill or a slot, offset on both axes or across the slot, one case inside and one not.
+#[test]
+fn a_hole_is_judged_against_the_shape_of_its_copper() {
+    use PadShape::{Circle, Oval, RoundRect};
+    // (shape, size um, corner radius um, drill um, offset nm, inside)
+    type Case = (
+        PadShape,
+        (i64, i64),
+        Option<i64>,
+        (i64, i64),
+        (i64, i64),
+        bool,
+    );
+    let cases: [Case; 10] = [
+        (
+            Circle,
+            (1600, 1600),
+            None,
+            (600, 600),
+            (340_000, 340_000),
+            true,
+        ),
+        (
+            Circle,
+            (1600, 1600),
+            None,
+            (600, 600),
+            (450_000, 450_000),
+            false,
+        ),
+        // The slot's end, not its middle, leaves the circle.
+        (Circle, (1600, 1600), None, (400, 1200), (500_000, 0), false),
+        (Circle, (1600, 1600), None, (400, 1200), (400_000, 0), true),
+        // The same slot turned along x.
+        (Circle, (1600, 1600), None, (1200, 400), (0, 500_000), false),
+        (
+            Oval,
+            (2000, 1000),
+            None,
+            (400, 400),
+            (700_000, 250_000),
+            false,
+        ),
+        (
+            Oval,
+            (2000, 1000),
+            None,
+            (400, 400),
+            (600_000, 250_000),
+            true,
+        ),
+        (
+            RoundRect,
+            (1400, 1400),
+            Some(350),
+            (500, 500),
+            (430_000, 430_000),
+            false,
+        ),
+        (
+            RoundRect,
+            (1400, 1400),
+            Some(350),
+            (500, 500),
+            (400_000, 400_000),
+            true,
+        ),
+        // The offset's sign does not matter.
+        (
+            RoundRect,
+            (1400, 1400),
+            Some(350),
+            (500, 500),
+            (-430_000, 430_000),
+            false,
+        ),
+    ];
+    for (shape, size, radius, drill, offset, inside) in cases {
+        // The bounding box of the copper holds the hole in every case.
+        assert!(
+            hole_inside_copper(PadShape::Rect, size, None, drill, offset),
+            "{shape:?} {offset:?}: the box test refuses it"
+        );
+        assert_eq!(
+            hole_inside_copper(shape, size, radius, drill, offset),
+            inside,
+            "{shape:?} {size:?} drill {drill:?} offset {offset:?}"
+        );
+    }
+}
+
+/// The import reads the live board with the same pad read, so `apply_specctra_ses` can
+/// check a session against a board with slotted pads.
+#[test]
+fn the_live_board_read_takes_slotted_pads() {
+    let live = board_pin_identities(SLOTTED_PADS).unwrap();
+    let pins = live
+        .values()
+        .flat_map(|footprint| &footprint.pins)
+        .map(|pin| (pin.dsn_pin.clone(), pin.net.clone()))
+        .collect::<BTreeMap<_, _>>();
+    for (pin, net) in [
+        ("J1-1", "VCC"),
+        ("J1-2", "GND"),
+        ("J2-1", "VCC"),
+        ("J2-2", "GND"),
+    ] {
+        assert_eq!(pins[pin].as_deref(), Some(net), "{pins:?}");
+    }
+}
+
+/// A USB-C receptacle of KiCad's stock library on a placement board (the case the issue
+/// gives): J1's four shell legs share the number `SH`, are on the paste layer too and have
+/// oval drills of `0.6 x 1.7` and `0.6 x 1.4` mm, and two non-plated holes of `0.65` mm.
+/// No pad of the board is on a net, so it cannot be exported; the board read, which refused
+/// the oval drills, takes it.
+const USB_C: &str = include_str!(
+    "../../../copperpour-sexp/tests/fixtures/placement/edge_mounted_kicad10.kicad_pcb"
+);
+
+#[test]
+fn a_stock_receptacle_with_slotted_legs_is_read() {
+    let live = board_pin_identities(USB_C).unwrap();
+    let j1 = live.values().find(|footprint| {
+        footprint
+            .pins
+            .iter()
+            .filter(|pin| pin.pad_number == "SH")
+            .count()
+            == 4
+    });
+    let j1 = j1.expect("a footprint with four shell legs");
+    assert_eq!(j1.holes.len(), 2);
+}
+
+/// Offsets on both attributes, built in `pcbnew` (see its README): J1 and J2 are
+/// through-hole connectors (J2 turned 30 degrees), J3 has surface-mount pads, and J4
+/// is on the bottom. Each pad's copper is shifted off its hole, as KiCad files it in the
+/// drill, and KiCad names a padstack by the shift.
+const PAD_OFFSETS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_pad_offsets.kicad_pcb");
+const PAD_OFFSETS_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_pad_offsets.native-kicad-10.dsn"
+);
+
+/// The pins of the offsets board whose copper is not a rounded rectangle, compared with
+/// KiCad's DSN pin by pin. A rounded rectangle's polygon is not KiCad's point for point.
+const PLAIN_OFFSET_PINS: [(&str, &str); 8] = [
+    ("J1", "1"),
+    ("J1", "2"),
+    ("J2", "1"),
+    ("J3", "1"),
+    ("J3", "2"),
+    ("J3", "3"),
+    ("J4", "1"),
+    ("J4", "2"),
+];
+
+/// A pad's copper offset is the copper KiCad's own exporter writes: moved off the hole
+/// by the offset in the pad's own frame, on a bottom footprint too, with each pad's
+/// drill on its pin.
+#[test]
+fn offset_pads_export_the_copper_kicad_writes() {
+    let bundle = export_dsn(Path::new("board.kicad_pcb"), PAD_OFFSETS, &rules()).unwrap();
+    for (reference, number) in PLAIN_OFFSET_PINS {
+        assert_eq!(
+            pin_copper(&bundle.dsn, reference, number),
+            pin_copper(PAD_OFFSETS_NATIVE, reference, number),
+            "{reference}-{number}"
+        );
+    }
+    for (reference, number, copper) in [
+        (
+            "J1",
+            "1",
+            "(shape (rect F.Cu -400 -725 800 1025)) (shape (rect B.Cu -400 -725 800 1025)) (attach off)",
+        ),
+        (
+            "J2",
+            "1",
+            "(shape (circle F.Cu 1600 300 -100)) (shape (circle B.Cu 1600 300 -100)) (attach off)",
+        ),
+        (
+            "J3",
+            "2",
+            "(shape (rect F.Cu -350 -550 850 250)) (attach off)",
+        ),
+        (
+            "J4",
+            "1",
+            "(shape (rect F.Cu -450 -1075 750 675)) (shape (rect B.Cu -450 -1075 750 675)) (attach off)",
+        ),
+    ] {
+        assert_eq!(
+            pin_copper(&bundle.dsn, reference, number),
+            copper,
+            "{reference}-{number}"
+        );
+    }
+    // A rounded rectangle's polygon traces the shape the manifest names, moved by the
+    // offset, and not the same shape unmoved.
+    let rust = dsn_identity(&parse_dsn_sexp(&bundle.dsn).unwrap()).unwrap();
+    let manifest: Manifest = serde_json::from_str(&bundle.manifest).unwrap();
+    for pin in ["J2-2", "J3-4"] {
+        let name = pin_padstack_name(&manifest, pin);
+        let model = manifest
+            .padstacks
+            .iter()
+            .find(|padstack| padstack.name == name)
+            .unwrap();
+        assert!(
+            model.offset_x_nm.is_some() && model.offset_y_nm.is_some(),
+            "{pin}"
+        );
+        let shapes = &rust.padstacks[&name];
+        assert!(polygons_trace_roundrect(shapes, model), "{pin}: {shapes:?}");
+        let unmoved = ManifestPadstack {
+            name: String::new(),
+            purpose: model.purpose.clone(),
+            shape: model.shape,
+            layers: model.layers.clone(),
+            size_x_um: model.size_x_um,
+            size_y_um: model.size_y_um,
+            corner_radius_um: model.corner_radius_um,
+            offset_x_nm: None,
+            offset_y_nm: None,
+            drill_um: None,
+        };
+        assert!(!polygons_trace_roundrect(shapes, &unmoved), "{pin}");
+    }
+    let drills = pin_drills(&bundle.manifest);
+    for (pin, drill) in [
+        ("J1-1", Some(500)),
+        ("J1-2", Some(600)),
+        ("J2-1", Some(600)),
+        ("J2-2", Some(500)),
+        ("J3-1", None),
+        ("J4-1", Some(500)),
+        ("J4-2", None),
+    ] {
+        assert_eq!(drills[pin], drill, "{pin}: {drills:?}");
+    }
+}
+
+/// A pad's copper plus its offset prints as KiCad prints it, six significant figures, and
+/// not as the 17 digits of a double sum: on the board and on the board with the offsets of
+/// a rectangle and two rounded rectangles moved off whole micrometres.
+#[test]
+fn offset_pads_export_coordinates_of_at_most_six_significant_figures() {
+    let fractional = PAD_OFFSETS
+        .replacen("(offset 0.2 -0.15)", "(offset 0.200123 -0.150123)", 1)
+        .replacen("(offset 0.1 -0.2)", "(offset 0.100123 -0.200123)", 1)
+        .replacen("(offset 0.2 0.2)", "(offset 0.200123 0.200123)", 1);
+    assert!(
+        [
+            "0.200123 -0.150123",
+            "0.100123 -0.200123",
+            "0.200123 0.200123"
+        ]
+        .iter()
+        .all(|offset| fractional.contains(offset)),
+        "an offset was not replaced"
+    );
+    let figures = |token: &str| {
+        let mantissa = token.split(['e', 'E']).next().unwrap();
+        mantissa
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect::<String>()
+            .trim_matches('0')
+            .len()
+    };
+    for source in [PAD_OFFSETS, fractional.as_str()] {
+        let bundle = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
+        let mut numbers = 0;
+        for token in bundle
+            .dsn
+            .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"'))
+            .filter(|token| token.parse::<f64>().is_ok())
+        {
+            numbers += 1;
+            assert!(figures(token) <= 6, "{token}");
+        }
+        assert!(numbers > 100, "{numbers} numbers read");
+    }
+}
+
+/// Padstacks that differ only by the offset are distinct, with the offset in the
+/// manifest in the DSN's axes: a bottom footprint's y is not negated.
+#[test]
+fn offset_pads_differing_only_by_offset_keep_their_own_padstacks() {
+    let bundle = export_dsn(Path::new("board.kicad_pcb"), PAD_OFFSETS, &rules()).unwrap();
+    let manifest: Manifest = serde_json::from_str(&bundle.manifest).unwrap();
+    let offset = |pin: &str| {
+        let name = pin_padstack_name(&manifest, pin);
+        let padstack = manifest
+            .padstacks
+            .iter()
+            .find(|padstack| padstack.name == name)
+            .unwrap();
+        (padstack.offset_x_nm, padstack.offset_y_nm)
+    };
+    assert_eq!(offset("J1-1"), (Some(200_000), Some(150_000)));
+    assert_eq!(offset("J2-1"), (Some(300_000), Some(-100_000)));
+    assert_eq!(offset("J4-1"), (Some(150_000), Some(-200_000)));
+    assert_eq!(offset("J3-1"), (Some(100_000), Some(200_000)));
+    // Through-hole pads of one copper size and different offsets are not merged.
+    assert_ne!(
+        pin_padstack_name(&manifest, "J1-1"),
+        pin_padstack_name(&manifest, "J4-1")
+    );
+}
+
+/// The padstack a manifest gives a pad, by `<reference>-<number>`.
+fn pin_padstack_name(manifest: &Manifest, pin: &str) -> String {
+    manifest
+        .components
+        .iter()
+        .flat_map(|component| {
+            component.pads.iter().map(|pad| {
+                (
+                    format!("{}-{}", component.reference, pad.pad_number),
+                    pad.padstack_name.clone(),
+                )
+            })
+        })
+        .find_map(|(name, padstack)| (name == pin).then_some(padstack))
+        .unwrap()
+}
+
+/// KiCad's DSN of the offsets board is adopted, round, rectangle, oval and rounded
+/// rectangle alike, and the manifest keeps each offset under KiCad's padstack name.
+#[test]
+fn a_native_dsn_of_offset_pads_is_adopted() {
+    let adopted = prepare_export(
+        Path::new("board.kicad_pcb"),
+        PAD_OFFSETS,
+        &native_fixture_rules(),
+    )
+    .and_then(|snapshot| snapshot.adopt_native(PAD_OFFSETS_NATIVE.to_string()))
+    .unwrap();
+    assert_eq!(adopted.dsn, PAD_OFFSETS_NATIVE);
+    let manifest: Manifest = serde_json::from_str(&adopted.manifest).unwrap();
+    let offsets = manifest
+        .padstacks
+        .iter()
+        .filter(|padstack| padstack.purpose == "pad")
+        .map(|padstack| {
+            (
+                padstack.name.as_str(),
+                (padstack.offset_x_nm, padstack.offset_y_nm),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    for (name, offset) in [
+        (
+            "Rect[A][200.000000,150.000000]Pad_1200.000000x1750.000000_um",
+            (Some(200_000), Some(150_000)),
+        ),
+        (
+            "Rect[A][150.000000,-200.000000]Pad_1200.000000x1750.000000_um",
+            (Some(150_000), Some(-200_000)),
+        ),
+        (
+            "Round[A][300.000000,-100.000000]Pad_1600.000000_um",
+            (Some(300_000), Some(-100_000)),
+        ),
+        (
+            "RoundRect[A][100.000000,200.000000]Pad_1400.000000x1400.000000_351.332000_um_0.000000_0",
+            (Some(100_000), Some(200_000)),
+        ),
+        ("Rect[T]Pad_600.000000x500.000000_um", (None, None)),
+    ] {
+        assert_eq!(offsets[name], offset, "{name}: {offsets:?}");
+    }
+}
+
+/// A native DSN whose copper lacks the offset the board carries is not the board's
+/// copper, whatever shape it is: it is refused, not adopted.
+#[test]
+fn a_native_dsn_that_drops_a_pad_offset_is_refused() {
+    for (label, from, to) in [
+        (
+            "circle",
+            "(shape (circle F.Cu 1600 300 -100))\n      (shape (circle B.Cu 1600 300 -100))",
+            "(shape (circle F.Cu 1600))\n      (shape (circle B.Cu 1600))",
+        ),
+        (
+            "circle centre",
+            "(circle F.Cu 1600 300 -100)",
+            "(circle F.Cu 1600 300 -101)",
+        ),
+        (
+            "rectangle",
+            "(rect F.Cu -400 -725 800 1025)",
+            "(rect F.Cu -600 -875 600 875)",
+        ),
+        (
+            "oval",
+            "(path F.Cu 1200  -150 -475  -150 75)",
+            "(path F.Cu 1200  0 -275  0 275)",
+        ),
+    ] {
+        let edited = PAD_OFFSETS_NATIVE.replacen(from, to, 1);
+        assert_ne!(edited, PAD_OFFSETS_NATIVE, "{label}: nothing to edit");
+        let error = prepare_export(
+            Path::new("board.kicad_pcb"),
+            PAD_OFFSETS,
+            &native_fixture_rules(),
+        )
+        .and_then(|snapshot| snapshot.adopt_native(edited))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("native DSN changed pad geometry for component"),
+            "{label}: {error}"
+        );
+    }
+}
+
+/// A rectangle whose offset is not a whole number of micrometres, built in `pcbnew`: its
+/// pad 1's offset is `0.2005 -0.15` mm, so KiCad's DSN has corners on half micrometres.
+const OFFSET_RECT_FRACTION: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_offset_rect_fraction.kicad_pcb");
+const OFFSET_RECT_FRACTION_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_offset_rect_fraction.native-kicad-10.dsn"
+);
+
+/// An offset of half a micrometre puts a rectangle's corners on a half micrometre, as an
+/// odd side does (#1592): the Rust writer writes the copper KiCad writes, and native
+/// adoption compares the corners KiCad prints, `-399.5 -725 800.5 1025`.
+#[test]
+fn a_native_rectangle_offset_of_a_fraction_of_a_micrometre_is_adopted() {
+    let bundle = export_dsn(Path::new("board.kicad_pcb"), OFFSET_RECT_FRACTION, &rules()).unwrap();
+    assert_eq!(
+        pin_copper(&bundle.dsn, "J1", "1"),
+        pin_copper(OFFSET_RECT_FRACTION_NATIVE, "J1", "1")
+    );
+    assert!(OFFSET_RECT_FRACTION_NATIVE.contains("(rect F.Cu -399.5 -725 800.5 1025)"));
+    let adopted = prepare_export(
+        Path::new("board.kicad_pcb"),
+        OFFSET_RECT_FRACTION,
+        &native_fixture_rules(),
+    )
+    .and_then(|snapshot| snapshot.adopt_native(OFFSET_RECT_FRACTION_NATIVE.to_string()))
+    .unwrap();
+    assert_eq!(adopted.dsn, OFFSET_RECT_FRACTION_NATIVE);
+}
+
+/// Offsets that adoption reads as KiCad prints them, built in `pcbnew`: J1's pad 1 is a
+/// `1.6` mm circle with a round `0.6` mm drill whose copper is shifted `0.34` mm on each
+/// axis, which leaves the hole 19 um from the edge; pad 2 an oval shifted `0.1472 -0.047218`
+/// mm, whose spine's end, -275 + 47.218 um, is not the double nearest -227.782 and which
+/// KiCad prints to six figures; pad 3 a square with a one-number oval drill.
+const OFFSET_CASES: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_offset_cases.kicad_pcb");
+const OFFSET_CASES_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_offset_cases.native-kicad-10.dsn"
+);
+
+/// The three pads are written as KiCad writes them, the circle inside its bounding box
+/// and inside the circle too, the one-number oval drill as a round hole.
+#[test]
+fn offset_cases_export_the_copper_kicad_writes() {
+    let bundle = export_dsn(Path::new("board.kicad_pcb"), OFFSET_CASES, &rules()).unwrap();
+    for number in ["1", "2", "3"] {
+        assert_eq!(
+            pin_copper(&bundle.dsn, "J1", number),
+            pin_copper(OFFSET_CASES_NATIVE, "J1", number),
+            "J1-{number}"
+        );
+    }
+    let drills = pin_drills(&bundle.manifest);
+    for (pin, drill) in [("J1-1", 600), ("J1-2", 500), ("J1-3", 800)] {
+        assert_eq!(drills[pin], Some(drill), "{pin}: {drills:?}");
+    }
+    // The writer prints the oval's spine to six figures as KiCad does, where the sum in
+    // floating point, -275 + 47.218, is -227.78199999999998.
+    let flat = bundle.dsn.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("(path F.Cu 1200 147.2 -227.782 147.2 322.218)"),
+        "{flat}"
+    );
+}
+
+/// An offset that is not a whole micrometre is printed to six figures by KiCad, and
+/// adoption reads the same number: the oval's spine ends at -227.782 and 322.218, and its
+/// first end is -227.78199999999998 as a double.
+#[test]
+fn a_native_dsn_of_offsets_printed_to_six_figures_is_adopted() {
+    let adopted = prepare_export(
+        Path::new("board.kicad_pcb"),
+        OFFSET_CASES,
+        &native_fixture_rules(),
+    )
+    .and_then(|snapshot| snapshot.adopt_native(OFFSET_CASES_NATIVE.to_string()))
+    .unwrap();
+    assert_eq!(adopted.dsn, OFFSET_CASES_NATIVE);
+    assert!(OFFSET_CASES_NATIVE.contains("(path F.Cu 1200  147.2 -227.782  147.2 322.218)"));
+    let manifest: Manifest = serde_json::from_str(&adopted.manifest).unwrap();
+    let offsets = manifest
+        .padstacks
+        .iter()
+        .filter(|padstack| padstack.purpose == "pad")
+        .map(|padstack| {
+            (
+                padstack.name.as_str(),
+                (padstack.offset_x_nm, padstack.offset_y_nm),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    for (name, offset) in [
+        (
+            "Round[A][340.000000,-340.000000]Pad_1600.000000_um",
+            (Some(340_000), Some(-340_000)),
+        ),
+        (
+            "Oval[A][147.200000,47.218000]Pad_1200.000000x1750.000000_um",
+            (Some(147_200), Some(47_218)),
+        ),
+        (
+            "Rect[A][200.000000,-100.000000]Pad_1400.000000x1400.000000_um",
+            (Some(200_000), Some(-100_000)),
+        ),
+    ] {
+        assert_eq!(offsets[name], offset, "{name}: {offsets:?}");
+    }
+}
+
+/// The live board names an offset board's pads as the export does.
+#[test]
+fn the_live_board_read_takes_offset_pads() {
+    let live = board_pin_identities(PAD_OFFSETS).unwrap();
+    let pins = live
+        .values()
+        .flat_map(|footprint| &footprint.pins)
+        .map(|pin| (pin.dsn_pin.clone(), pin.net.clone()))
+        .collect::<BTreeMap<_, _>>();
+    for (pin, net) in [("J1-1", "VCC"), ("J1-2", "GND"), ("J4-1", "VCC")] {
+        assert_eq!(pins[pin].as_deref(), Some(net), "{pins:?}");
+    }
+}
+
+/// Three footprints of non-plated holes, built in `pcbnew` (see its README): H1, turned 90
+/// degrees, has a round hole, a `2 x 1` mm slot on no copper layer and a `1 x 2` mm slot
+/// on both; H2 is on the bottom with a `0.8 x 1.6` mm slot on no copper layer and a
+/// `1.6 x 0.8` mm slot on both; H3 has a round hole with an oval drill of equal sides.
+/// KiCad gives a non-plated pad no number.
+const SLOTTED_HOLES: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_slotted_holes.kicad_pcb");
+const SLOTTED_HOLES_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_slotted_holes.native-kicad-10.dsn"
+);
+
+/// The keep-out paths of an image written by the Rust export, each as its width and
+/// two end points, sorted by end point.
+fn keepout_paths(dsn: &str, image: &str) -> Vec<(f64, [f64; 4])> {
+    let flat = image_body(dsn, image)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut paths = flat
+        .split("(keepout \"\" (path signal ")
+        .skip(1)
+        .map(|rest| {
+            let numbers = rest
+                .split(')')
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .map(|number| number.parse::<f64>().unwrap())
+                .collect::<Vec<_>>();
+            let (a, b) = ((numbers[1], numbers[2]), (numbers[3], numbers[4]));
+            let ends = if a <= b {
+                [a.0, a.1, b.0, b.1]
+            } else {
+                [b.0, b.1, a.0, a.1]
+            };
+            (numbers[0], ends)
+        })
+        .collect::<Vec<_>>();
+    paths.sort_by(|left, right| left.partial_cmp(right).unwrap());
+    paths
+}
+
+/// Where KiCad's own DSN puts the spine of a slot that has copper (it writes it as
+/// a pin, `@1` with no number) in its image: the padstack's path, turned by the pin's
+/// `(rotate ...)` and moved to the pin. Width, then the two end points.
+fn kicad_slot_spine(dsn: &str, image: &str) -> (f64, [f64; 4]) {
+    let image_at = dsn.find(&format!("(image {image}\n")).unwrap();
+    let block = &dsn[image_at..image_at + dsn[image_at..].find("\n    )").unwrap()];
+    let line = block.lines().find(|line| line.contains(" @1 ")).unwrap();
+    let words = line
+        .trim()
+        .strip_prefix("(pin ")
+        .unwrap()
+        .trim_end_matches(')')
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    let padstack = words[0];
+    let mut at = 1;
+    let mut degrees = 0.0;
+    if words[1] == "(rotate" {
+        degrees = words[2].trim_end_matches(')').parse::<f64>().unwrap();
+        at = 3;
+    }
+    let (px, py) = (
+        words[at + 1].parse::<f64>().unwrap(),
+        words[at + 2].parse::<f64>().unwrap(),
+    );
+    let shape = padstack_block(dsn, padstack)
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("(shape (path F.Cu "))
+        .unwrap();
+    let numbers = shape
+        .trim_end_matches(')')
+        .split_whitespace()
+        .map(|number| number.parse::<f64>().unwrap())
+        .collect::<Vec<_>>();
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let turn = |x: f64, y: f64| (px + x * cos - y * sin, py + x * sin + y * cos);
+    let (a, b) = (turn(numbers[1], numbers[2]), turn(numbers[3], numbers[4]));
+    let ends = if a <= b {
+        [a.0, a.1, b.0, b.1]
+    } else {
+        [b.0, b.1, a.0, a.1]
+    };
+    (numbers[0], ends)
+}
+
+/// A non-plated slot is a keep-out of its oval in the image, a path as wide as the
+/// drill's shorter side plus twice the board's hole clearance (0.25 mm) along the
+/// slot's spine, where the round hole stays a circle. KiCad writes no keep-out for a
+/// slot, so the copper slots' paths are checked against KiCad's own pin and padstack
+/// of the same slot, and the others against their position and turn.
+#[test]
+fn non_plated_slots_export_as_path_keepouts() {
+    let export = export_dsn(Path::new("board.kicad_pcb"), SLOTTED_HOLES, &rules()).unwrap();
+    let h1 = image_body(&export.dsn, "copperpour_image_H1");
+    assert_eq!(h1.matches("(pin ").count(), 0, "{h1}");
+    assert!(h1.contains("(circle signal 1500 0 0)"), "{h1}");
+    let close = |left: [f64; 4], right: [f64; 4]| {
+        left.iter().zip(right).all(|(a, b)| (a - b).abs() <= 0.25)
+    };
+    let paths = keepout_paths(&export.dsn, "copperpour_image_H1");
+    assert_eq!(paths.len(), 2, "{h1}");
+    // The slot on no copper layer, 2 x 1 mm at (4, 0) with no turn: along x.
+    assert_eq!(paths[0].0, 1500.0, "{h1}");
+    assert!(close(paths[0].1, [3500.0, 0.0, 4500.0, 0.0]), "{paths:?}");
+    // The copper slot, 1 x 2 mm at (8, 0) turned 20 degrees: KiCad's own spine.
+    let (width, spine) = kicad_slot_spine(SLOTTED_HOLES_NATIVE, "Slots:HOLES_A");
+    assert_eq!(paths[1].0, width + 500.0, "{h1}");
+    assert!(close(paths[1].1, spine), "{paths:?} against {spine:?}");
+
+    let paths = keepout_paths(&export.dsn, "copperpour_image_H2");
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    // The slot on no copper layer, 0.8 x 1.6 mm at (0, 0) with no turn: along y.
+    assert_eq!(paths[0].0, 1300.0);
+    assert!(close(paths[0].1, [0.0, -400.0, 0.0, 400.0]), "{paths:?}");
+    // The copper slot on the bottom, 1.6 x 0.8 mm at (4, 0) turned 15 degrees.
+    let (width, spine) = kicad_slot_spine(SLOTTED_HOLES_NATIVE, "Slots:HOLES_B");
+    assert_eq!(paths[1].0, width + 500.0);
+    assert!(close(paths[1].1, spine), "{paths:?} against {spine:?}");
+}
+
+/// The manifest records each slot as its shorter side and its length, a round hole as
+/// its diameter alone, and the live board reads the same.
+#[test]
+fn non_plated_slots_are_recorded_in_the_manifest_and_the_live_board() {
+    let export = export_dsn(Path::new("board.kicad_pcb"), SLOTTED_HOLES, &rules()).unwrap();
+    let manifest: Manifest = serde_json::from_str(&export.manifest).unwrap();
+    let drills = |reference: &str| {
+        let mut drills = manifest
+            .components
+            .iter()
+            .find(|component| component.reference == reference)
+            .unwrap()
+            .holes
+            .iter()
+            .map(|hole| (hole.drill_um, hole.drill_length_um))
+            .collect::<Vec<_>>();
+        drills.sort();
+        drills
+    };
+    assert_eq!(
+        drills("H1"),
+        [(1000, None), (1000, Some(2000)), (1000, Some(2000))]
+    );
+    assert_eq!(drills("H2"), [(800, Some(1600)), (800, Some(1600))]);
+    // H3's drill is oval with equal sides, so it is a round hole.
+    assert_eq!(drills("H3"), [(1200, None)]);
+    let live = board_pin_identities(SLOTTED_HOLES).unwrap();
+    let mut live_lengths = live
+        .values()
+        .flat_map(|footprint| &footprint.holes)
+        .map(|hole| hole.drill_length_um)
+        .collect::<Vec<_>>();
+    live_lengths.sort();
+    assert_eq!(
+        live_lengths,
+        [None, None, Some(1600), Some(1600), Some(2000), Some(2000)]
+    );
+}
+
+/// KiCad's DSN of the board has the two round holes' circles on each layer and nothing for
+/// a slot. Adoption does not read the keep-outs KiCad writes for holes, which cover a slot
+/// only when it is a circular pad's longer side across x, so it refuses the board rather
+/// than hand the router free slots.
+#[test]
+fn a_native_dsn_of_non_plated_slots_is_not_adopted() {
+    let flat = SLOTTED_HOLES_NATIVE
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(flat.matches("(keepout \"\" (circle").count(), 4);
+    assert_eq!(flat.matches("(keepout \"\" (path").count(), 0);
+    let error = prepare_export(
+        Path::new("board.kicad_pcb"),
+        SLOTTED_HOLES,
+        &native_fixture_rules(),
+    )
+    .and_then(|snapshot| snapshot.adopt_native(SLOTTED_HOLES_NATIVE.to_string()))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains(
+            "KiCad's native DSN has no keep-out for the non-plated slot of H1; export it with the Rust writer"
+        ),
+        "{error}"
+    );
+}
+
+/// A non-plated slot with a copper pad larger than its hole, built in `pcbnew`: a `1 x 2`
+/// mm oval hole under a `1.4 x 2.4` mm pad.
+const SLOT_COPPER_AROUND: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_slot_copper_around.kicad_pcb");
+
+/// A round non-plated hole of `1.7` mm under a `1.7 x 2.2` mm oval pad on the copper
+/// layers, built in `pcbnew`: copper beyond the hole along y only.
+const HOLE_COPPER_ONE_AXIS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_hole_copper_one_axis.kicad_pcb");
+
+/// An oval drill of equal sides is a round hole (H3 of the board, written `(drill oval
+/// 1.2)`), and a slot with copper around it is refused as a round hole is.
+#[test]
+fn a_one_number_oval_hole_is_round_and_a_slot_with_copper_around_it_is_refused() {
+    assert!(SLOTTED_HOLES.contains("(drill oval 1.2)"));
+    let export = export_dsn(Path::new("board.kicad_pcb"), SLOTTED_HOLES, &rules()).unwrap();
+    let h3 = image_body(&export.dsn, "copperpour_image_H3");
+    assert!(h3.contains("(circle signal 1700 0 0)"), "{h3}");
+    assert_eq!(keepout_paths(&export.dsn, "copperpour_image_H3"), []);
+    // KiCad's own DSN writes the same circle: the drill plus twice the hole clearance.
+    assert!(SLOTTED_HOLES_NATIVE.contains("(keepout \"\" (circle F.Cu 1700))"));
+    let error = export_dsn(Path::new("board.kicad_pcb"), SLOT_COPPER_AROUND, &rules())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("has copper around its hole"), "{error}");
+}
+
+const CUSTOM_OFFSET_LEAVES_HOLE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_custom_offset_leaves_hole.kicad_pcb"
+);
+
+/// A custom pad with a circular anchor is judged as a circle: a `1.6` mm anchor with a round
+/// `0.6` mm drill and its copper shifted `0.45` mm on each axis is inside the anchor's box
+/// and leaves the circle by 136 um.
+#[test]
+fn a_custom_pad_with_a_circular_anchor_is_judged_as_a_circle() {
+    let error = prepare_export(
+        Path::new("board.kicad_pcb"),
+        CUSTOM_OFFSET_LEAVES_HOLE,
+        &native_fixture_rules(),
+    )
+    .err()
+    .expect("a refusal")
+    .to_string();
+    assert!(
+        error.contains(
+            "pad J1-1 drill 600 um with its copper offset 450 x 450 um does not lie inside its copper"
+        ),
+        "{error}"
+    );
+}
+
+const SLOT_TURNS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_slot_turns.kicad_pcb");
+
+/// A slot's direction is its long side's, from 0 up to 180 degrees, in the image as a
+/// pin's `rotate` is (counter-clockwise from +X): the pad's own turn, 90 more where the drill
+/// is longer in y, and the mirror image on the bottom. Each slot of the two boards holds the
+/// value below, in the manifest and on the live board. Both have a slot turned 200 degrees,
+/// on the top and on the bottom, which is 20 and 110 degrees.
+#[test]
+fn a_slots_direction_is_recorded_from_0_to_180_degrees() {
+    let manifest_slots = |source: &str| {
+        let export = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
+        let manifest: Manifest = serde_json::from_str(&export.manifest).unwrap();
+        let mut slots = manifest
+            .components
+            .iter()
+            .flat_map(|component| {
+                component.holes.iter().filter_map(|hole| {
+                    Some((
+                        component.reference.clone(),
+                        hole.drill_length_um?,
+                        (hole.drill_direction_degrees? * 1_000.0).round() as i64,
+                    ))
+                })
+            })
+            .collect::<Vec<_>>();
+        slots.sort();
+        slots
+    };
+    let live_slots = |source: &str| {
+        // The live board is keyed by KIID, which the manifest ties to a reference.
+        let export = export_dsn(Path::new("board.kicad_pcb"), source, &rules()).unwrap();
+        let manifest: Manifest = serde_json::from_str(&export.manifest).unwrap();
+        let references = manifest
+            .components
+            .iter()
+            .map(|component| (component.kiid.clone(), component.reference.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let mut slots = board_pin_identities(source)
+            .unwrap()
+            .into_iter()
+            .flat_map(|(kiid, footprint)| {
+                let reference = references[&kiid].clone();
+                footprint.holes.into_iter().filter_map(move |hole| {
+                    Some((
+                        reference.clone(),
+                        hole.drill_length_um?,
+                        hole.drill_direction_mdeg?,
+                    ))
+                })
+            })
+            .collect::<Vec<_>>();
+        slots.sort();
+        slots
+    };
+    let holes = [
+        ("H1".to_string(), 2000, 0),
+        ("H1".to_string(), 2000, 110_000),
+        ("H2".to_string(), 1600, 15_000),
+        ("H2".to_string(), 1600, 90_000),
+    ];
+    let turns = [
+        ("H1".to_string(), 1400, 20_000),
+        ("H2".to_string(), 1400, 110_000),
+    ];
+    assert_eq!(manifest_slots(SLOTTED_HOLES), holes);
+    assert_eq!(live_slots(SLOTTED_HOLES), holes);
+    assert_eq!(manifest_slots(SLOT_TURNS), turns);
+    assert_eq!(live_slots(SLOT_TURNS), turns);
 }
 
 /// KiCad's DSN of the stock JST PH carries its courtyard as an
@@ -1723,17 +2810,6 @@ fn malformed_outline_project_is_refused() {
     }
 }
 
-#[test]
-fn nonzero_pad_shape_offset_is_refused() {
-    let source =
-        include_str!("../../../copperpour-core/tests/fixtures/specctra_two_resistors.kicad_pcb")
-            .replacen("(size 0.6 0.5)", "(size 0.6 0.5)\n\t\t\t(offset 0.1 0)", 1);
-    let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules())
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("shape offset"), "{error}");
-}
-
 const ROTATED: &str =
     include_str!("../../../copperpour-core/tests/fixtures/specctra_rotated_footprints.kicad_pcb");
 const ROTATED_NATIVE: &str = include_str!(
@@ -2169,6 +3245,12 @@ fn manifest_layer_mappings_must_match_its_copper_layer_count() {
                 .to_string();
         assert!(error.contains(expected), "{name}: {error}");
     }
+    // A manifest of schema 2 has no pad drill on its pins.
+    for component in manifest["components"].as_array_mut().unwrap() {
+        for pin in component["pads"].as_array_mut().unwrap() {
+            pin.as_object_mut().unwrap().remove("drill_um");
+        }
+    }
     manifest["schema_version"] = 2.into();
     crate::specctra_ses::parse_import_plan(&board, FOUR_LAYERS, &manifest.to_string(), ses)
         .unwrap();
@@ -2187,58 +3269,58 @@ fn padstack_drills_native() -> String {
 }
 
 /// KiCad names both headers' pads after their copper alone: J1's 1.0 mm
-/// and J2's 0.8 mm holes share one native padstack per shape. Adoption
-/// refuses before routing and names the pads, instead of a manifest that
-/// the importer refuses once the board is routed.
+/// and J2's 0.8 mm holes share one native padstack per shape. The manifest
+/// keeps one entry per native name, each pin records its own drill, and no
+/// pad padstack carries one.
 #[test]
-fn native_padstacks_merged_across_drills_are_refused_before_routing() {
-    let error = adopt_native_dsn(native_baseline(PADSTACK_DRILLS), padstack_drills_native())
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("KiCad native DSN gives one padstack 'Rect[A]Pad_1700.000000x1700.000000_um' to pads that the Rust export keeps apart"),
-        "{error}"
-    );
-    assert!(
-        error.contains("J2-1 (drill 800 um)") && error.contains("J1-1 (drill 1000 um)"),
-        "{error}"
-    );
+fn native_padstacks_merged_across_drills_are_adopted_with_one_entry_per_name() {
+    let baseline =
+        adopt_native_dsn(native_baseline(PADSTACK_DRILLS), padstack_drills_native()).unwrap();
+    let manifest: Manifest = serde_json::from_str(&baseline.manifest).unwrap();
+    let names = manifest
+        .padstacks
+        .iter()
+        .map(|padstack| padstack.name.as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(names.len(), manifest.padstacks.len(), "{names:?}");
+    assert!(names.contains("Rect[A]Pad_1700.000000x1700.000000_um"));
+    assert!(manifest
+        .padstacks
+        .iter()
+        .filter(|padstack| padstack.purpose == "pad")
+        .all(|padstack| padstack.drill_um.is_none()));
+    let drills = pin_drills(&baseline.manifest);
+    assert_eq!(drills["J1-1"], Some(1000));
+    assert_eq!(drills["J2-1"], Some(800));
 }
 
-/// The same pads in the Rust export: one padstack per shape and drill,
-/// and Freerouting 2.3.0's session for that DSN (0 unrouted) imports.
+/// The same pads in the Rust export: one padstack per copper, as KiCad's,
+/// with the drill on each pin, and a session for that DSN imports.
 #[test]
-fn rust_export_keeps_drills_apart_and_its_session_imports() {
+fn rust_export_merges_drills_into_one_padstack_per_copper_and_its_session_imports() {
     let temp = tempfile::tempdir().unwrap();
     let board = temp.path().join("specctra_padstack_drills.kicad_pcb");
     std::fs::write(&board, PADSTACK_DRILLS).unwrap();
     let export = export_dsn(&board, PADSTACK_DRILLS, &native_fixture_rules()).unwrap();
     let manifest: Manifest = serde_json::from_str(&export.manifest).unwrap();
-    let through = manifest
+    let pads = manifest
         .padstacks
         .iter()
         .filter(|padstack| padstack.purpose == "pad")
-        .filter_map(|padstack| {
-            padstack
-                .drill_um
-                .map(|drill| (padstack.shape, padstack.size_x_um, drill))
-        })
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        through,
-        BTreeSet::from([
-            (PadShape::Circle, 1700, 800),
-            (PadShape::Circle, 1700, 1000),
-            (PadShape::Rect, 1700, 800),
-            (PadShape::Rect, 1700, 1000),
-        ])
-    );
+        .map(|padstack| (padstack.shape, padstack.size_x_um))
+        .filter(|(_, size)| *size == 1700)
+        .collect::<Vec<_>>();
+    assert_eq!(pads, [(PadShape::Circle, 1700), (PadShape::Rect, 1700)]);
+    let drills = pin_drills(&export.manifest);
+    assert_eq!(drills["J1-1"], Some(1000));
+    assert_eq!(drills["J2-1"], Some(800));
     let names = manifest
         .padstacks
         .iter()
         .map(|padstack| padstack.name.as_str())
         .collect::<BTreeSet<_>>();
     assert_eq!(names.len(), manifest.padstacks.len());
+    // Freerouting 2.3.0's session for this board (0 unrouted) plans through the manifest.
     let ses = include_str!(
         "../../../copperpour-core/tests/fixtures/specctra_padstack_drills.freerouting-2.3.0.ses"
     );
@@ -2246,6 +3328,108 @@ fn rust_export_keeps_drills_apart_and_its_session_imports() {
         crate::specctra_ses::parse_import_plan(&board, PADSTACK_DRILLS, &export.manifest, ses)
             .unwrap();
     assert!(!plan.tracks.is_empty());
+}
+
+/// Two custom-shape through-hole pads of one copper (a polygon of three by one millimetre
+/// around a one millimetre anchor) with drills of 0.5 and 0.7 mm, built in `pcbnew`. KiCad
+/// names a padstack by its copper, so its DSN has one for both.
+const CUSTOM_DRILLS: &str =
+    include_str!("../../../copperpour-core/tests/fixtures/specctra_custom_drills.kicad_pcb");
+const CUSTOM_DRILLS_NATIVE: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_custom_drills.native-kicad-10.dsn"
+);
+const CUSTOM_DRILLS_SES: &str = include_str!(
+    "../../../copperpour-core/tests/fixtures/specctra_custom_drills.native-kicad-10.freerouting-2.6.0.ses"
+);
+
+/// Custom pads of one copper and different drills share KiCad's padstack, as pads of
+/// the other shapes do. Once the drill is on each pin their manifest entries are one, so
+/// the manifest names the padstack once and the importer's name check passes.
+#[test]
+fn custom_through_hole_pads_with_different_drills_are_adopted_and_imported() {
+    let temp = tempfile::tempdir().unwrap();
+    let board = temp.path().join("specctra_custom_drills.kicad_pcb");
+    std::fs::write(&board, CUSTOM_DRILLS).unwrap();
+    let adopted = prepare_export(&board, CUSTOM_DRILLS, &native_fixture_rules())
+        .and_then(|snapshot| snapshot.adopt_native(CUSTOM_DRILLS_NATIVE.to_string()))
+        .unwrap();
+    let manifest: Manifest = serde_json::from_str(&adopted.manifest).unwrap();
+    let custom = manifest
+        .padstacks
+        .iter()
+        .filter(|padstack| padstack.purpose == "pad" && padstack.shape == PadShape::Custom)
+        .collect::<Vec<_>>();
+    assert_eq!(custom.len(), 1, "{:?}", manifest.padstacks);
+    assert_eq!(pin_padstack_name(&manifest, "J1-1"), custom[0].name);
+    assert_eq!(pin_padstack_name(&manifest, "J1-2"), custom[0].name);
+    let drills = pin_drills(&adopted.manifest);
+    assert_eq!(drills["J1-1"], Some(500));
+    assert_eq!(drills["J1-2"], Some(700));
+    // Freerouting 2.6.0's session for the DSN (0 unrouted) plans through the manifest.
+    let plan = crate::specctra_ses::parse_import_plan(
+        &board,
+        CUSTOM_DRILLS,
+        &adopted.manifest,
+        CUSTOM_DRILLS_SES,
+    )
+    .unwrap();
+    assert!(!plan.tracks.is_empty());
+}
+
+/// A native DSN gone stale against its board: pad 2's anchor is 1.2 mm now, and KiCad's DSN
+/// of the board with 1 mm anchors still names one padstack for both custom pads (KiCad names
+/// a custom padstack by its anchor size, so it never writes that pair for one board). The
+/// two entries differ, `dedup()` keeps both, and the check after it refuses the name.
+#[test]
+fn a_native_dsn_that_names_one_padstack_for_two_custom_anchors_is_refused() {
+    let second = CUSTOM_DRILLS.find("(pad \"2\" thru_hole custom").unwrap();
+    let (before, after) = CUSTOM_DRILLS.split_at(second);
+    let after = after.replacen("(size 1 1)", "(size 1.2 1.2)", 1);
+    assert!(
+        after != CUSTOM_DRILLS[second..],
+        "no anchor size to replace"
+    );
+    let board = format!("{before}{after}");
+    let error = prepare_export(
+        Path::new("board.kicad_pcb"),
+        &board,
+        &native_fixture_rules(),
+    )
+    .and_then(|snapshot| snapshot.adopt_native(CUSTOM_DRILLS_NATIVE.to_string()))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("KiCad native DSN gives one padstack 'Cust["),
+        "{error}"
+    );
+}
+
+/// Entries that still differ after identical ones are merged cannot be one native
+/// padstack, so a manifest that would name it twice is refused at adoption.
+#[test]
+fn a_native_padstack_name_shared_by_different_entries_is_refused() {
+    let entry = |name: &str, size_x_um| ManifestPadstack {
+        name: name.to_string(),
+        purpose: "pad".to_string(),
+        shape: PadShape::Rect,
+        layers: vec!["F.Cu".to_string()],
+        size_x_um,
+        size_y_um: 800,
+        corner_radius_um: None,
+        offset_x_nm: None,
+        offset_y_nm: None,
+        drill_um: None,
+    };
+    refuse_repeated_padstack_names(&[entry("A", 600), entry("B", 600)]).unwrap();
+    let error = refuse_repeated_padstack_names(&[entry("A", 600), entry("A", 700)])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(
+            "KiCad native DSN gives one padstack 'A' to pads that the Rust export keeps apart"
+        ),
+        "{error}"
+    );
 }
 
 /// The four-layer board with a GND plane on In1.Cu, a VCC plane on In2.Cu
@@ -3239,32 +4423,26 @@ fn non_plated_holes_become_image_keepouts_and_manifest_entries() {
     assert_eq!(r1.holes[0].y_nm, -1_200_000);
 }
 
-/// A hole the router cannot treat as a round keep-out is refused: an oval
-/// drill, a drill offset, a shape offset, or copper around a non-plated hole.
+/// A non-plated hole the router cannot treat as a keep-out is refused: a drill offset, or
+/// copper around the hole.
 #[test]
-fn a_hole_that_is_not_a_plain_round_keepout_is_refused() {
-    let hole_pad = "(drill 1.7)";
-    for (replacement, expected) in [
-        ("(drill oval 1.7 2.5)", "has an oval drill"),
-        (
-            "(drill 1.7\n\t\t\t\t(offset 0.2 0)\n\t\t\t)",
-            "has a drill offset",
-        ),
-        (
-            "(drill 1.7)\n\t\t\t(offset 0.2 0)",
-            "has a non-zero shape offset",
-        ),
-    ] {
-        let source = board_with_holes().replacen(hole_pad, replacement, 1);
-        assert!(source != board_with_holes(), "no drill to replace");
-        let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules())
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains(expected), "{replacement}: {error}");
-    }
+fn a_non_plated_hole_with_a_drill_offset_or_copper_around_it_is_refused() {
+    let replacement = "(drill 1.7\n\t\t\t\t(offset 0.2 0)\n\t\t\t)";
+    let source = board_with_holes().replacen("(drill 1.7)", replacement, 1);
+    assert!(source != board_with_holes(), "no drill to replace");
+    let error = export_dsn(Path::new("board.kicad_pcb"), &source, &rules())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("has a drill offset"), "{error}");
     let ringed = board_with_holes().replacen("(size 1.7 1.7)", "(size 2.2 2.2)", 1);
     assert!(ringed != board_with_holes(), "no hole size to replace");
     let error = export_dsn(Path::new("board.kicad_pcb"), &ringed, &rules())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("has copper around its hole"), "{error}");
+    // Copper beyond the hole on one axis only is copper around it too: a 1.7 mm hole under
+    // a 1.7 x 2.2 mm oval pad, built in `pcbnew`.
+    let error = export_dsn(Path::new("board.kicad_pcb"), HOLE_COPPER_ONE_AXIS, &rules())
         .unwrap_err()
         .to_string();
     assert!(error.contains("has copper around its hole"), "{error}");

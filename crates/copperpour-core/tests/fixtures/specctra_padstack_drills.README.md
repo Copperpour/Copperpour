@@ -22,6 +22,11 @@ and `Round[A]Pad_1700.000000_um`, named after the copper only: the 0.8 and 1.0
 mm holes are not told apart.
 
 `specctra_padstack_drills.freerouting-2.3.0.ses` is Freerouting 2.3.0's session
-(`-mp 2`, 0 unrouted, 0 violations) for Copperpour's own export of the board,
-which names one padstack per shape and drill; only the session and base-design
-names were normalized to `board`.
+(`-mp 2`, 0 unrouted, 0 violations) for Copperpour's own export of the board as it was
+written then, with one padstack per shape and drill; only the session and base-design
+names were normalized to `board`. The export now names one padstack per copper, as
+KiCad's DSN does. A session names no pad padstack, so it still plans through the
+manifest of the current export.
+
+`specctra_padstack_drills.native-kicad-10.freerouting-2.6.0.ses` is Freerouting 2.6.0's
+session for the native DSN (see `specctra_slotted_pads.README.md`).
