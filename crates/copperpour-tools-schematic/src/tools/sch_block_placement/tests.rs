@@ -822,6 +822,53 @@ async fn labelled_bypass_wires_the_assigned_supply_without_writing() {
 }
 
 #[tokio::test]
+async fn labelled_bypass_tees_at_the_label_tip_when_the_wire_cannot_take_one() {
+    let sheet = Sheet::fixture("labelled_bypass");
+    // U1.5's wire jogs aside after one 2.54 mm stub, so no point straight
+    // above the pin can take a tee. The tee falls back to the label tip.
+    let tip = (121.92, 60.96);
+    let source = std::fs::read_to_string(&sheet.path)
+        .unwrap()
+        .replacen(
+            "(xy 124.46 81.28) (xy 124.46 30.48)",
+            "(xy 124.46 81.28) (xy 124.46 78.74)",
+            1,
+        )
+        .replacen("(at 124.46 30.48 0)", "(at 121.92 60.96 0)", 1);
+    let mut tree = parse_sexp(&source).unwrap();
+    let SexpNode::List(items) = &mut tree else {
+        unreachable!()
+    };
+    push_wire(items, (124.46, 78.74), (tip.0, 78.74));
+    push_wire(items, (tip.0, 78.74), tip);
+    let sheet = sheet.with_tree(tree);
+    let preview = sheet.serve(labelled_bypass_request(&sheet, "5")).await;
+    assert_eq!(preview["status"], "grouping_adds_wire", "{preview}");
+    let plan = &preview["plan"];
+    let added: Vec<[inventory::Point; 2]> =
+        serde_json::from_value(plan["add_wires"].clone()).unwrap();
+    // The supply wire at the tip is vertical, so a horizontal wire ending
+    // there is the branch, not a piece of a split supply wire.
+    assert!(
+        added
+            .iter()
+            .any(|wire| wire.contains(&tip) && wire[0].1 == wire[1].1),
+        "{plan}"
+    );
+    let replay = sheet.replay(plan);
+    sheet.export_named_fixture_pair(std::ffi::OsStr::new("labelled_bypass_label_tip"), &replay);
+    let inventory = Inventory::new(&replay).unwrap();
+    assert_eq!(
+        by_reference(&inventory, "C2").pin("1").unwrap().drawn,
+        by_reference(&inventory, "U1").pin("5").unwrap().drawn
+    );
+    assert_eq!(
+        super::super::sch_block_move::pin_net_changes(&sheet.tree, &replay),
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
 async fn labelled_bypass_requires_an_explicit_supply_input() {
     let sheet = Sheet::fixture("labelled_bypass");
     let mut unassigned = labelled_bypass_request(&sheet, "5");
@@ -2036,6 +2083,73 @@ async fn feedback_does_not_trade_a_fixed_note_for_new_wire_hazards() {
     assert_eq!(delta["wire_length_mm"], -33.02, "{result}");
     assert_eq!(delta["undotted_wire_crossings"], 1, "{result}");
     assert_eq!(delta["wire_symbol_clearance"], 1, "{result}");
+}
+
+#[tokio::test]
+async fn feedback_uses_the_other_lane_when_a_fixed_note_blocks_its_lane() {
+    let sheet = Sheet::fixture("opamp_stage");
+    let inventory = Inventory::new(&sheet.tree).unwrap();
+    let anchor = by_reference(&inventory, "U1");
+    let center = anchor.inst.y;
+    // A lane above U1 would cross U1.3's wire. Without it, both lanes are
+    // clear and only the fixed note decides between them. R3 moves too, so
+    // the inverting net is redrawn beside U1 rather than around R3.
+    let plus = anchor.pin("3").unwrap().tip;
+    let wire = inventory
+        .wires
+        .iter()
+        .find(|w| w.ends().contains(&plus))
+        .unwrap();
+    let mut tree = sheet.tree.clone();
+    let SexpNode::List(items) = &mut tree else {
+        unreachable!()
+    };
+    items.retain(|node| node.find_str("uuid") != wire.uuid.as_deref());
+    let sheet = sheet.with_tree(tree);
+    let feedback = sheet.id("R2");
+    let mut request = json!({
+        "schematic": sheet.path,
+        "anchor": sheet.id("U1"),
+        "members": [feedback, sheet.id("R3")]
+    });
+    let pose = |report: &Value| {
+        let pose = report["plan"]["poses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pose| pose["uuid"] == feedback["uuid"])
+            .unwrap();
+        (pose["x"].as_f64().unwrap(), pose["y"].as_f64().unwrap())
+    };
+    let open = sheet.serve(request.clone()).await;
+    assert_eq!(open["status"], "improved", "{open}");
+    let (x, y) = pose(&open);
+    assert!(y > center, "{open}");
+
+    let note = "77600000-0000-4000-8000-000000000008";
+    let mut tree = sheet.tree.clone();
+    let SexpNode::List(items) = &mut tree else {
+        unreachable!()
+    };
+    items.push(
+        parse_sexp(&format!(
+            r#"(text "Keep clear" (at {x} {y} 0)
+           (effects (font (size 1.27 1.27))) (uuid "{note}"))"#,
+        ))
+        .unwrap(),
+    );
+    let sheet = sheet.with_tree(tree);
+    request["fixed_uuids"] = json!([note]);
+    let result = sheet.serve(request).await;
+    assert_eq!(result["status"], "improved", "{result}");
+    assert!(pose(&result).1 < center, "{result}");
+    let score = super::super::sch_layout_score::measure;
+    let replay = sheet.replay(&result["plan"]);
+    assert_eq!(
+        score(&replay).added_wire_hazard(&score(&sheet.tree)),
+        None,
+        "{result}"
+    );
 }
 
 #[tokio::test]
